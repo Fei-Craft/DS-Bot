@@ -19,6 +19,17 @@ async function collectAll(gen) {
 
 const userMsg = text => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 
+function makeEventSession(id, header, events = []) {
+  return {
+    id,
+    header: { id, ...header },
+    get seq() { return events.length },
+    eventAt: seq => (seq >= 0 && seq < events.length ? events[seq] : undefined),
+    snapshotEvents: () => [...events],
+    events,
+  }
+}
+
 function makeDirectGateHost({
   chatOwners = new Map(),
   groupOwners = new Map(),
@@ -27,6 +38,7 @@ function makeDirectGateHost({
   pastOwners = new Map(),
   agentSessions = new Map(),
   sessions = new Map(),
+  agents = undefined,
   workspaces = undefined,
   ownRequest = () => false,
   config = {},
@@ -48,6 +60,7 @@ function makeDirectGateHost({
     get: (name) => {
       if (name === 'llm') return sharedLlm
       if (name === 'sessions') return sessions
+      if (name === 'agents') return agents
       if (name === 'workspaceRegistry') return workspaceRegistry
       return undefined
     },
@@ -794,7 +807,11 @@ test('passive dsh-plugin native workspace sessions, unscoped direct streams, and
 
   const sessions = new Map([
     [botDm, { id: botDm, seq: 0, eventAt: () => undefined, header: { id: botDm, cwd: '/proj' } }],
-    [classicParent, { id: classicParent, seq: 0, eventAt: () => undefined, header: { id: classicParent, cwd: '/proj' } }],
+    [classicParent, makeEventSession(classicParent, { cwd: '/proj' }, [
+      { seq: 0, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, type: 'tool/call', data: { callId: 'call-sub-1', name: 'subagent', arguments: '{}' } },
+      { seq: 2, type: 'tool/call', data: { callId: 'call-sub-2', name: 'subagent_fork', arguments: '{}' } },
+    ])],
     [nativeWs1, { id: nativeWs1, seq: 0, eventAt: () => undefined, header: { id: nativeWs1, cwd: '/user-proj' } }],
     [nativeWs2, { id: nativeWs2, seq: 0, eventAt: () => undefined, header: { id: nativeWs2, cwd: '/user-proj' } }],
     [syncSub1, { id: syncSub1, seq: 0, eventAt: () => undefined, header: { id: syncSub1, origin: 'subagent', parentSession: classicParent, delegationDepth: 1 } }],
@@ -1272,6 +1289,389 @@ test('cross-version in-place hot reload calibrates foregroundInFlight from state
     assert.equal(admitted, true, 'foreground request after legacy stream finishes must not deadlock at limit=1')
   } finally {
     disposeEffect?.()
+  }
+})
+
+test('idle parent botB triggering parentSession mnemon subagent during botA foreground stream stays aux and never clamps limit (#3823)', async (t) => {
+  const botA = 'bot-a-long-dm'
+  const botB = 'bot-b-idle-dm'
+  const mnemonSub = 'mnemon-from-idle-bot-b'
+
+  const botBSession = makeEventSession(botB, { cwd: '/proj' }, [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'tool/call', data: { callId: 'c1', name: 'subagent', arguments: '{}' } },
+    { seq: 2, type: 'tool/result', data: { callId: 'c1', message: { toolCallId: 'c1', ok: true } } },
+    { seq: 3, type: 'turn/end', data: { turn: 1 } },
+  ])
+  const sessions = new Map([
+    [botA, makeEventSession(botA, { cwd: '/proj' }, [{ seq: 0, type: 'turn/start', data: { turn: 1 } }])],
+    [botB, botBSession],
+    [mnemonSub, makeEventSession(mnemonSub, { origin: 'subagent', parentSession: botB })],
+  ])
+  const agents = new Map([
+    [botA, { id: botA, status: 'running', session: sessions.get(botA) }],
+    [botB, { id: botB, status: 'idle', session: botBSession }],
+  ])
+
+  const host = makeDirectGateHost({
+    chatOwners: new Map([[botA, 'bot-a'], [botB, 'bot-b']]),
+    sessions,
+    agents,
+    config: { providerGateRecoveryMs: 10_000 },
+  })
+  t.after(() => host.dispose())
+
+  const overlap = Promise.withResolvers()
+  const holdBotA = Promise.withResolvers()
+  t.after(() => holdBotA.resolve())
+  let active = 0
+  let snapDuringOverlap
+
+  const pA = collectAll(host.stream(
+    { provider: 'relay-multibot-idle', sessionId: botA, messages: [userMsg('long foreground')], signal: new AbortController().signal },
+    async function* () {
+      active += 1
+      if (active === 2) overlap.resolve()
+      await overlap.promise
+      snapDuringOverlap = host.rt.providerGateSnapshot()['relay-multibot-idle']
+      await holdBotA.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  const pSub = collectAll(host.stream(
+    { provider: 'relay-multibot-idle', sessionId: mnemonSub, messages: [userMsg('mnemon review')], signal: new AbortController().signal },
+    async function* () {
+      active += 1
+      if (active === 2) overlap.resolve()
+      await overlap.promise
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: '503 Service Unavailable' } } }
+    },
+  ))
+
+  await pSub
+  holdBotA.resolve()
+  await pA
+
+  assert.equal(snapDuringOverlap.foregroundInFlight, 1, 'idle-parent mnemonSub must NOT count as foregroundInFlight')
+  assert.equal(snapDuringOverlap.auxInFlight, 1, 'idle-parent mnemonSub must count as auxInFlight')
+  const snapAfter = host.rt.providerGateSnapshot()['relay-multibot-idle']
+  assert.equal(snapAfter.limit, Infinity, '503 on idle-parent mnemonSub overlapping botA must never clamp foreground limit')
+  assert.equal(snapAfter.auxPaced, true, '503 on idle-parent mnemonSub must engage auxPaced')
+})
+
+test('single-Bot reverse timing: idle mnemonSub starting BEFORE botDm next batch overlaps and fails 503 must not clamp limit (#3823)', async (t) => {
+  const botDm = 'bot-dm-reverse-timing'
+  const mnemonSub = 'mnemon-starts-first'
+
+  const botSession = makeEventSession(botDm, { cwd: '/proj' }, [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'turn/end', data: { turn: 1 } },
+  ])
+  const sessions = new Map([
+    [botDm, botSession],
+    [mnemonSub, makeEventSession(mnemonSub, { origin: 'subagent', parentSession: botDm })],
+  ])
+  const agents = new Map([
+    [botDm, { id: botDm, status: 'idle', session: botSession }],
+  ])
+
+  const host = makeDirectGateHost({
+    chatOwners: new Map([[botDm, 'worker']]),
+    sessions,
+    agents,
+    config: { providerGateRecoveryMs: 10_000 },
+  })
+  t.after(() => host.dispose())
+
+  // 1) mnemonSub starts FIRST while botDm is idle between batches.
+  const subEntered = Promise.withResolvers()
+  const subFailNow = Promise.withResolvers()
+  t.after(() => subFailNow.resolve())
+  const pSub = collectAll(host.stream(
+    { provider: 'relay-reverse', sessionId: mnemonSub, messages: [userMsg('idle review')], signal: new AbortController().signal },
+    async function* () {
+      subEntered.resolve()
+      await subFailNow.promise
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: '503' } } }
+    },
+  ))
+  await subEntered.promise
+  assert.equal(host.rt.providerGateSnapshot()['relay-reverse'].auxInFlight, 1, 'mnemonSub starting while botDm idle must be aux')
+  assert.equal(host.rt.providerGateSnapshot()['relay-reverse'].foregroundInFlight, 0)
+
+  // 2) Next batch starts on botDm and overlaps with still-running mnemonSub; mnemonSub then returns 503.
+  botSession.events.push({ seq: 2, type: 'turn/start', data: { turn: 2 } })
+  agents.get(botDm).status = 'running'
+  const fgEntered = Promise.withResolvers()
+  const fgDone = Promise.withResolvers()
+  t.after(() => fgDone.resolve())
+  const pFg = collectAll(host.stream(
+    { provider: 'relay-reverse', sessionId: botDm, messages: [userMsg('batch 2')], signal: new AbortController().signal },
+    async function* () {
+      fgEntered.resolve()
+      await fgDone.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await fgEntered.promise
+  assert.equal(host.rt.providerGateSnapshot()['relay-reverse'].foregroundInFlight, 1)
+  assert.equal(host.rt.providerGateSnapshot()['relay-reverse'].auxInFlight, 1)
+
+  subFailNow.resolve()
+  await pSub
+  fgDone.resolve()
+  await pFg
+
+  const snap = host.rt.providerGateSnapshot()['relay-reverse']
+  assert.equal(snap.limit, Infinity, 'mnemonSub 503 after botDm batch overlap must NOT clamp foreground limit')
+  assert.equal(snap.auxPaced, true)
+})
+
+test('parent running bash/job_output tool gap classifies concurrent subagent as sticky aux even if parent later calls subagent (#3823)', async (t) => {
+  const botDm = 'bot-dm-bash-gap'
+  const mnemonSub = 'mnemon-during-bash-gap'
+
+  const botSession = makeEventSession(botDm, { cwd: '/proj' }, [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    // Earlier subagent already settled, now parent is blocked in bash/job_output (not subagent).
+    { seq: 1, type: 'tool/call', data: { callId: 'old-sub', name: 'subagent', arguments: '{}' } },
+    { seq: 2, type: 'tool/result', data: { callId: 'old-sub', message: { toolCallId: 'old-sub', ok: true } } },
+    { seq: 3, type: 'tool/call', data: { callId: 'bash-1', name: 'bash', arguments: '{"cmd":"npm test"}' } },
+    { seq: 4, type: 'tool/call', data: { callId: 'job-1', name: 'job_output', arguments: '{}' } },
+  ])
+  const sessions = new Map([
+    [botDm, botSession],
+    [mnemonSub, makeEventSession(mnemonSub, { origin: 'subagent', parentSession: botDm })],
+  ])
+  const agents = new Map([
+    [botDm, { id: botDm, status: 'running', session: botSession }],
+  ])
+
+  const host = makeDirectGateHost({
+    chatOwners: new Map([[botDm, 'worker']]),
+    sessions,
+    agents,
+    config: { providerGateRecoveryMs: 10_000 },
+  })
+  t.after(() => host.dispose())
+
+  // Step 1: mnemonSub enters during parent's bash/job_output tool gap (no active LLM stream, no pending subagent tool).
+  const step1Entered = Promise.withResolvers()
+  const step1Release = Promise.withResolvers()
+  t.after(() => step1Release.resolve())
+  const p1 = collectAll(host.stream(
+    { provider: 'relay-bash-gap', sessionId: mnemonSub, messages: [userMsg('step 1')], signal: new AbortController().signal },
+    async function* () {
+      step1Entered.resolve()
+      await step1Release.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await step1Entered.promise
+  assert.equal(host.rt.providerGateSnapshot()['relay-bash-gap'].auxInFlight, 1, 'subagent during bash/job_output tool gap must be aux')
+  assert.equal(host.rt.providerGateSnapshot()['relay-bash-gap'].foregroundInFlight, 0)
+  step1Release.resolve()
+  await p1
+
+  // Step 2: Parent later starts a REAL synchronous subagent tool call; mnemonSub makes a follow-up step
+  // and MUST remain sticky aux (never flipping to foreground).
+  botSession.events.push({ seq: 5, type: 'tool/call', data: { callId: 'real-sub-2', name: 'subagent', arguments: '{}' } })
+  const step2Entered = Promise.withResolvers()
+  const step2Release = Promise.withResolvers()
+  t.after(() => step2Release.resolve())
+  const p2 = collectAll(host.stream(
+    { provider: 'relay-bash-gap', sessionId: mnemonSub, messages: [userMsg('step 2')], signal: new AbortController().signal },
+    async function* () {
+      step2Entered.resolve()
+      await step2Release.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await step2Entered.promise
+  assert.equal(host.rt.providerGateSnapshot()['relay-bash-gap'].auxInFlight, 1, 'previously aux subagent must remain sticky aux even when parent later opens a real subagent tool')
+  assert.equal(host.rt.providerGateSnapshot()['relay-bash-gap'].foregroundInFlight, 0)
+  step2Release.resolve()
+  await p2
+})
+
+test('real synchronous foreground subagents (direct, PTC, passive workspace, nested) stay foreground until settled, and legacy reload store migrates cleanly (#3823)', async (t) => {
+  const nativeWsParent = 'native-ws-sync-parent'
+  const ptcParent = 'bot-ptc-parent'
+  const directSub = 'sync-direct-child'
+  const nestedSub = 'sync-nested-grandchild'
+  const ptcSub = 'sync-ptc-child'
+  const postSettleSub = 'sub-after-result-settled'
+  const stoppedParentSub = 'sub-with-idle-agent-status'
+
+  const nativeEvents = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'tool/call', data: { callId: 'ws-sub-1', name: 'subagent', arguments: '{}' } },
+  ]
+  const directSubEvents = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'tool/call', data: { callId: 'nested-fork-1', name: 'subagent_fork', arguments: '{}' } },
+  ]
+  const ptcEvents = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'tool/ptc-dispatch-start', data: { subCallId: 'ptc-sub-1', name: 'subagent_fork', arguments: {} } },
+  ]
+  const idleStatusEvents = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'tool/call', data: { callId: 'stale-sub', name: 'subagent', arguments: '{}' } },
+  ]
+  const idleStatusParent = 'parent-idle-status'
+
+  const sessions = new Map([
+    [nativeWsParent, makeEventSession(nativeWsParent, { cwd: '/user-ws' }, nativeEvents)],
+    [ptcParent, makeEventSession(ptcParent, { cwd: '/proj' }, ptcEvents)],
+    [idleStatusParent, makeEventSession(idleStatusParent, { cwd: '/proj' }, idleStatusEvents)],
+    [directSub, makeEventSession(directSub, { origin: 'subagent', parentSession: nativeWsParent }, directSubEvents)],
+    [nestedSub, makeEventSession(nestedSub, { origin: 'subagent', parentSession: directSub })],
+    [ptcSub, makeEventSession(ptcSub, { origin: 'subagent', parentSession: ptcParent })],
+    [postSettleSub, makeEventSession(postSettleSub, { origin: 'subagent', parentSession: ptcParent })],
+    [stoppedParentSub, makeEventSession(stoppedParentSub, { origin: 'subagent', parentSession: idleStatusParent })],
+  ])
+  const agents = new Map([
+    [nativeWsParent, { id: nativeWsParent, status: 'running', session: sessions.get(nativeWsParent) }],
+    [directSub, { id: directSub, status: 'running', session: sessions.get(directSub) }],
+    [ptcParent, { id: ptcParent, status: 'running', session: sessions.get(ptcParent) }],
+    [idleStatusParent, { id: idleStatusParent, status: 'idle', session: sessions.get(idleStatusParent) }],
+  ])
+
+  const host = makeDirectGateHost({
+    chatOwners: new Map([[ptcParent, 'ptc-bot'], [idleStatusParent, 'idle-bot']]),
+    workspaces: [{ id: 'ws-sync', path: '/user-ws', sessionIds: [nativeWsParent] }],
+    sessions,
+    agents,
+    config: { providerGateRecoveryMs: 10_000 },
+  })
+  t.after(() => host.dispose())
+
+  // 1) Passive workspace direct subagent, nested grandchild (while directSub is waiting in subagent_fork, NOT streaming),
+  // and PTC subagent_fork child all classify as foreground (isAux: false).
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  t.after(() => release.resolve())
+  let count = 0
+  const launch = sid => collectAll(host.stream(
+    { provider: 'relay-sync-pos', sessionId: sid, messages: [userMsg(sid)], signal: new AbortController().signal },
+    async function* () {
+      count += 1
+      if (count === 2) entered.resolve()
+      await release.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  // Run nestedSub (whose parent directSub is waiting on subagent_fork and ancestor nativeWsParent is waiting on subagent) + ptcSub concurrently.
+  const pPair = Promise.all([launch(nestedSub), launch(ptcSub)])
+  await entered.promise
+  assert.equal(host.rt.providerGateSnapshot()['relay-sync-pos'].foregroundInFlight, 2, 'nested synchronous workspace subagent and PTC subagent_fork must stay foreground')
+  assert.equal(host.rt.providerGateSnapshot()['relay-sync-pos'].auxInFlight, 0)
+  release.resolve()
+  await pPair
+
+  // 2) Once PTC tool/ptc-dispatch settles, a new subagent on ptcParent is classified as aux.
+  ptcEvents.push({ seq: 2, type: 'tool/ptc-dispatch', data: { subCallId: 'ptc-sub-1', ok: true } })
+  const postEntered = Promise.withResolvers()
+  const postRelease = Promise.withResolvers()
+  t.after(() => postRelease.resolve())
+  const pPost = collectAll(host.stream(
+    { provider: 'relay-sync-pos', sessionId: postSettleSub, messages: [userMsg('post')], signal: new AbortController().signal },
+    async function* () {
+      postEntered.resolve()
+      await postRelease.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await postEntered.promise
+  assert.equal(host.rt.providerGateSnapshot()['relay-sync-pos'].auxInFlight, 1, 'subagent started after tool/ptc-dispatch settlement must classify as aux')
+  assert.equal(host.rt.providerGateSnapshot()['relay-sync-pos'].foregroundInFlight, 0)
+  postRelease.resolve()
+  await pPost
+
+  // 3) Agent status !== 'running' (or unloaded crashed parent absent from agents) fails closed to aux even if stale open turn exists in log.
+  const idleEntered = Promise.withResolvers()
+  const idleRelease = Promise.withResolvers()
+  t.after(() => idleRelease.resolve())
+  const pIdle = collectAll(host.stream(
+    { provider: 'relay-sync-pos', sessionId: stoppedParentSub, messages: [userMsg('idle-status')], signal: new AbortController().signal },
+    async function* () {
+      idleEntered.resolve()
+      await idleRelease.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await idleEntered.promise
+  assert.equal(host.rt.providerGateSnapshot()['relay-sync-pos'].auxInFlight, 1, 'parent agent with status=idle must fail closed to aux')
+  idleRelease.resolve()
+  await pIdle
+
+  const crashedParent = 'parent-crashed-unloaded'
+  const crashedSub = 'sub-with-unloaded-parent'
+  sessions.set(crashedParent, makeEventSession(crashedParent, { cwd: '/proj' }, [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'tool/call', data: { callId: 'crashed-sub', name: 'subagent', arguments: '{}' } },
+  ]))
+  sessions.set(crashedSub, makeEventSession(crashedSub, { origin: 'subagent', parentSession: crashedParent }))
+  const crashedEntered = Promise.withResolvers()
+  const crashedRelease = Promise.withResolvers()
+  t.after(() => crashedRelease.resolve())
+  const pCrashed = collectAll(host.stream(
+    { provider: 'relay-sync-pos', sessionId: crashedSub, messages: [userMsg('unloaded-parent')], signal: new AbortController().signal },
+    async function* () {
+      crashedEntered.resolve()
+      await crashedRelease.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  ))
+  await crashedEntered.promise
+  assert.equal(host.rt.providerGateSnapshot()['relay-sync-pos'].auxInFlight, 1, 'parent absent from live agents service must fail closed to aux')
+  crashedRelease.resolve()
+  await pCrashed
+
+  // 4) Cross-version hot reload: legacy store object without `auxSubagents` field migrates without throwing.
+  const stores = globalThis[Symbol.for('ds-bot:provider-gate-stores')]
+  const legacyLlm = {}
+  stores.set(legacyLlm, { providers: new Map(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: 60_000 })
+  let legacyHandler
+  let legacyDispose
+  const legacyCtx = {
+    llm: legacyLlm,
+    on: (name, fn) => { if (name === 'llm/stream') legacyHandler = fn; return () => {} },
+    effect: (fn) => { legacyDispose = fn() },
+    get: name => (name === 'llm' ? legacyLlm : name === 'sessions' ? sessions : name === 'agents' ? agents : undefined),
+  }
+  const legacyRt = {
+    ctx: legacyCtx,
+    state: { bots: {}, rooms: {} },
+    chatOwners: new Map([[ptcParent, 'ptc-bot']]),
+    groupOwners: new Map(),
+    taskOwners: new Map(),
+    isBotSession: id => id === ptcParent,
+    isLocalAgentRoute: () => false,
+    warn: () => {},
+  }
+  installProviderGate(legacyRt)
+  try {
+    const legEntered = Promise.withResolvers()
+    const legRelease = Promise.withResolvers()
+    t.after(() => legRelease.resolve())
+    const pLeg = collectAll(legacyHandler(
+      { provider: 'relay-legacy-sticky', sessionId: postSettleSub, messages: [userMsg('legacy')], signal: new AbortController().signal },
+      async function* () {
+        legEntered.resolve()
+        await legRelease.promise
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    ))
+    await legEntered.promise
+    assert.equal(legacyRt.providerGateSnapshot()['relay-legacy-sticky'].auxInFlight, 1)
+    assert.equal(stores.get(legacyLlm).auxSubagents instanceof Set, true, 'legacy store must initialize auxSubagents Set on hot reload')
+    assert.equal(stores.get(legacyLlm).auxSubagents.has(postSettleSub), true)
+    legRelease.resolve()
+    await pLeg
+  } finally {
+    legacyDispose?.()
   }
 })
 

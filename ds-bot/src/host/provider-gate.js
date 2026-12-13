@@ -17,6 +17,9 @@ const CONGESTION_CODES = new Set(['TIMEOUT', 'RATE_LIMIT', 'SERVER', 'TRANSPORT'
 // Interactive and turn-blocking auxiliary purposes with tight user/turn timeouts
 // that must never be starved behind pure background chores (`auxPaced`).
 const BLOCKING_AUX_PURPOSES = new Set(['aside', 'compaction', 'handoff', 'steward'])
+// DSH synchronous subagent delegation tools (`turns.js` SUBAGENT_TOOLS).
+const SUBAGENT_DELEGATION_TOOLS = new Set(['subagent', 'subagent_fork'])
+const STICKY_AUX_SUBAGENTS_MAX = 512
 // Preserve active entries, queued waiters, and learned congestion windows across
 // in-place plugin reloads without mutating DSH services.
 const GATE_STORES_KEY = Symbol.for('ds-bot:provider-gate-stores')
@@ -37,12 +40,14 @@ function storeKeyOf(ctx) {
 
 function storeOf(ctx) {
   const key = storeKeyOf(ctx)
-  if (key === undefined) return { providers: new Map(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
+  if (key === undefined) return { providers: new Map(), auxSubagents: new Set(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
   const stores = gateStores()
   let store = stores.get(key)
   if (store === undefined) {
-    store = { providers: new Map(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
+    store = { providers: new Map(), auxSubagents: new Set(), nextSeq: 0, activeRt: undefined, lastRecoveryWindowMs: DEFAULT_RECOVERY_WINDOW_MS }
     stores.set(key, store)
+  } else if (!(store.auxSubagents instanceof Set)) {
+    store.auxSubagents = new Set()
   }
   return store
 }
@@ -101,6 +106,103 @@ function hasActiveSession(state, sessionId) {
   return false
 }
 
+function hasActiveForegroundSession(store, state, sessionId) {
+  if (hasActiveSession(state, sessionId)) return true
+  if (store?.providers instanceof Map) {
+    for (const providerState of store.providers.values()) {
+      if (providerState !== state && hasActiveSession(providerState, sessionId)) return true
+    }
+  }
+  return false
+}
+
+function markStickyAuxSubagent(store, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  if (store === undefined || store === null || typeof store !== 'object') return
+  if (!(store.auxSubagents instanceof Set)) store.auxSubagents = new Set()
+  store.auxSubagents.delete(sessionId)
+  store.auxSubagents.add(sessionId)
+  while (store.auxSubagents.size > STICKY_AUX_SUBAGENTS_MAX) {
+    store.auxSubagents.delete(store.auxSubagents.values().next().value)
+  }
+}
+
+function firstNonEmptyId(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value !== '') return value
+  }
+  return undefined
+}
+
+function addNonEmptyIds(target, ...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value !== '') target.add(value)
+  }
+}
+
+// Verifies that `sessionId` currently has an open turn (`turn/start` without a
+// subsequent `turn/end`) AND at least one unsettled synchronous delegation tool
+// call (`subagent` / `subagent_fork`, either direct `tool/call` or PTC
+// `tool/ptc-dispatch-start`). Fails closed when the agent is explicitly non-running
+// or when no open-turn delegation evidence exists.
+function hasPendingDelegationInOpenTurn(rt, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  const agents = serviceOf(rt.ctx, 'agents')
+  const hasAgentsService = typeof agents?.get === 'function'
+  const agent = hasAgentsService ? agents.get(sessionId) : undefined
+  if (hasAgentsService && (agent === undefined || (typeof agent.status === 'string' && agent.status !== 'running'))) {
+    return false
+  }
+  const session = agent?.session ?? serviceOf(rt.ctx, 'sessions')?.get?.(sessionId)
+  if (session === undefined || session === null) return false
+
+  const useEventAt = typeof session.eventAt === 'function' && Number.isInteger(session.seq) && session.seq > 0
+  let snapshot
+  if (!useEventAt) {
+    if (typeof session.snapshotEvents === 'function') {
+      try { snapshot = session.snapshotEvents() } catch { return false }
+    } else if (Array.isArray(session.events)) {
+      snapshot = session.events
+    }
+    if (!Array.isArray(snapshot) || snapshot.length === 0) return false
+  }
+
+  const count = useEventAt ? session.seq : snapshot.length
+  const settledDirect = new Set()
+  const settledPtc = new Set()
+  let hasPendingDelegation = false
+  let sawTurnStart = false
+
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const ev = useEventAt ? session.eventAt(i) : snapshot[i]
+    if (ev === undefined || ev === null) continue
+    if (ev.type === 'turn/end') return false
+    if (ev.type === 'turn/start') {
+      sawTurnStart = true
+      break
+    }
+    if (ev.type === 'tool/result') {
+      const msg = ev.data?.message
+      addNonEmptyIds(settledDirect, msg?.toolCallId, msg?.source?.callId, ev.data?.callId, ev.data?.toolCallId, ev.data?.id)
+    } else if (ev.type === 'tool/ptc-dispatch') {
+      addNonEmptyIds(settledPtc, ev.data?.subCallId, ev.data?.callId, ev.data?.id)
+    } else if (ev.type === 'tool/call') {
+      const name = String(ev.data?.name ?? '')
+      if (SUBAGENT_DELEGATION_TOOLS.has(name)) {
+        const callId = firstNonEmptyId(ev.data?.callId, ev.data?.toolCallId, ev.data?.id)
+        if (callId === undefined || !settledDirect.has(callId)) hasPendingDelegation = true
+      }
+    } else if (ev.type === 'tool/ptc-dispatch-start') {
+      const name = String(ev.data?.name ?? '')
+      if (SUBAGENT_DELEGATION_TOOLS.has(name)) {
+        const subCallId = firstNonEmptyId(ev.data?.subCallId, ev.data?.callId, ev.data?.id)
+        if (subCallId === undefined || !settledPtc.has(subCallId)) hasPendingDelegation = true
+      }
+    }
+  }
+  return sawTurnStart && hasPendingDelegation
+}
+
 function isKnownTeamOrAgentSession(rt, sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') return false
   return rt.isTeamSession?.(sessionId) === true
@@ -155,7 +257,7 @@ function isSubagentObject(session) {
   return session?.origin === 'subagent' || session?.header?.origin === 'subagent'
 }
 
-function foregroundAncestorOfSubagent(rt, sessionId) {
+function syncForegroundAncestorOfSubagent(rt, store, state, sessionId) {
   const sessions = serviceOf(rt.ctx, 'sessions')
   if (sessions === undefined || typeof sessions.get !== 'function') return undefined
   const seen = new Set([sessionId])
@@ -164,6 +266,11 @@ function foregroundAncestorOfSubagent(rt, sessionId) {
     const parentId = current?.header?.parentSession ?? current?.parentSession
     if (typeof parentId !== 'string' || parentId === '' || seen.has(parentId)) return undefined
     seen.add(parentId)
+    // Every ancestor link must NOT currently be streaming an LLM call and MUST be
+    // waiting on an unsettled synchronous delegation tool call in an open turn.
+    if (hasActiveForegroundSession(store, state, parentId) || !hasPendingDelegationInOpenTurn(rt, parentId)) {
+      return undefined
+    }
     const parent = sessions.get(parentId)
     if (!isSubagentObject(parent)) {
       return isForegroundRootSession(rt, parentId) ? parentId : undefined
@@ -180,7 +287,7 @@ function isBlockingOwnRequest(options) {
   return messages.some(msg => Array.isArray(msg?.content) && msg.content.some(block => block?.type === 'image'))
 }
 
-function classifyRequest(rt, options, state) {
+function classifyRequest(rt, options, state, store) {
   const logicalSessionId = rt.originalSessionId?.(options) ?? options?.sessionId
   if (options?.purpose !== undefined) {
     const isBlockingAux = BLOCKING_AUX_PURPOSES.has(options.purpose)
@@ -193,12 +300,17 @@ function classifyRequest(rt, options, state) {
   if (typeof logicalSessionId === 'string' && logicalSessionId !== '') {
     const session = serviceOf(rt.ctx, 'sessions')?.get?.(logicalSessionId)
     if (isSubagentObject(session)) {
-      const ancestor = foregroundAncestorOfSubagent(rt, logicalSessionId)
-      // A subagent with a foreground ancestor that is NOT currently streaming an LLM
-      // call is a synchronous foreground tool child (`subagent`/`subagent_fork`) and
-      // keeps foreground priority; an unparented or overlapping background subagent
-      // (such as `dsh-mnemon` idle review) is classified as background aux.
-      if (ancestor === undefined || hasActiveSession(state, ancestor)) {
+      if (store?.auxSubagents instanceof Set && store.auxSubagents.has(logicalSessionId)) {
+        return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, logicalSessionId }
+      }
+      // Only a subagent whose ancestor chain up to a foreground root is currently
+      // waiting on an unsettled synchronous delegation tool (`subagent`/`subagent_fork`)
+      // in an open turn keeps foreground priority; idle/background subagents (such as
+      // `dsh-mnemon` review or subagents launched during non-delegation tool gaps) are
+      // classified as sticky background aux.
+      const ancestor = syncForegroundAncestorOfSubagent(rt, store, state, logicalSessionId)
+      if (ancestor === undefined) {
+        markStickyAuxSubagent(store, logicalSessionId)
         return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, logicalSessionId }
       }
       return { priority: 1, isResume: false, isAux: false, isBlockingAux: false, logicalSessionId }
@@ -636,7 +748,7 @@ export function install(rt) {
     // live DSH turns that the replacement runtime adopts.
     const signal = options.signal
     const state = stateOf(provider)
-    const classification = classifyRequest(rt, options, state)
+    const classification = classifyRequest(rt, options, state, store)
 
     return (async function* gatedStream() {
       if (signal?.aborted) {
