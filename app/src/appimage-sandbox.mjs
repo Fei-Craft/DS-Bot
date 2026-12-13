@@ -2,8 +2,8 @@
 // one tree visible inside workspace-write's private /tmp through the local
 // provider's public runnerCommand option.
 import { spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { accessSync, constants, rmSync, statSync, writeFileSync } from 'node:fs'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { composeEntries } from '@deepseek-ai/dsh-app-boot'
 import { dump } from 'js-yaml'
@@ -11,26 +11,48 @@ import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 
 const runner = fileURLToPath(new URL('./appimage-bwrap.sh', import.meta.url))
 
-export function appImageSandboxPatch(profile, executable = process.execPath) {
-  if (process.platform !== 'linux') return []
-  const mount = /^(\/tmp\/\.mount_[^/]+)\/resources\/primary-runtime\/dependencies\/node\/bin\/node$/u.exec(executable)?.[1]
-  if (!mount) return []
+// Resolve once on the Host. A tool's PATH may differ or include its workspace.
+function findProgram(name, path) {
+  for (const dir of path.split(delimiter)) {
+    if (!isAbsolute(dir)) continue
+    const file = join(dir, name)
+    try {
+      accessSync(file, constants.X_OK)
+      if (statSync(file).isFile()) return file
+    } catch {
+      // Continue with the next PATH entry.
+    }
+  }
+}
+
+export function appImageSandboxPatch(profile, executable = process.execPath, path = process.env.PATH ?? '') {
+  const file = profile?.dir && join(dirname(profile.dir), 'appimage-sandbox.patch.yml')
+  if (!file) return []
+  const skip = () => {
+    rmSync(file, { force: true })
+    return []
+  }
+  if (process.platform !== 'linux') return skip()
+  const mount = /^(\/tmp\/(?:[^/]+\/)*(?:\.mount_|appimage_extracted_)[^/]+)\/resources\/primary-runtime\/dependencies\/node\/bin\/node$/u.exec(executable)?.[1]
+  if (!mount) return skip()
 
   const entries = composeEntries([...profile.layers.map(layer => layer.patches), profile.patches])
   const local = entries.find(row => row.name === '@deepseek-ai/dsh-sandbox-local')
-  if (!local || local.disabled || local.config?.runnerCommand?.length) return []
+  if (!local || local.disabled || local.config?.runnerCommand?.length) return skip()
 
   // A custom runner bypasses DSH's Linux backend selection. Leave it in
   // charge (including Landlock fallback) unless this runner actually works.
-  const runnerCommand = ['/bin/bash', '-p', runner, mount]
+  const bash = findProgram('bash', path)
+  const bwrap = findProgram('bwrap', path)
+  if (!bash || !bwrap) return skip()
+  const runnerCommand = [bash, '-p', runner, bwrap, mount]
   const probe = spawnSync(runnerCommand[0], [
     ...runnerCommand.slice(1), '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid',
-    '--proc', '/proc', '--die-with-parent', '--tmpfs', '/tmp', '--', '/usr/bin/test', '-x', executable,
+    '--proc', '/proc', '--die-with-parent', '--tmpfs', '/tmp', '--', executable, '-v',
   ], { stdio: 'ignore', timeout: local.config?.probeTimeoutMs ?? 5000 })
-  if (probe.status !== 0) return []
+  if (probe.status !== 0) return skip()
 
   const config = { ...local.config, runnerCommand, runnerFailureSignatures: ['bwrap: '] }
-  const file = join(dirname(profile.dir), 'appimage-sandbox.patch.yml')
   writeFileSync(file, dump([{ id: local.id, name: local.name, config }], { schema: entryListSchema }))
   return [file]
 }
