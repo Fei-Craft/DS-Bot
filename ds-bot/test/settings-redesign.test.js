@@ -413,6 +413,36 @@ test('Create Bot shows the host default when the inherited preset is unavailable
   })
 })
 
+test('shared to-do rows keep labeled native checkboxes beneath the custom indicator', async () => {
+  const code = await loadBundle("export { GroupTodos } from './src/client/group-settings.js'")
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+    id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+  ))
+  const calls = []
+  const render = todos => harness.render(harness.React.createElement(mod.exports.GroupTodos, {
+    room: { id: 'room', todos },
+    actions: { roomTodoCheck: async (...args) => { calls.push(args); throw new Error('offline') } },
+  }))
+  assert.equal(findAll(render([]), node => node.type === 'input').length, 0)
+  const tree = render([{ id: 'open', text: 'Open task' }, { id: 'done', text: 'Done task', done: true }])
+  const labels = findAll(tree, node => node.type === 'label')
+  assert.equal(labels.length, 2)
+  for (const [index, label] of labels.entries()) {
+    const [input] = findAll(label, node => node.type === 'input')
+    const [indicator] = findAll(label, node => node.props?.className === 'bt-gt-box')
+    assert.equal(input.props.type, 'checkbox')
+    assert.equal(input.props.checked, index === 1)
+    assert.equal(indicator.props['aria-hidden'], true)
+    assert.equal(findAll(indicator, node => node.type === 'svg').length, index)
+    assert.equal(textOf(label), index === 0 ? 'Open task' : 'Done task')
+    input.props.onChange()
+  }
+  assert.deepEqual(calls, [['room', 'open', true], ['room', 'done', false]])
+  harness.unmount()
+})
+
 test('group settings distinguish user mentions from admin assignments', async () => {
   const code = await loadBundle(`
     export { GroupSettingsForm } from './src/client/group-settings.js'

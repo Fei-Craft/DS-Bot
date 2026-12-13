@@ -386,6 +386,13 @@ test('disabled composer with draft text marks send as blocked and CSS hides voic
   assert.match(appCss, /\[data-bt-composer\]:has\(\.dsb-send:disabled:not\(\[data-blocked\]\):not\(\[data-sending\]\)\):not\(\[data-running\]\) \.bt-mic:not\(\[aria-pressed=true\]\)\{/)
 })
 
+test('Composer Send and Stop have enabled-only press feedback without scale under reduced motion', () => {
+  const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  assert.match(appCss, /\.dsb-send:not\(:disabled\):active,\.dsb-stop:not\(:disabled\):active\{scale:\.9\}/)
+  assert.match(appCss, /@media \(prefers-reduced-motion:reduce\)\{\.dsb-send:not\(:disabled\):active,\.dsb-stop:not\(:disabled\):active\{scale:none;opacity:\.8\}\}/)
+  assert.match(appCss, /\.dsb-send:focus-visible,\.dsb-stop:focus-visible,[^{]+\{outline:/)
+})
+
 test('clearing an unconfirmed draft and typing the same message starts a new send', async () => {
   const ids = []
   const waitForSend = ({ requestId }) => {

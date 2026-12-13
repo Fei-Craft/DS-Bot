@@ -89434,14 +89434,19 @@ function GroupTodos({ room: room2, actions }) {
       (0, import_react83.createElement)(
         "label",
         { className: "bt-gt-main" },
-        (0, import_react83.createElement)("input", {
-          type: "checkbox",
-          checked: item.done === true,
-          onChange: () => {
-            void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
-            });
-          }
-        }),
+        (0, import_react83.createElement)(
+          "span",
+          { className: "bt-gt-check" },
+          (0, import_react83.createElement)("input", {
+            type: "checkbox",
+            checked: item.done === true,
+            onChange: () => {
+              void actions.roomTodoCheck?.(room2.id, item.id, item.done !== true).catch(() => {
+              });
+            }
+          }),
+          (0, import_react83.createElement)("span", { className: "bt-gt-box", "aria-hidden": true }, item.done === true ? (0, import_react83.createElement)(CheckIcon) : null)
+        ),
         (0, import_react83.createElement)("span", { className: "bt-gt-text" }, item.text)
       ),
       (0, import_react83.createElement)("button", {
@@ -89719,7 +89724,13 @@ var GROUP_SETTINGS_CSS = `
 .bt-gt-head>.bt-mini{flex:none}
 .bt-gt-row{display:flex;align-items:flex-start;gap:4px;padding:3px 0;font-size:13px;line-height:18px;color:var(--bt-ink)}
 .bt-gt-main{flex:1;display:flex;align-items:flex-start;gap:8px;min-width:0;cursor:pointer}
-.bt-gt-row input{margin:2px 0 0;flex:none;accent-color:var(--bt-accent);cursor:pointer}
+.bt-gt-check{position:relative;flex:none;display:inline-flex}
+.bt-gt-check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
+.bt-gt-box{display:inline-grid;place-items:center;width:18px;height:18px;box-sizing:border-box;border:.5px solid var(--bt-line-2);border-radius:6px;background:var(--bt-main);color:var(--bt-accent-ink)}
+.bt-gt-box svg{width:12px;height:12px}
+.bt-gt-main:hover input:not(:checked)+.bt-gt-box{border-color:color-mix(in srgb,var(--bt-ink) 32%,transparent);background:var(--bt-hover)}
+.bt-gt-check input:checked+.bt-gt-box{background:var(--bt-accent);border-color:var(--bt-accent)}
+.bt-gt-check input:focus-visible+.bt-gt-box{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-gt-text{min-width:0;overflow-wrap:anywhere}
 .bt-gt-row.is-done .bt-gt-text{color:var(--bt-ink-3);text-decoration:line-through}
 .bt-gt-row .bt-x{flex:none;margin-top:-3px}
@@ -122260,6 +122271,34 @@ function singleFlight(map, key, run2) {
 // src/client/text-annotation.js
 var import_react144 = require("react");
 init_i18n();
+var hasFieldSizing = () => globalThis.CSS?.supports?.("field-sizing", "content");
+function fitAnnotationField(field) {
+  const scrollTop = field.scrollTop;
+  const overflowY = field.style.overflowY;
+  field.style.overflowY = "hidden";
+  field.style.height = "0px";
+  const border = field.offsetHeight - field.clientHeight;
+  field.style.height = `${field.scrollHeight + border}px`;
+  field.style.overflowY = overflowY;
+  field.scrollTop = scrollTop;
+}
+function useAnnotationFieldSize(ref, value, active) {
+  (0, import_react144.useLayoutEffect)(() => {
+    if (active && ref.current && !hasFieldSizing()) fitAnnotationField(ref.current);
+  }, [ref, value, active]);
+  (0, import_react144.useLayoutEffect)(() => {
+    const field = ref.current;
+    if (!active || !field || hasFieldSizing() || typeof ResizeObserver !== "function") return;
+    let width = field.offsetWidth;
+    const observer2 = new ResizeObserver(() => {
+      if (field.offsetWidth === width) return;
+      width = field.offsetWidth;
+      fitAnnotationField(field);
+    });
+    observer2.observe(field);
+    return () => observer2.disconnect();
+  }, [ref, active]);
+}
 var quoteMarkdown = (text) => text.replace(/\r\n?/gu, "\n").split("\n").map((line) => `> ${line}`).join("\n");
 var annotatedMessage = (text, annotation) => [quoteMarkdown(text), annotation.trim()].filter(Boolean).join("\n\n");
 var annotationKey = (event) => event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.nativeEvent?.isComposing && event.keyCode !== 229 ? event.ctrlKey || event.metaKey ? "send" : "add" : null;
@@ -122326,6 +122365,7 @@ function TextSelectionAction({
   const pendingSend = (0, import_react144.useRef)(null);
   const closeTimer = (0, import_react144.useRef)(null);
   const mountedRef = (0, import_react144.useRef)(true);
+  useAnnotationFieldSize(field, annotation, allowAnnotate && editing);
   (0, import_react144.useEffect)(() => {
     if (!sessionEnabled && !onCopy) dismiss();
   }, [sessionEnabled, onCopy, dismiss]);
@@ -122493,6 +122533,7 @@ function TextSelectionAction({
     ),
     (0, import_react144.createElement)("textarea", {
       id: "bt-annotation-field",
+      className: "bt-annotation-field",
       ref: field,
       value: annotation,
       rows: 2,
@@ -122530,8 +122571,9 @@ var ANNOTATION_CSS = `
 body[data-ds-dark-theme] .bt-annotation-quote{background:color-mix(in srgb,var(--bt-accent) 16%,transparent);border-color:color-mix(in srgb,var(--bt-accent) 26%,transparent);color:color-mix(in srgb,var(--bt-accent) 34%,var(--bt-ink))}
 .bt-annotation-mark{flex:none;font:700 17px/16px Georgia,"Times New Roman",serif;color:var(--bt-accent);margin-top:2px;user-select:none}
 .bt-annotation-quote-text{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.bt-annotation textarea{display:block;resize:vertical;width:100%;min-height:68px;max-height:160px;box-sizing:border-box;padding:8px 10px;border:1px solid var(--bt-line);border-radius:10px;outline:none;background:var(--bt-main);color:var(--bt-ink);font:13.5px/20px var(--bt-font);transition:border-color .12s ease,box-shadow .12s ease}
-.bt-annotation textarea:focus{border-color:var(--bt-accent);box-shadow:0 0 0 2px var(--bt-accent-soft)}
+.bt-annotation-field{box-sizing:border-box;resize:none;field-sizing:content;overflow-y:auto;overscroll-behavior:contain;color:var(--bt-ink)}
+.bt-annotation-field:focus{outline:2px solid var(--bt-accent);outline-offset:-1px}
+.bt-annotation textarea{display:block;width:100%;min-height:68px;max-height:160px;padding:8px 10px;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-main);font:13.5px/20px var(--bt-font)}
 .bt-annotation textarea::placeholder{color:var(--bt-ink-3)}
 .bt-annotation-actions{display:flex;justify-content:flex-end;gap:6px}
 .bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:999px;padding:0 12px;background:var(--bt-main);color:var(--bt-ink);font:500 12px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,filter .12s ease}
