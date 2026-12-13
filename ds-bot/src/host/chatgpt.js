@@ -101,10 +101,32 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   // registered in `affinityOriginal`, so this listener passes it straight through while
   // every earlier DS Bot hook skips on `isCacheAffinityRewritten`, and `usage` (the
   // last listener) still journals the real child session via `originalSessionId`.
+  const waitPendingSync = (signal) => {
+    if (signal?.aborted) return Promise.resolve()
+    if (!signal) return pending.catch(() => {})
+    return new Promise((resolve) => {
+      const onAbort = () => resolve()
+      signal.addEventListener('abort', onAbort, { once: true })
+      void pending.catch(() => {}).finally(() => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      })
+    })
+  }
+  const wrapChatGPTStream = (options, stream) => {
+    if (!enabled || options?.provider !== CHATGPT_PROVIDER || !stream || typeof stream[Symbol.asyncIterator] !== 'function') return stream
+    return (async function* () {
+      try {
+        yield* stream
+      } finally {
+        await waitPendingSync(options.signal)
+      }
+    })()
+  }
   rt.ctx.on?.('llm/stream', function cacheAffinitySession(options, next) {
     if (affinityOriginal.has(options)) return next()
-    if (typeof options.sessionId !== 'string' || options.sessionId === '') return next()
-    if (rt.ownRequest?.(options) && !['aside', 'compaction', 'handoff', 'steward'].includes(options.purpose)) return next()
+    if (typeof options.sessionId !== 'string' || options.sessionId === '') return wrapChatGPTStream(options, next())
+    if (rt.ownRequest?.(options) && !['aside', 'compaction', 'handoff', 'steward'].includes(options.purpose)) return wrapChatGPTStream(options, next())
     if (rt.isLocalAgentRoute?.(options.provider) === true) return next()
     const affinity = rt.cacheAffinityOf?.(options.sessionId) ?? options.sessionId
     let cacheSessionId
@@ -118,19 +140,19 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     } else if (['compaction', 'handoff', 'steward'].includes(options.purpose)) {
       cacheSessionId = stableCacheKey('compact', options.sessionId)
     } else if (options.purpose !== undefined) {
-      return next()
+      return wrapChatGPTStream(options, next())
     } else {
       cacheSessionId = stableCacheKey('session', affinity)
     }
-    if (cacheSessionId === undefined || cacheSessionId === options.sessionId) return next()
+    if (cacheSessionId === undefined || cacheSessionId === options.sessionId) return wrapChatGPTStream(options, next())
     if (!Object.isFrozen(options)) {
       affinityOriginal.set(options, options.sessionId)
       options.sessionId = cacheSessionId
-      return next()
+      return wrapChatGPTStream(options, next())
     }
     const rewritten = Object.freeze({ ...options, sessionId: cacheSessionId })
     affinityOriginal.set(rewritten, options.sessionId)
-    return rt.ctx.llm.stream(rewritten)
+    return wrapChatGPTStream(options, rt.ctx.llm.stream(rewritten))
   })
   // Contribute standard session-affinity routing headers (`x-session-affinity`,
   // `x-session-id`) through DSH's official `llm-pi-ai/request-headers` waterfall
@@ -159,7 +181,19 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   })
   if (enabled) rt.ctx.effect(() => {
     const changed = message => {
-      if (message?.type === 'chatgpt:changed') rt.chatgptStatus = message.status
+      if (message?.type !== 'chatgpt:changed') return
+      const status = message.status
+      if (status && typeof status === 'object' && 'modelsChanged' in status) {
+        const { modelsChanged, ...publicStatus } = status
+        rt.chatgptStatus = publicStatus
+        if (modelsChanged === true && publicStatus.state === 'connected') {
+          void synchronize(publicStatus, true)
+            .then(() => rt.syncModels?.())
+            .catch(() => rt.warn?.('ds-bot: ChatGPT models could not be refreshed.'))
+        }
+        return
+      }
+      rt.chatgptStatus = status
     }
     ipc.on('message', changed)
     void chatgpt().then(status => synchronize(status)).catch(() => rt.warn?.('ds-bot: ChatGPT route could not be refreshed.'))

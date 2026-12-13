@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
-import { createChatGPTRelay, previewRequest } from '../src/chatgpt-relay.mjs'
+import { createChatGPTRelay, isUnsupportedReasoningEffortError, previewRequest } from '../src/chatgpt-relay.mjs'
 import { createChatGPTBridge } from '../src/chatgpt-bridge.mjs'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -25,6 +25,8 @@ async function fixture(t, behavior = {}) {
     refresh: async () => { refreshes++; if (behavior.refreshError) throw behavior.refreshError },
     listModels: async () => { if (behavior.error) throw behavior.error; return behavior.models ?? [{ id: 'model-z', name: 'Z' }, { id: 'model-a', name: 'A' }] },
     ...(behavior.isReasoningModel ? { isReasoningModel: behavior.isReasoningModel } : {}),
+    ...(behavior.isEffortUnsupported ? { isEffortUnsupported: behavior.isEffortUnsupported } : {}),
+    ...(behavior.recordUnsupportedEffort ? { recordUnsupportedEffort: behavior.recordUnsupportedEffort } : {}),
   }
   const relay = await createChatGPTRelay({ signIn, maxBytes: behavior.maxBytes,
     responsesUrl: `http://127.0.0.1:${upstream.address().port}/v1/responses`,
@@ -603,4 +605,89 @@ test('closing ChatGPT bridge while getRelay is in flight awaits relay.close() an
   assert.ok(postClose?.error, 'subsequent route after mid-init close() must not return the closed relay')
   assert.equal(postClose?.result, undefined)
 })
+
+test('relay retries once without reasoning.effort=none on 400 unsupported_value, restores encrypted reasoning, and pre-strips subsequent turns', async t => {
+  const learned = new Map()
+  const unsupportedPayload = JSON.stringify({
+    error: {
+      code: 'unsupported_value',
+      message: "Unsupported value: 'none' is not supported with the 'gpt-6.3-astra' model.",
+      param: 'reasoning.effort',
+      type: 'invalid_request_error',
+    },
+  })
+  assert.equal(isUnsupportedReasoningEffortError(400, unsupportedPayload), true)
+  assert.equal(isUnsupportedReasoningEffortError(400, JSON.stringify({ error: { code: 'invalid_value', param: 'reasoning.effort' } })), false)
+  assert.equal(isUnsupportedReasoningEffortError(400, JSON.stringify({ error: { code: 'unsupported_value', param: 'tools' } })), false)
+  assert.equal(isUnsupportedReasoningEffortError(500, unsupportedPayload), false)
+  assert.equal(isUnsupportedReasoningEffortError(400, 'not-json'), false)
+
+  const stripped = previewRequest(
+    { model: 'gpt-6.3-astra', input: 'hi', reasoning: { effort: 'none' } },
+    { reasoningModel: true, isEffortUnsupported: (id, effort) => id === 'gpt-6.3-astra' && effort === 'none' },
+  )
+  assert.equal(stripped.reasoning, undefined)
+  assert.deepEqual(stripped.include, ['reasoning.encrypted_content'])
+
+  const f = await fixture(t, {
+    isReasoningModel: () => true,
+    isEffortUnsupported: (id, effort) => Boolean(learned.get(id)?.has(effort)),
+    recordUnsupportedEffort: (id, effort) => {
+      if (!learned.has(id)) learned.set(id, new Set())
+      learned.get(id).add(effort)
+      return true
+    },
+    handle: (_req, res, attempt) => {
+      if (attempt === 1) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(unsupportedPayload)
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end('data: ok-after-strip\n\n')
+    },
+  })
+
+  // First request hits 400 once, learns 'none' is unsupported, and succeeds on single retry without reasoning.
+  const first = await f.post({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } })
+  assert.equal(first.status, 200)
+  assert.match(await first.text(), /ok-after-strip/)
+  assert.equal(f.requests.length, 2)
+  assert.deepEqual(f.requests[0].body.reasoning, { effort: 'none' })
+  assert.equal(f.requests[0].body.include, undefined)
+  assert.equal(f.requests[1].body.reasoning, undefined)
+  assert.deepEqual(f.requests[1].body.include, ['reasoning.encrypted_content'])
+
+  // Second request pre-strips before hitting upstream (0 extra 400s).
+  const second = await f.post({ model: 'gpt-6.3-astra', input: 'test 2', reasoning: { effort: 'none' } })
+  assert.equal(second.status, 200)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.requests[2].body.reasoning, undefined)
+  assert.deepEqual(f.requests[2].body.include, ['reasoning.encrypted_content'])
+})
+
+test('relay passes non-matching and oversized 400 responses through unchanged without retrying', async t => {
+  let recorded = 0
+  const oversizedText = 'x'.repeat(70 * 1024)
+  const otherJson = JSON.stringify({ error: { code: 'invalid_value', param: 'tools', message: 'bad tools' } })
+  const f = await fixture(t, {
+    recordUnsupportedEffort: () => { recorded += 1; return true },
+    handle: (_req, res, attempt) => {
+      res.writeHead(400, { 'content-type': attempt === 1 ? 'application/json' : 'text/plain' })
+      res.end(attempt === 1 ? otherJson : oversizedText)
+    },
+  })
+
+  const r1 = await f.post({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } })
+  assert.equal(r1.status, 400)
+  assert.equal(await r1.text(), otherJson)
+
+  const r2 = await f.post({ model: 'gpt-6.3-astra', input: 'test', reasoning: { effort: 'none' } })
+  assert.equal(r2.status, 400)
+  assert.equal(await r2.text(), oversizedText)
+
+  assert.equal(f.requests.length, 2)
+  assert.equal(recorded, 0)
+})
+
 

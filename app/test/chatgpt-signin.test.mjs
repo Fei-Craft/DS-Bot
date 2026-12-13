@@ -772,3 +772,38 @@ test('macOS with existing chatgpt-signin.enc fails closed as temporarily-unavail
   assert.equal(availabilityChecks, checksAfterInit, 'status() polling must not re-invoke safeStorage.isEncryptionAvailable()')
   assert.deepEqual(await fs.readFile(file), savedBytes, 'existing encrypted credential file must remain untouched')
 })
+
+test('recordUnsupportedEffort filters rejected effort from listModels, notifies once without polluting status, and clears on signOut', async t => {
+  const changes = []
+  const f = await fixture(t, {
+    client: { onChange: status => changes.push(status) },
+    models: [
+      {
+        slug: 'gpt-6.3-astra',
+        display_name: 'GPT-6.3 Astra',
+        visibility: 'list',
+        default_reasoning_level: 'none',
+        supported_reasoning_levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+      },
+    ],
+  })
+  await f.login()
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), false)
+  assert.deepEqual((await f.client.listModels())[0].reasoningEfforts, {
+    off: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+  })
+
+  const beforeChanges = changes.length
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), true)
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), false, 'duplicate record must be idempotent')
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), true)
+  assert.equal(changes.length, beforeChanges + 1)
+  assert.equal(changes.at(-1).modelsChanged, true)
+  assert.equal('modelsChanged' in f.client.status(), false, 'status() must not carry modelsChanged')
+  assert.deepEqual((await f.client.listModels())[0].reasoningEfforts, {
+    low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+  })
+
+  await f.client.signOut()
+  assert.equal(f.client.isEffortUnsupported('gpt-6.3-astra', 'none'), false, 'signOut must clear learned unsupported efforts')
+})
