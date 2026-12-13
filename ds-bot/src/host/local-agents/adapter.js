@@ -16,7 +16,7 @@ import { buildCompactDigest, buildReplayPack } from '../context-pack.js'
 import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE } from '../memory-copy.js'
 import { textOf } from '../text.js'
-import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
+import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, isRateLimitFailure, normalizeFailureCode } from '../overload.js'
 import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts } from './engines.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp, toolSignature } from './mcp.js'
@@ -3790,7 +3790,15 @@ function toLlmError(error, live) {
   // Classify auth and explicit rate-limit/quota (including TPM "too many tokens per minute")
   // BEFORE context-window overflow so rate limits never trigger an unnecessary part switch.
   const rateLimitOrQuota = status === 429
-    || /\brate[\s_-]?limit\b|too many requests|tokens per minute|\btpm\b|\brpm\b|requests per minute|\bquota\b|usage limit|resource[\s_-]?exhausted|exhausted your capacity|insufficient[\s_-]?balance|credit balance|\bbilling\b/i.test(text)
+    || isRateLimitFailure({
+      message: text,
+      ...(status === undefined ? {} : { status }),
+      data: error?.data,
+      details: error?.details,
+      error: error?.data?.error ?? error?.error,
+      cause: error?.cause,
+    })
+    || /requests per minute|(?<![a-z0-9])quota(?![a-z0-9])|usage limit|exhausted your capacity|insufficient[\s_-]?balance|credit balance|\bbilling\b/i.test(text)
     || isQuotaExceededError(text)
   // Reuse DSH's canonical overflow matcher without the ambiguous "too many tokens" clause.
   const overflow = !isOutputConfigLimitMessage(text) && (isContextWindowExceededError(text)
@@ -3840,8 +3848,14 @@ function repairCode(code, inputBlocked) {
     case 'not_logged_in':
       return 'LOCAL_AGENT_SIGNIN'
     case 'rate_limit':
+    case 'rate_limit_error':
     case 'rate_limit_exceeded':
+    case 'ratelimiterror':
+    case 'ratelimitexceeded':
     case 'too_many_requests':
+    case 'toomanyrequests':
+    case 'toomanyrequestsexception':
+    case 'throttlingexception':
     case 'quota_exceeded':
     case 'insufficient_quota':
     case 'usage_limit_exceeded':

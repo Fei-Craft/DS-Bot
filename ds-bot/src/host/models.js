@@ -22,7 +22,7 @@ const ADAPTERS_SYNC_MS = 100
 // The DeepSeek account's sign-in grant (dsh-deepseek-account-platform).
 const ACCOUNT_RECORD = 'deepseek-account-platform/default'
 const MALFORMED_TOOL_CODES = new Set(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'])
-const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', ...MALFORMED_TOOL_CODES])
+const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', 'RATE_LIMIT', ...MALFORMED_TOOL_CODES])
 const MALFORMED_RETRIES = 2
 const SCHEDULED_REQUEST_RETRIES = 2
 const GROUP_OVERLOAD_RETRIES = 3
@@ -146,7 +146,16 @@ export async function assembleLlmStream(ctx, options, { signal, backoff, random 
     const assembler = new BlockAssembler()
     let thrown
     try {
-      for await (const chunk of service.stream(request)) assembler.push(chunk)
+      for await (const chunk of service.stream(request)) {
+        if (chunk?.type === 'finish' && chunk.reason?.kind === 'error' && chunk.reason.failure?.code === 'CONTEXT_WINDOW_EXCEEDED') {
+          const normalized = failureCode(chunk.reason.failure)
+          if (normalized === 'RATE_LIMIT' || normalized === 'QUOTA') {
+            assembler.push({ ...chunk, reason: { ...chunk.reason, failure: { ...chunk.reason.failure, code: normalized } } })
+            continue
+          }
+        }
+        assembler.push(chunk)
+      }
     } catch (error) {
       thrown = error
     }
@@ -478,6 +487,9 @@ export function install(rt) {
   ctx.on?.('agent/request-error', async (payload, next) => {
     const { agent, turn, step, signal, failure } = payload
     const code = failureCode(failure)
+    if (failure !== null && typeof failure === 'object' && failure.code === 'CONTEXT_WINDOW_EXCEEDED' && (code === 'RATE_LIMIT' || code === 'QUOTA')) {
+      payload.failure = { ...failure, code }
+    }
     // LOCAL_AGENT_QUOTA only surfaces after LocalAgentAdapter has exhausted every
     // healthy same-engine sibling account (or after partial output already streamed);
     // never let a DSH retry policy spin on an exhausted pool.

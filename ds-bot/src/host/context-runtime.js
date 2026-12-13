@@ -7,7 +7,7 @@
 // channel.js, tools.js, and local-agents/ share one source of truth.
 import { isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { DEFAULT_WINDOW, linesFor } from './steward.js'
-import { isRateLimitFailure } from './overload.js'
+import { hasExplicitRateLimitSignal, isContextOverflowMessage, isRateLimitFailure, RATE_LIMIT_TEXT } from './overload.js'
 import { splitRef } from './text.js'
 import { engineOf, isLocalAgentRoute } from './local-agents/engines.js'
 
@@ -20,10 +20,9 @@ const DSH_SYNTHETIC_PI_AI_WINDOW = 1_000_000
 const RATE_UNIT_AFTER = /^\s*(?:tokens?\s+)?(?:per\s+(?:minute|second|hour|day|month)|\/\s*(?:min|minute|sec|second|s|m|h|hr|hour|day)\b|\b(?:tpm|rpm|tpd|rpd)\b)/i
 const NON_TOKEN_UNIT_AFTER = /^\s*(?:\)?\s*(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb|characters?|chars?|codepoints?|words?|lines?|messages?|images?|files?|requests?|ms|sec(?:ond)?s?|min(?:ute)?s?)\b|b\b)/i
 const NON_TOKEN_UNIT_IN_MATCH = /\b(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb|characters?|chars?)\b/i
-const RATE_LIMIT_TEXT = /(?<![a-z0-9])rate[\s_-]*limit(?:ed|ing|er|s)?(?![a-z0-9])|\b(?:too\s+many\s+requests|tpm|rpm|tpd|rpd|quota)\b/i
 const OUTPUT_LIMIT_TEXT = /\b(?:output|completion|max[_\s-]?output|max[_\s-]?completion|max_tokens)\b/i
 const PROMPT_TOKEN_OVERFLOW = /\b(?:prompt|input)\s+(?:is\s+)?too\s+long\b|\btoo\s+many\s+(?:input|prompt|context)\s+tokens\b|\b(?:context|prompt|input)\s+token\s+limit\s+exceeded\b/i
-const NON_CONTEXT_OVERFLOW = /(?<![a-z0-9])rate[\s_-]*limit(?:ed|ing|er|s)?(?![a-z0-9])|\b(?:too\s+many\s+requests|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)\b/i
+const NON_CONTEXT_OVERFLOW = /(?<![a-z0-9])(?:rate[\s_-]*limit(?:ed|ing|er|s|error|exceeded|exception)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd|quota|output\s+tokens?\s+limit|completion\s+tokens?\s+limit)(?![a-z0-9])/i
 const BYTE_PAYLOAD_OVERFLOW = /(?:^|\b)(?:413(?:\s|:|$|\))|http\s*413\b|status(?:\s+code)?\s*413\b)|(?<![a-z0-9_])request_too_large(?![a-z0-9_])|\b(?:payload|request\s+entity|entity|request\s+body|body|content|upload)\s+(?:is\s+)?too\s+large\b|\bfailed\s+to\s+buffer\s+the\s+request\s+body\b|\b(?:body|payload|request|content)\s+size\b[^.\n;]{0,40}\b(?:exceed(?:s|ed)?|limit|too\s+large)\b|\b\d+(?:[.,]\d+)?\s*(?:bytes?|octets?|kib|mib|gib|kb|mb|gb|tb)\b/i
 
 const CONTEXT_WINDOW_LIMIT_PATTERNS = [
@@ -55,7 +54,7 @@ const clausePrefixBefore = (text, index) => {
 // limits, and rate/TPM limits.
 export function parseContextWindowLimit(message) {
   const text = String(message ?? '')
-  if (text === '' || isRateLimitFailure(text)) return undefined
+  if (text === '' || hasExplicitRateLimitSignal(text)) return undefined
   for (const { regex, contextAnchored } of CONTEXT_WINDOW_LIMIT_PATTERNS) {
     regex.lastIndex = 0
     for (const match of text.matchAll(regex)) {
@@ -90,13 +89,20 @@ export function isTokenContextOverflow(errorOrFailure) {
   const inspectMessage = (msg) => {
     if (msg === '') return
     if (BYTE_PAYLOAD_OVERFLOW.test(msg)) sawByteOr413 = true
+    if (parseContextWindowLimit(msg) !== undefined) {
+      sawParsedLimit = true
+      return
+    }
+    if (isContextOverflowMessage(msg)) {
+      sawClassifierMatch = true
+      if (/\btokens?\b/i.test(msg)) sawTokenPromptOverflow = true
+      return
+    }
     if (NON_CONTEXT_OVERFLOW.test(msg)) {
       sawNonContext = true
       return
     }
-    if (parseContextWindowLimit(msg) !== undefined) {
-      sawParsedLimit = true
-    } else if (isContextWindowExceededError(msg)) {
+    if (isContextWindowExceededError(msg)) {
       sawClassifierMatch = true
       if (/\btokens?\b/i.test(msg)) sawTokenPromptOverflow = true
     } else if (PROMPT_TOKEN_OVERFLOW.test(msg)) {
