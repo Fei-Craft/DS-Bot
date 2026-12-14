@@ -389,6 +389,15 @@
     LangString dsbInstDirNotWritable ${LANG_ENGLISH} "Cannot write to $dsbCheckTarget. Choose another location."
   !endif
 
+  ; The install copy fails with appCannotBeClosed when a file the installer must replace is
+  ; held by another program that is not this app; the pre-install probe below reports it here.
+  !ifdef LANG_SIMPCHINESE
+    LangString dsbInstFileLocked ${LANG_SIMPCHINESE} "无法替换「$dsbCheckTarget\resources\app.asar」，它正被其他程序占用。$\r$\n请关闭占用它的程序（另一个 ${PRODUCT_NAME}、杀毒软件等）后重新选择该目录，或换一个目录安装。"
+  !endif
+  !ifdef LANG_ENGLISH
+    LangString dsbInstFileLocked ${LANG_ENGLISH} "Cannot replace $dsbCheckTarget\resources\app.asar — another program is using it.$\r$\nClose that program (another ${PRODUCT_NAME} or a virus scanner), then choose this folder again, or pick another folder."
+  !endif
+
   Var /GLOBAL dsbMoveSrc
   Var /GLOBAL dsbMoveDst
   Var /GLOBAL dsbMoveMode
@@ -735,6 +744,26 @@
         ${EndIf}
         StrCpy $R4 $R2
       ${Loop}
+
+      ; A running copy of this app is closed by the install (CHECK_APP_RUNNING). A file another
+      ; program holds is not, and the copy then retries and reports it as the app not closing —
+      ; which is what users report when the app is already gone. Probe the existing payload now,
+      ; so they can close the holder or pick another folder before anything is written.
+      ${If} $R3 == 0
+      ${AndIf} ${FileExists} "$dsbCheckTarget\resources\app.asar"
+        nsExec::Exec `"$SYSDIR\cmd.exe" /C tasklist /FI "USERNAME eq %USERNAME%" /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${APP_EXECUTABLE_FILENAME}\""`
+        Pop $R5
+        ${If} $R5 != 0
+          ClearErrors
+          FileOpen $R5 "$dsbCheckTarget\resources\app.asar" a
+          ${If} ${Errors}
+            MessageBox MB_OK|MB_ICONEXCLAMATION "$(dsbInstFileLocked)"
+            SendMessage $HWNDPARENT 0x408 -1 0
+            Abort
+          ${EndIf}
+          FileClose $R5
+        ${EndIf}
+      ${EndIf}
 
       ${If} $R3 != 0
         MessageBox MB_OK|MB_ICONEXCLAMATION "$(dsbInstDirNotWritable)"
