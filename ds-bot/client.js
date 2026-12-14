@@ -77734,33 +77734,28 @@ function EarlierUserAttachments({ row, sessionId }) {
   if (imageRefs.length === 0 && fileRefs.length === 0) return null;
   const ownerSessionId = row?.sessionId ?? sessionId;
   return (0, import_react62.createElement)(
-    import_react62.Fragment,
-    null,
-    (0, import_react62.createElement)(
-      "div",
-      { className: "bt-uattach" },
-      imageRefs.map((ref, index) => (0, import_react62.createElement)(EarlierUserImage, {
-        key: ref?.attachmentId ?? `img:${index}`,
-        sessionId: ownerSessionId,
-        attachment: ref
-      })),
-      fileRefs.map((file, index) => {
-        const name = file?.name || t("File");
-        const meta = [import_dsh_client_ui_primitives.fileExtension?.(name)?.toUpperCase().slice(0, 8), import_dsh_client_ui_primitives.fileSizeText?.(file?.bytes)].filter(Boolean).join(" · ");
-        return (0, import_react62.createElement)(
+    "div",
+    { className: "bt-uattach" },
+    imageRefs.map((ref, index) => (0, import_react62.createElement)(EarlierUserImage, {
+      key: ref?.attachmentId ?? `img:${index}`,
+      sessionId: ownerSessionId,
+      attachment: ref
+    })),
+    fileRefs.map((file, index) => {
+      const name = file?.name || t("File");
+      const meta = [import_dsh_client_ui_primitives.fileExtension?.(name)?.toUpperCase().slice(0, 8), import_dsh_client_ui_primitives.fileSizeText?.(file?.bytes)].filter(Boolean).join(" · ");
+      return (0, import_react62.createElement)(
+        "span",
+        { key: file?.attachmentId ?? `file:${name}:${index}`, className: "bt-ufile", title: name },
+        import_dsh_client_ui_primitives.FileTypeIcon ? (0, import_react62.createElement)(import_dsh_client_ui_primitives.FileTypeIcon, { path: name, className: "bt-ufile-icon" }) : (0, import_react62.createElement)("span", { className: "bt-ufile-icon bt-pfile-ico", "aria-hidden": true }, (0, import_react62.createElement)(FileIcon)),
+        (0, import_react62.createElement)(
           "span",
-          { key: file?.attachmentId ?? `file:${name}:${index}`, className: "bt-ufile", title: name },
-          import_dsh_client_ui_primitives.FileTypeIcon ? (0, import_react62.createElement)(import_dsh_client_ui_primitives.FileTypeIcon, { path: name, className: "bt-ufile-icon" }) : (0, import_react62.createElement)("span", { className: "bt-ufile-icon bt-pfile-ico", "aria-hidden": true }, (0, import_react62.createElement)(FileIcon)),
-          (0, import_react62.createElement)(
-            "span",
-            { className: "bt-ufile-text" },
-            (0, import_react62.createElement)("span", { className: "bt-ufile-name" }, name),
-            meta ? (0, import_react62.createElement)("span", { className: "bt-ufile-meta" }, meta) : null
-          )
-        );
-      })
-    ),
-    row.imageInput === void 0 ? null : (0, import_react62.createElement)(ImageInputStatus, { outcomes: row.imageInput })
+          { className: "bt-ufile-text" },
+          (0, import_react62.createElement)("span", { className: "bt-ufile-name" }, name),
+          meta ? (0, import_react62.createElement)("span", { className: "bt-ufile-meta" }, meta) : null
+        )
+      );
+    })
   );
 }
 function Attachments({ attachments, renderMessageImages }) {
@@ -78887,6 +78882,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       !hasRich && row.images ? (0, import_react63.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react63.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
     ) : null,
+    row.imageInput === void 0 ? null : (0, import_react63.createElement)(ImageInputStatus, { outcomes: row.imageInput }),
     hasMeta ? (0, import_react63.createElement)(
       "div",
       { className: "bt-utime", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0 },
@@ -123990,6 +123986,7 @@ ${rules.join("\n")}` : rules.join("\n");
     ...canDrawUserMessages(hostDrawsUserText) ? [() => installUserBubble(ctx.slots, () => {
       const imageInputWindows = /* @__PURE__ */ new WeakMap();
       function imageInputOf(window2, seq) {
+        if (!Array.isArray(window2?.entries)) return void 0;
         let bySeq = imageInputWindows.get(window2);
         if (bySeq === void 0) {
           bySeq = /* @__PURE__ */ new Map();
@@ -124005,12 +124002,19 @@ ${rules.join("\n")}` : rules.join("\n");
         const imageInput = useImageInputEvents((window2) => imageInputOf(window2, seq));
         return (0, import_react145.createElement)(UserMessageCell, { ...props, imageInput });
       }
+      function BotImageUserMessageSeat({ useImageInputEvents, ...props }) {
+        const dm = props.useRoster(({ byId }) => {
+          const bot = byId?.[props.sessionId];
+          return bot !== void 0 && ((bot.sessionId ?? bot.id) === props.sessionId || bot.parts?.includes(props.sessionId) === true);
+        });
+        return dm ? (0, import_react145.createElement)(ImageInputUserMessageCell, { ...props, useImageInputEvents }) : (0, import_react145.createElement)(UserMessageCell, props);
+      }
       function UserMessageSeat({ useImageInputEvents, ...props }) {
         const data = props.node.data;
-        return useImageInputEvents && Array.isArray(data?.content) && data.content.some((block) => block?.type === "image") && Number.isInteger(data.seq) ? (0, import_react145.createElement)(ImageInputUserMessageCell, { ...props, useImageInputEvents }) : (0, import_react145.createElement)(UserMessageCell, props);
+        return useImageInputEvents && Array.isArray(data?.content) && data.content.some((block) => block?.type === "image") && Number.isInteger(data.seq) ? (0, import_react145.createElement)(BotImageUserMessageSeat, { ...props, useImageInputEvents }) : (0, import_react145.createElement)(UserMessageCell, props);
       }
       const inject2 = (sessionId) => {
-        const imageInputEvents = ctx.sessions.binding(sessionId)?.eventSource;
+        const imageInputEvents = ctx.sessions?.binding?.(sessionId)?.eventSource;
         return imageInputEvents === void 0 ? face() : { actions, hooks: { ...face().hooks, imageInputEvents } };
       };
       const offs = ["user", "steering"].map((key) => shadow("conversation.chat.node", { key, priority: BOT_PRIORITY, locale: "chat", inject: inject2 }, UserMessageSeat));

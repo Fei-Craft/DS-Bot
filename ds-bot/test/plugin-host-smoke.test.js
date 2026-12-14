@@ -381,6 +381,7 @@ async function createStrictClientHost(t, {
     ['bot-helper', makeSessionBinding('bot-helper')],
     ['room-1', makeSessionBinding('room-1')],
   ])
+  for (const binding of bindings.values()) binding.eventSource = observable(undefined)
 
   // Real Cordis Service subclasses provided from independent sibling plugin fibers.
   class MockSessionsService extends Service {
@@ -1086,6 +1087,20 @@ test('built client.js mounts cleanly on strict split-service DSH host (#2383/#23
     const cellHtml = renderInDom(document, entry.component, props)
     if (key === 'assistant-step') assert.match(cellHtml, /Hello from smoke test/, 'AssistantCell should render assistant text')
   }
+  const userEntry = findEntry('conversation.chat.node', e => e.options.key === 'user')
+  const extra = { node: { kind: 'user', data: { seq: 1, content: [
+    { type: 'image', attachment: { attachmentId: 'photo', name: 'photo.png' } },
+  ] } } }
+  const dm = buildSlotProps(host, userEntry, { extra })
+  assert.doesNotMatch(renderInDom(document, userEntry.component, dm.props), /bt-image-input-status/)
+  const snapshot = { entries: [{ event: {
+    type: 'plugin:ds-bot/image-input', ignorable: true, data: { messages: [{ seq: 1, outcomes: ['described'] }] },
+  } }] }
+  dm.injected.hooks.imageInputEvents.set(snapshot)
+  assert.match(renderInDom(document, userEntry.component, dm.props), /Converted to a text description/)
+  const room = buildSlotProps(host, userEntry, { sessionId: 'room-1', extra })
+  room.injected.hooks.imageInputEvents.set(snapshot)
+  assert.doesNotMatch(renderInDom(document, userEntry.component, room.props), /bt-image-input-status/)
   for (const id of ['bot-turn-separators', 'bot-btw', 'bot-learning']) {
     const entry = findEntry('conversation.chat.turnTail', e => e.options.id === id)
     renderInDom(document, entry.component, buildSlotProps(host, entry, {

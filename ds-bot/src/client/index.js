@@ -1338,6 +1338,7 @@ export function apply(ctx) {
     ...(canDrawUserMessages(hostDrawsUserText) ? [() => installUserBubble(ctx.slots, () => {
       const imageInputWindows = new WeakMap()
       function imageInputOf(window, seq) {
+        if (!Array.isArray(window?.entries)) return undefined
         let bySeq = imageInputWindows.get(window)
         if (bySeq === undefined) {
           bySeq = new Map()
@@ -1353,14 +1354,21 @@ export function apply(ctx) {
         const imageInput = useImageInputEvents(window => imageInputOf(window, seq))
         return h(UserMessageCell, { ...props, imageInput })
       }
+      function BotImageUserMessageSeat({ useImageInputEvents, ...props }) {
+        const dm = props.useRoster(({ byId }) => {
+          const bot = byId?.[props.sessionId]
+          return bot !== undefined && ((bot.sessionId ?? bot.id) === props.sessionId || bot.parts?.includes(props.sessionId) === true)
+        })
+        return dm ? h(ImageInputUserMessageCell, { ...props, useImageInputEvents }) : h(UserMessageCell, props)
+      }
       function UserMessageSeat({ useImageInputEvents, ...props }) {
         const data = props.node.data
         return useImageInputEvents && Array.isArray(data?.content) && data.content.some(block => block?.type === 'image') && Number.isInteger(data.seq)
-          ? h(ImageInputUserMessageCell, { ...props, useImageInputEvents })
+          ? h(BotImageUserMessageSeat, { ...props, useImageInputEvents })
           : h(UserMessageCell, props)
       }
       const inject = (sessionId) => {
-        const imageInputEvents = ctx.sessions.binding(sessionId)?.eventSource
+        const imageInputEvents = ctx.sessions?.binding?.(sessionId)?.eventSource
         return imageInputEvents === undefined ? face() : { actions, hooks: { ...face().hooks, imageInputEvents } }
       }
       const offs = ['user', 'steering'].map(key => shadow('conversation.chat.node', { key, priority: BOT_PRIORITY, locale: 'chat', inject }, UserMessageSeat))

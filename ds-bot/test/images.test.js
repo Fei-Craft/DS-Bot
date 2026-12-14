@@ -23,7 +23,8 @@ test('direct chat reports the actual image input used and offers a fresh retry w
   const requests = []
   const ctx = {
     on: (name, fn) => hooks.set(name, fn),
-    get: name => name === 'sessions' ? new Map([[session.id, session]]) : undefined,
+    get: name => name === 'sessions' ? new Map([[session.id, session]])
+      : name === 'attachments' ? { imageHostPath: () => '/read-only/short-code.png' } : undefined,
     llm: {
       resolveModelInfo: async (_provider, model) => ({ inputModalities: model === 'vision' ? ['text', 'image'] : ['text'] }),
       async *stream(options) {
@@ -52,7 +53,7 @@ test('direct chat reports the actual image input used and offers a fresh retry w
   imagesInstall(rt)
   const outcomes = () => Array.from({ length: session.seq }, (_, seq) => session.eventAt(seq)).flatMap(imageInputResults)
   const stream = async (model) => {
-    const options = { sessionId: session.id, provider: 'mock', model, messages: session.deriveMessages() }
+    const options = { sessionId: session.id, provider: 'mock', model, messages: session.deriveMessages().map(message => ({ ...message })) }
     await Array.fromAsync(hooks.get('llm/stream')(options, () => ctx.llm.stream(options)))
     return requests.at(-1).filter(message => message.source?.kind === 'user').at(-1).content
   }
@@ -74,23 +75,39 @@ test('direct chat reports the actual image input used and offers a fresh retry w
   const unavailable = await send(2, 'text')
   assert.equal(visionCalls, 0)
   assert.match(unavailable.content[0].text, /No vision fallback is available\. Do not call read_image/)
+  assert.match(unavailable.content[0].text, /Read-only copy saved at "\/read-only\/short-code\.png"/)
 
   catalog = [{ ref: 'mock/vision', input: ['image'] }]
   failed = true
   const failure = await send(3, 'text')
   assert.equal(visionCalls, 1)
   assert.match(failure.content[0].text, /Conversion to a text description failed\. Do not call read_image/)
+  assert.match(failure.content[0].text, /Read-only copy saved at "\/read-only\/short-code\.png"/)
 
   failed = false
   const described = await send(4, 'text')
   assert.equal(visionCalls, 2, 'a new upload retries; later steps reuse the result')
   assert.equal(described.content[0].type, 'text')
   assert.match(described.content[0].text, /T7K9/)
+  assert.match(described.content[0].text, /Do not call read_image/)
+
+  session.append('turn/start', { turn: 5 })
+  const mixed = session.append('user/message', createUserMessage({
+    source: { kind: 'user' },
+    content: [{ ...image, offloaded: true }, image],
+  }), { surfaceOp: 'append' })
+  await stream('vision')
+  await stream('text')
+  await stream('text')
+  await stream('vision')
   assert.deepEqual(outcomes(), [
     { seq: native.seq, outcomes: ['native'] },
     { seq: unavailable.seq, outcomes: ['unavailable'] },
     { seq: failure.seq, outcomes: ['failed'] },
     { seq: described.seq, outcomes: ['described'] },
+    { seq: mixed.seq, outcomes: ['native', 'native'] },
+    { seq: mixed.seq, outcomes: ['native', 'described'] },
+    { seq: mixed.seq, outcomes: ['native', 'native'] },
   ])
 })
 

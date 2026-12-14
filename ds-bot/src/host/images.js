@@ -450,9 +450,9 @@ export function install(rt) {
       type: 'text',
       text: reading == null
         ? dm
-          ? `[Image ${label}: your current model cannot see images directly. ${reading === undefined ? 'No vision fallback is available.' : 'Conversion to a text description failed.'} Do not call read_image on this image.${ocr} Ask the user what it shows if it matters.]`
+          ? `[Image ${label}: your current model cannot see images directly. ${reading === undefined ? 'No vision fallback is available.' : 'Conversion to a text description failed.'} Do not call read_image on this image.${saved}${ocr} Ask the user what it shows if it matters.]`
           : `[Image ${label}: you cannot see images and it could not be read right now.${saved}${ocr} Ask the user what it shows if it matters.]`
-        : `[Image ${label}.${saved} You cannot see images, so ${reading.model} read it for you:${ocr}]\n${reading.text}\n[End of image ${label}]`,
+        : `[Image ${label}.${saved} You cannot see images, so ${reading.model} read it for you${dm ? '. Do not call read_image on this image.' : ':'}${ocr}]\n${reading.text}\n[End of image ${label}]`,
     }
   }
 
@@ -485,7 +485,8 @@ export function install(rt) {
         if (block?.type === 'image' && !block.offloaded) images.set(String(block.attachment.attachmentId), block.attachment)
       }
     }
-    const retryIds = new Set(pending.flatMap(({ blocks }) => blocks.map(block => String(block.attachment.attachmentId))))
+    const retryIds = new Set(pending.flatMap(({ blocks, previous }) => previous === undefined
+      ? blocks.filter(block => !block.offloaded).map(block => String(block.attachment.attachmentId)) : []))
     const readings = new Map(await Promise.all([...images].map(async ([id, attachment]) =>
       [id, await imageReading(attachment, sessionId, retryIds.has(id))])))
     const team = isTeamSession(sessionId)
@@ -505,35 +506,41 @@ export function install(rt) {
 
   function pendingImageInputs(session, incoming) {
     if (typeof session?.eventAt !== 'function' || rt.readOnly?.() !== undefined) return []
-    const seen = new Set()
+    const latest = new Map()
     const messages = []
     const delivered = new Set(incoming.filter(message => message.role === 'user' && liveImages(message)))
     if (delivered.size === 0) return []
+    const byId = new Map([...delivered].filter(message => typeof message.id === 'string' && message.id !== '')
+      .map(message => [message.id, message]))
     for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
       const event = session.eventAt(seq)
       if (event?.type === 'turn/start') return messages.reverse()
       if (event?.type === 'turn/end') break
-      for (const result of imageInputResults(event)) seen.add(result.seq)
-      if (seen.has(seq) || event?.type !== 'user/message' || event.data?.source?.kind !== 'user') continue
-      const message = session.deriveEventMessage(event)
-      if (!delivered.has(message)) continue
+      for (const result of imageInputResults(event)) {
+        if (!latest.has(result.seq)) latest.set(result.seq, result.outcomes)
+      }
+      if (event?.type !== 'user/message' || event.data?.source?.kind !== 'user') continue
+      const derived = session.deriveEventMessage(event)
+      const message = byId.get(derived?.id) ?? (delivered.has(derived) ? derived : undefined)
+      if (message === undefined) continue
       const blocks = message.content.filter(block => block?.type === 'image')
-      if (blocks.some(block => block.offloaded)) continue
-      messages.push({ seq, blocks })
+      messages.push({ seq, blocks, previous: latest.get(seq) })
     }
     return []
   }
 
   function recordImageInput(session, pending, signal, readings) {
     if (pending.length === 0 || signal?.aborted || rt.readOnly?.() !== undefined) return
-    const messages = pending.map(({ seq, blocks }) => ({
-      seq,
-      outcomes: blocks.map(({ attachment }) => {
-        if (readings === undefined) return 'native'
+    const messages = pending.flatMap(({ seq, blocks, previous }) => {
+      const outcomes = blocks.map(({ attachment, offloaded }) => {
+        if (offloaded || readings === undefined) return 'native'
         const reading = readings.get(String(attachment.attachmentId))
         return reading === undefined ? 'unavailable' : reading === null ? 'failed' : 'described'
-      }),
-    }))
+      })
+      return previous?.length === outcomes.length && outcomes.every((outcome, index) => outcome === previous[index])
+        ? [] : [{ seq, outcomes }]
+    })
+    if (messages.length === 0) return
     try {
       appendPluginRecord(session, IMAGE_INPUT_EVENT, { messages })
     } catch (error) {

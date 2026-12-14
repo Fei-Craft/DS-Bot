@@ -2447,9 +2447,7 @@ export function SessionTranscript({
       ...(Array.isArray(row?.fileRefs) ? row.fileRefs.map(ref => ({ type: 'file', attachment: ref })) : []),
     ]
     if (blocks.length === 0) return null
-    return h(Fragment, null,
-      h(UserAttachments, { attachments: blocks, sessionId: row?.sessionId ?? sessionId }),
-      row.imageInput === undefined ? null : h(ImageInputStatus, { outcomes: row.imageInput }))
+    return h(UserAttachments, { attachments: blocks, sessionId: row?.sessionId ?? sessionId })
   }, [sessionId])
 
   // `bot.parts` holds only earlier segments (host/channel.js), not current `bot.sessionId`.

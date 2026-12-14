@@ -301,7 +301,7 @@ export function EarlierUserAttachments({ row, sessionId }) {
   const fileRefs = Array.isArray(row?.fileRefs) ? row.fileRefs : []
   if (imageRefs.length === 0 && fileRefs.length === 0) return null
   const ownerSessionId = row?.sessionId ?? sessionId
-  return h(Fragment, null, h('div', { className: 'bt-uattach' },
+  return h('div', { className: 'bt-uattach' },
     imageRefs.map((ref, index) => h(EarlierUserImage, {
       key: ref?.attachmentId ?? `img:${index}`,
       sessionId: ownerSessionId,
@@ -317,8 +317,7 @@ export function EarlierUserAttachments({ row, sessionId }) {
         h('span', { className: 'bt-ufile-text' },
           h('span', { className: 'bt-ufile-name' }, name),
           meta ? h('span', { className: 'bt-ufile-meta' }, meta) : null))
-    })),
-  row.imageInput === undefined ? null : h(ImageInputStatus, { outcomes: row.imageInput }))
+    }))
 }
 
 function Attachments({ attachments, renderMessageImages }) {
