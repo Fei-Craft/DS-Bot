@@ -28,6 +28,13 @@ async function withPanel(t) {
   const before = Object.fromEntries(['window', 'document', 'localStorage', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame'].map(name => [name, globalThis[name]]))
   const left = { inert: false }
   const center = { inert: false }
+  const ruleValues = new Map()
+  const ruleStyle = {
+    setProperty: (name, value) => ruleValues.set(name, String(value)),
+    removeProperty: name => ruleValues.delete(name),
+    getPropertyValue: name => ruleValues.get(name) ?? '',
+    toString: () => '',
+  }
   globalThis.window = {
     innerWidth: 1440, innerHeight: 900,
     addEventListener() {}, removeEventListener() {},
@@ -42,12 +49,13 @@ async function withPanel(t) {
     addEventListener() {}, removeEventListener() {},
     head: { appendChild() {} },
     createElement: () => ({
-      dataset: {}, style: {}, textContent: '',
-      sheet: { cssRules: [{ style: { setProperty() {}, removeProperty() {}, toString: () => '' } }] },
+      dataset: {}, style: ruleStyle, textContent: '',
+      sheet: { cssRules: [{ style: ruleStyle }] },
       remove() {},
     }),
   }
-  globalThis.localStorage = { getItem: () => null, setItem() {} }
+  const written = []
+  globalThis.localStorage = { getItem: () => null, setItem: (key, value) => written.push([key, value]) }
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
   globalThis.requestAnimationFrame = () => 0
   globalThis.cancelAnimationFrame = () => {}
@@ -62,10 +70,11 @@ async function withPanel(t) {
   // A plugin Side App stands in for the view: it is the renderer that receives the
   // panel's actions, which is how text is handed to the conversation.
   let handed = null
-  mod.exports.registerSideApp({
-    id: 'probe', label: 'Probe', width: { min: 280, initial: 320 },
+  const probe = id => ({
+    id, label: id, width: { min: Number(/(\d+)$/.exec(id)?.[1] ?? 280), initial: 320 },
     render: props => { handed = props.actions; return { type: 'div', props: { className: 'probe' }, children: [] } },
   })
+  for (const id of ['probe', 'probe400', 'probe360']) mod.exports.registerSideApp(probe(id))
   const roster = {
     bots: [{ id: 'b1', name: 'Scout' }], rooms: [],
     byId: { b1: { id: 'b1', name: 'Scout', parts: [] } }, roomsById: {},
@@ -85,7 +94,7 @@ async function withPanel(t) {
     useComputer: sel => sel({}),
     ...extra,
   }), attachRefs)
-  return { harness, draw, left, center, handed: () => handed }
+  return { harness, draw, left, center, handed: () => handed, rule: () => ruleValues, written }
 }
 
 const panelOf = tree => findAll(tree, node => node.props?.className === 'bt-panel')[0]
@@ -224,4 +233,57 @@ test('a covering panel blocks the conversation and hands it back on Add to chat'
   assert.equal(center.inert, false, 'the conversation is reachable again')
   const after = panelOf(tree)
   assert.ok(after.props['data-overlay'] !== true || after.props['data-mode'] === 'sidebar', 'the panel no longer covers the conversation')
+})
+
+// The narrow fallback: a workbench or drawer covers the conversation only because the
+// window cannot hold both. Handing text to the chat must give the conversation back, not
+// stand the panel in a sidebar that does not exist: at these widths there is no room for
+// the panel beside a 420 px chat, so the panel has to close rather than cover it.
+test('Add to chat at a window too narrow for both closes the panel instead of covering the chat', async (t) => {
+  const { draw, left, center, handed, rule, harness, written } = await withPanel(t)
+  const calls = []
+  const closed = []
+  const actions = {
+    closeOverlay: () => closed.push('overlay'), closePanel: () => closed.push('panel'),
+    setPanelView() {}, draftInsert: (...args) => calls.push(args),
+  }
+  const render = (view, viewport, room) => {
+    globalThis.window.innerWidth = viewport
+    return draw('workbench', { overlay: true, room, actions, pane: { id: 'b1', view, renaming: false, tab: null, side: null } })
+  }
+  const assertRevealed = (margin) => {
+    assert.ok(!/^[1-9]\d*px$/.test(margin ?? ''), `the conversation keeps its own width (margin-right=${margin})`)
+    assert.equal(left.inert, false, 'the column is reachable again')
+    assert.equal(center.inert, false, 'the conversation is reachable again')
+    assert.ok(closed.length > 0, 'the panel asks to close when nothing can sit beside the chat')
+  }
+
+  // 390 px window, a Canvas-sized (400 px minimum) App: nothing fits beside the chat.
+  let tree = render('probe400', 390, 390)
+  assert.equal(panelOf(tree).props['data-overlay'], true)
+  assert.equal(left.inert, true, 'the covering panel keeps the conversation inert')
+  handed().draftInsert('session-1', 'add this')
+  tree = render('probe400', 390, 390)
+  assert.equal(calls.length, 1, 'the text is handed over exactly once')
+  assert.deepEqual(calls.at(-1), ['session-1', 'add this'], 'the draft arrives whole and in order')
+  assertRevealed(rule().get('margin-right'))
+  // The panel leaving must not touch what the user chose: reopening keeps the workbench.
+  assert.deepEqual(written, [], 'no layout or geometry is written by a reveal')
+  harness.unmount()
+  tree = render('probe400', 390, 390)
+  assert.equal(panelOf(tree).props['data-mode'], 'workbench', 'reopening uses the saved layout')
+  assert.equal(panelOf(tree).props['data-overlay'], true)
+
+  // 768 px window with an 88 px column: a Reader-sized (360 px) App and a 420 px chat
+  // still need 780 px, more than the 680 px left.
+  closed.length = 0
+  calls.length = 0
+  tree = render('probe360', 768, 680)
+  assert.equal(panelOf(tree).props['data-overlay'], true)
+  handed().draftInsert('session-2', 'and this')
+  tree = render('probe360', 768, 680)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls.at(-1), ['session-2', 'and this'])
+  assertRevealed(rule().get('margin-right'))
+  assert.deepEqual(written, [], 'the 768 px reveal writes nothing either')
 })
