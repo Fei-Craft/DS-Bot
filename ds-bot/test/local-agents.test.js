@@ -309,6 +309,29 @@ test('closing a session releases parked readers even with a silent holder (#3924
   assert.equal(settled, 'done', 'the parked reader does not outlive its session')
   await Promise.allSettled([first])
 })
+// The short-circuit only covers a re-send with nothing at all after the handed message. A request
+// that carries an assistant step and a tool result is the shape a reconnect resumes, and it has to
+// run: "nothing new" is not "nothing to do" (#3013 / #3924).
+test('a resume-shaped request is not short-circuited (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const resumed = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    { id: 'a1', role: 'assistant', content: [{ type: 'tool-call', id: 'call-9', name: 'message_bot', arguments: '{}' }] },
+    toolResult('tr1', 'call-9', 'pong'),
+  ])))
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the resume-shaped request waits for the slot instead of short-circuiting')
+  // The same history with nothing after the handed message does short-circuit: nothing to resume.
+  const idle = await collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  assert.equal(idle.finish?.kind, 'stop')
+  assert.equal(idle.text, '', 'nothing to do, so nothing ran')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first, resumed])
+})
 test('the reader slot queues ordinary requests but lets a user turn through (#3924)', async () => {
   const adapter = makeAdapter()
   const live = {}

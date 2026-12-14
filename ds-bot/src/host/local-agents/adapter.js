@@ -1838,17 +1838,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     const steerInput = preAt !== -1 && !approvalAnswer && preDelta.some(message => (
       message.role === 'user' && message.source?.kind === 'user' && !isContextOnlyMessage(message)
     ))
-    // A request that brings nothing new has nothing to send. It must not take the slot: a steer
-    // arriving right after it would preempt it and report an abort for work it never started.
-    const answersPendingCall = preDelta.some(message => (
-      message.role === 'tool'
-      && (live.pending.has(message.toolCallId) || live.orphanedPending?.has(message.toolCallId) === true)
-    ))
-    const nothingNew = preAt !== -1
-      && !steerInput
-      && !answersPendingCall
-      && !preDelta.some(message => message.role === 'user' || isContextOnlyMessage(message))
-    if (nothingNew) {
+    // A re-send of exactly what was already handed has nothing to wait for: holding the reader slot
+    // would block the request that does have work until this one times out (#3924). Only an empty
+    // delta qualifies — a reconnect resumes a turn whose delta is not empty, and "nothing new" is
+    // not "nothing to do" there.
+    if (preAt !== -1 && preDelta.length === 0) {
       releaseClaim()
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
@@ -2249,6 +2243,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.state = 'running'
         live.scheduleIdle()
       }
+      // What this request actually handed over, so a preemption can tell "aborted work" from
+      // "an idle re-send that had not started" (#3924).
+      slot.sent = promptBlocks.length > 0 || settled.length > 0
       for await (const chunk of this.drain(live, effectiveOptions, slot)) {
         yieldedFromDrain = true
         yield chunk
@@ -2686,7 +2683,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         .catch(error => ({ type: 'abort', error }))
         .finally(() => next.drop())
       if (event.type === 'taken') {
-        yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'another request took this session' } } }
+        // A request that never handed anything to the CLI has no work to abort: it ends the way it
+        // would have on its own. One that did start is a real abort and keeps saying so.
+        if (slot?.sent === true) {
+          yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'another request took this session' } } }
+        } else {
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        }
         return
       }
       if (event.type === 'abort') {
