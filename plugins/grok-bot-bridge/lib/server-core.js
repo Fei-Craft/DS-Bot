@@ -157,6 +157,9 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
 
     const reservation = await ledger.withRequestLock(requestId, async (existing, saveRecord) => {
       if (existing !== null) {
+        if (existing.corrupt === true) {
+          throw toolError('ledger_corrupt', `idempotency record for requestId "${requestId}" is unreadable — refusing to resubmit`)
+        }
         if (existing.contentDigest !== digest) {
           throw toolError('conflict', `requestId "${requestId}" was already used with different content — pick a fresh requestId for a new delegation`)
         }

@@ -206,3 +206,27 @@ test("mcp-stdio: oversized Content-Length frame returns -32600 and stays synchro
     fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
+
+test("corrupt requestId idempotency record refuses to re-POST to webhook", async () => {
+  const fake = await startFakeWebhook();
+  const stateDir = mkStateDir();
+  const client = await startServer(buildServerEnv({ harnessUrl: fake.url, stateDir }));
+  try {
+    const reqId = "req_corrupt_dedupe_01";
+    await callOk(client, "delegate", { requestId: reqId, target: "t", prompt: "hello" });
+    assert.equal(fake.count(), 1);
+
+    const reqFiles = fs.readdirSync(path.join(stateDir, "requests")).filter((f) => f.endsWith(".json"));
+    assert.equal(reqFiles.length, 1);
+    fs.writeFileSync(path.join(stateDir, "requests", reqFiles[0]), "{truncated", "utf8");
+
+    const r2 = await client.callTool("delegate", { requestId: reqId, target: "t", prompt: "hello" });
+    assert.equal(r2.isError, true);
+    assert.match(JSON.stringify(r2), /ledger_corrupt/i);
+    assert.equal(fake.count(), 1, "corrupt idempotency record must never trigger a duplicate POST");
+  } finally {
+    await client.close();
+    await fake.close();
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});

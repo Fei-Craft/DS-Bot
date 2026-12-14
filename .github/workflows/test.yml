@@ -622,9 +622,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Run grok-bot-bridge tests
-        working-directory: plugins/grok-bot-bridge
-        run: npm test
+      - name: Run plugin tests
+        run: |
+          set -euo pipefail
+          found=0
+          for pkg in plugins/*/package.json; do
+            [ -f "$pkg" ] || continue
+            found=1
+            dir="$(dirname "$pkg")"
+            echo "::group::$dir"
+            npm --prefix "$dir" test
+            echo "::endgroup::"
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No plugin package.json found under plugins/*" >&2
+            exit 1
+          fi
 
   docker:
     name: Docker startup and data migration

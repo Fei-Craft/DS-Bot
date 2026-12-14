@@ -2,7 +2,7 @@
 
 Minimal MCP bridge: **delegate** work to a Grok Bot routine through its official
 webhook, **collect** the answer back through a local one-shot answer CLI.
-Zero dependencies, Node ≥ 18.17. No arbitrary command execution, no `run`,
+Zero dependencies, Node ≥ 22. No arbitrary command execution, no `run`,
 no remote `cancel` — this bridge can only submit and collect.
 
 This is not the upstream `anup-a/grok-bot-bridge` package. It re-implements

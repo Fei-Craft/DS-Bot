@@ -188,11 +188,21 @@ export function createLedger({ stateDir, redact: redactFn }) {
   const requestLockPath = (requestId) => join(requestsDir, `${requestKey(requestId)}.lock`)
 
   async function readRequestRaw(requestId) {
+    let raw
     try {
-      const record = JSON.parse(await retryTransientFs(() => readFile(requestPath(requestId), 'utf8')))
-      return record && record.requestId === requestId ? record : null
+      raw = await retryTransientFs(() => readFile(requestPath(requestId), 'utf8'))
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null
+      return { requestId, corrupt: true }
+    }
+    try {
+      const record = JSON.parse(raw)
+      if (!record || typeof record !== 'object' || record.requestId !== requestId) {
+        return { requestId, corrupt: true }
+      }
+      return record
     } catch {
-      return null
+      return { requestId, corrupt: true }
     }
   }
 
