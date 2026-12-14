@@ -337,23 +337,335 @@ export function createDshRemote(rpc) {
   })
 }
 
-function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
-  const readMode = () => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
-  const mode = createStaticObservable(readMode())
-  let observer = null
-  if (doc?.body && typeof globalThis.MutationObserver === 'function') {
-    observer = new globalThis.MutationObserver(() => { mode.set(readMode()) })
-    observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+// The official theme runtime's font ranges, so a plugin writing a size lands in the same
+// band the Appearance settings accept.
+const THEME_FONT_SPECS = Object.freeze({
+  text: { min: 10, max: 22, default: 14, variable: '--dsh-content-font-size' },
+  code: { min: 10, max: 16, default: 11, variable: '--dsh-code-font-size' },
+  terminal: { min: 10, max: 20, default: 13, variable: '--dsh-terminal-font-size' },
+})
+const THEME_TOKEN_NAME = /^--[A-Za-z0-9_-]+$/
+const THEME_COLOR_SCHEMES = ['light', 'dark']
+const EMPTY_TOKENS = Object.freeze({})
+
+const themeColorSchemeOf = (value) => (value === 'dark' ? 'dark' : 'light')
+
+// Validate an override layer the way the official runtime does: a bare string goes
+// illegible in the other palette, so every token needs both values.
+function validateThemeOverrides(source, tokens) {
+  if (tokens === null || typeof tokens !== 'object' || Array.isArray(tokens)) {
+    throw new TypeError(`theme.overrideTokens("${source}", tokens) needs an object of { light, dark } values`)
   }
-  return {
-    service: {
+  const validated = {}
+  for (const [name, value] of Object.entries(tokens)) {
+    if (!THEME_TOKEN_NAME.test(name)) {
+      throw new TypeError(`theme.overrideTokens("${source}"): ${JSON.stringify(name)} is not a CSS custom property name`)
+    }
+    if (typeof value === 'string') {
+      throw new TypeError(`theme override "${name}" from "${source}" is a bare string — pass { light: ${JSON.stringify(value)}, dark: ${JSON.stringify(value)} } so it stays legible in both palettes`)
+    }
+    if (value === null || typeof value !== 'object' || typeof value.light !== 'string' || typeof value.dark !== 'string') {
+      throw new TypeError(`theme override "${name}" from "${source}" must map to a { light, dark } pair of strings`)
+    }
+    validated[name] = Object.freeze({ light: value.light, dark: value.dark })
+  }
+  return Object.freeze(validated)
+}
+
+/**
+ * The `ctx.theme` a third-party DSH Web plugin expects: the `ThemeRuntime` contract of
+ * `@deepseek-ai/dsh-client-ui-theme` over DS Bot's `body[data-ds-dark-theme]` palette
+ * switch. One bridge serves every plugin of a loader, so their themes and override
+ * layers stack; each plugin's registrations, layers and listeners are released when its
+ * context goes away, and the bridge itself is released with the loader.
+ */
+function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
+  const readDark = () => Boolean(doc?.body?.hasAttribute?.('data-ds-dark-theme'))
+  const domScheme = () => (readDark() ? 'dark' : 'light')
+  const mode = createStaticObservable(domScheme())
+  const builtIns = Object.freeze([
+    Object.freeze({ id: 'light', colorScheme: 'light', tokens: EMPTY_TOKENS }),
+    Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: EMPTY_TOKENS }),
+  ])
+  const fonts = {
+    sizes: { text: THEME_FONT_SPECS.text.default, code: THEME_FONT_SPECS.code.default, terminal: THEME_FONT_SPECS.terminal.default },
+    families: { text: '', code: '', terminal: '' },
+  }
+  /** @type {{definition: object, ownerId: string}[]} */
+  const registered = []
+  /** @type {Map<string, {seq: number, tokens: object, ownerId: string}>} */
+  const overrides = new Map()
+  /** @type {Map<string, Set<Function>>} */
+  const ownerWatchers = new Map()
+  const facades = new Map()
+  const domTokens = new Set()
+  let overrideSeq = 0
+  let revision = 0
+  let snapshot = null
+  let disposed = false
+
+  const themeById = id => registered.find(entry => entry.definition.id === id)?.definition
+  const declardPreference = () => {
+    const raw = doc?.documentElement?.dataset?.dsThemeSource
+    if (typeof raw !== 'string' || raw === '' || raw === 'system') return 'system'
+    if (THEME_COLOR_SCHEMES.includes(raw)) return raw
+    return themeById(raw) === undefined ? 'system' : raw
+  }
+  let preference = declardPreference()
+
+  const activeDefinition = () => {
+    const theme = themeById(preference)
+    if (theme !== undefined) return theme
+    const scheme = preference === 'light' || preference === 'dark' ? preference : domScheme()
+    return builtIns.find(entry => entry.id === scheme) ?? builtIns[0]
+  }
+  const activeScheme = () => (preference === 'system' ? domScheme() : activeDefinition().colorScheme)
+  const foldedTokens = (definition, scheme) => {
+    const tokens = { ...(definition?.tokens ?? {}) }
+    for (const layer of [...overrides.values()].sort((left, right) => left.seq - right.seq)) {
+      for (const [name, value] of Object.entries(layer.tokens)) tokens[name] = value[scheme]
+    }
+    return Object.freeze(tokens)
+  }
+  // Only the variables this bridge wrote are removed again: DS Bot's own inline styles
+  // stay exactly as it set them.
+  const applyDomTokens = (tokens) => {
+    const style = doc?.body?.style
+    if (style === undefined || style === null || typeof style.setProperty !== 'function') return
+    for (const name of [...domTokens]) {
+      if (Object.hasOwn(tokens, name)) continue
+      style.removeProperty?.(name)
+      domTokens.delete(name)
+    }
+    for (const [name, value] of Object.entries(tokens)) {
+      style.setProperty(name, value)
+      domTokens.add(name)
+    }
+  }
+  const buildSnapshot = () => {
+    const scheme = activeScheme()
+    const definition = activeDefinition()
+    return Object.freeze({
+      preference,
+      fontSizes: Object.freeze({ ...fonts.sizes }),
+      fontFamilies: Object.freeze({ ...fonts.families }),
+      active: Object.freeze({ id: definition.id, colorScheme: scheme, tokens: foldedTokens(definition, scheme) }),
+      themes: Object.freeze([...builtIns, ...registered.map(entry => entry.definition)]),
+      revision,
+    })
+  }
+  const publish = () => {
+    if (disposed) return
+    revision += 1
+    snapshot = buildSnapshot()
+    mode.set(snapshot.active.colorScheme)
+    applyDomTokens(snapshot.active.tokens)
+    for (const listeners of [...ownerWatchers.values()]) {
+      for (const listener of [...listeners]) {
+        try { listener(snapshot) } catch { /* a plugin listener cannot break the others */ }
+      }
+    }
+  }
+
+  const ensureAlive = () => {
+    if (disposed) throw new Error('dsh-bridge: the theme bridge was disposed')
+  }
+  const removeThemeEntry = (entry) => {
+    const at = registered.indexOf(entry)
+    if (at < 0) return false
+    registered.splice(at, 1)
+    if (preference === entry.definition.id) preference = 'system'
+    return true
+  }
+  const register = (definition, ownerId) => {
+    ensureAlive()
+    if (definition === null || typeof definition !== 'object' || Array.isArray(definition)) {
+      throw new TypeError('theme.register(definition) needs an object with an id and a colorScheme')
+    }
+    const id = typeof definition.id === 'string' ? definition.id.trim() : ''
+    if (id === '') throw new TypeError('theme.register(definition.id) must be a non-empty string')
+    if (id === 'system') throw new Error('theme.register: "system" is a preference, not a theme id')
+    if (builtIns.some(theme => theme.id === id) || themeById(id) !== undefined) {
+      throw new Error(`theme.register: "${id}" is already registered`)
+    }
+    if (!THEME_COLOR_SCHEMES.includes(definition.colorScheme)) {
+      throw new TypeError(`theme.register("${id}"): colorScheme must be light or dark`)
+    }
+    const tokens = {}
+    for (const [name, value] of Object.entries(definition.tokens ?? {})) {
+      if (!THEME_TOKEN_NAME.test(name)) throw new TypeError(`theme.register("${id}"): ${JSON.stringify(name)} is not a CSS custom property name`)
+      if (typeof value !== 'string') throw new TypeError(`theme.register("${id}"): token "${name}" must be a string value`)
+      tokens[name] = value
+    }
+    const entry = { definition: Object.freeze({ ...definition, id, tokens: Object.freeze(tokens), ...(definition.icons === undefined ? {} : { icons: Object.freeze({ ...definition.icons }) }) }), ownerId }
+    registered.push(entry)
+    publish()
+    let live = true
+    return () => {
+      if (!live) return
+      live = false
+      if (removeThemeEntry(entry)) publish()
+    }
+  }
+  const setTheme = (id) => {
+    ensureAlive()
+    if (typeof id !== 'string' || id === '') throw new TypeError('theme.setTheme(id) needs a theme id')
+    if (id !== 'system' && !THEME_COLOR_SCHEMES.includes(id) && themeById(id) === undefined) {
+      throw new Error(`theme.setTheme: "${id}" is not a registered theme`)
+    }
+    if (preference === id) return
+    preference = id
+    publish()
+  }
+  const overrideTokens = (source, tokens, ownerId) => {
+    ensureAlive()
+    const name = typeof source === 'string' ? source.trim() : ''
+    if (name === '') throw new TypeError('theme.overrideTokens(source, tokens) needs a source name')
+    const entry = { seq: ++overrideSeq, tokens: validateThemeOverrides(name, tokens), ownerId }
+    // A later call for the same source replaces the layer and moves it to the top.
+    overrides.set(name, entry)
+    publish()
+    let live = true
+    return () => {
+      if (!live) return
+      live = false
+      // A replaced layer's disposer is a no-op: the newer layer owns the source now.
+      if (overrides.get(name) !== entry) return
+      overrides.delete(name)
+      publish()
+    }
+  }
+  const setFontSize = (role, px) => {
+    ensureAlive()
+    const spec = THEME_FONT_SPECS[role]
+    if (spec === undefined) throw new TypeError(`theme.setFontSize: role must be one of ${Object.keys(THEME_FONT_SPECS).join(', ')}`)
+    if (!Number.isInteger(px) || px < spec.min || px > spec.max) {
+      throw new RangeError(`theme.setFontSize("${role}"): ${px} px is outside ${spec.min}..${spec.max}`)
+    }
+    if (fonts.sizes[role] === px) return
+    fonts.sizes[role] = px
+    publish()
+  }
+  const setFontFamily = (role, value) => {
+    ensureAlive()
+    if (THEME_FONT_SPECS[role] === undefined) throw new TypeError(`theme.setFontFamily: role must be one of ${Object.keys(THEME_FONT_SPECS).join(', ')}`)
+    if (typeof value !== 'string') throw new TypeError('theme.setFontFamily(role, value) needs a comma-separated string')
+    const next = value.trim()
+    if (fonts.families[role] === next) return
+    fonts.families[role] = next
+    publish()
+  }
+  const exportInspectTokens = () => {
+    const tokens = new Map()
+    const describe = name => ({
+      name,
+      description: `alias token ${name} overridable with { light, dark } values`,
+      valueType: 'color',
+      requiresLightAndDark: true,
+      cssVariable: name,
+    })
+    for (const definition of [...builtIns, ...registered.map(entry => entry.definition)]) {
+      for (const name of Object.keys(definition.tokens ?? {})) tokens.set(name, describe(name))
+    }
+    for (const layer of overrides.values()) for (const name of Object.keys(layer.tokens)) tokens.set(name, describe(name))
+    return [...tokens.values()].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+  }
+  const watch = (ownerId, listener) => {
+    let listeners = ownerWatchers.get(ownerId)
+    if (listeners === undefined) {
+      listeners = new Set()
+      ownerWatchers.set(ownerId, listeners)
+    }
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size === 0) ownerWatchers.delete(ownerId)
+    }
+  }
+  // Everything one plugin created goes away with its context, and nothing else does.
+  const releaseOwner = (ownerId) => {
+    if (disposed) return
+    const watchers = ownerWatchers.get(ownerId)
+    ownerWatchers.delete(ownerId)
+    watchers?.clear()
+    facades.delete(ownerId)
+    let changed = false
+    for (const entry of [...registered]) {
+      if (entry.ownerId !== ownerId) continue
+      if (removeThemeEntry(entry)) changed = true
+    }
+    for (const [source, layer] of [...overrides]) {
+      if (layer.ownerId !== ownerId) continue
+      overrides.delete(source)
+      changed = true
+    }
+    if (changed) publish()
+  }
+  const forOwner = (ownerId) => {
+    const cached = facades.get(ownerId)
+    if (cached !== undefined) return cached
+    const service = {
       mode,
       getSnapshot: mode.getSnapshot,
       subscribe: mode.subscribe,
-    },
+      getTheme: () => snapshot,
+      register: definition => register(definition, ownerId),
+      setTheme,
+      overrideTokens: (source, tokens) => overrideTokens(source, tokens, ownerId),
+      setFontSize,
+      setFontFamily,
+      exportInspectTokens,
+    }
+    facades.set(ownerId, service)
+    return service
+  }
+
+  snapshot = buildSnapshot()
+
+  let observer = null
+  if (doc?.body && typeof globalThis.MutationObserver === 'function') {
+    observer = new globalThis.MutationObserver(() => {
+      if (disposed) return
+      const scheme = domScheme()
+      if (preference === 'system') {
+        if (snapshot?.active.colorScheme !== scheme) publish()
+        return
+      }
+      if (preference === scheme) {
+        // Already the palette the desktop switched to: only the override layer repaints.
+        publish()
+        return
+      }
+      // An external light/dark switch wins over a stale fixed preference; a registered
+      // theme keeps its own scheme and only repaints.
+      if (preference === 'light' || preference === 'dark') {
+        preference = scheme
+        publish()
+        return
+      }
+      publish()
+    })
+    observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+  }
+
+  return {
+    forOwner,
+    watch,
+    releaseOwner,
     dispose() {
+      if (disposed) return
+      disposed = true
       observer?.disconnect()
       observer = null
+      const style = doc?.body?.style
+      if (style !== undefined && style !== null && typeof style.removeProperty === 'function') {
+        for (const name of domTokens) style.removeProperty(name)
+      }
+      domTokens.clear()
+      ownerWatchers.clear()
+      registered.length = 0
+      overrides.clear()
+      facades.clear()
     },
   }
 }
@@ -548,6 +860,11 @@ export function createDshClientLoader({
     removeOwnedPluginStyles(normalized)
   }
 
+  // One theme registry per loader: every plugin context shares the same themes and
+  // override layers, while each releases only what it registered when its context goes.
+  let sharedThemeBridge = null
+  const themeBridgeOf = () => (sharedThemeBridge ??= createThemeBridge())
+
   const createDshContext = (ctx, runtime, ownerId) => {
     const rpc = createDshConnectionRpc(fetchImpl)
     const connectionState = createStaticObservable('connected')
@@ -557,8 +874,8 @@ export function createDshClientLoader({
       on: () => () => {},
     }
     const remote = createDshRemote(rpc)
-    const themeBridge = createThemeBridge()
-    ctx.effect(() => () => themeBridge.dispose())
+    const themeBridge = themeBridgeOf()
+    ctx.effect(() => () => themeBridge.releaseOwner(ownerId))
 
     const locale = getAppLocale()
     const eventBus = new Map()
@@ -567,7 +884,7 @@ export function createDshClientLoader({
       ['locale', locale],
       ['connection', connection],
       ['remote', remote],
-      ['theme', themeBridge.service],
+      ['theme', themeBridge.forOwner(ownerId)],
     ])
 
     const fallbackLayout = {
@@ -611,7 +928,7 @@ export function createDshClientLoader({
       locale,
       connection,
       remote,
-      theme: themeBridge.service,
+      theme: themeBridge.forOwner(ownerId),
       get layout() { return resolveLayout() },
       logger,
       get: resolveService,
@@ -686,6 +1003,10 @@ export function createDshClientLoader({
       },
     }
 
+    // A palette switch reaches this plugin only while its context lives.
+    const unwatchTheme = themeBridge.watch(ownerId, next => dshCtx.emit('theme/change', next))
+    ctx.effect(() => () => unwatchTheme())
+
     return dshCtx
   }
 
@@ -725,6 +1046,10 @@ export function createDshClientLoader({
     loadDshClientPlugin,
     invalidate,
     installGlobalLoader,
+    dispose() {
+      sharedThemeBridge?.dispose()
+      sharedThemeBridge = null
+    },
   }
 }
 
