@@ -403,6 +403,27 @@ test('in the Desktop profile open_browser is the last tool and read_browser read
   assert.match(await opening, /Opened http:\/\/localhost:5173\/demo in your browser panel/)
 })
 
+test('read_browser with a connected desktop window but no readable page does not claim the panel is missing', async (t) => {
+  const { call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
+  t.after(stop)
+  await call('state')
+  const read = args => rt.teamTools.find(d => d.name === 'read_browser').execute(args, { agent: { id: 'b2' } })
+  // No window connected at all: the panel only exists in the desktop apps.
+  const absent = await read({})
+  assert.match(absent, /browser panel is not open/)
+  assert.match(absent, /exists only in the desktop apps/)
+  // A desktop window is connected and polling, but Writer has no readable page: the
+  // answer must not send the user hunting for a panel that is already there.
+  const poll = call('browser-wait', { clientId: 'w-no-page', open: {} })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const connected = await read({})
+  assert.doesNotMatch(connected, /browser panel is not open/)
+  assert.doesNotMatch(connected, /exists only in the desktop apps/)
+  assert.match(connected, /open_browser/)
+  await stop()
+  await poll
+})
+
 test('browser takeover and give-back are user-only and publish hold state', async t => {
   const previous = process.env.DS_BOT_APP
   process.env.DS_BOT_APP = '1'

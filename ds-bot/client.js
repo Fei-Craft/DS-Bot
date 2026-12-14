@@ -38687,6 +38687,17 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       previewing.delete(tabId);
     }
   }
+  const consumePending = (entry) => {
+    if (!entry.ready || !entry.pending) return;
+    if (views.get(entry.tabId) !== entry) {
+      entry.pending = void 0;
+      return;
+    }
+    const url = entry.pending;
+    entry.pending = void 0;
+    void entry.element.loadURL(url).catch(() => {
+    });
+  };
   const observe = (entry, extra) => {
     const { element } = entry;
     if (!entry.ready) return;
@@ -38705,7 +38716,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   async function create(tabId) {
     const botId = owner.get(tabId);
     const guest = await makeGuest({ bridge: bridge3, document: doc, botId, tabId });
-    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url;
+    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url || void 0;
     const reservation = guest.appView ? void 0 : await bridge3.acquire(`bot:${botId}`);
     if (disposed) {
       if (reservation) await bridge3.release(reservation.lease).catch(() => {
@@ -38736,12 +38747,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     element.addEventListener("dom-ready", () => {
       entry.ready = true;
       observe(entry);
-      if (entry.pending) {
-        const url = entry.pending;
-        entry.pending = void 0;
-        void element.loadURL(url).catch(() => {
-        });
-      }
+      consumePending(entry);
     }, { signal });
     for (const name of ["did-navigate", "did-navigate-in-page", "did-start-loading", "did-stop-loading", "page-title-updated"]) {
       element.addEventListener(name, () => observe(entry), { signal });
@@ -38918,6 +38924,12 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     entry.usedAt = Date.now();
     place(entry);
   }
+  const NAV_SETTLE_MS = 8e3;
+  const isAbortedNavError = (error) => {
+    if (!error || typeof error !== "object") return false;
+    if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
+    return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
+  };
   async function navigate(tabId, input) {
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
@@ -38926,11 +38938,42 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     }
     const entry = await open(tabId);
     if (entry === void 0) return false;
+    const seq = entry.navSeq = (entry.navSeq ?? 0) + 1;
     publish2(tabId, { url, loading: true, error: null });
     persist(owner.get(tabId));
-    if (!entry.ready) entry.pending = url;
-    else void entry.element.loadURL(url).catch(() => {
+    if (entry.appView) {
+      const nav = Promise.resolve().then(() => entry.element.loadURL(url)).then((result) => {
+        if (result === false) {
+          if (views.get(tabId) === entry && entry.navSeq === seq) {
+            publish2(tabId, { loading: false, error: "Could not open that page." });
+          }
+          return false;
+        }
+        return true;
+      }, (error) => {
+        if (isAbortedNavError(error)) return true;
+        const message = error instanceof Error && error.message ? error.message : String(error || "Could not open that page.");
+        if (views.get(tabId) === entry && entry.navSeq === seq) {
+          publish2(tabId, { loading: false, error: message });
+        }
+        return false;
+      });
+      let timer3;
+      try {
+        return await Promise.race([
+          nav,
+          new Promise((resolve2) => {
+            timer3 = setTimeout(() => resolve2(true), NAV_SETTLE_MS);
+            timer3.unref?.();
+          })
+        ]);
+      } finally {
+        clearTimeout(timer3);
+      }
+    }
+    if (entry.ready) void entry.element.loadURL(url).catch(() => {
     });
+    else entry.pending = url;
     return true;
   }
   async function forget(botId) {
@@ -39098,8 +39141,9 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
         try {
           if (wantOpen) {
             const opened = await browsers.openUrl?.(botId, url);
-            if (opened !== true) throw new Error("This Bot has no browser panel here.");
-            return { id, ok: true, opened: true };
+            if (opened === true || opened?.ok === true) return { id, ok: true, opened: true };
+            const message = typeof opened?.error === "string" && opened.error.trim() !== "" ? opened.error.trim() : "This Bot has no browser panel here.";
+            throw new Error(message);
           }
           const result = { id, ok: true, page: await browsers.read(botId) };
           browsers.noteRead(botId);
@@ -39148,13 +39192,17 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
       stopBackoff = void 0;
     }
   };
-  const offPages = browsers.pages.subscribe(() => {
+  const reReport = () => {
     if (JSON.stringify(browsers.openPages()) !== reported) poll?.abort();
+  };
+  const offPages = browsers.pages.subscribe(reReport);
+  const offTabs = browsers.tabs?.subscribe?.(reReport) ?? (() => {
   });
   void loop2();
   return () => {
     stopped = true;
     offPages();
+    offTabs();
     poll?.abort();
     stopBackoff?.();
   };
@@ -40345,25 +40393,7 @@ function createBrowserController({
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
       // `open_browser` (host) and a clicked local-preview link both land here: a fresh
       // tab for that Bot, in its own strip, and the right panel switches to the browser.
-      browserOpenUrl: (botId, url) => {
-        const inst = ensureBrowsers();
-        if (!inst || typeof botId !== "string" || botId === "") return false;
-        const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
-        if (!target) return false;
-        inst.ensureTabs(target.ownerId);
-        const tabId = inst.openTab(target.ownerId, url);
-        if (!tabId) return false;
-        ui.set((state) => ({
-          ...state,
-          inbox: false,
-          details: target.detailsId,
-          view: "browser",
-          renaming: false,
-          tab: null,
-          panelYield: yieldBrowser(state)
-        }));
-        return true;
-      },
+      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then((result) => result.ok),
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -40405,6 +40435,46 @@ function createBrowserController({
       } : null
     });
   }
+  async function openBrowserUrlResult(botId, url) {
+    const inst = ensureBrowsers();
+    if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
+    const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
+    if (!target) return { ok: false, error: "This Bot has no browser panel here." };
+    const resolved = browserAddress(url);
+    if (resolved === null || blockedAddress(resolved)) {
+      return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
+    }
+    inst.ensureTabs(target.ownerId);
+    const prevActive = inst.tabs.getSnapshot()[target.ownerId]?.active ?? null;
+    const tabId = inst.openTab(target.ownerId);
+    if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+    let opened = false;
+    let navError;
+    try {
+      opened = await inst.navigate(tabId, resolved) === true;
+      if (!opened) navError = inst.pages.getSnapshot()[tabId]?.error;
+    } catch (error) {
+      navError = error instanceof Error ? error.message : String(error);
+    }
+    if (!opened) {
+      await inst.closeTab(target.ownerId, tabId).catch(() => {
+      });
+      if (prevActive && inst.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
+        inst.activate(target.ownerId, prevActive);
+      }
+      return { ok: false, error: navError || "Could not open that page." };
+    }
+    ui.set((state) => ({
+      ...state,
+      inbox: false,
+      details: target.detailsId,
+      view: "browser",
+      renaming: false,
+      tab: null,
+      panelYield: yieldBrowser(state)
+    }));
+    return { ok: true };
+  }
   const start = () => {
     if (!hasBrowser) return () => {
     };
@@ -40418,7 +40488,7 @@ function createBrowserController({
       const snapshot = roster.getSnapshot();
       if (!snapshot.ready) return;
       const on2 = snapshot.browser === true;
-      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: (botId, url) => actions.browserOpenUrl(botId, url) }, post: call2 });
+      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: openBrowserUrlResult }, post: call2 });
       if (!on2 && stopReads) {
         stopReads();
         stopReads = null;
