@@ -2,6 +2,7 @@ import { createElement as h, useMemo, useState } from 'react'
 import { t } from './i18n.js'
 import { sliceMentionRefs } from '../shared/mentions.js'
 import { visibleCharCount } from '../shared/text-count.js'
+import { isDeepViewFenceLanguage, isDeepViewHtmlFenceLanguage } from '../deep-view/fence-languages.js'
 
 // A message past FOLD_AT shows folded: its first lines, then "Show all". A Bot's reply in
 // its own chat is what the user reads, so it folds only past FOLD_HUGE, where rendering
@@ -12,7 +13,13 @@ const ALWAYS = { chars: -1, lines: 0 }
 const PREVIEW_LINES = 10
 const PREVIEW_CHARS = 600
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
-const UI_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*dsh-ui(?:[ \t]|$)/i
+// A fence opener and the first info-string token, which is the language.
+const FENCE_OPEN_INFO = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)/
+// The fences the chat renders as a card (Deep View) rather than as code: `dsh-ui` and the
+// languages the Deep View renderer accepts, so a finished card is never folded into one.
+const CARD_FENCE = language => language === 'dsh-ui'
+  || isDeepViewHtmlFenceLanguage(language)
+  || isDeepViewFenceLanguage(language)
 // A closing fence is bare: a marker line carrying an info string (` ```js `) inside
 // an open block is content, never a close.
 const CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/
@@ -26,18 +33,21 @@ const closes = (line, open) => {
 // rendered card into a truncated JSON block in group chats. Unclosed/streaming/truncated
 // blocks still fold normally.
 function hasCompleteUiFence(text) {
-  if (typeof text !== 'string' || !text.includes('dsh-ui')) return false
-  const lines = text.split('\n')
+  if (typeof text !== 'string' || !/dsh-ui|deep[-_\s]*(?:ui|view)/i.test(text)) return false
+  // CRLF messages fold the same as LF ones.
+  const lines = text.split(/\r?\n/)
   let open = null
   let isUi = false
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
     if (open === null) {
-      const uiMatch = UI_FENCE_OPEN.exec(line)
-      if (uiMatch) { open = uiMatch[1]; isUi = true; continue }
-      const anyMatch = FENCE.exec(line)
-      if (anyMatch) { open = anyMatch[1]; isUi = false }
+      const opened = FENCE_OPEN_INFO.exec(line)
+      if (opened) {
+        open = opened[1]
+        isUi = CARD_FENCE((opened[2] ?? '').toLowerCase())
+      }
     } else if (closes(line, open)) {
+      // A card fence nested in an outer code fence is content, not a card.
       if (isUi) return true
       open = null
       isUi = false

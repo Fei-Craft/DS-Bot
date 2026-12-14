@@ -76324,30 +76324,25 @@ var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
 var FENCE = /^ {0,3}(`{3,}|~{3,})/;
-var UI_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*dsh-ui(?:[ \t]|$)/i;
+var FENCE_OPEN_INFO = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)/;
+var CARD_FENCE = (language2) => language2 === "dsh-ui" || isDeepViewHtmlFenceLanguage(language2) || isDeepViewFenceLanguage(language2);
 var CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
 var closes = (line, open) => {
   const marker = CLOSE.exec(line)?.[1];
   return marker !== void 0 && marker[0] === open[0] && marker.length >= open.length;
 };
 function hasCompleteUiFence(text) {
-  if (typeof text !== "string" || !text.includes("dsh-ui")) return false;
-  const lines = text.split("\n");
+  if (typeof text !== "string" || !/dsh-ui|deep[-_\s]*(?:ui|view)/i.test(text)) return false;
+  const lines = text.split(/\r?\n/);
   let open = null;
   let isUi = false;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (open === null) {
-      const uiMatch = UI_FENCE_OPEN.exec(line);
-      if (uiMatch) {
-        open = uiMatch[1];
-        isUi = true;
-        continue;
-      }
-      const anyMatch = FENCE.exec(line);
-      if (anyMatch) {
-        open = anyMatch[1];
-        isUi = false;
+      const opened = FENCE_OPEN_INFO.exec(line);
+      if (opened) {
+        open = opened[1];
+        isUi = CARD_FENCE((opened[2] ?? "").toLowerCase());
       }
     } else if (closes(line, open)) {
       if (isUi) return true;
