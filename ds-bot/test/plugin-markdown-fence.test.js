@@ -21,6 +21,8 @@ const bundled = await build({
       "export { rememberSession, sessionKey } from './src/client/side-file-registry.js'",
       "export { MarkdownText } from './src/client/dsh-primitives.js'",
       "export { installPluginFenceHost, PluginMarkdownFenceOutlet, resolveFenceLayers } from './src/client/plugin-markdown-fence.js'",
+      "export { registerHostNodeSync } from './src/client/chat-room.js'",
+      "export { syncDshAncestors } from './src/client/adapter-dsh.js'",
       "export { FOLD_AT, FOLD_HUGE, useFold } from './src/client/fold.js'",
     ].join('\n'),
     resolveDir: root,
@@ -1985,14 +1987,16 @@ test('P1-7: exposes session/global standard props safely from host ctx and follo
   }
 })
 
-test('P2: tapTools excludes [data-slot="conversation.chat.markdown.fence"], ThinkingRow/EarlierUser/ReadingBody forward sessionId, and injectCache is bounded + cleared on dispose', () => {
+test('P2: tapTools syncs host ancestors and excludes [data-bt-slot="conversation.chat.markdown.fence"], ThinkingRow/EarlierUser/ReadingBody forward sessionId, and injectCache is bounded + cleared on dispose', () => {
   const env = loadPluginSandbox({
     withDelegate: true,
     matchMedia: query => ({ matches: query === '(hover: none)', addEventListener() {}, removeEventListener() {} }),
   })
   const h = env.react.createElement
   try {
-    // 1) P2-1: Bubble tapTools ignores clicks inside [data-slot="conversation.chat.markdown.fence"] (Tier 0 native DSH ChatView fence seat)
+    // 1) P2-1: Bubble tapTools mirrors Tier 0 native DSH [data-slot="conversation.chat.markdown.fence"]
+    //    via syncHostAncestors -> [data-bt-slot="conversation.chat.markdown.fence"] without referencing
+    //    DSH-private data-slot selectors in desktop-loaded cells.js.
     const bubbleProps = {
       texts: ['Hello touch world'],
       roster: sampleRoster,
@@ -2005,18 +2009,47 @@ test('P2: tapTools excludes [data-slot="conversation.chat.markdown.fence"], Thin
     const msgRow = findAll(bubbleTree, n => n.type === 'div' && n.props?.className === 'bt-msg')[0]
     assert.ok(msgRow && typeof msgRow.props.onClick === 'function')
 
-    let checkedSelector = ''
-    const slotTarget = Object.assign(new env.Element(), {
-      closest(sel) {
-        checkedSelector = sel
-        return sel.includes('[data-slot="conversation.chat.markdown.fence"]') ? {} : null
-      },
-    })
-    msgRow.props.onClick({ target: slotTarget })
-    assert.match(checkedSelector, /\[data-slot="conversation\.chat\.markdown\.fence"\]/)
-    const afterSlotTap = env.renderNode(h(env.exports.Bubbles, bubbleProps))
-    const toolsAfterSlotTap = findAll(afterSlotTap, n => n.type === 'div' && n.props?.className === 'bt-tools')[0]
-    assert.equal(toolsAfterSlotTap.props['data-open'], undefined, 'tapping inside Tier 0 DSH fence slot must NOT open message tools')
+    const unregisterSync = env.exports.registerHostNodeSync(env.exports.syncDshAncestors)
+    try {
+      const slotAttrs = new Map([['data-slot', MARKDOWN_FENCE_SLOT]])
+      const slotHost = Object.assign(new env.Element(), {
+        nodeType: 1,
+        parentElement: null,
+        hasAttribute: name => slotAttrs.has(name),
+        getAttribute: name => (slotAttrs.has(name) ? slotAttrs.get(name) : null),
+        setAttribute: (name, value) => { slotAttrs.set(name, String(value)) },
+        removeAttribute: name => { slotAttrs.delete(name) },
+        matches: () => false,
+        querySelector: () => null,
+      })
+      let checkedSelector = ''
+      const slotTarget = Object.assign(new env.Element(), {
+        nodeType: 1,
+        parentElement: slotHost,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        setAttribute() {},
+        removeAttribute() {},
+        matches: () => false,
+        querySelector: () => null,
+        closest(sel) {
+          checkedSelector = sel
+          return sel.includes('[data-bt-slot="conversation.chat.markdown.fence"]')
+            && slotAttrs.get('data-bt-slot') === MARKDOWN_FENCE_SLOT
+            ? slotHost
+            : null
+        },
+      })
+      msgRow.props.onClick({ target: slotTarget })
+      assert.equal(slotAttrs.get('data-bt-slot'), MARKDOWN_FENCE_SLOT, 'syncHostAncestors must mirror data-slot to data-bt-slot before closest()')
+      assert.match(checkedSelector, /\[data-bt-slot="conversation\.chat\.markdown\.fence"\]/)
+      assert.doesNotMatch(checkedSelector, /\[data-slot=/)
+      const afterSlotTap = env.renderNode(h(env.exports.Bubbles, bubbleProps))
+      const toolsAfterSlotTap = findAll(afterSlotTap, n => n.type === 'div' && n.props?.className === 'bt-tools')[0]
+      assert.equal(toolsAfterSlotTap.props['data-open'], undefined, 'tapping inside Tier 0 DSH fence slot must NOT open message tools')
+    } finally {
+      unregisterSync()
+    }
 
     const proseTarget = Object.assign(new env.Element(), { closest: () => null })
     msgRow.props.onClick({ target: proseTarget })

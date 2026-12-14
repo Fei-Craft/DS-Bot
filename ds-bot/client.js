@@ -79864,7 +79864,11 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
   const [toolsOpen, setToolsOpen] = (0, import_react64.useState)(false);
   useDismiss(toolsOpen, () => setToolsOpen(false), [row]);
   const tapTools = (event) => {
-    if (!noHover() || event.target instanceof Element && event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link],.dsb-fence-seat,[data-fence-lang],[data-slot="conversation.chat.markdown.fence"]')) return;
+    if (!noHover()) return;
+    if (event.target instanceof Element) {
+      syncHostAncestors(event.target);
+      if (event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link],.dsb-fence-seat,[data-fence-lang],[data-bt-slot="conversation.chat.markdown.fence"]')) return;
+    }
     setToolsOpen((value) => !value);
   };
   const bubble = (0, import_react64.useRef)(null);
