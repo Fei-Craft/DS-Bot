@@ -88,3 +88,26 @@ test('a workbench width that is not a size leaves the column alone', async () =>
     chatRoom.setLeft(null)
   })
 })
+
+test('a released temporary column margin is removed, not frozen at the workbench width', async () => {
+  await withDom(({ chatRoom, document }) => {
+    const column = document.querySelector('main.x_centerCol')
+    chatRoom.setLeft(280)
+    chatRoom.setWorkbenchLeft(720)
+    // The column's own animation writes its margin inline while it glides.
+    chatRoom.setColumnLeft(column, 280)
+    assert.equal(column.style.getPropertyValue('margin-left'), '1000px')
+    // clearInline() releases it: the property goes away so the shared rule shows through.
+    chatRoom.setColumnLeft(column, null)
+    assert.equal(column.style.getPropertyValue('margin-left'), '', 'a released inline margin must leave no value behind')
+    assert.equal(column.style.getPropertyValue('--bt-chat-left'), '')
+    // The panel then resizes: the shared rule moves, and nothing inline shadows it.
+    chatRoom.setWorkbenchLeft(600)
+    assert.equal(styleOf(document)().getPropertyValue('margin-left'), '880px')
+    assert.equal(column.style.getPropertyValue('margin-left'), '')
+    // Leaving the workbench drops the panel's share entirely.
+    chatRoom.setWorkbenchLeft(null)
+    assert.equal(styleOf(document)().getPropertyValue('margin-left'), '280px')
+    assert.equal(column.style.getPropertyValue('margin-left'), '')
+  })
+})

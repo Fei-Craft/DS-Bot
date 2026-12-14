@@ -21,6 +21,7 @@ function findAll(node, match, out = []) {
 async function withPanel(t) {
   const code = await loadClientBundle(`
     export { BotPanel } from './src/client/browser-pane.js'
+    export { registerSideApp } from './src/client/side-apps.js'
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -58,13 +59,20 @@ async function withPanel(t) {
     }
   })
   new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : harness.React))
+  // A plugin Side App stands in for the view: it is the renderer that receives the
+  // panel's actions, which is how text is handed to the conversation.
+  let handed = null
+  mod.exports.registerSideApp({
+    id: 'probe', label: 'Probe', width: { min: 280, initial: 320 },
+    render: props => { handed = props.actions; return { type: 'div', props: { className: 'probe' }, children: [] } },
+  })
   const roster = {
     bots: [{ id: 'b1', name: 'Scout' }], rooms: [],
     byId: { b1: { id: 'b1', name: 'Scout', parts: [] } }, roomsById: {},
     mainBotIds: ['b1'], exchangeTurns: {}, models: [], sideChats: {}, browser: false,
   }
   const actions = { closeOverlay() {}, closePanel() {}, setPanelView() {}, browserShow: () => Promise.resolve() }
-  const draw = mode => harness.render(harness.React.createElement(mod.exports.BotPanel, {
+  const draw = (mode, extra = {}, attachRefs) => harness.render(harness.React.createElement(mod.exports.BotPanel, {
     pane: { id: 'b1', view: 'details', renaming: false, tab: null, side: null },
     leaving: false, room: 1000, overlay: false, mode, roster, actions,
     useSessions: sel => sel({ ids: [], byId: {}, projectionsBySession: {} }),
@@ -75,8 +83,9 @@ async function withPanel(t) {
     useBrowserPages: sel => sel({}),
     useBrowserHolds: sel => sel({}),
     useComputer: sel => sel({}),
-  }))
-  return { harness, draw, left, center }
+    ...extra,
+  }), attachRefs)
+  return { harness, draw, left, center, handed: () => handed }
 }
 
 const panelOf = tree => findAll(tree, node => node.props?.className === 'bt-panel')[0]
@@ -120,4 +129,99 @@ test('the workbench hands its own sizes to the panel and the chat width it keeps
   // Switching to the sidebar drops the workbench's chat width again.
   const sidebar = panelOf(draw('sidebar'))
   assert.match(sidebar.props.style['--bt-panel-w'], /^\d+px$/)
+})
+
+// The workbench's divider sits between the panel (left) and the conversation (right):
+// dragging it right must hand the conversation less room, and dragging it left more.
+test('the workbench divider moves the conversation in the drag\'s direction', async (t) => {
+  const { draw } = await withPanel(t)
+  const panelStyle = new Map()
+  const panel = {
+    isConnected: true,
+    style: {
+      setProperty: (name, value) => panelStyle.set(name, value),
+      removeProperty: name => panelStyle.delete(name),
+      get width() { return '' }, set width(_) {},
+    },
+    getBoundingClientRect: () => ({ width: 520, left: 280, right: 800, top: 0, bottom: 900 }),
+  }
+  const listeners = new Map()
+  const grip = {
+    setPointerCapture() {}, releasePointerCapture() {},
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    removeEventListener: type => listeners.delete(type),
+  }
+  const wire = tree => {
+    const walk = node => {
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (!node || typeof node !== 'object') return
+      const ref = node.props?.ref
+      if (ref && typeof ref === 'object') {
+        if (node.props?.className === 'bt-panel') ref.current = panel
+        else if (node.props?.className === 'bt-panel-grip') ref.current = grip
+      }
+      walk(node.children ?? [])
+    }
+    walk(tree)
+  }
+  const drawn = []
+  const actions = { closeOverlay() {}, closePanel() {}, setPanelView() {}, draftInsert: (...args) => drawn.push(args) }
+  const render = () => draw('workbench', { actions }, wire)
+  let tree = render()
+  const gripNode = () => findAll(tree, node => node.props?.className === 'bt-panel-grip')[0]
+  const chatWidth = () => panelStyle.get('--bt-workbench-chat')
+
+  const start = (clientX) => {
+    tree = render()
+    gripNode().props.onPointerDown({
+      button: 0, pointerId: 1, clientX, preventDefault() {}, currentTarget: grip,
+    })
+  }
+  const move = (clientX) => listeners.get('pointermove')({ clientX })
+  const end = (clientX) => listeners.get('pointerup')({ type: 'pointerup', clientX })
+
+  // Chat starts at its default 440 px; 10 px to the right leaves it 430.
+  start(900)
+  move(910)
+  assert.equal(chatWidth(), '430px', 'dragging the divider right shrinks the conversation')
+  end(910)
+
+  // 50 px back to the left returns it to 480.
+  start(900)
+  move(850)
+  assert.equal(chatWidth(), '480px', 'dragging the divider left grows the conversation')
+  end(850)
+
+  // The 420–640 range still holds in both directions.
+  start(900)
+  move(1400)
+  assert.equal(chatWidth(), '420px', 'a long right drag stops at the minimum')
+  move(0)
+  assert.equal(chatWidth(), '640px', 'a long left drag stops at the maximum')
+  end(0)
+})
+
+// A panel that covers the conversation (a full screen, or the workbench and drawer when
+// the window is too narrow to sit beside it) must take the chat and the column out of
+// reach, and text handed to the chat must bring them back while keeping the draft.
+test('a covering panel blocks the conversation and hands it back on Add to chat', async (t) => {
+  const { draw, left, center, handed } = await withPanel(t)
+  const calls = []
+  const actions = { closeOverlay() {}, closePanel() {}, setPanelView() {}, draftInsert: (...args) => calls.push(args) }
+  const pane = { id: 'b1', view: 'probe', renaming: false, tab: null, side: null }
+  let tree = draw('workbench', { overlay: true, actions, pane })
+  assert.equal(panelOf(tree).props['data-overlay'], true)
+  assert.equal(left.inert, true, 'the left column is inert while a panel covers it')
+  assert.equal(center.inert, true, 'the conversation is inert while a panel covers it')
+
+  const holder = handed()
+  assert.ok(holder && typeof holder.draftInsert === 'function', 'a rendered view receives the panel actions')
+  holder.draftInsert('session-1', 'add this to the chat')
+  assert.deepEqual(calls.at(-1), ['session-1', 'add this to the chat'], 'the text still reaches the chat')
+
+  tree = draw('workbench', { overlay: true, actions, pane })
+  assert.equal(left.inert, false, 'the column is reachable again')
+  assert.equal(center.inert, false, 'the conversation is reachable again')
+  const after = panelOf(tree)
+  assert.ok(after.props['data-overlay'] !== true || after.props['data-mode'] === 'sidebar', 'the panel no longer covers the conversation')
 })
