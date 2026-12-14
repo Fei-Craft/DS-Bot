@@ -20,6 +20,7 @@ import {
   withdrawQueuedText,
 } from './composer-area.js'
 import { formatClassicFileMention } from './composer-menus.js'
+import { recordSentMessage, seedSentHistory } from './composer-history.js'
 import { reconcileFailedSends, revokeUrl } from './failed-send-bar.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { queueRowText } from './queue-dock.js'
@@ -400,6 +401,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   const clearPendingUsers = useCallback((freshUsers, initial) => {
     if (Array.isArray(freshUsers)) {
       const durableUsers = []
+      const initialTexts = initial === true ? [] : null
       for (const item of freshUsers) {
         if (!item) continue
         const itemRequestId = typeof item.requestId === 'string' && item.requestId.trim() !== ''
@@ -408,7 +410,17 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
         if (item.fromQueue !== true && hasRequestId(itemRequestId)) {
           lruSet(confirmedSendsRef.current, itemRequestId, true, MAX_CONFIRMED_SENDS)
         }
+        if (item.fromQueue !== true && activeChatKeyRef.current && typeof item.text === 'string') {
+          if (initialTexts !== null) {
+            initialTexts.push(item.text)
+          } else if (item.pendingAlreadyCleared !== true) {
+            recordSentMessage(activeChatKeyRef.current, item.text, { requestId: itemRequestId })
+          }
+        }
         if (item.fromQueue !== true && item.durable === true) durableUsers.push(item)
+      }
+      if (initialTexts !== null && activeChatKeyRef.current && initialTexts.length > 0) {
+        seedSentHistory(activeChatKeyRef.current, initialTexts)
       }
       if (activeChatKeyRef.current && durableUsers.length > 0) {
         reconcileFailedSends(activeChatKeyRef.current, durableUsers)

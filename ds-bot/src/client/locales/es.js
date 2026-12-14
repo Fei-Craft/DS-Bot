@@ -1,6 +1,12 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  'Computer script': 'Script del equipo',
+  'Inspect runtime': 'Inspeccionar entorno',
+  'Action schema': 'Esquema de acción',
+  'Mouse button': 'Botón del ratón',
+  'Copy summary': 'Copiar resumen',
+  'Conversation ID': 'ID de conversación',
   'Install Grok CLI': 'Instalar Grok CLI',
   'Downloading Grok CLI…': 'Descargando Grok CLI…',
   'Downloading Grok CLI… {percent}%': 'Descargando Grok CLI… {percent}%',

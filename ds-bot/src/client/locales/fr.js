@@ -1,6 +1,12 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  'Computer script': 'Script ordinateur',
+  'Inspect runtime': 'Inspecter le runtime',
+  'Action schema': 'Schéma d’action',
+  'Mouse button': 'Bouton de souris',
+  'Copy summary': 'Copier le résumé',
+  'Conversation ID': 'ID de la discussion',
   'Install Grok CLI': 'Installer Grok CLI',
   'Downloading Grok CLI…': 'Téléchargement de Grok CLI…',
   'Downloading Grok CLI… {percent}%': 'Téléchargement de Grok CLI… {percent}%',

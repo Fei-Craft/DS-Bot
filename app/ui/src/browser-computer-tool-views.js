@@ -78,6 +78,7 @@ const COMPUTER_ACTIONS = {
   getScreenSize: 'Screen size',
   get_screen_size: 'Screen size',
   getCapabilities: 'Capabilities',
+  getActionSchema: 'Action schema',
   listApps: 'List apps',
   list_apps: 'List apps',
   findApps: 'Find apps',
@@ -99,6 +100,7 @@ const COMPUTER_ACTIONS = {
   activate: 'Focus app',
   hover: 'Hover',
   mouseMove: 'Move pointer',
+  toggleMouse: 'Mouse button',
   invokeMenu: 'Invoke menu',
   invoke_menu: 'Invoke menu',
   invoke: 'Invoke',
@@ -367,6 +369,9 @@ function computerTargetDetail(toolName, method, args) {
   if (typeof params.menuPath === 'string' && params.menuPath !== '') return compact(params.menuPath, 48)
   if (Array.isArray(params.menuPath) && params.menuPath.length > 0) return compact(params.menuPath.join(' › '), 48)
   if (Number.isFinite(params.x) && Number.isFinite(params.y)) return `(${Math.round(params.x)}, ${Math.round(params.y)})`
+  if (typeof params.mouseButton === 'string' && params.mouseButton !== '') {
+    return [params.mouseButton, typeof params.direction === 'string' ? params.direction : ''].filter(Boolean).join(' ')
+  }
   if (typeof params.direction === 'string' && params.direction !== '') return params.direction
   if (method === 'getApp' && typeof params.selector === 'string') return params.selector
   return ''

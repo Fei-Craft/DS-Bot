@@ -34,6 +34,7 @@ import { composeQuotedMessage } from '../../../ds-bot/src/client/text-annotation
 import { ClassicControls, ContextMeter } from './classic-controls.js'
 import { ClassicSessionFeedbackDialog } from './classic-feedback.js'
 import { ComposerMenu, activeComposerTrigger, applyTriggerText, loadComposerMenus, resolveClassicCommand, useComposerMenusModule } from './composer-menus.js'
+import { getSentHistory, recordSentMessage, stepComposerHistory } from './composer-history.js'
 import { AgentComposerPlus, ComposerAttachments, ComposerQuotes } from './composer-rails.js'
 import { ImageLightbox } from './image-lightbox.js'
 import {
@@ -726,9 +727,12 @@ export const Composer = memo(function Composer({
   quotesRef.current = quotes
   const textRef = useRef(text)
   textRef.current = text
+  const historyCursorRef = useRef(-1)
+  useEffect(() => { historyCursorRef.current = -1 }, [chatKey])
   const noteTextEdit = useCallback(() => {
     draftEditSeqRef.current += 1
     textEditSeqRef.current += 1
+    historyCursorRef.current = -1
     const pending = draftSends.get(chatKeyRef.current)
     if (pending) pending.textEdited = true
   }, [])
@@ -1974,6 +1978,7 @@ export const Composer = memo(function Composer({
         && chatKeyRef.current === originChatKey
         && draftEditSeqRef.current === submitEditSeq
       if (untouchedLive) {
+        historyCursorRef.current = -1
         textRef.current = ''
         setText('')
         setCaret(0)
@@ -2100,6 +2105,7 @@ export const Composer = memo(function Composer({
             && chatKeyRef.current === originChatKey
             && draftEditSeqRef.current === submitEditSeq
           if (untouchedLive) {
+            historyCursorRef.current = -1
             textRef.current = ''
             setText('')
             setCaret(0)
@@ -2138,6 +2144,7 @@ export const Composer = memo(function Composer({
               || (Array.isArray(cmd.aliases) && cmd.aliases.some(alias => `/${alias}`.toLowerCase() === bare))))
         : null
       if (matched) {
+        historyCursorRef.current = -1
         textRef.current = ''
         setText('')
         setCaret(0)
@@ -2165,6 +2172,7 @@ export const Composer = memo(function Composer({
       if (rawToken !== '') {
         if (!hasArgs && items.length === 0) {
           const clearDraft = () => {
+            historyCursorRef.current = -1
             textRef.current = ''
             setText('')
             setCaret(0)
@@ -2209,6 +2217,7 @@ export const Composer = memo(function Composer({
             const resolved = resolveClassicCommand(rawToken, commands)
             if (resolved) {
               if (!hasArgs && items.length === 0 && resolved.name === 'permission') {
+                historyCursorRef.current = -1
                 textRef.current = ''
                 setText('')
                 setCaret(0)
@@ -2217,6 +2226,7 @@ export const Composer = memo(function Composer({
                 return
               }
               if (!hasArgs && items.length === 0 && resolved.name === 'feedback') {
+                historyCursorRef.current = -1
                 textRef.current = ''
                 setText('')
                 setCaret(0)
@@ -2227,10 +2237,12 @@ export const Composer = memo(function Composer({
               const canonicalLine = `/${resolved.name}${rest}`
               const ok = await runClassicCommand(canonicalLine, items)
               if (ok) {
+                recordSentMessage(originChatKey, rawValue)
                 const untouchedLive = mountedRef.current
                   && chatKeyRef.current === originChatKey
                   && draftEditSeqRef.current === submitEditSeq
                 if (untouchedLive) {
+                  historyCursorRef.current = -1
                   for (const item of items) {
                     if (item.previewUrl) {
                       ownedUrlsRef.current.delete(item.previewUrl)
@@ -2319,6 +2331,8 @@ export const Composer = memo(function Composer({
     // restored into an empty composer (keeping its requestId for idempotent retry) or
     // moved to FailedSendBar if the user already started typing or switched chats.
     lastSubmitAtRef.current = Date.now()
+    if (value !== '') recordSentMessage(originChatKey, value, { requestId })
+    historyCursorRef.current = -1
     textRef.current = ''
     quotesRef.current = []
     attachmentsRef.current = []
@@ -2909,6 +2923,40 @@ export const Composer = memo(function Composer({
             event.preventDefault()
             event.stopPropagation()
             closeMenu()
+            return
+          }
+        }
+        if ((event.key === 'ArrowUp' || event.key === 'ArrowDown')
+          && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+          && !isComposing(event)) {
+          const el = field.current
+          const selStart = typeof el?.selectionStart === 'number' ? el.selectionStart : (textRef.current ?? '').length
+          const selEnd = typeof el?.selectionEnd === 'number' ? el.selectionEnd : selStart
+          const stepped = stepComposerHistory({
+            key: event.key,
+            text: textRef.current ?? '',
+            selectionStart: selStart,
+            selectionEnd: selEnd,
+            history: getSentHistory(chatKey),
+            cursor: historyCursorRef.current,
+          })
+          if (stepped !== null) {
+            event.preventDefault()
+            noteTextEdit()
+            historyCursorRef.current = stepped.cursor
+            textRef.current = stepped.text
+            setText(stepped.text)
+            setCaret(stepped.caret)
+            setReferenceTrigger(null)
+            const nextTrigger = activeComposerTrigger(stepped.text, stepped.caret, { fileMentions: true })
+            setDismissedKey(nextTrigger ? `${nextTrigger.kind}:${nextTrigger.start}:${nextTrigger.query}` : null)
+            const placeCaret = () => {
+              const node = field.current
+              if (!node || textRef.current !== stepped.text) return
+              node.setSelectionRange?.(stepped.caret, stepped.caret)
+            }
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(placeCaret)
+            else placeCaret()
             return
           }
         }
