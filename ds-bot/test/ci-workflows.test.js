@@ -189,6 +189,51 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
 }
 
 describe('CI workflow separation and path classification', () => {
+  it('labels Gemini App reviews without changing PR author classification and clears stale attribution', async () => {
+    const workflow = loadWorkflow('pr-triage-labels.yml')
+    const script = workflow.jobs['sync-labels'].steps.find((step) => step.with?.script).with.script
+    const run = new Function('context', 'github', 'core', `return (async () => { ${script} })()`)
+    const headSha = 'a'.repeat(40)
+    const pr = {
+      number: 1,
+      state: 'open',
+      body: 'Agent: Gemini App (Gemini)',
+      head: { sha: headSha },
+    }
+    const labels = new Set()
+    const github = { rest: {
+      pulls: { get: async () => ({ data: pr }) },
+      issues: {
+        listLabelsOnIssue: async () => ({ data: [...labels].map((name) => ({ name })) }),
+        addLabels: async ({ labels: added }) => added.forEach((name) => labels.add(name)),
+        removeLabel: async ({ name }) => labels.delete(name),
+      },
+    } }
+    const core = { info: () => {} }
+    const runEvent = (eventName, payload) => run({
+      repo: { owner: 'owner', repo: 'repo' },
+      eventName,
+      payload: { pull_request: pr, ...payload },
+    }, github, core)
+
+    await runEvent('pull_request_target', { action: 'opened' })
+    assert.deepEqual([...labels], ['agent/other'])
+
+    await runEvent('pull_request_review', {
+      review: {
+        user: { type: 'User', login: 'klarkxy' },
+        author_association: 'COLLABORATOR',
+        state: 'COMMENTED',
+        commit_id: headSha,
+        body: `Review: changes-requested\nReviewer: Gemini App (Gemini) @ ${headSha.slice(0, 8)}`,
+      },
+    })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/changes-requested', 'reviewed-by/gemini'])
+
+    await runEvent('pull_request_target', { action: 'synchronize' })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/re-review'])
+  })
+
   it('parses all workflow files and enforces cache isolation, sharding, macOS Intel gate, isolated PR merge guard, and release workflows', () => {
     const testWf = loadWorkflow('test.yml')
     const pkgWf = loadWorkflow('package.yml')

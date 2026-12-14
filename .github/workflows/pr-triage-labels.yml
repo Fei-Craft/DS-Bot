@@ -67,6 +67,7 @@ jobs:
               'reviewed-by/codex',
               'reviewed-by/devin',
               'reviewed-by/dsbot',
+              'reviewed-by/gemini',
               'reviewed-by/other',
             ];
             const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -188,7 +189,7 @@ jobs:
                 const primary = unwrapInline(cleaned.split(/[（(@]/)[0]);
                 if (!primary || /^<[^>]+>/.test(primary)) continue;
                 hasReviewerLine = true;
-                reviewerSlug = mapAgentSlug(cleaned);
+                reviewerSlug = /^gemini[ \t]+app$/i.test(primary) ? 'gemini' : mapAgentSlug(cleaned);
                 reviewedSha = extractReviewedSha(cleaned);
                 break;
               }
