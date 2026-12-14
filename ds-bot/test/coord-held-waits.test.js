@@ -203,6 +203,55 @@ test('statusOf preserves plain text for live waits while surfacing ref, stalled 
   assert.match(stuckStatus, /1 unread result held behind 1 stalled wait; use cancel_work/)
 })
 
+test('#3999: list_bots separates verification holds from idle, queued and live activity', async (t) => {
+  const { rt, agentOf } = await startHost(t)
+  const db = rt.coordDb
+  const parent = db.ensureForegroundWork({ botId: 'a', sessionId: 'a' }).work
+  const child = db.createWork({ botId: 'b', workRef: 'W1' }).work
+  db.createCall({ parentWorkId: parent.workId, childWorkId: child.workId, callerBotId: 'a', calleeBotId: 'b' })
+  db.pauseWork(child.workId, {
+    status: 'needs_verification', reason: 'session_log_corrupt',
+    detail: { at: Date.now() - 3 * 86_400_000, message: 'private failure details' },
+  })
+
+  const list = rt.teamTools.find(tool => tool.name === 'list_bots')
+  const writer = () => list.execute({ bot: 'Writer' }, { agent: agentOf('a') })
+  const idle = await writer()
+  assert.match(idle, /now: idle for unrelated work; W1 held for verification .*session_log_corrupt.*3 days/)
+  assert.match(idle, /no caller inbox notice recorded/)
+  assert.doesNotMatch(idle, /mid-turn transport failure|was notified|private failure details/)
+  assert.equal(db.getWork(child.workId).status, 'needs_verification')
+  assert.deepEqual(db.listInbox(parent.workId), [])
+
+  db.createWork({ botId: 'b', workRef: 'W2', status: 'queued' })
+  assert.match(await writer(), /now: queued work W2 \(waiting to run\); W1 held for verification/)
+  rt.live.set('b', { turn: 1, since: Date.now() })
+  assert.match(await writer(), /now: working in its own chat [^\n]*; W1 held for verification/)
+})
+
+test('#3999: list_bots reports only matching inbox evidence, never delivery', async (t) => {
+  const { rt, agentOf } = await startHost(t)
+  const db = rt.coordDb
+  const parent = db.ensureForegroundWork({ botId: 'a', sessionId: 'a' }).work
+  // Room relay works can have the same pause reason but no caller inbox notice.
+  for (const [workRef, meta] of [['W1'], ['W2', { kind: 'room_call' }]]) {
+    const child = db.createWork({ botId: 'b', workRef, meta }).work
+    db.createCall({ parentWorkId: parent.workId, childWorkId: child.workId, callerBotId: 'a', calleeBotId: 'b' })
+    db.pauseWork(child.workId, { status: 'needs_verification', reason: 'transient_failure_after_tool_execution' })
+  }
+  const other = db.createWork({ botId: 'b', workRef: 'W3' }).work
+  db.pauseWork(other.workId, { status: 'needs_verification', reason: 'corrupt\n  now: misleading text' })
+  const [notice] = db.listInbox(parent.workId)
+  assert.equal(notice.payload.interrupted, true)
+  db.ackInboxSeq(parent.workId, notice.seq)
+  const list = rt.teamTools.find(tool => tool.name === 'list_bots')
+  const status = await list.execute({ bot: 'Writer' }, { agent: agentOf('a') })
+  assert.match(status, /W1 held for verification \(transient_failure_after_tool_execution; last updated \d{4}-[^)]*; caller inbox notice recorded/)
+  assert.match(status, /W2 held for verification \(transient_failure_after_tool_execution; last updated \d{4}-[^)]*; no caller inbox notice recorded/)
+  assert.match(status, /W3 held for verification \(reason unknown;/)
+  assert.doesNotMatch(status, /was notified|delivered|mid-turn transport failure|misleading text/)
+})
+
 test('resumeWork queues parent with unread sibling result when child stays paused, but waits when child is resumed or inbox is empty', (t) => {
   const db = makeDb(t)
 
