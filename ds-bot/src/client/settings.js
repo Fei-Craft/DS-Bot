@@ -1385,7 +1385,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
           engineDiagnostics: hasEngineDiagnostics ? dsh.renderSlot('settings.section', { close, subTarget: diagSubTarget, openToken: diagOpenToken }, { only: 'engine-diagnostics' }) : null,
         }) : null,
         enginePlugins ? h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget, jump, roster, extensionSettings: dsh.extensionSettings, renderExtensionSetting: dsh.renderExtensionSetting, openExtensionSettings, detailComponents: { ExtensionDetail, ExtensionSettings } }, { only: 'plugins' })) : null,
-        section ? h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget, openModels: () => actions.openSettings('models') }, { only: section.id })) : null,
+        section ? h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget, jump, openModels: () => actions.openSettings('models') }, { only: section.id })) : null,
         creatingBot ? h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) })) : null,
         providerRoute ? h(ProviderPage, { key: providerRoute, route: providerRoute, actions, roster }) : null,
         bot ? h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run })) : null,

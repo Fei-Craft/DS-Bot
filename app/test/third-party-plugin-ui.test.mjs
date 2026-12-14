@@ -19,6 +19,7 @@ const appRequire = createRequire(import.meta.url)
 const entryCode = `
   import * as React from 'react'
   export { React }
+  export { createRoot } from 'react-dom/client'
   export { renderToStaticMarkup } from 'react-dom/server'
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export {
@@ -879,4 +880,73 @@ test('DSH font preferences resolve dynamically when provided late or replaced on
   disposeFirst()
   removePlugin()
   assert.equal(second.subs.size, 0)
+})
+
+test('PluginSettingsSurface focuses anchor once per jump and does not steal focus on re-renders', async () => {
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const { act } = mod.React
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+
+  let focusCount = 0
+  let scrollCount = 0
+  let targetNode = null
+
+  const removePlugin = runtime.use({
+    id: '@acme/settings-focus',
+    apply(ctx) {
+      ctx.slots.register({ name: mod.SETTINGS_SECTION_SLOT, id: 'acme-focus', label: 'Acme Focus' }, ({ tick }) => h(
+        'div',
+        {
+          tabIndex: -1,
+          'data-dsh-settings-anchor': 'dsh-row-alpha',
+          ref: (node) => {
+            if (!node || node === targetNode) return
+            targetNode = node
+            node.dataset = { dshSettingsAnchor: 'dsh-row-alpha' }
+            node.scrollIntoView = () => { scrollCount += 1 }
+            node.focus = () => { focusCount += 1 }
+          },
+        },
+        h('input', { value: `tick-${tick}`, readOnly: true }),
+      ))
+    },
+  })
+
+  function Harness({ subTarget, jump, tick }) {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime, readOnly: false })
+    return h('div', null, dsh.renderSlot('settings.section', { subTarget, jump, tick }, { only: 'acme-focus' }))
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = mod.createRoot(container)
+  try {
+    act(() => { root.render(h(Harness, { subTarget: 'dsh-row-alpha', jump: 1, tick: 1 })) })
+    assert.equal(focusCount, 1)
+    assert.equal(scrollCount, 1)
+
+    // Unrelated re-render with fresh children reference must not steal focus or re-scroll
+    act(() => { root.render(h(Harness, { subTarget: 'dsh-row-alpha', jump: 1, tick: 2 })) })
+    assert.equal(focusCount, 1)
+    assert.equal(scrollCount, 1)
+
+    // Explicit re-jump increments jump token and focuses again once
+    act(() => { root.render(h(Harness, { subTarget: 'dsh-row-alpha', jump: 2, tick: 2 })) })
+    assert.equal(focusCount, 2)
+    assert.equal(scrollCount, 2)
+
+    // Another unrelated re-render after jump=2 must not re-focus
+    act(() => { root.render(h(Harness, { subTarget: 'dsh-row-alpha', jump: 2, tick: 3 })) })
+    assert.equal(focusCount, 2)
+    assert.equal(scrollCount, 2)
+  } finally {
+    act(() => { root.unmount() })
+    container.remove()
+    removePlugin()
+  }
 })

@@ -47,7 +47,7 @@ function renderSlotComponent(entry, props, slotName, isLazy = true, registry = d
     ? h(SlotComponent, { entry, owner: props, registry, settingsSection: isExternalSection })
     : h(Component, props)
   const child = isExternalSection
-    ? h(PluginSettingsSurface, { anchor: props.subTarget }, inner)
+    ? h(PluginSettingsSurface, { anchor: props.subTarget, jump: props.jump }, inner)
     : inner
   return h(SlotErrorBoundary, {
     slotName,
@@ -61,15 +61,23 @@ function renderSlotComponent(entry, props, slotName, isLazy = true, registry = d
   }, isLazy ? h(Suspense, { fallback: h(LazyFallback) }, child) : child)
 }
 
-function PluginSettingsSurface({ anchor, children }) {
+function PluginSettingsSurface({ anchor, jump, children }) {
   const surface = useRef(null)
+  const focusedKey = useRef(null)
   useEffect(() => {
-    if (typeof anchor !== 'string' || !anchor.startsWith('dsh-row-')) return
+    if (typeof anchor !== 'string' || !anchor.startsWith('dsh-row-')) {
+      focusedKey.current = null
+      return
+    }
+    const key = `${jump ?? 0}:${anchor}`
+    if (focusedKey.current === key) return
     const target = [...(surface.current?.querySelectorAll('[data-dsh-settings-anchor]') ?? [])]
       .find(node => node.dataset.dshSettingsAnchor === anchor)
-    target?.scrollIntoView?.({ block: 'nearest' })
-    target?.focus?.({ preventScroll: true })
-  }, [anchor, children])
+    if (!target) return
+    focusedKey.current = key
+    target.scrollIntoView?.({ block: 'nearest' })
+    target.focus?.({ preventScroll: true })
+  }, [anchor, jump, children])
   return h('div', { ref: surface, className: 'dsb-dsh-plugin-surface' }, children)
 }
 
