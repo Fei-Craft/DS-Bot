@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { entryOf } from './connectors/catalog.js'
+import { analyzePackageSpecPin } from './plugins/catalog.js'
 import { REVIEW_TIMEOUT_MS, stripStandaloneFence } from './approval-review.js'
 import { splitRef } from './text.js'
 
 const HISTORY_PER_ITEM = 5
-const HISTORY_TOTAL = 200
+const HISTORY_TOTAL = 40
 const MAX_OUTPUT = 4096
 const MAX_CHUNKS = MAX_OUTPUT * 8
 const KINDS = new Set(['bundle', 'plugin', 'mcp'])
@@ -48,6 +49,15 @@ const count = rows => Array.isArray(rows) ? Math.min(rows.length, 100) : 'unknow
 const bool = value => typeof value === 'boolean' ? value : 'unknown'
 const TIERS = ['data', 'declarative', 'sandboxed-ui', 'trusted-worker']
 
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (!record(value)) return value
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]))
+}
+
+const revisionOf = value => createHash('sha256').update(JSON.stringify(canonical(value) ?? null)).digest('hex')
+const unpinnedSpec = spec => typeof spec === 'string' && spec.trim() !== '' && analyzePackageSpecPin(spec).floating
+
 function savedPlugin(rt, kind, id, { includeSnapshots = false } = {}) {
   const store = rt.state.plugins
   const custom = own(store?.custom, id)
@@ -78,11 +88,15 @@ function subject(body) {
 
 async function pluginFacts(rt, kind, id) {
   const custom = kind === 'plugin' && id.startsWith('dsh:') && savedPlugin(rt, 'dsh', id)
-  if (custom) return { facts: [
-    field('kind', 'plugin-entry'), field('source', 'custom'),
-    field('selected', custom.selected),
-    field('declared-execution-tier', allow(custom.row.execution, TIERS)),
-  ] }
+  if (custom) return {
+    facts: [
+      field('kind', 'plugin-entry'), field('source', 'custom'),
+      field('selected', custom.selected),
+      field('declared-execution-tier', allow(custom.row.execution, TIERS)),
+      field('unpinned-spec', unpinnedSpec(custom.row.install?.spec)),
+    ],
+    revision: revisionOf(custom.row),
+  }
   let rows
   try {
     const manager = typeof rt.ctx.get === 'function' ? rt.ctx.get('pluginManager') : rt.ctx.pluginManager
@@ -119,13 +133,19 @@ function mcpFacts(rt, id) {
   // saved local custom or installed snapshot rows, never the plugin catalog/hydrator or its runtime.
   const plugin = savedPlugin(rt, 'mcp', id, { includeSnapshots: true })
   if (plugin) {
-    const transport = allow(plugin.row.install?.mcp?.transport, ['stdio', 'streamable-http'])
+    const mcp = plugin.row.install?.mcp
+    const transport = allow(mcp?.transport, ['stdio', 'streamable-http'])
     if (transport === 'unknown') throw notFound()
-    return { facts: [
-      field('kind', 'mcp-server'), field('source', plugin.source),
-      field('transport', transport), field('selected', plugin.selected),
-      field('declared-execution-tier', allow(plugin.row.execution, TIERS)),
-    ] }
+    const floating = transport !== 'streamable-http' && unpinnedSpec(mcp?.packageSpec)
+    return {
+      facts: [
+        field('kind', 'mcp-server'), field('source', plugin.source),
+        field('transport', transport), field('selected', plugin.selected),
+        field('declared-execution-tier', allow(plugin.row.execution, TIERS)),
+        field('unpinned-spec', floating),
+      ],
+      revision: revisionOf(plugin.row),
+    }
   }
   // Using the connector inventory directly avoids loading credentials or kicking
   // off a connection. Mail and REST-only catalog entries are not MCP servers.
@@ -144,9 +164,13 @@ function mcpFacts(rt, id) {
       field('transport', local ? 'stdio' : 'http'), field('auth-mode', auth),
       field('read-only-mode-configured', saved?.readOnly === true),
     ],
-    // Creation/reconnect marker is local-only; changing the configuration via
-    // the connector APIs can invalidate a preview without exposing its address.
-    revision: Number.isSafeInteger(saved?.connectedAt) ? saved.connectedAt : null,
+    // Local-only digest so in-place edits (command, args, url, env, readOnly, or reconnect)
+    // invalidate prior previews/reports without exposing any configuration values.
+    revision: revisionOf({
+      connectedAt: Number.isSafeInteger(saved?.connectedAt) ? saved.connectedAt : null,
+      custom: record(custom) ? custom : null,
+      readOnly: saved?.readOnly === true,
+    }),
   }
 }
 
@@ -166,9 +190,20 @@ function parseReport(output, facts) {
         || (level !== 'unknown' && evidence.length === 0)
         || typeof advice !== 'string' || !Object.hasOwn(ADVICE, advice)) throw invalidResponse()
     seen.add(dimension)
-    return { dimension, level, evidence, advice: ADVICE[advice], adviceCode: advice }
+    return { dimension, level, evidence, adviceCode: advice }
   })
   return { verdict: value.verdict, findings }
+}
+
+function hydrateReport(report, isStale) {
+  return {
+    ...report,
+    findings: (report.findings ?? []).map(finding => {
+      const advice = Object.hasOwn(ADVICE, finding.adviceCode) ? ADVICE[finding.adviceCode] : finding.advice
+      return { ...finding, advice }
+    }),
+    stale: isStale,
+  }
 }
 
 export function extensionReviewRoutes(rt) {
@@ -225,7 +260,7 @@ export function extensionReviewRoutes(rt) {
       return {
         ...view,
         history: history().filter(row => isItem(row, item) && typeof row.report?.id === 'string').slice(0, HISTORY_PER_ITEM)
-          .map(row => ({ ...row.report, stale: row.report.fingerprint !== view.fingerprint })),
+          .map(row => hydrateReport(row.report, row.report.fingerprint !== view.fingerprint)),
       }
     },
     'extension-review-run': async (request) => {
@@ -258,6 +293,13 @@ export function extensionReviewRoutes(rt) {
         check()
         const lease = rt.teamWriteLease?.()
         const assembler = new BlockAssembler()
+        const textSizes = new Map()
+        const reasoningSizes = new Map()
+        const bump = (map, index, next) => {
+          const prev = map.get(index) ?? 0
+          map.set(index, next)
+          return next - prev
+        }
         let outputSize = 0
         let reasoningSize = 0
         let chunks = 0
@@ -271,15 +313,23 @@ export function extensionReviewRoutes(rt) {
             if (signal.aborted) throw fail('cancelled', 'The extension review was cancelled or timed out.')
             if (++chunks > MAX_CHUNKS || chunk.type === 'tool-call-delta'
                 || (chunk.type === 'block-start' && !['text', 'reasoning'].includes(chunk.blockType))) throw invalidResponse()
-            if (chunk.type === 'text-delta') outputSize += chunk.text.length
-            if (chunk.type === 'reasoning-delta') reasoningSize += chunk.text.length
-            if (chunk.type === 'block-end') {
-              if (chunk.block.type === 'text') outputSize += chunk.block.text.length
-              else if (chunk.block.type === 'reasoning') reasoningSize += (chunk.block.text?.length ?? 0)
-              else throw invalidResponse()
+            const index = chunk.index ?? 0
+            if (chunk.type === 'text-delta') {
+              outputSize += bump(textSizes, index, (textSizes.get(index) ?? 0) + chunk.text.length)
             }
-            // Block-end may repeat a streamed block in the normalized protocol.
-            if (outputSize > MAX_OUTPUT * 2 || reasoningSize > MAX_OUTPUT * 8) throw invalidResponse()
+            if (chunk.type === 'reasoning-delta') {
+              reasoningSize += bump(reasoningSizes, index, (reasoningSizes.get(index) ?? 0) + chunk.text.length)
+            }
+            if (chunk.type === 'block-end') {
+              if (chunk.block.type === 'text') {
+                outputSize += bump(textSizes, index, Math.max(textSizes.get(index) ?? 0, chunk.block.text?.length ?? 0))
+              } else if (chunk.block.type === 'reasoning') {
+                reasoningSize += bump(reasoningSizes, index, Math.max(reasoningSizes.get(index) ?? 0, chunk.block.text?.length ?? 0))
+              } else {
+                throw invalidResponse()
+              }
+            }
+            if (outputSize > MAX_OUTPUT || reasoningSize > MAX_OUTPUT * 8) throw invalidResponse()
             assembler.push(chunk)
           }
         } catch (error) {
@@ -302,7 +352,7 @@ export function extensionReviewRoutes(rt) {
           return [{ kind: item.kind, itemId: item.id, report },
             ...rows.filter(row => !isItem(row, item) || kept++ < HISTORY_PER_ITEM)].slice(0, HISTORY_TOTAL)
         }, { lease, beforeCommit: check })
-        return { report: { ...report, stale: false } }
+        return { report: hydrateReport(report, false) }
       } finally {
         running.delete(key)
       }

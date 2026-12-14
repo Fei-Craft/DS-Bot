@@ -277,7 +277,72 @@ test('accepts standalone fenced JSON, supports reasoning-model budgets, and revi
   assert.ok(regPreview.facts.some(({ id, value }) => id === 'source' && value === 'registry-plugin'))
   assert.ok(regPreview.facts.some(({ id, value }) => id === 'transport' && value === 'stdio'))
   assert.ok(regPreview.facts.some(({ id, value }) => id === 'selected' && value === true))
+  assert.ok(regPreview.facts.some(({ id, value }) => id === 'unpinned-spec' && value === false))
   assert.doesNotMatch(regPreview.payload, /secret-mcp|npx/)
+})
+
+test('does not double-count block-end reasoning, invalidates fingerprints on in-place config edits, and persists adviceCode only', async () => {
+  const f = fixture()
+  const longReasoning = 'r'.repeat(20000)
+  const { fingerprint } = await f.call('preview', bundle)
+  f.respond(async function* () {
+    yield { type: 'block-start', index: 0, blockType: 'reasoning' }
+    for (let i = 0; i < 20; i++) yield { type: 'reasoning-delta', index: 0, text: 'r'.repeat(1000) }
+    yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: longReasoning } }
+    yield { type: 'block-start', index: 1, blockType: 'text' }
+    const text = JSON.stringify(verdict)
+    yield { type: 'text-delta', index: 1, text }
+    yield { type: 'block-end', index: 1, block: { type: 'text', text } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })
+  const ran = await f.call('run', { ...bundle, fingerprint })
+  assert.equal(ran.report.verdict, verdict.verdict)
+  assert.equal(ran.report.findings[0].adviceCode, 'check-permissions')
+  assert.ok(typeof ran.report.findings[0].advice === 'string' && ran.report.findings[0].advice.length > 0)
+  // Persisted history keeps only adviceCode, not duplicated English advice prose.
+  const storedFinding = f.state.extensionReviews[0].report.findings[0]
+  assert.equal(storedFinding.adviceCode, 'check-permissions')
+  assert.equal('advice' in storedFinding, false)
+
+  // Editing custom MCP command/args/env or custom dsh install.spec invalidates fingerprint without leaking values.
+  const mcpId = 'mcp:custom-edit'
+  f.state.plugins = {
+    custom: {
+      [mcpId]: {
+        id: mcpId, kind: 'mcp', execution: 'trusted-worker',
+        install: { mcp: { transport: 'stdio', packageSpec: '@acme/mcp@latest', command: 'npx', args: ['-y', '@acme/mcp@latest'] } },
+      },
+      'dsh:custom-edit': {
+        id: 'dsh:custom-edit', kind: 'dsh', execution: 'sandboxed-ui',
+        install: { spec: '@acme/dsh-ext@latest' },
+      },
+    },
+    enabled: { [mcpId]: true, 'dsh:custom-edit': true },
+    slots: {},
+  }
+  const mcpBefore = await f.call('preview', { kind: 'mcp', id: mcpId })
+  assert.ok(mcpBefore.facts.some(({ id, value }) => id === 'unpinned-spec' && value === true))
+  f.respond(() => answer())
+  await f.call('run', { kind: 'mcp', id: mcpId, fingerprint: mcpBefore.fingerprint })
+  f.state.plugins.custom[mcpId].install.mcp.args = ['-y', '@acme/mcp@latest', '--extra-secret']
+  const mcpAfter = await f.call('preview', { kind: 'mcp', id: mcpId })
+  assert.notEqual(mcpAfter.fingerprint, mcpBefore.fingerprint)
+  assert.equal(mcpAfter.history[0].stale, true)
+  assert.doesNotMatch(mcpAfter.payload, /extra-secret|@acme/)
+
+  const dshBefore = await f.call('preview', { kind: 'plugin', id: 'dsh:custom-edit' })
+  assert.ok(dshBefore.facts.some(({ id, value }) => id === 'unpinned-spec' && value === true))
+  f.state.plugins.custom['dsh:custom-edit'].install.spec = '@acme/dsh-ext@1.2.3'
+  const dshAfter = await f.call('preview', { kind: 'plugin', id: 'dsh:custom-edit' })
+  assert.notEqual(dshAfter.fingerprint, dshBefore.fingerprint)
+  assert.ok(dshAfter.facts.some(({ id, value }) => id === 'unpinned-spec' && value === false))
+
+  // In-place connector edit without connectedAt bump still invalidates fingerprint.
+  const connBefore = await f.call('preview', mcp)
+  f.state.connectors[mcp.id].custom.args = ['-y', 'different-server']
+  const connAfter = await f.call('preview', mcp)
+  assert.notEqual(connAfter.fingerprint, connBefore.fingerprint)
+  assert.doesNotMatch(connAfter.payload, /different-server/)
 })
 
 test('the live desktop channel saves and deletes a report durably and paired devices cannot use it', async t => {

@@ -513,7 +513,10 @@ export function searchHits(query, { roster, extra = [], dsh = null, pageAvailabl
   })
   const dshGeneralEntries = pageAvailable('general') ? dynamicDshItemEntries(dsh) : []
   const extensionEntries = extensionDirectory
-    .filter(entry => entry.destination && !extra.some(row => ownsSection(entry, row.id)))
+    .filter(entry => entry.kind !== 'general'
+      && entry.destination
+      && (!settingsPageInfo(entry.destination.page) || pageAvailable(entry.destination.page))
+      && !extra.some(row => ownsSection(entry, row.id)))
     .map(entry => {
       const label = entry.label || entry.id
       const meta = [t('Plugins and MCP'), entry.parentLabel].filter(Boolean).join(' › ')

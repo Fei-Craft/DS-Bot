@@ -1228,7 +1228,9 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
     if (tourRef.current) dismissTour()
     clearSearchHighlight()
     const requested = destination.page
-    const nextPage = pageAvailable(requested) && SETTINGS_GROUPS.some(group => group.pages.some(([key]) => key === requested)) ? requested : 'dsh'
+    const isBuiltin = SETTINGS_GROUPS.some(group => group.pages.some(([key]) => key === requested))
+    if (isBuiltin && !pageAvailable(requested)) return
+    const nextPage = isBuiltin ? requested : 'dsh'
     const anchor = destination.anchor
     pendingSettingRef.current = anchor ? { page: nextPage, settingId: anchor, highlighted: false } : null
     if (anchor) {

@@ -102250,7 +102250,7 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
     };
   });
   const dshGeneralEntries = pageAvailable("general") ? dynamicDshItemEntries(dsh) : [];
-  const extensionEntries = extensionDirectory.filter((entry) => entry.destination && !extra.some((row) => ownsSection(entry, row.id))).map((entry) => {
+  const extensionEntries = extensionDirectory.filter((entry) => entry.kind !== "general" && entry.destination && (!settingsPageInfo(entry.destination.page) || pageAvailable(entry.destination.page)) && !extra.some((row) => ownsSection(entry, row.id))).map((entry) => {
     const label = entry.label || entry.id;
     const meta = [t("Plugins and MCP"), entry.parentLabel].filter(Boolean).join(" › ");
     return {
@@ -105310,7 +105310,9 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     if (tourRef.current) dismissTour();
     clearSearchHighlight();
     const requested = destination.page;
-    const nextPage = pageAvailable(requested) && SETTINGS_GROUPS.some((group) => group.pages.some(([key]) => key === requested)) ? requested : "dsh";
+    const isBuiltin = SETTINGS_GROUPS.some((group) => group.pages.some(([key]) => key === requested));
+    if (isBuiltin && !pageAvailable(requested)) return;
+    const nextPage = isBuiltin ? requested : "dsh";
     const anchor = destination.anchor;
     pendingSettingRef.current = anchor ? { page: nextPage, settingId: anchor, highlighted: false } : null;
     if (anchor) {

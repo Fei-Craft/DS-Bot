@@ -294,6 +294,25 @@ test('searchHits finds real granular settings across pages in both Chinese and E
   const tvHit = searchHits('对话视图', { roster, dsh: dshWithLocalizedItem }).find(h => h.id === 'dsh-item:transcript-view')
   assert.equal(tvHit?.title, '对话视图')
 
+  // Extension directory excludes general-slot items (already indexed via dshGeneralEntries/baseSettings)
+  // and built-in destinations whose target page is unavailable.
+  setLocale('en')
+  const dshWithExtensions = {
+    ...dshDesktop,
+    items: [{ id: 'transcript-view', label: 'Transcript view' }],
+    settingsDirectory: [
+      { pluginId: 'ext-a', kind: 'general', id: 'transcript-view', label: 'Transcript view', destination: { page: 'general', anchor: 'transcript-view' } },
+      { pluginId: 'ext-b', kind: 'section', id: 'privacy-link', label: 'Privacy bridge', destination: { page: 'privacy' } },
+      { pluginId: 'ext-c', kind: 'section', id: 'custom-panel', label: 'Custom panel', destination: { page: 'custom-panel' } },
+    ],
+  }
+  const dupHits = searchHits('Transcript view', { roster, dsh: dshWithExtensions })
+  assert.equal(dupHits.some(h => h.id === 'dsh-item:transcript-view'), true)
+  assert.equal(dupHits.some(h => h.id.startsWith('extension:ext-a:')), false)
+  assert.equal(searchHits('Privacy bridge', { roster, dsh: dshWithExtensions, pageAvailable: p => p !== 'privacy' }).some(h => h.id.startsWith('extension:ext-b:')), false)
+  assert.equal(searchHits('Privacy bridge', { roster, dsh: dshWithExtensions, pageAvailable: () => true }).some(h => h.id.startsWith('extension:ext-b:')), true)
+  assert.equal(searchHits('Custom panel', { roster, dsh: dshWithExtensions, pageAvailable: () => false }).some(h => h.id.startsWith('extension:ext-c:')), true)
+
   // Edge queries (empty, punctuation-only, CSS/regex metacharacters) never throw.
   for (const q of ['', '   ', ':::', '[a](b)"\\', '---']) {
     assert.ok(Array.isArray(searchHits(q, { roster, dsh: dshDesktop })))
