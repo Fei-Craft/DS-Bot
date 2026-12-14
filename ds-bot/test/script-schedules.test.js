@@ -661,3 +661,67 @@ test('#3633 P1c DSH 0.2.3 (no tools.executable): scheduled script tool calls sti
   assert.equal(probeCalls, 1, 'a denied guard must block dispatch, not just annotate it')
   assert.equal(guardCalls.filter(name => name === 'probe_status').length, 2, 'the denial itself came through checkGuards')
 })
+
+test('#3633 R3 pipeline construction failure on a guard-carrying host fails closed, never degrading to bare def.execute()', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  let probeCalls = 0
+  const probeDef = {
+    name: 'probe_status',
+    description: 'read-only probe',
+    parameters: {},
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
+    },
+    async execute() {
+      probeCalls += 1
+      return 'probe-ok'
+    },
+  }
+  const { ctx, call } = setupHost(t, { ptcRuntime, tools: [probeDef] })
+
+  // A guard-carrying host whose tools service starts tearing down mid-resolution:
+  // `checkGuards` is still a live function when `hasPipeline` is evaluated, but the
+  // constructor's own `ctx.tools` read (the very next service access) throws —
+  // exactly the swallowed construction failure that previously degraded into bare
+  // def.execute(). Reading `checkGuards` arms the teardown because hasPipeline is
+  // the last evaluation before construction, making the timing deterministic.
+  let armed = false
+  const innerTools = { ...ctx.tools }
+  delete innerTools.definitions
+  delete innerTools.executable
+  innerTools.getAll = () => [probeDef]
+  innerTools.registered = (name) => (name === 'probe_status' ? probeDef : undefined)
+  Object.defineProperty(innerTools, 'checkGuards', {
+    configurable: true,
+    get() {
+      armed = true
+      return () => undefined
+    },
+  })
+  ctx.events = { dispatch: () => [] }
+  Object.defineProperty(ctx, 'tools', {
+    configurable: true,
+    get() {
+      if (armed) throw new Error('tools service is unloading')
+      return innerTools
+    },
+  })
+
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'm1',
+    title: 'Construction failure probe',
+    script: 'const r = await tools.probe_status({}); return "probe=" + r;',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  const taskId = created.value.tasks[0].id
+
+  const run = await call('schedule-run', { id: taskId, dryRun: false })
+  assert.equal(run.ok, true, JSON.stringify(run))
+  assert.equal(run.value.result.outcome, 'error', JSON.stringify(run.value.result))
+  assert.match(run.value.result.error ?? '', /guarded execution pipeline/)
+  assert.match(run.value.result.error ?? '', /tools service is unloading/)
+  assert.equal(probeCalls, 0, 'the bare def.execute() fallback must never run on a guard-carrying host')
+})

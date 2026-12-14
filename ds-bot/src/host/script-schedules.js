@@ -619,11 +619,18 @@ export function createScriptSchedules(rt) {
       },
     }
     let pipeline = null
+    let pipelineError
     if (hasPipeline) {
       try {
         pipeline = new ToolExecutionPipeline(ctx, pipelineSource)
-      } catch {
+      } catch (error) {
+        // A host that carries the guard hook requires the shared pipeline for
+        // every tool call; a construction failure never degrades into the bare
+        // `def.execute()` fallback, which would skip `tools/pre-execute` policy,
+        // approval, and `checkGuards`. The failure surfaces at call time instead,
+        // so scripts see one explicit error rather than silently missing tools.
         pipeline = null
+        pipelineError = error
       }
     }
     const rootCallId = `sc-run:${randomUUID()}`
@@ -667,6 +674,9 @@ export function createScriptSchedules(rt) {
           }
           if (settled.value !== undefined) return toJsonValue(settled.value, contentToText(settled.content))
           return contentToText(settled.content)
+        }
+        if (pipelineError !== undefined) {
+          throw new Error(`Tool ${toolName} is unavailable: this host requires the guarded execution pipeline, which failed to initialize (${pipelineError?.message ?? pipelineError})`)
         }
         if (typeof def.execute !== 'function') {
           throw new Error(`Tool ${toolName} is not executable`)
