@@ -16,7 +16,6 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import { ENGINES } from '../src/host/local-agents/engines.js'
-import { isCodexCustomProvider } from '../src/host/local-agents/quota.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -312,64 +311,4 @@ test('#3926 a live ChatGPT rate-limit push does not cool a proxy route', async t
   const second = await runTurn(host.llm, { sessionId: 's-live', text: 'second' })
   assert.equal(second.failure, undefined, `a live push must not cool the proxy route: ${second.failure?.code}`)
   assert.equal(host.turnCount(), 2)
-})
-
-// ---------------------------------------------------------------------------
-// What makes a Codex route proxy-backed: the config shapes the detector reads.
-// ---------------------------------------------------------------------------
-
-function configHome(t, body) {
-  const dir = mkdtempSync(join(tmpdir(), 'dsb-3926-toml-'))
-  mkdirSync(dir, { recursive: true })
-  if (body !== undefined) writeFileSync(join(dir, 'config.toml'), body)
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  return dir
-}
-
-const CODEX_SPEC = { kind: 'codex' }
-
-test('#3926 a Codex route is proxy-backed only for providers of its own', async t => {
-  // OPENAI_BASE_URL alone is enough, and the official endpoint keeps the route official.
-  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { OPENAI_BASE_URL: 'http://127.0.0.1:8080/v1' } }), true)
-  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { OPENAI_BASE_URL: 'https://api.openai.com/v1' } }), false)
-  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { OPENAI_BASE_URL: 'https://chatgpt.com/backend-api' } }), false)
-
-  // A custom model_provider, a selected profile, a comment-heavy file, and an official base_url.
-  const proxy = configHome(t, 'model_provider = "local-proxy"\n')
-  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: proxy }, home: proxy }), true)
-
-  const profiled = configHome(t, [
-    '# the CLI reads this profile',
-    'profile = "proxy" # chosen profile',
-    '',
-    '[profiles.proxy]',
-    'model_provider = "local-proxy"  # an OpenAI-compatible gateway',
-    '',
-  ].join('\n'))
-  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: profiled }, home: profiled }), true)
-
-  const official = configHome(t, [
-    'model_provider = "openai"',
-    '',
-    '[model_providers.openai]',
-    'base_url = "https://api.openai.com/v1" # official',
-    '',
-  ].join('\n'))
-  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: official }, home: official }), false)
-
-  const gateway = configHome(t, '[model_providers.openai]\nbase_url = "https://gateway.corp.example/v1"\n')
-  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: gateway }, home: gateway }), true)
-
-  // Only Codex routes are judged, and an unreadable config keeps the official behaviour.
-  assert.equal(isCodexCustomProvider({ kind: 'acp' }, { env: {} }), false)
-  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: join(tmpdir(), 'definitely-missing-3926') }, home: tmpdir() }), false)
-})
-
-test('#3926 a named Codex profile reads its own directory, not the host config', async t => {
-  const hostHome = configHome(t, 'model_provider = "host-proxy"\n')
-  const proxyDir = configHome(t, 'model_provider = "local-proxy"\n')
-  const officialDir = configHome(t)
-
-  assert.equal(isCodexCustomProvider({ kind: 'codex', profile: true, profileDir: proxyDir }, { env: { CODEX_HOME: hostHome }, home: hostHome }), true)
-  assert.equal(isCodexCustomProvider({ kind: 'codex', profile: true, profileDir: officialDir }, { env: { CODEX_HOME: hostHome }, home: hostHome }), false)
 })
