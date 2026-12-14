@@ -52,6 +52,10 @@ const IDLE_CLOSE_MS = 10 * 60_000
 const ACTIVE_TOOL_CLOSE_MS = 60 * 60_000
 // Brief coalescing window to batch parallel MCP tools/call requests from one CLI step.
 const CALL_BATCH_WINDOW_MS = 8
+// How long a taking-over reader waits for the current one to leave the queue before it goes on.
+const READER_TAKEOVER_WAIT_MS = 15_000
+// A promise that never settles, for the races that only some callers take part in.
+const NEVER = new Promise(() => {})
 const MEMORY_CONTEXT_KINDS = new Set([OWN_MEMORY_SOURCE, GROUP_MEMORY_SOURCE, MEMORY_UPDATE_SOURCE, MEMORY_RECALL_SOURCE])
 const isDshOnlyContext = kind => kind === 'skill-catalog' || kind === 'runtime-context'
 const keepCliMessage = message => !isDshOnlyContext(message.source?.kind)
@@ -1143,6 +1147,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.started = false
       }
       for (const waiter of live.waiters.splice(0)) waiter(live.closeFailure ?? { type: 'done', reason: 'stop' })
+      // A request parked in the reader queue belongs to this session too: end its wait, or a
+      // closed session leaves it parked there forever (#3924).
+      live.readerHolder?.stop()
+      live.readerHolder = undefined
+      for (const entry of live.readerQueue?.splice(0) ?? []) {
+        if (entry.gone) continue
+        entry.gone = true
+        entry.grant({ cancelled: true, stopped: false, release() {}, stop() {}, exited: Promise.resolve(), stopSignal: new Promise(() => {}) })
+      }
 
       if (isSharedAcp && !forceCloseMcp && stillUsed && live.mcp === undefined && mcpInitPromise !== undefined) {
         await mcpInitPromise.catch(() => {})
@@ -1733,6 +1746,14 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (options.purpose === 'auto-review') {
       throw new LlmError('Auto review needs a model API; a local agent cannot review its own actions', 'INVALID_REQUEST')
     }
+    // Every purpose declared today is handled above: the three DSH declares (session-title,
+    // compaction, auto-review) and the four DS Bot declares (handoff, steward, aside,
+    // provider-test). Any other one is auxiliary by definition, and an auxiliary prompt on a
+    // live CLI session would enter its persistent conversation and move `live.handed` to a
+    // message the session log does not have, so the next real turn replays everything (#3924).
+    if (options.purpose !== undefined) {
+      throw new LlmError(`a ${options.purpose} request must not run on a live local-agent session`, 'INVALID_REQUEST')
+    }
     const sessionId = options.sessionId
     if (sessionId === undefined) throw new LlmError('a local agent request needs a session', 'INVALID_REQUEST')
     const requestedRoute = options.provider
@@ -1802,15 +1823,46 @@ export class LocalAgentAdapter extends LlmAdapter {
         claimedLive = target
       },
     })
+    // Only input past the last handed message is new. DSH hands the whole history on every
+    // request, so scanning all of it calls every later tool continuation, approval step and
+    // bot-triggered turn a steer, and those then bypass the reader slot entirely (#3924).
+    const preMessages = effectiveOptions.messages ?? []
+    const preQueued = live.queue.at(-1)?.delivery
+    const preHanded = preQueued?.id ?? live.handed
+    const preAt = preHanded === undefined ? -1 : preMessages.findIndex(message => message.id === preHanded)
+    const preDelta = preAt === -1 ? [] : preMessages.slice(preAt + 1)
+    // A tool result that answers an approval is the host settling a card, not a person steering.
+    const approvalAnswer = preDelta.some(message => (
+      message.role === 'tool' && live.pending.get(message.toolCallId)?.name === APPROVE_TOOL
+    ))
+    const steerInput = preAt !== -1 && !approvalAnswer && preDelta.some(message => (
+      message.role === 'user' && message.source?.kind === 'user' && !isContextOnlyMessage(message)
+    ))
     // Take the session's reader slot before this request's prompt is sent: a second ordinary
     // request queued here cannot start a turn underneath the drain that owns the queue.
-    releaseReader = await this.acquireReader(live, {
-      interrupt: (effectiveOptions.messages ?? []).some(message => message.role === 'user' && message.source?.kind === 'user'),
-      signal: options.signal,
-    })
-    if (options.signal?.aborted) {
+    let slot = await this.acquireReader(live, { interrupt: steerInput, signal: options.signal })
+    releaseReader = () => slot.release()
+    if (slot.cancelled || options.signal?.aborted) {
       releaseClaim()
       return
+    }
+    // Waiting for the slot can outlive this live: a reconnect, a quota switch or closeSession may
+    // have replaced it meanwhile. Take the slot on the instance that is live now.
+    if (live.dead) {
+      releaseClaim()
+      live = await this.liveFor(effectiveOptions, undefined, {
+        checkTools: true,
+        onClaim: (target) => {
+          target.activeStreams += 1
+          claimedLive = target
+        },
+      })
+      slot = await this.acquireReader(live, { interrupt: steerInput, signal: options.signal })
+      releaseReader = () => slot.release()
+      if (slot.cancelled || options.signal?.aborted) {
+        releaseClaim()
+        return
+      }
     }
     const hadWarmEngineSession = live.engineSession !== undefined
 
@@ -2182,7 +2234,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.state = 'running'
         live.scheduleIdle()
       }
-      for await (const chunk of this.drain(live, effectiveOptions)) {
+      for await (const chunk of this.drain(live, effectiveOptions, slot)) {
         yieldedFromDrain = true
         yield chunk
       }
@@ -2524,7 +2576,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Consume the CLI's events until the turn ends or a bridged call suspends it.
-  async *drain(live, options) {
+  async *drain(live, options, slot) {
     let index = 0
     let textBuf = ''
     let textIndex = -1
@@ -2613,9 +2665,15 @@ export class LocalAgentAdapter extends LlmAdapter {
     try {
     for (;;) {
       const next = this.take(live)
-      const event = await Promise.race([next.event, abortPromise])
+      // A steer that takes the slot ends this reader instead of reading beside it.
+      const taken = slot === undefined ? NEVER : slot.stopSignal.then(() => ({ type: 'taken' }))
+      const event = await Promise.race([next.event, abortPromise, taken])
         .catch(error => ({ type: 'abort', error }))
         .finally(() => next.drop())
+      if (event.type === 'taken') {
+        yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'another request took this session' } } }
+        return
+      }
       if (event.type === 'abort') {
         live.autoRefused = []
         live.textAfterAutoRefusal = false
@@ -2865,6 +2923,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     } finally {
+      // Report the exit before releasing, so a takeover waiting on `exited` knows the queue is free.
+      slot?.exit()
       report({ type: 'idle' })
       options.signal?.removeEventListener('abort', onAbort)
     }
@@ -3190,6 +3250,15 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.events.length = 0
       live.mute = true
       for (const waiter of live.waiters.splice(0)) waiter(live.closeFailure ?? { type: 'done', reason: 'stop' })
+      // A request parked in the reader queue belongs to this session too: end its wait, or a
+      // closed session leaves it parked there forever (#3924).
+      live.readerHolder?.stop()
+      live.readerHolder = undefined
+      for (const entry of live.readerQueue?.splice(0) ?? []) {
+        if (entry.gone) continue
+        entry.gone = true
+        entry.grant({ cancelled: true, stopped: false, release() {}, stop() {}, exited: Promise.resolve(), stopSignal: new Promise(() => {}) })
+      }
       const engineSession = live.engineSession
       live.engineSession = undefined
       try {
@@ -3391,6 +3460,42 @@ export class LocalAgentAdapter extends LlmAdapter {
   // can leave two waiters waiting on each other.
   async acquireReader(live, { interrupt = false, signal } = {}) {
     const queue = live.readerQueue ?? (live.readerQueue = [])
+    const cancelledSlot = () => ({
+      cancelled: true,
+      stopped: false,
+      release() {},
+      stop() {},
+      exited: Promise.resolve(),
+      stopSignal: new Promise(() => {}),
+    })
+    const makeSlot = () => {
+      let released = false
+      let exitResolve
+      const exited = new Promise((resolve) => { exitResolve = resolve })
+      let stopResolve
+      const stopSignal = new Promise((resolve) => { stopResolve = resolve })
+      const slot = {
+        cancelled: false,
+        stopped: false,
+        stopSignal,
+        exited,
+        // Ends the drain that holds this slot; a takeover waits on `exited` afterwards.
+        stop() {
+          if (slot.stopped) return
+          slot.stopped = true
+          stopResolve()
+        },
+        // The drain loop reports that it has left the queue.
+        exit() { exitResolve() },
+        release() {
+          if (released) return
+          released = true
+          exitResolve()
+          if (live.readerHolder === slot) nextHolder()
+        },
+      }
+      return slot
+    }
     const nextHolder = () => {
       for (;;) {
         const next = queue.shift()
@@ -3400,41 +3505,51 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (next.gone) continue
         next.gone = true
-        live.readerHolder = next.release
-        next.grant()
+        const slot = makeSlot()
+        live.readerHolder = slot
+        next.grant(slot)
         return
       }
     }
-    const makeSlot = () => {
-      let released = false
-      const release = () => {
-        if (released) return
-        released = true
-        // A slot a steer took over hands nothing on: the steer's own release does.
-        if (live.readerHolder === release) nextHolder()
-      }
-      return release
-    }
     // A request already cancelled never takes the slot and never waits.
-    if (signal?.aborted) return () => {}
-    if (interrupt || live.readerHolder === undefined) {
-      const release = makeSlot()
-      live.readerHolder = release
-      return release
+    if (signal?.aborted) return cancelledSlot()
+    if (interrupt) {
+      const previous = live.readerHolder
+      if (previous !== undefined) {
+        // One drain owns the queue at a time. Ending the holder is not enough: until it has left
+        // `live.next()` the two readers keep alternating on the same queue, which is #3924 all
+        // over again. Bounded, so a drain stuck on a dead CLI cannot park every later request.
+        previous.stop()
+        const left = await Promise.race([
+          previous.exited.then(() => true),
+          new Promise((resolve) => { const timer = setTimeout(() => resolve(false), READER_TAKEOVER_WAIT_MS); timer.unref?.() }),
+        ])
+        if (!left) {
+          this.deps.rt?.warn?.('local-agents: a %s reader did not leave the queue within %dms; taking the slot anyway', live.spec?.name ?? 'local agent', READER_TAKEOVER_WAIT_MS)
+        }
+      }
+      const slot = makeSlot()
+      live.readerHolder = slot
+      return slot
+    }
+    if (live.readerHolder === undefined) {
+      const slot = makeSlot()
+      live.readerHolder = slot
+      return slot
     }
     return await new Promise((resolve) => {
-      const entry = { gone: false, release: makeSlot(), grant: undefined }
+      const entry = { gone: false, grant: undefined }
       const onAbort = () => {
         if (entry.gone) return
         entry.gone = true
         const at = queue.indexOf(entry)
         if (at !== -1) queue.splice(at, 1)
-        // The request is gone: its caller gets a slot nobody holds, so it can bail out.
-        resolve(() => {})
+        // The request is gone: its caller gets a cancelled slot, so it can bail out.
+        resolve(cancelledSlot())
       }
-      entry.grant = () => {
+      entry.grant = (slot) => {
         signal?.removeEventListener?.('abort', onAbort)
-        resolve(entry.release)
+        resolve(slot)
       }
       signal?.addEventListener?.('abort', onAbort, { once: true })
       queue.push(entry)
