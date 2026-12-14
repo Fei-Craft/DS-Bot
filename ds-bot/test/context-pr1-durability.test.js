@@ -949,14 +949,21 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
     defaultMaxTokens: 4_000,
     checkRatio: 0.7, // usable=46k, check=32.2k, hard=43.7k
     withPruner: true,
-    toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : path === 't2-first.log' ? turn2FirstOutput : turn2SecondOutput),
+    toolExecute: async ({ path }) => {
+      if (path === 'old.log') return oldHugeOutput
+      if (path === 't2-first.log') {
+        // User steers mid-turn while the first tool is executing so the steer lands
+        // inside the same turn (steer-cut only interrupts idle-tool model streaming).
+        agent.steer(createUserMessage({ content: [{ type: 'text', text: 'also check t2-second.log' }], source: { kind: 'user' } }))
+        return turn2FirstOutput
+      }
+      return turn2SecondOutput
+    },
     onTurn: (step) => {
       if (step === 1) return { toolCall: { id: 'tc-t1', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
       if (step === 2) return { text: 'Done turn 1', usage: { inputTokens: 20_000, outputTokens: 100 } }
       if (step === 3) return { toolCall: { id: 'tc-t2-a', name: 'inspect_file', args: { path: 't2-first.log' } }, usage: { inputTokens: 24_000, outputTokens: 100 } }
       if (step === 4) {
-        // User steers mid-turn right before step 4 calls another tool!
-        agent.steer(createUserMessage({ content: [{ type: 'text', text: 'also check t2-second.log' }], source: { kind: 'user' } }))
         return { toolCall: { id: 'tc-t2-b', name: 'inspect_file', args: { path: 't2-second.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
       }
       return { text: 'BOTH_TURN2_LOGS_INTACT', usage: { inputTokens: 20_000, outputTokens: 100 } }
