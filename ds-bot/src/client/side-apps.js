@@ -92,7 +92,7 @@ export const listSideApps = () => [...registry.values()].sort((a, b) => a.order 
 export const isSideApp = id => typeof id === 'string' && registry.has(id)
 export const isFileApp = id => getSideApp(id)?.files === true
 export const isSideAppAvailable = (app, { hasSubjectDetails = true } = {}) => Boolean(app && (!app.teamOnly || hasSubjectDetails))
-export const menuSideApps = (options) => listSideApps().filter(app => (app.source === 'plugin' || app.menu === true) && !app.files && typeof app.render === 'function' && isSideAppAvailable(app, options))
+export const menuSideApps = (options) => listSideApps().filter(app => (app.source === 'plugin' || app.menu === true) && !app.files && (typeof app.render === 'function' || typeof app.onOpen === 'function') && isSideAppAvailable(app, options))
 export function fileAppForPath(filePath) {
   const ext = /[^./\\](\.[^./\\]+)$/.exec(String(filePath ?? '').trim().toLowerCase())?.[1]
   return ext ? listSideApps().find(app => app.files && app.extensions?.includes(ext)) : undefined

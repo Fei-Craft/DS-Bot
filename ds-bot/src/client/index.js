@@ -28,6 +28,14 @@ import { DSH_CONVERSATION_CSS, DSH_SHELL_CSS, dshThemeCss } from './styles-dsh.j
 import { installDshAdapter } from './adapter-dsh.js'
 import { lookOf } from './mark.js'
 import { TeamSidebar, YouAvatar, AccountLauncher, FooterAccount, BrandMark, BrandName, BotReturn, SIDEBAR_CSS, RETURN_CSS, holdShellShortcuts } from './sidebar.js'
+import {
+  PLUGIN_SIDEBAR_SLOTS_CSS,
+  PluginFooterActions,
+  PluginSidebarRows,
+  extractStandardSlotProps,
+  installFooterActionShadow,
+  installRightTabBridge,
+} from './plugin-sidebar-slots.js'
 import { installSettingsShell, SETTINGS_SHELL_CSS } from './settings-shell.js'
 import { frameLayout, DSH_NARROW } from './frame-layout.js'
 import { installFrameWatch } from './frame-watch.js'
@@ -729,6 +737,7 @@ export function apply(ctx) {
         ui.set(state => (state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget
           ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null }
           : state))
+        if (ctx.layout.panelInfo?.getSnapshot?.().activePanelId) ctx.layout.selectPanel(null)
         setPlain(false)
         show(target)
         const jump = messageJumpTarget(id, message)
@@ -757,6 +766,7 @@ export function apply(ctx) {
         clearEarlierJump()
         const fromInbox = ui.getSnapshot().inbox === true
         ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
+        if (ctx.layout.panelInfo?.getSnapshot?.().activePanelId) ctx.layout.selectPanel(null)
         setPlain(true)
         show(sessionId)
       },
@@ -1126,14 +1136,52 @@ export function apply(ctx) {
   // Track live TeamSidebar mounts so `verifySidebar` recognizes a mounted sidebar
   // even when another plugin wraps the slot entry's component on `sidebar.workspaces`.
   let sidebarMounts = 0
+  const getLocale = () => ctx.get('locale')
+  const ownSidebarComponents = new Set([TeamSidebar, FooterAccount, BotReturn])
+  const ownFooterIds = new Set(['bot-account', 'bot-return'])
+  const ownSidebarPropKeys = new Set(
+    Object.keys(face().hooks).map(name => `use${name[0].toUpperCase()}${name.slice(1)}`),
+  )
+  const selectPluginPanel = (id) => {
+    ui.set(state => (state.newChat || state.inbox || state.exchange || state.voice || state.palette || state.menu || state.groupSearch || state.groupActivity || state.leftDrawer
+      ? { ...state, newChat: null, newChatSection: null, inbox: false, inboxTarget: null, exchange: null, voice: null, palette: null, menu: null, groupSearch: null, groupActivity: null, leftDrawer: false }
+      : state))
+    try {
+      ctx.layout.selectPanel(id)
+    } catch (error) {
+      actions.reportError(error, 'sidebar-panel')
+    }
+  }
   const SidebarSeat = (props) => {
     useLayoutEffect(() => {
       sidebarMounts += 1
       return () => { sidebarMounts -= 1 }
     }, [])
-    return h(TeamSidebar, { ...props, actions })
+    const standardProps = extractStandardSlotProps(props, ownSidebarPropKeys)
+    return h(TeamSidebar, {
+      ...props,
+      actions,
+      renderPluginRows: wide => h(PluginSidebarRows, {
+        slots: ctx.slots,
+        layout: ctx.layout,
+        getLocale,
+        wide,
+        standardProps,
+        onSelectPanel: selectPluginPanel,
+        ownComponents: ownSidebarComponents,
+      }),
+      renderFooterActions: wide => h(PluginFooterActions, {
+        slots: ctx.slots,
+        getLocale,
+        wide,
+        standardProps,
+        ownComponents: ownSidebarComponents,
+        ownIds: ownFooterIds,
+      }),
+    })
   }
   SidebarSeat.displayName = 'DsBot(TeamSidebar)'
+  ownSidebarComponents.add(SidebarSeat)
   pinnedComponents.set(SidebarSeat, SidebarSeat)
 
   // A Bot surface owns the cells it shadows. It starts far below the -10 that plugins
@@ -1204,6 +1252,7 @@ export function apply(ctx) {
     [UI_CSS + SHELL_CSS, 'shell'],
     [DSH_SHELL_CSS, 'dsh-shell'],
     [SIDEBAR_CSS, 'sidebar'],
+    [PLUGIN_SIDEBAR_SLOTS_CSS, 'plugin-sidebar-slots'],
     [INBOX_CSS, 'inbox'],
     [SECRET_CSS + CONNECTOR_CSS + CONNECTORS_PAGE_CSS + PROVIDERS_CSS, 'secrets'],
     [LEARNING_CSS, 'learning'],
@@ -1283,6 +1332,8 @@ export function apply(ctx) {
     () => shadow('sidebar.brand.mark', { priority: BOT_PRIORITY }, BrandMark),
     () => shadow('sidebar.brand.name', { priority: BOT_PRIORITY }, BrandName),
     () => shadow('sidebar.footer.action', { id: 'bot-account', order: -200, inject: face }, FooterAccount),
+    () => installFooterActionShadow(ctx.slots, { ownComponents: ownSidebarComponents, ownIds: ownFooterIds, priority: BOT_PRIORITY }),
+    () => installRightTabBridge(ctx),
     () => shadow('settings.trigger', { priority: BOT_PRIORITY }, YouAvatar),
     // The whale wins the seat over a shell account plugin's own launcher (the
     // Desktop's "··· More"), which comes back in Agent mode.
