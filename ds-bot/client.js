@@ -49676,6 +49676,8 @@ var roomRule = () => {
   return room.rule;
 };
 var workbenchLeft = null;
+var ruleLeftBase = null;
+var columnLeftBases = /* @__PURE__ */ new Map();
 var withWorkbench = (side2, width) => side2 !== "left" || workbenchLeft === null ? width : Math.round((width ?? 0) + workbenchLeft);
 var writeMargin = (side2, width, style) => {
   const value = withWorkbench(side2, width);
@@ -49699,11 +49701,23 @@ var chatRoom = {
   },
   /** The margin our own left column takes while the shell sidebar is collapsed. */
   setLeft(width) {
+    ruleLeftBase = width;
     margin("left", width, roomRule().style);
   },
   /** The width the workbench's panel adds to the left margin; null when it sits elsewhere. */
   setWorkbenchLeft(width) {
-    workbenchLeft = Number.isFinite(width) && width > 0 ? Math.round(width) : null;
+    const next = Number.isFinite(width) && width > 0 ? Math.round(width) : null;
+    if (next === workbenchLeft) return;
+    workbenchLeft = next;
+    if (typeof document === "undefined") return;
+    margin("left", ruleLeftBase, roomRule().style);
+    for (const [column, base] of columnLeftBases) {
+      if (!column.isConnected) {
+        columnLeftBases.delete(column);
+        continue;
+      }
+      writeMargin("left", base, column.style);
+    }
   },
   /** What the workbench adds, for a reader of the composed left margin. */
   workbenchLeft() {
@@ -49715,6 +49729,8 @@ var chatRoom = {
     document.documentElement?.style?.setProperty("--bt-left-inset", `${Math.max(0, Math.round(width))}px`);
   },
   setColumnLeft(column, width) {
+    if (width === null) columnLeftBases.delete(column);
+    else columnLeftBases.set(column, width);
     writeMargin("left", width, column.style);
   },
   /** While on, a margin change lands at once instead of gliding. */
@@ -81886,12 +81902,14 @@ function TeamSidebar(props) {
   props.useRegistry((value) => value);
   const frameSnap = props.useFrame ? props.useFrame((value) => value) : { viewport: typeof window === "undefined" ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 };
   const pref = props.useSidebarPref ? props.useSidebarPref((value) => value) : "open";
-  const layout = frameLayout({
+  const layout = sideAppFrame({
     viewport: frameSnap.viewport,
     sidebarWidth: frameSnap.sidebarWidth,
     pref,
     drawer: leftDrawer,
-    panel: details ? { view, yielded: panelYield } : null
+    panel: details ? { view, yielded: panelYield } : null,
+    mode: sideAppModeOf(roster.prefs, details ? roster.byId[details] ?? roster.roomsById?.[details] : void 0),
+    chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max])
   });
   const [drag, setDrag] = (0, import_react67.useState)(null);
   const mode = layout.left === "hidden" ? "hidden" : drag?.left ?? layout.left;
@@ -101461,6 +101479,7 @@ var SEARCH_ENTRIES = [
   { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小" },
   { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
   { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
+  { id: "side-app-layout", label: "Side App layout", group: "Appearance", page: "appearance", icon: "appearance", settingId: "side-app-layout", keywords: "side app layout sidebar drawer workbench full screen window 侧边应用布局 侧边栏 抽屉 工作台 全屏 独立小窗" },
   { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
   { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
   { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版" },
