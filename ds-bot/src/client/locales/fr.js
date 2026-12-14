@@ -1,6 +1,10 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  "Converted to a text description": "Convertie en description textuelle",
+  "No vision fallback is available. Configure or switch to an image-capable model.": "Aucun modèle de vision de secours n’est disponible. Configurez ou sélectionnez un modèle qui accepte les images.",
+  "Image conversion failed. Try sending the image again.": "La conversion de l’image a échoué. Essayez de l’envoyer à nouveau.",
+  "Image {number}: {status}": "Image {number} : {status}",
   'Install Grok CLI': 'Installer Grok CLI',
   'Downloading Grok CLI…': 'Téléchargement de Grok CLI…',
   'Downloading Grok CLI… {percent}%': 'Téléchargement de Grok CLI… {percent}%',

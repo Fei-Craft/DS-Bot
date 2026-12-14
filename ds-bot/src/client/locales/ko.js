@@ -1,6 +1,10 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  "Converted to a text description": "텍스트 설명으로 변환됨",
+  "No vision fallback is available. Configure or switch to an image-capable model.": "사용할 수 있는 대체 비전 모델이 없습니다. 이미지 입력을 지원하는 모델을 설정하거나 선택하세요.",
+  "Image conversion failed. Try sending the image again.": "이미지 변환에 실패했습니다. 이미지를 다시 보내 주세요.",
+  "Image {number}: {status}": "이미지 {number}: {status}",
   'Install Grok CLI': 'Grok CLI 설치',
   'Downloading Grok CLI…': 'Grok CLI 다운로드 중…',
   'Downloading Grok CLI… {percent}%': 'Grok CLI 다운로드 중… {percent}%',

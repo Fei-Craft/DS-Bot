@@ -4187,6 +4187,10 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Converted to a text description": "テキストの説明に変換しました",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "代替の画像認識モデルがありません。画像入力に対応するモデルを設定するか、切り替えてください。",
+      "Image conversion failed. Try sending the image again.": "画像の変換に失敗しました。画像をもう一度送信してください。",
+      "Image {number}: {status}": "画像 {number}：{status}",
       "Install Grok CLI": "Grok CLI をインストール",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
       "Downloading Grok CLI… {percent}%": "Grok CLI をダウンロード中… {percent}%",
@@ -8758,6 +8762,10 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Converted to a text description": "텍스트 설명으로 변환됨",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "사용할 수 있는 대체 비전 모델이 없습니다. 이미지 입력을 지원하는 모델을 설정하거나 선택하세요.",
+      "Image conversion failed. Try sending the image again.": "이미지 변환에 실패했습니다. 이미지를 다시 보내 주세요.",
+      "Image {number}: {status}": "이미지 {number}: {status}",
       "Install Grok CLI": "Grok CLI 설치",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
       "Downloading Grok CLI… {percent}%": "Grok CLI 다운로드 중… {percent}%",
@@ -13374,6 +13382,10 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Converted to a text description": "Convertida en una descripción de texto",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "No hay un modelo de visión alternativo. Configura un modelo que admita imágenes o cambia a uno.",
+      "Image conversion failed. Try sending the image again.": "No se pudo convertir la imagen. Intenta enviarla de nuevo.",
+      "Image {number}: {status}": "Imagen {number}: {status}",
       "Install Grok CLI": "Instalar Grok CLI",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Descargando Grok CLI… {percent}%",
@@ -17990,6 +18002,10 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Converted to a text description": "Convertie en description textuelle",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "Aucun modèle de vision de secours n’est disponible. Configurez ou sélectionnez un modèle qui accepte les images.",
+      "Image conversion failed. Try sending the image again.": "La conversion de l’image a échoué. Essayez de l’envoyer à nouveau.",
+      "Image {number}: {status}": "Image {number} : {status}",
       "Install Grok CLI": "Installer Grok CLI",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Téléchargement de Grok CLI… {percent}%",
@@ -22561,6 +22577,10 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Converted to a text description": "In eine Textbeschreibung umgewandelt",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "Kein Ersatzmodell für Bilder verfügbar. Konfiguriere oder wähle ein Modell mit Bildeingabe.",
+      "Image conversion failed. Try sending the image again.": "Bildumwandlung fehlgeschlagen. Sende das Bild erneut.",
+      "Image {number}: {status}": "Bild {number}: {status}",
       "Install Grok CLI": "Grok CLI installieren",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
       "Downloading Grok CLI… {percent}%": "Grok CLI wird heruntergeladen… {percent}%",
