@@ -390,20 +390,30 @@ function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageI
     }
     return current.loading ? { ...current, loading: false } : current
   }
+  const nextTailKey = roomCursorKey(pageCursor ?? null)
+  const prevTailKey = current.tailCursorKey ?? null
   if (refresh && current.sessionId === pageSessionId && current.items.length > 0) {
     const merged = mergeLatestPage(current.items, current.cursor, pageItems, pageCursor)
     const nextCursor = merged.cursor ?? null
     const cursorChanged = roomCursorKey(nextCursor) !== roomCursorKey(current.cursor)
-    const windowReset = (merged.items.length === 0 && nextCursor !== null)
+    const tailMoved = nextTailKey !== prevTailKey
+    const windowReset = tailMoved && (
+      (merged.items.length === 0 && nextCursor !== null)
       || (merged.items.length > 0 && cursorChanged && !sameRoomItemIdentity(merged.items[0], current.items[0]))
+    )
     const nextEpoch = windowReset ? curEpoch + 1 : curEpoch
-    if (merged.items === current.items && nextCursor === (current.cursor ?? null) && current.partSessionId === pagePartSessionId && nextEpoch === curEpoch && !current.loading && !current.failed) return current
-    return { ...current, partSessionId: pagePartSessionId, items: merged.items, cursor: nextCursor, windowEpoch: nextEpoch, loading: false, failed: false, refreshFailed: false }
+    if (merged.items === current.items && nextCursor === (current.cursor ?? null) && current.partSessionId === pagePartSessionId && nextTailKey === prevTailKey && nextEpoch === curEpoch && !current.loading && !current.failed) return current
+    return { ...current, partSessionId: pagePartSessionId, items: merged.items, cursor: nextCursor, tailCursorKey: nextTailKey, windowEpoch: nextEpoch, loading: false, failed: false, refreshFailed: false }
   }
   const nextCursor = pageCursor ?? null
+  if (refresh && current.sessionId === pageSessionId && pageItems.length === 0 && nextCursor !== null && nextTailKey === prevTailKey) {
+    return current.loading || current.failed || current.partSessionId !== pagePartSessionId
+      ? { ...current, partSessionId: pagePartSessionId, loading: false, failed: false, refreshFailed: false }
+      : current
+  }
   const baseEpoch = current.sessionId === pageSessionId ? curEpoch : 0
-  const resetOnEmptyRefresh = refresh && current.sessionId === pageSessionId && pageItems.length === 0 && nextCursor !== null && roomCursorKey(nextCursor) !== roomCursorKey(current.cursor)
-  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, cursor: nextCursor, windowEpoch: resetOnEmptyRefresh ? baseEpoch + 1 : baseEpoch, loading: false, failed: false, refreshFailed: false }
+  const resetOnEmptyRefresh = refresh && current.sessionId === pageSessionId && pageItems.length === 0 && nextCursor !== null && nextTailKey !== prevTailKey
+  return { sessionId: pageSessionId, partSessionId: pagePartSessionId, items: pageItems, cursor: nextCursor, tailCursorKey: nextTailKey, windowEpoch: resetOnEmptyRefresh ? baseEpoch + 1 : baseEpoch, loading: false, failed: false, refreshFailed: false }
 }
 
 function reduceEarlierRoomView(current, { pageSessionId, requestKey, pageItems, pageCursor }) {
@@ -441,6 +451,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   const reloadQueued = useRef(false)
   const reloadFullQueued = useRef(false)
   const earlierQueued = useRef(null)
+  const reloadYieldTimer = useRef(0)
   const tipRef = useRef(null)
   const gen = useRef(0)
   const hasLoaded = useRef(false)
@@ -548,26 +559,31 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
     } finally {
       if (gen.current === myGen) {
         busy.current = false
-        if (earlierQueued.current !== null) {
-          const pendingEarlier = earlierQueued.current
-          earlierQueued.current = null
-          const activeCursorKey = roomCursorKey(cursorRef.current)
-          if (activeCursorKey !== null && roomCursorKey(pendingEarlier.cursor) === activeCursorKey) {
-            if (refresh) setRefreshing(false)
-            void loadRef.current(pendingEarlier.cursor, pendingEarlier.scroller)
-          } else if (reloadQueued.current) {
-            const forceFull = reloadFullQueued.current
-            reloadQueued.current = false
-            reloadFullQueued.current = false
-            void loadRef.current(undefined, undefined, true, { incremental: !forceFull })
-          } else if (refresh) {
-            setRefreshing(false)
-          }
-        } else if (reloadQueued.current) {
+        const runQueuedReload = () => {
           const forceFull = reloadFullQueued.current
           reloadQueued.current = false
           reloadFullQueued.current = false
           void loadRef.current(undefined, undefined, true, { incremental: !forceFull })
+        }
+        const pendingEarlier = earlierQueued.current
+        earlierQueued.current = null
+        const activeCursorKey = roomCursorKey(cursorRef.current)
+        if (pendingEarlier !== null && activeCursorKey !== null && roomCursorKey(pendingEarlier.cursor) === activeCursorKey) {
+          if (refresh) setRefreshing(false)
+          void loadRef.current(pendingEarlier.cursor, pendingEarlier.scroller)
+        } else if (reloadQueued.current) {
+          // When the room is still empty with a resumable cursor, yield one turn so auto-fill
+          // can claim the slot before another queued background refresh starves it.
+          if (refresh && viewRef.current.items.length === 0 && cursorRef.current !== null) {
+            setRefreshing(false)
+            if (reloadYieldTimer.current) clearTimeout(reloadYieldTimer.current)
+            reloadYieldTimer.current = setTimeout(() => {
+              reloadYieldTimer.current = 0
+              if (gen.current === myGen && !busy.current && reloadQueued.current) runQueuedReload()
+            }, 0)
+          } else {
+            runQueuedReload()
+          }
         } else if (refresh) {
           setRefreshing(false)
         }
@@ -585,6 +601,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
     reloadQueued.current = false
     reloadFullQueued.current = false
     earlierQueued.current = null
+    if (reloadYieldTimer.current) { clearTimeout(reloadYieldTimer.current); reloadYieldTimer.current = 0 }
     const cache = getRoomChatCache(feedRef.current, localCacheRef)
     const cached = active ? readCachedRoomChat(cache, roomId) : null
     tipRef.current = cached ? cached.tip : null
@@ -617,6 +634,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
       busy.current = false
       reloadQueued.current = false
       reloadFullQueued.current = false
+      if (reloadYieldTimer.current) { clearTimeout(reloadYieldTimer.current); reloadYieldTimer.current = 0 }
       earlierQueued.current = null
     }
   }, [active, roomId])
@@ -1192,31 +1210,10 @@ export const Transcript = memo(function Transcript({
   const autoLoadKey = isRoom
     ? (room?.id ? `room:${room.id}:${roomChat.view.windowEpoch ?? 0}` : '')
     : (viewedSessionId ? `dm:${viewedSessionId}:${dmChat.reloadEpoch}` : '')
-  const autoLoadRef = useRef({
-    key: '',
-    fillCount: 0,
-    emptyScrollCount: 0,
-    tried: new Set(),
-    pendingScrollBaseCount: null,
-  })
-  if (autoLoadRef.current.key !== autoLoadKey) {
-    autoLoadRef.current = {
-      key: autoLoadKey,
-      fillCount: 0,
-      emptyScrollCount: 0,
-      tried: new Set(),
-      pendingScrollBaseCount: null,
-    }
-  }
-  const resetAutoLoad = useCallback(() => {
-    autoLoadRef.current = {
-      key: autoLoadKey,
-      fillCount: 0,
-      emptyScrollCount: 0,
-      tried: new Set(),
-      pendingScrollBaseCount: null,
-    }
-  }, [autoLoadKey])
+  const freshAutoLoad = key => ({ key, fillCount: 0, emptyScrollCount: 0, tried: new Set(), pendingScrollBaseCount: null })
+  const autoLoadRef = useRef(freshAutoLoad(''))
+  if (autoLoadRef.current.key !== autoLoadKey) autoLoadRef.current = freshAutoLoad(autoLoadKey)
+  const resetAutoLoad = useCallback(() => { autoLoadRef.current = freshAutoLoad(autoLoadKey) }, [autoLoadKey])
   const loadEarlierRef = useRef(null)
   loadEarlierRef.current = (preserveScroll = true, options) => {
     const scroller = preserveScroll ? scrollerRef.current : undefined
@@ -1417,10 +1414,11 @@ export const Transcript = memo(function Transcript({
     dmVisibleRef.current = { count: visibleCount, hasEarlierBridge }
   }, [])
 
+  const initialLoading = () => h('span', { className: 'dsb-initial-loading', role: 'status' }, h(Shimmer, null, t('Loading…')))
   const earlier = isRoom
     ? (roomChat.view.loading && roomMatches ? h(Shimmer, null, t('Loading earlier messages…'))
       : roomChat.view.loading && !roomMatches
-        ? h('span', { className: 'dsb-initial-loading', role: 'status' }, h(Shimmer, null, t('Loading…')))
+        ? initialLoading()
       : roomChat.view.failed && (roomMatches || roomChat.view.sessionId === null)
         ? h('button', {
           type: 'button',
@@ -1442,7 +1440,7 @@ export const Transcript = memo(function Transcript({
           : null)
     : (dmMatches && dmChat.paging ? h(Shimmer, null, t('Loading earlier messages…'))
       : dmMatches && dmChat.loading && !sessionBlank && dmChat.log?.header === null && (dmChat.log?.events?.length ?? 0) === 0
-        ? h('span', { className: 'dsb-initial-loading', role: 'status' }, h(Shimmer, null, t('Loading…')))
+        ? initialLoading()
       : dmMatches && dmChat.pageFailed
         ? h('button', {
           type: 'button',

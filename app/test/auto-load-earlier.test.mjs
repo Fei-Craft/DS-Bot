@@ -1084,7 +1084,7 @@ test('Uncached room and Bot DM show delayed initial Loading… status while open
   }
 })
 
-test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past long running tool tails and ignores settled-only running Bot tools', async () => {
+test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past long running tool tails and ignores settled-only/deleted-group Bot tools', async () => {
   sse.reset()
   defaultField = makeField()
   const pageCalls = []
@@ -1092,21 +1092,43 @@ test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past l
     { type: 'event', event: { seq: 1, time: 10, type: 'turn/start', data: { turn: 1 } } },
     { type: 'event', event: { seq: 2, time: 20, type: 'user/message', data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'Run full diagnosis' }] } } },
   ]
-  // 500 invisible bash tool events (250 tool calls) plus a running `read_group_chat` (renders CellEmpty until settled).
+  // 420 tool-call assistant/message steps (> 40 + 8*40 = 360 regular-page cap; counted toward DSH's `maxMessages`
+  // budget alongside interleaved tool/call & tool/result), a settled `read_group_chat` targeting a deleted group
+  // (renders CellEmpty), and a running `read_group_chat` (CellEmpty until settled).
   let seq = 3
-  for (let i = 0; i < 250; i += 1) {
+  for (let i = 0; i < 420; i += 1) {
     const callId = `bash-${i}`
+    fullRecords.push({ type: 'event', event: { seq: seq++, time: 30 + i, type: 'assistant/message', data: { turn: 1, step: i + 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: callId, name: 'bash', arguments: { command: `echo ${i}` } }] } } } })
     fullRecords.push({ type: 'event', event: { seq: seq++, time: 30 + i, type: 'tool/call', data: { turn: 1, step: i + 1, callId, name: 'bash', arguments: { command: `echo ${i}` } } } })
     fullRecords.push({ type: 'event', event: { seq: seq++, time: 30 + i, type: 'tool/result', data: { turn: 1, step: i + 1, callId, message: { source: { callId }, content: [{ type: 'text', text: 'ok' }] } } } })
   }
-  fullRecords.push({ type: 'event', event: { seq: seq++, time: 999, type: 'tool/call', data: { turn: 1, step: 251, callId: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 995, type: 'assistant/message', data: { turn: 1, step: 251, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'rgc-deleted', name: 'read_group_chat', arguments: { group: 'DeletedGroup' } }] } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 996, type: 'tool/call', data: { turn: 1, step: 251, callId: 'rgc-deleted', name: 'read_group_chat', arguments: { group: 'DeletedGroup' } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 997, type: 'tool/result', data: { turn: 1, step: 251, callId: 'rgc-deleted', name: 'read_group_chat', message: { source: { callId: 'rgc-deleted' }, content: [{ type: 'text', text: 'ok' }] } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 998, type: 'assistant/message', data: { turn: 1, step: 252, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } }] } } } })
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 999, type: 'tool/call', data: { turn: 1, step: 252, callId: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } } } })
+
+  // Match DSH sessionController.page contract: count append-origin user/assistant messages toward `maxMessages`,
+  // returning interleaved tool/call and tool/result records alongside them.
+  const pageByMessageBudget = (records, maxMessages) => {
+    let counted = 0
+    let startIdx = records.length
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      startIdx = i
+      const type = records[i].event.type
+      if (type === 'user/message' || type === 'assistant/message') {
+        counted += 1
+        if (counted >= maxMessages) break
+      }
+    }
+    return { records: records.slice(startIdx), hasMore: startIdx > 0 }
+  }
 
   sandbox.__testCall = async (endpoint, body) => {
     assert.equal(endpoint, 'session-page')
     pageCalls.push(plain(body))
     const older = fullRecords.filter(r => r.event.seq < body.beforeSeq)
-    const slice = older.slice(-body.maxMessages)
-    return { records: slice, hasMore: slice.length < older.length }
+    return pageByMessageBudget(older, body.maxMessages)
   }
 
   const bot = { id: 'b-long', name: 'Chief', color: 'blue', sessionId: 'b-long', parts: [] }
@@ -1133,7 +1155,7 @@ test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past l
   try {
     inst.render()
     await tick()
-    const opening = fullRecords.slice(-40)
+    const opening = pageByMessageBudget(fullRecords, 40).records
     sse.get('b-long').push('frame', {
       type: 'snapshot',
       header: { id: 'b-long' },
@@ -1318,6 +1340,92 @@ test('group chat surfaces Retry control if a full refresh fails while the transc
     const tree = inst.render()
     const retryBtn = all(tree, n => n.type === 'button' && n.props?.className === 'bt-soft')[0]
     assert.ok(retryBtn, 'failed refresh on an empty room view surfaces a Retry button instead of silent blank')
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('group chat preserves backfill progress across identical empty-tail refreshes and yields queued reloads when empty', async () => {
+  defaultField = makeField()
+  const calls = []
+  let releaseFirstRefresh = null
+  let mode = 'identical-tail'
+  sandbox.__testCall = async (_endpoint, body) => {
+    calls.push(plain(body))
+    if (mode === 'identical-tail') {
+      if (!body.cursor) {
+        return {
+          roomId: 'r1',
+          tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 100, roomSeq: 1, openCounts: {} },
+          items: [],
+          cursor: { part: 0, beforeSeq: 100 },
+        }
+      }
+      const next = body.cursor.beforeSeq - 1
+      return {
+        roomId: 'r1',
+        items: [],
+        cursor: { part: 0, beforeSeq: next },
+      }
+    }
+    if (mode === 'storm-yield') {
+      if (!body.cursor) {
+        if (!releaseFirstRefresh) {
+          await new Promise((resolve) => { releaseFirstRefresh = resolve })
+          return {
+            roomId: 'r1',
+            tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 200, roomSeq: 2, openCounts: {} },
+            items: [],
+            cursor: { part: 0, beforeSeq: 200 },
+          }
+        }
+        return {
+          roomId: 'r1',
+          ...(body.after ? { incremental: true } : {}),
+          tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 200, roomSeq: 2, openCounts: {} },
+          items: [],
+          cursor: { part: 0, beforeSeq: 200 },
+        }
+      }
+      return {
+        roomId: 'r1',
+        items: [{ id: '190', sessionId: 'r1', kind: 'user', text: 'Recovered during room event storm', time: 190 }],
+        cursor: null,
+      }
+    }
+    return { roomId: 'r1', items: [], cursor: null }
+  }
+  const { team, emit } = makeRoomTeam()
+  const inst = mount({ sessionId: 'r1', team })
+  try {
+    // 1. Exhaust 8 empty backfill pages (100 -> 92) on initial load.
+    for (let i = 0; i < MAX_AUTO_FILL_PAGES + 2; i += 1) {
+      inst.render()
+      await tick()
+    }
+    const callsAfterExhaust = calls.length
+    assert.equal(callsAfterExhaust, 1 + MAX_AUTO_FILL_PAGES)
+
+    // 2. Repeated full refresh returning the SAME tail cursor (100) must NOT advance windowEpoch or re-scan 8 pages.
+    emit('hello', { resumed: false })
+    await tick()
+    inst.render()
+    await tick()
+    inst.render()
+    assert.equal(calls.length, callsAfterExhaust + 1, 'identical empty tail refresh must not trigger a fresh 8-page rescan')
+
+    // 3. New tail (200) arrives during a continuous event storm: another room event queues a reload while the first
+    //    refresh is in flight. Because the view is still empty with a cursor, the refresh yields so auto-fill runs!
+    mode = 'storm-yield'
+    emit('hello', { resumed: false })
+    await tick()
+    emit('room', { roomId: 'r1' }) // queues reload while first refresh is in flight
+    releaseFirstRefresh?.()
+    await tick()
+    inst.render()
+    await tick()
+    const tree = inst.render()
+    assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Recovered during room event storm'])
   } finally {
     inst.unmount()
   }
