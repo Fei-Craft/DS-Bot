@@ -1,5 +1,6 @@
-import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import * as ui from './dsh-primitives.js'
+import { createSource } from './sources.js'
 import { fileChunks } from '../shared/file-chunks.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { imPlatform } from '../shared/im-platforms.js'
@@ -47,9 +48,15 @@ export const canDrawUserMessages = (drawsUserContent = false) => projects || dra
 // DSH (the marks show, long messages do not fold); otherwise it draws them. Marks can
 // register after DS Bot, so the choice follows the slot.
 export const USER_SOURCE_SLOT = 'conversation.chat.user.before'
+export const USER_TEXT_NODE_SLOT = 'conversation.user.text.node'
+const hostQuotesSource = createSource(false)
+let hostQuotesOwner = null
 
 export function installUserBubble(slots, drawRows) {
   let dispose
+  let active = true
+  const owner = Symbol('user-bubble')
+  hostQuotesOwner = owner
   const refresh = () => {
     const marked = slots.entries(USER_SOURCE_SLOT).length > 0
     if (marked && dispose !== undefined) {
@@ -59,9 +66,39 @@ export function installUserBubble(slots, drawRows) {
       dispose = drawRows()
     }
   }
-  const unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh)
-  try { refresh() } catch (error) { unsubscribe(); throw error }
-  return () => { unsubscribe(); dispose?.() }
+  const refreshQuotes = () => {
+    if (hostQuotesOwner === owner) {
+      hostQuotesSource.set(slots.entries(USER_TEXT_NODE_SLOT).some(entry => entry.options?.key === 'quote'))
+    }
+  }
+  let unsubscribe
+  let unsubscribeQuotes
+  const cleanup = () => {
+    if (!active) return
+    active = false
+    const oldDispose = dispose
+    dispose = undefined
+    try { oldDispose?.() } finally {
+      try { unsubscribeQuotes?.() } finally {
+        try { unsubscribe?.() } finally {
+          if (hostQuotesOwner === owner) {
+            hostQuotesOwner = null
+            hostQuotesSource.set(false)
+          }
+        }
+      }
+    }
+  }
+  try {
+    unsubscribe = slots.subscribe(USER_SOURCE_SLOT, refresh)
+    unsubscribeQuotes = slots.subscribe(USER_TEXT_NODE_SLOT, refreshQuotes)
+    refreshQuotes()
+    refresh()
+  } catch (error) {
+    cleanup()
+    throw error
+  }
+  return cleanup
 }
 
 export function contentParts(content) {
@@ -465,6 +502,7 @@ const USER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'imVia', 'apiVia', 'api
 export function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage, renderFactorySlot }) {
   const data = node.data ?? {}
   const prev = useRef(null)
+  const hostQuotes = useSyncExternalStore(hostQuotesSource.subscribe, hostQuotesSource.getSnapshot, hostQuotesSource.getSnapshot)
   const picked = useRoster((value) => {
     if (!projects) {
       const apiName = value.apiVia?.[sessionId]?.[data.seq]
@@ -485,7 +523,11 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
   const via = projects
     ? ((apiName ? `api:${apiName}` : undefined) ?? viaOf(data.source, roster) ?? roster.imVia?.[sessionId]?.[data.seq])
     : picked
-  const { shown, folded, control, shownMentionRefs } = useFold(text, { markdown: false, mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined })
+  const { shown, folded, control, shownMentionRefs } = useFold(text, {
+    markdown: false,
+    mentionRefs: projects ? mentionRefs?.lines : mentionRefs?.joined,
+    compactQuotes: !projects && hostQuotes,
+  })
   const fullSecrets = useMemo(() => detectSecrets(text), [text])
   const [revealedSecrets, setRevealedSecrets] = useState(EMPTY_REVEALED_SECRETS)
   useEffect(() => {

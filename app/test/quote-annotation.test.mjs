@@ -803,6 +803,60 @@ test('Composer persists staged quotes across remount/restart, keeps IDs unique, 
   }
 })
 
+test('EarlierUser with UserMessageText does not double-fold a 2,354-char quote or hide a short reply beneath it', async () => {
+  const longQuote = Array.from({ length: 35 }, (_, i) => `> 引用第 ${i + 1} 行：${'这是一段较长的引用内容用于测试长文本引用展示。'.repeat(3)}`).join('\n')
+  assert.ok(longQuote.length > 2000)
+  const withReply = `${longQuote}\n\n我建议保留，你看看这段`
+  const longBody = Array.from({ length: 30 }, (_, i) => `正文第 ${i + 1} 行：详细说明修改理由`).join('\n')
+  const withLongBody = `${longQuote}\n\n${longBody}`
+
+  const roster = { bots: [], byId: {}, rooms: [], roomsById: {} }
+  const renderUserText = ({ text, fullText, time, mentionRefs, revealedSecrets, onToggleSecret }) => React.createElement(UserMessageText, {
+    text,
+    fullText,
+    time,
+    mentionRefs,
+    bots: [],
+    revealedSecrets,
+    onToggleSecret,
+  })
+  const view = mountDom(React.createElement(ChatRows, {
+    items: [
+      { kind: 'user', seq: 1, text: longQuote },
+      { kind: 'user', seq: 2, text: withReply },
+      { kind: 'user', seq: 3, text: withLongBody },
+    ],
+    sessionId: 'room-1',
+    roster,
+    actions: {},
+    renderUserText,
+  }))
+  try {
+    const bubbles = Array.from(view.host.querySelectorAll('.bt-ububble'))
+    assert.equal(bubbles.length, 3)
+
+    // 1. Pure 2,354-char quote: clamped by UserQuoteBlock, NOT outer-folded by useFold.
+    assert.equal(bubbles[0].hasAttribute('data-folded'), false)
+    assert.equal(bubbles[0].querySelector('.bt-fold'), null)
+    const q0 = bubbles[0].querySelector('.dsb-uquote')
+    assert.ok(q0?.hasAttribute('data-clamped'))
+    assert.ok(q0.textContent.includes('引用第 35 行'), 'quote block holds full 35 lines without 600-char outer truncation')
+
+    // 2. Long quote + short reply: NOT outer-folded, short reply immediately visible.
+    assert.equal(bubbles[1].hasAttribute('data-folded'), false)
+    assert.equal(bubbles[1].querySelector('.bt-fold'), null)
+    assert.ok(bubbles[1].textContent.includes('我建议保留，你看看这段'))
+
+    // 3. Long quote + 30-line body: outer-folded while keeping full quote intact and showing body start.
+    assert.equal(bubbles[2].hasAttribute('data-folded'), true)
+    assert.ok(bubbles[2].querySelector('.bt-fold'))
+    assert.ok(bubbles[2].querySelector('.dsb-uquote')?.textContent.includes('引用第 35 行'))
+    assert.ok(bubbles[2].textContent.includes('正文第 1 行'))
+  } finally {
+    view.unmount()
+  }
+})
+
 test.after(() => {
   dom.restore?.()
 })

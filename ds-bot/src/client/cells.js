@@ -882,6 +882,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
     mentionRefs: row.mentionRefs,
+    compactQuotes: customRender !== null,
   })
   const [revealedSecrets, setRevealedSecrets] = useState(() => new Set())
   useEffect(() => {
