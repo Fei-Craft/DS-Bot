@@ -1137,8 +1137,16 @@ export function apply(ctx) {
   // even when another plugin wraps the slot entry's component on `sidebar.workspaces`.
   let sidebarMounts = 0
   const getLocale = () => ctx.get('locale')
-  const ownSidebarComponents = new Set([TeamSidebar, FooterAccount, BotReturn])
+  const ownSidebarComponents = new Set([
+    TeamSidebar,
+    FooterAccount,
+    pinActions(FooterAccount),
+    BotReturn,
+    pinActions(BotReturn),
+  ])
   const ownFooterIds = new Set(['bot-account', 'bot-return'])
+  const ownRegistrants = new Set(['ds-bot'])
+  if (typeof ctx.fiber?.name === 'string' && ctx.fiber.name !== '') ownRegistrants.add(ctx.fiber.name)
   const ownSidebarPropKeys = new Set(
     Object.keys(face().hooks).map(name => `use${name[0].toUpperCase()}${name.slice(1)}`),
   )
@@ -1169,6 +1177,7 @@ export function apply(ctx) {
         standardProps,
         onSelectPanel: selectPluginPanel,
         ownComponents: ownSidebarComponents,
+        ownRegistrants,
       }),
       renderFooterActions: wide => h(PluginFooterActions, {
         slots: ctx.slots,
@@ -1177,6 +1186,7 @@ export function apply(ctx) {
         standardProps,
         ownComponents: ownSidebarComponents,
         ownIds: ownFooterIds,
+        ownRegistrants,
       }),
     })
   }
@@ -1332,7 +1342,7 @@ export function apply(ctx) {
     () => shadow('sidebar.brand.mark', { priority: BOT_PRIORITY }, BrandMark),
     () => shadow('sidebar.brand.name', { priority: BOT_PRIORITY }, BrandName),
     () => shadow('sidebar.footer.action', { id: 'bot-account', order: -200, inject: face }, FooterAccount),
-    () => installFooterActionShadow(ctx.slots, { ownComponents: ownSidebarComponents, ownIds: ownFooterIds, priority: BOT_PRIORITY }),
+    () => installFooterActionShadow(ctx.slots, { ownComponents: ownSidebarComponents, ownIds: ownFooterIds, ownRegistrants, priority: BOT_PRIORITY }),
     () => installRightTabBridge(ctx),
     () => shadow('settings.trigger', { priority: BOT_PRIORITY }, YouAvatar),
     // The whale wins the seat over a shell account plugin's own launcher (the

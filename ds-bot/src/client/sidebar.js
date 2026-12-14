@@ -1083,8 +1083,10 @@ export function TeamSidebar(props) {
       clearInline(restorePanes) {
         for (const col of state.activeCols) chatRoom.setColumnLeft(col, null, roomOwner.current)
         state.activeCols = []
-        for (const pane of state.activePanes) {
-          if (restorePanes && pane.isConnected) pane.style.left = `${state.finalPushed}px`
+        if (restorePanes && chatRoom.isLeftOwner(roomOwner.current)) {
+          for (const pane of state.activePanes) {
+            if (pane.isConnected) pane.style.left = `${state.finalPushed}px`
+          }
         }
         state.activePanes = []
       },
@@ -1135,7 +1137,9 @@ export function TeamSidebar(props) {
         } else if (typeof document !== 'undefined') {
           chatRoom.setLeft(margin, roomOwner.current)
         }
-        for (const pane of state.activePanes) pane.style.left = `${paneLeft}px`
+        if (chatRoom.isLeftOwner(roomOwner.current)) {
+          for (const pane of state.activePanes) pane.style.left = `${paneLeft}px`
+        }
         return
       }
       if (typeof document !== 'undefined') chatRoom.setLeft(state.finalMargin, roomOwner.current)
@@ -1224,7 +1228,7 @@ export function TeamSidebar(props) {
     // Keep open panes pinned at the spring's current edge before first paint, since
     // Overlays already updated their React `left` prop to the final target in this commit.
     const liveNow = state.springs.current()
-    if (liveNow !== null && state.activePanes.length > 0) {
+    if (liveNow !== null && state.activePanes.length > 0 && chatRoom.isLeftOwner(roomOwner.current)) {
       const paneNow = docked
         ? Math.max(0, Math.min(ourWidth, state.snapPx(liveNow.slide)))
         : Math.max(0, state.snapPx(liveNow.pane))
@@ -1293,7 +1297,9 @@ export function TeamSidebar(props) {
       const occupied = at.left === 'open' ? width : RAIL_WIDTH
       const push = Math.max(0, occupied - collapsedWidthRef.current)
       for (const col of columns) chatRoom.setColumnLeft(col, push, roomOwner.current)
-      for (const pane of panes) pane.style.left = `${occupied}px`
+      if (chatRoom.isLeftOwner(roomOwner.current)) {
+        for (const pane of panes) pane.style.left = `${occupied}px`
+      }
     }
     // A snap crossing arms the spring for the switch's glide; the timer takes it
     // back off once the switch has had its duration, or immediately if the pointer

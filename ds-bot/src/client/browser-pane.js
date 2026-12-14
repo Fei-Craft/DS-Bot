@@ -12,7 +12,7 @@ import { chatRoom } from './chat-room.js'
 import { SPRING_LEAD, SPRING_POP, SPRING_SHAPE, SPRING_TAP, SPRING_TRAIL, reducedMotion, spring, stepMenuFocus, useMorph } from './motion.js'
 import { FLIGHT_ENDS, INTENT_MS, createFlight, flightEnd, flightStart, planFlight, uniqueIds } from './mark-flight.js'
 import { DetailsDrawer } from './details-drawer.js'
-import { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems } from './browser-menu.js'
+import { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, isReactComponent, menuItemFor, sideAppMenuItems } from './browser-menu.js'
 export { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems }
 import { SideChatView } from './side-chat.js'
 import { panelHasStrip, sideChatsOf, stripMenuKeys } from './side-model.js'
@@ -401,7 +401,7 @@ export function PanelStrip({ bot, roomSubject, subject, browserOwner, view, ids,
         }
         if (customApp && !seenIds.has(customApp.id)) shownApps.push(customApp)
         return shownApps.map((app) => {
-          const Icon = typeof app.icon === 'function' ? app.icon : FileIcon
+          const Icon = isReactComponent(app.icon) ? app.icon : FileIcon
           const label = typeof app.label === 'function' ? app.label({ subject }) : (app.title ?? app.label ?? app.id)
           const on = view === app.id
           return h('div', {

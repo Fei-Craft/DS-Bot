@@ -94,6 +94,15 @@ export function menuItemFor(key, actions, subject) {
   }
 }
 
+const REACT_COMPONENT_TYPES = new Set([
+  Symbol.for('react.forward_ref'),
+  Symbol.for('react.memo'),
+  Symbol.for('react.lazy'),
+])
+
+export const isReactComponent = value => typeof value === 'function'
+  || (typeof value === 'object' && value !== null && REACT_COMPONENT_TYPES.has(value.$$typeof))
+
 export function sideAppMenuItems(subject, actions, onView, extraItems = [], options = undefined) {
   const seen = new Set()
   const out = []
@@ -108,7 +117,7 @@ export function sideAppMenuItems(subject, actions, onView, extraItems = [], opti
     seen.add(key)
     out.push({
       key,
-      icon: typeof app.icon === 'function' ? app.icon : FileIcon,
+      icon: isReactComponent(app.icon) ? app.icon : FileIcon,
       label: typeof app.label === 'function' ? app.label({ subject }) : (app.title ?? app.label ?? app.id),
       onPick: () => {
         if (typeof app.onOpen === 'function') app.onOpen({ subject, actions })

@@ -62,7 +62,7 @@ const margin = (side, width, style) => {
 
 let roomHold = 0
 let leftOwner = null
-const canWriteLeft = owner => owner === undefined || leftOwner === null || leftOwner === owner
+const canWriteLeft = owner => owner === undefined || (owner !== null && (leftOwner === null || leftOwner === owner))
 
 export const chatRoom = {
   /** The margin the Bot panel takes on the right, in px, or null for the shell's own. */
@@ -73,11 +73,11 @@ export const chatRoom = {
   },
   /** Whether `owner` currently holds the left-column offset. */
   isLeftOwner(owner) {
-    return owner !== undefined && leftOwner === owner
+    return owner !== undefined && owner !== null && leftOwner === owner
   },
   /** Release the left-column offset only while `owner` is still the active holder. */
   releaseLeft(owner) {
-    if (owner !== undefined && leftOwner !== owner) return false
+    if (owner === null || (owner !== undefined && leftOwner !== owner)) return false
     leftOwner = null
     if (typeof document !== 'undefined') {
       margin('left', null, roomRule().style)
@@ -88,14 +88,14 @@ export const chatRoom = {
   /** The margin our own left column takes while the shell sidebar is collapsed. */
   setLeft(width, owner) {
     if (!canWriteLeft(owner)) return
-    if (owner !== undefined) leftOwner = owner
+    if (owner !== undefined && owner !== null) leftOwner = owner
     else if (width === null) leftOwner = null
     margin('left', width, roomRule().style)
   },
   /** The width full-width host rows must leave clear for our docked left column. */
   setLeftInset(width, owner) {
     if (!canWriteLeft(owner)) return
-    if (owner !== undefined) leftOwner = owner
+    if (owner !== undefined && owner !== null) leftOwner = owner
     if (typeof document === 'undefined') return
     document.documentElement?.style?.setProperty('--bt-left-inset', `${Math.max(0, Math.round(width))}px`)
   },

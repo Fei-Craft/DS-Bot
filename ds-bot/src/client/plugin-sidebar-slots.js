@@ -7,7 +7,17 @@
 //     and restore cleanly on switch to Classic Agent mode.
 //   - Bridges third-party `sidebarRightTabs` (`sidebar.right.pane.tab`) into DS Bot's
 //     right-panel `+` menu so users can open them in DSH's native right sidebar.
-import { Component, Fragment, createElement as h, useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
+import {
+  Component,
+  Fragment,
+  createContext,
+  createElement as h,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react'
 import { noteClientError } from './diagnostics.js'
 import { callServiceMethod } from './host-service.js'
 import { registerSideApp } from './side-apps.js'
@@ -27,6 +37,8 @@ const OWN_REGISTRANTS = new Set(['ds-bot'])
 const BUILTIN_RIGHT_TAB_KINDS = new Set(['guide', 'files', 'terminal', 'browser'])
 
 const EMPTY_LIST = Object.freeze([])
+const EMPTY_OBJECT = Object.freeze({})
+const ANCHOR_STYLE = Object.freeze({ display: 'contents' })
 const NOOP_SUBSCRIBE = () => () => {}
 const ZERO_SNAPSHOT = () => 0
 const NULL_SNAPSHOT = () => null
@@ -35,8 +47,14 @@ const identity = value => value
 const FooterShadow = () => null
 FooterShadow.displayName = 'DsBot(FooterActionShadow)'
 
-const isReactComponent = value => typeof value === 'function'
-  || (typeof value === 'object' && value !== null && '$$typeof' in value)
+const REACT_COMPONENT_TYPES = new Set([
+  Symbol.for('react.forward_ref'),
+  Symbol.for('react.memo'),
+  Symbol.for('react.lazy'),
+])
+
+export const isReactComponent = value => typeof value === 'function'
+  || (typeof value === 'object' && value !== null && REACT_COMPONENT_TYPES.has(value.$$typeof))
 
 const isObservableSource = value => typeof value === 'object'
   && value !== null
@@ -62,25 +80,39 @@ const entryRegistrantOf = entry => entry?.registrant ?? entry?.options?.registra
 const entryInjectOf = entry => entry?.inject ?? entry?.options?.inject
 const entryLocaleOf = entry => entry?.locale ?? entry?.options?.locale
 const entryStoreOf = entry => entry?.store ?? entry?.options?.store
+const entryChildrenOf = entry => entry?.children ?? entry?.options?.children
 
-export function isOwnSlotEntry(entry, { ownComponents, ownIds } = {}) {
+export function isOwnSlotEntry(entry, { ownComponents, ownIds, ownRegistrants } = {}) {
   if (!entry) return true
   if (entry.component === FooterShadow || ownComponents?.has(entry.component)) return true
   const id = entryIdOf(entry)
   if (id !== undefined && ownIds?.has(id)) return true
   const registrant = entryRegistrantOf(entry)
-  if (typeof registrant === 'string' && OWN_REGISTRANTS.has(registrant)) return true
+  if (typeof registrant === 'string' && (OWN_REGISTRANTS.has(registrant) || ownRegistrants?.has(registrant))) return true
   return false
 }
 
-// Strip DS Bot's own injected props and `sidebar.workspaces` owner props so only
-// DSH's root standard hooks/props (useSessions, usePanelInfo, renderFactorySlot, ...)
-// are forwarded into third-party slot components.
+// Strip DS Bot's own injected props, `sidebar.workspaces` owner props, and private
+// entry kit props so only DSH's root standard hooks/props (useSessions, usePanelInfo,
+// renderFactorySlot, ...) are forwarded into third-party slot components.
+const STRIPPED_SLOT_PROPS = new Set([
+  'children',
+  'wide',
+  'expandSidebar',
+  'useSectionScroller',
+  'actions',
+  'renderSlot',
+  'renderSlotChain',
+  'SessionProvider',
+  't',
+  'useStore',
+])
+
 export function extractStandardSlotProps(props, ownPropKeys) {
   if (!props || typeof props !== 'object') return {}
   const out = {}
   for (const [key, value] of Object.entries(props)) {
-    if (key === 'children' || key === 'wide' || key === 'expandSidebar' || key === 'useSectionScroller' || key === 'actions') continue
+    if (STRIPPED_SLOT_PROPS.has(key)) continue
     if (ownPropKeys?.has(key)) continue
     out[key] = value
   }
@@ -89,58 +121,90 @@ export function extractStandardSlotProps(props, ownPropKeys) {
 
 const sourceHookCache = new WeakMap()
 const keyedHookCache = new WeakMap()
+const boundSubscribeCache = new WeakMap()
 const absentSource = { getSnapshot: () => undefined, subscribe: NOOP_SUBSCRIBE }
+boundSubscribeCache.set(absentSource, NOOP_SUBSCRIBE)
 
-function makeSourceHook(source) {
-  let cached = sourceHookCache.get(source)
+function getBoundSubscribe(source) {
+  if (!source || typeof source.subscribe !== 'function') return NOOP_SUBSCRIBE
+  let subscribe = boundSubscribeCache.get(source)
+  if (subscribe === undefined) {
+    subscribe = fn => source.subscribe(fn)
+    boundSubscribeCache.set(source, subscribe)
+  }
+  return subscribe
+}
+
+function useObservableSelection(rawSource, selector = identity, equal) {
+  const source = isObservableSource(rawSource) ? rawSource : absentSource
+  const subscribe = getBoundSubscribe(source)
+  const lastRef = useRef(null)
+  const getSelected = useCallback(() => {
+    const snap = source.getSnapshot()
+    const prev = lastRef.current
+    if (prev !== null && Object.is(prev.source, source) && Object.is(prev.snapshot, snap) && Object.is(prev.selector, selector)) {
+      return prev.selected
+    }
+    const next = typeof selector === 'function' ? selector(snap) : snap
+    if (
+      prev !== null
+      && Object.is(prev.source, source)
+      && (typeof equal === 'function' ? equal(prev.selected, next) : Object.is(prev.selected, next))
+    ) {
+      lastRef.current = { source, snapshot: snap, selector, selected: prev.selected }
+      return prev.selected
+    }
+    lastRef.current = { source, snapshot: snap, selector, selected: next }
+    return next
+  }, [source, selector, equal])
+  return useSyncExternalStore(subscribe, getSelected, getSelected)
+}
+
+export function makeSourceHook(source) {
+  const target = isObservableSource(source) ? source : absentSource
+  let cached = sourceHookCache.get(target)
   if (cached) return cached
   cached = function useBoundSource(selector = identity, equal) {
-    const selectorRef = useRef(selector)
-    selectorRef.current = selector
-    const equalRef = useRef(equal)
-    equalRef.current = equal
-    const lastRef = useRef({ has: false, snap: undefined, sel: undefined, value: undefined })
-    const getSelected = useCallback(() => {
-      const snap = source.getSnapshot()
-      const sel = selectorRef.current
-      if (lastRef.current.has && Object.is(lastRef.current.snap, snap) && Object.is(lastRef.current.sel, sel)) {
-        return lastRef.current.value
-      }
-      const next = typeof sel === 'function' ? sel(snap) : snap
-      const eq = equalRef.current
-      if (lastRef.current.has && (typeof eq === 'function' ? eq(lastRef.current.value, next) : Object.is(lastRef.current.value, next))) {
-        lastRef.current = { has: true, snap, sel, value: lastRef.current.value }
-        return lastRef.current.value
-      }
-      lastRef.current = { has: true, snap, sel, value: next }
-      return next
-    }, [])
-    return useSyncExternalStore(source.subscribe, getSelected, getSelected)
+    return useObservableSelection(target, selector, equal)
   }
-  sourceHookCache.set(source, cached)
+  sourceHookCache.set(target, cached)
   return cached
 }
 
-function makeKeyedSourceHook(resolver) {
+export function makeKeyedSourceHook(resolver) {
   let cached = keyedHookCache.get(resolver)
   if (cached) return cached
   cached = function useBoundKeyedSource(keyOrSelector, second, equal) {
-    const isKey = typeof keyOrSelector === 'string'
-    const key = isKey ? keyOrSelector : undefined
-    const member = isKey && typeof second === 'string' ? second : undefined
-    const selector = isKey ? (member === undefined ? second : undefined) : keyOrSelector
-    const eq = isKey ? (member === undefined ? equal : undefined) : second
-    const source = key === undefined
-      ? absentSource
-      : (member === undefined ? resolver(key) : resolver(key, member)) ?? absentSource
-    return makeSourceHook(source)(selector ?? identity, eq)
+    let key
+    let member
+    let selector
+    let eq
+    if (typeof keyOrSelector === 'function') {
+      selector = keyOrSelector
+      eq = second
+    } else if (typeof keyOrSelector === 'string') {
+      key = keyOrSelector
+      if (typeof second === 'string') {
+        member = second
+      } else {
+        selector = second
+        eq = equal
+      }
+    } else if (typeof second === 'function') {
+      selector = second
+      eq = equal
+    }
+    const resolved = key === undefined
+      ? undefined
+      : (member === undefined ? resolver(key) : resolver(key, member))
+    return useObservableSelection(resolved ?? absentSource, selector ?? identity, eq)
   }
   keyedHookCache.set(resolver, cached)
   return cached
 }
 
 function bindInjectFace(face) {
-  if (!face || typeof face !== 'object') return {}
+  if (!face || typeof face !== 'object') return EMPTY_OBJECT
   const { hooks, keyedHooks, ...rest } = face
   if (!hooks && !keyedHooks) return rest
   const out = { ...rest }
@@ -158,27 +222,51 @@ function bindInjectFace(face) {
   return out
 }
 
-const storeInstanceCache = new WeakMap()
-function resolveStoreInstance(storeDecl) {
-  if (!storeDecl || typeof storeDecl !== 'object') return undefined
-  let cached = storeInstanceCache.get(storeDecl)
+function normalizeStoreInstance(candidate) {
+  if (!candidate || typeof candidate !== 'object') return undefined
+  if (typeof candidate.create === 'function') return candidate.create()
+  if (isObservableSource(candidate) || candidate.actions) return candidate
+  return undefined
+}
+
+const storeHandleCache = new WeakMap()
+const entryStoreCache = new WeakMap()
+
+export function resolveStoreInstance(entry) {
+  const storeDecl = entryStoreOf(entry)
+  if (!storeDecl) return undefined
+  if (typeof storeDecl === 'function') {
+    if (!entry || typeof entry !== 'object') return undefined
+    let cached = entryStoreCache.get(entry)
+    if (cached !== undefined) return cached
+    const handle = storeDecl()
+    cached = normalizeStoreInstance(handle)
+    if (cached !== undefined) entryStoreCache.set(entry, cached)
+    return cached
+  }
+  if (typeof storeDecl !== 'object') return undefined
+  let cached = storeHandleCache.get(storeDecl)
   if (cached !== undefined) return cached
-  if (typeof storeDecl.create === 'function') cached = storeDecl.create()
-  else if (isObservableSource(storeDecl) || storeDecl.actions) cached = storeDecl
-  if (cached !== undefined) storeInstanceCache.set(storeDecl, cached)
+  cached = normalizeStoreInstance(storeDecl)
+  if (cached !== undefined) storeHandleCache.set(storeDecl, cached)
   return cached
 }
 
 const injectCache = new WeakMap()
 function resolveInjectProps(entry, actions) {
   const inject = entryInjectOf(entry)
-  if (!inject) return {}
-  if (typeof inject !== 'function') return bindInjectFace(inject)
+  if (!inject) return EMPTY_OBJECT
+  if (!entry || typeof entry !== 'object') {
+    if (typeof inject !== 'function') return bindInjectFace(inject)
+    return bindInjectFace(actions === undefined ? inject() : inject(actions))
+  }
   let cached = injectCache.get(entry)
-  if (cached && cached.actions === actions) return cached.props
-  const raw = actions === undefined ? inject() : inject(actions)
+  if (cached && cached.inject === inject && cached.actions === actions) return cached.props
+  const raw = typeof inject === 'function'
+    ? (actions === undefined ? inject() : inject(actions))
+    : inject
   const props = bindInjectFace(raw)
-  injectCache.set(entry, { actions, props })
+  injectCache.set(entry, { inject, actions, props })
   return props
 }
 
@@ -191,13 +279,19 @@ function useSlotLocale(getLocale, namespace) {
   const getRevision = useCallback(() => {
     if (!namespace) return ZERO_SNAPSHOT()
     const snap = locale?.getSnapshot?.()
-    return snap?.revision ?? snap?.active ?? 0
+    if (!snap) return 0
+    return `${snap.revision ?? 0}:${snap.active ?? ''}`
   }, [locale, namespace])
   const rev = useSyncExternalStore(subscribe, getRevision, getRevision)
   return useMemo(() => {
     void rev
     if (!namespace) return undefined
-    if (typeof locale?.bind === 'function') return locale.bind(namespace)
+    if (typeof locale?.bind === 'function') {
+      const bound = locale.bind(namespace)
+      // Mint a fresh wrapper per revision so React.memo / useMemo([t]) re-run on
+      // locale switches even when locale.bind(ns) returns a cached stable function.
+      return (key, params) => bound(key, params)
+    }
     return key => key
   }, [locale, namespace, rev])
 }
@@ -264,10 +358,10 @@ function resolveLabel(entry) {
   return entryIdOf(entry) ?? entryKeyOf(entry) ?? ''
 }
 
-function selectWinningEntries(rawEntries, { ownComponents, ownIds, excludeIds } = {}) {
+function selectWinningEntries(rawEntries, { ownComponents, ownIds, ownRegistrants, excludeIds } = {}) {
   const filtered = (rawEntries ?? []).filter((entry) => {
     if (!entry || !isReactComponent(entry.component)) return false
-    if (isOwnSlotEntry(entry, { ownComponents, ownIds })) return false
+    if (isOwnSlotEntry(entry, { ownComponents, ownIds, ownRegistrants })) return false
     const id = entryIdOf(entry)
     if (id !== undefined && excludeIds?.has(id)) return false
     return true
@@ -286,15 +380,13 @@ function selectWinningEntries(rawEntries, { ownComponents, ownIds, excludeIds } 
   return winners.sort((a, b) => entryOrderOf(a) - entryOrderOf(b))
 }
 
-let nextFallbackKey = 1
-const fallbackEntryKeys = new WeakMap()
-function stableEntryKey(entry) {
-  const id = entryIdOf(entry) ?? entryKeyOf(entry)
-  if (id !== undefined && id !== '') return String(id)
-  let assigned = fallbackEntryKeys.get(entry)
+let nextEntryIdentity = 1
+const entryIdentityKeys = new WeakMap()
+export function entryIdentityKey(entry) {
+  let assigned = entryIdentityKeys.get(entry)
   if (assigned === undefined) {
-    assigned = `anon-${nextFallbackKey++}`
-    fallbackEntryKeys.set(entry, assigned)
+    assigned = nextEntryIdentity++
+    entryIdentityKeys.set(entry, assigned)
   }
   return assigned
 }
@@ -327,24 +419,212 @@ export class PluginSlotErrorBoundary extends Component {
   }
 }
 
-function PluginSlotComponent({ entry, owner, standardProps, getLocale }) {
+const PluginSlotHostContext = createContext(null)
+const renderSlotCache = new WeakMap()
+const renderSlotChainCache = new WeakMap()
+
+function boundEntryRenderSlot(entry) {
+  let binding = renderSlotCache.get(entry)
+  if (binding) return binding
+  binding = (key, owner = EMPTY_OBJECT, opts) => {
+    const declared = entryChildrenOf(entry)?.[key]
+    if (!declared) {
+      throw new Error(`slot '${key}' is not declared by this entry's children`)
+    }
+    if (declared.kind === 'chain') {
+      throw new Error(`slot '${key}' is declared 'chain' — use renderSlotChain`)
+    }
+    return h(ChildSlotOutlet, { slotKey: key, declared, ownerProps: owner ?? EMPTY_OBJECT, opts })
+  }
+  renderSlotCache.set(entry, binding)
+  return binding
+}
+
+function boundEntryRenderSlotChain(entry) {
+  let binding = renderSlotChainCache.get(entry)
+  if (binding) return binding
+  binding = (key, owner = EMPTY_OBJECT, opts) => {
+    const declared = entryChildrenOf(entry)?.[key]
+    if (!declared) {
+      throw new Error(`slot '${key}' is not declared by this entry's children`)
+    }
+    if (declared.kind !== 'chain') {
+      throw new Error(`slot '${key}' is declared '${declared.kind}', not 'chain' — use renderSlot`)
+    }
+    return h(ChildSlotOutlet, { slotKey: key, declared, ownerProps: owner ?? EMPTY_OBJECT, opts })
+  }
+  renderSlotChainCache.set(entry, binding)
+  return binding
+}
+
+function bindSlotLevelInject(face, standard, hookContext) {
+  if (!face || typeof face !== 'object') return EMPTY_OBJECT
+  const { hooks, ...rest } = face
+  if (!hooks) return rest
+  const out = { ...rest }
+  for (const [name, definition] of Object.entries(hooks)) {
+    const propName = hookPropName(name)
+    if (!propName) continue
+    if (typeof definition === 'function') out[propName] = definition(standard, hookContext)
+    else if (isObservableSource(definition)) out[propName] = makeSourceHook(definition)
+  }
+  return out
+}
+
+function selectChildListWinners(entries, only) {
+  const byPriority = entries.filter(e => e && isReactComponent(e.component))
+    .sort((a, b) => entryPriorityOf(a) - entryPriorityOf(b))
+  const seen = new Set()
+  const winners = []
+  for (const entry of byPriority) {
+    const id = entryIdOf(entry)
+    if (id !== undefined) {
+      if (seen.has(id)) continue
+      seen.add(id)
+    }
+    winners.push(entry)
+  }
+  const ordered = winners.sort((a, b) => entryOrderOf(a) - entryOrderOf(b))
+  return only === undefined ? ordered : ordered.filter(entry => entryIdOf(entry) === only)
+}
+
+function selectHocLayers(entries, entryKey) {
+  const valid = entries.filter(e => e && isReactComponent(e.component))
+    .sort((a, b) => entryPriorityOf(a) - entryPriorityOf(b))
+  const seenCells = new Set()
+  const winners = []
+  for (const entry of valid) {
+    const cellKey = `${entryKeyOf(entry) ?? ''}\0${entryIdOf(entry) ?? ''}`
+    if (seenCells.has(cellKey)) continue
+    seenCells.add(cellKey)
+    winners.push(entry)
+  }
+  const exactIds = new Set()
+  if (entryKey !== undefined) {
+    for (const entry of winners) {
+      if (entryKeyOf(entry) === entryKey) exactIds.add(entryIdOf(entry))
+    }
+  }
+  return winners
+    .filter(entry => (entryKeyOf(entry) === undefined ? !exactIds.has(entryIdOf(entry)) : entryKeyOf(entry) === entryKey))
+    .sort((a, b) => entryOrderOf(a) - entryOrderOf(b))
+}
+
+function ChildSlotOutlet({ slotKey, declared, ownerProps, opts }) {
+  const host = useContext(PluginSlotHostContext)
+  const slots = host?.slots
+  const getLocale = host?.getLocale
+  const standardProps = host?.standardProps ?? EMPTY_OBJECT
+  const liveSpec = typeof slots?.spec === 'function' ? slots.spec(slotKey) : declared
+  const kind = liveSpec?.kind ?? declared?.kind
+  const project = useCallback((s) => {
+    if (!s) return []
+    const raw = kind === 'chain'
+      ? (s.entries?.(slotKey) ?? [])
+      : (typeof s.entriesOfSlot === 'function' ? s.entriesOfSlot(slotKey) : s.entries?.(slotKey)) ?? []
+    return [...raw]
+  }, [slotKey, kind])
+  const entries = useSlotProjection(slots, slotKey, getLocale, project, { watchLocale: true })
+  const Anchor = (liveSpec?.inline ?? declared?.inline) === true ? 'span' : 'div'
+  const specDisposed = typeof slots?.spec === 'function' && slots.spec(slotKey) === undefined
+  const slotInjected = useMemo(
+    () => bindSlotLevelInject(liveSpec?.inject, standardProps, opts?.hookContext),
+    [liveSpec?.inject, standardProps, opts?.hookContext],
+  )
+
+  if (specDisposed) return h(Anchor, { 'data-slot': slotKey, style: ANCHOR_STYLE }, null)
+
+  const renderGuarded = (entry, owner = ownerProps, children) => h(
+    PluginSlotErrorBoundary,
+    { key: `child:${entryIdentityKey(entry)}`, slotName: `${slotKey}:${entryIdOf(entry) ?? entryKeyOf(entry) ?? ''}`, resetKey: entry },
+    h(PluginSlotComponent, { entry, owner, standardProps, slotInjected, getLocale }, children),
+  )
+
+  let content = null
+  if (kind === 'single') {
+    const winner = entries.filter(e => e && isReactComponent(e.component))
+      .sort((a, b) => entryPriorityOf(a) - entryPriorityOf(b))[0]
+    content = winner ? renderGuarded(winner) : (opts?.fallback ?? null)
+  } else if (kind === 'keyed') {
+    const winner = entries
+      .filter(e => e && isReactComponent(e.component) && entryKeyOf(e) === opts?.entryKey)
+      .sort((a, b) => entryPriorityOf(a) - entryPriorityOf(b))[0]
+    content = winner ? renderGuarded(winner) : (opts?.fallback ?? null)
+  } else if (kind === 'chain') {
+    let elected = null
+    if (opts?.fallbackOnly !== true) {
+      const sorted = entries.filter(e => e && isReactComponent(e.component))
+        .sort((a, b) => entryPriorityOf(a) - entryPriorityOf(b))
+      for (const entry of sorted) {
+        if (typeof entry.select !== 'function') continue
+        let matched = null
+        try {
+          matched = entry.select(ownerProps)
+        } catch (error) {
+          console.error(`ds-bot: chain selector crashed in "${slotKey}":`, error)
+          continue
+        }
+        if (matched !== null && matched !== undefined) {
+          elected = renderGuarded(entry, { ...ownerProps, matched })
+          break
+        }
+      }
+    }
+    if (opts?.overlay) {
+      content = h(Fragment, null,
+        h(Anchor, {
+          'data-chain-overlay-fallback': slotKey,
+          style: { display: elected === null ? 'contents' : 'none' },
+        }, opts?.fallback ?? null),
+        elected)
+    } else {
+      content = elected ?? (opts?.fallback ?? null)
+    }
+  } else if (kind === 'hoc') {
+    const layers = selectHocLayers(entries, opts?.entryKey)
+    content = layers.reduceRight(
+      (inner, entry) => renderGuarded(entry, ownerProps, inner),
+      opts?.children ?? null,
+    )
+  } else {
+    const winners = selectChildListWinners(entries, opts?.only)
+    content = winners.length > 0 ? winners.map(entry => renderGuarded(entry)) : (opts?.fallback ?? null)
+  }
+
+  return h(Anchor, { 'data-slot': slotKey, style: ANCHOR_STYLE }, content)
+}
+
+function PluginSlotComponent({ entry, owner, standardProps, slotInjected, getLocale, children }) {
   const boundT = useSlotLocale(getLocale, entryLocaleOf(entry))
-  const storeInstance = resolveStoreInstance(entryStoreOf(entry))
+  const storeInstance = resolveStoreInstance(entry)
   const storeProps = storeInstance
     ? {
         ...(isObservableSource(storeInstance) ? { useStore: makeSourceHook(storeInstance) } : {}),
         ...(storeInstance.actions ? { actions: storeInstance.actions } : {}),
       }
     : undefined
+  const entryChildren = entryChildrenOf(entry)
+  let childKitProps
+  if (entryChildren && typeof entryChildren === 'object') {
+    childKitProps = {
+      renderSlot: boundEntryRenderSlot(entry),
+      ...(Object.values(entryChildren).some(spec => spec?.kind === 'chain')
+        ? { renderSlotChain: boundEntryRenderSlotChain(entry) }
+        : {}),
+    }
+  }
   const injectedProps = resolveInjectProps(entry, storeInstance?.actions)
   const Comp = entry.component
-  return h(Comp, {
+  const merged = {
     ...standardProps,
     ...storeProps,
+    ...childKitProps,
     ...(boundT ? { t: boundT } : {}),
     ...injectedProps,
+    ...slotInjected,
     ...owner,
-  })
+  }
+  return children === undefined ? h(Comp, merged) : h(Comp, merged, children)
 }
 
 function PanelRow({ entry, wide, active, onSelectPanel, standardProps, getLocale }) {
@@ -368,20 +648,31 @@ function PanelRow({ entry, wide, active, onSelectPanel, standardProps, getLocale
   wide ? h('span', { className: 'bt-row-title' }, label) : null)
 }
 
-export function PluginSidebarRows({ slots, layout, getLocale, wide, standardProps, onSelectPanel, ownComponents, ownIds }) {
+export function PluginSidebarRows({
+  slots,
+  layout,
+  getLocale,
+  wide,
+  standardProps,
+  onSelectPanel,
+  ownComponents,
+  ownIds,
+  ownRegistrants,
+}) {
   const activePanelId = useActivePanelId(layout)
+  const hostContext = useMemo(() => ({ slots, getLocale, standardProps }), [slots, getLocale, standardProps])
   const projectPanelList = useCallback((s) => {
     const raw = typeof s?.entriesOfSlot === 'function' ? s.entriesOfSlot(SIDEBAR_PANEL_LIST_SLOT) : s?.entries?.(SIDEBAR_PANEL_LIST_SLOT)
-    return selectWinningEntries(raw, { ownComponents, ownIds, excludeIds: BUILTIN_SIDEBAR_PANEL_IDS })
-  }, [ownComponents, ownIds])
+    return selectWinningEntries(raw, { ownComponents, ownIds, ownRegistrants, excludeIds: BUILTIN_SIDEBAR_PANEL_IDS })
+  }, [ownComponents, ownIds, ownRegistrants])
   const projectMainPanels = useCallback((s) => {
     const raw = typeof s?.entriesOfSlot === 'function' ? s.entriesOfSlot(MAIN_PANEL_SLOT) : s?.entries?.(MAIN_PANEL_SLOT)
     return raw ?? []
   }, [])
   const projectEntries = useCallback((s) => {
     const raw = typeof s?.entriesOfSlot === 'function' ? s.entriesOfSlot(SIDEBAR_ENTRY_SLOT) : s?.entries?.(SIDEBAR_ENTRY_SLOT)
-    return selectWinningEntries(raw, { ownComponents, ownIds })
-  }, [ownComponents, ownIds])
+    return selectWinningEntries(raw, { ownComponents, ownIds, ownRegistrants })
+  }, [ownComponents, ownIds, ownRegistrants])
 
   const panelRows = useSlotProjection(slots, SIDEBAR_PANEL_LIST_SLOT, getLocale, projectPanelList, { watchLocale: true })
   const mainPanels = useSlotProjection(slots, MAIN_PANEL_SLOT, getLocale, projectMainPanels)
@@ -393,47 +684,60 @@ export function PluginSidebarRows({ slots, layout, getLocale, wide, standardProp
   )
   if (panelRows.length === 0 && sidebarEntries.length === 0) return null
 
-  return h(Fragment, null,
+  return h(PluginSlotHostContext.Provider, { value: hostContext },
     panelRows.map((entry) => {
       const id = entryIdOf(entry)
-      const key = `panel:${stableEntryKey(entry)}`
+      const key = `panel:${entryIdentityKey(entry)}`
       const active = id !== undefined && id === activePanelId
       const hasMain = id !== undefined && panelKeys.has(id)
-      const fallback = h(PluginSlotComponent, { entry, owner: { size: wide ? 16 : 18, active, wide }, standardProps, getLocale })
-      const unframed = typeof standardProps?.renderFactorySlot === 'function' && typeof id === 'string' && id !== ''
-        ? standardProps.renderFactorySlot(PANEL_ICON_FACTORY, { id, size: wide ? 16 : 18, active }, { fallback })
-        : fallback
-      return h(PluginSlotErrorBoundary, { key, slotName: `${SIDEBAR_PANEL_LIST_SLOT}:${id ?? ''}`, resetKey: entry },
-        hasMain
-          ? h(PanelRow, { entry, wide, active, onSelectPanel, standardProps, getLocale })
-          : unframed)
+      let content
+      if (hasMain) {
+        content = h(PanelRow, { entry, wide, active, onSelectPanel, standardProps, getLocale })
+      } else {
+        const size = wide ? 16 : 18
+        const fallback = h(PluginSlotComponent, { entry, owner: { size, active, wide }, standardProps, getLocale })
+        content = typeof standardProps?.renderFactorySlot === 'function' && typeof id === 'string' && id !== ''
+          ? standardProps.renderFactorySlot(PANEL_ICON_FACTORY, { id, size, active }, { fallback })
+          : fallback
+      }
+      return h(PluginSlotErrorBoundary, { key, slotName: `${SIDEBAR_PANEL_LIST_SLOT}:${id ?? ''}`, resetKey: entry }, content)
     }),
     sidebarEntries.map((entry) => {
       const id = entryIdOf(entry)
-      const key = `entry:${stableEntryKey(entry)}`
+      const key = `entry:${entryIdentityKey(entry)}`
       return h(PluginSlotErrorBoundary, { key, slotName: `${SIDEBAR_ENTRY_SLOT}:${id ?? ''}`, resetKey: entry },
         h(PluginSlotComponent, { entry, owner: { wide }, standardProps, getLocale }))
     }))
 }
 
-export function PluginFooterActions({ slots, getLocale, wide, standardProps, ownComponents, ownIds = OWN_FOOTER_ACTION_IDS }) {
+export function PluginFooterActions({
+  slots,
+  getLocale,
+  wide,
+  standardProps,
+  ownComponents,
+  ownIds = OWN_FOOTER_ACTION_IDS,
+  ownRegistrants,
+}) {
+  const hostContext = useMemo(() => ({ slots, getLocale, standardProps }), [slots, getLocale, standardProps])
   const projectFooter = useCallback((s) => {
     // Read raw `entries` so third-party actions remain visible here while `FooterShadow`
     // holds their cells inside DSH's hidden collapsed `_footArea`.
     const raw = s?.entries?.(SIDEBAR_FOOTER_ACTION_SLOT)
-    return selectWinningEntries(raw, { ownComponents, ownIds })
-  }, [ownComponents, ownIds])
+    return selectWinningEntries(raw, { ownComponents, ownIds, ownRegistrants })
+  }, [ownComponents, ownIds, ownRegistrants])
 
   const entries = useSlotProjection(slots, SIDEBAR_FOOTER_ACTION_SLOT, getLocale, projectFooter, { watchLocale: true })
   if (entries.length === 0) return null
 
-  return h('div', { className: 'bt-plugin-footer-actions' },
-    entries.map((entry) => {
-      const id = entryIdOf(entry)
-      const key = `foot:${stableEntryKey(entry)}`
-      return h(PluginSlotErrorBoundary, { key, slotName: `${SIDEBAR_FOOTER_ACTION_SLOT}:${id ?? ''}`, resetKey: entry },
-        h(PluginSlotComponent, { entry, owner: { wide }, standardProps, getLocale }))
-    }))
+  return h(PluginSlotHostContext.Provider, { value: hostContext },
+    h('div', { className: 'bt-plugin-footer-actions' },
+      entries.map((entry) => {
+        const id = entryIdOf(entry)
+        const key = `foot:${entryIdentityKey(entry)}`
+        return h(PluginSlotErrorBoundary, { key, slotName: `${SIDEBAR_FOOTER_ACTION_SLOT}:${id ?? ''}`, resetKey: entry },
+          h(PluginSlotComponent, { entry, owner: { wide }, standardProps, getLocale }))
+      })))
 }
 
 // While Bot mode is active, shadow every third-party `sidebar.footer.action` cell with a
@@ -443,10 +747,15 @@ export function PluginFooterActions({ slots, getLocale, wide, standardProps, own
 export function installFooterActionShadow(slots, {
   ownComponents = new Set(),
   ownIds = OWN_FOOTER_ACTION_IDS,
+  ownRegistrants,
   priority = -100,
   windowMs = 1000,
   maxRegistrations = 20,
+  backoffMs = 250,
+  maxBackoffMs = 5000,
   now = () => Date.now(),
+  scheduleTimer = (fn, ms) => setTimeout(fn, ms),
+  cancelTimer = id => clearTimeout(id),
   warn = message => console.warn(message),
 } = {}) {
   if (
@@ -465,7 +774,10 @@ export function installFooterActionShadow(slots, {
     let disposed = false
     let syncing = false
     let pending = false
-    let tripped = false
+    let microtaskQueued = false
+    let backoffTimer = null
+    let pendingAfterBackoff = false
+    let consecutiveBackoffs = 0
     const timestamps = []
 
     const disposeOne = (id) => {
@@ -475,66 +787,104 @@ export function installFooterActionShadow(slots, {
       try { held.dispose() } catch { /* ignore cleanup failure */ }
     }
 
+    const scheduleSync = () => {
+      if (disposed) return
+      if (backoffTimer !== null) {
+        pendingAfterBackoff = true
+        return
+      }
+      if (syncing) {
+        pending = true
+        return
+      }
+      if (microtaskQueued) return
+      microtaskQueued = true
+      queueMicrotask(() => {
+        microtaskQueued = false
+        if (!disposed && backoffTimer === null) sync()
+      })
+    }
+
     const sync = () => {
-      if (disposed || tripped) return
+      if (disposed || backoffTimer !== null) return
       if (syncing) { pending = true; return }
       syncing = true
       try {
-        for (;;) {
-          pending = false
-          if (disposed || tripped) return
-          const allEntries = slots.entries(SIDEBAR_FOOTER_ACTION_SLOT) ?? []
-          const byId = new Map()
-          for (const entry of allEntries) {
-            if (isOwnSlotEntry(entry, { ownComponents: allOwn, ownIds })) continue
-            const id = entryIdOf(entry)
-            if (typeof id !== 'string' || id === '') continue
-            let list = byId.get(id)
-            if (!list) byId.set(id, list = [])
-            list.push(entry)
-          }
-          for (const id of Array.from(active.keys())) {
-            if (!byId.has(id)) disposeOne(id)
-          }
-          for (const [id, thirdParty] of byId) {
-            const minThirdParty = Math.min(...thirdParty.map(entryPriorityOf))
-            const held = active.get(id)
-            if (held && held.priority < minThirdParty) continue
-            const t = now()
-            while (timestamps.length > 0 && t - timestamps[0] >= windowMs) timestamps.shift()
-            if (timestamps.length >= maxRegistrations) {
-              tripped = true
-              warn(`ds-bot: footer action shadow for "${SIDEBAR_FOOTER_ACTION_SLOT}" exceeded ${maxRegistrations} registrations in ${windowMs}ms; circuit breaker tripped`)
-              return
-            }
-            timestamps.push(t)
-            disposeOne(id)
-            const cellEntries = allEntries.filter(entry => entryIdOf(entry) === id && entry.component !== FooterShadow)
-            const nextPriority = freePriority(cellEntries, { id, priority })
-            try {
-              const dispose = slots.register({
-                name: SIDEBAR_FOOTER_ACTION_SLOT,
-                id,
-                order: entryOrderOf(thirdParty[0]),
-                priority: nextPriority,
-              }, FooterShadow)
-              active.set(id, { dispose, priority: nextPriority })
-            } catch {
-              // Restricted host refused registration; leave unshadowed while TeamSidebar still renders it.
-            }
-          }
-          if (!pending) return
+        pending = false
+        const allEntries = slots.entries(SIDEBAR_FOOTER_ACTION_SLOT) ?? []
+        const byId = new Map()
+        for (const entry of allEntries) {
+          if (isOwnSlotEntry(entry, { ownComponents: allOwn, ownIds, ownRegistrants })) continue
+          const id = entryIdOf(entry)
+          if (typeof id !== 'string' || id === '') continue
+          let list = byId.get(id)
+          if (!list) byId.set(id, list = [])
+          list.push(entry)
         }
+        for (const id of Array.from(active.keys())) {
+          if (!byId.has(id)) disposeOne(id)
+        }
+        for (const [id, thirdParty] of byId) {
+          const minThirdParty = Math.min(...thirdParty.map(entryPriorityOf))
+          const held = active.get(id)
+          if (held && held.priority < minThirdParty) continue
+          const t = now()
+          while (timestamps.length > 0 && t - timestamps[0] >= windowMs) timestamps.shift()
+          if (timestamps.length >= maxRegistrations) {
+            consecutiveBackoffs += 1
+            const oldest = timestamps[0]
+            const windowRemaining = oldest === undefined ? 0 : Math.max(0, windowMs - (t - oldest))
+            const expBackoff = Math.min(maxBackoffMs, backoffMs * (2 ** Math.min(consecutiveBackoffs - 1, 6)))
+            const delayMs = Math.max(windowRemaining > 0 ? windowRemaining + 2 : 0, expBackoff)
+            if (consecutiveBackoffs === 1) {
+              warn(`ds-bot: footer action shadow for "${SIDEBAR_FOOTER_ACTION_SLOT}" exceeded ${maxRegistrations} registrations in ${windowMs}ms; backing off for ${delayMs}ms`)
+            }
+            pendingAfterBackoff = true
+            backoffTimer = scheduleTimer(() => {
+              backoffTimer = null
+              if (disposed) return
+              if (pendingAfterBackoff) {
+                pendingAfterBackoff = false
+                sync()
+              }
+            }, delayMs)
+            return
+          }
+          timestamps.push(t)
+          disposeOne(id)
+          const cellEntries = allEntries.filter(entry => entryIdOf(entry) === id && entry.component !== FooterShadow)
+          const nextPriority = freePriority(cellEntries, { id, priority })
+          try {
+            const dispose = slots.register({
+              name: SIDEBAR_FOOTER_ACTION_SLOT,
+              id,
+              order: entryOrderOf(thirdParty[0]),
+              priority: nextPriority,
+            }, FooterShadow)
+            active.set(id, { dispose, priority: nextPriority })
+          } catch {
+            // Restricted host refused registration; leave unshadowed while TeamSidebar still renders it.
+          }
+        }
+        consecutiveBackoffs = 0
       } finally {
         syncing = false
-        pending = false
+        if (pending && !disposed && backoffTimer === null) {
+          pending = false
+          scheduleSync()
+        }
       }
     }
 
-    const unsubscribe = slots.subscribe(SIDEBAR_FOOTER_ACTION_SLOT, sync)
+    const unsubscribe = slots.subscribe(SIDEBAR_FOOTER_ACTION_SLOT, scheduleSync)
     sync()
     return () => {
       disposed = true
+      if (backoffTimer !== null) {
+        cancelTimer(backoffTimer)
+        backoffTimer = null
+      }
+      pendingAfterBackoff = false
       unsubscribe()
       for (const id of Array.from(active.keys())) disposeOne(id)
     }
@@ -587,7 +937,7 @@ export function installRightTabBridge(ctx) {
             collected.push({
               kind,
               order: Number.isFinite(box.order) ? box.order : 100,
-              icon: typeof box.icon === 'function' ? box.icon : undefined,
+              icon: isReactComponent(box.icon) ? box.icon : undefined,
               label: () => safeTabTitle(box.title, kind),
             })
           }
