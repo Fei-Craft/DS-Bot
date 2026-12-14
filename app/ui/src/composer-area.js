@@ -1362,9 +1362,27 @@ export const Composer = memo(function Composer({
     }
   }
 
-  // Document-level clipboard paste: allow Cmd/Ctrl+V for screenshots/files even when focus is on the transcript.
   const addFilesLatestRef = useRef(addFiles)
   addFilesLatestRef.current = addFiles
+  const captureRegion = typeof window === 'undefined' ? undefined : window.dsBotApp?.captureRegionScreenshot
+  const screenshot = !disabled && typeof captureRegion === 'function' ? async () => {
+    const isCurrent = () => mountedRef.current && chatKeyRef.current === chatKey && sessionIdRef.current === sessionId
+    try {
+      const result = await captureRegion()
+      if (!isCurrent() || result?.status === 'cancelled') return
+      if (result?.status === 'permission') {
+        setError(t('Allow DS Bot to record your screen in macOS System Settings, then try again.'))
+        return
+      }
+      if (result?.status !== 'captured') throw new Error('Screenshot capture failed')
+      addFilesLatestRef.current([new File([result.png], 'screenshot.png', { type: 'image/png' })])
+      field.current?.focus?.({ preventScroll: true })
+    } catch {
+      if (isCurrent()) setError(t('Could not take a screenshot'))
+    }
+  } : undefined
+
+  // Document-level clipboard paste: allow Cmd/Ctrl+V for screenshots/files even when focus is on the transcript.
   useEffect(() => {
     if (disabled || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
     const onDocPaste = (event) => {
@@ -3067,7 +3085,7 @@ export const Composer = memo(function Composer({
         h('div', { className: 'dsb-classic-footer' },
           h('div', { className: 'dsb-classic-footer-left' },
             h('div', { className: 'dsb-composer-tools' },
-              h(AgentComposerPlus, { disabled, fileInput, actions })),
+              h(AgentComposerPlus, { disabled, fileInput, actions, screenshot })),
             h(ClassicControls, {
               sessionId,
               controls: classicControls,
@@ -3082,7 +3100,7 @@ export const Composer = memo(function Composer({
           trailingControls))
       : h(Fragment, null,
         h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions })),
+          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions, screenshot })),
         inputField,
         trailingControls)))
 })

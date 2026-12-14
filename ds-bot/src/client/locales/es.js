@@ -3252,6 +3252,8 @@ export const ES = {
   "{count} issues": "{count} problemas",
   "Confirmed": "Confirmado",
   "Screenshot": "Captura de pantalla",
+  "Allow DS Bot to record your screen in macOS System Settings, then try again.": "Permite que DS Bot grabe tu pantalla en Ajustes del Sistema de macOS y vuelve a intentarlo.",
+  "Could not take a screenshot": "No se pudo hacer una captura de pantalla",
   "{count} steps": "{count} pasos",
   "Script": "Script",
   "Steps": "Pasos",

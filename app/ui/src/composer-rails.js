@@ -4,7 +4,7 @@ import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import { fileExtension, fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { CloseIcon, FileIcon, FolderIcon, PaperclipIcon, PlusIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { CloseIcon, FileIcon, FolderIcon, ImageIcon, PaperclipIcon, PlusIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { PasteCard } from '../../../ds-bot/src/client/paste-card.js'
 import { quotePreviewText } from '../../../ds-bot/src/client/text-annotation.js'
@@ -190,7 +190,7 @@ export function ComposerAttachments({ items, onRemove, onRetry, onZoom, onPutBac
 
 // The composer's "+" menu for DSH Agent sessions (in Bot & group chats, ComposerPlus owns
 // the seat). Shares the exact .bt-plus trigger, spring rotation, and portal menu chrome.
-export function AgentComposerPlus({ disabled, fileInput, actions }) {
+export function AgentComposerPlus({ disabled, fileInput, actions, screenshot }) {
   const [open, setOpen] = useState(false)
   const [shown, leaving] = useLinger(open, 120)
   const buttonRef = useRef(null)
@@ -265,6 +265,7 @@ export function AgentComposerPlus({ disabled, fileInput, actions }) {
       'data-leaving': leaving || undefined,
     },
     canAttach ? h('button', { type: 'button', role: 'menuitem', onClick: attach }, h(PaperclipIcon), h('span', { className: 'bt-menu-label' }, t('Add files'))) : null,
+    screenshot ? h('button', { type: 'button', role: 'menuitem', onClick: () => { setOpen(false); void screenshot() } }, h(ImageIcon), h('span', { className: 'bt-menu-label' }, t('Screenshot'))) : null,
     canFiles ? h('button', { type: 'button', role: 'menuitem', onClick: openFiles }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Files'))) : null,
     canTerminal ? h('button', { type: 'button', role: 'menuitem', onClick: openTerminal }, h(TerminalIcon), h('span', { className: 'bt-menu-label' }, t('Terminal'))) : null), document.body) : null)
 }

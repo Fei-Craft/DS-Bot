@@ -134,6 +134,7 @@ const sandbox = {
     revokeObjectURL: url => { blobUrls.delete(url) },
   },
   Buffer,
+  File,
   Uint8Array,
   AbortController: globalThis.AbortController,
   AbortSignal: globalThis.AbortSignal,
@@ -336,6 +337,72 @@ test('W6 PR C: attachments upload on select, show progress, support per-item ret
   const rmBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-attach-x')[0]
   rmBtn?.props.onClick()
   inst.render()
+})
+
+test('Screenshot is only in native composer menus and sends as an ordinary image attachment', async (t) => {
+  t.after(() => { delete sandbox.window.dsBotApp })
+  const roster = makeRoster()
+  const staged = []
+  const sent = []
+  const actions = {
+    stageImage: async (mime, bytes, name) => { staged.push({ mime, bytes, name }); return { id: 'shot-1' } },
+    noteSent: () => () => {},
+    canReferenceChat: () => false,
+    speech: () => null,
+  }
+  const props = {
+    sessionId: 'b2',
+    placeholder: 'Message',
+    disabled: false,
+    running: false,
+    onSend: async (text, items) => { sent.push({ text, items }) },
+    actions,
+    useUi: s => s({}),
+    useRoster: s => s(roster),
+    useWork: s => s({ bots: {}, approvals: [] }),
+    useSessions: s => s({ ids: [], byId: {} }),
+    useSessionQueues: s => s({}),
+  }
+  const screenshotItem = tree => all(tree, n => n.props?.role === 'menuitem' && textOf(n).trim() === 'Screenshot')[0]
+  const open = inst => {
+    const plus = all(inst.render(), n => n.props?.className === 'bt-plus')[0]
+    if (!plus.props['aria-expanded']) plus.props.onClick()
+    return inst.render()
+  }
+  const bot = mount(Composer, props)
+  assert.equal(screenshotItem(open(bot)), undefined)
+
+  let capture = () => ({ status: 'cancelled' })
+  sandbox.window.dsBotApp = { captureRegionScreenshot: async () => capture() }
+  all(bot.render(), n => n.type === 'textarea')[0].props.onChange({ target: { value: 'Read this', selectionStart: 9 } })
+  screenshotItem(open(bot)).props.onClick()
+  await tick()
+  assert.equal(staged.length, 0)
+  assert.equal(all(bot.render(), n => n.type === 'textarea')[0].props.value, 'Read this')
+  capture = () => ({ status: 'permission' })
+  screenshotItem(open(bot)).props.onClick()
+  await tick()
+  assert.match(textOf(bot.render()), /record your screen in macOS System Settings/)
+
+  capture = () => ({ status: 'captured', png: new Uint8Array([137, 80, 78, 71]) })
+  screenshotItem(open(bot)).props.onClick()
+  await tick()
+  const tree = bot.render()
+  assert.equal(all(tree, n => n.props?.className === 'dsb-attach-thumb')[0].props['data-status'], 'ready')
+  assert.deepEqual(staged, [{ mime: 'image/png', bytes: 'iVBORw==', name: 'screenshot.png' }])
+  all(tree, n => n.props?.className === 'dsb-send')[0].props.onClick()
+  await tick()
+  assert.equal(sent[0].text, 'Read this')
+  assert.equal(sent[0].items[0].stagedId, 'shot-1')
+
+  const classic = mount(Composer, { ...props, sessionId: 'classic-screenshot' })
+  let finish
+  capture = () => new Promise(resolve => { finish = resolve })
+  screenshotItem(open(classic)).props.onClick()
+  classic.render({ ...props, sessionId: 'another-classic-chat' })
+  finish({ status: 'captured', png: new Uint8Array([137, 80, 78, 71]) })
+  await tick()
+  assert.equal(staged.length, 1, 'capture must not be added to a different chat')
 })
 
 test('W6 PR C: mid-upload send failure restores retryable attachment (never stuck uploading), remove/switch aborts upload, and stale @file response is ignored across session switch', async () => {
