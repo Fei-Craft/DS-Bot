@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+// grok-bot-bridge MCP server entry point.
+// stdout is JSON-RPC only; every log line goes to stderr, secret-redacted.
+import { loadConfig, redact } from './lib/config.js'
+import { createLedger } from './lib/ledger.js'
+import { createBridge } from './lib/server-core.js'
+import { serveStdio } from './lib/mcp-stdio.js'
+
+const SERVER_INFO = { name: 'grok-bot-bridge-mcp', version: '0.1.0' }
+const CAPABILITIES = { tools: { listChanged: false } }
+
+const config = loadConfig()
+
+function log(message) {
+  process.stderr.write(`[grokbot-bridge] ${redact(message, config)}\n`)
+}
+
+async function main() {
+  const ledger = createLedger({ stateDir: config.stateDir, redact: (text) => redact(text, config) })
+  await ledger.ensureDirs()
+
+  if (config.testModeConflict) {
+    log('REFUSING WORK: test mode coexists with production secrets — delegate will fail closed')
+  }
+  if (config.testHarness) {
+    log('test harness mode — submissions go to the loopback test URL with the fake test key, never production')
+  }
+  if (!config.webhookUrl && config.problems.length === 0) {
+    log('webhook not configured — delegate will fail closed until secrets are injected')
+  }
+  for (const warning of config.warnings ?? []) log(`config warning: ${warning}`)
+  for (const problem of config.problems) log(`config problem: ${problem}`)
+
+  const bridge = createBridge({
+    config,
+    ledger,
+    fetchImpl: undefined,
+    notify: (message) => log(message),
+  })
+
+  async function handleRequest(message) {
+    const method = message.method
+    if (method === 'initialize') {
+      return {
+        protocolVersion: typeof message.params?.protocolVersion === 'string'
+          ? message.params.protocolVersion
+          : '2024-11-05',
+        capabilities: CAPABILITIES,
+        serverInfo: SERVER_INFO,
+      }
+    }
+    if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+      return undefined
+    }
+    if (method === 'ping') {
+      return {}
+    }
+    if (method === 'tools/list') {
+      return { tools: bridge.tools }
+    }
+    if (method === 'tools/call') {
+      const name = message.params?.name
+      const args = message.params?.arguments ?? {}
+      if (typeof name !== 'string') {
+        const error = new Error('tools/call requires a tool name')
+        error.rpcCode = -32602
+        throw error
+      }
+      try {
+        const out = await bridge.callTool(name, args)
+        return {
+          content: [{ type: 'text', text: JSON.stringify(out, null, 2) }],
+          isError: false,
+        }
+      } catch (error) {
+        if (error?.code === 'unknown_tool') {
+          // Protocol-level errors must never carry secrets either — redact
+          // before they reach the wire, same as tool result text.
+          const rpcError = new Error(redact(String(error.message), config))
+          rpcError.rpcCode = -32602
+          throw rpcError
+        }
+        // Every tool-level failure is a result, not a protocol error: the
+        // caller must be able to read what happened without a client abort.
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              error: redact(String(error?.message ?? 'tool error'), config),
+              code: error?.code ?? 'error',
+            }, null, 2),
+          }],
+          isError: true,
+        }
+      }
+    }
+    if (typeof method === 'string' && method.startsWith('notifications/')) {
+      return undefined
+    }
+    const error = new Error(`method not found: ${method}`)
+    error.rpcCode = -32601
+    throw error
+  }
+
+  const stdio = serveStdio({ handleRequest })
+  log(`server ready (stateDir: ${config.stateDir})`)
+  await stdio.done
+  process.stdout.write('', () => process.exit(0))
+}
+
+process.on('uncaughtException', (error) => {
+  process.stderr.write(`[grokbot-bridge] uncaught: ${redact(String(error?.message ?? error), config)}\n`)
+  process.exit(1)
+})
+process.on('unhandledRejection', (error) => {
+  process.stderr.write(`[grokbot-bridge] unhandled rejection: ${redact(String(error?.message ?? error), config)}\n`)
+})
+
+main().catch((error) => {
+  process.stderr.write(`[grokbot-bridge] fatal: ${redact(String(error?.message ?? error), config)}\n`)
+  process.exit(1)
+})
