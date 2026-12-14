@@ -3853,6 +3853,15 @@ export const KO = {
   "Title": "제목",
   "Owner": "담당자",
   "Plugin": "플러그인",
+  "Side App layout": "사이드 앱 배치",
+  "Where the Side App opens. A Bot or group chat can set its own.": "사이드 앱을 어디에서 열지 정합니다. Bot이나 그룹 대화마다 따로 설정할 수 있습니다.",
+  "Drawer": "서랍",
+  "Workbench": "워크벤치",
+  "Full screen": "전체 화면",
+  "Separate window": "독립 창",
+  "Follow global": "전체 설정 따르기",
+  "Following global: {mode}": "전체 설정 따름: {mode}",
+  "A separate window opens in a later update. The panel stays docked for now.": "독립 창은 이후 업데이트에서 제공됩니다. 지금은 패널이 옆에 그대로 놓입니다.",
 }
 
 export const HOST_ERRORS_KO = [

@@ -3853,6 +3853,15 @@ export const DE = {
   "Title": "Titel",
   "Owner": "Zuständig",
   "Plugin": "Plugin",
+  "Side App layout": "Anordnung der Seiten-App",
+  "Where the Side App opens. A Bot or group chat can set its own.": "Wo die Seiten-App geöffnet wird. Jeder Bot oder Gruppenchat kann eine eigene Wahl treffen.",
+  "Drawer": "Schublade",
+  "Workbench": "Arbeitsbereich",
+  "Full screen": "Vollbild",
+  "Separate window": "Eigenes Fenster",
+  "Follow global": "Globaler Einstellung folgen",
+  "Following global: {mode}": "Folgt der globalen Einstellung: {mode}",
+  "A separate window opens in a later update. The panel stays docked for now.": "Das eigene Fenster kommt in einem späteren Update. Bis dahin bleibt das Panel angedockt.",
 }
 
 export const HOST_ERRORS_DE = [

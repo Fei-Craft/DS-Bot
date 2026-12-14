@@ -3820,6 +3820,15 @@ export const FR = {
   "Title": "Titre",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Side App layout": "Disposition de l'application latérale",
+  "Where the Side App opens. A Bot or group chat can set its own.": "Où s'ouvre l'application latérale. Chaque Bot ou discussion de groupe peut choisir la sienne.",
+  "Drawer": "Tiroir",
+  "Workbench": "Atelier",
+  "Full screen": "Plein écran",
+  "Separate window": "Fenêtre séparée",
+  "Follow global": "Suivre le réglage global",
+  "Following global: {mode}": "Suit le réglage global : {mode}",
+  "A separate window opens in a later update. The panel stays docked for now.": "La fenêtre séparée arrivera dans une mise à jour ultérieure. Pour l'instant, le panneau reste accolé.",
 }
 
 export const HOST_ERRORS_FR = [

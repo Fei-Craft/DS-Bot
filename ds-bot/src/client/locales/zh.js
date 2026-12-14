@@ -3337,6 +3337,15 @@ export const ZH = {
   "Context usage": "上下文占用",
   "Context": "上下文",
   "Free": "剩余",
+  "Side App layout": "侧边应用布局",
+  "Where the Side App opens. A Bot or group chat can set its own.": "侧边应用在哪里打开。每个 Bot 或群聊可以单独设置。",
+  "Drawer": "抽屉",
+  "Workbench": "工作台",
+  "Full screen": "全屏",
+  "Separate window": "独立小窗",
+  "Follow global": "跟随全局",
+  "Following global: {mode}": "跟随全局：{mode}",
+  "A separate window opens in a later update. The panel stays docked for now.": "独立小窗将在后续版本提供，目前面板仍停靠在侧边。",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

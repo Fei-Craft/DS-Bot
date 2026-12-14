@@ -16,6 +16,8 @@ import { Segmented, useLinger } from './motion.js'
 import { registerPopupOwner } from './popup-ownership.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { measureSelectPlace } from './select-menu.js'
+import { SelectMenu } from './ui/controls.js'
+import { SIDE_APP_MODES, modeOf, modeValue } from './side-app-mode.js'
 import { Slider as UiSlider } from './ui/slider.js'
 import { hostText, t } from './i18n.js'
 
@@ -30,6 +32,14 @@ const EFFECTS = [['off', 'None'], ['reduced', 'Reduced'], ['full', 'Full']]
 const MOTIONS = [['quiet', 'Quiet'], ['normal', 'Normal'], ['lively', 'Lively']]
 const MODES = [['light', 'Light mode'], ['dark', 'Dark mode'], ['system', 'System']]
 const DENSITY_LABELS = { compact: 'Compact', standard: 'Standard', roomy: 'Roomy' }
+// The Side App's five placements (side-app-mode.js), and what a chat's own choice
+// means while it follows the team.
+const SIDE_APP_LABELS = { sidebar: 'Sidebar', drawer: 'Drawer', workbench: 'Workbench', fullscreen: 'Full screen', window: 'Separate window' }
+const FOLLOW_GLOBAL = 'follow-global'
+const sideAppOptions = () => SIDE_APP_MODES.map(id => ({ value: id, label: t(SIDE_APP_LABELS[id]) }))
+const sideAppHint = (mode) => (mode === 'window'
+  ? t('A separate window opens in a later update. The panel stays docked for now.')
+  : t('Where the Side App opens. A Bot or group chat can set its own.'))
 const KINDS = [['none', 'None'], ['color', 'Color'], ['gradient', 'Gradient'], ['image', 'Picture']]
 const FITS = [['cover', 'Fill'], ['contain', 'Fit'], ['tile', 'Tile']]
 export const UI_FONT_PRESETS = ['PingFang SC', 'SF Pro Text', 'Inter', 'Noto Sans SC', 'HarmonyOS Sans SC', 'Segoe UI', 'Microsoft YaHei', 'Helvetica Neue', 'LXGW WenKai']
@@ -748,6 +758,15 @@ export function AppearancePage({ roster, actions, run, Section, Row, Choice, Swi
     h(TextSection, { key: 'text', prefs, actions, run, Section, Row, ownWindow, dshRows, readOnly }),
     h(Section, { key: 'density' },
       h(Row, { label: t('Density'), settingId: 'density' }, h(Choice, { label: t('Density'), value: appearance.density ?? 'standard', disabled: readOnly, options: DENSITIES.map(id => [id, DENSITY_LABELS[id]]), pick: density => set({ density }) }))),
+    h(Section, { key: 'side-app-layout' },
+      h(Row, { label: t('Side App layout'), hint: sideAppHint(modeOf(prefs.sideAppLayout)), settingId: 'side-app-layout' },
+        h(SelectMenu, {
+          label: t('Side App layout'),
+          value: modeOf(prefs.sideAppLayout),
+          disabled: readOnly,
+          options: sideAppOptions(),
+          onChange: layout => run(actions.setPrefs({ sideAppLayout: layout })),
+        }))),
     h(Section, { key: 'background', title: t('Window background'), settingId: 'window-background' },
       h(BackgroundEditor, { value: appearance.background, disabled: readOnly, save: background => set({ background }), actions, run, Row, Choice }),
       ownWindow ? h(Row, { label: t('Window material'), settingId: 'window-material' },
@@ -791,6 +810,26 @@ export function ChatBackgroundSection({ owner, ownerKind, actions, run, Section,
   const save = background => run(actions.setChatBackground({ [ownerKind === 'room' ? 'roomId' : 'botId']: owner.id, background }))
   return h(Section, { title: t('Chat background') },
     h(BackgroundEditor, { value: readAppearance({ background: owner.background }).background, disabled, save, actions, run, Row, Choice }))
+}
+
+/** A chat's own Side App layout, in its Bot or group settings: the team's default, or one of its own. */
+export function SideAppLayoutSection({ owner, ownerKind, actions, run, Section, Row = PlainRow, prefs, disabled = false }) {
+  const own = modeValue(owner.sideAppLayout)
+  const global = modeOf(prefs?.sideAppLayout)
+  const shown = own ?? global
+  const save = layout => run(actions.setChatSideAppLayout({ [ownerKind === 'room' ? 'roomId' : 'botId']: owner.id, layout }))
+  const hint = shown === 'window'
+    ? t('A separate window opens in a later update. The panel stays docked for now.')
+    : own === null ? t('Following global: {mode}', { mode: t(SIDE_APP_LABELS[global]) }) : sideAppHint(own)
+  return h(Section, { title: t('Side App layout') },
+    h(Row, { label: t('Side App layout'), hint },
+      h(SelectMenu, {
+        label: t('Side App layout'),
+        value: own ?? FOLLOW_GLOBAL,
+        disabled,
+        options: [{ value: FOLLOW_GLOBAL, label: t('Follow global') }, ...sideAppOptions()],
+        onChange: value => save(value === FOLLOW_GLOBAL ? null : value),
+      })))
 }
 
 // Deriving the mode's colors from a canvas and an accent (themes.js deriveThemeMode).

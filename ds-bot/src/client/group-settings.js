@@ -6,7 +6,7 @@ import { AvatarEditor, Card, Row, InlineText, SwitchRow } from './bot-settings.j
 import { Segmented, useLinger } from './motion.js'
 import { WorkingFolders } from './folder-menu.js'
 import { PermissionPicker } from './permission-picker.js'
-import { ChatBackgroundSection } from './appearance-page.js'
+import { ChatBackgroundSection, SideAppLayoutSection } from './appearance-page.js'
 import { t } from './i18n.js'
 import { ApprovalSettings } from './approval-settings.js'
 
@@ -155,6 +155,7 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
           : admin ? t('As admin, {name} can assign work to members, change group settings, and post here.', { name: admin.name })
             : t('No admin yet. An admin can assign work to members, change group settings, and post here.')))),
     h(ChatBackgroundSection, { owner: room, ownerKind: 'room', actions, run, Section: Card, disabled: readOnly }),
+    h(SideAppLayoutSection, { owner: room, ownerKind: 'room', actions, run, Section: Card, prefs: roster.prefs, disabled: readOnly }),
     h(Card, { title: t('Sidebar') },
       h(SwitchRow, { label: t('Pin'), on: room.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(room.id, { pinned })) }),
       h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: room.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(room.id, { hidden })) })),

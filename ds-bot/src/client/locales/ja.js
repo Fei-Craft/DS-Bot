@@ -3820,6 +3820,15 @@ export const JA = {
   "Title": "タイトル",
   "Owner": "担当",
   "Plugin": "プラグイン",
+  "Side App layout": "サイドアプリの配置",
+  "Where the Side App opens. A Bot or group chat can set its own.": "サイドアプリをどこで開くか。Bot やグループごとに設定できます。",
+  "Drawer": "ドロワー",
+  "Workbench": "ワークベンチ",
+  "Full screen": "全画面",
+  "Separate window": "独立ウィンドウ",
+  "Follow global": "全体設定に従う",
+  "Following global: {mode}": "全体設定に従う：{mode}",
+  "A separate window opens in a later update. The panel stays docked for now.": "独立ウィンドウは今後の更新で対応します。いまはパネルを横に置いたままです。",
 }
 
 export const HOST_ERRORS_JA = [
