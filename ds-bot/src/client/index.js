@@ -81,7 +81,7 @@ import {
   isSessionNavigationBlocked,
 } from './session-history.js'
 import { STORAGE } from './storage.js'
-import { freePriority, groupsFor, surfaceGroups, writeMode } from './surface.js'
+import { freePriority, groupsFor, surfaceGroups, watchPluginSurface, writeMode } from './surface.js'
 import './locales/all.js'
 import { installLocale, language, t } from './i18n.js'
 import { noteClientError, quietly } from './diagnostics.js'
@@ -1587,6 +1587,7 @@ export function apply(ctx) {
   }, 'ds-bot: mouse navigation history')
 
   ctx.effect(() => {
+    const offPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {
       onError: (_group, error) => actions.reportError(new Error(t('Bot mode could not be set up here: {error}', { error: error?.message ?? String(error) })), 'surface'),
     })
@@ -1637,6 +1638,7 @@ export function apply(ctx) {
     if (surface.getSnapshot().mode === 'bot') ensureBotHome()
     const unsub = surface.subscribe(reconcile)
     return () => {
+      offPluginSurface()
       unsub()
       clearTimeout(verifyTimer)
       groups.dispose()

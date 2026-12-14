@@ -20,7 +20,7 @@ const entryCode = `
   import * as React from 'react'
   export { React }
   export { renderToStaticMarkup } from 'react-dom/server'
-  export { createPluginRuntime } from './ui/src/plugin-runtime.js'
+  export { createPluginRuntime, setExternalServicePreparer } from './ui/src/plugin-runtime.js'
   export {
     createSlotRegistry,
     CONVERSATION_INPUT_RIGHT_SLOT,
@@ -51,6 +51,7 @@ const entryCode = `
   export { createDshSessionServices } from './ui/src/dsh-session-services.js'
   export { createSource } from '../ds-bot/src/client/sources.js'
   export {
+    reloadExternalUiPlugins,
     resetExternalUiPluginsForTest,
     syncExternalUiPlugins,
   } from './ui/src/ui-plugin-loader.js'
@@ -835,4 +836,60 @@ test('dsh-client-bridge RPC & remote facade speaks DSH client-request / server-r
     () => remote.ssh.fail({}),
     err => err.message === 'Permission denied' && err.code === 'E_DENIED',
   )
+})
+
+test('external UI plugin sync awaits and retries setExternalServicePreparer before activating dsh-client plugins', async () => {
+  const { mod } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const seen = []
+  let attempts = 0
+  mod.setExternalServicePreparer(runtime, async () => {
+    attempts += 1
+    if (attempts === 1) throw new Error('chunk fetch failed')
+    runtime.provide('uiSession', { id: 'svc-ui-session' })
+    runtime.provide('sessions', { id: 'svc-sessions' })
+    runtime.provide('workspaces', { id: 'svc-workspaces' })
+  })
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      uiPluginsDir: '/tmp/ui-plugins',
+      plugins: [{
+        id: 'dsh-sample',
+        name: 'DSH Sample',
+        kind: 'dsh-client',
+        url: '/api/ui-plugins/dsh-sample/index.js',
+        pages: [],
+        inject: [],
+      }],
+    }),
+  })
+  const dshLoader = {
+    loadDshClientPlugin: async (_desc, { runtime: rt }) => {
+      seen.push({
+        uiSession: rt.get('uiSession')?.id ?? null,
+        sessions: rt.get('sessions')?.id ?? null,
+        workspaces: rt.get('workspaces')?.id ?? null,
+      })
+      return () => {}
+    },
+  }
+
+  const first = await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  assert.match(first.error, /chunk fetch failed/)
+  assert.equal(seen.length, 0)
+
+  const second = await mod.reloadExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  assert.equal(second.error, '')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(attempts, 2)
+  assert.deepEqual(seen, [{
+    uiSession: 'svc-ui-session',
+    sessions: 'svc-sessions',
+    workspaces: 'svc-workspaces',
+  }])
+  mod.resetExternalUiPluginsForTest()
 })

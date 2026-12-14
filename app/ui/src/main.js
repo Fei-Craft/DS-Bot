@@ -12,7 +12,7 @@ import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
-import { pluginRuntime } from './plugin-runtime.js'
+import { pluginRuntime, setExternalServicePreparer } from './plugin-runtime.js'
 import { slots } from './slots.js'
 import { createTeam } from './team.js'
 import './app.css'
@@ -155,10 +155,20 @@ void initialSystemLanguage.then(async () => {
   return null
 }).then((initialTeam) => {
   initialTeam ??= { team: createTeam({ onPluginsChange }) }
-  const { uiSession, sessions, workspaces } = initialTeam.team.dshSessionServices
-  pluginRuntime.provide('uiSession', uiSession)
-  pluginRuntime.provide('sessions', sessions)
-  pluginRuntime.provide('workspaces', workspaces)
+  const targetTeam = initialTeam.team
+  let dshServicesReady = null
+  setExternalServicePreparer(pluginRuntime, () => {
+    dshServicesReady ??= import('./dsh-session-services.js').then(({ createDshSessionServices }) => {
+      const { uiSession, sessions, workspaces } = targetTeam.attachDshSessionServices(createDshSessionServices)
+      pluginRuntime.provide('uiSession', uiSession)
+      pluginRuntime.provide('sessions', sessions)
+      pluginRuntime.provide('workspaces', workspaces)
+    }).catch((err) => {
+      dshServicesReady = null
+      throw err
+    })
+    return dshServicesReady
+  })
   document.documentElement.lang = appLocale.getLocale().active
   root.render(h(ChatErrorBoundary, { name: 'app', variant: 'pane' }, h(App, { initialTeam })))
   // Defer post-paint helpers past first render so their chunks stay out of eager JS.

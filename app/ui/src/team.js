@@ -17,7 +17,7 @@ import {
   createSessionHistory,
   isNavigationTargetReachable,
 } from '../../../ds-bot/src/client/session-history.js'
-import { writeMode } from '../../../ds-bot/src/client/surface.js'
+import { watchPluginSurface, writeMode } from '../../../ds-bot/src/client/surface.js'
 import {
   assembleTeamActions,
   createBrowserController,
@@ -44,7 +44,6 @@ import { consumeInitialStatePrefetch } from './boot-prefetch.js'
 import { createClassicAdapter } from './classic-adapter.js'
 import { uploadAttachment as uploadAttachmentHttp } from './upload.js'
 import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
-import { createDshSessionServices } from './dsh-session-services.js'
 import { pruneFailedSends } from './failed-send-bar.js'
 import { slots } from './slots.js'
 
@@ -134,10 +133,15 @@ export function createTeam({ onPluginsChange } = {}) {
     followWork,
     pruneSessions,
   } = sessionStore
-  const dshSessionServices = createDshSessionServices({
-    shown, sessions, status, roster,
-    loadTeamWorkspace: async () => (await call('folders'))?.team,
-  })
+  let dshSessionServices = null
+  const attachDshSessionServices = (createServices) => {
+    if (dshSessionServices) return dshSessionServices
+    dshSessionServices = createServices({
+      shown, sessions, status, roster,
+      loadTeamWorkspace: async () => (await call('folders'))?.team,
+    })
+    return dshSessionServices
+  }
 
   // Bot browsers need a webview bridge: DSH Desktop's, or the desktop app's of the
   // same shape. Classic mode shares the same browser view plumbing under a dedicated owner key.
@@ -244,7 +248,7 @@ export function createTeam({ onPluginsChange } = {}) {
   })
   const pull = async () => {
     const result = await pullTeam()
-    void dshSessionServices.refreshWorkspaces()
+    void dshSessionServices?.refreshWorkspaces()
     return result
   }
   const after = promise => promise.then(async (value) => { await pull().catch(() => {}); return value })
@@ -1245,6 +1249,7 @@ export function createTeam({ onPluginsChange } = {}) {
         startTimer()
       }
     }
+    const stopPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
     read()
     const stopUpdates = updateCtrl.start()
     const stopAccountExternal = accountBridge.subscribeExternal()
@@ -1331,6 +1336,7 @@ export function createTeam({ onPluginsChange } = {}) {
     if (typeof document?.addEventListener === 'function') document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
+      stopPluginSurface()
       stopUpdates()
       restartFeed = () => {}
       stopAccountExternal()
@@ -1407,5 +1413,5 @@ export function createTeam({ onPluginsChange } = {}) {
     browserTabs: () => browserTabs.getSnapshot(),
     history: () => sessionHistory.snapshot(),
   }
-  return { actions, hooks, snapshots, sessionHook, chat, classic, start, dshSessionServices }
+  return { actions, hooks, snapshots, sessionHook, chat, classic, start, attachDshSessionServices }
 }
