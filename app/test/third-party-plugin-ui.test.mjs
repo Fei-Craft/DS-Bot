@@ -20,7 +20,7 @@ const entryCode = `
   import * as React from 'react'
   export { React }
   export { renderToStaticMarkup } from 'react-dom/server'
-  export { createPluginRuntime } from './ui/src/plugin-runtime.js'
+  export { createPluginRuntime, setExternalServicePreparer } from './ui/src/plugin-runtime.js'
   export {
     createSlotRegistry,
     CONVERSATION_INPUT_RIGHT_SLOT,
@@ -32,6 +32,7 @@ const entryCode = `
     SIDEBAR_FOOTER_ACTION_SLOT,
     SIDEBAR_PANEL_LIST_SLOT,
     SIDEBAR_SETTINGS_SLOT,
+    ShellOverlayHost,
     SlotEntryView,
     SlotErrorBoundary,
     FenceLayerBoundary,
@@ -47,7 +48,10 @@ const entryCode = `
     createDshConnectionRpc,
     createDshRemote,
   } from './ui/src/dsh-client-bridge.js'
+  export { createDshSessionServices } from './ui/src/dsh-session-services.js'
+  export { createSource } from '../ds-bot/src/client/sources.js'
   export {
+    reloadExternalUiPlugins,
     resetExternalUiPluginsForTest,
     syncExternalUiPlugins,
   } from './ui/src/ui-plugin-loader.js'
@@ -590,6 +594,200 @@ test('third-party dsh-ui markdown fence renders inside MarkdownText and falls ba
   mod.resetExternalUiPluginsForTest()
 })
 
+test('a DSH client plugin can use session services from inject and shell.overlay', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const shown = mod.createSource(null)
+  const sessions = mod.createSource({ ids: ['part-1', 'part-2'], byId: {
+    'part-1': { id: 'part-1' }, 'part-2': { id: 'part-2' },
+  } })
+  const host = mod.createDshSessionServices({
+    shown,
+    sessions,
+    status: mod.createSource(new Map()),
+    roster: mod.createSource({ ready: true, byId: {}, roomsById: {} }),
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        items: [{ workspaceId: 'workspace-1', path: '/work', sessionIds: ['part-2'] }],
+        archivedSessionIds: [],
+        pinnedSessionIds: [],
+      }),
+    }),
+  })
+  for (const name of ['uiSession', 'sessions', 'workspaces']) runtime.provide(name, host[name])
+  let injected = false
+  const selections = []
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => sandbox.__ModuleLoader__.load({
+      id: 'dsh-session-test',
+      factory: () => ({
+        apply(ctx) {
+          ctx.inject(['uiSession', 'sessions', 'workspaces'], (scope) => {
+            for (const name of ['uiSession', 'sessions', 'workspaces']) {
+              assert.equal(scope.has(name), true)
+              assert.equal(scope[name], scope.get(name))
+              assert.equal(scope[name], host[name])
+            }
+            const current = scope.uiSession.adapter.current
+            const unsubscribe = current.subscribe(() => selections.push(current.getSnapshot().key))
+            const stopWorkspaces = scope.workspaces.list.subscribe(() => {})
+            injected = true
+            return () => { unsubscribe(); stopWorkspaces() }
+          })
+          ctx.slots.register({
+            name: 'shell.overlay',
+            id: 'dsh-session-test',
+            component: () => {
+              const id = ctx.uiSession.adapter.current.getSnapshot().key
+              const cwd = ctx.sessions.list.getSnapshot().byId[id]?.cwd
+              const workspace = ctx.workspaces.list.getSnapshot().items.find(row => row.path === cwd)
+              return h('span', null, `${id ?? 'none'}:${workspace?.workspaceId ?? 'none'}`)
+            },
+          })
+        },
+      }),
+    }),
+  })
+  const apply = await dshLoader.loadDshClientPlugin({ packageName: 'dsh-session-test', url: '/test.js' }, { runtime })
+  const dispose = runtime.use({ id: 'dsh-session-test', apply })
+  try {
+    assert.equal(injected, true)
+    await host.refreshWorkspaces()
+    const render = () => mod.renderToStaticMarkup(h(mod.ShellOverlayHost, { registry: slots }))
+    assert.match(render(), /none:none/)
+    shown.set('part-1')
+    assert.match(render(), /part-1:none/)
+    shown.set('part-2')
+    assert.match(render(), /part-2:workspace-1/)
+    shown.set(null)
+    assert.match(render(), /none:none/)
+    assert.deepEqual(selections, ['part-1', 'part-2', undefined])
+  } finally {
+    dispose()
+  }
+  shown.set('part-1')
+  assert.equal(selections.length, 3)
+})
+
+test('desktop session projections are synchronous, deduplicated, and isolated from internal state', async () => {
+  const { mod } = loadBundleModule()
+  const shown = mod.createSource(null)
+  const sessions = mod.createSource({ ids: [], byId: {} })
+  const bot = { id: 'bot', sessionId: 'part', name: 'Bot' }
+  const externalBot = { id: 'external', name: 'External', workDir: '/external' }
+  const room = { id: 'room', sessionId: 'room-part', name: 'Group' }
+  const roster = mod.createSource({
+    ready: true, bots: [bot, externalBot], rooms: [room], agents: [{ sessions: ['classic'] }],
+    byId: { part: bot, external: externalBot }, roomsById: { 'room-part': room },
+  })
+  const status = mod.createSource(new Map([['part', { running: true, completionUnread: true }]]))
+  const services = mod.createDshSessionServices({
+    shown, sessions, roster, status,
+    fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
+    loadTeamWorkspace: async () => '/team',
+  })
+  const { list } = services.sessions
+  const { sessionStatus, adapter: { current } } = services.uiSession
+  let listUpdates = 0
+  let statusUpdates = 0
+  const stopList = list.subscribe(() => { listUpdates += 1 })
+  const stopStatus = sessionStatus.subscribe(() => { statusUpdates += 1 })
+  const selectedRows = []
+  const stopCurrent = current.subscribe(() => selectedRows.push(list.getSnapshot().byId[current.getSnapshot().key]))
+  try {
+    await services.refreshWorkspaces()
+    assert.equal(list.getSnapshot().ids.join(','), 'part,external,room-part,classic')
+    assert.equal(list.getSnapshot().byId.part.cwd, '/team')
+    assert.equal(list.getSnapshot().byId['room-part'].cwd, '/team')
+    assert.equal(list.getSnapshot().byId.external.cwd, '/external')
+    shown.set('first-open')
+    assert.equal(selectedRows[0]?.id, 'first-open')
+    assert.equal(selectedRows[0]?.retainedBy.mainView, 1)
+    assert.equal(sessions.getSnapshot().byId['first-open'], undefined)
+    const row = {
+      id: 'part', retainedBy: { mainView: 0 },
+      projectionValues: { turnOutline: [{ prompt: 'private', response: 'private' }] },
+    }
+    sessions.set({ ids: ['part'], byId: { part: row } })
+    const snapshot = list.getSnapshot()
+    const count = listUpdates
+    assert.equal(Object.hasOwn(snapshot.byId.part, 'projectionValues'), false)
+    assert.notEqual(snapshot.byId.part.retainedBy, row.retainedBy)
+    sessions.set({ ids: ['part'], byId: { part: { ...row, projectionValues: { turnOutline: [] } } } })
+    roster.set({ ...roster.getSnapshot(), unread: 99 })
+    status.set(new Map([['part', { running: true, completionUnread: false }]]))
+    assert.equal(list.getSnapshot(), snapshot)
+    assert.equal(listUpdates, count)
+    const statusView = sessionStatus.getSnapshot()
+    assert.equal(statusView.get('part').running, true)
+    assert.equal(Object.hasOwn(statusView.get('part'), 'completionUnread'), false)
+    assert.equal(statusView.clear, undefined)
+    statusView.forEach((_value, _key, map) => assert.equal(map, statusView))
+    assert.equal(statusUpdates, 0)
+    status.set(new Map([['part', { running: false }]]))
+    assert.equal(statusUpdates, 1)
+    assert.equal(sessionStatus.getSnapshot().get('part').running, false)
+  } finally {
+    stopCurrent()
+    stopStatus()
+    stopList()
+  }
+})
+
+test('workspace subscriptions coalesce in-flight refreshes and pick up newly opened sessions', async () => {
+  const { mod } = loadBundleModule()
+  const shown = mod.createSource(null)
+  const sessions = mod.createSource({ ids: [], byId: {} })
+  const requests = []
+  const waiters = []
+  const services = mod.createDshSessionServices({
+    shown, sessions, status: mod.createSource(new Map()),
+    roster: mod.createSource({ ready: true, byId: {}, roomsById: {} }),
+    fetchImpl: () => new Promise(resolve => {
+      requests.push(body => resolve({ ok: true, json: async () => body }))
+      waiters.shift()?.()
+    }),
+  })
+  const nextRequest = async (index) => {
+    if (!requests[index]) await new Promise(resolve => waiters.push(resolve))
+    return requests[index]
+  }
+  const { list } = services.workspaces
+  assert.equal(services.refreshWorkspaces(), undefined)
+  assert.equal(requests.length, 0)
+  const stop = list.subscribe(() => {})
+  try {
+    const first = await nextRequest(0)
+    const draining = services.refreshWorkspaces()
+    assert.equal(services.refreshWorkspaces(), draining)
+    first({ items: [{ path: '/old' }], archivedSessionIds: {}, pinnedSessionIds: null })
+    const second = await nextRequest(1)
+    assert.equal(list.getSnapshot().items[0].sessionIds.length, 0)
+    assert.equal(list.getSnapshot().archivedSessionIds.length, 0)
+    assert.equal(list.getSnapshot().pinnedSessionIds.length, 0)
+    second({})
+    await draining
+    assert.equal(requests.length, 2)
+    shown.set('new')
+    sessions.set({ ids: ['new'], byId: { new: { id: 'new' } } })
+    const third = await nextRequest(2)
+    const received = new Promise(resolve => {
+      const off = list.subscribe(() => { off(); resolve() })
+    })
+    third({ items: [{ workspaceId: 'new-ws', path: '/new', sessionIds: ['new'] }] })
+    await received
+    assert.equal(services.sessions.list.getSnapshot().byId.new.cwd, '/new')
+    assert.equal(requests.length, 3)
+  } finally {
+    stop()
+  }
+  assert.equal(services.refreshWorkspaces(), undefined)
+})
+
 test('dsh-client-bridge RPC & remote facade speaks DSH client-request / server-response wire format', async () => {
   const { mod } = loadBundleModule()
   const requests = []
@@ -638,4 +836,60 @@ test('dsh-client-bridge RPC & remote facade speaks DSH client-request / server-r
     () => remote.ssh.fail({}),
     err => err.message === 'Permission denied' && err.code === 'E_DENIED',
   )
+})
+
+test('external UI plugin sync awaits and retries setExternalServicePreparer before activating dsh-client plugins', async () => {
+  const { mod } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const seen = []
+  let attempts = 0
+  mod.setExternalServicePreparer(runtime, async () => {
+    attempts += 1
+    if (attempts === 1) throw new Error('chunk fetch failed')
+    runtime.provide('uiSession', { id: 'svc-ui-session' })
+    runtime.provide('sessions', { id: 'svc-sessions' })
+    runtime.provide('workspaces', { id: 'svc-workspaces' })
+  })
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      uiPluginsDir: '/tmp/ui-plugins',
+      plugins: [{
+        id: 'dsh-sample',
+        name: 'DSH Sample',
+        kind: 'dsh-client',
+        url: '/api/ui-plugins/dsh-sample/index.js',
+        pages: [],
+        inject: [],
+      }],
+    }),
+  })
+  const dshLoader = {
+    loadDshClientPlugin: async (_desc, { runtime: rt }) => {
+      seen.push({
+        uiSession: rt.get('uiSession')?.id ?? null,
+        sessions: rt.get('sessions')?.id ?? null,
+        workspaces: rt.get('workspaces')?.id ?? null,
+      })
+      return () => {}
+    },
+  }
+
+  const first = await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  assert.match(first.error, /chunk fetch failed/)
+  assert.equal(seen.length, 0)
+
+  const second = await mod.reloadExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  assert.equal(second.error, '')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(attempts, 2)
+  assert.deepEqual(seen, [{
+    uiSession: 'svc-ui-session',
+    sessions: 'svc-sessions',
+    workspaces: 'svc-workspaces',
+  }])
+  mod.resetExternalUiPluginsForTest()
 })

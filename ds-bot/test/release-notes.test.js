@@ -1276,6 +1276,14 @@ test('ReleaseNotesDialog renders embedded sponsor block with logo, Sponsored bad
 
   const sponsor = dom.window.document.querySelector('.bt-rn-sponsor')
   assert.ok(sponsor, 'renders sponsor block when configured on the current version')
+  // Pinned structure (#3713): sponsor must live OUTSIDE the scrollable body and
+  // directly above the footer — if release-notes-dialog.js moves it back inside
+  // .bt-rn-body (the origin/dev layout), these assertions must go red.
+  assert.equal(sponsor.closest('.bt-rn-body'), null, 'sponsor must sit outside the scrollable .bt-rn-body')
+  const foot = dom.window.document.querySelector('.bt-rn-dialog .bt-rn-foot')
+  assert.ok(foot, 'dialog renders footer')
+  assert.equal(sponsor.nextElementSibling, foot, 'sponsor is the element immediately above .bt-rn-foot')
+  assert.equal(foot.parentElement, sponsor.parentElement, 'sponsor and footer share the dialog as parent')
   assert.ok(sponsor.querySelector('.bt-rn-sponsor-logo svg'), 'renders built-in ModelGo vector logo')
   assert.match(sponsor.querySelector('.bt-rn-sponsor-tag').textContent, /Sponsored/)
   assert.match(sponsor.textContent, /ModelGo built in/)

@@ -688,6 +688,7 @@ export class AcpEngine {
       failedToolCalls: new Set(),
       push: event => queue.push(event),
       next: () => queue.next(),
+      drainQueue: () => queue.drain(),
     }
   }
 
@@ -920,7 +921,8 @@ export class AcpEngine {
     if (method === 'session/request_permission') {
       const session = [...this.sessions.values()].find(entry => entry.acpSessionId === params?.sessionId && (peer === undefined || entry._peer === undefined || entry._peer === peer))
       if (session === undefined) return Promise.reject({ code: -32603, message: 'unknown session' })
-      if (session.running && !session.promptTurn?.cancelled) session.promptTurn?.onProgress?.()
+      if (session.promptTurn?.cancelled === true) return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+      if (session.running) session.promptTurn?.onProgress?.()
       const options = (params?.options ?? []).map(option => ({ optionId: option.optionId, name: option.name, kind: option.kind }))
       const call = callOf(session, params?.toolCall)
       // Cursor, Devin and Antigravity ask before MCP tool calls. A call to DS Bot's
@@ -1444,8 +1446,8 @@ export class AcpEngine {
     session.modeId = modeId
     // A CLI that leaves a required mode mid-turn has the turn stopped, not run on.
     if (session.running && session.promptTurn?.cancelled !== true && session.promptTurn?.replied !== true && !this.modeHeld(session)) {
-      session.push({ type: 'error', error: modeRefused(this.engine.name, session.requiredPreset()) })
       this.cancel(session)
+      session.push({ type: 'error', error: modeRefused(this.engine.name, session.requiredPreset()) })
     }
   }
 
@@ -1459,21 +1461,36 @@ export class AcpEngine {
     const turn = session.promptTurn
     let timer
     let onAbort
+    let timedOut = false
     try {
       await Promise.race([
         session.pendingPrompt.catch(() => {}),
         new Promise((resolve, reject) => {
           onAbort = () => reject(signal.reason ?? new Error('aborted'))
           signal?.addEventListener('abort', onAbort, { once: true })
-          if (turn?.cancelled) timer = setTimeout(() => {
-            turn.controller.abort(new Error('cancel acknowledgement timed out'))
-            resolve()
-          }, this.cancelAckTimeoutMs)
+          if (turn?.cancelled) {
+            timer = setTimeout(() => {
+              timedOut = true
+              turn.controller.abort(new Error('cancel acknowledgement timed out'))
+              resolve()
+            }, this.cancelAckTimeoutMs)
+          }
         }),
       ])
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
+    }
+    if (timedOut) {
+      // ACP notifications and permission requests route only by sessionId.
+      // When the old prompt never acknowledged cancellation, isolate the next
+      // turn onto a fresh session/recovery worker so late updates or approvals
+      // from the wedged prompt can never leak into the new turn.
+      session.dead = true
+      if (session._peer !== undefined && typeof session.acpSessionId === 'string' && session.acpSessionId !== '') {
+        this.markUnloadWedged(session._peer, session.acpSessionId)
+      }
+      throw Object.assign(new Error('cancel acknowledgement timed out'), { code: 'LOCAL_AGENT_EXIT' })
     }
     signal?.throwIfAborted()
   }
@@ -1537,6 +1554,7 @@ export class AcpEngine {
     const onAbort = () => { turn.cancelled = true }
     signal?.addEventListener('abort', onAbort, { once: true })
     session.running = true
+    session.promptSeq = (session.promptSeq ?? 0) + 1
     const reply = session.pendingPrompt = peer.request('session/prompt', { sessionId: session.acpSessionId, prompt: acpPrompt(blocks) }, { signal: turn.controller.signal, timeout: 0, onReply: () => { turn.replied = true }, onSent: onDispatch })
     reply.then(
       (result) => {
@@ -1651,6 +1669,9 @@ export class AcpEngine {
     const worker = this.workerOf(session)
     if (worker !== undefined && worker !== this) { worker.cancel(session); return }
     if (session?.promptTurn !== undefined) session.promptTurn.cancelled = true
+    for (const event of session?.drainQueue?.() ?? []) {
+      if (event?.type === 'permission') event.reply?.(null)
+    }
     if (session?.acpSessionId !== undefined && this.isSessionPeerCurrent(session)) {
       this.peer.notify('session/cancel', { sessionId: session.acpSessionId })
     }

@@ -5,6 +5,36 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.4.12] - 2026-12-12
+
+### Fixed
+
+- **Pre-0.4.10 group chat upgrade replay storm & duplicate cleanup**: recognized settled pre-0.4.10 group turns across legacy `event: 'round'` records, persisted ID-less user ledger rows (including `v0.3.x` and vault-redacted histories), historical interrupted turns, and truncated `room.log`-reimported ledgers without swallowing modern `0.4.10+` crashes; pruned persisted `0.4.10`/`0.4.11` cold-reconstructed duplicates fail-closed when source segments are unreadable or deleted; and filtered skipped duplicates and ledger lifecycle events out of group search, `read_group_chat`, approval/memory context, and `room.log` ([#3764](https://github.com/Fei-Craft/DS-Bot/pull/3764), fixes [#3760](https://github.com/Fei-Craft/DS-Bot/issues/3760), [#3719](https://github.com/Fei-Craft/DS-Bot/issues/3719), [#3742](https://github.com/Fei-Craft/DS-Bot/issues/3742)).
+- **Group crash-recovery image & attachment preservation**: preserved images and files during legitimate cold crash recovery, isolated image-bearing rounds in FIFO order, and enriched recovered posts with full per-attachment OCR readings and file summaries ([#3764](https://github.com/Fei-Craft/DS-Bot/pull/3764), fixes [#3719](https://github.com/Fei-Craft/DS-Bot/issues/3719)).
+
+
+## [0.4.11] - 2026-12-11
+
+### Added
+
+- **Automatic skill & AGENTS.md suggestion toggle**: added a Settings toggle to turn automatic skill and `AGENTS.md` learning suggestions on or off ([#3725](https://github.com/Fei-Craft/DS-Bot/pull/3725)).
+- **Local preview link routing & `open_browser` tool**: clicking localhost preview links in chat now opens them directly in the right-side built-in browser panel, paired with the host `open_browser` tool ([#3724](https://github.com/Fei-Craft/DS-Bot/pull/3724)).
+
+### Changed
+
+- **Pinned release-notes sponsor card**: pinned the sponsor card directly above the footer in `ReleaseNotesDialog` and mobile `ReleaseNotesModal` so it remains visible on first paint without scrolling ([#3713](https://github.com/Fei-Craft/DS-Bot/pull/3713)).
+- **Precision-first memory & learning restraint**: tightened automatic memory review and learning extraction to reduce noisy suggestions and skip dead local-agent skills ([#3723](https://github.com/Fei-Craft/DS-Bot/pull/3723)).
+- **Desktop cold-start eager JS optimization**: lazily loaded `READ_PAGE_SCRIPT` in `bot-browsers.js` to keep desktop eager JS comfortably under the cold-start budget ([#3730](https://github.com/Fei-Craft/DS-Bot/pull/3730)).
+
+### Fixed
+
+- **Alpha-to-stable same-core updates**: allowed Alpha prerelease builds (`vX.Y.Z-alpha.N`) to update directly to the matching stable release (`vX.Y.Z`) across desktop, host, and mobile ([#3711](https://github.com/Fei-Craft/DS-Bot/pull/3711)).
+- **Immediate mid-turn steer for local CLI agents**: sending a follow-up message while a local CLI agent (ACP, Claude Code, Codex) is running now interrupts and applies the steer immediately ([#3712](https://github.com/Fei-Craft/DS-Bot/pull/3712), [#3733](https://github.com/Fei-Craft/DS-Bot/pull/3733)).
+- **Long-transcript scroll flicker & turn elapsed timer**: eliminated 30Hz scroll flicker in virtualized long conversations ([#3715](https://github.com/Fei-Craft/DS-Bot/pull/3715)) and preserved real turn elapsed time until a mid-turn follow-up is actually read ([#3714](https://github.com/Fei-Craft/DS-Bot/pull/3714)).
+- **Claim-window user image thumbnails**: resolved user images during the inbox claim-to-commit window on the host and added bounded backoff + click retry for desktop thumbnail loads and decode errors ([#3722](https://github.com/Fei-Craft/DS-Bot/pull/3722)).
+- **Hide `[PASS]` sentinel bubbles in Bot DM**: suppressed internal `[PASS]` / `【PASS】` sentinel bubbles across host projections, desktop live/committed transcripts, IM forwarding, and mobile notices while preserving human `pass` answers, human-steered turns, and Classic mode verbatim ([#3718](https://github.com/Fei-Craft/DS-Bot/pull/3718)).
+
+
 ## [0.4.10] - 2026-12-11
 
 ### Added

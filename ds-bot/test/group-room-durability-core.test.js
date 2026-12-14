@@ -630,30 +630,116 @@ test('PR #3128 R5 P1: disk snapshot with both persisted ledger and unremoved inb
   cpSync(crashDir, crashDirCopy, { recursive: true })
 
   // Restart #1: same-ID retry followed by a brand-new message via /api/bot/send.
+  const isContextOnlyUserMessage = m => (
+    m?.source?.form === 'snapshot'
+    || m?.source?.kind === 'runtime-context'
+    || m?.source?.kind === 'time-context'
+    || m?.source?.kind === 'ds-bot-time-context'
+  )
+  const isRoomConsumptionFor = (ev, targetRid) => (
+    ev.type === 'user/message'
+    && ev.data?.source?.role === 'room'
+    && ev.data?.source?.roomId === room.id
+    && Array.isArray(ev.data?.source?.roomMessageIdentities)
+    && ev.data.source.roomMessageIdentities.includes(`rpc:${targetRid}`)
+  )
+  const roomConsumptionsFor = (events, targetRid) => (events ?? []).filter(ev => isRoomConsumptionFor(ev, targetRid))
+  const completedTurnRepliesFor = (events, targetRid) => {
+    const list = events ?? []
+    const replies = []
+    for (let i = 0; i < list.length; i += 1) {
+      const ev = list[i]
+      if (!isRoomConsumptionFor(ev, targetRid)) continue
+      let turn
+      for (let j = i - 1; j >= 0; j -= 1) {
+        if (list[j].type === 'turn/start' && Number.isSafeInteger(list[j].data?.turn)) {
+          turn = list[j].data.turn
+          break
+        }
+        if (list[j].type === 'turn/end') break
+      }
+      if (turn === undefined) continue
+      let replyText = ''
+      let ended = false
+      for (let j = i + 1; j < list.length; j += 1) {
+        const after = list[j]
+        if (after.type === 'assistant/message' && after.data?.turn === turn) {
+          const txt = textOf(after.data?.message).trim()
+          if (txt !== '') replyText = replyText ? `${replyText}\n${txt}` : txt
+        } else if (after.type === 'turn/end' && after.data?.turn === turn) {
+          ended = true
+          break
+        }
+      }
+      if (ended && replyText !== '') replies.push({ userEvent: ev, turn, replyText })
+    }
+    return replies
+  }
   const restartedStreams = []
   const restarted = await createRealDshWebHost(t, {
     baseDir: crashDir,
     onStream: (options) => {
-      const userText = (options.messages ?? []).filter(m => m.role === 'user').map(textOf).join('\n')
-      restartedStreams.push({ sessionId: options.sessionId, text: userText })
+      const lastUser = (options.messages ?? []).findLast(m => m.role === 'user' && !isContextOnlyUserMessage(m))
+      restartedStreams.push({
+        sessionId: options.sessionId,
+        purpose: options.purpose,
+        lastUserText: textOf(lastUser),
+        lastUserSource: lastUser?.source,
+      })
     },
   })
   const restartedDisk = await restarted.rt.readSessionEvidence(sid, AbortSignal.timeout(5000), { preferPersisted: true })
   assert.equal(restartedDisk.status, 'ok')
   assert.equal(reconstructedDiskInbox(restartedDisk.events).some(m => m.id === message.id), true, 'crash snapshot must still contain unconsumed inbox item')
-  assert.equal(restarted.rt.findRoomLedgerRpc(room.id, rid).persisted, true, 'persisted ledger must be present on restart')
+  const ridLedger = restarted.rt.findRoomLedgerRpc(room.id, rid)
+  assert.equal(ridLedger.persisted, true, 'persisted ledger must be present on restart')
+  const ridSeq = ridLedger.record?.seq
+  assert.ok(Number.isInteger(ridSeq), 'persisted ledger record for rid must carry an integer seq')
   const beforeRows = (await restarted.postBot('room-chat', { roomId: room.id })).body.value.items
     .filter(it => it.kind === 'user' && it.requestId === rid)
   assert.equal(beforeRows.length, 1)
   assert.equal(beforeRows[0].durable, true)
+
+  const liveTargetMember = () => {
+    const memberSid = restarted.rt.roomOf(room.id)?.sessions?.[chief.id]
+    return {
+      memberSid,
+      memberAgent: memberSid ? restarted.root.get('agents')?.get(memberSid) : undefined,
+    }
+  }
+  const book = `group-${room.id}`
+  const isLedgerSeqDispatched = seq => (restarted.rt.ledger.records(book) ?? [])
+    .some(rec => rec?.event === 'dispatched' && rec.targetSeq === seq && rec.all === true)
 
   assert.deepEqual(
     (await restarted.postBot('send', { sessionId: room.id, requestId: rid, text })).body,
     { ok: true, value: true },
   )
   const { agent: restoredAgent } = await restarted.root.sessionController.resolveAgent(sid)
+  await settle(
+    () => {
+      const { memberAgent } = liveTargetMember()
+      const memberEvents = memberAgent?.session?.snapshotEvents?.() ?? []
+      return (
+        restoredAgent.status === 'idle'
+        && memberAgent?.status === 'idle'
+        && !restarted.rt.roomActive(room.id)
+        && isLedgerSeqDispatched(ridSeq)
+        && completedTurnRepliesFor(memberEvents, rid).length > 0
+      )
+    },
+    10000,
+    () => {
+      const { memberSid, memberAgent } = liveTargetMember()
+      const memberEvents = memberAgent?.session?.snapshotEvents?.() ?? []
+      return `recovered rid did not settle (roomActive=${restarted.rt.roomActive(room.id)}, relay=${restoredAgent.status}, memberSid=${memberSid ?? 'missing'}, member=${memberAgent?.status ?? 'missing'}, ridDispatched=${isLedgerSeqDispatched(ridSeq)}, ridConsumptions=${roomConsumptionsFor(memberEvents, rid).length}, ridReplies=${completedTurnRepliesFor(memberEvents, rid).length}, streams=${restartedStreams.length})`
+    },
+  )
   await restoredAgent.whenIdle()
-  await settle(() => !restarted.rt.roomActive(room.id), 5000, 'recovered dispatch round did not finish')
+  const recoveredTargetSid = restarted.rt.roomOf(room.id)?.sessions?.[chief.id]
+  assert.ok(recoveredTargetSid, 'target member room session must exist after rid recovery')
+  const { agent: targetMemberAgent } = await restarted.root.sessionController.resolveAgent(recoveredTargetSid)
+  await targetMemberAgent.whenIdle()
 
   const newRid = randomUUID()
   const newText = `NEW-PROMPT-R5-${randomUUID()}`
@@ -661,9 +747,32 @@ test('PR #3128 R5 P1: disk snapshot with both persisted ledger and unremoved inb
     (await restarted.postBot('send', { sessionId: room.id, requestId: newRid, text: newText })).body,
     { ok: true, value: true },
   )
+  await settle(
+    () => {
+      const { memberAgent } = liveTargetMember()
+      const memberEvents = memberAgent?.session?.snapshotEvents?.() ?? []
+      return (
+        restoredAgent.status === 'idle'
+        && memberAgent?.status === 'idle'
+        && !restarted.rt.roomActive(room.id)
+        && roomConsumptionsFor(memberEvents, newRid).length > 0
+        && completedTurnRepliesFor(memberEvents, newRid).length > 0
+      )
+    },
+    10000,
+    () => {
+      const { memberSid, memberAgent } = liveTargetMember()
+      const memberEvents = memberAgent?.session?.snapshotEvents?.() ?? []
+      return `new prompt after restart did not settle in target member session (roomActive=${restarted.rt.roomActive(room.id)}, relay=${restoredAgent.status}, memberSid=${memberSid ?? 'missing'}, member=${memberAgent?.status ?? 'missing'}, newConsumptions=${roomConsumptionsFor(memberEvents, newRid).length}, newReplies=${completedTurnRepliesFor(memberEvents, newRid).length}, streams=${restartedStreams.length})`
+    },
+  )
   await restoredAgent.whenIdle()
-  await settle(() => !restarted.rt.roomActive(room.id), 5000, 'restarted round did not finish')
-  await restarted.root.sessions.flush(restoredAgent.session)
+  const finalTargetSid = restarted.rt.roomOf(room.id)?.sessions?.[chief.id]
+  assert.ok(finalTargetSid, 'target member room session must exist after newRid')
+  const { agent: finalTargetAgent } = await restarted.root.sessionController.resolveAgent(finalTargetSid)
+  await finalTargetAgent.whenIdle()
+  assert.equal(await restarted.root.sessions.flush(restoredAgent.session), true)
+  assert.equal(await restarted.root.sessions.flush(finalTargetAgent.session), true)
 
   // Stale inbox item must NOT have been replayed as a native DSH user/message.
   const replayedNative = restoredAgent.session.snapshotEvents()
@@ -680,11 +789,27 @@ test('PR #3128 R5 P1: disk snapshot with both persisted ledger and unremoved inb
   assert.equal(afterRid[0].durable, true)
   assert.equal(afterNew.length, 1, 'new message after restart must be delivered normally')
   assert.equal(afterNew[0].durable, true)
+
+  const targetDisk = await restarted.rt.readSessionEvidence(finalTargetSid, AbortSignal.timeout(5000), { preferPersisted: true })
+  assert.equal(targetDisk.status, 'ok')
+  const ridConsumptions = roomConsumptionsFor(targetDisk.events, rid)
+  assert.equal(ridConsumptions.length, 1, 'recovered rid must be consumed exactly once by target member')
+  const newConsumptions = roomConsumptionsFor(targetDisk.events, newRid)
+  assert.equal(newConsumptions.length, 1, 'new prompt after restart must be consumed exactly once by target member')
+  assert.equal(textOf(newConsumptions[0].data).includes(newText), true, 'persisted target member room message must contain new prompt text')
+  const newReplies = completedTurnRepliesFor(targetDisk.events, newRid)
+  assert.equal(newReplies.length, 1, 'new prompt after restart must land exactly one completed model response')
+  assert.ok(newReplies[0].replyText.startsWith('Ack:'), 'new prompt model response must contain real model output')
+
+  const newStreamCalls = restartedStreams.filter(call => call.purpose === undefined && call.lastUserText.includes(newText))
   assert.equal(
-    restartedStreams.filter(call => call.text.includes(newText)).length,
+    newStreamCalls.length,
     1,
     'new prompt after restart must execute exactly once',
   )
+  assert.equal(newStreamCalls[0].lastUserSource?.role, 'room')
+  assert.equal(newStreamCalls[0].lastUserSource?.roomId, room.id)
+  assert.equal(newStreamCalls[0].lastUserSource?.roomMessageIdentities?.includes(`rpc:${newRid}`), true)
 
   // Restart #2 (from the pre-forked identical crash snapshot): direct DSH wake bypassing /api/bot/send
   // must ALSO prune/strip the stale inbox copy via agent/created + agent/pre-step.
