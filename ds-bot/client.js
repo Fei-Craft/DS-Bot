@@ -49729,8 +49729,13 @@ var chatRoom = {
     document.documentElement?.style?.setProperty("--bt-left-inset", `${Math.max(0, Math.round(width))}px`);
   },
   setColumnLeft(column, width) {
-    if (width === null) columnLeftBases.delete(column);
-    else columnLeftBases.set(column, width);
+    if (width === null) {
+      columnLeftBases.delete(column);
+      column.style.removeProperty("margin-left");
+      column.style.removeProperty("--bt-chat-left");
+      return;
+    }
+    columnLeftBases.set(column, width);
     writeMargin("left", width, column.style);
   },
   /** While on, a margin change lands at once instead of gliding. */
@@ -119906,7 +119911,9 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
   (0, import_react138.useEffect)(() => {
     setRevealed(false);
   }, [mode, pane.id]);
-  const placement = revealed && mode === "fullscreen" ? "sidebar" : mode;
+  const covering = overlay || mode === "fullscreen";
+  const placement = revealed && covering ? "sidebar" : mode;
+  const covers = !revealed && covering;
   const defaultWidth = defaultWidthOf(view);
   const panelWidth = placement === "drawer" ? fitWidth(drawerWidth ?? defaultWidth, coverRangeOf(view, room2)) : fitWidth(width ?? defaultWidth, widthRange(view, room2));
   (0, import_react138.useLayoutEffect)(() => {
@@ -119919,19 +119926,19 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
   const [last, setLast] = (0, import_react138.useState)({ view, width: panelWidth });
   if (last.view !== view || last.width !== panelWidth) {
     setLast({ view, width: panelWidth });
-    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !overlay);
+    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !covers);
   }
   const shownView = (0, import_react138.useRef)(view);
   (0, import_react138.useLayoutEffect)(() => {
     const switched = settling && shownView.current !== view;
     shownView.current = view;
     if (switched) chatRoom.hold(true);
-    chatRoom.setRight(leaving || overlay || placement !== "sidebar" ? null : panelWidth);
+    chatRoom.setRight(leaving || covers || placement !== "sidebar" ? null : panelWidth);
     if (switched) chatRoom.hold(false);
-  }, [view, panelWidth, leaving, overlay, placement]);
+  }, [view, panelWidth, leaving, covers, placement]);
   (0, import_react138.useLayoutEffect)(() => {
     const node = root.current;
-    if (placement !== "workbench" || leaving || overlay || !node) {
+    if (placement !== "workbench" || leaving || covers || !node) {
       chatRoom.setWorkbenchLeft(null);
       return void 0;
     }
@@ -119943,17 +119950,17 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       observer2?.disconnect();
       chatRoom.setWorkbenchLeft(null);
     };
-  }, [placement, leaving, overlay, pane.id]);
+  }, [placement, leaving, covers, pane.id]);
   (0, import_react138.useEffect)(() => {
-    if (placement !== "fullscreen" || leaving || typeof document === "undefined") return void 0;
+    if (!covers || leaving || typeof document === "undefined") return void 0;
     const held = [...document.querySelectorAll(".bt-leftcol, [data-bt-center]")];
     for (const element of held) acquireInert(element);
     return () => {
       for (const element of held) releaseInert(element);
     };
-  }, [placement, leaving, pane.id]);
+  }, [covers, leaving, pane.id]);
   (0, import_react138.useEffect)(() => {
-    if (placement !== "drawer" || leaving || typeof document === "undefined") return void 0;
+    if (placement !== "drawer" || leaving || covers || typeof document === "undefined") return void 0;
     const onDown = (event) => {
       const target = event.target;
       if (!(target instanceof Element) || root.current?.contains(target)) return;
@@ -119962,7 +119969,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
-  }, [placement, leaving, actions]);
+  }, [placement, leaving, covers, actions]);
   const dragCleanup = (0, import_react138.useRef)(null);
   useEscape(() => actions.closeOverlay(), !leaving, { priority: ESCAPE_PRIORITY.PANEL });
   const opener2 = (0, import_react138.useRef)(null);
@@ -120130,7 +120137,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
   }, [instant, leaving]);
   (0, import_react138.useEffect)(() => flight.finish, []);
   const startResize = (event) => {
-    if (event.button !== 0 || leaving || overlay) return;
+    if (event.button !== 0 || leaving || covers) return;
     event.preventDefault();
     const panel = root.current;
     const grip = event.currentTarget;
@@ -120146,7 +120153,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
     const columns2 = workbench || drawer ? [] : chatRoom.columns();
     for (const column of columns2) column.style.setProperty("transition", "none", "important");
     const onMove = (move) => {
-      next = workbench ? fitWidth(from.width + move.clientX - from.x, range) : fitWidth(from.width + from.x - move.clientX, range);
+      next = workbench ? fitWidth(from.width - (move.clientX - from.x), range) : fitWidth(from.width + from.x - move.clientX, range);
       if (workbench) {
         panel.style.setProperty("--bt-workbench-chat", `${next}px`);
         chatRoom.setWorkbenchLeft(panel.getBoundingClientRect().width);
@@ -120216,14 +120223,14 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       "data-settling": settling || void 0,
       "data-instant": instant || void 0,
       "data-dragging": dragging || void 0,
-      "data-overlay": overlay || void 0,
+      "data-overlay": covers || void 0,
       "data-mode": placement,
       style: { "--bt-panel-w": `${panelWidth}px`, "--bt-workbench-chat": `${chatWidth}px` },
       onAnimationEnd: (event) => {
         if (event.target === event.currentTarget) setLanded(true);
       }
     },
-    leaving || overlay || placement === "fullscreen" ? null : (0, import_react138.createElement)("div", {
+    leaving || covers || placement === "fullscreen" ? null : (0, import_react138.createElement)("div", {
       className: "bt-panel-grip",
       role: "separator",
       "aria-orientation": "vertical",
