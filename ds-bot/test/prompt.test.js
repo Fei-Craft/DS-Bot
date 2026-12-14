@@ -73,6 +73,11 @@ test('a local CLI Bot is told its own shell does not carry the secret variables 
     assert.match(text, /never set in it/, `${id}: the reason is stated`)
     assert.match(text, /delivery="file"/, `${id}: it is pointed at a channel that works`)
     assert.match(text, /delivery="ref"/, `${id}: the host-tool handle is named too`)
+    // A key the user saved earlier is not readable this way, and the note must not suggest it is.
+    assert.doesNotMatch(text, /To use a saved key/, `${id}: a saved key is not promised back`)
+    assert.match(text, /the user enters the value again/, `${id}: file delivery is described as a new entry`)
+    assert.match(text, /Vault delivery does not change that/, `${id}: vault delivery is ruled out too`)
+    assert.doesNotMatch(text, /Use it as \$DSH_SECRET/, `${id}: no positive shell instruction`)
   }
 })
 
@@ -81,17 +86,22 @@ test('a model-backed Bot gets no such note, because its shell tools do receive t
   t.after(() => ctx.dispose())
   for (const id of ['main', 'worker']) {
     assert.doesNotMatch(identity(id), /never set in it/, `${id}: no misleading note`)
+    assert.doesNotMatch(identity(id), /Keys in a group chat/, `${id}: no group boundary note`)
     assert.match(prompt(id), /\$DSH_SECRET_<NAME>/, `${id}: the shared sentence still applies`)
   }
 })
 
-test('a codex Bot gets no such note, because it does receive the keys (#3755)', (t) => {
+test('a codex Bot keeps the shell wording and is told group chats get no keys (#3755)', (t) => {
   const { ctx, identity } = start()
   t.after(() => ctx.dispose())
-  // codex merges the saved keys into the process it spawns per session, so its shell does have
-  // them: telling it otherwise would be the same mistake in the other direction.
-  assert.doesNotMatch(identity('codex'), /never set in it/)
-  assert.doesNotMatch(identity('codex'), /Keys in your shell/, 'no per-Bot note for codex')
+  // codex merges the saved keys into the process it spawns per session, so its own chat's shell
+  // does have them: telling it otherwise would be the same mistake in the other direction. A group
+  // Session gets none of them, which is the boundary the note states.
+  const text = identity('codex')
+  assert.doesNotMatch(text, /never set in it/)
+  assert.doesNotMatch(text, /Keys in your shell/, 'no shell note for codex')
+  assert.match(text, /In a group chat they are never set/, 'the group boundary is stated')
+  assert.match(text, /ask for a key in your own chat/)
 })
 // #3755 P1: `local-codex-cli@work` is a supported profile route, and the codex driver really does
 // merge the saved keys into the process it spawns. Resolving it needs the profile list, or it
@@ -122,6 +132,30 @@ test('a codex profile route is resolved as codex, so its Bot keeps the shell wor
     /never set in it/,
     'a codex profile Bot does receive the keys, so it keeps the shell wording',
   )
+})
+// #3755 P2: `capabilitiesFor` has a second branch for a Session whose provider is not on the Bot
+// record — it asks the local-agent resolver instead. That branch needs the profile list too, or a
+// codex profile Session is read as `acp` again.
+test('a session-level target with no provider still resolves a codex profile route (#3755)', (t) => {
+  const ctx = fakeContext()
+  const state = {
+    bots: { coder: { id: 'coder', name: 'Coder' } },
+    localAgents: { custom: [], profiles: [{ baseRoute: 'local-codex-cli', id: 'work', name: 'Work' }] },
+  }
+  const rt = {
+    ctx,
+    state,
+    config: {},
+    selfOf: id => (id === 'sess' ? 'coder' : id),
+    botOf: id => state.bots[id],
+    localAgentOf: () => 'local-codex-cli@work/gpt-5.1-codex',
+    isLocalAgentSession: id => id === 'sess',
+    isLocalAgentRef: ref => String(ref ?? '').startsWith('local-'),
+  }
+  installContextRuntime(rt)
+  install({ ...rt, roomOf: () => undefined, isMain: () => false, contextRuntime: rt.contextRuntime })
+  t.after(() => ctx.dispose())
+  assert.equal(rt.contextRuntime.capabilitiesFor('sess').kind, 'codex')
 })
 test('the shared Bot prompt distinguishes user mentions from same-group delegation', (t) => {
   const { ctx, prompt } = start()

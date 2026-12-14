@@ -57,7 +57,18 @@ const MAIN_RULES = [
 // set (#3755). This says what to use instead, without naming how the host wires secrets.
 const CLI_SECRETS_NOTE = [
   '## Keys in your shell',
-  '- This overrides the team rule above: your shell is the agent CLI\'s own process, not DS Bot\'s, so `$DSH_SECRET_<NAME>` and `$DSH_SECRET_FILE_<NAME>` are never set in it. To use a saved key in a command, call request_secret with delivery="file" and read that file in the command (delete it afterwards), or delivery="ref" for a host tool that accepts a secret-ref handle. list_secrets shows which keys exist.',
+  '- This overrides the team rule above and request_secret\'s description: your shell is the agent CLI\'s own process, not DS Bot\'s, so `$DSH_SECRET_<NAME>` and `$DSH_SECRET_FILE_<NAME>` are never set in it. Vault delivery does not change that, and a key the user saved earlier cannot be read from your shell.',
+  '- To use a key in a command, call request_secret with delivery="file": the user enters the value again in a secure card, and you get a private 0600 temporary file path to read in the command (delete it afterwards). delivery="ref" gives a one-time handle for a host tool that accepts secret-ref handles. list_secrets shows which keys exist. Never print, echo, or log the value.',
+  '- In a group chat only vault delivery is allowed, and you cannot open one there, so ask for a key in your own chat.',
+].join('\n')
+
+// The codex driver does merge the saved keys into the process it spawns, but only for the Bot's
+// own chat: a group Session keeps them out of every local CLI, because the vault there is reachable
+// only through the host shell tool, which local agents cannot use. That is the other half of the
+// same boundary (#3755).
+const CODEX_GROUP_SECRETS_NOTE = [
+  '## Keys in a group chat',
+  '- Your own chat\'s shell receives `$DSH_SECRET_<NAME>` and `$DSH_SECRET_FILE_<NAME>`. In a group chat they are never set, and only vault delivery is allowed there, which you cannot open: ask for a key in your own chat.',
 ].join('\n')
 
 export function install(rt) {
@@ -83,6 +94,11 @@ export function install(rt) {
     const kind = rt.contextRuntime?.capabilitiesFor?.({ bot })?.kind
     return kind !== undefined && kind !== 'model' && kind !== 'codex'
   }
+  const codexBot = (bot) => {
+    const ref = bot?.model ?? bot?.appliedModel
+    if (typeof rt.isLocalAgentRef !== 'function' || rt.isLocalAgentRef(ref) !== true) return false
+    return rt.contextRuntime?.capabilitiesFor?.({ bot })?.kind === 'codex'
+  }
 
   const identityFor = (id) => {
     const self = rt.selfOf(id)
@@ -93,7 +109,7 @@ export function install(rt) {
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
-        ...(cliLacksSecrets(bot) ? ['', CLI_SECRETS_NOTE] : []),
+        ...(cliLacksSecrets(bot) ? ['', CLI_SECRETS_NOTE] : codexBot(bot) ? ['', CODEX_GROUP_SECRETS_NOTE] : []),
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')
     }

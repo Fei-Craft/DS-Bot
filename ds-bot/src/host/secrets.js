@@ -1035,6 +1035,25 @@ export function install(rt) {
     return `$${envName(name)} in bash, or $env:${envName(name)} in PowerShell`
   }
 
+  // A local CLI runs its own shell process, so the variables DS Bot sets for its own shell tools
+  // are never present there; only the codex driver merges them into the process it spawns (#3755).
+  // A group Session reaches the vault only through the host shell tool, which local agents cannot
+  // use at all. Text that tells such a session to read `$DSH_SECRET_<NAME>` sends it after a
+  // variable that is never set, so every hint below says what actually works instead.
+  const shellLacksSecrets = (sessionId) => {
+    if (sessionId === undefined || rt.isLocalAgentSession?.(sessionId) !== true) return false
+    if (isGroupSession(sessionId)) return true
+    const bot = rt.botOf?.(rt.selfOf?.(sessionId))
+    const kind = rt.contextRuntime?.capabilitiesFor?.({ bot })?.kind
+    return kind !== undefined && kind !== 'model' && kind !== 'codex'
+  }
+
+  // What actually works: delivery="file" hands over a temporary file the user fills in, so a key
+  // saved earlier is not read back — it is typed again.
+  const fileHint = (sessionId) => isGroupSession(sessionId)
+    ? 'call request_secret with delivery="file" in your own chat, where the user enters the value again as a private temporary file'
+    : 'call request_secret with delivery="file", where the user enters the value again as a private temporary file'
+
   const groupAnswerText = status => status === 'canceled'
     ? 'The user canceled your private request. Do not ask again unless the user brings it up; carry on without it or explain what is blocked without naming the key.'
     : groupKeyReady('The key you requested privately is ready.')
@@ -1216,8 +1235,10 @@ export function install(rt) {
       void Promise.resolve(rt.kickScheduler?.({ botId, workId: wokeWorkId })).catch(() => {})
     }
   }
-  const savedNote = (name, lead) => [
-    `${lead} Use it as ${usage(name)}.`,
+  const savedNote = (name, lead, sessionId) => [
+    shellLacksSecrets(sessionId)
+      ? `${lead} Your shell never receives it: to use it in a command, ${fileHint(sessionId)}.`
+      : `${lead} Use it as ${usage(name)}.`,
     'You cannot see the value. Never print, echo, or log it, and never ask the user to paste it into the chat. Carry on with what you needed it for.',
   ].join(' ')
   const groupKeyReady = lead => savedNote('<NAME>', `${lead} Replace <NAME> below with the name you requested; do not reveal the name or purpose in the group.`)
@@ -1306,7 +1327,7 @@ export function install(rt) {
         if (except?.roomId === undefined && canUse(secret, botId)) {
           settle(botId, request, 'saved')
           if (request.roomId !== undefined) request.answerPending = true
-          notes.push([botId, savedNote(name, `The user saved ${name}, and you may use it now.`), request, 'saved'])
+          notes.push([botId, savedNote(name, `The user saved ${name}, and you may use it now.`, request.sessionId ?? botId), request, 'saved'])
         } else {
           request.kind = secret ? 'allow' : 'fill'
         }
@@ -1759,7 +1780,7 @@ export function install(rt) {
         await commit(request.name, existing, request, (notes) => {
           settle(botId, request, 'saved')
           if (request.roomId !== undefined) request.answerPending = true
-          notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`), request, 'saved'])
+          notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`, request.sessionId ?? botId), request, 'saved'])
         })
         return secretView(secrets.get(request.name))
       }
@@ -1831,7 +1852,7 @@ export function install(rt) {
       await commit(request.name, existing, request, (notes) => {
         settle(botId, request, 'allowed')
         if (request.roomId !== undefined) request.answerPending = true
-        notes.push([botId, savedNote(request.name, `The user let you use ${request.name}.`), request, 'allowed'])
+        notes.push([botId, savedNote(request.name, `The user let you use ${request.name}.`, request.sessionId ?? botId), request, 'allowed'])
       })
       return secretView(secret)
     },
@@ -2180,7 +2201,9 @@ export function install(rt) {
       }
       const secret = delivery === 'vault' ? secrets.get(name) : undefined
       if (delivery === 'vault' && canUse(secret, bot.id)) return roomId === undefined
-        ? `${name} is already saved and you may use it: ${usage(name)}. You cannot see the value; never print it.`
+        ? shellLacksSecrets(id)
+          ? `${name} is already saved, but your shell never receives it. To use it in a command, ${fileHint(id)}. You cannot see the saved value; never print it.`
+          : `${name} is already saved and you may use it: ${usage(name)}. You cannot see the value; never print it.`
         : groupKeyReady('The key you requested is already available.')
       if (rt.taskOwners?.has(id)) return `Background tasks cannot show secret cards directly. End or report back to your own chat naming ${name} and why you need it, so your own chat can request it from the user.`
       if (roomId === undefined && !rt.chatOwners.has(id)) return 'Secret cards only work in your current own chat.'
@@ -2242,9 +2265,16 @@ export function install(rt) {
       })
       if (visible.length === 0) return 'No keys are saved yet. Ask for one with request_secret.'
       const varFor = name => (shellMode() === 'file' ? `$${envFileName(name)}` : `$${envName(name)}`)
+      const sessionId = exec.agent?.id
+      const useText = (secret) => {
+        if (!canUse(secrets.get(secret.name), self)) return 'you may not use it; ask with request_secret'
+        return shellLacksSecrets(sessionId)
+          ? `you may use it, but your shell never receives it: ${fileHint(sessionId)}`
+          : `you may use it as ${varFor(secret.name)}`
+      }
       return [
         'Saved keys (values are never shown):',
-        ...visible.map(secret => `- ${secret.name}${secret.kind === 'external' ? ` (${providerRegistry.get(secret.providerId)?.label ?? secret.providerId})` : ''}${secret.purpose ? ` — ${secret.purpose}` : ''} — for ${scopeText(secret.scope)} — ${canUse(secrets.get(secret.name), self) ? `you may use it as ${varFor(secret.name)}` : 'you may not use it; ask with request_secret'}`),
+        ...visible.map(secret => `- ${secret.name}${secret.kind === 'external' ? ` (${providerRegistry.get(secret.providerId)?.label ?? secret.providerId})` : ''}${secret.purpose ? ` — ${secret.purpose}` : ''} — for ${scopeText(secret.scope)} — ${useText(secret)}`),
       ].join('\n')
     },
   }))

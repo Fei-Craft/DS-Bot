@@ -825,6 +825,49 @@ test('group local agents cannot open vault cards or answer existing ones', async
   assert.equal((await bench.tool('request_secret', args, 'b2')).concluded, true)
 })
 
+test('a local CLI Bot is not told its shell holds saved keys, while model and codex Bots are (#3755)', async (t) => {
+  const bench = start()
+  t.after(bench.stop)
+  assert.equal((await bench.call('secret-set', { name: 'DEMO_TOKEN', value: fresh(), scope: 'all' })).ok, true)
+
+  // A model-backed Bot's own shell tools do receive the variable.
+  assert.match((await bench.tool('list_secrets', {}, 'c3')).text, /you may use it as \$DSH_SECRET_DEMO_TOKEN/)
+  assert.match((await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'x' }, 'c3')).text, /already saved and you may use it: \$DSH_SECRET_DEMO_TOKEN/)
+
+  // A local CLI Bot's shell is its own process, so the variable is never there.
+  rt.state.bots.b2.model = 'local-claude-code/opus'
+  assert.equal(rt.isLocalAgentSession('b2'), true)
+  const listed = await bench.tool('list_secrets', {}, 'b2')
+  assert.doesNotMatch(listed.text, /you may use it as \$DSH_SECRET_DEMO_TOKEN/)
+  assert.match(listed.text, /your shell never receives it/)
+  assert.match(listed.text, /the user enters the value again/)
+  const asked = await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: 'x' }, 'b2')
+  assert.doesNotMatch(asked.text, /\$DSH_SECRET_DEMO_TOKEN/)
+  assert.match(asked.text, /already saved, but your shell never receives it/)
+
+  // In a group Session there is no vault card either, so it is sent to its own chat.
+  const group = await bench.tool('list_secrets', {}, 'g-b2')
+  assert.doesNotMatch(group.text, /\$DSH_SECRET_DEMO_TOKEN/)
+  assert.match(group.text, /in your own chat/)
+
+  // codex merges the keys into the process it spawns, so it keeps the shell wording.
+  rt.state.bots.b2.model = 'local-codex-cli/default'
+  assert.match((await bench.tool('list_secrets', {}, 'b2')).text, /you may use it as \$DSH_SECRET_DEMO_TOKEN/)
+})
+
+test('the note after a save tells a local CLI Bot what it can actually do (#3755)', async (t) => {
+  const bench = start()
+  t.after(bench.stop)
+  rt.state.bots.b2.model = 'local-claude-code/opus'
+  await bench.tool('request_secret', { name: 'DEMO_TOKEN', purpose: '测试' }, 'b2')
+  const [request] = (await bench.view()).secretRequests.b2
+  assert.equal((await bench.call('secret-set', { requestId: request.id, value: fresh() })).ok, true)
+  const note = bench.delivered.at(-1)
+  assert.doesNotMatch(note.text, /Use it as \$DSH_SECRET/)
+  assert.match(note.text, /the user enters the value again/)
+})
+
+
 test('group shells that could background and local CLI sessions receive no vault environment', async (t) => {
   const bench = start()
   t.after(bench.stop)
