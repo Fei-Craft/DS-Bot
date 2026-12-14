@@ -226,5 +226,6 @@ handling, so they do not mix in one model list.
 
 ## Changes
 
+- 2026-12-14: Unified model & local-agent discovery directly in the same scrollable `ModelMenu` list (with cross-engine search instead of a secondary tab), and enabled direct local-agent selection across Create Bot's model dropdown, the first-model chat card (`ModelChoiceTail`), Settings → Bot models (with confirmation on cross-engine batch moves), and Settings → General → New Bots → Default model (while keeping Approval model API-only and preserving creator-CLI non-inheritance).
 - 2026-11-25: Unified local-agent context management under `ContextRuntime` and `context-pack.js`: formal `runtime-lost` part switches, reached-vs-unreached handoff note backoff, `epoch` post-compaction memory/instruction redelivery, instruction dedup, MCP `list_changed` SSE + parallel call batching, local CLI foreground-to-background move, capability-detected Codex/Claude session `fork`, and `state.localAgents.sessions` lifecycle cleanup.
 - 2026-11-22: Correct the engine badge description to product logos with fallback glyphs (#1009), corrected against the dev code.

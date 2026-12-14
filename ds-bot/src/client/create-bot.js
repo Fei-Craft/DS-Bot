@@ -6,12 +6,12 @@ import { DEFAULT_SHAPES, DEFAULT_COLORS } from './characters.js'
 import { ChevronLeftIcon, CloseIcon } from './icons.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
-import { createPayload, freshBotName, startModel } from './bot-draft.js'
+import { createPayload, freshBotName, startBuiltInModel, startModel } from './bot-draft.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { defaultPreset, presetState } from './agent-preset.js'
 import { ModelMenu, useAgentModels } from './model-menu.js'
 import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
-import { agentAvatar, modelsFor, routeOf } from './agent-routes.js'
+import { agentAvatar, isLocalRoute, modelsFor, routeOf } from './agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
 
@@ -29,9 +29,10 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [image, setImage] = useState(null)
   const [library, setLibrary] = useState(false)
   const [name, setName] = useState(start?.name ?? '')
-  const [mode, setMode] = useState('model')
-  const [model, setModel] = useState(() => startModel(roster))
-  const [agentModel, setAgentModel] = useState('')
+  const [initialModel] = useState(() => startModel(roster))
+  const [mode, setMode] = useState(() => (isLocalRoute(initialModel) ? 'local' : 'model'))
+  const [model, setModel] = useState(() => (isLocalRoute(initialModel) ? startBuiltInModel(roster) : initialModel))
+  const [agentModel, setAgentModel] = useState(() => (isLocalRoute(initialModel) ? initialModel : ''))
   const [ownLook, setOwnLook] = useState(false)
   const [effort, setEffort] = useState(undefined)
   const [agentEffort, setAgentEffort] = useState(undefined)
@@ -139,7 +140,21 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
       h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
     !local || chosen !== '' ? h('div', { className: 'bt-field' },
       h('span', { className: 'bt-field-label' }, t('Model'), local && reading ? h(ReadingModels) : null),
-      h(ModelMenu, { bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => { if (local) { if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) } return } if (ref !== model) { setModel(ref); setEffort(undefined) } }, onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)) }),
+      h(ModelMenu, {
+        bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort },
+        roster, actions, wide: true, portalRef, allowEngineSwitch: true,
+        onPick: (ref) => {
+          if (isLocalRoute(ref)) {
+            setMode('local')
+            if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) }
+            readModels(routeOf(ref))
+            return
+          }
+          setMode('model')
+          if (ref !== model) { setModel(ref); setEffort(undefined) }
+        },
+        onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)),
+      }),
       !chosen ? h('span', { className: 'bt-note' }, modelsFor(roster.models).length > 0
         ? t('Pick a model here, or the Bot asks for one in its chat.')
         : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')) : null) : null,

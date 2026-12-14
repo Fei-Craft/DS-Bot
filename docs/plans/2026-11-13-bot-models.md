@@ -51,3 +51,7 @@ miss a Bot.
   on the row and in the summary.
 - A DS Bot model whose provider has no API key can still be picked; the Bot's
   own chat then asks for the key, as it does after a pick in its settings.
+
+## Changes
+
+- 2026-12-14: Enabled selecting all Bots (including local-agent Bots) and picking local agents directly from Settings → Bot models. Same-engine picks apply immediately; any pick that crosses engines stages an inline confirmation card before sending `changeEngine: true` per affected Bot.

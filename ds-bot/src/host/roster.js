@@ -658,13 +658,21 @@ export function install(rt) {
     let id
     try {
       if (!model && fallbackModels !== undefined) {
-        const served = new Set((await rt.catalog()).filter(entry => entry.needsKey !== true && rt.isLocalAgentRef?.(entry.ref) !== true).map(entry => entry.ref))
-        model = fallbackModels.find(ref => ref && served.has(ref))
+        const entries = await rt.catalog()
+        const servedBuiltIn = new Set(entries.filter(entry => entry.needsKey !== true && rt.isLocalAgentRef?.(entry.ref) !== true).map(entry => entry.ref))
+        const servedLocal = new Set(entries.filter(entry => rt.isLocalAgentRef?.(entry.ref) === true).map(entry => entry.ref))
+        model = fallbackModels.find((ref) => {
+          if (!ref) return false
+          if (ref === state.prefs?.defaultBotModel && rt.isLocalAgentRef?.(ref) === true) {
+            return rt.isLocalAgentAvailable?.(rt.engineOf?.(ref)) !== false && servedLocal.has(ref)
+          }
+          return servedBuiltIn.has(ref)
+        })
       }
       const modelScope = { cwd: dir, prepareListingCheck: prepareFolderRecheck }
       // The model is fixed at creation, so a later change of the DSH default leaves it alone.
       const modelRef = model ? await rt.resolveModel(model, modelScope) : pickModel ? undefined : await rt.defaultBotModel()
-      const cleanAvatarValue = cleanAvatar(avatar, { engine: model ? rt.localAgentBadge?.(modelRef) : undefined })
+      const cleanAvatarValue = cleanAvatar(avatar, { engine: modelRef ? rt.localAgentBadge?.(modelRef) : undefined })
       // A thinking level needs a model to resolve against; with none it would be dropped
       // silently, so the create fails before a Session is made.
       if (effort && modelRef === undefined) throw new Error('Pick a model before choosing a thinking level')

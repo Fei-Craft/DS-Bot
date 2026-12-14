@@ -180,8 +180,8 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
     h(SetSection, { key: 'new-bots', title: t('New Bots') },
       h(SetRow, { label: t('Default model'), className: 'bt-set-model', tour: 'default-model', settingId: 'default-model' },
         h(ModelMenu, {
-          bot: { id: 'new-bots', name: t('New Bots'), model: isLocalRoute(prefs.defaultBotModel) ? undefined : prefs.defaultBotModel },
-          roster, actions, run, wide: true, withEfforts: false, disabled: readOnly,
+          bot: { id: 'new-bots', name: t('New Bots'), model: prefs.defaultBotModel },
+          roster, actions, run, wide: true, withEfforts: false, allowEngineSwitch: true, disabled: readOnly,
           fallbackModel: roster.defaultModel,
           onPick: ref => run(actions.setPrefs({ defaultBotModel: ref })),
         }),
@@ -211,7 +211,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
-          bot: { id: 'approval-model', name: t('Approval model'), model: prefs.approvalModel || prefs.defaultBotModel || roster.defaultModel },
+          bot: { id: 'approval-model', name: t('Approval model'), model: prefs.approvalModel || (isLocalRoute(prefs.defaultBotModel) ? undefined : prefs.defaultBotModel) || roster.defaultModel },
           roster: { ...roster, models: (roster.models ?? []).filter(model => !isLocalRoute(model.ref)) }, actions, run, wide: true, withEfforts: false, disabled: readOnly,
           onPick: ref => run(actions.setPrefs({ approvalModel: ref })),
         }),

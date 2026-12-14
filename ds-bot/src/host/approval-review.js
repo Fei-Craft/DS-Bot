@@ -1001,7 +1001,8 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
     }
   }
   const fullContext = await reviewContext(rt, owner, signal)
-  const ref = rt.state.prefs.approvalModel || await rt.defaultBotModel()
+  const fallback = await rt.defaultBotModel()
+  const ref = rt.state.prefs.approvalModel || (rt.isLocalAgentRef?.(fallback) ? await rt.defaultModel() : fallback)
   if (rt.isLocalAgentRef?.(ref)) throw reviewError('model-unavailable', 'Select a model API for approval review')
   const route = splitRef(ref)
   if (!route) throw reviewError('model-unavailable', 'No approval model is available. Choose one in Settings.')
@@ -1164,7 +1165,8 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
   // The route the verdict was produced with must still be the configured one:
   // a model configuration change mid-review invalidates it like any other
   // context drift.
-  const currentRef = rt.state.prefs.approvalModel || await rt.defaultBotModel()
+  const currentFallback = await rt.defaultBotModel()
+  const currentRef = rt.state.prefs.approvalModel || (rt.isLocalAgentRef?.(currentFallback) ? await rt.defaultModel() : currentFallback)
   if (currentRef !== ref) throw reviewError('stale-context', 'The approval model configuration changed during review')
   if (JSON.stringify(await reviewContext(rt, owner, signal)) !== JSON.stringify(fullContext)) {
     throw reviewError('stale-context', 'The conversation changed during review')

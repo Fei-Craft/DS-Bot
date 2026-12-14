@@ -866,7 +866,6 @@ export function install(rt) {
   async function defaultModelOf(body) {
     const ref = body.defaultBotModel
     if (ref === undefined || ref === null || ref === '') return ref
-    if (rt.isLocalAgentRef?.(ref) === true) throw invalid('A local agent cannot be the default model: a new Bot chooses to run on one when it is created')
     return rt.resolveModel(ref)
   }
 
