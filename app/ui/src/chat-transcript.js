@@ -385,8 +385,9 @@ function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageI
       && (pagePartSessionId === null || current.partSessionId === pagePartSessionId)
     ) {
       const nextItems = mergeIncrementalItems(current.items, pageItems)
-      if (nextItems === current.items && !current.loading && !current.failed) return current
-      return { ...current, items: nextItems, loading: false, failed: false, refreshFailed: false }
+      const nextEmptyTailKey = pageItems.length > 0 ? null : (current.emptyTailKey ?? null)
+      if (nextItems === current.items && nextEmptyTailKey === (current.emptyTailKey ?? null) && !current.loading && !current.failed) return current
+      return { ...current, items: nextItems, emptyTailKey: nextEmptyTailKey, loading: false, failed: false, refreshFailed: false }
     }
     return current.loading ? { ...current, loading: false } : current
   }

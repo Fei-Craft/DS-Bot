@@ -1420,6 +1420,15 @@ test('group chat preserves backfill progress across identical empty-tail refresh
         cursor: { part: 0, beforeSeq: next },
       }
     }
+    if (mode === 'incremental-ephemeral') {
+      return {
+        roomId: 'r1',
+        incremental: true,
+        tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 151, roomSeq: 2, openCounts: {} },
+        items: [{ id: '151', sessionId: 'r1', kind: 'user', text: 'Incremental ephemeral', time: 151 }],
+        cursor: null,
+      }
+    }
     if (mode === 'recovered-then-same-empty-tail') {
       if (!body.cursor) {
         return {
@@ -1539,6 +1548,21 @@ test('group chat preserves backfill progress across identical empty-tail refresh
     tree = inst.render()
     assert.equal(calls.length, callsBeforeSameTailReconnect + 1, 'reconnect issued one full refresh')
     assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Already recovered message'], 'same empty-tail reconnect preserves already-recovered history')
+
+    // 3a. Non-empty incremental page after empty-tail backfill clears emptyTailKey so a subsequent
+    //     same-cursor empty-tail reconnect does NOT retain a retracted incremental message.
+    mode = 'incremental-ephemeral'
+    emit('room', { roomId: 'r1' })
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Already recovered message', 'Incremental ephemeral'])
+    mode = 'recovered-then-same-empty-tail'
+    emit('hello', { resumed: false })
+    await tick()
+    inst.render()
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Already recovered message'], 'non-empty incremental page cleared emptyTailKey so retracted incremental item is wiped and real history re-recovered')
 
     // 3b. Non-empty tail with cursor 180 followed by same-cursor empty tail (e.g., retracted ephemeral message)
     //     must NOT preserve the stale ephemeral message; it wipes, advances windowEpoch, and auto-fills real history.
