@@ -444,6 +444,7 @@ test('stop_bot belongs to a Main Bot', async (t) => {
 test('delete_bot removes a Bot and takes it out of every group, Main Bot only', async (t) => {
   const { rt, tool, stop } = await start(team({ group: true }))
   t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
 
   assert.match(await tool('delete_bot', { bot: 'Writer' }, 'b'), /^Only a Main Bot can delete Bots\./)
   assert.match(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /^No Bot named Nobody\. Team: Chief, Writer$/)
@@ -452,6 +453,45 @@ test('delete_bot removes a Bot and takes it out of every group, Main Bot only', 
   assert.match(out, /^Deleted Writer\. Its open work was stopped and its memory and history are archived\.$/)
   assert.equal(rt.findBot('Writer'), undefined)
   assert.equal(rt.state.rooms.r1.members.includes('b'), false)
+})
+
+test('delete_bot asks the user first and refuses a private Bot', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  let decided
+  rt.requestActionApproval = async request => { decided = request.reason; return 'rejected' }
+
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^The user did not allow deleting Writer, so nothing was deleted\.$/)
+  assert.match(decided, /^Delete the Bot Writer from the team\?/)
+  assert.equal(rt.findBot('Writer') !== undefined, true, 'a rejected approval must leave the Bot in place')
+  assert.equal(rt.state.rooms.r1.members.includes('b'), true)
+
+  rt.state.bots.b.private = true
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer is a private Bot, and other Bots cannot delete it\.$/)
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+})
+
+test('delete_bot changes nothing when the team write lease is lost', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  rt.teamWriteLease = () => undefined
+
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Could not delete the Bot: ds-bot lost the state lock/)
+  assert.equal(rt.findBot('Writer') !== undefined, true, 'an ELOCKLOST host must leave the Bot in the state')
+  assert.equal(rt.state.rooms.r1.members.includes('b'), true)
+})
+
+test('delete_bot stops the in-flight work of the deleted Bot', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.requestActionApproval = async () => 'allowed-once'
+  await tool('delegate_work', { to: 'Writer', goal: 'check it', when: 'queue' }, 'a')
+  assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 1)
+
+  const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.match(out, /^Deleted Writer\./)
+  assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 0, 'the in-flight work was aborted by the deletion')
 })
 
 function turnsHost() {
