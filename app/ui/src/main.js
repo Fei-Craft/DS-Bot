@@ -8,7 +8,7 @@ import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from 
 import { App } from './app.js'
 import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
-import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
+import { registerEngineSettingsPlugin } from './engine-settings-register.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'

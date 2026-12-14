@@ -8,10 +8,18 @@ import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 
 const LazySettingsDialog = createRetryableLazy(
   createChunkLoader(
-    () => import('../../../ds-bot/src/client/settings.js'),
-    /\/settings(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+    () => Promise.all([
+      import('../../../ds-bot/src/client/settings.js'),
+      import('./engine-settings-bridge.js'),
+    ]).then(([settingsMod, bridgeMod]) => ({
+      SettingsDialogWithDsh({ dsh, dshOptions, ...rest }) {
+        const bridged = bridgeMod.useDshSettingsBridge(dshOptions?.slots, dshOptions)
+        return h(settingsMod.SettingsDialog, { ...rest, dsh: dsh ?? bridged })
+      },
+    })),
+    /\/(?:settings|engine-settings-bridge)(?:-[^/?#]+)?\.js(?:$|[?#])/i,
   ),
-  mod => mod.SettingsDialog,
+  mod => mod.SettingsDialogWithDsh,
 )
 
 class SettingsEntryBoundary extends Component {
