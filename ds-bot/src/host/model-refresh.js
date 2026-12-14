@@ -201,7 +201,12 @@ export function recordManualModels(record, keptIds) {
 export function install(rt) {
   const { ctx, state } = rt
 
+  // The store's adopt() rebuilds the state object from its captured EMPTY shape plus
+  // the file on disk: a key this module added at install time is wiped with every
+  // adopt until a save has persisted it there once. Every entry point therefore
+  // re-establishes the field instead of trusting the install-time initialization.
   state.providerSync ??= {}
+  const syncTable = () => (state.providerSync ??= {})
   let timer
   let running = false
   let stopped = false
@@ -362,7 +367,7 @@ export function install(rt) {
 
       const stored = userModelsOf(user)
       if (stored.length === 0) return
-      const record = state.providerSync[provider]
+      const record = syncTable()[provider]
       const sameRoute = record?.identity === identity
       const firstSync = !sameRoute || record?.baseline === undefined
       const merged = mergeDiscovered(stored, discovered, { ...(record ?? emptyRecord()), baseline: { ...record?.baseline } }, { firstSync })
@@ -424,9 +429,10 @@ export function install(rt) {
   // secrets or raw responses, and its write joins the same lock and revision discipline
   // as every other team mutation.
   async function persistSyncRecord(provider, record, lease) {
-    const before = state.providerSync[provider]
+    const table = syncTable()
+    const before = table[provider]
     if (sameValue(before, record)) return
-    state.providerSync[provider] = record
+    table[provider] = record
     try {
       await rt.save?.({ lease })
     } catch (error) {
@@ -441,10 +447,10 @@ export function install(rt) {
   // `removeProvider` invalidate the whole record. Both settle with the save that the
   // manual edit itself already queues, so they simply mutate the in-memory state here.
   rt.modelSyncRecordManual = (provider, keptIds) => {
-    state.providerSync ??= {}
-    const current = state.providerSync[provider]
+    const table = syncTable()
+    const current = table[provider]
     if (current === undefined) return
-    state.providerSync[provider] = recordManualModels(current, keptIds)
+    table[provider] = recordManualModels(current, keptIds)
   }
   rt.modelSyncInvalidate = (provider) => {
     if (state.providerSync !== undefined) delete state.providerSync[provider]

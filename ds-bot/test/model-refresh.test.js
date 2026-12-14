@@ -342,3 +342,20 @@ test('no model of any Bot is ever written by a round', async () => {
   assert.deepEqual(state.bots, before)
   assert.equal(state.prefs.defaultBotModel, undefined)
 })
+
+test('a round survives the store adopt wiping the install-time providerSync key', async () => {
+  const { rt, state } = host({
+    user: customRoute,
+    discover: async () => [{ id: 'a', contextWindow: 200 }],
+  })
+  // The real store's adopt() deletes every key of the state object and rebuilds it
+  // from its captured EMPTY shape plus the file: a state.json written before this
+  // feature existed carries no providerSync, so the key is simply gone afterwards.
+  for (const key of Object.keys(state)) if (key !== 'prefs' && key !== 'bots') delete state[key]
+  delete state.providerSync
+  const warnings = []
+  rt.warn = (...args) => warnings.push(args.join(' '))
+  await rt.modelRefreshRound()
+  assert.equal(state.providerSync.magpie?.baseline?.a?.contextWindow, 200)
+  assert.deepEqual(warnings.filter(line => line.includes('TypeError')), [])
+})
