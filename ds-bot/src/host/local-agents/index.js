@@ -39,7 +39,7 @@ import {
 } from './engines.js'
 import { findEngineExecutable, findExecutable, probeEnv, probeSignIn, probeVersion, refreshSearchDirs } from './discover.js'
 import { QuotaFailoverPool, baseRouteOf, formatCooldownRemaining } from './failover.js'
-import { QuotaProbes, parseClaudeRateLimitEvent, parseCodexRateLimits, unsupportedQuota } from './quota.js'
+import { QuotaProbes, isCodexCustomProvider, parseClaudeRateLimitEvent, parseCodexRateLimits, unsupportedQuota } from './quota.js'
 
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
@@ -407,8 +407,24 @@ export function install(rt, {
     }
   }
 
+  // A Codex route pointed at a provider of its own serves its own limits: the ChatGPT
+  // quota readings and their in-memory cooldowns do not describe it, so every quota entry
+  // point below asks this before touching the pool (#3926). Read live, so editing
+  // config.toml or a profile's env takes effect on the next turn.
+  const isCustomProxyCodexRoute = (route) => {
+    if (typeof route !== 'string' || route === '') return false
+    try {
+      return isCodexCustomProvider(adapter.specOf(route))
+    } catch {
+      return false
+    }
+  }
+  const peekQuotaFor = route => (isCustomProxyCodexRoute(route) ? null : quotaProbes.peek(route))
+  const cooldownStatusFor = route => quotaFailover.statusOf(route, { quotaView: peekQuotaFor(route) })
+
   const onQuotaUpdate = (route, payload) => {
     if (disposed || typeof route !== 'string' || route === '') return
+    if (isCustomProxyCodexRoute(route)) return
     const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
     const kind = ENGINES[baseRoute]?.kind
     let view = null
@@ -437,15 +453,26 @@ export function install(rt, {
     findExecutable,
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
-    resolveQuotaRoute: (requestedRoute, opts = {}) => quotaFailover.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: sameEngineCandidates(requestedRoute),
-      hasRouteGate: candidate => adapter.hasRouteGate(candidate),
-      signInState: signInStateOf,
-      peekQuota: candidate => quotaProbes.peek(candidate),
-    }),
+    resolveQuotaRoute: (requestedRoute, opts = {}) => {
+      const candidates = sameEngineCandidates(requestedRoute)
+      // A proxy route may have been cooled before its config pointed at the proxy: drop
+      // that cooldown, and never hand the pool a ChatGPT reading for it.
+      for (const candidate of candidates) {
+        if (isCustomProxyCodexRoute(candidate)) quotaFailover.clear(candidate)
+      }
+      return quotaFailover.selectRoute(requestedRoute, {
+        ...opts,
+        candidates,
+        hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+        signInState: signInStateOf,
+        peekQuota: candidate => (isCustomProxyCodexRoute(candidate) ? null : quotaProbes.peek(candidate)),
+      })
+    },
     onQuotaExhausted: (route, { error } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
+      // The route's own provider reported it; that is the caller's answer to carry, not a
+      // reason to cool a route whose quota we cannot read.
+      if (isCustomProxyCodexRoute(route)) return
       quotaFailover.markExhausted(route, { error, quotaView: quotaProbes.peek(route) })
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
@@ -805,7 +832,7 @@ export function install(rt, {
       signInCheckable: signedInFor(ENGINES[entry.route], entry.path) !== undefined,
       supportsQuota: supportsQuota(ENGINES[entry.route]?.quota, entry.version),
       quota,
-      cooldown: quotaFailover.statusOf(entry.route, { quotaView: quota }),
+      cooldown: cooldownStatusFor(entry.route),
     }
   })
   const profileViewOf = (profile) => {
@@ -830,8 +857,8 @@ export function install(rt, {
       signIn: signInFor(spec, baseFound?.path),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
       supportsQuota: available && supportsQuota(spec?.quota, baseFound?.version),
-      quota,
-      cooldown: quotaFailover.statusOf(route, { quotaView: quota }),
+      quota: isCustomProxyCodexRoute(route) ? null : quota,
+      cooldown: cooldownStatusFor(route),
     }
   }
   const profilesView = () => store().profiles
@@ -904,6 +931,13 @@ export function install(rt, {
   async function readRouteQuota(route, { refresh = false } = {}) {
     const target = resolveQuotaTarget(route)
     if (target === null) return unsupportedQuota('engine')
+    if (target.spec?.kind === 'codex' && isCodexCustomProvider(target.spec)) {
+      // Nothing here describes this provider's own limits, so drop whatever an earlier
+      // config left behind rather than show it as if it were this route's quota.
+      quotaProbes.invalidate(route, { dropLastGood: true })
+      quotaFailover.clear(route)
+      return unsupportedQuota('custom-provider')
+    }
     await initialScan
     const entry = found.get(target.baseRoute)
     if (disposed || entry === undefined || !registeredRoutes.has(route)) return unsupportedQuota('unavailable')
@@ -1458,7 +1492,7 @@ export function install(rt, {
       version: baseFound?.version ?? null,
       available: Boolean(baseFound && registeredRoutes.has(route)),
       signIn: signInFor(spec, executable),
-      cooldown: quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) }),
+      cooldown: cooldownStatusFor(route),
       ...(run !== undefined ? { login: manager.snapshotOf(run) } : {}),
     }
   }

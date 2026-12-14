@@ -11,8 +11,8 @@
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
 import { spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { satisfies } from 'semver'
@@ -25,6 +25,106 @@ import {
 } from './discover.js'
 
 export const QUOTA_TTL_MS = 60_000
+// The providers a Codex CLI reaches over the official ChatGPT/OpenAI endpoints. Any
+// other host — a local OpenAI-compatible proxy, a company gateway — serves its own
+// limits, so the ChatGPT quota readings say nothing about it (#3926).
+const OPENAI_QUOTA_HOSTS = ['api.openai.com', 'chatgpt.com', 'chat.openai.com']
+const officialOpenAiHost = hostname => OPENAI_QUOTA_HOSTS.includes(hostname) || /\.openai\.com$/i.test(hostname)
+
+const envValue = (env, key) => {
+  if (env === undefined || env === null) return undefined
+  const found = Object.keys(env).find(name => name.toUpperCase() === key)
+  const value = found === undefined ? undefined : env[found]
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+// A URL on a non-OpenAI host (or one that does not parse) means this CLI is not talking
+// to the official endpoint whose quota the ChatGPT readings describe.
+const isCustomOpenAiUrl = (value) => {
+  if (typeof value !== 'string' || value.trim() === '') return false
+  try {
+    return !officialOpenAiHost(new URL(value.trim()).hostname.toLowerCase())
+  } catch {
+    return true
+  }
+}
+
+// Enough TOML for config.toml's own shape: [section] headers, quoted keys and string
+// values, and comments outside quotes. Anything it cannot read is simply not a signal.
+function stripTomlComment(line) {
+  let quote = ''
+  for (let at = 0; at < line.length; at += 1) {
+    const char = line[at]
+    if (quote !== '') {
+      if (char === '\\') { at += 1; continue }
+      if (char === quote) quote = ''
+      continue
+    }
+    if (char === '"' || char === "'") { quote = char; continue }
+    if (char === '#') return line.slice(0, at)
+  }
+  return line
+}
+
+function tomlString(value) {
+  const text = String(value ?? '').trim()
+  if (text.startsWith('"') && text.endsWith('"') && text.length >= 2) {
+    try { return JSON.parse(text) } catch { return text.slice(1, -1) }
+  }
+  if (text.startsWith("'") && text.endsWith("'") && text.length >= 2) return text.slice(1, -1)
+  return text
+}
+
+function tomlSectionName(header) {
+  return header.split('.').map(part => tomlString(part.trim())).join('.')
+}
+
+export function parseCodexConfigToml(text) {
+  const sections = new Map([['', new Map()]])
+  let current = ''
+  for (const raw of String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = stripTomlComment(raw).trim()
+    if (line === '') continue
+    const header = /^\[([^\]]+)\]$/.exec(line)
+    if (header !== null) {
+      current = tomlSectionName(header[1].trim())
+      if (!sections.has(current)) sections.set(current, new Map())
+      continue
+    }
+    const pair = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/.exec(line)
+    if (pair === null) continue
+    sections.get(current)?.set(pair[1].trim(), tomlString(pair[2]))
+  }
+  return { get: (section, key) => sections.get(section)?.get(key) }
+}
+
+/**
+ * Whether a Codex CLI route points at a provider of its own — a custom `model_provider`
+ * in $CODEX_HOME/config.toml or a non-OpenAI `OPENAI_BASE_URL` — so the ChatGPT quota
+ * readings (and their cooldowns) do not describe it. Read live on every call: editing the
+ * config or the profile env takes effect on the next turn. Any I/O or parse failure reads
+ * as "not custom", which keeps the official behaviour.
+ */
+export function isCodexCustomProvider(spec, { env = process.env, home = homedir() } = {}) {
+  try {
+    if (spec?.kind !== 'codex') return false
+    const specEnv = isRecord(spec.env) ? spec.env : {}
+    const baseUrl = envValue(specEnv, 'OPENAI_BASE_URL') ?? envValue(env, 'OPENAI_BASE_URL')
+    if (isCustomOpenAiUrl(baseUrl)) return true
+    const codexHome = spec.profile === true && typeof spec.profileDir === 'string' && spec.profileDir !== ''
+      ? spec.profileDir
+      : (envValue(specEnv, 'CODEX_HOME') ?? envValue(env, 'CODEX_HOME') ?? join(home, '.codex'))
+    const config = parseCodexConfigToml(readFileSync(join(codexHome, 'config.toml'), 'utf8'))
+    const selectedProfile = config.get('', 'profile')
+    const profileProvider = selectedProfile === undefined ? undefined : config.get(`profiles.${selectedProfile}`, 'model_provider')
+    const provider = (profileProvider ?? config.get('', 'model_provider') ?? '').trim().toLowerCase()
+    if (provider !== '' && provider !== 'openai') return true
+    return isCustomOpenAiUrl(config.get('model_providers.openai', 'base_url') ?? config.get('', 'openai_base_url'))
+  } catch {
+    return false
+  }
+}
+
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const UNSUPPORTED_TTL_MS = 5 * 60_000
 const ERROR_BACKOFF_BASE_MS = 60_000
 const ERROR_BACKOFF_MAX_MS = 10 * 60_000
