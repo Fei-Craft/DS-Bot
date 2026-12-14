@@ -36,6 +36,35 @@ export function sanitizeErrorSource(rawSource) {
   return trimmed.split(/[?#]/)[0]
 }
 
+export const WEB_SELECTION_SCRIPT = `(${function () {
+  const selection = window.getSelection()
+  const text = selection?.toString().trim()
+  if (!text || !selection.rangeCount) return null
+  const range = selection.getRangeAt(0)
+  const blocks = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, td, th'
+  const containers = 'div, section, article, main, body'
+  const blockAt = (node) => {
+    const element = node.nodeType === 1 ? node : node.parentElement
+    return element?.closest(blocks) ?? element?.closest(containers)
+  }
+  const first = blockAt(range.startContainer)
+  const last = blockAt(range.endContainer)
+  const list = Array.from(document.querySelectorAll(`${blocks}, ${containers}`))
+  return { text, url: location.href, first: list.indexOf(first) + 1, last: list.indexOf(last) + 1 }
+}})()`
+
+export function webPreviewQuote(selection) {
+  const source = sanitizePreviewUrl(selection?.url)
+  if (!source || typeof selection.text !== 'string' || !selection.text.trim()) return null
+  const { first, last } = selection
+  const start = Number.isSafeInteger(first) && first > 0 ? first : null
+  const end = Number.isSafeInteger(last) && last >= start ? last : null
+  const location = start && end > start
+    ? `Text blocks ${start}–${end}`
+    : start ? `Text block ${start}` : ''
+  return { text: selection.text, source, location }
+}
+
 export function nextAppearance(current) {
   const index = PREVIEW_APPEARANCES.indexOf(current)
   return PREVIEW_APPEARANCES[(index + 1) % PREVIEW_APPEARANCES.length]

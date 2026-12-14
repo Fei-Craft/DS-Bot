@@ -1017,6 +1017,41 @@ const addComposerFile = (view, name) => {
   picker.props.onChange({ target: { files: [file], value: '' } })
 }
 
+test('a preview excerpt sends its source and text as an attachment alongside the question', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  const { team } = delayedSendTeam()
+  const listeners = new Set()
+  team.chat = { on: fn => { listeners.add(fn); return () => listeners.delete(fn) } }
+  const quoted = []
+  const sent = []
+  team.actions.uploadAttachment = async file => { quoted.push(file.textContent); return { id: 'quote-file' } }
+  team.actions.send = async (sessionId, text, options) => {
+    sent.push({ sessionId, text, file: options.files?.[0] })
+    return true
+  }
+  const view = mount(Chat, { sessionId: 'b1', team })
+  try {
+    composerInput(view.render()).props.onChange({ target: { value: 'What does this mean?', selectionStart: 20 } })
+    view.render()
+    const excerpt = { source: 'report.docx', location: 'Page 2', text: 'Selected sentence.' }
+    for (const listener of listeners) listener('attach-preview-quote', { activeChat: 'other-chat', excerpt })
+    assert.equal(all(view.render(), n => n.props?.className === 'bt-paste-card').length, 0)
+    for (const listener of listeners) listener('attach-preview-quote', { activeChat: 'b1', excerpt })
+    await tick()
+    const tree = view.render()
+    assert.equal(all(tree, n => n.props?.className === 'bt-paste-card').length, 1)
+    composerSend(tree).props.onClick()
+    await tick()
+    assert.deepEqual(quoted, ['Source: report.docx (Page 2)\n\nSelected sentence.'])
+    assert.deepEqual(sent, [{ sessionId: 'b1', text: 'What does this mean?', file: 'quote-file' }])
+  } finally {
+    view.unmount()
+    storageMap.clear()
+    forgetKeptFiles()
+  }
+})
+
 test('a net-zero attachment edit during an in-flight send keeps the retry request ID', async () => {
   storageMap.clear()
   forgetKeptFiles()

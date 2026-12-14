@@ -784,6 +784,10 @@ export function createTeam({ onPluginsChange } = {}) {
     extra: {
       ...classic.extraActions,
       uploadAttachment: (file, opts) => uploadAttachmentHttp(file, opts),
+      attachPreviewQuote: (excerpt) => {
+        const activeChat = shown.getSnapshot()
+        if (activeChat && !roster.getSnapshot().readOnly) chat.emit('attach-preview-quote', { activeChat, excerpt })
+      },
       refreshLocale: () => pull().catch(() => {}),
       openShortcuts: () => ui.set(state => ({ ...state, shortcuts: true, menu: null, palette: null, groupSearch: null })),
       closeShortcuts: () => ui.set(state => (state.shortcuts ? { ...state, shortcuts: false } : state)),

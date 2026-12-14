@@ -8,6 +8,7 @@ import {
   ELEMENT_PICKER_CANCEL_SCRIPT,
   ELEMENT_PICKER_START_SCRIPT,
   PREVIEW_VIEWPORTS,
+  WEB_SELECTION_SCRIPT,
   formatConsoleErrorsMessage,
   formatPickedElementMessage,
   isLocalPreviewUrl,
@@ -16,6 +17,7 @@ import {
   pickedElementLabel,
   sanitizeErrorSource,
   sanitizePreviewUrl,
+  webPreviewQuote,
 } from '../src/client/browser-preview.js'
 
 const { outputFiles } = await build({
@@ -141,6 +143,25 @@ function textOf(node) {
   if (Array.isArray(node)) return node.map(textOf).join('')
   return textOf(node.props?.children)
 }
+
+test('a webpage quote captures the selected block range and strips private URL parts', () => {
+  const blocks = [{}, {}, {}]
+  const textNode = index => ({ nodeType: 3, parentElement: { closest: () => blocks[index] } })
+  const selection = {
+    rangeCount: 1,
+    toString: () => 'excerpts from\ntwo paragraphs',
+    getRangeAt: () => ({ startContainer: textNode(1), endContainer: textNode(2) }),
+  }
+  const result = runInNewContext(WEB_SELECTION_SCRIPT, {
+    window: { getSelection: () => selection },
+    document: { querySelectorAll: () => blocks },
+    location: { href: 'https://user:pass@example.test/docs?private=query#section' },
+  })
+  assert.deepEqual(webPreviewQuote(result), {
+    text: 'excerpts from\ntwo paragraphs', source: 'https://example.test/docs', location: 'Text blocks 2–3',
+  })
+  assert.equal(webPreviewQuote(null), null)
+})
 
 test('isLocalPreviewUrl detects loopback and explicit-port LAN dev servers while excluding public sites', () => {
   for (const url of [

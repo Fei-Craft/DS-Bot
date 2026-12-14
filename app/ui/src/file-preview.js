@@ -3,11 +3,11 @@
 // spreadsheet tables, Excel workbooks, zoomable images & SVG, zoomable PDF (and
 // libreoffice-kit converted Office documents), strictly sandboxed HTML, and live
 // file-change reload / auto-refresh controls.
-import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fileSizeText, MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, FileIcon, FolderIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, FileIcon, FolderIcon, QuoteIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
@@ -15,6 +15,7 @@ import { Switch } from '../../../ds-bot/src/client/ui/controls.js'
 import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
 import { renderTokenList, useHighlightedLines } from './code-highlight.js'
 import { prepareHtmlPreview } from './html-preview.js'
+import { createRetryableLazy } from './retryable-lazy.js'
 
 const MAX_TABLE_ROWS = 500
 const MAX_TABLE_COLS = 64
@@ -26,6 +27,7 @@ const DEFAULT_VIEWPORT_WIDTH = 420
 const WRAP_STORAGE_KEY = STORAGE.previewWrap
 const IMAGE_ZOOM_STEPS = [25, 50, 75, 100, 125, 150, 200, 300, 400]
 const PDF_ZOOM_STEPS = [50, 75, 100, 125, 150, 200, 300]
+const PdfSelectionView = createRetryableLazy(() => import('./pdf-selection-view.js'))
 
 const WrapIcon = () => h('svg', {
   width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
@@ -1188,10 +1190,19 @@ function ZoomControls({ zoom, steps, onChange, allowFit = false, fitLabel = null
     }, h(PlusSmallIcon)))
 }
 
-function PdfPreview({ file }) {
+function PdfPreview({ file, onQuote }) {
   const blobUrl = useBlobUrl(file.base64, file.mime || 'application/pdf')
   const [zoom, setZoom] = useState(null)
-  useEffect(() => { setZoom(null) }, [file?.path, file?.base64])
+  const [failedUrl, setFailedUrl] = useState(null)
+  const [selection, setSelection] = useState(null)
+  useEffect(() => { setZoom(null); setSelection(null) }, [file?.path, blobUrl])
+  const canSelect = onQuote && blobUrl && failedUrl !== blobUrl
+  const quote = () => {
+    if (selection?.url !== blobUrl) return
+    const { text, first, last } = selection
+    const location = first === last ? `Page ${first}` : `Pages ${first}–${last}`
+    onQuote({ text, source: file.path || file.name, location })
+  }
   const isScaled = zoom !== null && zoom !== 100
   const scale = isScaled ? zoom / 100 : 1
   const canvasStyle = isScaled
@@ -1209,8 +1220,15 @@ function PdfPreview({ file }) {
     h('div', { className: 'dsb-pv-banner dsb-pv-pdf-bar' },
       h('div', { className: 'dsb-pv-pdf-left' },
         file.convertedFrom ? h('span', null, t('Converted from {ext}', { ext: file.convertedFrom.toUpperCase() })) : null),
-      blobUrl ? h(ZoomControls, { zoom, steps: PDF_ZOOM_STEPS, onChange: setZoom, allowFit: true, fitLabel: t('Fit to width') }) : null),
-    blobUrl
+      blobUrl ? h(ZoomControls, { zoom, steps: PDF_ZOOM_STEPS, onChange: setZoom, allowFit: true, fitLabel: t('Fit to width') }) : null,
+      canSelect ? h('button', {
+        type: 'button', className: 'bt-icon-btn', disabled: selection?.url !== blobUrl,
+        'aria-label': t('Quote'), title: t('Quote'),
+        onMouseDown: event => event.preventDefault(), onClick: quote,
+      }, h(QuoteIcon)) : null),
+    canSelect ? h(Suspense, { fallback: h('div', { className: 'dsb-rp-empty' }, t('Loading…')) },
+      h(PdfSelectionView, { key: blobUrl, url: blobUrl, zoom, setSelection, setFailedUrl }))
+      : blobUrl
       ? h('div', { className: isScaled ? 'dsb-pv-pdf-stage is-zoomed' : 'dsb-pv-pdf-stage', 'data-zoom': zoom === null ? 'fit' : String(zoom) },
         h('div', { className: 'dsb-pv-pdf-canvas', style: canvasStyle },
           h('iframe', {
@@ -1535,6 +1553,7 @@ async function downloadPreviewFile(file) {
 export function FilePreview({
   sessionId = null,
   botId = null,
+  onQuote = null,
   file,
   line = null,
   endLine = null,
@@ -1897,7 +1916,7 @@ export function FilePreview({
                   : file.kind === 'audio'
                     ? h(AudioPreview, { file, canOpenApp, onOpen: triggerPrimaryOpen, onRevealInFolder, onReload })
                     : file.kind === 'pdf'
-                      ? h(PdfPreview, { file })
+                      ? h(PdfPreview, { file, onQuote })
                   : file.kind === 'code' || file.kind === 'text'
                     ? h(CodeLines, { text: file.text, language: file.language || '', targetLine: line, targetEndLine: endLine, lineNonce, wordWrap, fileKey: file.path || file.name })
                     : h('div', { className: 'dsb-pv-fallback' },

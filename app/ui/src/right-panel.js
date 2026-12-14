@@ -2479,6 +2479,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       h(FilePreview, {
         sessionId: entrySessionId,
         botId: entry.botId ?? null,
+        onQuote: !readOnly ? actions.attachPreviewQuote : null,
         file: state.data,
         line: entry.line ?? null,
         endLine: entry.endLine ?? null,
