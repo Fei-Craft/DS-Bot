@@ -378,7 +378,7 @@ test('queued turns exclude consecutive dropped packs while the first disposal is
   assert.deepEqual(seen[2], [], 'the third turn must not advertise either dropped pack')
   assert.equal(cleanupFinished, false)
   registerLate()
-  assert.deepEqual(root.tools.schemas(agent).map(tool => tool.name).filter(name => name.startsWith('mcp__')), ['mcp__anchor__ping'])
+  assert.deepEqual(root.tools.getAll(agent).map(tool => tool.name).filter(name => name.startsWith('mcp__')), ['mcp__anchor__ping'])
   rt.capabilityEnsureTimeoutMs = 5
   let timer
   try {
