@@ -33416,7 +33416,7 @@ ${text}`, seq });
     const r = roster.getSnapshot();
     for (const bot of r.bots) {
       const part = currentPart(bot);
-      const doing = sessionWork !== void 0 ? sessionWork[part] : bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
+      const doing = sessionWork !== void 0 && sessionWork !== null ? sessionWork[part] : bots[bot.id]?.roomId === void 0 ? bots[bot.id] : void 0;
       setStatus(part, { running: doing !== void 0 });
     }
     const activeRooms = new Set(snap.activeRooms ?? []);
@@ -80589,7 +80589,7 @@ function dmHostWork({ sessionId, bot, work }) {
     if (!entry2 || entry2.roomId !== void 0) return void 0;
     if (entry2.botId !== void 0 && entry2.botId !== bot.id) return void 0;
     const since2 = validTime(entry2.since);
-    if (start !== void 0 && since2 !== void 0 && since2 !== start) return void 0;
+    if (entry2.switching !== true && start !== void 0 && since2 !== void 0 && since2 !== start) return void 0;
     return entry2;
   }
   const part = currentPart(bot);
@@ -80597,7 +80597,7 @@ function dmHostWork({ sessionId, bot, work }) {
   const entry = work.bots?.[bot.id];
   if (!entry || entry.roomId !== void 0) return void 0;
   const since = validTime(entry.since);
-  if (start !== void 0 && since !== void 0 && since !== start) return void 0;
+  if (entry.switching !== true && start !== void 0 && since !== void 0 && since !== start) return void 0;
   const otherParts = new Set([...bot.parts ?? [], bot.id, bot.sessionId].filter((id) => typeof id === "string" && id !== "" && id !== sessionId));
   if (start !== void 0) {
     for (const id of otherParts) {
@@ -80803,10 +80803,12 @@ function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
   }
   if (bot !== void 0) {
     const part = currentPart(bot);
-    const botTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[bot.id]);
-    if (botTurn !== void 0) return botTurn;
-    const entry = work?.sessions !== void 0 && work.sessions !== null ? work.sessions[sessionId] ?? work.sessions[part] : work?.bots?.[bot.id];
-    if (entry && entry.roomId === void 0 && entry.switching !== true) {
+    if (sessionId === bot.id && part !== sessionId) {
+      const partTurn = validTime(work?.turns?.[part]);
+      if (partTurn !== void 0) return partTurn;
+    }
+    const entry = work?.sessions !== void 0 && work.sessions !== null ? work.sessions[sessionId] ?? (sessionId === bot.id ? work.sessions[part] : void 0) : sessionId === part || sessionId === bot.id ? work?.bots?.[bot.id] : void 0;
+    if (entry && entry.roomId === void 0 && entry.switching !== true && (entry.botId === void 0 || entry.botId === bot.id)) {
       const since = validTime(entry.since);
       if (since !== void 0) return since;
     }
@@ -80821,7 +80823,7 @@ function serverSteeredAt({ sessionId, bot, room: room2, work }) {
   const direct = validTime(work?.steered?.[sessionId]);
   if (direct !== void 0) return direct;
   if (room2 !== void 0) return validTime(work?.steered?.[currentPart(room2)]) ?? validTime(work?.steered?.[room2.id]);
-  if (bot !== void 0) return validTime(work?.steered?.[currentPart(bot)]) ?? validTime(work?.steered?.[bot.id]);
+  if (bot !== void 0 && sessionId === bot.id) return validTime(work?.steered?.[currentPart(bot)]);
   return void 0;
 }
 function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive: useLive2, useWork, actions }) {
@@ -80838,7 +80840,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const inputAt = running ? freshInputAt(void 0, steeredAt) : 0;
   const moveAt = useWork?.((work) => {
     const entry = bot !== void 0 ? dmHostWork({ sessionId, bot, work }) : room2 !== void 0 ? work.rooms?.[room2.id]?.find((item) => item.self === true) : void 0;
-    return entry?.switching === true && entry.folder === true && entry.roomId === void 0 ? entry.since : 0;
+    return entry?.switching === true && entry.folder === true && entry.roomId === void 0 ? validTime(entry.since) ?? 0 : 0;
   }) ?? 0;
   const hostWorkKey = useWork?.((work) => {
     if (!running || bot === void 0) return "";
@@ -80896,7 +80898,8 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   }, [waitKey]);
   const tools = entries3.filter((entry) => !entry.text).sort((a, b2) => a.at - b2.at);
   const relaying = tools.some((entry) => entry.relay);
-  const selected = pickActivity({ tools, localNote: activeHostNote, localAt: hostSeen.current.at, streaming, streamPaused });
+  const activeTools = tools.filter((tool) => !isSteerNewer(inputAt, { ...tool, source: "tool" }));
+  const selected = pickActivity({ tools: activeTools, localNote: activeHostNote, localAt: hostSeen.current.at, streaming, streamPaused });
   const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
   const visible = moveAt !== 0 || fgVisible;
   const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : isSteerNewer(inputAt, selected) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };

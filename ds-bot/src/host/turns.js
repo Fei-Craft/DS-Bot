@@ -1693,7 +1693,14 @@ export function install(rt) {
       && prevDoing.tool === nextDoing.tool
       && prevDoing.note === nextDoing.note
       && (prevDoing.waiting === true) === (nextDoing.waiting === true)
-    const at = sameDoing && typeof prevDoing.at === 'number' && Number.isFinite(prevDoing.at)
+    // Repeated `status` heartbeats keep their first host timestamp so they never
+    // defeat a newer mid-turn steer, while a fresh `activity` tool execution always
+    // advances `at` even when its text matches a pre-steer run.
+    const preservePrevAt = event.type === 'status'
+      && sameDoing
+      && typeof prevDoing.at === 'number'
+      && Number.isFinite(prevDoing.at)
+    const at = preservePrevAt
       ? prevDoing.at
       : (typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : Date.now())
     entry.localDoing = { ...nextDoing, at }
@@ -1875,6 +1882,9 @@ export function install(rt) {
   const isQuietHandoff = entry => entry?.quietHandoffPending === true
     || (entry?.info?.handoff === true && entry.info.resume !== true && entry.answers !== true)
   const isQuietEngineSwitch = job => job?.engine === true && job.resume !== true && job.folder !== true
+  const isTaskSwitchJob = job => job?.task === true
+    || (typeof job?.sessionId === 'string' && rt.taskOwners?.has(job.sessionId) === true)
+    || (typeof job?.next === 'string' && rt.taskOwners?.has(job.next) === true)
   const hasQuietEngineSwitchFor = (sessionId) => {
     const owner = rt.groupOwners.get(sessionId)
     const botId = owner?.botId ?? rt.chatOwners.get(sessionId)
@@ -1889,9 +1899,14 @@ export function install(rt) {
 
   const activityView = () => {
     const merged = {}
+    const dmActive = new Set()
     for (const [id, value] of Object.entries(activity)) {
       if (isQuietHandoff(live.get(id))) continue
-      if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) merged[rt.chatOwners.get(id) ?? id] = value
+      if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
+        const botId = rt.chatOwners.get(id) ?? id
+        merged[botId] = value
+        dmActive.add(botId)
+      }
     }
     for (const [id, value] of Object.entries(activity)) {
       if (isQuietHandoff(live.get(id))) continue
@@ -1905,9 +1920,15 @@ export function install(rt) {
       if (botId !== undefined) merged[botId] ??= 'working'
     }
     for (const job of rt.switchJobs?.() ?? []) {
-      if (isQuietEngineSwitch(job)) continue
-      if (job.roomId === undefined) merged[job.botId] = 'thinking'
-      else merged[job.botId ?? job.roomId] ??= 'thinking'
+      if (isQuietEngineSwitch(job) || isTaskSwitchJob(job)) continue
+      if (job.roomId === undefined) {
+        const switchingCurrent = typeof job.sessionId === 'string'
+          && rt.chatOf?.(job.botId) === job.sessionId
+          && live.get(job.sessionId)?.switched === true
+        if (!dmActive.has(job.botId) || switchingCurrent) merged[job.botId] = 'thinking'
+      } else {
+        merged[job.botId ?? job.roomId] ??= 'thinking'
+      }
     }
     // Only answerable foreground DM approvals alert the Bot's own mascot; group approvals
     // live on the group row/island (#1623) and background task approvals live in the task deck.
@@ -1950,6 +1971,7 @@ export function install(rt) {
   const workView = () => {
     const bots = {}
     const dmLive = new Set()
+    const dmLiveId = new Map()
     for (const [id, entry] of live) {
       if (entry.turn === undefined || rt.taskOwners?.has(id) || isQuietHandoff(entry)) continue
       const owner = rt.groupOwners.get(id)
@@ -1961,6 +1983,7 @@ export function install(rt) {
         // Keep the current DM part ahead of any still-winding archived DM part.
         if (dmLive.has(botId) && rt.chatOf?.(botId) !== id) continue
         dmLive.add(botId)
+        dmLiveId.set(botId, id)
       }
       bots[botId] = { since: entry.since, ...doingOf(entry, owner === undefined ? undefined : id), ...(owner ? { roomId: owner.roomId } : {}) }
     }
@@ -1983,10 +2006,18 @@ export function install(rt) {
       bots[botId] = { ...sub, ...(owner ? { roomId: owner.roomId } : {}) }
     }
     for (const job of rt.switchJobs?.() ?? []) {
-      if (job.botId === undefined || isQuietEngineSwitch(job)) continue
+      if (job.botId === undefined || isQuietEngineSwitch(job) || isTaskSwitchJob(job)) continue
       const work = { since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.engine === true ? { engine: true } : {}), ...(job.roomId ? { roomId: job.roomId } : {}) }
-      if (job.roomId === undefined) bots[job.botId] = work
-      else bots[job.botId] ??= work
+      if (job.roomId === undefined) {
+        const existing = bots[job.botId]
+        const liveId = dmLiveId.get(job.botId)
+        const replacingSwitchedDm = liveId !== undefined && liveId === job.sessionId && live.get(liveId)?.switched === true
+        if (existing === undefined || existing.roomId !== undefined || replacingSwitchedDm) {
+          bots[job.botId] = work
+        }
+      } else {
+        bots[job.botId] ??= work
+      }
     }
     return bots
   }
@@ -2008,12 +2039,17 @@ export function install(rt) {
       if (sub !== undefined) sessions[id] = { botId, ...sub }
     }
     for (const job of rt.switchJobs?.() ?? []) {
-      if (job.botId === undefined || job.roomId !== undefined || isQuietEngineSwitch(job)) continue
+      if (job.botId === undefined || job.roomId !== undefined || isQuietEngineSwitch(job) || isTaskSwitchJob(job)) continue
       const work = { botId: job.botId, since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.engine === true ? { engine: true } : {}) }
+      if (typeof job.sessionId === 'string' && job.sessionId !== '') {
+        if (sessions[job.sessionId] === undefined || live.get(job.sessionId)?.switched === true) {
+          sessions[job.sessionId] = work
+        }
+      }
       const target = rt.chatOf?.(job.botId)
-      if (typeof target === 'string' && target !== '') sessions[target] = work
-      if (typeof job.sessionId === 'string' && job.sessionId !== '') sessions[job.sessionId] = work
-      if (typeof job.next === 'string' && job.next !== '') sessions[job.next] = work
+      if (typeof target === 'string' && target !== '' && sessions[target] === undefined) {
+        sessions[target] = work
+      }
     }
     return sessions
   }
@@ -2690,9 +2726,9 @@ export function install(rt) {
       case 'tool/result': {
         // Ignore compaction/pruning replacement records appended later for already-settled calls.
         if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') break
-        endCall(id, entry, event.data?.callId)
         const message = event.data?.message
         const callId = message?.toolCallId ?? message?.source?.callId ?? event.data?.callId
+        endCall(id, entry, callId)
         const guard = runawayGuards.get(id)
         const meta = guard?.pendingArgs.get(callId)
         if (meta !== undefined) {

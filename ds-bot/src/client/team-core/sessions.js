@@ -509,7 +509,7 @@ export function createSessionStore({
     const r = roster.getSnapshot()
     for (const bot of r.bots) {
       const part = currentPart(bot)
-      const doing = sessionWork !== undefined
+      const doing = sessionWork !== undefined && sessionWork !== null
         ? sessionWork[part]
         : (bots[bot.id]?.roomId === undefined ? bots[bot.id] : undefined)
       setStatus(part, { running: doing !== undefined })

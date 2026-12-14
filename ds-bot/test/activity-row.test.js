@@ -829,10 +829,33 @@ test('ActivityIndicator displays real host workPhrase across all DM tools, isola
     useLive: sel => sel({ 'private-part': { 'tool:c2': { label: 'Post-steer local tool', state: 'working', at: 600 } } }),
   }), /Post-steer local tool/)
 
+  // 6b. Pre-steer or slow-clock ToolCell (at < inputAt) must not mask a host-clock-verified post-steer host tool.
+  assert.match(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolAt: 600 } }, { steered: { 'private-part': 500 } }),
+    useLive: sel => sel({ 'private-part': { 'tool:old': { label: 'Pre-steer stale cell', state: 'working', at: 200 } } }),
+  }), /Post-steer build/)
+  assert.match(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolAt: 600 } }, { steered: { 'private-part': 500 } }),
+    useLive: sel => sel({ 'private-part': { 'tool:skew': { label: 'Slow-clock cell', state: 'working', at: 400 } } }),
+  }), /Post-steer build/)
+  // Active group relay cell still suppresses the row even when its client timestamp predates inputAt.
+  assert.equal(renderLabel({
+    useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'bash', note: 'Post-steer build', toolAt: 600 } }, { steered: { 'private-part': 500 } }),
+    useLive: sel => sel({ 'private-part': { 'tool:relay': { label: null, relay: true, at: 200 } } }),
+  }), '')
+
   // 7. Local CLI waiting status continues to use localActivityNote and preserve waiting state.
   assert.match(renderLabel({
     useWork: workOf({ 'private-part': { botId: 'writer', since: 100, tool: 'cli', note: 'Waiting on subagent · Probe Reader', waiting: true, toolAt: 120 } }),
   }), /Waiting on subagent · Probe Reader/)
+
+  // 8. Mid-turn folder switch (work.turns[sid] !== switching entry.since) still shows "Switching working folder".
+  assert.match(renderLabel({
+    useWork: workOf(
+      { 'private-part': { botId: 'writer', since: 2_000, switching: true, folder: true } },
+      { turns: { 'private-part': 1_000 } },
+    ),
+  }), /Switching working folder/)
 })
 
 test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart enforce session scoping and steer ordering (#1274)', () => {
@@ -897,4 +920,214 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
       bots: { b1: { since: 11_000, roomId: 'r1' } },
     },
   }), 42_000)
+
+  // dmHostWork exempts mid-turn switching entries from `since !== start` in both work.sessions and legacy work.bots.
+  assert.deepEqual(dmHostWork({
+    sessionId: 'b1-p2',
+    bot,
+    work: {
+      turns: { 'b1-p2': 1_000 },
+      sessions: { 'b1-p2': { botId: 'b1', since: 2_000, switching: true, folder: true } },
+    },
+  }), { botId: 'b1', since: 2_000, switching: true, folder: true })
+  assert.deepEqual(dmHostWork({
+    sessionId: 'b1-p2',
+    bot,
+    work: {
+      turns: { 'b1-p2': 1_000 },
+      bots: { b1: { since: 2_000, switching: true, folder: true } },
+    },
+  }), { since: 2_000, switching: true, folder: true })
+
+  // Rotated Bot (viewing part 2+) must NOT fall back to archived part 1's `bot.id` key in serverTurnStart / serverSteeredAt;
+  // viewing an archived part must not leak part 2's timestamps either; logical bot.id still resolves currentPart(bot).
+  const rotated = { id: 'b1', sessionId: 'b1-p2', parts: ['b1', 'b1-p1'] }
+  assert.equal(serverTurnStart({
+    sessionId: 'b1-p2',
+    bot: rotated,
+    work: { turns: { b1: 1_000 }, sessions: { b1: { botId: 'b1', since: 1_000, tool: 'bash' } } },
+  }), undefined, 'rotated part 2 must not inherit archived part 1 work.turns[bot.id] or work.sessions[bot.id]')
+  assert.equal(serverSteeredAt({
+    sessionId: 'b1-p2',
+    bot: rotated,
+    work: { steered: { b1: 1_500 } },
+  }), undefined, 'rotated part 2 must not inherit archived part 1 work.steered[bot.id]')
+  assert.equal(serverTurnStart({
+    sessionId: 'b1-p1',
+    bot: rotated,
+    work: { turns: { 'b1-p2': 2_000, b1: 1_000 }, sessions: { 'b1-p2': { botId: 'b1', since: 2_000 } } },
+  }), undefined, 'archived part must not inherit current part or bot.id timestamps')
+  assert.equal(serverSteeredAt({
+    sessionId: 'b1-p1',
+    bot: rotated,
+    work: { steered: { 'b1-p2': 2_500, b1: 1_500 } },
+  }), undefined, 'archived part must not inherit current part or bot.id steeredAt')
+  assert.equal(serverTurnStart({
+    sessionId: 'b1',
+    bot: rotated,
+    work: { turns: { 'b1-p2': 2_000 }, sessions: {} },
+  }), 2_000, 'logical bot.id still resolves currentPart(bot) turn start')
+  assert.equal(serverSteeredAt({
+    sessionId: 'b1',
+    bot: rotated,
+    work: { steered: { 'b1-p2': 2_500 } },
+  }), 2_500, 'logical bot.id still resolves currentPart(bot) steeredAt')
+})
+
+test('ActivityIndicator anchors mid-turn folder switch elapsed time to moveAt and resurfaces waiting local CLI after 3s stream pause (#1274)', async () => {
+  const { outputFiles: compFiles } = await build({
+    stdin: { contents: "export { ActivityIndicator } from './src/client/activity-row.js'", resolveDir: PLUGIN },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const makeTimerEnv = () => {
+    const { React: baseReact, render: baseRender, unmount } = makeStatefulReact()
+    const deferredEffects = []
+    const React = {
+      ...baseReact,
+      useEffect: (fn, deps) => baseReact.useEffect(() => {
+        let cleanup
+        deferredEffects.push(() => { cleanup = fn() })
+        return () => { if (typeof cleanup === 'function') cleanup() }
+      }, deps),
+    }
+    const render = (el) => {
+      const tree = baseRender(el)
+      while (deferredEffects.length > 0) deferredEffects.shift()()
+      return tree
+    }
+    let now = 10_000
+    let nextId = 1
+    const timers = new Map()
+    const fakeSetTimeout = (fn, ms = 0) => {
+      const id = nextId++
+      timers.set(id, { fn, due: now + Math.max(0, ms) })
+      return id
+    }
+    const fakeClearTimeout = (id) => { timers.delete(id) }
+    const advance = (ms) => {
+      const target = now + ms
+      while (true) {
+        let earliestId = null
+        let earliest = null
+        for (const [id, item] of timers) {
+          if (item.due <= target && (earliest === null || item.due < earliest.due)) {
+            earliestId = id
+            earliest = item
+          }
+        }
+        if (earliest === null) break
+        timers.delete(earliestId)
+        now = earliest.due
+        earliest.fn()
+      }
+      now = target
+    }
+    const compDom = new JSDOM('<!doctype html><body><div data-bt-flow id="flow"><div data-bt-running></div></div></body>')
+    const compMod = { exports: {} }
+    runInNewContext(compFiles[0].text, {
+      module: compMod, exports: compMod.exports,
+      document: compDom.window.document,
+      window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+      Element: compDom.window.Element,
+      MutationObserver: compDom.window.MutationObserver,
+      requestAnimationFrame: fn => fakeSetTimeout(fn, 0),
+      cancelAnimationFrame: fakeClearTimeout,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      Date: Object.assign(function FakeDate(...args) { return args.length ? new Date(...args) : new Date(now) }, { now: () => now }),
+      require: name => (name === 'react' ? React : name === 'react-dom' ? { createPortal: node => node } : {}),
+    })
+    return { React, render, unmount, advance, ActivityIndicator: compMod.exports.ActivityIndicator }
+  }
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== 'object') return null
+    if (pred(node)) return node
+    for (const child of node.children ?? []) {
+      const hit = findNode(child, pred)
+      if (hit) return hit
+    }
+    return null
+  }
+  const textOf = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (!node || typeof node !== 'object') return ''
+    return (node.children ?? []).map(textOf).join('')
+  }
+
+  // Part A: Mid-turn folder switch uses moveAt (2_000) for elapsed clock instead of turn start (1_000).
+  const envMove = makeTimerEnv()
+  try {
+    const writer = { id: 'writer', sessionId: 'private-part', name: 'Writer', parts: [] }
+    const moveProps = {
+      sessionId: 'private-part',
+      away: false,
+      useRoster: sel => sel({ byId: { 'private-part': writer, writer }, roomsById: {} }),
+      useSessionStatus: sel => sel(new Map([['private-part', { running: true }]])),
+      useLive: sel => sel({}),
+      useWork: sel => sel({
+        turns: { 'private-part': 1_000 },
+        sessions: { 'private-part': { botId: 'writer', since: 2_000, switching: true, folder: true } },
+        steered: {},
+      }),
+      actions: { clearLive() {}, reportError() {} },
+    }
+    let tree = envMove.render(envMove.React.createElement(envMove.ActivityIndicator, moveProps))
+    tree = envMove.render(envMove.React.createElement(envMove.ActivityIndicator, moveProps))
+    assert.match(textOf(findNode(tree, n => n.props?.className === 'bt-typing-label')), /Switching working folder/)
+    const elapsed = findNode(tree, n => n.props?.className === 'bt-typing-time')
+    assert.ok(elapsed, 'mid-turn folder switch renders elapsed clock')
+    // now === 10_000, moveAt === 2_000 -> 8s (whereas turn start 1_000 would be 9s)
+    assert.equal(textOf(elapsed), '· 8s', 'mid-turn folder switch elapsed clock anchors to moveAt (2000), not turn start (1000)')
+  } finally {
+    envMove.unmount()
+  }
+
+  // Part B: 3s STREAM_PAUSE_MS reappearance path while waiting on an async local-CLI subagent.
+  const envPause = makeTimerEnv()
+  try {
+    const writer = { id: 'writer', sessionId: 'private-part', name: 'Writer', parts: [] }
+    let liveState = { 'private-part': { reply: { text: true, at: 9_000, len: 20 } } }
+    const makeProps = () => ({
+      sessionId: 'private-part',
+      away: false,
+      useRoster: sel => sel({ byId: { 'private-part': writer, writer }, roomsById: {} }),
+      useSessionStatus: sel => sel(new Map([['private-part', { running: true }]])),
+      useLive: sel => sel(liveState),
+      useWork: sel => sel({
+        turns: { 'private-part': 8_000 },
+        sessions: { 'private-part': { botId: 'writer', since: 8_000, tool: 'cli', note: 'Waiting on subagent · Probe Reader', waiting: true, toolAt: 8_500 } },
+        steered: {},
+      }),
+      actions: { clearLive() {}, reportError() {} },
+    })
+
+    // Initially streaming actively: waiting row stays hidden before 3s pause.
+    let tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    assert.equal(findNode(tree, n => n.props?.className === 'bt-typing-label'), null, 'waiting row stays hidden while reply text actively streams')
+
+    // Advancing 2s and growing text length resets the 3s silence timer.
+    envPause.advance(2_000)
+    liveState = { 'private-part': { reply: { text: true, at: 9_000, len: 48 } } }
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    envPause.advance(2_000)
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    assert.equal(findNode(tree, n => n.props?.className === 'bt-typing-label'), null, 'text progress resets the 3s STREAM_PAUSE_MS timer')
+
+    // Remaining 1s of silence reaches 3_000ms -> waiting row resurfaces.
+    envPause.advance(1_000)
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    assert.match(textOf(findNode(tree, n => n.props?.className === 'bt-typing-label')), /Waiting on subagent · Probe Reader/, 'waiting row resurfaces after 3s stream pause')
+
+    // Resuming text streaming hides the waiting row again immediately.
+    liveState = { 'private-part': { reply: { text: true, at: 9_000, len: 80 } } }
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    envPause.advance(200)
+    tree = envPause.render(envPause.React.createElement(envPause.ActivityIndicator, makeProps()))
+    assert.equal(findNode(tree, n => n.props?.className === 'bt-typing-label'), null, 'resuming text streaming hides the waiting row again')
+  } finally {
+    envPause.unmount()
+  }
 })

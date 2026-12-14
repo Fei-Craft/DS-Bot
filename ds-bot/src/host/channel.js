@@ -399,7 +399,7 @@ export function install(rt) {
               ...(work.kind === 'task' ? { taskId: work.meta?.taskId ?? work.meta?.legacyTaskId ?? (work.workId.startsWith('task:') ? work.workId.slice(5) : work.workId) } : {}),
             }
           }
-          if (work.roomId == null && work.kind !== 'task' && typeof sid === 'string' && sid !== '' && sessionsWork[sid] === undefined) {
+          if (work.kind === 'foreground' && work.roomId == null && typeof sid === 'string' && sid !== '' && sessionsWork[sid] === undefined) {
             sessionsWork[sid] = { botId: work.botId, since }
           }
           if (activity[work.botId] === undefined || activity[work.botId] === 'idle') {

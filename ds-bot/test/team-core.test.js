@@ -1229,4 +1229,14 @@ test('team-core followWork scopes Bot running status by work.sessions without du
   assert.equal(sessionStore.status.getSnapshot().get('b1-part-2')?.running, false)
   assert.equal(sessionStore.status.getSnapshot().get('r1')?.running, true)
   assert.deepEqual(liveNotes, [])
+
+  // Explicit `sessions: null` must not throw and falls back cleanly to legacy work.bots.
+  store.work.set({
+    sessions: null,
+    bots: { b1: { since: 300, tool: 'bash', note: 'Legacy fallback' } },
+    rooms: {},
+  })
+  assert.doesNotThrow(() => sessionStore.followWork())
+  assert.equal(sessionStore.status.getSnapshot().get('b1-part-2')?.running, true)
+  assert.deepEqual(liveNotes, [])
 })

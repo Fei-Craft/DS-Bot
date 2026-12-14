@@ -44,7 +44,7 @@ export function dmHostWork({ sessionId, bot, work }) {
     if (!entry || entry.roomId !== undefined) return undefined
     if (entry.botId !== undefined && entry.botId !== bot.id) return undefined
     const since = validTime(entry.since)
-    if (start !== undefined && since !== undefined && since !== start) return undefined
+    if (entry.switching !== true && start !== undefined && since !== undefined && since !== start) return undefined
     return entry
   }
   const part = currentPart(bot)
@@ -52,7 +52,7 @@ export function dmHostWork({ sessionId, bot, work }) {
   const entry = work.bots?.[bot.id]
   if (!entry || entry.roomId !== undefined) return undefined
   const since = validTime(entry.since)
-  if (start !== undefined && since !== undefined && since !== start) return undefined
+  if (entry.switching !== true && start !== undefined && since !== undefined && since !== start) return undefined
   const otherParts = new Set([...(bot.parts ?? []), bot.id, bot.sessionId].filter(id => typeof id === 'string' && id !== '' && id !== sessionId))
   if (start !== undefined) {
     for (const id of otherParts) {
@@ -292,12 +292,14 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
   }
   if (bot !== undefined) {
     const part = currentPart(bot)
-    const botTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[bot.id])
-    if (botTurn !== undefined) return botTurn
+    if (sessionId === bot.id && part !== sessionId) {
+      const partTurn = validTime(work?.turns?.[part])
+      if (partTurn !== undefined) return partTurn
+    }
     const entry = work?.sessions !== undefined && work.sessions !== null
-      ? (work.sessions[sessionId] ?? work.sessions[part])
-      : work?.bots?.[bot.id]
-    if (entry && entry.roomId === undefined && entry.switching !== true) {
+      ? (work.sessions[sessionId] ?? (sessionId === bot.id ? work.sessions[part] : undefined))
+      : (sessionId === part || sessionId === bot.id ? work?.bots?.[bot.id] : undefined)
+    if (entry && entry.roomId === undefined && entry.switching !== true && (entry.botId === undefined || entry.botId === bot.id)) {
       const since = validTime(entry.since)
       if (since !== undefined) return since
     }
@@ -313,7 +315,7 @@ export function serverSteeredAt({ sessionId, bot, room, work }) {
   const direct = validTime(work?.steered?.[sessionId])
   if (direct !== undefined) return direct
   if (room !== undefined) return validTime(work?.steered?.[currentPart(room)]) ?? validTime(work?.steered?.[room.id])
-  if (bot !== undefined) return validTime(work?.steered?.[currentPart(bot)]) ?? validTime(work?.steered?.[bot.id])
+  if (bot !== undefined && sessionId === bot.id) return validTime(work?.steered?.[currentPart(bot)])
   return undefined
 }
 
@@ -336,7 +338,7 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   const moveAt = useWork?.((work) => {
     const entry = bot !== undefined ? dmHostWork({ sessionId, bot, work })
       : room !== undefined ? work.rooms?.[room.id]?.find(item => item.self === true) : undefined
-    return entry?.switching === true && entry.folder === true && entry.roomId === undefined ? entry.since : 0
+    return entry?.switching === true && entry.folder === true && entry.roomId === undefined ? (validTime(entry.since) ?? 0) : 0
   }) ?? 0
   const hostWorkKey = useWork?.((work) => {
     if (!running || bot === undefined) return ''
@@ -397,7 +399,8 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   const tools = entries.filter(entry => !entry.text).sort((a, b) => a.at - b.at)
   // Group chats show who is typing on their own while members speak.
   const relaying = tools.some(entry => entry.relay)
-  const selected = pickActivity({ tools, localNote: activeHostNote, localAt: hostSeen.current.at, streaming, streamPaused })
+  const activeTools = tools.filter(tool => !isSteerNewer(inputAt, { ...tool, source: 'tool' }))
+  const selected = pickActivity({ tools: activeTools, localNote: activeHostNote, localAt: hostSeen.current.at, streaming, streamPaused })
   const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room })
   const visible = moveAt !== 0 || fgVisible
   const want = !visible ? null

@@ -672,10 +672,15 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   // 4. Archived DM part and current DM part running simultaneously: each keeps its own work.sessions entry,
   // and Bot-wide work.bots prefers the current DM part regardless of live-map iteration order.
   host.rt.chatOwners.set('b-old', 'b')
+  // Order A: archived part inserted into `live` BEFORE current part.
+  host.rt.live.delete('b')
+  host.rt.live.delete('b-old')
+  host.emit('b-old', 'turn/start', { turn: 1 }, { time: 2_000 })
+  host.emit('b-old', 'tool/call', { callId: 'old-1', name: 'read_file', arguments: JSON.stringify({ description: 'Old part read' }) }, { time: 2_050 })
   host.emit('b', 'turn/start', { turn: 2 }, { time: 2_000 })
   host.emit('b', 'tool/call', { callId: 'cur-1', name: 'edit_file', arguments: JSON.stringify({ file_path: 'src/turns.js' }) }, { time: 2_100 })
-  host.emit('b-old', 'turn/start', { turn: 1 }, { time: 2_000 })
-  host.emit('b-old', 'tool/call', { callId: 'old-1', name: 'read_file', arguments: JSON.stringify({ description: 'Old part read' }) }, { time: 2_200 })
+  const liveOrderA = [...host.rt.live.keys()]
+  assert.ok(liveOrderA.indexOf('b-old') < liveOrderA.indexOf('b'), 'archived part must precede current part in live map for order-independence check')
 
   state = (await host.call('state', {})).value
   assert.equal(state.work.sessions?.b?.tool, 'edit_file')
@@ -683,21 +688,181 @@ test('work.sessions isolates DM work from concurrent group turns, DM subagents, 
   assert.equal(state.work.sessions?.b?.toolAt, 2_100)
   assert.equal(state.work.sessions?.['b-old']?.tool, 'read_file')
   assert.equal(state.work.sessions?.['b-old']?.note, 'Old part read')
-  assert.equal(state.work.sessions?.['b-old']?.toolAt, 2_200)
-  assert.equal(state.work.bots.b.tool, 'edit_file', 'current DM part wins over archived DM part in work.bots even when archived part was inserted later')
+  assert.equal(state.work.sessions?.['b-old']?.toolAt, 2_050)
+  assert.equal(state.work.bots.b.tool, 'edit_file', 'current DM part wins over archived DM part even when archived part appears earlier in live map')
 
-  // 5. Local CLI repeated status keeps its original toolAt; changing status advances toolAt.
-  host.emit('b', 'tool/result', { callId: 'cur-1' }, { time: 2_300 })
-  host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Read src/schema.js', time: 2_400 })
+  // Order B: current part inserted into `live` BEFORE archived part.
+  host.rt.live.delete('b-old')
+  host.emit('b-old', 'turn/start', { turn: 2 }, { time: 2_000 })
+  host.emit('b-old', 'tool/call', { callId: 'old-2', name: 'read_file', arguments: JSON.stringify({ description: 'Old part read 2' }) }, { time: 2_200 })
+  const liveOrderB = [...host.rt.live.keys()]
+  assert.ok(liveOrderB.indexOf('b') < liveOrderB.indexOf('b-old'), 'current part precedes archived part in reverse-order check')
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.bots.b.tool, 'edit_file', 'current DM part still wins when archived part appears later in live map')
+
+  // 5. Real DSH tool/result ({ message: { toolCallId } } without top-level callId) clears active tool & toolAt
+  // while the turn is still running; replacement tool/result records leave active calls untouched.
+  host.emit('b', 'tool/result', { message: { toolCallId: 'cur-1', role: 'tool', content: [{ type: 'text', text: 'patched' }] } }, { time: 2_250, surfaceOp: { op: 'replace' } })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.tool, 'edit_file', 'surfaceOp replace must not clear an active tool call')
+  assert.equal(host.rt.liveOf('b').calls?.size, 1)
+
+  host.emit('b', 'tool/result', { message: { toolCallId: 'cur-1', role: 'tool', content: [{ type: 'text', text: 'patched' }] } }, { time: 2_300 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.tool, undefined, 'real DSH tool/result clears tool while turn is still open')
+  assert.equal(state.work.sessions?.b?.toolAt, undefined, 'real DSH tool/result clears toolAt while turn is still open')
+  assert.equal(host.rt.liveOf('b').calls?.size, 0, 'real DSH tool/result removes call from entry.calls')
+  assert.equal(state.activity.b, 'thinking')
+
+  // Also verify message.source.callId fallback without top-level callId.
+  host.emit('b', 'tool/call', { callId: 'cur-2', name: 'bash', arguments: JSON.stringify({ description: 'Check lint' }) }, { time: 2_320 })
+  assert.equal(host.rt.liveOf('b').calls?.size, 1)
+  host.emit('b', 'tool/result', { message: { source: { callId: 'cur-2' }, role: 'tool', content: [{ type: 'text', text: 'clean' }] } }, { time: 2_340 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.tool, undefined)
+  assert.equal(state.work.sessions?.b?.toolAt, undefined)
+  assert.equal(host.rt.liveOf('b').calls?.size, 0)
+
+  // 6. Local CLI repeated `status` heartbeats keep their original toolAt (even across a mid-turn steer),
+  // while a fresh `activity` execution with identical text after steeredAt advances toolAt > steeredAt.
+  host.emit('b', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'start' }] }, { time: 2_350 })
+  host.rt.noteLocalAgentEvent('b', { type: 'status', text: '▸ Run npm test', time: 2_400 })
   state = (await host.call('state', {})).value
   assert.equal(state.work.sessions?.b?.toolAt, 2_400)
-  host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Read src/schema.js', time: 2_500 })
+  host.rt.noteLocalAgentEvent('b', { type: 'status', text: '▸ Run npm test', time: 2_450 })
   state = (await host.call('state', {})).value
-  assert.equal(state.work.sessions?.b?.toolAt, 2_400, 'identical local status preserves its first host timestamp')
+  assert.equal(state.work.sessions?.b?.toolAt, 2_400, 'identical local status heartbeat preserves its first host timestamp')
+
+  // Mid-turn steer commits at t = 2_500.
+  host.emit('b', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'steer' }] }, { time: 2_500 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.steered?.b, 2_500)
+
+  // A repeated status heartbeat after steer must stay pinned to pre-steer toolAt (<= steeredAt).
+  host.rt.noteLocalAgentEvent('b', { type: 'status', text: '▸ Run npm test', time: 2_550 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.toolAt, 2_400, 'post-steer repeated status heartbeat cannot defeat steeredAt')
+
+  // A fresh `activity` tool execution with the SAME text after steer advances toolAt > steeredAt.
   host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Run npm test', time: 2_600 })
   state = (await host.call('state', {})).value
-  assert.equal(state.work.sessions?.b?.toolAt, 2_600, 'new local status advances host timestamp')
+  assert.equal(state.work.sessions?.b?.toolAt, 2_600, 'fresh post-steer activity with identical text advances toolAt past steeredAt')
+
+  // Distinct status text advances toolAt as well.
+  host.rt.noteLocalAgentEvent('b', { type: 'status', text: '▸ Read src/schema.js', time: 2_650 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.toolAt, 2_650, 'new local status text advances host timestamp')
 
   host.emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } }, { time: 2_700 })
-  host.emit('b-old', 'turn/end', { turn: 1, reason: { kind: 'completed' } }, { time: 2_700 })
+  host.emit('b-old', 'turn/end', { turn: 2, reason: { kind: 'completed' } }, { time: 2_700 })
+})
+
+test('switchJobs filters background task switches and preserves active fresh-part live turns (#1274)', async (t) => {
+  const host = await start()
+  t.after(host.stop)
+  const origSwitchJobs = host.rt.switchJobs
+  t.after(() => { host.rt.switchJobs = origSwitchJobs })
+
+  // 1. Background task switch while foreground DM is idle must NOT pollute work.sessions, work.bots, or activity.
+  host.rt.chatOwners.set('b-task-1', 'b')
+  host.rt.taskOwners.set('b-task-1', { botId: 'b', taskId: 't1' })
+  host.rt.switchJobs = () => [
+    { botId: 'b', sessionId: 'b-task-1', task: true, folder: true, since: 3_000 },
+  ]
+  let state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b, undefined, 'idle DM session must not show task switch')
+  assert.equal(state.work.sessions?.['b-task-1'], undefined, 'task session must not enter work.sessions')
+  assert.equal(state.work.bots?.b, undefined, 'idle Bot summary must not show task switch')
+  assert.equal(state.activity?.b, undefined, 'idle Bot activity must not show task switch')
+
+  // Also test when job.task is absent (legacy/mock) and taskOwners has sessionId or job.next.
+  host.rt.taskOwners.delete('b-task-1')
+  host.rt.taskOwners.set('b-task-2', { botId: 'b', taskId: 't1' })
+  host.rt.switchJobs = () => [
+    { botId: 'b', sessionId: 'b-task-1', next: 'b-task-2', folder: true, since: 3_050 },
+  ]
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b, undefined)
+  assert.equal(state.work.sessions?.['b-task-2'], undefined)
+  assert.equal(state.work.bots?.b, undefined)
+
+  // 2. Background task switch while foreground DM is actively running a tool must NOT clobber foreground DM.
+  host.emit('b', 'turn/start', { turn: 1 }, { time: 3_100 })
+  host.emit('b', 'tool/call', { callId: 'fg-1', name: 'bash', arguments: JSON.stringify({ description: 'Run build' }) }, { time: 3_150 })
+  host.rt.switchJobs = () => [
+    { botId: 'b', sessionId: 'b-task-1', next: 'b-task-2', task: true, folder: true, since: 3_200 },
+  ]
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.tool, 'bash')
+  assert.equal(state.work.sessions?.b?.toolAt, 3_150)
+  assert.equal(state.work.sessions?.b?.switching, undefined)
+  assert.equal(state.work.bots?.b?.tool, 'bash')
+  assert.equal(state.work.bots?.b?.switching, undefined)
+  assert.equal(state.activity?.b, 'working')
+
+  // 3. Mid-turn foreground folder switch (`entry.switched = true` before turn/end) surfaces switching on job.sessionId.
+  host.rt.liveOf('b').switched = true
+  host.rt.switchJobs = () => [
+    { botId: 'b', sessionId: 'b', task: false, folder: true, since: 3_250 },
+  ]
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.turns?.b, 3_100)
+  assert.equal(state.work.sessions?.b?.switching, true)
+  assert.equal(state.work.sessions?.b?.folder, true)
+  assert.equal(state.work.sessions?.b?.since, 3_250)
+  assert.equal(state.work.bots?.b?.switching, true)
+  assert.equal(state.work.bots?.b?.folder, true)
+
+  // End old part's turn as publishMove moves Bot to fresh part `b-part-2`.
+  host.emit('b', 'tool/result', { message: { toolCallId: 'fg-1', role: 'tool', content: [] } }, { time: 3_280 })
+  host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'cancelled' } }, { time: 3_290 })
+
+  // 4. Foreground DM switch job still finishing cleanup after fresh part starts a live turn with a tool:
+  // work.sessions[freshId] and work.bots[botId] must keep the fresh part's live tool/toolAt!
+  host.rt.botOf('b').sessionId = 'b-part-2'
+  host.rt.chatOwners.set('b-part-2', 'b')
+  host.emit('b-part-2', 'turn/start', { turn: 1 }, { time: 3_300 })
+  host.emit('b-part-2', 'tool/call', { callId: 'fresh-1', name: 'edit_file', arguments: JSON.stringify({ file_path: 'src/app.js' }) }, { time: 3_350 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.['b-part-2']?.tool, 'edit_file', 'finishing switch must not overwrite fresh part live turn')
+  assert.equal(state.work.sessions?.['b-part-2']?.toolAt, 3_350)
+  assert.equal(state.work.sessions?.['b-part-2']?.switching, undefined)
+  assert.equal(state.work.bots?.b?.tool, 'edit_file', 'finishing switch must not overwrite fresh part in work.bots')
+  assert.equal(state.work.bots?.b?.switching, undefined)
+  assert.equal(state.activity?.b, 'working', 'finishing switch must not downgrade fresh part activity to thinking')
+
+  host.emit('b-part-2', 'tool/result', { message: { toolCallId: 'fresh-1', role: 'tool', content: [] } }, { time: 3_400 })
+  host.emit('b-part-2', 'turn/end', { turn: 1, reason: { kind: 'completed' } }, { time: 3_410 })
+})
+
+test('readOnlyLiveOverlay populates work.sessions only for foreground DM works and excludes task/room_work (#1274)', async (t) => {
+  const host = await start()
+  t.after(host.stop)
+  const origReadOnly = host.rt.readOnly
+  const origExistingCoordDb = host.rt.existingCoordDb
+  t.after(() => {
+    host.rt.readOnly = origReadOnly
+    host.rt.existingCoordDb = origExistingCoordDb
+  })
+
+  host.rt.readOnly = () => 'The team is open in another window'
+  host.rt.existingCoordDb = () => ({
+    listWorks: ({ activeOnly, kind } = {}) => {
+      if (kind === 'task') return []
+      if (!activeOnly) return []
+      return [
+        { workId: 'fg:a', kind: 'foreground', status: 'running', botId: 'a', sessionId: 'a', roomId: null, apiRunId: null, originKind: 'user', claimedAt: 5_000, startedAt: 4_900, updatedAt: 5_050 },
+        { workId: 'task:t1', kind: 'task', status: 'running', botId: 'b', sessionId: 'b-task-1', roomId: null, apiRunId: null, originKind: 'bot', claimedAt: 5_100, startedAt: 5_100, updatedAt: 5_100, meta: { taskId: 't1' } },
+        { workId: 'rw:1', kind: 'room_work', status: 'running', botId: 'b', sessionId: 'gb', roomId: 'r1', apiRunId: null, originKind: 'group', claimedAt: 5_200, startedAt: 5_200, updatedAt: 5_200 },
+        { workId: 'rw:2', kind: 'room_work', status: 'running', botId: 'b', sessionId: 'b', roomId: null, apiRunId: null, originKind: 'group', claimedAt: 5_300, startedAt: 5_300, updatedAt: 5_300 },
+      ]
+    },
+    listWaits: () => [],
+  })
+
+  const state = (await host.call('state', {})).value
+  assert.deepEqual(state.work.sessions?.a, { botId: 'a', since: 5_000 }, 'foreground DM work populates work.sessions')
+  assert.equal(state.work.sessions?.['b-task-1'], undefined, 'task work must be excluded from work.sessions')
+  assert.equal(state.work.sessions?.gb, undefined, 'room_work with roomId must be excluded from work.sessions')
+  assert.equal(state.work.sessions?.b, undefined, 'room_work even with null roomId must be excluded from work.sessions')
 })

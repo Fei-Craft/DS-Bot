@@ -7,7 +7,6 @@ import { watchAgentTerminals } from '../../../ds-bot/src/client/agent-terminals.
 import { call } from '../../../ds-bot/src/client/api.js'
 import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.js'
-import { workPhrase } from '../../../ds-bot/src/client/cells.js'
 import { frameLayout } from '../../../ds-bot/src/client/frame-layout.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { messageJumpTarget } from '../../../ds-bot/src/client/message-jump.js'
@@ -109,7 +108,6 @@ export function createTeam({ onPluginsChange } = {}) {
   let classic = null
   const sessionStore = createSessionStore({
     store,
-    workPhrase,
     onNoteLive: (sid, kind, value) => actions.noteLive(sid, kind, value),
     onShow: (id, snap) => classic?.noteShown(id, snap),
     onPruneExtra: (keep) => {
@@ -1174,8 +1172,8 @@ export function createTeam({ onPluginsChange } = {}) {
     }
   }
 
-  // Running and the tool at work come with the team's state; the plugin reads them from
-  // DSH's Session status and its own tool cells.
+  // Running status comes with the team's work state; tool activity is read
+  // directly from `work` and live cells by ActivityIndicator.
   roster.subscribe(followWork)
   work.subscribe(followWork)
   shown.subscribe(syncHistory)
