@@ -28908,6 +28908,13 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
+// src/shared/image-input.js
+var IMAGE_INPUT_EVENT = "plugin:ds-bot/image-input";
+function imageInputResults(event) {
+  if (event?.type !== IMAGE_INPUT_EVENT || event.ignorable !== true || !Array.isArray(event.data?.messages)) return [];
+  return event.data.messages.filter((entry) => Number.isSafeInteger(entry?.seq) && entry.seq >= 0 && Array.isArray(entry.outcomes) && entry.outcomes.length > 0 && entry.outcomes.every((outcome) => ["native", "described", "unavailable", "failed"].includes(outcome)));
+}
+
 // src/client/diagnostics.js
 init_i18n();
 var MAX = 30;
@@ -77456,31 +77463,12 @@ async function* fileChunks(call2, target, options = {}) {
   }
 }
 
-// src/shared/image-input.js
-var IMAGE_INPUT_EVENT = "plugin:ds-bot/image-input";
-function imageInputResults(event) {
-  if (event?.type !== IMAGE_INPUT_EVENT || event.ignorable !== true || !Array.isArray(event.data?.messages)) return [];
-  return event.data.messages.filter((entry) => Number.isSafeInteger(entry?.seq) && entry.seq >= 0 && Array.isArray(entry.outcomes) && entry.outcomes.length > 0 && entry.outcomes.every((outcome) => ["native", "described", "unavailable", "failed"].includes(outcome)));
-}
-
 // src/client/user-message.js
 var import_react62 = require("react");
 init_mentions();
 init_i18n();
 init_text();
 var EMPTY_REVEALED_SECRETS = /* @__PURE__ */ new Set();
-var imageInputWindows = /* @__PURE__ */ new WeakMap();
-function imageInputOf(window2, seq) {
-  let bySeq = imageInputWindows.get(window2);
-  if (bySeq === void 0) {
-    bySeq = /* @__PURE__ */ new Map();
-    for (const { event } of window2.entries) {
-      for (const { seq: seq2, outcomes } of imageInputResults(event)) bySeq.set(seq2, outcomes);
-    }
-    imageInputWindows.set(window2, bySeq);
-  }
-  return bySeq.get(seq);
-}
 function ImageInputStatus({ outcomes }) {
   if (!outcomes?.some((outcome) => outcome !== "native")) return null;
   const uniform = outcomes.every((outcome) => outcome === outcomes[0]);
@@ -77496,10 +77484,6 @@ function ImageInputStatus({ outcomes }) {
       );
     })
   );
-}
-function LiveImageInputStatus({ useImageInputEvents, seq }) {
-  const outcomes = useImageInputEvents((window2) => imageInputOf(window2, seq));
-  return (0, import_react62.createElement)(ImageInputStatus, { outcomes });
 }
 var projects = typeof import_dsh_client_ui_primitives.projectUserText === "function";
 var canDrawUserMessages = (drawsUserContent = false) => projects || drawsUserContent;
@@ -77930,7 +77914,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage: loadIm
   );
 }
 var USER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "imVia", "apiVia", "api"];
-function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot, useImageInputEvents }) {
+function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot, imageInput }) {
   const data = node.data ?? {};
   const prev = (0, import_react62.useRef)(null);
   const picked = useRoster((value) => {
@@ -77995,7 +77979,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
       "div",
       { className: "bt-ustack" },
       prepared === void 0 ? (0, import_react62.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react62.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
-      useImageInputEvents && Array.isArray(data.content) && data.content.some((block) => block?.type === "image") && Number.isInteger(data.seq) ? (0, import_react62.createElement)(LiveImageInputStatus, { useImageInputEvents, seq: data.seq }) : null,
+      imageInput === void 0 ? null : (0, import_react62.createElement)(ImageInputStatus, { outcomes: imageInput }),
       sentAt || via ? (0, import_react62.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react62.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
     ),
     text === "" ? null : (0, import_react62.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react62.createElement)(CopyButton, { text: copyText }))
@@ -124004,11 +123988,32 @@ ${rules.join("\n")}` : rules.join("\n");
       return (0, import_react145.createElement)(DeepViewHtmlFence, { ...props, t: fenceT });
     }))),
     ...canDrawUserMessages(hostDrawsUserText) ? [() => installUserBubble(ctx.slots, () => {
+      const imageInputWindows = /* @__PURE__ */ new WeakMap();
+      function imageInputOf(window2, seq) {
+        let bySeq = imageInputWindows.get(window2);
+        if (bySeq === void 0) {
+          bySeq = /* @__PURE__ */ new Map();
+          for (const { event } of window2.entries) {
+            for (const result of imageInputResults(event)) bySeq.set(result.seq, result.outcomes);
+          }
+          imageInputWindows.set(window2, bySeq);
+        }
+        return bySeq.get(seq);
+      }
+      function ImageInputUserMessageCell({ useImageInputEvents, ...props }) {
+        const { seq } = props.node.data;
+        const imageInput = useImageInputEvents((window2) => imageInputOf(window2, seq));
+        return (0, import_react145.createElement)(UserMessageCell, { ...props, imageInput });
+      }
+      function UserMessageSeat({ useImageInputEvents, ...props }) {
+        const data = props.node.data;
+        return useImageInputEvents && Array.isArray(data?.content) && data.content.some((block) => block?.type === "image") && Number.isInteger(data.seq) ? (0, import_react145.createElement)(ImageInputUserMessageCell, { ...props, useImageInputEvents }) : (0, import_react145.createElement)(UserMessageCell, props);
+      }
       const inject2 = (sessionId) => {
         const imageInputEvents = ctx.sessions.binding(sessionId)?.eventSource;
         return imageInputEvents === void 0 ? face() : { actions, hooks: { ...face().hooks, imageInputEvents } };
       };
-      const offs = ["user", "steering"].map((key) => shadow("conversation.chat.node", { key, priority: BOT_PRIORITY, locale: "chat", inject: inject2 }, UserMessageCell));
+      const offs = ["user", "steering"].map((key) => shadow("conversation.chat.node", { key, priority: BOT_PRIORITY, locale: "chat", inject: inject2 }, UserMessageSeat));
       return () => {
         for (const off of offs) off();
       };

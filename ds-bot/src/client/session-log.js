@@ -10,6 +10,7 @@
 // chunk after it. A log is a value: applying a frame returns a new one and leaves the old
 // one reading as it did.
 import { assembleAssistantStream } from '@deepseek-ai/dsh-llm/assistant-stream'
+export { imageInputResults } from '../shared/image-input.js'
 
 /** @returns {SessionLog} a log that holds nothing yet */
 export const emptyLog = () => ({ header: null, cursor: -1, events: [], hasMore: false, projections: null, projectionsCursor: null, writing: null, streamRevision: null, revision: 0 })

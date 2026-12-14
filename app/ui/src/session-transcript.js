@@ -4,9 +4,8 @@
 // (preparing -> start -> result, keeping DSH's ToolCallBlock & PartialArguments contracts),
 // compaction checkpoints, Bot/schedule events, and failed turns.
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
-import { imageInputResults } from '../../../ds-bot/src/shared/image-input.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { transcriptOf, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
+import { imageInputResults, transcriptOf, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { contentText, isHiddenTurn, reminderPrompts, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
 import { turnActivity, turnReasoning } from '../../../ds-bot/src/client/turn-reasoning.js'
 import { contentParts, viaOf } from '../../../ds-bot/src/client/user-message.js'
