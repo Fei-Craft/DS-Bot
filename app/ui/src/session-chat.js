@@ -22,7 +22,7 @@ import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks, toolArgs } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
@@ -1280,11 +1280,7 @@ function hasBotToolInTree(block, visibleOnly = false, rooms = null) {
       if (!SETTLED_ONLY_BOT_TOOLS.has(name)) return true
       if (cur.kind === 'tool-result') {
         if (name !== 'read_group_chat' || !Array.isArray(rooms)) return true
-        const raw = cur.arguments ?? cur.call?.arguments
-        let group = raw && typeof raw === 'object' ? raw.group : undefined
-        if (group === undefined && typeof raw === 'string') {
-          try { group = JSON.parse(raw)?.group } catch { group = undefined }
-        }
+        const group = toolArgs(cur).text('group')
         if (typeof group === 'string' && rooms.some(r => r?.name === group)) return true
       }
     }

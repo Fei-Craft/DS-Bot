@@ -1137,8 +1137,8 @@ test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past l
     prefs: { showThinking: false },
     bots: [bot],
     byId: { 'b-long': bot },
-    rooms: [],
-    roomsById: {},
+    rooms: [{ id: 'r-existing', name: 'ExistingGroup' }],
+    roomsById: { 'r-existing': { id: 'r-existing', name: 'ExistingGroup' } },
     questions: {},
     exchangeTurns: {},
   }
@@ -1174,6 +1174,39 @@ test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past l
     assert.ok(renderedText.includes('Run full diagnosis'), 'recovered opening user message past 500+ invisible tool events and running read_group_chat')
   } finally {
     inst.unmount()
+    sse.reset()
+  }
+
+  // Verify the converse: a settled `read_group_chat` targeting an EXISTING group in `roster.rooms`
+  // renders visibly, so transcript is NOT treated as empty and regular PAGE_SIZE (40) is used if paging occurs.
+  sse.reset()
+  defaultField = makeField({ scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 })
+  const existingCalls = []
+  sandbox.__testCall = async (endpoint, body) => {
+    existingCalls.push({ endpoint, ...plain(body) })
+    return { records: [], hasMore: false }
+  }
+  const instExisting = mount({ sessionId: 'b-long', team })
+  try {
+    instExisting.render()
+    await tick()
+    sse.get('b-long').push('frame', {
+      type: 'snapshot',
+      header: { id: 'b-long' },
+      cursor: 12,
+      hasMore: true,
+      records: [
+        { type: 'event', event: { seq: 10, time: 100, type: 'assistant/message', data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'rgc-existing', name: 'read_group_chat', arguments: { group: 'ExistingGroup' } }] } } } },
+        { type: 'event', event: { seq: 11, time: 101, type: 'tool/call', data: { turn: 1, step: 1, callId: 'rgc-existing', name: 'read_group_chat', arguments: { group: 'ExistingGroup' } } } },
+        { type: 'event', event: { seq: 12, time: 102, type: 'tool/result', data: { turn: 1, step: 1, callId: 'rgc-existing', name: 'read_group_chat', message: { source: { callId: 'rgc-existing' }, content: [{ type: 'text', text: 'ok' }] } } } },
+      ],
+    })
+    await tick()
+    instExisting.render()
+    await tick()
+    assert.equal(existingCalls.length, 0, 'settled read_group_chat for an existing group counts as visible and does not trigger empty auto-fill')
+  } finally {
+    instExisting.unmount()
     sse.reset()
   }
 })
@@ -1345,11 +1378,30 @@ test('group chat surfaces Retry control if a full refresh fails while the transc
   }
 })
 
-test('group chat preserves backfill progress across identical empty-tail refreshes and yields queued reloads when empty', async () => {
+test('group chat preserves backfill progress across identical empty-tail refreshes, preserves recovered history on reconnect, and yields/cancels queued reloads via timer', async () => {
   defaultField = makeField()
   const calls = []
   let releaseFirstRefresh = null
   let mode = 'identical-tail'
+  const origSetTimeout = sandbox.setTimeout
+  const origClearTimeout = sandbox.clearTimeout
+  let nextTimerId = 1
+  const timers = new Map()
+  const clearedIds = []
+  sandbox.setTimeout = (fn, ms) => {
+    const id = nextTimerId++
+    timers.set(id, { fn, ms })
+    return id
+  }
+  sandbox.clearTimeout = (id) => {
+    if (timers.delete(id)) clearedIds.push(id)
+  }
+  const yieldTimerCount = () => [...timers.values()].filter(e => e.ms === 0).length
+  const flushYieldTimers = () => {
+    const entries = [...timers.entries()].filter(([, e]) => e.ms === 0)
+    for (const [id] of entries) timers.delete(id)
+    for (const [, entry] of entries) entry.fn()
+  }
   sandbox.__testCall = async (_endpoint, body) => {
     calls.push(plain(body))
     if (mode === 'identical-tail') {
@@ -1366,6 +1418,21 @@ test('group chat preserves backfill progress across identical empty-tail refresh
         roomId: 'r1',
         items: [],
         cursor: { part: 0, beforeSeq: next },
+      }
+    }
+    if (mode === 'recovered-then-same-empty-tail') {
+      if (!body.cursor) {
+        return {
+          roomId: 'r1',
+          tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 150, roomSeq: 1, openCounts: {} },
+          items: [],
+          cursor: { part: 0, beforeSeq: 150 },
+        }
+      }
+      return {
+        roomId: 'r1',
+        items: [{ id: '140', sessionId: 'r1', kind: 'user', text: 'Already recovered message', time: 140 }],
+        cursor: null,
       }
     }
     if (mode === 'storm-yield') {
@@ -1393,6 +1460,26 @@ test('group chat preserves backfill progress across identical empty-tail refresh
         cursor: null,
       }
     }
+    if (mode === 'cancel-on-unmount') {
+      if (!body.cursor) {
+        if (!releaseFirstRefresh) {
+          await new Promise((resolve) => { releaseFirstRefresh = resolve })
+          return {
+            roomId: 'r1',
+            tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 300, roomSeq: 3, openCounts: {} },
+            items: [],
+            cursor: { part: 0, beforeSeq: 300 },
+          }
+        }
+        return {
+          roomId: 'r1',
+          tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 300, roomSeq: 3, openCounts: {} },
+          items: [],
+          cursor: { part: 0, beforeSeq: 300 },
+        }
+      }
+      return { roomId: 'r1', items: [], cursor: null }
+    }
     return { roomId: 'r1', items: [], cursor: null }
   }
   const { team, emit } = makeRoomTeam()
@@ -1414,19 +1501,74 @@ test('group chat preserves backfill progress across identical empty-tail refresh
     inst.render()
     assert.equal(calls.length, callsAfterExhaust + 1, 'identical empty tail refresh must not trigger a fresh 8-page rescan')
 
-    // 3. New tail (200) arrives during a continuous event storm: another room event queues a reload while the first
-    //    refresh is in flight. Because the view is still empty with a cursor, the refresh yields so auto-fill runs!
+    // 3. New empty tail (150) recovers a message and reaches cursor=null; a subsequent reconnect returning the SAME
+    //    empty tail (150) must PRESERVE the recovered message instead of wiping it to blank.
+    mode = 'recovered-then-same-empty-tail'
+    emit('hello', { resumed: false })
+    await tick()
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Already recovered message'])
+    const callsBeforeSameTailReconnect = calls.length
+    emit('hello', { resumed: false })
+    await tick()
+    tree = inst.render()
+    assert.equal(calls.length, callsBeforeSameTailReconnect + 1, 'reconnect issued one full refresh')
+    assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Already recovered message'], 'same empty-tail reconnect preserves already-recovered history')
+
+    // 4. New tail (200) arrives during a continuous event storm: another room event queues a reload while the first
+    //    refresh is in flight. Verify auto-fill claims the request slot BEFORE the yielded timer fires, AND the
+    //    queued room refresh runs immediately after auto-fill (clearing the pending timer).
     mode = 'storm-yield'
+    const stormStart = calls.length
     emit('hello', { resumed: false })
     await tick()
     emit('room', { roomId: 'r1' }) // queues reload while first refresh is in flight
     releaseFirstRefresh?.()
     await tick()
+    assert.equal(yieldTimerCount(), 1, 'yielded reload scheduled via setTimeout(fn, 0) when empty view has cursor')
     inst.render()
     await tick()
-    const tree = inst.render()
+    const stormCalls = calls.slice(stormStart)
+    assert.equal(stormCalls[1]?.cursor?.beforeSeq, 200, 'auto-fill claimed the request slot immediately after yielded refresh')
+    assert.equal(stormCalls[2]?.cursor, undefined, 'queued room refresh executed immediately after auto-fill settled')
+    assert.equal(yieldTimerCount(), 0, 'pending yielded timer was cleared once queued refresh ran')
+    tree = inst.render()
     assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Recovered during room event storm'])
+
+    // 5. When auto-fill does not claim the slot before the timer fires, flushing the yielded timer delivers the queued refresh.
+    mode = 'cancel-on-unmount'
+    releaseFirstRefresh = null
+    emit('hello', { resumed: false })
+    await tick()
+    emit('room', { roomId: 'r1' })
+    releaseFirstRefresh?.()
+    await tick()
+    assert.equal(yieldTimerCount(), 1, 'yielded timer scheduled before render')
+    const callsBeforeTimerFlush = calls.length
+    flushYieldTimers()
+    await tick()
+    assert.equal(calls.length, callsBeforeTimerFlush + 1, 'flushing yielded timer directly executes queued room refresh')
+
+    // 6. Unmounting while a yielded reload timer is pending cancels the timer so stale reloads never fire.
+    releaseFirstRefresh = null
+    emit('hello', { resumed: false })
+    await tick()
+    emit('room', { roomId: 'r1' })
+    releaseFirstRefresh?.()
+    await tick()
+    assert.equal(yieldTimerCount(), 1, 'yielded timer pending before unmount')
+    const callsBeforeUnmount = calls.length
+    inst.unmount()
+    assert.equal(yieldTimerCount(), 0, 'unmount cleared pending yielded reload timer')
+    assert.ok(clearedIds.length >= 1, 'clearTimeout was called for pending yielded timer')
+    flushYieldTimers()
+    await tick()
+    assert.equal(calls.length, callsBeforeUnmount, 'no stale reload fired after unmount')
   } finally {
     inst.unmount()
+    sandbox.setTimeout = origSetTimeout
+    sandbox.clearTimeout = origClearTimeout
   }
 })

@@ -390,26 +390,26 @@ function reduceLatestRoomView(current, { pageSessionId, pagePartSessionId, pageI
     }
     return current.loading ? { ...current, loading: false } : current
   }
-  const nextTailKey = roomCursorKey(pageCursor ?? null)
+  const nextCursor = pageCursor ?? null
+  const nextTailKey = nextCursor !== null ? `${pagePartSessionId ?? ''}|${roomCursorKey(nextCursor)}` : null
   const prevTailKey = current.tailCursorKey ?? null
+  if (refresh && current.sessionId === pageSessionId && pageItems.length === 0 && nextCursor !== null && nextTailKey === prevTailKey) {
+    return current.loading || current.failed || current.refreshFailed || current.partSessionId !== pagePartSessionId
+      ? { ...current, partSessionId: pagePartSessionId, loading: false, failed: false, refreshFailed: false }
+      : current
+  }
   if (refresh && current.sessionId === pageSessionId && current.items.length > 0) {
     const merged = mergeLatestPage(current.items, current.cursor, pageItems, pageCursor)
-    const nextCursor = merged.cursor ?? null
-    const cursorChanged = roomCursorKey(nextCursor) !== roomCursorKey(current.cursor)
+    const mergedCursor = merged.cursor ?? null
+    const cursorChanged = roomCursorKey(mergedCursor) !== roomCursorKey(current.cursor)
     const tailMoved = nextTailKey !== prevTailKey
     const windowReset = tailMoved && (
-      (merged.items.length === 0 && nextCursor !== null)
+      (merged.items.length === 0 && mergedCursor !== null)
       || (merged.items.length > 0 && cursorChanged && !sameRoomItemIdentity(merged.items[0], current.items[0]))
     )
     const nextEpoch = windowReset ? curEpoch + 1 : curEpoch
-    if (merged.items === current.items && nextCursor === (current.cursor ?? null) && current.partSessionId === pagePartSessionId && nextTailKey === prevTailKey && nextEpoch === curEpoch && !current.loading && !current.failed) return current
-    return { ...current, partSessionId: pagePartSessionId, items: merged.items, cursor: nextCursor, tailCursorKey: nextTailKey, windowEpoch: nextEpoch, loading: false, failed: false, refreshFailed: false }
-  }
-  const nextCursor = pageCursor ?? null
-  if (refresh && current.sessionId === pageSessionId && pageItems.length === 0 && nextCursor !== null && nextTailKey === prevTailKey) {
-    return current.loading || current.failed || current.partSessionId !== pagePartSessionId
-      ? { ...current, partSessionId: pagePartSessionId, loading: false, failed: false, refreshFailed: false }
-      : current
+    if (merged.items === current.items && mergedCursor === (current.cursor ?? null) && current.partSessionId === pagePartSessionId && nextTailKey === prevTailKey && nextEpoch === curEpoch && !current.loading && !current.failed) return current
+    return { ...current, partSessionId: pagePartSessionId, items: merged.items, cursor: mergedCursor, tailCursorKey: nextTailKey, windowEpoch: nextEpoch, loading: false, failed: false, refreshFailed: false }
   }
   const baseEpoch = current.sessionId === pageSessionId ? curEpoch : 0
   const resetOnEmptyRefresh = refresh && current.sessionId === pageSessionId && pageItems.length === 0 && nextCursor !== null && nextTailKey !== prevTailKey
@@ -560,6 +560,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
       if (gen.current === myGen) {
         busy.current = false
         const runQueuedReload = () => {
+          if (reloadYieldTimer.current) { clearTimeout(reloadYieldTimer.current); reloadYieldTimer.current = 0 }
           const forceFull = reloadFullQueued.current
           reloadQueued.current = false
           reloadFullQueued.current = false

@@ -1,28 +1,31 @@
 // Desktop-only lazy wrappers for attachment/image rows split out of session-chat.js.
-import { createElement as h, Suspense } from 'react'
-import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
+import { createChunkLoader } from '../retryable-lazy.js'
+import { createCompactLazy } from './compact-lazy.js'
 
-const loadSessionAttachments = createChunkLoader(
-  () => import('../session-attachments.js'),
-  /\/session-attachments(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-)
+const loadChunk = () => import('../session-attachments.js')
+const CHUNK_PATTERN = /\/session-attachments(?:-[^/?#]+)?\.js(?:$|[?#])/i
 
-const LazyUserAttachments = createRetryableLazy(loadSessionAttachments, m => m.UserAttachments)
-const LazyAssistantImages = createRetryableLazy(loadSessionAttachments, m => m.AssistantImages)
+export const UserAttachments = createCompactLazy({
+  name: 'UserAttachments',
+  load: loadChunk,
+  chunkPattern: CHUNK_PATTERN,
+  pick: m => m.UserAttachments,
+  shouldRender: props => Array.isArray(props?.attachments) && props.attachments.length > 0,
+})
 
-export function UserAttachments(props) {
-  if (!props?.attachments || props.attachments.length === 0) return null
-  return h(Suspense, { fallback: null }, h(LazyUserAttachments, props))
-}
+export const AssistantImages = createCompactLazy({
+  name: 'AssistantImages',
+  load: loadChunk,
+  chunkPattern: CHUNK_PATTERN,
+  pick: m => m.AssistantImages,
+  shouldRender: props => Array.isArray(props?.images) && props.images.length > 0,
+})
 
-export function AssistantImages(props) {
-  if (!Array.isArray(props?.images) || props.images.length === 0) return null
-  return h(Suspense, { fallback: null }, h(LazyAssistantImages, props))
-}
+const loadAttachmentModule = createChunkLoader(loadChunk, CHUNK_PATTERN)
 
 export function loadAttachmentImage(...args) {
-  return loadSessionAttachments(0)
-    .catch(() => loadSessionAttachments(1))
+  return loadAttachmentModule(0)
+    .catch(() => loadAttachmentModule(1))
     .then(mod => mod.loadAttachmentImage(...args))
     .catch(() => null)
 }
