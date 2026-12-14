@@ -388,6 +388,7 @@ test('Screenshot is only in native composer menus and sends as an ordinary image
   screenshotItem(open(bot)).props.onClick()
   await tick()
   const tree = bot.render()
+  assert.doesNotMatch(textOf(tree), /record your screen in macOS System Settings/)
   assert.equal(all(tree, n => n.props?.className === 'dsb-attach-thumb')[0].props['data-status'], 'ready')
   assert.deepEqual(staged, [{ mime: 'image/png', bytes: 'iVBORw==', name: 'screenshot.png' }])
   all(tree, n => n.props?.className === 'dsb-send')[0].props.onClick()
@@ -403,6 +404,21 @@ test('Screenshot is only in native composer menus and sends as an ordinary image
   finish({ status: 'captured', png: new Uint8Array([137, 80, 78, 71]) })
   await tick()
   assert.equal(staged.length, 1, 'capture must not be added to a different chat')
+
+  const locked = mount(Composer, props)
+  screenshotItem(open(locked)).props.onClick()
+  locked.render({ ...props, disabled: true })
+  finish({ status: 'permission' })
+  await tick()
+  assert.doesNotMatch(textOf(locked.render()), /record your screen in macOS System Settings/)
+
+  const rolling = mount(Composer, props)
+  screenshotItem(open(rolling)).props.onClick()
+  roster.byId.b2.sessionId = 'b2-new-part'
+  rolling.render({ ...props, sessionId: 'b2-new-part' })
+  finish({ status: 'captured', png: new Uint8Array([137, 80, 78, 71]) })
+  await tick()
+  assert.equal(staged.length, 2, 'capture must survive a new part of the same Bot chat')
 })
 
 test('W6 PR C: mid-upload send failure restores retryable attachment (never stuck uploading), remove/switch aborts upload, and stale @file response is ignored across session switch', async () => {

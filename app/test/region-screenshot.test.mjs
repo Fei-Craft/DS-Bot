@@ -46,3 +46,26 @@ test('region screenshot distinguishes cancellation, native failure and permissio
   assert.deepEqual(await capture(), { status: 'failed' })
   await assert.rejects(stat(folder), { code: 'ENOENT' })
 })
+
+test('region screenshot honors stderr on exit zero without a PNG', async () => {
+  let access = 'denied'
+  let stderr = 'screencapture: could not create image from rect'
+  const capture = createRegionScreenshot(() => access, async () => ({ stderr }))
+
+  assert.deepEqual(await capture(), { status: 'permission' })
+  access = 'granted'
+  assert.deepEqual(await capture(), { status: 'failed' })
+  stderr = 'screencapture: user cancelled'
+  assert.deepEqual(await capture(), { status: 'cancelled' })
+})
+
+test('region screenshot checks screen access before treating silent exit one as cancellation', async () => {
+  let access = 'denied'
+  const capture = createRegionScreenshot(() => access, async () => { throw { code: 1, stderr: ' ' } })
+
+  assert.deepEqual(await capture(), { status: 'permission' })
+  access = 'restricted'
+  assert.deepEqual(await capture(), { status: 'permission' })
+  access = 'granted'
+  assert.deepEqual(await capture(), { status: 'cancelled' })
+})

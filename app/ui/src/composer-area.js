@@ -714,6 +714,8 @@ export const Composer = memo(function Composer({
   }, [])
   const draftScopeIdRef = useRef(draftScopeId)
   draftScopeIdRef.current = draftScopeId
+  const disabledRef = useRef(disabled)
+  disabledRef.current = disabled
   const chatKeyRef = useRef(chatKey)
   chatKeyRef.current = chatKey
   const sessionIdRef = useRef(sessionId)
@@ -1366,7 +1368,7 @@ export const Composer = memo(function Composer({
   addFilesLatestRef.current = addFiles
   const captureRegion = typeof window === 'undefined' ? undefined : window.dsBotApp?.captureRegionScreenshot
   const screenshot = !disabled && typeof captureRegion === 'function' ? async () => {
-    const isCurrent = () => mountedRef.current && chatKeyRef.current === chatKey && sessionIdRef.current === sessionId
+    const isCurrent = () => mountedRef.current && !disabledRef.current && chatKeyRef.current === chatKey
     try {
       const result = await captureRegion()
       if (!isCurrent() || result?.status === 'cancelled') return
@@ -1375,6 +1377,7 @@ export const Composer = memo(function Composer({
         return
       }
       if (result?.status !== 'captured') throw new Error('Screenshot capture failed')
+      setError(null)
       addFilesLatestRef.current([new File([result.png], 'screenshot.png', { type: 'image/png' })])
       field.current?.focus?.({ preventScroll: true })
     } catch {
