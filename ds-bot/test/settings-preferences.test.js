@@ -294,3 +294,17 @@ test('the preference schema is rehydrated through useMemo keyed on the described
   assert.match(source, /useMemo\(\(\) => wire === undefined \? undefined : preferences\.schema\.rehydrate\(wire\), \[preferences\.schema, wire\]\)/)
   assert.doesNotMatch(source, /return entry \? preferences\.schema\.rehydrate/)
 })
+
+test('PermissionPreference disables RiskConfirmation while the permission form is still loading', () => {
+  const prefs = preferences({}, {}, { status: 'loading', writable: true })
+  hookValues[3] = { value: 'danger-full-access', resolve() {}, reject() {} }
+  hookValues[4] = true
+  try {
+    const result = rows('permission', prefs)
+    const risk = result.props.children[2]
+    assert.equal(risk.props.open, true)
+    assert.equal(risk.props.disabled, true, 'confirm dialog must stay disabled while permission form is not ready')
+  } finally {
+    hookValues.length = 0
+  }
+})

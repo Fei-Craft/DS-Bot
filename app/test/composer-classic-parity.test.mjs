@@ -545,6 +545,7 @@ test('Classic / menu loads commands lazily, toggles /plan off when active, avoid
       },
     },
   })
+
   const inst = mount(mod.Chat, { sessionId: 'classic-1', team })
   try {
     let tree = inst.render()
@@ -706,6 +707,7 @@ test('Classic drafts persist across switching Classic sessions and switching Cla
   mod.forgetKeptFiles()
   mod.clearFailedSends()
   const team = makeTeam()
+
   const inst = mount(mod.Chat, { sessionId: 'classic-1', team })
   try {
     let tree = inst.render()
@@ -1386,5 +1388,90 @@ test('remounted composer re-keys direct-restored failed attachments and guards e
     assert.deepEqual(plain(sentBatches[1].images), ['img-1-first.png', 'img-2-second.png'])
   } finally {
     inst2.unmount()
+  }
+})
+
+test('ClassicPermissionMenu keeps confirmed Full access when an earlier sessionControls fetch resolves late', async () => {
+  const mkControls = preset => ({
+    sessionId: 'classic-1',
+    model: { ref: 'deepseek/deepseek-reasoner', effort: 'medium', reasoning: { effort: ['low', 'medium', 'high'] } },
+    permission: {
+      current: preset,
+      defaultPreset: 'workspace-write',
+      options: [
+        { value: 'read-only', name: 'Read only', description: 'Inspect only' },
+        { value: 'workspace-write', name: 'Workspace', description: 'Edit workspace' },
+        { value: 'danger-full-access', name: 'Full access', description: 'No approval prompts' },
+      ],
+    },
+    plan: { active: false, pending: false, available: true },
+    queue: [],
+    questions: [],
+  })
+
+  let controlsFetchCount = 0
+  let resolveStaleFetch
+  const staleFetch = new Promise((resolve) => { resolveStaleFetch = resolve })
+  const permCalls = []
+  const team = makeTeam({
+    actions: {
+      sessionControls: async () => {
+        controlsFetchCount += 1
+        if (controlsFetchCount === 1) return mkControls('workspace-write')
+        return staleFetch
+      },
+      setSessionPermission: async (_sid, preset) => {
+        permCalls.push(preset)
+        return mkControls(preset)
+      },
+    },
+  })
+
+  team.chat = team.feed
+
+  const inst = mount(mod.Chat, { sessionId: 'classic-1', team })
+  try {
+    let tree = inst.render()
+    await tick()
+    tree = inst.render()
+
+    // Trigger an in-flight background controls refresh (as emitted by feed `live` events).
+    team.feed.emit('live', {})
+    await tick()
+    assert.equal(controlsFetchCount, 2)
+
+    // User opens Permission menu, selects Full access, checks risk acknowledgment, and confirms.
+    const permBtn = () => all(tree, n => n.type === 'button' && /\bdsb-perm-btn\b/.test(n.props?.className ?? ''))[0]
+    assert.ok(permBtn())
+    permBtn().props.onClick()
+    tree = inst.render()
+    const fullOpt = all(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Full access'))[0]
+    assert.ok(fullOpt)
+    fullOpt.props.onClick()
+    tree = inst.render()
+    const ackBox = all(tree, n => n.type === 'input' && n.props?.type === 'checkbox')[0]
+    assert.ok(ackBox)
+    ackBox.props.onChange({ target: { checked: true } })
+    tree = inst.render()
+    const switchBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Switch preset')[0]
+    assert.ok(switchBtn)
+    switchBtn.props.onClick()
+    await tick()
+    await tick()
+    tree = inst.render()
+
+    assert.deepEqual(permCalls, ['danger-full-access'])
+    assert.equal(permBtn().props['data-danger'], '', 'confirmed Full access applies immediately')
+
+    // Now the older in-flight sessionControls fetch resolves with stale workspace-write.
+    resolveStaleFetch(mkControls('workspace-write'))
+    await tick()
+    await tick()
+    tree = inst.render()
+
+    assert.equal(permBtn().props['data-danger'], '', 'late sessionControls response must not revert confirmed Full access')
+    assert.match(textOf(permBtn()), /Full access/)
+  } finally {
+    inst.unmount()
   }
 })

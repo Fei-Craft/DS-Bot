@@ -719,6 +719,8 @@ export function install(rt) {
       // Plugin runtime summary (active slots, restart status, installed count) updates
       // asynchronously as slots reconcile, so it rides on live().
       plugins: rt.pluginsSummary?.() ?? null,
+      // Default permission catalog changes via engine settings without bumping state.revision.
+      permissions: rt.permissionCatalog?.() ?? null,
       // Whether DSH's speech-to-text controller (Voice Input plugin) is active on this host.
       speech: Boolean(ctx.get?.('speechController')),
       // Pending DSH user-questions & plan-review requests (Classic sessions & own-window fallback).

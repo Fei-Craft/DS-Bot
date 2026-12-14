@@ -2936,3 +2936,136 @@ test('PluginsSettingsPage onlyWindowPlugins mode skips RPCs, hides when empty, r
   assert.equal(findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'shell')[0].props['aria-expanded'], true)
   assert.equal(findAll(diagTree, n => n.type === 'button' && n.props?.['data-builtin-config'] === 'agent-loop')[0].props['aria-expanded'], true)
 })
+
+test('DefaultPermissionPresetItem keeps confirmed Full access across late initial load and surfaces bot/stale conflict errors', async () => {
+  const mkPermissionSnap = (preset, rev) => ({
+    available: true,
+    writable: true,
+    documentPath: '/tmp/profile.yaml',
+    namespaces: [{
+      ns: 'permission',
+      autoGenerate: true,
+      revision: rev,
+      value: { defaultPreset: preset },
+      base: { defaultPreset: 'workspace-write' },
+      user: preset !== 'workspace-write' ? { defaultPreset: preset } : {},
+      secrets: [],
+      schema: { type: 'object', dict: { defaultPreset: { type: 'string' } } },
+    }],
+  })
+
+  // 1) Stale mount load resolving after a confirmed Full access write must not revert UI or cache.
+  let listCount = 0
+  let resolveSlowList
+  const slowList = new Promise((resolve) => { resolveSlowList = resolve })
+  const callsA = []
+  const { mod: modA } = loadMod(async (endpoint, payload) => {
+    callsA.push([endpoint, payload])
+    if (endpoint === 'engine-settings-list') {
+      listCount += 1
+      if (listCount === 1) return mkPermissionSnap('workspace-write', 1)
+      return slowList
+    }
+    if (endpoint === 'engine-settings-mutate' && payload.ns === 'permission') {
+      return mkPermissionSnap('danger-full-access', 2).namespaces[0]
+    }
+    return {}
+  })
+
+  // Warm engineCaches.settings at rev 1 (workspace-write), then remount so the second mount starts slowList.
+  const warm = createHarness(modA.DefaultPermissionPresetItem, { readOnly: false })
+  warm.render({ readOnly: false })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  warm.render({ readOnly: false })
+
+  const permA = createHarness(modA.DefaultPermissionPresetItem, { readOnly: false })
+  let treeA = permA.render({ readOnly: false })
+  const pickA = (label) => {
+    const trigger = findAll(treeA, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]
+    assert.ok(trigger)
+    if (trigger.props.ref) {
+      trigger.props.ref.current = { getBoundingClientRect: () => ({ left: 400, right: 620, top: 180, bottom: 212, width: 220, height: 32 }), focus() {} }
+    }
+    trigger.props.onClick({ detail: 1 })
+    treeA = permA.render({ readOnly: false })
+    treeA = permA.render({ readOnly: false })
+    const opt = findAll(treeA, n => n.props?.role === 'option' && textOf(n) === label)[0]
+    assert.ok(opt)
+    opt.props.onClick()
+    treeA = permA.render({ readOnly: false })
+  }
+  pickA('Full access')
+  const confirmA = findAll(treeA, n => n.type === 'button' && textOf(n) === 'Confirm')[0]
+  assert.ok(confirmA)
+  await confirmA.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 15))
+  treeA = permA.render({ readOnly: false })
+  assert.equal(findAll(treeA, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]?.props?.['data-danger'], '')
+
+  // Now the earlier in-flight mount load resolves with stale rev 1 (workspace-write).
+  resolveSlowList(mkPermissionSnap('workspace-write', 1))
+  await new Promise(resolve => setTimeout(resolve, 15))
+  treeA = permA.render({ readOnly: false })
+  const triggerAfterSlowLoad = findAll(treeA, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]
+  assert.equal(triggerAfterSlowLoad?.props?.['data-danger'], '', 'late initial load must not revert confirmed Full access back to Workspace')
+
+  // 2) bot/stale conflict refreshes revision without erasing the visible error message, and next Confirm succeeds.
+  let serverRev = 2
+  let serverPreset = 'workspace-write'
+  let staleListCount = 0
+  const mutateRevs = []
+  const { mod: modB } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-settings-list') {
+      staleListCount += 1
+      // First load seeds stale rev 1 before another writer bumped the server to rev 2.
+      return staleListCount === 1 ? mkPermissionSnap('workspace-write', 1) : mkPermissionSnap(serverPreset, serverRev)
+    }
+    if (endpoint === 'engine-settings-mutate' && payload.ns === 'permission') {
+      mutateRevs.push(payload.expectedRevision)
+      if (payload.expectedRevision !== serverRev) {
+        throw Object.assign(new Error('Settings changed elsewhere; reload and try again'), { code: 'bot/stale' })
+      }
+      serverRev += 1
+      serverPreset = payload.ops[0].value
+      return mkPermissionSnap(serverPreset, serverRev).namespaces[0]
+    }
+    return {}
+  })
+
+  const permB = createHarness(modB.DefaultPermissionPresetItem, { readOnly: false })
+  permB.render({ readOnly: false })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  let treeB = permB.render({ readOnly: false })
+  const pickB = (label) => {
+    const trigger = findAll(treeB, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]
+    assert.ok(trigger)
+    if (trigger.props.ref) {
+      trigger.props.ref.current = { getBoundingClientRect: () => ({ left: 400, right: 620, top: 180, bottom: 212, width: 220, height: 32 }), focus() {} }
+    }
+    trigger.props.onClick({ detail: 1 })
+    treeB = permB.render({ readOnly: false })
+    treeB = permB.render({ readOnly: false })
+    const opt = findAll(treeB, n => n.props?.role === 'option' && textOf(n) === label)[0]
+    assert.ok(opt)
+    opt.props.onClick()
+    treeB = permB.render({ readOnly: false })
+  }
+
+  pickB('Full access')
+  await findAll(treeB, n => n.type === 'button' && textOf(n) === 'Confirm')[0].props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  treeB = permB.render({ readOnly: false })
+  const errEl = findAll(treeB, n => n.props?.className === 'dsb-engine-field-err' && n.props?.role === 'alert')[0]
+  assert.ok(errEl, 'bot/stale conflict must keep an inline alert visible instead of erasing it during reload')
+  assert.match(textOf(errEl), /Settings changed elsewhere/i)
+
+  // Now revision was refreshed to 2; confirming Full access succeeds and clears the alert.
+  pickB('Full access')
+  await findAll(treeB, n => n.type === 'button' && textOf(n) === 'Confirm')[0].props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  treeB = permB.render({ readOnly: false })
+  assert.deepEqual(mutateRevs, [1, 2])
+  assert.equal(serverPreset, 'danger-full-access')
+  assert.equal(findAll(treeB, n => n.props?.className === 'dsb-engine-field-err').length, 0)
+  assert.equal(findAll(treeB, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]?.props?.['data-danger'], '')
+})

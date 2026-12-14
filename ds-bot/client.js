@@ -32750,6 +32750,7 @@ var LIVE_ROSTER_FIELDS = [
   { key: "apiVia", mode: "json", fallback: {} },
   { key: "memoryReviews", mode: "json", fallback: {} },
   { key: "plugins", mode: "json", fallback: null },
+  { key: "permissions", mode: "json", fallback: null },
   { key: "inbox", mode: "json", fallback: null },
   { key: "botTails", mode: "json", fallback: {} },
   { key: "speech", mode: "boolean", fallback: false },
@@ -43792,7 +43793,8 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-part+.bt-set-part{margin-top:12px;padding-top:32px;border-top:1px solid var(--bt-line)}
 .bt-part-head{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:0 4px;font-size:16px;line-height:22px;font-weight:650;letter-spacing:-.015em;color:var(--bt-ink)}
 .bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-set-section:first-child>.bt-la-sec-head>h3,.bt-set-part+.bt-set-part[data-own-head]>.bt-la-sec-head:first-child>h3{font-size:16px;line-height:22px;font-weight:650;letter-spacing:-.015em;color:var(--bt-ink)}
-.bt-set-error-pin{position:sticky;top:0;z-index:2;margin:-20px 0 -16px;padding:10px 4px;background:var(--bt-main);box-shadow:0 .5px 0 var(--bt-line)}
+.bt-set-error-pin{position:sticky;top:0;z-index:2;margin:-4px 0 -16px;padding:10px 4px;background:var(--bt-main);box-shadow:0 .5px 0 var(--bt-line)}
+:is(.bt-settings-parts,.bt-drawer-body)>.bt-set-error-pin{margin-top:-20px}
 .bt-main-bots{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px}
 .bt-main-pill{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:4px 11px 4px 6px;border-radius:999px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;box-sizing:border-box;transition:background-color .18s cubic-bezier(.22,1,.36,1),border-color .18s cubic-bezier(.22,1,.36,1),color .18s cubic-bezier(.22,1,.36,1),box-shadow .18s cubic-bezier(.22,1,.36,1),transform .14s cubic-bezier(.22,1,.36,1)}
 .bt-main-pill:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
@@ -84368,7 +84370,7 @@ function PermissionPreference({ preferences }) {
       confirmLabel: tr3("confirm.enable"),
       acknowledged,
       onAcknowledgedChange: setAcknowledged,
-      disabled: !snapshot.writable,
+      disabled: snapshot.status !== "ready" || !snapshot.writable,
       onCancel: () => {
         confirmation?.resolve();
         setConfirmation(null);
@@ -104674,7 +104676,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   if (shown === "usage" && !usageOpened) setUsageOpened(true);
   const errorLine = error ? (0, import_react104.createElement)(
     "div",
-    { className: domainPages ? "bt-error bt-set-error-pin" : "bt-error", role: "alert", style: domainPages ? void 0 : { padding: 0 } },
+    { className: "bt-error bt-set-error-pin", role: "alert" },
     (0, import_react104.createElement)("span", null, error),
     paletteFailures >= 2 ? (0, import_react104.createElement)("button", {
       type: "button",
@@ -116079,7 +116081,7 @@ function PermissionRow({ bot, roster, actions, run: run2 }) {
     { className: "bt-drawer-permission" },
     (0, import_react133.createElement)("div", { className: "bt-section-title" }, t("Permissions")),
     // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
-    (0, import_react133.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
+    (0, import_react133.createElement)(PermissionPicker, { key: bot.id, catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, disabled: roster.readOnly === true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
   );
 }
 function RunStats({ bot, part, running, actions }) {
@@ -116401,7 +116403,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
     setError(failure?.message ?? String(failure));
     return false;
   });
-  const errorLine = error ? (0, import_react133.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null;
+  const errorLine = error ? (0, import_react133.createElement)("div", { className: "bt-error bt-set-error-pin", role: "alert" }, error) : null;
   if ((bot || room2) && view === "settings") {
     return [
       (0, import_react133.createElement)(

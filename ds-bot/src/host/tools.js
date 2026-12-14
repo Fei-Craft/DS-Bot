@@ -296,8 +296,9 @@ export function install(rt) {
   const botLine = (bot, self) => {
     if (!canSeeBotDetails(bot, self)) return `- ${bot.name} (${[bot.role, 'private Bot, closed to other Bots'].filter(Boolean).join(', ')})`
     const model = bot.appliedModel ?? bot.model
+    const effort = bot.effort ?? bot.appliedEffort
     const section = sectionNameOf(bot.sectionId)
-    const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
+    const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', effort ? `thinking ${effort}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
     const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
     return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}`
@@ -1457,7 +1458,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'update_bot',
-    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, extra folders, or instructions. Every Bot may change itself; only a Main Bot may change another Bot.',
+    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, extra folders, or instructions. Omit unchanged fields; do not send empty strings or empty arrays as placeholders. Every Bot may change itself; only a Main Bot may change another Bot.',
     parameters: {
       bot: { type: 'string', description: 'Current name of the Bot to change; leave out to change yourself' },
       name: { type: 'string', description: 'New name' },
@@ -1482,24 +1483,68 @@ export function install(rt) {
       if (bot.id !== caller.id && !rt.isMain(self)) return 'Only a Main Bot can change another Bot. Leave out bot to change yourself, or ask a Main Bot with delegate_work.'
       const badRole = roleProblem(args.role)
       if (badRole) return `Could not update the Bot: ${badRole} Nothing was changed.`
+      const isBlankString = value => typeof value === 'string' && value.trim() === ''
+      const hasNonEmptyString = value => typeof value === 'string' && value.trim() !== ''
+      const hasNonEmptyEdit = hasNonEmptyString(args.name)
+        || hasNonEmptyString(args.role)
+        || hasNonEmptyString(args.instructions)
+        || hasNonEmptyString(args.color)
+        || hasNonEmptyString(args.model)
+        || hasNonEmptyString(args.effort)
+        || hasNonEmptyString(args.avatar)
+        || hasNonEmptyString(args.work_dir)
+        || hasNonEmptyString(args.section)
+        || (Array.isArray(args.extra_dirs) && args.extra_dirs.length > 0)
+      const emptyRole = isBlankString(args.role)
+      const emptyInstructions = isBlankString(args.instructions)
+      const emptyAvatar = args.avatar === null || isBlankString(args.avatar)
+      const emptyEffort = args.effort === null || isBlankString(args.effort)
+      const emptyWorkDir = isBlankString(args.work_dir)
+      const emptyExtraDirs = Array.isArray(args.extra_dirs) && args.extra_dirs.length === 0
+      const emptySection = isBlankString(args.section)
+      if (hasNonEmptyEdit) {
+        const wouldClear = [
+          emptyRole && bot.role ? 'role' : '',
+          emptyInstructions && bot.instructions ? 'instructions' : '',
+          emptyAvatar && bot.avatar?.image ? 'avatar' : '',
+          emptyEffort && bot.effort !== undefined ? 'effort' : '',
+          emptyWorkDir && bot.workDir !== undefined ? 'work_dir' : '',
+          emptyExtraDirs && (bot.extraDirs?.length ?? 0) > 0 ? 'extra_dirs' : '',
+          emptySection && bot.sectionId !== undefined ? 'section' : '',
+        ].filter(Boolean)
+        if (wouldClear.length > 0) {
+          return `Could not update the Bot: empty values for ${wouldClear.join(', ')} would clear existing settings alongside other edits. Omit unchanged fields, or clear them in a separate update_bot call. Nothing was changed.`
+        }
+      }
+      const roleInput = hasNonEmptyEdit && emptyRole && !bot.role ? undefined : args.role
+      const instructionsInput = hasNonEmptyEdit && emptyInstructions && !bot.instructions ? undefined : args.instructions
+      const avatarInput = hasNonEmptyEdit && emptyAvatar && !bot.avatar?.image ? undefined : args.avatar
+      const effortInput = hasNonEmptyEdit && emptyEffort && bot.effort === undefined ? undefined : args.effort
+      const workDirInput = hasNonEmptyEdit && emptyWorkDir && bot.workDir === undefined ? undefined : args.work_dir
+      const extraDirsInput = hasNonEmptyEdit && emptyExtraDirs && (bot.extraDirs?.length ?? 0) === 0 ? undefined : args.extra_dirs
+      const sectionInput = hasNonEmptyEdit && emptySection && bot.sectionId === undefined ? undefined : args.section
       try {
-        const { name: newName, role, instructions, color, model, effort, section } = args
+        const { name: newName, color, model } = args
+        const effortBefore = bot.effort
         let image
-        if (args.avatar !== undefined) {
-          const input = typeof args.avatar === 'string' ? args.avatar.trim() : args.avatar
+        if (avatarInput !== undefined) {
+          const input = typeof avatarInput === 'string' ? avatarInput.trim() : avatarInput
           image = input === null || input === '' ? null : await readPhoto(input, exec)
         }
-        const moving = typeof args.work_dir === 'string'
-        const workDir = moving ? await rt.cleanWorkDir(args.work_dir) : undefined
+        const moving = typeof workDirInput === 'string'
+        const workDir = moving ? await rt.cleanWorkDir(workDirInput) : undefined
         if (moving && workDir !== bot.workDir) await rt.approveFolder(exec, { path: workDir, botId: bot.id, who: { en: bot.name, zh: ` ${bot.name} ` } })
-        const extraDirs = args.extra_dirs === undefined ? undefined : await rt.cleanExtraDirs(args.extra_dirs)
+        const extraDirs = extraDirsInput === undefined ? undefined : await rt.cleanExtraDirs(extraDirsInput)
         if (extraDirs !== undefined) await rt.approveExtraDirs(exec, { paths: extraDirs, before: bot.extraDirs, botId: bot.id, extra: true, who: { en: bot.name, zh: ` ${bot.name} ` } })
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
-        const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
+        const next = await rt.updateBot(bot.id, { name: newName, role: roleInput, instructions: instructionsInput, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effortInput === undefined ? {} : { effort: effortInput }), ...(sectionInput === undefined ? {} : { section: sectionInput }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
+        const effortNote = effortInput !== undefined && next.effort !== effortBefore
+          ? (next.effort ? ` Thinking level is now ${next.effort}.` : ' Thinking level returned to the model default.')
+          : ''
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
-        if (!moving) return `Updated ${next.name}.${extras}`
+        if (!moving) return `Updated ${next.name}.${effortNote}${extras}`
         const folder = workDir ?? 'the team workspace'
-        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}` : `Updated ${next.name}. It now works in ${folder}.${extras}`
+        return bot.id === caller.id ? `Updated ${next.name}.${effortNote} From your next step on, you work in ${folder}.${extras}` : `Updated ${next.name}.${effortNote} It now works in ${folder}.${extras}`
       } catch (error) {
         return `Could not update the Bot: ${error.message}`
       }

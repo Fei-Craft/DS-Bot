@@ -8,29 +8,73 @@ export const engineCaches = {
   settings: null,
 }
 
+let settingsWriteEpoch = 0
+
+function mergeNamespaceEntry(prev, next) {
+  if (!prev) return next
+  if (!next) return prev
+  if (Number.isInteger(prev.revision) && Number.isInteger(next.revision) && prev.revision > next.revision) {
+    return prev
+  }
+  return next
+}
+
+export function mergeEngineSettingsSnapshot(prev, incoming) {
+  if (!prev || !incoming) return incoming ?? prev
+  if (!Array.isArray(prev.namespaces) || !Array.isArray(incoming.namespaces)) return incoming
+  const prevByNs = new Map(prev.namespaces.map(entry => [entry?.ns, entry]))
+  return {
+    ...incoming,
+    namespaces: incoming.namespaces.map(entry => mergeNamespaceEntry(prevByNs.get(entry?.ns), entry)),
+  }
+}
+
 export function useEngineSettingsState({ active = true, readOnly = false } = {}) {
   const [settingsData, setSettingsData] = useState(() => engineCaches.settings)
   const [loading, setLoading] = useState(() => Boolean(active && !engineCaches.settings))
   const [busyKey, setBusyKey] = useState('')
   const [error, setError] = useState('')
   const mounted = useRef(true)
+  const loadSeqRef = useRef(0)
 
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
 
-  const load = useCallback(async () => {
+  const applyNamespaceUpdate = (updated) => {
+    settingsWriteEpoch += 1
+    if (engineCaches.settings) {
+      engineCaches.settings = {
+        ...engineCaches.settings,
+        namespaces: engineCaches.settings.namespaces.map(entry => (entry.ns === updated.ns ? mergeNamespaceEntry(entry, updated) : entry)),
+      }
+    }
+    if (mounted.current) {
+      setSettingsData(prev => (prev ? {
+        ...prev,
+        namespaces: prev.namespaces.map(entry => (entry.ns === updated.ns ? mergeNamespaceEntry(entry, updated) : entry)),
+      } : prev))
+    }
+  }
+
+  const load = useCallback(async ({ preserveError = false } = {}) => {
+    const seq = ++loadSeqRef.current
+    const startWriteEpoch = settingsWriteEpoch
     if (!engineCaches.settings) setLoading(true)
-    setError('')
+    if (!preserveError) setError('')
     try {
       const res = await call('engine-settings-list')
-      engineCaches.settings = res
-      if (mounted.current) setSettingsData(res)
+      if (seq !== loadSeqRef.current) return
+      const next = startWriteEpoch === settingsWriteEpoch
+        ? res
+        : mergeEngineSettingsSnapshot(engineCaches.settings, res)
+      engineCaches.settings = next
+      if (mounted.current) setSettingsData(next)
     } catch (failure) {
-      if (mounted.current) setError(hostText(failure?.message ?? String(failure)))
+      if (seq === loadSeqRef.current && mounted.current) setError(hostText(failure?.message ?? String(failure)))
     } finally {
-      if (mounted.current) setLoading(false)
+      if (seq === loadSeqRef.current && mounted.current) setLoading(false)
     }
   }, [])
 
@@ -49,21 +93,10 @@ export function useEngineSettingsState({ active = true, readOnly = false } = {})
         ops: [op],
         expectedRevision: descriptor.revision,
       })
-      if (engineCaches.settings) {
-        engineCaches.settings = {
-          ...engineCaches.settings,
-          namespaces: engineCaches.settings.namespaces.map(entry => (entry.ns === updated.ns ? updated : entry)),
-        }
-      }
-      if (mounted.current) {
-        setSettingsData(prev => (prev ? {
-          ...prev,
-          namespaces: prev.namespaces.map(entry => (entry.ns === updated.ns ? updated : entry)),
-        } : prev))
-      }
+      applyNamespaceUpdate(updated)
     } catch (failure) {
       if (mounted.current) setError(hostText(failure?.message ?? String(failure)))
-      if (failure?.code === 'bot/stale') await load()
+      if (failure?.code === 'bot/stale') await load({ preserveError: true })
     } finally {
       if (mounted.current) setBusyKey('')
     }
@@ -83,23 +116,12 @@ export function useEngineSettingsState({ active = true, readOnly = false } = {})
           expectedRevision: expectedRevision ?? descriptor.revision,
         })
         saved.push(descriptor.ns)
-        if (engineCaches.settings) {
-          engineCaches.settings = {
-            ...engineCaches.settings,
-            namespaces: engineCaches.settings.namespaces.map(entry => (entry.ns === updated.ns ? updated : entry)),
-          }
-        }
-        if (mounted.current) {
-          setSettingsData(prev => (prev ? {
-            ...prev,
-            namespaces: prev.namespaces.map(entry => (entry.ns === updated.ns ? updated : entry)),
-          } : prev))
-        }
+        applyNamespaceUpdate(updated)
       }
       return { ok: true, saved }
     } catch (failure) {
       if (mounted.current) setError(hostText(failure?.message ?? String(failure)))
-      if (failure?.code === 'bot/stale') await load()
+      if (failure?.code === 'bot/stale') await load({ preserveError: true })
       return { ok: false, saved, stale: failure?.code === 'bot/stale' }
     } finally {
       if (mounted.current) setBusyKey('')

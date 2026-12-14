@@ -2064,14 +2064,14 @@ test('update_bot sets, keeps and clears the thinking level', async (t) => {
   const tool = args => rt.teamTools.find(d => d.name === 'update_bot').execute({ bot: 'Writer', ...args }, { agent: { id: chief } })
   const current = async () => (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
 
-  assert.equal(await tool({ effort: 'low' }), 'Updated Writer.')
+  assert.equal(await tool({ effort: 'low' }), 'Updated Writer. Thinking level is now low.')
   assert.equal((await current()).effort, 'low')
   await until(() => selected.at(-1)?.sessionId === writer.id && selected.at(-1).reasoningEffort === 'low')
 
   // Left out, the pick is kept; an empty string returns to the model's default.
   assert.equal(await tool({ instructions: 'Be concise' }), 'Updated Writer.')
   assert.equal((await current()).effort, 'low')
-  assert.equal(await tool({ effort: '' }), 'Updated Writer.')
+  assert.equal(await tool({ effort: '' }), 'Updated Writer. Thinking level returned to the model default.')
   assert.equal((await current()).effort, undefined)
 })
 
@@ -2089,7 +2089,7 @@ test('update_bot checks a level against the model it names, and a failure change
   const current = async () => (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
 
   // Model and level together resolve the level against the new model.
-  assert.equal(await tool({ model: 'deepseek/other', effort: 'medium' }), 'Updated Writer.')
+  assert.equal(await tool({ model: 'deepseek/other', effort: 'medium' }), 'Updated Writer. Thinking level is now medium.')
   assert.equal((await current()).model, 'deepseek/other')
   assert.equal((await current()).effort, 'medium')
   await until(() => selected.at(-1)?.sessionId === writer.id && selected.at(-1).reasoningEffort === 'medium')
@@ -2147,7 +2147,7 @@ test('a non-Main Bot still cannot change another Bot\u2019s thinking level', asy
   const exec = { agent: { id: writer.id } }
   assert.match(await rt.teamTools.find(d => d.name === 'update_bot').execute({ bot: 'Chief', effort: 'low' }, exec), /^Only a Main Bot can change another Bot/)
   // Its own level it may change.
-  assert.equal(await rt.teamTools.find(d => d.name === 'update_bot').execute({ effort: 'low' }, exec), 'Updated Writer.')
+  assert.equal(await rt.teamTools.find(d => d.name === 'update_bot').execute({ effort: 'low' }, exec), 'Updated Writer. Thinking level is now low.')
   assert.equal((await call('state', {})).value.bots.find(bot => bot.id === writer.id).effort, 'low')
 })
 
@@ -3030,4 +3030,132 @@ test('a Session whose creation fails mid-way is archived, never orphaned', async
   await assert.rejects(rt.createRoom({ members: [chief, worker.id], createdBy: chief }), /shutting down/)
   assert.equal(archived.length, 2, 'the half-made relay session of a failed group create must be archived too')
   assert.equal(Object.keys(rt.state.rooms).length, 0)
+})
+
+test('concurrent updateBot writes on the same Bot serialize so an older slower write cannot overwrite a newer one', async (t) => {
+  const { call, stop, selected, sent } = start(undefined, { models: ['deepseek-v4-flash'], reasoning: TOOL_REASONING })
+  t.after(stop)
+  const writer = (await call('create-bot', { name: 'Writer', model: 'deepseek/deepseek-v4-flash' })).value
+  await until(() => sent.some(entry => entry.sessionId === writer.id))
+
+  const origResolveEffort = rt.resolveEffort
+  let releaseLow
+  const lowGate = new Promise((resolve) => { releaseLow = resolve })
+  let lowEnteredResolve
+  const lowEntered = new Promise((resolve) => { lowEnteredResolve = resolve })
+  rt.resolveEffort = async (ref, level, scope) => {
+    if (level === 'low') {
+      lowEnteredResolve()
+      await lowGate
+    }
+    return origResolveEffort(ref, level, scope)
+  }
+
+  const slowLow = rt.updateBot(writer.id, { effort: 'low' })
+  await lowEntered
+  const fastHigh = rt.updateBot(writer.id, { effort: 'high' })
+  // Give fastHigh a chance to finish first when unserialized, then release slowLow.
+  await new Promise(resolve => setTimeout(resolve, 25))
+  releaseLow()
+  await Promise.all([slowLow, fastHigh])
+
+  const saved = (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
+  assert.equal(saved.effort, 'high', 'newer write must win over older slower write on the same Bot')
+  assert.equal(selected.at(-1)?.reasoningEffort, 'high', 'applied session effort must match the newer write')
+})
+
+test('update_bot guards against mixed blanket empty clears, omits no-op empty placeholders, and surfaces effort in list_bots and receipts', async (t) => {
+  const { call, stop, sent } = start(undefined, { models: ['deepseek-v4-flash'], reasoning: TOOL_REASONING })
+  t.after(stop)
+  const chief = (await call('state', {})).value.mainBotId
+  const exec = { agent: { id: chief } }
+  const dir = tempAvatarDir(t)
+  const projA = join(dir, 'proj-a')
+  const projB = join(dir, 'proj-b')
+  mkdirSync(projA, { recursive: true })
+  mkdirSync(projB, { recursive: true })
+
+  const writer = (await call('create-bot', {
+    name: 'Writer',
+    model: 'deepseek/deepseek-v4-flash',
+    effort: 'high',
+    workDir: projA,
+    avatar: { image: PNG_DATA_URL },
+  })).value
+  await until(() => sent.some(entry => entry.sessionId === writer.id))
+  assert.equal((await call('update-bot', { id: writer.id, extraDirs: [projB] })).ok, true)
+
+  const listBots = () => rt.teamTools.find(d => d.name === 'list_bots').execute({ bot: 'Writer' }, exec)
+  const updateBot = args => rt.teamTools.find(d => d.name === 'update_bot').execute({ bot: 'Writer', ...args }, exec)
+  const current = async () => (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
+
+  // list_bots surfaces configured thinking level so Bots can read back current effort.
+  assert.match(await listBots(), /model deepseek\/deepseek-v4-flash, thinking high/)
+
+  // Mixing a real edit with empty placeholder fields that would wipe existing settings must fail closed.
+  const refused = await updateBot({
+    instructions: 'Append one line',
+    work_dir: '',
+    extra_dirs: [],
+    avatar: '',
+    effort: '',
+  })
+  assert.match(refused, /^Could not update the Bot:.*Nothing was changed\.$/)
+  const afterRefuse = await current()
+  assert.equal(afterRefuse.instructions, '')
+  assert.equal(afterRefuse.workDir, fs.realpathSync(projA))
+  assert.deepEqual(afterRefuse.extraDirs, [fs.realpathSync(projB)])
+  assert.equal(afterRefuse.effort, 'high')
+  assert.equal(afterRefuse.avatar?.image, PNG_DATA_URL)
+
+  // Explicit effort change is surfaced in the tool receipt.
+  const effortReply = await updateBot({ effort: 'low' })
+  assert.match(effortReply, /Updated Writer\..*Thinking level is now low\./)
+  assert.match(await listBots(), /thinking low/)
+
+  // Standalone intentional clears still succeed.
+  assert.match(await updateBot({ effort: '' }), /Updated Writer\..*Thinking level returned to the model default\./)
+  assert.equal((await current()).effort, undefined)
+  assert.doesNotMatch(await listBots(), /thinking /)
+  assert.equal(await updateBot({ avatar: '' }), 'Updated Writer.')
+  assert.equal((await current()).avatar, undefined)
+  assert.equal(await updateBot({ extra_dirs: [] }), 'Updated Writer. It has no extra folders now.')
+  assert.equal((await current()).extraDirs, undefined)
+  assert.equal(await updateBot({ work_dir: '' }), 'Updated Writer. It now works in the team workspace.')
+  assert.equal((await current()).workDir, undefined)
+
+  // When those clearable fields are already unset, no-op empty placeholders alongside instructions
+  // must not falsely report moving folders or clearing extra folders.
+  assert.equal(
+    await updateBot({ instructions: 'Stay concise', work_dir: '', extra_dirs: [], avatar: '', section: '' }),
+    'Updated Writer.',
+  )
+  assert.equal((await current()).instructions, 'Stay concise')
+})
+
+test('unchanged-revision live state polls carry updated permissions catalog when defaultPreset changes', async (t) => {
+  let defaultPreset = 'workspace-write'
+  const { ctx, call, stop } = start(undefined, { models: ['deepseek-v4-flash'] })
+  t.after(stop)
+  const permSvc = {
+    catalog: () => ({
+      defaultPreset,
+      options: [
+        { value: 'workspace-write', name: 'Workspace' },
+        { value: 'danger-full-access', name: 'Full access' },
+      ],
+    }),
+    resolve: name => ({ sandbox: name, approval: name === 'danger-full-access' ? 'never' : 'ask' }),
+    set: () => {},
+  }
+  const prevGet = ctx.get
+  ctx.get = name => (name === 'permissionPresets' ? permSvc : prevGet(name))
+  const first = (await call('state', {})).value
+  assert.equal(first.permissions.defaultPreset, 'workspace-write')
+
+  defaultPreset = 'danger-full-access'
+  const poll = (await call('state', { since: first.revision, models: first.modelsKey, live: first.liveKey })).value
+  assert.equal(poll.unchanged, true)
+  assert.notEqual(poll.liveKey, first.liveKey, 'defaultPreset change must produce a fresh liveKey')
+  assert.equal(poll.permissions?.defaultPreset, 'danger-full-access', 'live poll must include updated permissions catalog')
 })

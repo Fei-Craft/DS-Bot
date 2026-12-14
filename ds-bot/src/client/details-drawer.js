@@ -37,7 +37,7 @@ function PermissionRow({ bot, roster, actions, run }) {
   return h('div', { className: 'bt-drawer-permission' },
     h('div', { className: 'bt-section-title' }, t('Permissions')),
     // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
-    h(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, wide: true, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
+    h(PermissionPicker, { key: bot.id, catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, wide: true, disabled: roster.readOnly === true, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
 }
 
 // The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
@@ -288,7 +288,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
   const run = promise => Promise.resolve(promise)
     .then(() => { setError(''); return true })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })
-  const errorLine = error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null
+  const errorLine = error ? h('div', { className: 'bt-error bt-set-error-pin', role: 'alert' }, error) : null
   if ((bot || room) && view === 'settings') {
     return [
       h('div', { key: 'head', className: 'bt-subhead', 'data-move': move, 'data-window-drag': !hasStrip || undefined },

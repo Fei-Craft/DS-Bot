@@ -868,12 +868,20 @@ export const Composer = memo(function Composer({
   // Load session controls (model, effort, permissions, plan, todos, goal, context meter).
   // Slash commands & skills load lazily when `/` opens or is submitted so browsing cold
   // Classic sessions never wakes their Agent on Host.
+  const classicControlsSeqRef = useRef(0)
+  const applyClassicControls = useCallback((value) => {
+    classicControlsSeqRef.current += 1
+    setClassicControls(value)
+  }, [setClassicControls])
   const needsControls = !hasExternalControls && (isAgentChat || isBotDm)
   const refreshClassicControls = useCallback(() => {
     if (!needsControls || !sessionId || typeof actions?.sessionControls !== 'function') return
+    const seq = ++classicControlsSeqRef.current
     void Promise.resolve(actions.sessionControls(sessionId))
       .then((value) => {
-        if (mountedRef.current && chatKeyRef.current === chatKey && value) setClassicControls(value)
+        if (mountedRef.current && chatKeyRef.current === chatKey && classicControlsSeqRef.current === seq && value) {
+          setClassicControls(value)
+        }
       })
       .catch(() => {})
   }, [needsControls, sessionId, chatKey, actions, setClassicControls])
@@ -937,6 +945,7 @@ export const Composer = memo(function Composer({
     skillsLoadedForRef.current = null
     skillsPromiseRef.current = null
     fileQuerySeq.current += 1
+    classicControlsSeqRef.current += 1
     setClassicCommands(EMPTY_LIST)
     setClassicSkills(EMPTY_LIST)
     setClassicFiles(EMPTY_LIST)
@@ -1789,7 +1798,7 @@ export const Composer = memo(function Composer({
         : await actions.runSessionCommand(originSessionId, line)
       if (!isStillActive()) return false
       if (res?.controls) {
-        setClassicControls(res.controls)
+        applyClassicControls(res.controls)
       }
       if (res?.matched === false) {
         setError(t('Couldn’t run command'))
@@ -1808,7 +1817,7 @@ export const Composer = memo(function Composer({
       if (isStillActive()) setError(failure?.message ?? t('Couldn’t run command'))
       return false
     }
-  }, [isAgentChat, disabled, actions, sessionId, chatKey, setClassicControls])
+  }, [isAgentChat, disabled, actions, sessionId, chatKey, applyClassicControls])
 
   const openModelPicker = useCallback(() => {
     if (disabled) return
@@ -3077,7 +3086,7 @@ export const Composer = memo(function Composer({
               openModelRef,
               openPermissionRef,
               onCompact: () => runClassicCommand('/compact'),
-              onUpdated: setClassicControls,
+              onUpdated: applyClassicControls,
             })),
           trailingControls))
       : h(Fragment, null,
@@ -3132,22 +3141,31 @@ export const ComposerArea = memo(function ComposerArea({
 
   const hasSharedSessionControls = typeof onExternalSessionControlsChange === 'function'
   const [localSessionControls, setLocalSessionControls] = useState(null)
+  const localControlsSeqRef = useRef(0)
   const sessionControls = hasSharedSessionControls ? externalSessionControls : localSessionControls
-  const setSessionControls = hasSharedSessionControls ? onExternalSessionControlsChange : setLocalSessionControls
+  const applyLocalSessionControls = useCallback((value) => {
+    localControlsSeqRef.current += 1
+    setLocalSessionControls(value)
+  }, [])
+  const setSessionControls = hasSharedSessionControls ? onExternalSessionControlsChange : applyLocalSessionControls
   const activeSessionRef = useRef(activeSessionId)
   activeSessionRef.current = activeSessionId
   const fetchSessionControls = useCallback(() => {
     if (hasSharedSessionControls || isRoom || !activeSessionId || typeof actions?.sessionControls !== 'function') return
     const targetId = activeSessionId
+    const seq = ++localControlsSeqRef.current
     void Promise.resolve(actions.sessionControls(targetId))
       .then((value) => {
-        if (activeSessionRef.current === targetId && value) setLocalSessionControls(value)
+        if (activeSessionRef.current === targetId && localControlsSeqRef.current === seq && value) {
+          setLocalSessionControls(value)
+        }
       })
       .catch(() => {})
   }, [hasSharedSessionControls, isRoom, activeSessionId, actions])
   const fetchSessionControlsRef = useRef(fetchSessionControls)
   fetchSessionControlsRef.current = fetchSessionControls
   useEffect(() => {
+    localControlsSeqRef.current += 1
     if (hasSharedSessionControls) return undefined
     setLocalSessionControls(null)
     if (isRoom || !activeSessionId) return undefined

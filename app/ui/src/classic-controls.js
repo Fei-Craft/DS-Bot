@@ -157,6 +157,11 @@ export function ClassicPermissionMenu({ sessionId, permission, disabled, actions
   const current = permission?.current ?? permission?.defaultPreset ?? ''
 
   useEffect(() => {
+    setConfirmPreset(null)
+    setError('')
+  }, [sessionId])
+
+  useEffect(() => {
     if (!openRef) return undefined
     openRef.current = () => {
       if (disabled || busy || options.length === 0) return
@@ -172,7 +177,7 @@ export function ClassicPermissionMenu({ sessionId, permission, disabled, actions
   const isDanger = current === 'danger-full-access'
   const isAuto = current === 'auto'
 
-  const applyPreset = async (preset) => {
+  const applyPreset = async (preset, fromConfirm = false) => {
     if (busy || disabled) return
     setBusy(true)
     setError('')
@@ -182,7 +187,7 @@ export function ClassicPermissionMenu({ sessionId, permission, disabled, actions
       if (next) onUpdated?.(next)
     } catch (failure) {
       const msg = failure?.message ?? t('Couldn’t update permission')
-      if (confirmPreset) setError(msg)
+      if (fromConfirm) setError(msg)
       else actions?.reportError?.(failure, 'session-permission')
     } finally {
       setBusy(false)
@@ -249,7 +254,7 @@ export function ClassicPermissionMenu({ sessionId, permission, disabled, actions
       preset: confirmPreset,
       busy,
       error,
-      onConfirm: value => { void applyPreset(value) },
+      onConfirm: value => { void applyPreset(value, true) },
       onCancel: () => { setConfirmPreset(null); setError('') },
     }))
 }
