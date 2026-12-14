@@ -51625,32 +51625,32 @@ function resolveChatSource(ctx, binding, sessionId, uiConversation) {
   return { chat: void 0, conversation: void 0 };
 }
 function resolveStandardProps(host, sessionId) {
-  const props = {};
+  const standardProps = {};
   const hasSession = typeof sessionId === "string" && sessionId !== "";
-  if (hasSession) props.sessionId = sessionId;
+  if (hasSession) standardProps.sessionId = sessionId;
   const ctx = host?.ctx;
-  if (!ctx) return hasSession ? props : null;
+  if (!ctx) return hasSession ? standardProps : null;
   const sessions2 = safeGetService(ctx, "sessions");
   const sessionsList = safeReadMember(ctx, "sessions", "list");
   if (isObservableSource(sessionsList)) {
-    props.useSessions = bindObservableHook(sessionsList);
+    standardProps.useSessions = bindObservableHook(sessionsList);
   }
   const sessionStatus = isObservableSource(host.sessionStatus) ? host.sessionStatus : safeReadMember(ctx, "uiSession", "sessionStatus");
   if (isObservableSource(sessionStatus)) {
-    props.useSessionStatus = bindObservableHook(sessionStatus);
+    standardProps.useSessionStatus = bindObservableHook(sessionStatus);
   }
   const retainInfoFn = safeReadMember(ctx, "sessions", "retainInfo");
   if (typeof retainInfoFn === "function" && sessions2) {
-    props.useSessionRetainInfo = bindKeyedObservableHook(getRetainInfoResolver(host, sessions2), hasSession ? sessionId : void 0);
+    standardProps.useSessionRetainInfo = bindKeyedObservableHook(getRetainInfoResolver(host, sessions2), hasSession ? sessionId : void 0);
   }
   const workspacesService = safeGetService(ctx, "workspaces");
   const workspacesList = safeReadMember(ctx, "workspaces", "list") ?? (isObservableSource(workspacesService) ? workspacesService : void 0);
   if (isObservableSource(workspacesList)) {
-    props.useWorkspaces = bindObservableHook(workspacesList);
+    standardProps.useWorkspaces = bindObservableHook(workspacesList);
   }
   const panelInfo = safeReadMember(ctx, "layout", "panelInfo");
   if (isObservableSource(panelInfo)) {
-    props.usePanelInfo = bindObservableHook(panelInfo);
+    standardProps.usePanelInfo = bindObservableHook(panelInfo);
   }
   const remoteAccess = safeGetService(ctx, "remoteAccess");
   if (remoteAccess) {
@@ -51659,21 +51659,21 @@ function resolveStandardProps(host, sessionId) {
     if (hasSource || hasGlobal) {
       const accessEntry = getRemoteAccessEntry(host, remoteAccess);
       if (hasGlobal) {
-        props.useRemoteAccess = bindKeyedObservableHook(accessEntry.remoteAccess);
+        standardProps.useRemoteAccess = bindKeyedObservableHook(accessEntry.remoteAccess);
       }
       if (hasSource) {
-        props.useSessionAccess = bindKeyedObservableHook(accessEntry.sessionAccess, hasSession ? sessionId : void 0);
-        props.useWorkspaceAccess = bindKeyedObservableHook(accessEntry.workspaceAccess);
+        standardProps.useSessionAccess = bindKeyedObservableHook(accessEntry.sessionAccess, hasSession ? sessionId : void 0);
+        standardProps.useWorkspaceAccess = bindKeyedObservableHook(accessEntry.workspaceAccess);
       }
     }
   }
   const resources = safeGetService(ctx, "resources");
   if (typeof resources?.source === "function") {
-    props.useResource = bindKeyedObservableHook(getResourceResolver(host, resources));
+    standardProps.useResource = bindKeyedObservableHook(getResourceResolver(host, resources));
   }
   const contextMenus = safeGetService(ctx, "contextMenus");
-  props.useContextMenu = typeof contextMenus?.open === "function" ? getContextMenuHook(host, contextMenus) : useFallbackContextMenu;
-  if (!hasSession) return Object.keys(props).length > 0 ? props : null;
+  standardProps.useContextMenu = typeof contextMenus?.open === "function" ? getContextMenuHook(host, contextMenus) : useFallbackContextMenu;
+  if (!hasSession) return Object.keys(standardProps).length > 0 ? standardProps : null;
   let binding;
   if (typeof sessions2?.binding === "function") {
     try {
@@ -51694,26 +51694,26 @@ function resolveStandardProps(host, sessionId) {
       if (scopeBinding && typeof scopeBinding === "object") {
         if (scopeBinding.props && typeof scopeBinding.props === "object") {
           for (const [key, value] of Object.entries(scopeBinding.props)) {
-            if (value !== void 0) props[key] = value;
+            if (value !== void 0) standardProps[key] = value;
           }
         }
         if (scopeBinding.hooks && typeof scopeBinding.hooks === "object") {
           for (const [name, src] of Object.entries(scopeBinding.hooks)) {
             const propName = standardHookPropName(name);
-            if (propName && isObservableSource(src)) props[propName] = bindObservableHook(src);
+            if (propName && isObservableSource(src)) standardProps[propName] = bindObservableHook(src);
           }
         }
         if (scopeBinding.keyedHooks && typeof scopeBinding.keyedHooks === "object") {
           for (const [name, resolver] of Object.entries(scopeBinding.keyedHooks)) {
             const propName = standardHookPropName(name);
-            if (propName && typeof resolver === "function") props[propName] = bindKeyedObservableHook(resolver);
+            if (propName && typeof resolver === "function") standardProps[propName] = bindKeyedObservableHook(resolver);
           }
         }
       }
     } catch {
     }
   }
-  if (props.useSession === void 0) {
+  if (standardProps.useSession === void 0) {
     let sessionSource = binding?.session;
     if (!isObservableSource(sessionSource) && typeof sessions2?.get === "function") {
       try {
@@ -51723,30 +51723,30 @@ function resolveStandardProps(host, sessionId) {
       }
     }
     if (isObservableSource(sessionSource)) {
-      props.useSession = bindObservableHook(sessionSource);
+      standardProps.useSession = bindObservableHook(sessionSource);
     }
   }
-  if (props.useProjection === void 0) {
+  if (standardProps.useProjection === void 0) {
     const projections = binding?.session?.projections;
     if (typeof projections?.faceOf === "function") {
-      props.useProjection = bindKeyedObservableHook(getProjectionResolver(host, projections));
+      standardProps.useProjection = bindKeyedObservableHook(getProjectionResolver(host, projections));
     }
   }
-  if (props.useChat === void 0 || props.useConversation === void 0) {
+  if (standardProps.useChat === void 0 || standardProps.useConversation === void 0) {
     const uiConversation = safeGetService(ctx, "uiConversation");
     const { chat, conversation } = resolveChatSource(ctx, binding, sessionId, uiConversation);
-    if (props.useChat === void 0 && isObservableSource(chat)) {
-      props.useChat = bindObservableHook(chat);
+    if (standardProps.useChat === void 0 && isObservableSource(chat)) {
+      standardProps.useChat = bindObservableHook(chat);
     }
-    if (props.useConversation === void 0 && isObservableSource(conversation)) {
-      props.useConversation = bindObservableHook(conversation);
+    if (standardProps.useConversation === void 0 && isObservableSource(conversation)) {
+      standardProps.useConversation = bindObservableHook(conversation);
     }
   }
-  if (props.useAccess === void 0 && typeof remoteAccess?.source === "function") {
+  if (standardProps.useAccess === void 0 && typeof remoteAccess?.source === "function") {
     const accessEntry = getRemoteAccessEntry(host, remoteAccess);
-    props.useAccess = bindKeyedObservableHook(accessEntry.forSession(sessionId));
+    standardProps.useAccess = bindKeyedObservableHook(accessEntry.forSession(sessionId));
   }
-  return props;
+  return standardProps;
 }
 var PluginFenceLayerBoundary = class extends BaseComponent {
   constructor(props) {
