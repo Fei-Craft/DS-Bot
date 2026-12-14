@@ -14,10 +14,13 @@ const bundled = await build({
   stdin: {
     contents: [
       "export { apply, inject } from './src/client/index.js'",
-      "export { AssistantCell, Bubbles, GroupMessage } from './src/client/cells.js'",
+      "export { AssistantCell, Bubbles, ChatRows, GroupMessage, ThinkingRow } from './src/client/cells.js'",
       "export { SideChatView } from './src/client/side-chat.js'",
       "export { BtwCardView } from './src/client/btw.js'",
+      "export { ReaderView } from './src/client/reader-app.js'",
+      "export { rememberSession, sessionKey } from './src/client/side-file-registry.js'",
       "export { MarkdownText } from './src/client/dsh-primitives.js'",
+      "export { installPluginFenceHost, PluginMarkdownFenceOutlet, resolveFenceLayers } from './src/client/plugin-markdown-fence.js'",
       "export { FOLD_AT, FOLD_HUGE, useFold } from './src/client/fold.js'",
     ].join('\n'),
     resolveDir: root,
@@ -38,10 +41,19 @@ function createReactRuntime() {
   const PROVIDER_TAG = Symbol('ContextProvider')
   const stateSlots = new Map()
   const refSlots = new Map()
+  const memoSlots = new Map()
   const instances = new Map()
   let activeKey = null
   let hookIndex = 0
   const subscriptions = new Map()
+
+  const sameDeps = (a, b) => {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (!Object.is(a[i], b[i])) return false
+    }
+    return true
+  }
 
   class Component {
     constructor(props) {
@@ -74,8 +86,21 @@ function createReactRuntime() {
     useContext: ctx => ctx.value,
     useEffect() {},
     useLayoutEffect() {},
-    useCallback: fn => fn,
-    useMemo: fn => fn(),
+    useCallback(fn, deps) {
+      const key = `${activeKey}:cb:${hookIndex++}`
+      const prev = memoSlots.get(key)
+      if (prev && deps !== undefined && sameDeps(prev.deps, deps)) return prev.value
+      memoSlots.set(key, { deps, value: fn })
+      return fn
+    },
+    useMemo(fn, deps) {
+      const key = `${activeKey}:m:${hookIndex++}`
+      const prev = memoSlots.get(key)
+      if (prev && deps !== undefined && sameDeps(prev.deps, deps)) return prev.value
+      const value = fn()
+      memoSlots.set(key, { deps, value })
+      return value
+    },
     memo: component => component,
     useId: () => 'fence-test-id',
     useSyncExternalStore(subscribe, getSnapshot) {
@@ -85,8 +110,11 @@ function createReactRuntime() {
       assert.equal(first, second, 'useSyncExternalStore getSnapshot must return a stable reference between mutations')
       if (typeof subscribe === 'function') {
         const key = `${activeKey}:uses:${hookIndex++}`
-        if (!subscriptions.has(key)) {
-          subscriptions.set(key, subscribe(() => {}))
+        const prev = subscriptions.get(key)
+        if (!prev || prev.subscribe !== subscribe) {
+          try { prev?.unsub?.() } catch {}
+          const unsub = subscribe(() => {})
+          subscriptions.set(key, { subscribe, unsub })
         }
       }
       return first
@@ -126,7 +154,7 @@ function createReactRuntime() {
       return renderNode(node.props?.children, `${path}.f`)
     }
     if (typeof node.type === 'function' && node.type.prototype instanceof Component) {
-      const key = `${path}:${node.type.name}:${node.props?.key ?? node.props?.entryId ?? ''}`
+      const key = `${path}:${node.type.name}:${node.props?.key ?? ''}`
       let inst = instances.get(key)
       if (!inst) {
         inst = new node.type(node.props)
@@ -169,8 +197,8 @@ function createReactRuntime() {
   }
 
   const cleanup = () => {
-    for (const unsub of subscriptions.values()) {
-      try { unsub?.() } catch {}
+    for (const rec of subscriptions.values()) {
+      try { rec?.unsub?.() } catch {}
     }
     subscriptions.clear()
   }
@@ -200,7 +228,7 @@ function textContent(node) {
 // - Stores real StoredEntry shape `{ component, options, inject, store, locale }`
 // - `entriesOfSlot()` returns a FRESH array per call (matching DSH SlotRegistry)
 // - `getVersion()` increments on every register/unregister
-function createDshSlotRegistry() {
+function createDshSlotRegistry({ rawEntriesOfSlot = false } = {}) {
   const bySlot = new Map()
   const listeners = new Map()
   const versions = new Map()
@@ -242,6 +270,7 @@ function createDshSlotRegistry() {
       return listOf(slotName)
     },
     entriesOfSlot(slotName) {
+      if (rawEntriesOfSlot) return listOf(slotName).slice()
       // Fresh array per call, matching DSH SlotRegistry.entriesOfSlot contract.
       const winners = new Map()
       const out = []
@@ -275,6 +304,9 @@ function createDshSlotRegistry() {
       listeners.get(slotName).add(fn)
       return () => { listeners.get(slotName)?.delete(fn) }
     },
+    listenerCount(slotName) {
+      return listeners.get(slotName)?.size ?? 0
+    },
     spec() {
       return { kind: 'hoc', scope: 'session' }
     },
@@ -298,12 +330,17 @@ function createDshPrimitives(react, { withDelegate = true } = {}) {
   }
 
   function FenceCodeBlock({ lang, code, streaming, labels, diff }) {
+    // Strictly read `labels.copyLabel` and `labels.copiedLabel` matching real DSH FenceBlocks.tsx:36-37
+    // so omitting `labels` throws TypeError immediately in tests.
+    const copyLabel = labels.copyLabel
+    const copiedLabel = labels.copiedLabel
     return h('pre', {
       'data-raw-code-block': '',
       'data-code-lang': lang ?? '',
       'data-streaming': String(Boolean(streaming)),
       'data-diff': String(Boolean(diff)),
-      'data-copy-label': labels?.copyLabel ?? '',
+      'data-copy-label': copyLabel,
+      'data-copied-label': copiedLabel,
     }, h('code', { className: lang ? `language-${lang}` : undefined }, code))
   }
 
@@ -365,8 +402,9 @@ function createDshPrimitives(react, { withDelegate = true } = {}) {
       if (block.code === '') {
         return h('pre', { key: `empty:${idx}` }, h('code', { className: block.lang ? `language-${block.lang}` : undefined }, ''))
       }
+      const upstreamCodeLabels = labels?.code ?? { copyLabel: 'Copy', copiedLabel: 'Copied' }
       if (!block.lang) {
-        return h(FenceCodeBlock, { key: `bare:${idx}`, code: block.code, streaming, labels: labels?.code })
+        return h(FenceCodeBlock, { key: `bare:${idx}`, code: block.code, streaming, labels: upstreamCodeLabels })
       }
       if (typeof delegate?.renderCode === 'function') {
         return h('div', { key: `seat:${idx}`, 'data-dsh-fence-seat': '' }, delegate.renderCode({
@@ -379,7 +417,7 @@ function createDshPrimitives(react, { withDelegate = true } = {}) {
       if (!streaming && block.lang === 'math') {
         return h(FenceMathBlock, { key: `math:${idx}`, code: block.code })
       }
-      return h(FenceCodeBlock, { key: `code:${idx}`, lang: block.lang, code: block.code, streaming, labels: labels?.code })
+      return h(FenceCodeBlock, { key: `code:${idx}`, lang: block.lang, code: block.code, streaming, labels: upstreamCodeLabels })
     }))
   }
 
@@ -444,11 +482,19 @@ function createMinimalDom() {
   return { doc, win, NoopObserver }
 }
 
-function loadPluginSandbox({ withDelegate = true, localeMap = {} } = {}) {
+function loadPluginSandbox({
+  withDelegate = true,
+  localeMap = {},
+  localeService: customLocaleService,
+  rawEntriesOfSlot = false,
+  ctxOverrides = {},
+  matchMedia,
+} = {}) {
   const runtime = createReactRuntime()
   const primitives = createDshPrimitives(runtime.react, { withDelegate })
-  const slots = createDshSlotRegistry()
+  const slots = createDshSlotRegistry({ rawEntriesOfSlot })
   const { doc, win, NoopObserver } = createMinimalDom()
+  if (typeof matchMedia === 'function') win.matchMedia = matchMedia
   const storageMap = new Map()
   const localStorage = {
     getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
@@ -457,6 +503,7 @@ function loadPluginSandbox({ withDelegate = true, localeMap = {} } = {}) {
   }
   const timers = new Set()
   const mod = { exports: {} }
+  class FakeElement {}
 
   runInNewContext(bundled.outputFiles[0].text, {
     module: mod,
@@ -469,8 +516,8 @@ function loadPluginSandbox({ withDelegate = true, localeMap = {} } = {}) {
     document: doc,
     navigator: win.navigator,
     localStorage,
-    Element: class {},
-    HTMLElement: class {},
+    Element: FakeElement,
+    HTMLElement: class extends FakeElement {},
     Node: class {},
     Event: class {},
     CustomEvent: class {},
@@ -494,7 +541,7 @@ function loadPluginSandbox({ withDelegate = true, localeMap = {} } = {}) {
 
   const disposers = []
   const emptySource = (snap) => ({ getSnapshot: () => snap, subscribe: () => () => {} })
-  const localeService = {
+  const localeService = customLocaleService ?? {
     getSnapshot: () => ({ locale: 'en', revision: 0 }),
     subscribe: () => () => {},
     bind(ns) {
@@ -506,21 +553,8 @@ function loadPluginSandbox({ withDelegate = true, localeMap = {} } = {}) {
       }
     },
   }
-  const ctx = {
-    slots,
-    on: () => () => {},
-    effect(fn) {
-      const dispose = fn()
-      if (typeof dispose === 'function') disposers.push(dispose)
-      return { dispose: () => { dispose?.() } }
-    },
-    inject() {
-      return { dispose() {} }
-    },
-    get(name) {
-      if (name === 'locale') return localeService
-      return undefined
-    },
+  const baseServices = {
+    locale: localeService,
     sessions: {
       list: emptySource({ byId: {} }),
       open() {},
@@ -550,6 +584,23 @@ function loadPluginSandbox({ withDelegate = true, localeMap = {} } = {}) {
       selectPanel() {},
       toggleSidebar() {},
     },
+    ...ctxOverrides,
+  }
+  const ctx = {
+    slots,
+    on: () => () => {},
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return { dispose: () => { dispose?.() } }
+    },
+    inject() {
+      return { dispose() {} }
+    },
+    get(name) {
+      return baseServices[name]
+    },
+    ...baseServices,
   }
 
   mod.exports.apply(ctx)
@@ -568,6 +619,8 @@ function loadPluginSandbox({ withDelegate = true, localeMap = {} } = {}) {
     renderNode: runtime.renderNode,
     primitives,
     slots,
+    ctx,
+    Element: FakeElement,
     disposeAll,
   }
 }
@@ -886,7 +939,9 @@ test('crashing fence component and throwing inject fall back cleanly to raw code
 })
 
 test('multi-fence interleaving and DSH HOC layer resolution (order, priority shadowing, exact-key overriding wildcard id)', () => {
-  const env = loadPluginSandbox({ withDelegate: true })
+  // Pass rawEntriesOfSlot: true so BOTH winner and loser arrive from entriesOfSlot
+  // and `resolveFenceLayers` itself is tested for priority shadowing!
+  const env = loadPluginSandbox({ withDelegate: true, rawEntriesOfSlot: true })
   const h = env.react.createElement
   try {
     // Wildcard layer (id: 'frame', order: 10)
@@ -1152,12 +1207,17 @@ test('Tier 2 fence splitter handles unclosed streaming fences, empty fences, til
       id: 'tier2-edge',
     }, ({ code, streaming }) => h('div', { 'data-t2-card': code, 'data-t2-streaming': String(streaming) }))
 
-    // Unclosed fence with body -> extracted with streaming=true
-    const unclosed = env.renderNode(h(env.exports.MarkdownText, { text: '```dsh-ui\n{"partial":1', streaming: false }))
-    const unclosedCards = findAll(unclosed, n => n.props?.['data-t2-card'] !== undefined)
-    assert.equal(unclosedCards.length, 1)
-    assert.equal(unclosedCards[0].props['data-t2-card'], '{"partial":1')
-    assert.equal(unclosedCards[0].props['data-t2-streaming'], 'true')
+    // Unclosed fence follows `props.streaming` (P2-3): settled truncated messages must NOT stay stuck in streaming!
+    const unclosedSettled = env.renderNode(h(env.exports.MarkdownText, { text: '```dsh-ui\n{"partial":1', streaming: false }))
+    const unclosedSettledCards = findAll(unclosedSettled, n => n.props?.['data-t2-card'] !== undefined)
+    assert.equal(unclosedSettledCards.length, 1)
+    assert.equal(unclosedSettledCards[0].props['data-t2-card'], '{"partial":1')
+    assert.equal(unclosedSettledCards[0].props['data-t2-streaming'], 'false', 'settled truncated unclosed fence must receive streaming=false')
+
+    const unclosedStreaming = env.renderNode(h(env.exports.MarkdownText, { text: '```dsh-ui\n{"partial":1', streaming: true }))
+    const unclosedStreamingCards = findAll(unclosedStreaming, n => n.props?.['data-t2-card'] !== undefined)
+    assert.equal(unclosedStreamingCards.length, 1)
+    assert.equal(unclosedStreamingCards[0].props['data-t2-streaming'], 'true', 'active streaming unclosed fence receives streaming=true')
 
     // Empty fence (` ```dsh-ui\n``` `) and bare opening line (` ```dsh-ui`) -> NOT extracted (stays raw)
     const empty = env.renderNode(h(env.exports.MarkdownText, { text: '```dsh-ui\n```' }))
@@ -1180,6 +1240,755 @@ test('Tier 2 fence splitter handles unclosed streaming fences, empty fences, til
     assert.equal(cards.length, 2)
     assert.equal(cards[0].props['data-t2-card'], 'tilde-body')
     assert.equal(cards[1].props['data-t2-card'], 'indented-body')
+  } finally {
+    env.disposeAll()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// R1 Audit Falsifiable Tests (P1-1 .. P1-7 & P2-1 .. P2-5)
+// ---------------------------------------------------------------------------
+
+function makeStoreHandle(initialCount = 0) {
+  let createCalls = 0
+  const createdScopes = []
+  const handle = {
+    spec: { init: () => ({ count: initialCount }) },
+    create(scopeKey) {
+      createCalls += 1
+      createdScopes.push(scopeKey)
+      let snap = { count: initialCount, tag: scopeKey ?? 'root' }
+      const listeners = new Set()
+      const notify = () => { for (const fn of Array.from(listeners)) fn() }
+      return {
+        getSnapshot() { return snap },
+        subscribe(fn) {
+          listeners.add(fn)
+          return () => { listeners.delete(fn) }
+        },
+        actions: {
+          inc(delta = 1) {
+            snap = { ...snap, count: snap.count + delta }
+            notify()
+          },
+        },
+      }
+    },
+    get createCalls() { return createCalls },
+    get createdScopes() { return createdScopes },
+  }
+  return handle
+}
+
+test('P1-1: StoreFactory mints once per entry, StoreHandle isolates per (handle, sessionId), shares across entries, and clears on host dispose', () => {
+  const env = loadPluginSandbox({ withDelegate: true })
+  const h = env.react.createElement
+  try {
+    // 1) Shared StoreHandle across two HOC layers: shared within same sessionId, isolated across sessionIds.
+    const sharedHandle = makeStoreHandle(10)
+    const capturedShared = { outer: {}, inner: {} }
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'shared-card',
+      id: 'outer',
+      order: 1,
+      store: sharedHandle,
+    }, ({ useStore, actions, sessionId, children }) => {
+      const count = useStore(s => s.count)
+      capturedShared.outer[sessionId] = { useStore, actions, count }
+      return h('div', { 'data-outer-count': String(count) }, children)
+    })
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'shared-card',
+      id: 'inner',
+      order: 2,
+      store: sharedHandle,
+    }, ({ useStore, actions, sessionId }) => {
+      const count = useStore(s => s.count)
+      capturedShared.inner[sessionId] = { useStore, actions, count }
+      return h('span', { 'data-inner-count': String(count) }, String(count))
+    })
+
+    const mdShared = '```shared-card\n{}\n```'
+    env.renderNode(h(env.exports.MarkdownText, { text: mdShared, sessionId: 'sess-A' }))
+    assert.equal(sharedHandle.createCalls, 1, 'shared handle creates ONE instance for sess-A across both entries')
+    assert.deepEqual(sharedHandle.createdScopes, ['sess-A'])
+    assert.equal(capturedShared.outer['sess-A'].actions, capturedShared.inner['sess-A'].actions, 'both entries share the exact same actions instance')
+    assert.equal(capturedShared.outer['sess-A'].useStore, capturedShared.inner['sess-A'].useStore, 'both entries share the exact same useStore hook')
+
+    // Mutate sess-A store -> visible to both layers in sess-A, NOT in sess-B!
+    capturedShared.outer['sess-A'].actions.inc(5)
+    const treeA = env.renderNode(h(env.exports.MarkdownText, { text: mdShared, sessionId: 'sess-A' }))
+    assert.equal(findAll(treeA, n => n.props?.['data-outer-count'] === '15').length, 1)
+    assert.equal(findAll(treeA, n => n.props?.['data-inner-count'] === '15').length, 1)
+
+    const treeB = env.renderNode(h(env.exports.MarkdownText, { text: mdShared, sessionId: 'sess-B' }))
+    assert.equal(sharedHandle.createCalls, 2, 'sess-B gets its own handle.create("sess-B") instance')
+    assert.deepEqual(sharedHandle.createdScopes, ['sess-A', 'sess-B'])
+    assert.equal(findAll(treeB, n => n.props?.['data-outer-count'] === '10').length, 1, 'sess-B starts clean at initial count 10')
+    assert.notEqual(capturedShared.outer['sess-A'].actions, capturedShared.outer['sess-B'].actions)
+
+    // 2) Exclusive StoreFactory (`() => StoreHandle`) sequentially mints once per entry THEN calls handle.create(sessionId).
+    let factoryCalls = 0
+    const mintedHandles = []
+    const exclusiveFactory = () => {
+      factoryCalls += 1
+      const handle = makeStoreHandle(factoryCalls * 100)
+      mintedHandles.push(handle)
+      return handle
+    }
+    const capturedExcl = { e1: {}, e2: {} }
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'excl-card',
+      id: 'e1',
+      order: 1,
+      store: exclusiveFactory,
+      inject: (sessionId, actions) => ({ injectActions: actions, injectSession: sessionId }),
+    }, ({ useStore, actions, injectActions, sessionId, children }) => {
+      const count = useStore(s => s.count)
+      assert.equal(injectActions, actions, 'inject(sessionId, actions) receives the exact same cached store actions')
+      capturedExcl.e1[sessionId] = { actions, count }
+      return h('div', { 'data-e1': String(count) }, children)
+    })
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'excl-card',
+      id: 'e2',
+      order: 2,
+      store: exclusiveFactory,
+    }, ({ useStore, actions, sessionId }) => {
+      const count = useStore(s => s.count)
+      capturedExcl.e2[sessionId] = { actions, count }
+      return h('span', { 'data-e2': String(count) }, String(count))
+    })
+
+    const mdExcl = '```excl-card\n{}\n```'
+    env.renderNode(h(env.exports.MarkdownText, { text: mdExcl, sessionId: 'sess-A' }))
+    env.renderNode(h(env.exports.MarkdownText, { text: mdExcl, sessionId: 'sess-A' }))
+    assert.equal(factoryCalls, 2, 'StoreFactory must mint ONCE per entry across repeated renders')
+    assert.notEqual(capturedExcl.e1['sess-A'].actions, capturedExcl.e2['sess-A'].actions, 'exclusive entries must not share instances')
+
+    // Mutate e1 in sess-A -> isolated from e1 in sess-B AND from e2 in sess-A!
+    capturedExcl.e1['sess-A'].actions.inc(7)
+    env.renderNode(h(env.exports.MarkdownText, { text: mdExcl, sessionId: 'sess-A' }))
+    env.renderNode(h(env.exports.MarkdownText, { text: mdExcl, sessionId: 'sess-B' }))
+    assert.equal(factoryCalls, 2, 'StoreFactory must NOT re-mint when switching sessions')
+    assert.equal(capturedExcl.e1['sess-A'].count, 107)
+    assert.equal(capturedExcl.e1['sess-B'].count, 100, 'StoreFactory handle isolates instances per sessionId')
+    assert.equal(capturedExcl.e2['sess-A'].count, 200)
+
+    // 3) Disposing host clears store caches so a newly installed host starts with fresh instances.
+    env.disposeAll()
+    const offNewHost = env.exports.installPluginFenceHost({ slots: env.slots })
+    try {
+      const treeAfterReinstall = env.renderNode(h(env.exports.MarkdownText, { text: mdShared, sessionId: 'sess-A' }))
+      assert.equal(sharedHandle.createCalls, 3, 're-installed host creates fresh store instance instead of leaking old host cache')
+      assert.equal(findAll(treeAfterReinstall, n => n.props?.['data-outer-count'] === '10').length, 1)
+    } finally {
+      offNewHost()
+    }
+  } finally {
+    env.disposeAll()
+  }
+})
+
+test('P1-2: LocaleFace revision subscription uses stable subscribe reference and changes t identity iff revision advances', () => {
+  let activeLocale = 'en'
+  let revision = 0
+  let subscribeCalls = 0
+  const listeners = new Set()
+  const dicts = {
+    chat: {
+      en: { copy: 'Copy', extra: 'EN-Extra' },
+      zh: { copy: '复制' },
+    },
+  }
+  const boundByNs = new Map()
+  // Real DSH LocaleRuntime.bind(ns) returns a STABLE function reference across locale switches!
+  const localeService = {
+    getSnapshot() { return { active: activeLocale, revision } },
+    subscribe(fn) {
+      subscribeCalls += 1
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+    bind(ns) {
+      if (!boundByNs.has(ns)) {
+        boundByNs.set(ns, key => dicts[ns]?.[activeLocale]?.[key] ?? key)
+      }
+      return boundByNs.get(ns)
+    },
+  }
+  const bumpLocale = (nextLocale) => {
+    activeLocale = nextLocale
+    revision += 1
+    for (const fn of Array.from(listeners)) fn()
+  }
+  const registerLateDict = (ns, locale, entries) => {
+    dicts[ns][locale] = { ...dicts[ns][locale], ...entries }
+    revision += 1
+    for (const fn of Array.from(listeners)) fn()
+  }
+
+  const env = loadPluginSandbox({ withDelegate: true, localeService })
+  const h = env.react.createElement
+  // `apply(ctx)` calls `installLocale(localeService)` once; measure outlet subscriptions beyond that baseline.
+  const baseSubscribes = subscribeCalls
+  try {
+    const seenTs = []
+    let memoRecomputes = 0
+    // Mirrors DSH DiffFenceLayer: `useMemo(() => ({ copy: t('copy'), extra: t('extra') }), [t])`
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'diff',
+      id: 'dsh-diff-layer',
+      locale: 'chat',
+    }, function DiffLikeLayer({ t }) {
+      seenTs.push(t)
+      const labels = env.react.useMemo(() => {
+        memoRecomputes += 1
+        return { copy: t('copy'), extra: t('extra') }
+      }, [t])
+      return h('div', { 'data-copy': labels.copy, 'data-extra': labels.extra })
+    })
+
+    const md = '```diff\n+hello\n```'
+    const r1 = env.renderNode(h(env.exports.MarkdownText, { text: md }))
+    const r2 = env.renderNode(h(env.exports.MarkdownText, { text: md }))
+    assert.equal(findAll(r1, n => n.props?.['data-copy'] === 'Copy').length, 1)
+    assert.equal(findAll(r2, n => n.props?.['data-copy'] === 'Copy').length, 1)
+    assert.equal(seenTs[0], seenTs[1], 't identity must remain stable within the same revision')
+    assert.equal(memoRecomputes, 1, 'useMemo(..., [t]) must not churn when revision is unchanged')
+    assert.equal(subscribeCalls - baseSubscribes, 1, 'locale subscribe must be called once with a stable subscribe function')
+
+    // Switch locale -> revision advances -> NEW t wrapper -> useMemo recomputes!
+    bumpLocale('zh')
+    const r3 = env.renderNode(h(env.exports.MarkdownText, { text: md }))
+    assert.notEqual(seenTs[2], seenTs[1], 't identity MUST change when locale revision advances')
+    assert.equal(memoRecomputes, 2, 'useMemo(..., [t]) must recompute on locale switch')
+    assert.equal(findAll(r3, n => n.props?.['data-copy'] === '复制' && n.props?.['data-extra'] === 'extra').length, 1)
+    assert.equal(subscribeCalls - baseSubscribes, 1, 'locale subscribe must NOT churn across renders or locale switches')
+
+    // Late dictionary registration -> revision advances -> NEW t wrapper -> useMemo picks up new copy!
+    registerLateDict('chat', 'zh', { extra: '中文补充' })
+    const r4 = env.renderNode(h(env.exports.MarkdownText, { text: md }))
+    assert.notEqual(seenTs[3], seenTs[2], 't identity MUST change on late dictionary registration')
+    assert.equal(memoRecomputes, 3)
+    assert.equal(findAll(r4, n => n.props?.['data-extra'] === '中文补充').length, 1)
+    assert.equal(subscribeCalls - baseSubscribes, 1)
+  } finally {
+    env.disposeAll()
+  }
+})
+
+test('P1-3: bindObservableHook, bindKeyedObservableHook, and useStore share stable WeakMap subscribe, preserve this, support (key, member) and equal comparator', () => {
+  const env = loadPluginSandbox({ withDelegate: true })
+  const h = env.react.createElement
+  try {
+    // Method-based observable class that relies on `this` and counts subscribe calls.
+    class CountingObservable {
+      constructor(initial) {
+        this._snap = initial
+        this._listeners = new Set()
+        this.subscribeCalls = 0
+      }
+      getSnapshot() { return this._snap }
+      subscribe(fn) {
+        this.subscribeCalls += 1
+        this._listeners.add(fn)
+        return () => { this._listeners.delete(fn) }
+      }
+      set(next) {
+        this._snap = next
+        for (const fn of Array.from(this._listeners)) fn()
+      }
+    }
+
+    const hookSource = new CountingObservable({ count: 1, noise: 'a' })
+    const keyedSources = new Map([
+      ['item-1', new CountingObservable({ count: 10, noise: 'x' })],
+      ['sess-1:read', new CountingObservable(true)],
+      ['sess-1:write', new CountingObservable(false)],
+    ])
+    const storeInstance = new CountingObservable({ count: 100, noise: 's' })
+    storeInstance.actions = {
+      bumpNoise: () => storeInstance.set({ ...storeInstance.getSnapshot(), noise: `${storeInstance.getSnapshot().noise}!` }),
+      bumpCount: () => storeInstance.set({ ...storeInstance.getSnapshot(), count: storeInstance.getSnapshot().count + 1 }),
+    }
+    const keyedResolverCalls = []
+    const keyedResolver = (...args) => {
+      keyedResolverCalls.push(args)
+      return args.length === 2 ? keyedSources.get(`${args[0]}:${args[1]}`) : keyedSources.get(args[0])
+    }
+
+    const observed = { hookVals: [], keyedVals: [], storeVals: [], memberVals: [] }
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'obs-card',
+      id: 'obs-layer',
+      store: { create: () => storeInstance },
+      inject: () => ({
+        hooks: { status: hookSource },
+        keyedHooks: { access: keyedResolver },
+      }),
+    }, ({ useStatus, useAccess, useStore }) => {
+      const hv = useStatus(s => ({ c: s.count }), (a, b) => a.c === b.c)
+      const kv = useAccess('item-1', s => ({ c: s.count }), (a, b) => a.c === b.c)
+      const sv = useStore(s => ({ c: s.count }), (a, b) => a.c === b.c)
+      const canRead = useAccess('sess-1', 'read')
+      const canWrite = useAccess('sess-1', 'write')
+      observed.hookVals.push(hv)
+      observed.keyedVals.push(kv)
+      observed.storeVals.push(sv)
+      observed.memberVals.push([canRead, canWrite])
+      return h('div', { 'data-obs': `${hv.c}:${kv.c}:${sv.c}:${canRead}:${canWrite}` })
+    })
+
+    const md = '```obs-card\n{}\n```'
+    const t1 = env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-1' }))
+    assert.equal(findAll(t1, n => n.props?.['data-obs'] === '1:10:100:true:false').length, 1)
+    assert.deepEqual(keyedResolverCalls.slice(0, 3), [['item-1'], ['sess-1', 'read'], ['sess-1', 'write']], 'keyedHook must pass (key, member) as 2 args for string 2nd arg and (key) as 1 arg otherwise')
+
+    // Mutate ONLY unrelated `noise` fields -> `equal` comparator keeps exact `===` object identity across ALL 3 hooks!
+    hookSource.set({ count: 1, noise: 'b' })
+    keyedSources.get('item-1').set({ count: 10, noise: 'y' })
+    storeInstance.actions.bumpNoise()
+    env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-1' }))
+    assert.equal(observed.hookVals[1], observed.hookVals[0], 'hooks equal comparator must preserve selected object identity')
+    assert.equal(observed.keyedVals[1], observed.keyedVals[0], 'keyedHooks equal comparator must preserve selected object identity')
+    assert.equal(observed.storeVals[1], observed.storeVals[0], 'useStore equal comparator must preserve selected object identity')
+
+    // Verify zero subscribe churn (subscribe called ONCE per source across multiple renders!).
+    assert.equal(hookSource.subscribeCalls, 1, 'hooks subscribe must stay reference-stable (no .bind in render)')
+    assert.equal(keyedSources.get('item-1').subscribeCalls, 1, 'keyedHooks subscribe must stay reference-stable')
+    assert.equal(keyedSources.get('sess-1:read').subscribeCalls, 1, 'keyedHooks (key, member) subscribe must stay reference-stable')
+    assert.equal(storeInstance.subscribeCalls, 1, 'useStore subscribe must stay reference-stable')
+
+    // Mutate selected `count` fields -> new objects returned!
+    hookSource.set({ count: 2, noise: 'b' })
+    keyedSources.get('item-1').set({ count: 20, noise: 'y' })
+    storeInstance.actions.bumpCount()
+    const t3 = env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-1' }))
+    assert.equal(findAll(t3, n => n.props?.['data-obs'] === '2:20:101:true:false').length, 1)
+    assert.notEqual(observed.hookVals[2], observed.hookVals[1])
+    assert.notEqual(observed.keyedVals[2], observed.keyedVals[1])
+    assert.notEqual(observed.storeVals[2], observed.storeVals[1])
+    assert.equal(hookSource.subscribeCalls, 1)
+    assert.equal(storeInstance.subscribeCalls, 1)
+  } finally {
+    env.disposeAll()
+  }
+})
+
+test('P1-4: PluginFenceLayerBoundary mounts healthy entry immediately on same-id swap (HMR / priority fallback) and sessionId switch', () => {
+  const env = loadPluginSandbox({ withDelegate: true, rawEntriesOfSlot: true })
+  const h = env.react.createElement
+  const origWarn = console.warn
+  console.warn = () => {}
+  try {
+    // 1) Same-id replacement: crashed priority -10 winner removed -> healthy priority 0 fallback with SAME id mounts immediately!
+    const offCrasher = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'swap-card',
+      id: 'same-id',
+      priority: -10,
+    }, () => { throw new Error('winner boom') })
+    const offHealthy = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'swap-card',
+      id: 'same-id',
+      priority: 0,
+    }, ({ code }) => h('div', { 'data-healthy-fallback': code.trim() }, code.trim()))
+
+    const md = '```swap-card\npayload\n```'
+    const crashedTree = env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-1' }))
+    assert.equal(findAll(crashedTree, n => n.props?.['data-healthy-fallback']).length, 0)
+    assert.equal(findAll(crashedTree, n => n.type === 'pre' && n.props['data-raw-code-block'] === '').length, 1)
+
+    // Unregister crashed winner -> healthy fallback has IDENTICAL id/lang/code/meta/streaming/sessionId
+    offCrasher()
+    const recoveredTree = env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-1' }))
+    assert.equal(findAll(recoveredTree, n => n.props?.['data-healthy-fallback'] === 'payload').length, 1, 'boundary keyed by entry identity must mount healthy same-id fallback immediately')
+    offHealthy()
+
+    // 2) Session switch recovery: component throws only in sess-bad -> switching to sess-good with identical markdown recovers!
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'sess-card',
+      id: 'sess-sensitive',
+    }, ({ sessionId }) => {
+      if (sessionId === 'sess-bad') throw new Error('broken session')
+      return h('div', { 'data-sess-ok': sessionId }, sessionId)
+    })
+
+    const mdSess = '```sess-card\nsame-payload\n```'
+    const badTree = env.renderNode(h(env.exports.MarkdownText, { text: mdSess, sessionId: 'sess-bad' }))
+    assert.equal(findAll(badTree, n => n.props?.['data-sess-ok']).length, 0)
+    assert.equal(findAll(badTree, n => n.type === 'pre' && n.props['data-raw-code-block'] === '').length, 1)
+
+    const goodTree = env.renderNode(h(env.exports.MarkdownText, { text: mdSess, sessionId: 'sess-good' }))
+    assert.equal(findAll(goodTree, n => n.props?.['data-sess-ok'] === 'sess-good').length, 1, 'boundary keyed by sessionId must recover immediately when session changes')
+  } finally {
+    console.warn = origWarn
+    env.disposeAll()
+  }
+})
+
+test('P1-5: overlapping installPluginFenceHost uses a live stack and never restores a disposed host', () => {
+  const env = loadPluginSandbox({ withDelegate: true })
+  const h = env.react.createElement
+  try {
+    // Dispose the sandbox's default apply() host first so we control hosts A and B cleanly.
+    env.disposeAll()
+
+    const slotsA = createDshSlotRegistry()
+    const slotsB = createDshSlotRegistry()
+    slotsA.register({ name: MARKDOWN_FENCE_SLOT, key: 'stack-card', id: 'a' }, () => h('div', { 'data-host': 'A' }))
+    slotsB.register({ name: MARKDOWN_FENCE_SLOT, key: 'stack-card', id: 'b' }, () => h('div', { 'data-host': 'B' }))
+
+    const md = '```stack-card\nhi\n```'
+
+    // Out-of-order dispose: install A -> install B -> dispose A -> dispose B -> must be inactive (NOT dead A!)
+    const offA = env.exports.installPluginFenceHost({ slots: slotsA })
+    assert.equal(slotsA.listenerCount(MARKDOWN_FENCE_SLOT), 1)
+    assert.equal(findAll(env.renderNode(h(env.exports.MarkdownText, { text: md })), n => n.props?.['data-host'] === 'A').length, 1)
+
+    const offB = env.exports.installPluginFenceHost({ slots: slotsB })
+    assert.equal(slotsA.listenerCount(MARKDOWN_FENCE_SLOT), 0, 'shadowed host A must unsubscribe from its slot registry')
+    assert.equal(slotsB.listenerCount(MARKDOWN_FENCE_SLOT), 1)
+    assert.equal(findAll(env.renderNode(h(env.exports.MarkdownText, { text: md })), n => n.props?.['data-host'] === 'B').length, 1)
+
+    // Dispose A while B is on top: B stays active.
+    offA()
+    assert.equal(slotsB.listenerCount(MARKDOWN_FENCE_SLOT), 1)
+    assert.equal(findAll(env.renderNode(h(env.exports.MarkdownText, { text: md })), n => n.props?.['data-host'] === 'B').length, 1)
+
+    // Dispose B: must NOT resurrect dead A!
+    offB()
+    assert.equal(slotsA.listenerCount(MARKDOWN_FENCE_SLOT), 0)
+    assert.equal(slotsB.listenerCount(MARKDOWN_FENCE_SLOT), 0)
+    const afterBoth = env.renderNode(h(env.exports.MarkdownText, { text: md }))
+    assert.equal(findAll(afterBoth, n => n.props?.['data-host']).length, 0, 'dead host A must never be restored')
+    assert.equal(findAll(afterBoth, n => n.type === 'pre' && n.props['data-raw-code-block'] === '').length, 1)
+
+    // LIFO dispose: install A2 -> install B2 -> dispose B2 -> cleanly restores live A2 and re-subscribes!
+    const offA2 = env.exports.installPluginFenceHost({ slots: slotsA })
+    const offB2 = env.exports.installPluginFenceHost({ slots: slotsB })
+    assert.equal(slotsA.listenerCount(MARKDOWN_FENCE_SLOT), 0)
+    offB2()
+    assert.equal(slotsA.listenerCount(MARKDOWN_FENCE_SLOT), 1, 'restored host A2 must re-subscribe to slotsA')
+    assert.equal(findAll(env.renderNode(h(env.exports.MarkdownText, { text: md })), n => n.props?.['data-host'] === 'A').length, 1)
+    offA2()
+    assert.equal(slotsA.listenerCount(MARKDOWN_FENCE_SLOT), 0)
+  } finally {
+    env.disposeAll()
+  }
+})
+
+test('P1-6: Tier 1 supplies safe default codeLabels when omitted and passes plain FenceCodeBlock (not FenceMathBlock) to math HOC layers & crash fallbacks', () => {
+  const env = loadPluginSandbox({ withDelegate: true })
+  const h = env.react.createElement
+  const origWarn = console.warn
+  console.warn = () => {}
+  try {
+    // 1) Missing `props.labels` must NOT throw TypeError inside strict FenceCodeBlock.
+    const noLabelsTree = env.renderNode(h(env.exports.MarkdownText, { text: '```js\nconst a = 1\n```' }))
+    const codeBlocks = findAll(noLabelsTree, n => n.type === 'pre' && n.props['data-raw-code-block'] === '')
+    assert.equal(codeBlocks.length, 1)
+    assert.equal(codeBlocks[0].props['data-copy-label'], 'Copy')
+    assert.equal(codeBlocks[0].props['data-copied-label'], 'Copied')
+    assert.equal(codeBlocks[0].props['data-diff'], 'false')
+
+    // 2) Settled math with NO matching layer -> renders FenceMathBlock.
+    const mathMd = '```math\nE = mc^2\n```'
+    const unmatchedMathTree = env.renderNode(h(env.exports.MarkdownText, { text: mathMd, streaming: false }))
+    assert.equal(findAll(unmatchedMathTree, n => n.props?.['data-dsh-math-block'] === '').length, 1, 'unmatched settled math renders FenceMathBlock')
+    assert.equal(findAll(unmatchedMathTree, n => n.type === 'pre' && n.props['data-raw-code-block'] === '').length, 0)
+
+    // 3) Settled math WITH a registered HOC layer -> HOC `children` MUST be plain FenceCodeBlock (matching DSH ChatView.tsx:114-119).
+    const offPassthrough = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'math',
+      id: 'math-inspector',
+    }, ({ children }) => h('div', { 'data-math-wrapper': '1' }, children))
+
+    const wrappedMathTree = env.renderNode(h(env.exports.MarkdownText, { text: mathMd, streaming: false }))
+    assert.equal(findAll(wrappedMathTree, n => n.props?.['data-math-wrapper'] === '1').length, 1)
+    assert.equal(findAll(wrappedMathTree, n => n.type === 'pre' && n.props['data-raw-code-block'] === '' && n.props['data-diff'] === 'false').length, 1, 'math HOC layer must receive plain FenceCodeBlock as children')
+    assert.equal(findAll(wrappedMathTree, n => n.props?.['data-dsh-math-block'] === '').length, 0, 'math HOC layer children must NOT be FenceMathBlock')
+    offPassthrough()
+
+    // 4) Crashing math HOC layer -> ErrorBoundary fallback MUST be plain FenceCodeBlock (NOT FenceMathBlock!).
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'math',
+      id: 'math-crasher',
+    }, () => { throw new Error('katex exploded') })
+
+    const crashedMathTree = env.renderNode(h(env.exports.MarkdownText, { text: mathMd, streaming: false }))
+    assert.equal(findAll(crashedMathTree, n => n.type === 'pre' && n.props['data-raw-code-block'] === '').length, 1, 'crashing math layer falls back to plain FenceCodeBlock')
+    assert.equal(findAll(crashedMathTree, n => n.props?.['data-dsh-math-block'] === '').length, 0)
+  } finally {
+    console.warn = origWarn
+    env.disposeAll()
+  }
+})
+
+test('P1-7: exposes session/global standard props safely from host ctx and follows DSH prop merge precedence', () => {
+  const mkSource = (snap) => ({ getSnapshot: () => snap, subscribe: () => () => {} })
+  const sessionSnap = { running: true, title: 'Sprint Plan' }
+  const sessionsListSnap = { byId: { 'sess-std': { id: 'sess-std', cwd: '/repo' } } }
+  const chatSnap = { order: ['n1', 'n2'] }
+  const workspacesSnap = { items: [{ workspaceId: 'ws-1' }] }
+  const statusSnap = new Map([['sess-std', { running: true, completionUnread: false }]])
+  const projections = {
+    faceOf: key => (key === 'inbox' ? mkSource({ pending: 3 }) : undefined),
+  }
+  const sessionObservable = { ...mkSource(sessionSnap), projections }
+  const remoteAccess = {
+    source: (kind, id, action) => mkSource(`${kind}:${id}:${action}`),
+  }
+
+  const env = loadPluginSandbox({
+    withDelegate: true,
+    localeMap: { kitns: { hi: 'Hello' } },
+    ctxOverrides: {
+      sessions: {
+        list: mkSource(sessionsListSnap),
+        open() {},
+        refresh: async () => {},
+        refreshProjections() {},
+        binding: id => (id === 'sess-std' ? { sessionId: id, session: sessionObservable } : undefined),
+        retainInfo: id => mkSource({ retainedBy: { mainView: id === 'sess-std' ? 1 : 0 } }),
+      },
+      uiConversation: {
+        scroll: { toBottom() {} },
+        binding: () => ({
+          snapshot: mkSource({ view: 'chat' }),
+          target: name => (name === 'chat' ? mkSource(chatSnap) : undefined),
+        }),
+      },
+      uiSession: {
+        active: mkSource('sess-std'),
+        sessionStatus: mkSource(statusSnap),
+      },
+      workspaces: {
+        list: mkSource(workspacesSnap),
+      },
+      remoteAccess,
+    },
+  })
+  const h = env.react.createElement
+  try {
+    // 1) Standard props kit receives all session & global hooks from ctx.
+    let capturedStd = null
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'std-card',
+      id: 'std-reader',
+    }, (props) => {
+      capturedStd = {
+        sessionId: props.sessionId,
+        running: props.useSession(s => s.running),
+        cwd: props.useSessions(s => s.byId['sess-std'].cwd),
+        chatOrderLen: props.useChat(s => s.order.length),
+        inboxPending: props.useProjection('inbox', v => v.pending),
+        wsId: props.useWorkspaces(s => s.items[0].workspaceId),
+        statusRunning: props.useSessionStatus(m => m.get('sess-std')?.running),
+        retainMain: props.useSessionRetainInfo(r => r.retainedBy.mainView),
+        accessEdit: props.useAccess('edit'),
+        sessionAccessRead: props.useSessionAccess('sess-std', 'read'),
+      }
+      return h('div', { 'data-std-ok': '1' })
+    })
+
+    const stdTree = env.renderNode(h(env.exports.MarkdownText, { text: '```std-card\n{}\n```', sessionId: 'sess-std' }))
+    assert.equal(findAll(stdTree, n => n.props?.['data-std-ok'] === '1').length, 1)
+    assert.deepEqual(capturedStd, {
+      sessionId: 'sess-std',
+      running: true,
+      cwd: '/repo',
+      chatOrderLen: 2,
+      inboxPending: 3,
+      wsId: 'ws-1',
+      statusRunning: true,
+      retainMain: 1,
+      accessEdit: 'session:sess-std:edit',
+      sessionAccessRead: 'session:sess-std:read',
+    })
+
+    // 2) Exact DSH prop merge precedence: standardProps < storeProps < localeProps < injectProps < ownerProps, children last.
+    const customActions = { custom: () => 'from-inject' }
+    const customT = () => 'from-inject-t'
+    const customUseSessions = () => 'from-inject-sessions'
+    let mergeResult = null
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'merge-card',
+      id: 'merge-check',
+      locale: 'kitns',
+      store: { create: () => ({ ...mkSource({ v: 1 }), actions: { fromStore: true } }) },
+      inject: () => ({
+        useSessions: customUseSessions,
+        actions: customActions,
+        t: customT,
+        // Owner props MUST still override inject!
+        lang: 'hijacked-lang',
+        code: 'hijacked-code',
+        sessionId: 'hijacked-session',
+        children: 'hijacked-children',
+      }),
+    }, (props) => {
+      mergeResult = {
+        useSessions: props.useSessions,
+        actions: props.actions,
+        t: props.t,
+        lang: props.lang,
+        code: props.code,
+        sessionId: props.sessionId,
+        hasElementChildren: typeof props.children === 'object' && props.children !== null,
+      }
+      return h('div', { 'data-merge-ok': '1' })
+    })
+
+    env.renderNode(h(env.exports.MarkdownText, { text: '```merge-card\nreal-code\n```', sessionId: 'sess-std' }))
+    assert.equal(mergeResult.useSessions, customUseSessions, 'inject must override standardProps')
+    assert.equal(mergeResult.actions, customActions, 'inject must override storeProps')
+    assert.equal(mergeResult.t, customT, 'inject must override localeProps')
+    assert.equal(mergeResult.lang, 'merge-card', 'owner lang must override inject')
+    assert.equal(mergeResult.code, 'real-code', 'owner code must override inject')
+    assert.equal(mergeResult.sessionId, 'sess-std', 'owner sessionId must override inject')
+    assert.equal(mergeResult.hasElementChildren, true, 'HOC children must override inject')
+  } finally {
+    env.disposeAll()
+  }
+})
+
+test('P2: tapTools excludes [data-slot="conversation.chat.markdown.fence"], ThinkingRow/EarlierUser/ReadingBody forward sessionId, and injectCache is bounded + cleared on dispose', () => {
+  const env = loadPluginSandbox({
+    withDelegate: true,
+    matchMedia: query => ({ matches: query === '(hover: none)', addEventListener() {}, removeEventListener() {} }),
+  })
+  const h = env.react.createElement
+  try {
+    // 1) P2-1: Bubble tapTools ignores clicks inside [data-slot="conversation.chat.markdown.fence"] (Tier 0 native DSH ChatView fence seat)
+    const bubbleProps = {
+      texts: ['Hello touch world'],
+      roster: sampleRoster,
+      selfId: 'chief',
+      actions: { noteLive() {} },
+      sessionId: 'sess-touch',
+      useUi: () => null,
+    }
+    const bubbleTree = env.renderNode(h(env.exports.Bubbles, bubbleProps))
+    const msgRow = findAll(bubbleTree, n => n.type === 'div' && n.props?.className === 'bt-msg')[0]
+    assert.ok(msgRow && typeof msgRow.props.onClick === 'function')
+
+    let checkedSelector = ''
+    const slotTarget = Object.assign(new env.Element(), {
+      closest(sel) {
+        checkedSelector = sel
+        return sel.includes('[data-slot="conversation.chat.markdown.fence"]') ? {} : null
+      },
+    })
+    msgRow.props.onClick({ target: slotTarget })
+    assert.match(checkedSelector, /\[data-slot="conversation\.chat\.markdown\.fence"\]/)
+    const afterSlotTap = env.renderNode(h(env.exports.Bubbles, bubbleProps))
+    const toolsAfterSlotTap = findAll(afterSlotTap, n => n.type === 'div' && n.props?.className === 'bt-tools')[0]
+    assert.equal(toolsAfterSlotTap.props['data-open'], undefined, 'tapping inside Tier 0 DSH fence slot must NOT open message tools')
+
+    const proseTarget = Object.assign(new env.Element(), { closest: () => null })
+    msgRow.props.onClick({ target: proseTarget })
+    const afterProseTap = env.renderNode(h(env.exports.Bubbles, bubbleProps))
+    const toolsAfterProseTap = findAll(afterProseTap, n => n.type === 'div' && n.props?.className === 'bt-tools')[0]
+    assert.equal(toolsAfterProseTap.props['data-open'], true, 'tapping plain prose still opens message tools')
+
+    // 2) P2-2: ThinkingRow, EarlierUser, and ReadingBody forward sessionId to fence layers and inject(sessionId).
+    const seenSessions = []
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'sess-probe',
+      id: 'probe',
+      inject: sid => ({ injectedSid: sid }),
+    }, ({ sessionId, injectedSid }) => {
+      seenSessions.push({ sessionId, injectedSid })
+      return h('div', { 'data-probe-sid': `${sessionId}:${injectedSid}` })
+    })
+
+    const fenceMd = '```sess-probe\nok\n```'
+
+    // ThinkingRow: open disclosure so MarkdownText renders
+    const closedThink = env.renderNode(h(env.exports.ThinkingRow, { text: fenceMd, viewKey: 'think-sid', sessionId: 'sess-think' }))
+    closedThink.props.onToggle({ currentTarget: { open: true } })
+    const openThink = env.renderNode(h(env.exports.ThinkingRow, { text: fenceMd, viewKey: 'think-sid', sessionId: 'sess-think' }))
+    assert.equal(findAll(openThink, n => n.props?.['data-probe-sid'] === 'sess-think:sess-think').length, 1, 'ThinkingRow must forward sessionId')
+
+    // EarlierUser (via ChatRows)
+    const earlierTree = env.renderNode(h(env.exports.ChatRows, {
+      items: [{ kind: 'user', seq: 1, turn: 1, text: fenceMd }],
+      sessionId: 'sess-earlier',
+      roster: sampleRoster,
+      actions: { openSession() {} },
+    }))
+    assert.equal(findAll(earlierTree, n => n.props?.['data-probe-sid'] === 'sess-earlier:sess-earlier').length, 1, 'EarlierUser must forward sessionId')
+
+    // ReadingBody (via ReaderView with primed workspace file session)
+    const readerTab = { key: 'tab-1', sessionId: 'sess-reader', displayPath: 'notes.md', path: '/repo/notes.md' }
+    const readySnap = { status: 'ready', text: fenceMd, revision: 'r1', base: fenceMd, baseRevision: 'r1', reviewed: false, error: null, truncated: false, updatedAt: 1 }
+    env.exports.rememberSession(env.exports.sessionKey(readerTab), {
+      getSnapshot: () => readySnap,
+      subscribe: () => () => {},
+      poll: async () => readySnap,
+      delay: () => 2000,
+      markReviewed() {},
+    })
+    const readerTree = env.renderNode(h(env.exports.ReaderView, {
+      tab: readerTab,
+      mode: 'preview',
+      onMode() {},
+      visible: true,
+      actions: {},
+      openFile() {},
+    }))
+    assert.equal(findAll(readerTree, n => n.props?.['data-probe-sid'] === 'sess-reader:sess-reader').length, 1, 'ReadingBody must forward sessionId')
+
+    // 3) P2-4: injectResultCache is bounded (LRU cap 128) AND cleared on host dispose.
+    let injectInvocations = 0
+    const invokedFor = []
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'lru-card',
+      id: 'lru-inject',
+      inject(sid) {
+        injectInvocations += 1
+        invokedFor.push(sid)
+        return { sid }
+      },
+    }, ({ sid }) => h('div', { 'data-lru': sid }))
+
+    const lruMd = '```lru-card\nx\n```'
+    for (let i = 0; i < 135; i += 1) {
+      env.renderNode(h(env.exports.MarkdownText, { text: lruMd, sessionId: `lru-s-${i}` }))
+    }
+    assert.equal(injectInvocations, 135)
+    // Recent session (`lru-s-134`) is still cached -> no new invocation.
+    env.renderNode(h(env.exports.MarkdownText, { text: lruMd, sessionId: 'lru-s-134' }))
+    assert.equal(injectInvocations, 135, 'hot session stays cached in bounded injectCache')
+    // Oldest evicted session (`lru-s-0`) was evicted by the 128-entry LRU bound -> recomputes!
+    env.renderNode(h(env.exports.MarkdownText, { text: lruMd, sessionId: 'lru-s-0' }))
+    assert.equal(injectInvocations, 136, 'oldest session must be evicted so injectCache stays bounded')
+
+    // Disposing host clears injectCache completely -> re-installing host invokes inject again even for hot session!
+    env.disposeAll()
+    const offFresh = env.exports.installPluginFenceHost({ slots: env.slots })
+    try {
+      env.renderNode(h(env.exports.MarkdownText, { text: lruMd, sessionId: 'lru-s-134' }))
+      assert.equal(injectInvocations, 137, 'host dispose must clear injectCache')
+    } finally {
+      offFresh()
+    }
   } finally {
     env.disposeAll()
   }

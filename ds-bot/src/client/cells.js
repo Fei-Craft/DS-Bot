@@ -255,7 +255,7 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
   const [toolsOpen, setToolsOpen] = useState(false)
   useDismiss(toolsOpen, () => setToolsOpen(false), [row])
   const tapTools = (event) => {
-    if (!noHover() || event.target instanceof Element && event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link],.dsb-fence-seat,[data-fence-lang]')) return
+    if (!noHover() || event.target instanceof Element && event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link],.dsb-fence-seat,[data-fence-lang],[data-slot="conversation.chat.markdown.fence"]')) return
     setToolsOpen(value => !value)
   }
   const bubble = useRef(null)
@@ -467,7 +467,7 @@ function useDisclosureBox(viewKey, contentDep) {
   }, [contentDep, open])
   return { box, open, fade, measure, toggle }
 }
-export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource }) {
+export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource, sessionId }) {
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text)
   const title = live ? t('Thinking') : t('Thought it through')
   const preview = useMemo(() => (open ? '' : thinkingPreviewLine(text)), [open, text])
@@ -478,7 +478,7 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
       !live && ms !== undefined ? h('span', { className: 'bt-think-time' }, `· ${elapsedLabel(Math.max(1000, ms))}`) : null,
       !open && preview !== '' ? h('span', { className: 'bt-think-preview', title: preview }, preview) : null),
     h('div', { ref: box, className: 'bt-think-text', role: 'region', 'aria-label': title, tabIndex: 0, 'data-fade': fade, 'data-text-interaction-source': textInteractionSource && !live ? '' : undefined, onScroll: measure },
-      open && safeText !== '' ? h(MarkdownText, { text: safeText, streaming: live, labels: mdLabels(), variant: 'compact' }) : null))
+      open && safeText !== '' ? h(MarkdownText, { text: safeText, streaming: live, labels: mdLabels(), variant: 'compact', ...(sessionId ? { sessionId } : {}) }) : null))
 }
 
 // Local-agent CLI actions for a Turn, collapsed by default under the same quiet
@@ -581,7 +581,7 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
     head ? h(SpeakerHead, { bot: speaker, time: data.time }) : null,
     activity.length ? h(AgentActivityRow, { lines: activity, viewKey: `act:${sessionId}:${data.turn}` }) : null,
     reasoning ? h(ThinkingRow, {
-      text: reasoning, live: thinking !== undefined, viewKey: `${sessionId}:${data.turn}`, textInteractionSource,
+      text: reasoning, live: thinking !== undefined, viewKey: `${sessionId}:${data.turn}`, textInteractionSource, sessionId,
       // The live clock counts the settled steps too: backing `at` by the settled
       // time makes one Elapsed show settled + running.
       ...(thinking !== undefined ? { at: liveThinkingAt({ thinking, ms, turnAt: serverTurnAt }) } : { ms }),
@@ -920,7 +920,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
           if (target === null) return
           event.preventDefault()
           actions.openSession(target)
-        } }, h(MarkdownText, { text: linkMentions(shown, roster.bots, undefined, row.time, shownMentionRefs), labels: mdLabels(), variant: 'compact' })))
+        } }, h(MarkdownText, { text: linkMentions(shown, roster.bots, undefined, row.time, shownMentionRefs), labels: mdLabels(), variant: 'compact', ...(row.sessionId ?? sessionId ? { sessionId: row.sessionId ?? sessionId } : {}) })))
     : null
   const area = foldArea(body, code, codeHead, actions)
   const hasRich = typeof renderUserAttachments === 'function' && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0)

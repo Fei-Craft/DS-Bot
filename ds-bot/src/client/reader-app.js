@@ -158,7 +158,7 @@ function ReadingBody({ tab, text, revision, scroller, headings, onHeadings, open
   return h('div', { className: 'bt-sapp-article', ref: article, onMouseUp: () => setTimeout(measure, 0), onKeyUp: measure, onClick: click },
     parts.map((part, index) => (part.kind === 'image'
       ? h(ReaderImage, { key: `${tab.key}:${index}:${part.path}`, tab, path: part.path, alt: part.alt, version: revision })
-      : h(MarkdownText, { key: `${index}:text`, text: part.text, labels: mdLabels() }))),
+      : h(MarkdownText, { key: `${index}:text`, text: part.text, labels: mdLabels(), ...(sessionId ? { sessionId } : {}) }))),
     pick && !asking ? createPortal(h(AskPill, { pick, onOpen: () => setAsking(true) }), document.body) : null,
     pick && asking ? createPortal(h(AskCard, {
       pick, onClose: () => { setAsking(false); setPick(null) },

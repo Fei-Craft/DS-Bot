@@ -12,13 +12,14 @@ const bundle = await build({
 // Hooks keep their state between renders, so a click and the render after it can be followed.
 let slots = []
 let at = 0
+let useExternalStoreSpy = null
 const react = {
   Fragment: 'fragment',
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
   useContext: ctx => ctx.value,
   useCallback: fn => fn,
   useId: () => 'dv-id',
-  useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+  useSyncExternalStore: (subscribe, getSnapshot) => (useExternalStoreSpy ? useExternalStoreSpy(subscribe, getSnapshot) : getSnapshot()),
   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
   useState: (initial) => {
     const index = at++
@@ -142,6 +143,104 @@ test('a complete closed dsh-ui card stays unfolded in useFold under FOLD_AT whil
   }
   fresh()
   assert.equal(render(`\`\`\`my-widget\n{\n${jsonLines}\n}\n\`\`\``, { limit: FOLD_AT, markdown: true }).folded, true)
+})
+
+test('registerUiFenceLanguagesSource uses a live stack without duplicate notifications or restoring dead sources', () => {
+  const jsonLines = Array.from({ length: 32 }, (_, i) => `  "field_${i}": "value_${i}"`).join(',\n')
+  const cardA = `\`\`\`widget-a\n{\n${jsonLines}\n}\n\`\`\``
+  const cardB = `\`\`\`widget-b\n{\n${jsonLines}\n}\n\`\`\``
+
+  const makeSource = (langs) => {
+    const listeners = new Set()
+    let subscribeCalls = 0
+    return {
+      source: {
+        getSnapshot: () => langs,
+        subscribe(fn) {
+          subscribeCalls += 1
+          listeners.add(fn)
+          return () => { listeners.delete(fn) }
+        },
+      },
+      emit() { for (const fn of Array.from(listeners)) fn() },
+      activeListeners: () => listeners.size,
+      subscribeCalls: () => subscribeCalls,
+    }
+  }
+
+  // Capture fold.js's internal subscriber via useSyncExternalStore spy.
+  let foldNotifications = 0
+  let unsubFoldListener = null
+  useExternalStoreSpy = (subscribe, getSnapshot) => {
+    if (!unsubFoldListener && typeof subscribe === 'function') {
+      unsubFoldListener = subscribe(() => { foldNotifications += 1 })
+    }
+    return getSnapshot()
+  }
+
+  try {
+    fresh()
+    render('short')
+    assert.ok(typeof unsubFoldListener === 'function', 'useFold must subscribe to extra UI fence languages store')
+
+    // 1) Out-of-order dispose: install A, install B, dispose A, dispose B -> must become empty, NOT restore dead A.
+    const a = makeSource(new Set(['widget-a']))
+    const b = makeSource(new Set(['widget-b']))
+
+    const offA = registerUiFenceLanguagesSource(a.source)
+    assert.equal(a.activeListeners(), 1)
+    assert.equal(hasCompleteUiFence(cardA), true)
+    assert.equal(hasCompleteUiFence(cardB), false)
+
+    const offB = registerUiFenceLanguagesSource(b.source)
+    assert.equal(a.activeListeners(), 0, 'shadowed source A must be unsubscribed while B is on top')
+    assert.equal(b.activeListeners(), 1, 'top source B must have exactly one subscription')
+    assert.equal(hasCompleteUiFence(cardA), false)
+    assert.equal(hasCompleteUiFence(cardB), true)
+
+    // Emitting on shadowed A does nothing; emitting on B notifies exactly once (no N× duplicate).
+    foldNotifications = 0
+    a.emit()
+    assert.equal(foldNotifications, 0, 'shadowed source A must not trigger notifications')
+    b.emit()
+    assert.equal(foldNotifications, 1, 'active source B notifies exactly once')
+
+    // Dispose A while B is active: B remains active with zero churn.
+    foldNotifications = 0
+    offA()
+    assert.equal(foldNotifications, 0)
+    assert.equal(b.activeListeners(), 1)
+    assert.equal(hasCompleteUiFence(cardB), true)
+
+    // Dispose B: must NOT resurrect dead A.
+    offB()
+    assert.equal(a.activeListeners(), 0)
+    assert.equal(b.activeListeners(), 0)
+    assert.equal(hasCompleteUiFence(cardA), false, 'dead source A must not be restored after out-of-order dispose')
+    assert.equal(hasCompleteUiFence(cardB), false)
+
+    // 2) LIFO dispose: install A2, install B2, dispose B2 -> restores live A2 cleanly.
+    const a2 = makeSource(new Set(['widget-a']))
+    const b2 = makeSource(new Set(['widget-b']))
+    const offA2 = registerUiFenceLanguagesSource(a2.source)
+    const offB2 = registerUiFenceLanguagesSource(b2.source)
+    assert.equal(a2.activeListeners(), 0)
+    assert.equal(b2.activeListeners(), 1)
+    offB2()
+    assert.equal(b2.activeListeners(), 0)
+    assert.equal(a2.activeListeners(), 1, 'live source A2 must re-subscribe when top source B2 disposes')
+    assert.equal(hasCompleteUiFence(cardA), true)
+    assert.equal(hasCompleteUiFence(cardB), false)
+    foldNotifications = 0
+    a2.emit()
+    assert.equal(foldNotifications, 1)
+    offA2()
+    assert.equal(a2.activeListeners(), 0)
+    assert.equal(hasCompleteUiFence(cardA), false)
+  } finally {
+    unsubFoldListener?.()
+    useExternalStoreSpy = null
+  }
 })
 
 // Leading blank lines are not part of the preview; an all-blank message does

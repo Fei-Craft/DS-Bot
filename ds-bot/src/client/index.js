@@ -125,9 +125,13 @@ const SuppressTakeover = () => h('span', { 'data-bt-suppress-takeover': '', hidd
 
 export function apply(ctx) {
   ctx.effect(() => installTitle(document), 'ds-bot: window title')
+  const sessionStatus = createSessionStatusSource(ctx)
+  ctx.effect(() => () => sessionStatus.dispose(), 'ds-bot: session status')
   ctx.effect(() => installPluginFenceHost({
+    ctx,
     slots: ctx.slots,
     getLocale: () => ctx.get?.('locale'),
+    sessionStatus: sessionStatus.source,
     reportError: noteClientError,
   }), 'ds-bot: markdown fence host')
   // Install synchronously when `locale` is already active so cold-start `state` pulls
@@ -152,8 +156,6 @@ export function apply(ctx) {
       return fiber.dispose()
     }
   }, 'ds-bot: interface copy lifecycle')
-  const sessionStatus = createSessionStatusSource(ctx)
-  ctx.effect(() => () => sessionStatus.dispose(), 'ds-bot: session status')
   // Bot mode paints the whole team surface; Agent mode withdraws every slot and
   // style so the shell's own interface returns. `plain` stays false until a Bot-mode
   // view hosts a plain session, which drops only the conversation replacements.

@@ -3,10 +3,13 @@ import {
   Fragment,
   createElement as h,
   useCallback,
+  useMemo,
+  useRef,
   useSyncExternalStore,
 } from 'react'
 import { memo } from './memo.js'
 import { registerUiFenceLanguagesSource } from './fold.js'
+import { hasContextProperty, readServiceMember } from './host-service.js'
 
 // Plugin-mode bridge for DSH's `conversation.chat.markdown.fence` HOC slot (#2665).
 // Imported only by `dsh-primitives.js` (replaced by `app/ui/src/primitives.js` in the
@@ -20,7 +23,15 @@ const NON_UI_FENCE_LANGS = new Set(['diff', 'patch', 'math'])
 
 const EMPTY_ENTRIES = Object.freeze([])
 const EMPTY_LANG_SET = new Set()
-const INACTIVE_STATE = Object.freeze({ active: false, entries: EMPTY_ENTRIES })
+const INACTIVE_STATE = Object.freeze({ active: false, entries: EMPTY_ENTRIES, host: null })
+const DEFAULT_CODE_LABELS = Object.freeze({
+  copyLabel: 'Copy',
+  copiedLabel: 'Copied',
+})
+const DEFAULT_SCOPE_KEY = Symbol('default-scope')
+const NO_DEFAULT_KEY = Symbol('no-default-key')
+const MAX_SCOPED_CACHE = 128
+
 const HAS_COMPONENT = (() => {
   if (typeof ReactComponent !== 'function') return false
   try {
@@ -39,11 +50,24 @@ const useExternalStore = typeof useSyncExternalStore === 'function'
 const useStableCallback = typeof useCallback === 'function'
   ? useCallback
   : fn => fn
+const useStableMemo = typeof useMemo === 'function'
+  ? useMemo
+  : fn => fn()
+const useStableRef = typeof useRef === 'function'
+  ? useRef
+  : initial => ({ current: initial })
 const noopSubscribe = () => () => {}
 const noopSnapshot = () => undefined
+const zeroRevision = () => 0
 const useNoopDelegate = () => undefined
+const ABSENT_SOURCE = Object.freeze({
+  subscribe: noopSubscribe,
+  getSnapshot: noopSnapshot,
+})
 
+const hostStack = []
 let activeHost = null
+let activeSlotUnsub = null
 let hostEpoch = 0
 const hostListeners = new Set()
 
@@ -61,8 +85,51 @@ let langCache = {
   langs: EMPTY_LANG_SET,
 }
 
-const storeInstanceCache = new WeakMap()
-const injectResultCache = new WeakMap()
+// Per-source WeakMap caches (zero per-render `.bind()` churn; GC'd with source).
+const observableAdapterCache = new WeakMap()
+const observableHookCache = new WeakMap()
+const keyedObservableHookCache = new WeakMap()
+
+// Per-LocaleFace WeakMap caches (matches DSH scoped-slots.tsx).
+const localeSubscriptionCache = new WeakMap()
+const localeSeatCache = new WeakMap()
+
+// Per-service stable resolver caches for standard props hooks.
+const projectionResolverCache = new WeakMap()
+const retainInfoResolverCache = new WeakMap()
+const remoteAccessResolverCache = new WeakMap()
+const resourceResolverCache = new WeakMap()
+
+// Monotonic per-entry identity keys for ErrorBoundary remounting (matches DSH entryKeyOf).
+let nextEntryKey = 0
+const entryKeys = new WeakMap()
+
+function entryKeyOf(entry) {
+  if (!entry || (typeof entry !== 'object' && typeof entry !== 'function')) return -1
+  let key = entryKeys.get(entry)
+  if (key === undefined) {
+    key = nextEntryKey++
+    entryKeys.set(entry, key)
+  }
+  return key
+}
+
+function lruMapGet(map, key) {
+  if (!map.has(key)) return undefined
+  const value = map.get(key)
+  map.delete(key)
+  map.set(key, value)
+  return value
+}
+
+function lruMapSet(map, key, value, max = MAX_SCOPED_CACHE) {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    map.delete(oldest)
+  }
+}
 
 function notifyHostListeners() {
   hostEpoch += 1
@@ -72,6 +139,62 @@ function notifyHostListeners() {
 function subscribeHost(listener) {
   hostListeners.add(listener)
   return () => { hostListeners.delete(listener) }
+}
+
+function clearHostCaches(host) {
+  if (!host) return
+  host.factoryHandles = new WeakMap()
+  host.storeInstances = new WeakMap()
+  host.injectCache = new WeakMap()
+  host.accessResolvers = new WeakMap()
+}
+
+function topLiveHost() {
+  while (hostStack.length > 0 && hostStack[hostStack.length - 1].disposed) {
+    hostStack.pop()
+  }
+  return hostStack.length > 0 ? hostStack[hostStack.length - 1] : null
+}
+
+function syncActiveHost() {
+  const next = topLiveHost()
+  if (next === activeHost) return false
+  const prevSlotUnsub = activeSlotUnsub
+  activeSlotUnsub = null
+  activeHost = next
+  stateCache = {
+    host: null,
+    epoch: -1,
+    version: -1,
+    rawRef: null,
+    entries: EMPTY_ENTRIES,
+    state: INACTIVE_STATE,
+  }
+  langCache = {
+    entries: EMPTY_ENTRIES,
+    langs: EMPTY_LANG_SET,
+  }
+  try { prevSlotUnsub?.() } catch { /* ignore slot unsubscribe failures */ }
+  if (next && next.slots) {
+    const onSlotChange = () => {
+      if (activeHost === next && !next.disposed) notifyHostListeners()
+    }
+    try {
+      const unsub = typeof next.slots.subscribe === 'function'
+        ? next.slots.subscribe(MARKDOWN_FENCE_SLOT, onSlotChange)
+        : typeof next.slots.onChange === 'function'
+          ? next.slots.onChange(MARKDOWN_FENCE_SLOT, onSlotChange)
+          : null
+      if (activeHost === next && !next.disposed) {
+        activeSlotUnsub = typeof unsub === 'function' ? unsub : null
+      } else {
+        try { unsub?.() } catch { /* ignore late unsubscribe failures */ }
+      }
+    } catch {
+      activeSlotUnsub = null
+    }
+  }
+  return true
 }
 
 function sameEntryArray(a, b) {
@@ -101,7 +224,7 @@ function readRawSlotEntries(slots) {
 
 function getFenceStateSnapshot() {
   const host = activeHost
-  if (!host || !host.slots) return INACTIVE_STATE
+  if (!host || host.disposed || !host.slots) return INACTIVE_STATE
   const hasVersion = typeof host.slots.getVersion === 'function'
   const version = hasVersion ? host.slots.getVersion(MARKDOWN_FENCE_SLOT) : -1
   if (
@@ -123,7 +246,7 @@ function getFenceStateSnapshot() {
     return stateCache.state
   }
   const entries = raw.length === 0 ? EMPTY_ENTRIES : raw
-  const nextState = Object.freeze({ active: true, entries })
+  const nextState = Object.freeze({ active: true, entries, host })
   stateCache = {
     host,
     epoch: hostEpoch,
@@ -173,38 +296,59 @@ export function getRegisteredUiFenceLanguages() {
   return resolved
 }
 
-export function installPluginFenceHost({ slots, getLocale, reportError } = {}) {
-  if (!slots) return () => {}
+export function installPluginFenceHost({ ctx, slots, getLocale, sessionStatus, reportError } = {}) {
+  const resolvedSlots = slots ?? ctx?.slots
+  if (!resolvedSlots) return () => {}
   const host = {
-    slots,
-    getLocale: typeof getLocale === 'function' ? getLocale : () => undefined,
+    ctx: ctx ?? null,
+    slots: resolvedSlots,
+    getLocale: typeof getLocale === 'function'
+      ? getLocale
+      : () => safeGetService(ctx, 'locale'),
+    sessionStatus: sessionStatus ?? null,
     reportError: typeof reportError === 'function' ? reportError : undefined,
+    factoryHandles: new WeakMap(),
+    storeInstances: new WeakMap(),
+    injectCache: new WeakMap(),
+    accessResolvers: new WeakMap(),
+    disposed: false,
   }
-  activeHost = host
-  const onSlotChange = () => {
-    if (activeHost === host) notifyHostListeners()
-  }
-  const unsubSlot = typeof slots.subscribe === 'function'
-    ? slots.subscribe(MARKDOWN_FENCE_SLOT, onSlotChange)
-    : typeof slots.onChange === 'function'
-      ? slots.onChange(MARKDOWN_FENCE_SLOT, onSlotChange)
-      : null
+  hostStack.push(host)
+  syncActiveHost()
+  const unsubLocaleWatch = typeof ctx?.inject === 'function'
+    ? (() => {
+      try {
+        const fiber = ctx.inject(['locale'], (scope) => {
+          if (typeof scope?.effect !== 'function') return
+          scope.effect(() => {
+            if (activeHost === host && !host.disposed) notifyHostListeners()
+            return () => {
+              if (activeHost === host && !host.disposed) notifyHostListeners()
+            }
+          }, 'ds-bot: markdown fence locale')
+        })
+        return typeof fiber?.dispose === 'function' ? () => { fiber.dispose() } : null
+      } catch {
+        return null
+      }
+    })()
+    : null
   const unsubFold = registerUiFenceLanguagesSource({
     subscribe: subscribeHost,
     getSnapshot: getRegisteredUiFenceLanguages,
   })
   notifyHostListeners()
 
-  let disposed = false
   return () => {
-    if (disposed) return
-    disposed = true
-    try { unsubSlot?.() } catch {}
-    try { unsubFold?.() } catch {}
-    if (activeHost === host) {
-      activeHost = null
-      notifyHostListeners()
-    }
+    if (host.disposed) return
+    host.disposed = true
+    clearHostCaches(host)
+    try { unsubLocaleWatch?.() } catch { /* ignore locale watch disposal failures */ }
+    const idx = hostStack.lastIndexOf(host)
+    if (idx !== -1) hostStack.splice(idx, 1)
+    const hostChanged = syncActiveHost()
+    try { unsubFold?.() } catch { /* ignore fold source disposal failures */ }
+    if (hostChanged) notifyHostListeners()
   }
 }
 
@@ -270,27 +414,147 @@ export function resolveFenceLayers(entries, lang) {
 }
 
 function standardHookPropName(name) {
+  if (typeof name !== 'string' || name === '') return ''
   return `use${name.charAt(0).toUpperCase()}${name.slice(1)}`
 }
 
+function isObservableSource(value) {
+  return (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof value.subscribe === 'function'
+    && typeof value.getSnapshot === 'function'
+}
+
+// Per-source cached `{ subscribe, getSnapshot }` closures so `useSyncExternalStore`
+// never sees a freshly bound function reference and method-based sources keep `this`.
+function getObservableAdapter(source) {
+  if (!isObservableSource(source)) return ABSENT_SOURCE
+  let adapter = observableAdapterCache.get(source)
+  if (!adapter) {
+    adapter = {
+      subscribe: listener => source.subscribe(listener),
+      getSnapshot: () => source.getSnapshot(),
+    }
+    observableAdapterCache.set(source, adapter)
+  }
+  return adapter
+}
+
+function useObservableSelection(source, selector, equal) {
+  const adapter = getObservableAdapter(source)
+  const sourceRef = useStableRef(source)
+  sourceRef.current = source
+  const adapterRef = useStableRef(adapter)
+  adapterRef.current = adapter
+  const selectorRef = useStableRef(selector)
+  selectorRef.current = selector
+  const equalRef = useStableRef(equal)
+  equalRef.current = equal
+  const lastRef = useStableRef({
+    has: false,
+    source: undefined,
+    snap: undefined,
+    selector: undefined,
+    value: undefined,
+  })
+
+  const getSelected = useStableCallback(() => {
+    const currentSource = sourceRef.current
+    const snap = adapterRef.current.getSnapshot()
+    const sel = selectorRef.current
+    const prev = lastRef.current
+    if (
+      prev.has
+      && Object.is(prev.source, currentSource)
+      && Object.is(prev.snap, snap)
+      && Object.is(prev.selector, sel)
+    ) {
+      return prev.value
+    }
+    const next = typeof sel === 'function' ? sel(snap) : snap
+    const eq = equalRef.current
+    if (prev.has && (typeof eq === 'function' ? eq(prev.value, next) : Object.is(prev.value, next))) {
+      lastRef.current = { has: true, source: currentSource, snap, selector: sel, value: prev.value }
+      return prev.value
+    }
+    lastRef.current = { has: true, source: currentSource, snap, selector: sel, value: next }
+    return next
+  }, [])
+
+  return useExternalStore(adapter.subscribe, getSelected, getSelected)
+}
+
+function useAbsentObservable(selector, equal) {
+  return useObservableSelection(ABSENT_SOURCE, selector, equal)
+}
+
 function bindObservableHook(source) {
-  if (typeof source === 'function') return source
-  const subscribe = typeof source?.subscribe === 'function' ? source.subscribe.bind(source) : noopSubscribe
-  const getSnapshot = typeof source?.getSnapshot === 'function' ? source.getSnapshot.bind(source) : noopSnapshot
-  return function useBoundObservable(selector) {
-    const snap = useExternalStore(subscribe, getSnapshot, getSnapshot)
-    return typeof selector === 'function' ? selector(snap) : snap
+  if (typeof source === 'function' && !isObservableSource(source)) return source
+  if (!isObservableSource(source)) return useAbsentObservable
+  let hook = observableHookCache.get(source)
+  if (!hook) {
+    hook = function useBoundObservable(selector, equal) {
+      return useObservableSelection(source, selector, equal)
+    }
+    observableHookCache.set(source, hook)
+  }
+  return hook
+}
+
+// Matches DSH `bindings.tsx:keyedHookCall`: distinguishes `(key, member)` (string 2nd arg),
+// `(key, selector?, equal?)`, and `(selector, equal?)` (with optional `defaultKey`).
+function parseKeyedHookCall(defaultKey, keyOrSelector, second, equal) {
+  if (typeof keyOrSelector !== 'string') {
+    return {
+      key: defaultKey,
+      member: undefined,
+      selector: keyOrSelector,
+      equal: second,
+    }
+  }
+  if (typeof second === 'string') {
+    return {
+      key: keyOrSelector,
+      member: second,
+      selector: undefined,
+      equal: undefined,
+    }
+  }
+  return {
+    key: keyOrSelector,
+    member: undefined,
+    selector: second,
+    equal,
   }
 }
 
-function bindKeyedObservableHook(resolver) {
-  return function useKeyedBoundObservable(key, selector) {
-    const source = typeof resolver === 'function' ? resolver(key) : undefined
-    const subscribe = typeof source?.subscribe === 'function' ? source.subscribe.bind(source) : noopSubscribe
-    const getSnapshot = typeof source?.getSnapshot === 'function' ? source.getSnapshot.bind(source) : noopSnapshot
-    const snap = useExternalStore(subscribe, getSnapshot, getSnapshot)
-    return typeof selector === 'function' ? selector(snap) : snap
+function useAbsentKeyedObservable(keyOrSelector, second, equal) {
+  const call = parseKeyedHookCall(undefined, keyOrSelector, second, equal)
+  return useObservableSelection(ABSENT_SOURCE, call.selector, call.equal)
+}
+
+function bindKeyedObservableHook(resolver, defaultKey) {
+  if (typeof resolver !== 'function') return useAbsentKeyedObservable
+  let byDefault = keyedObservableHookCache.get(resolver)
+  if (!byDefault) {
+    byDefault = new Map()
+    keyedObservableHookCache.set(resolver, byDefault)
   }
+  const cacheKey = defaultKey ?? NO_DEFAULT_KEY
+  let hook = lruMapGet(byDefault, cacheKey)
+  if (!hook) {
+    hook = function useKeyedBoundObservable(keyOrSelector, second, equal) {
+      const call = parseKeyedHookCall(defaultKey, keyOrSelector, second, equal)
+      const source = call.key === undefined
+        ? undefined
+        : call.member === undefined
+          ? resolver(call.key)
+          : resolver(call.key, call.member)
+      return useObservableSelection(source, call.selector, call.equal)
+    }
+    lruMapSet(byDefault, cacheKey, hook)
+  }
+  return hook
 }
 
 function bindInjectFace(face) {
@@ -300,68 +564,397 @@ function bindInjectFace(face) {
   const bound = { ...rest }
   if (hooks && typeof hooks === 'object') {
     for (const [name, source] of Object.entries(hooks)) {
-      bound[standardHookPropName(name)] = bindObservableHook(source)
+      const propName = standardHookPropName(name)
+      if (!propName) continue
+      bound[propName] = bindObservableHook(source)
     }
   }
   if (keyedHooks && typeof keyedHooks === 'object') {
     for (const [name, resolver] of Object.entries(keyedHooks)) {
-      bound[standardHookPropName(name)] = bindKeyedObservableHook(resolver)
+      const propName = standardHookPropName(name)
+      if (!propName) continue
+      bound[propName] = bindKeyedObservableHook(resolver)
     }
   }
   return bound
 }
 
-function resolveStoreProps(entry) {
+// DSH store contract:
+// 1. Exclusive `StoreFactory` (`typeof rawStore === 'function'`) mints ONE `StoreHandle` per entry.
+// 2. Shared or minted `StoreHandle` instantiates per `(handle, scopeKey)` via `handle.create(sessionId)`
+//    (or `handle.create()` when keyless), shared across entries sharing the same handle and isolated
+//    across sessions. All caches live on `host` and are cleared when the host disposes.
+function resolveStoreHandle(host, entry) {
   const rawStore = entry?.store ?? entryOptions(entry)?.store
   if (!rawStore) return null
-  let cached = storeInstanceCache.get(entry)
+  if (typeof rawStore === 'function') {
+    let handle = host.factoryHandles.get(entry)
+    if (handle === undefined) {
+      handle = rawStore()
+      host.factoryHandles.set(entry, handle ?? null)
+    }
+    return handle || null
+  }
+  return rawStore
+}
+
+function resolveStoreProps(host, entry, sessionId) {
+  const handle = resolveStoreHandle(host, entry)
+  if (!handle || (typeof handle !== 'object' && typeof handle !== 'function')) return null
+  let perScope = host.storeInstances.get(handle)
+  if (!perScope) {
+    perScope = new Map()
+    host.storeInstances.set(handle, perScope)
+  }
+  const hasSession = typeof sessionId === 'string' && sessionId !== ''
+  const scopeKey = hasSession ? sessionId : DEFAULT_SCOPE_KEY
+  const cached = lruMapGet(perScope, scopeKey)
   if (cached !== undefined) return cached
-  let instance = rawStore
-  if (typeof rawStore === 'function') instance = rawStore()
-  else if (typeof rawStore.create === 'function') instance = rawStore.create()
+  const instance = typeof handle.create === 'function'
+    ? (hasSession ? handle.create(sessionId) : handle.create())
+    : handle
   const props = {}
-  if (instance && typeof instance.subscribe === 'function' && typeof instance.getSnapshot === 'function') {
+  if (isObservableSource(instance)) {
     props.useStore = bindObservableHook(instance)
   }
   if (instance && typeof instance.actions === 'object' && instance.actions !== null) {
     props.actions = instance.actions
   }
-  storeInstanceCache.set(entry, props)
+  lruMapSet(perScope, scopeKey, props)
   return props
 }
 
-function resolveInjectProps(entry, sessionId, actions) {
+function resolveInjectProps(host, entry, sessionId, actions) {
   const inject = entry?.inject ?? entryOptions(entry)?.inject
   if (!inject) return null
-  let perSession = injectResultCache.get(entry)
+  let perSession = host.injectCache.get(entry)
   if (!perSession) {
     perSession = new Map()
-    injectResultCache.set(entry, perSession)
+    host.injectCache.set(entry, perSession)
   }
-  const cacheKey = sessionId ?? '__none__'
-  if (perSession.has(cacheKey)) return perSession.get(cacheKey)
+  const hasSession = typeof sessionId === 'string' && sessionId !== ''
+  const cacheKey = hasSession ? sessionId : DEFAULT_SCOPE_KEY
+  const cached = lruMapGet(perSession, cacheKey)
+  if (cached !== undefined) return cached
   const face = typeof inject === 'function'
     ? (actions !== undefined ? inject(sessionId, actions) : inject(sessionId))
     : inject
   const bound = bindInjectFace(face)
-  perSession.set(cacheKey, bound)
+  lruMapSet(perSession, cacheKey, bound)
   return bound
 }
 
-function resolveLocaleProp(entry, getLocale) {
+function readHostLocale(host) {
+  if (!host || typeof host.getLocale !== 'function') return undefined
+  try {
+    return host.getLocale()
+  } catch {
+    return undefined
+  }
+}
+
+function getLocaleSubscription(service) {
+  if (!service || (typeof service !== 'object' && typeof service !== 'function')) return undefined
+  let cached = localeSubscriptionCache.get(service)
+  if (!cached) {
+    cached = {
+      subscribe: typeof service.subscribe === 'function'
+        ? fn => service.subscribe(fn)
+        : noopSubscribe,
+      getRevision: typeof service.getSnapshot === 'function'
+        ? () => {
+          const snap = service.getSnapshot()
+          if (typeof snap?.revision === 'number') return snap.revision
+          if (typeof snap?.active === 'string') return snap.active
+          return 0
+        }
+        : zeroRevision,
+    }
+    localeSubscriptionCache.set(service, cached)
+  }
+  return cached
+}
+
+function useLocaleRevision(service) {
+  const sub = getLocaleSubscription(service)
+  return useExternalStore(
+    sub?.subscribe ?? noopSubscribe,
+    sub?.getRevision ?? zeroRevision,
+    sub?.getRevision ?? zeroRevision,
+  )
+}
+
+function fallbackTranslate(key, params) {
+  const text = String(key ?? '')
+  if (!params || typeof params !== 'object') return text
+  return text.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ''))
+}
+
+function resolveLocaleProp(entry, service, revision) {
   const ns = entry?.locale ?? entryOptions(entry)?.locale
   if (typeof ns !== 'string' || ns === '') return null
-  const service = getLocale?.()
   if (service && typeof service.bind === 'function') {
-    return { t: service.bind(ns) }
+    let perNs = localeSeatCache.get(service)
+    if (!perNs) {
+      perNs = new Map()
+      localeSeatCache.set(service, perNs)
+    }
+    const cached = perNs.get(ns)
+    if (cached && cached.revision === revision) return cached.props
+    const bound = service.bind(ns)
+    // Fresh wrapper per revision: DSH LocaleRuntime.bind(ns) keeps a stable reference,
+    // while React.memo / useMemo(..., [t]) components rely on `t` identity changing on revision bump.
+    const t = (key, params) => bound(key, params)
+    const props = { t }
+    perNs.set(ns, { revision, props })
+    return props
   }
-  return {
-    t: (key, params) => {
-      const text = String(key ?? '')
-      if (!params || typeof params !== 'object') return text
-      return text.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ''))
-    },
+  return { t: fallbackTranslate }
+}
+
+function safeGetService(ctx, name) {
+  if (!ctx) return undefined
+  try {
+    if (typeof ctx.get === 'function') {
+      const direct = ctx.get(name)
+      if (direct !== undefined) return direct
+    }
+  } catch { /* ignore Cordis inject guards */ }
+  if (hasContextProperty(ctx, name)) return undefined
+  try {
+    return ctx[name]
+  } catch {
+    return undefined
   }
+}
+
+function safeReadMember(ctx, serviceName, propName) {
+  if (!ctx) return undefined
+  try {
+    if (typeof ctx.get === 'function') {
+      const member = readServiceMember(ctx, serviceName, propName)
+      if (member !== undefined) return member
+    }
+  } catch { /* ignore Cordis inject guards */ }
+  if (hasContextProperty(ctx, `${serviceName}.${propName}`)) return undefined
+  if (hasContextProperty(ctx, serviceName)) {
+    try {
+      return ctx.get?.(serviceName)?.[propName]
+    } catch {
+      return undefined
+    }
+  }
+  try {
+    return ctx[serviceName]?.[propName]
+  } catch {
+    return undefined
+  }
+}
+
+function getProjectionResolver(projections) {
+  let fn = projectionResolverCache.get(projections)
+  if (!fn) {
+    fn = key => projections.faceOf(key)
+    projectionResolverCache.set(projections, fn)
+  }
+  return fn
+}
+
+function getRetainInfoResolver(sessions) {
+  let fn = retainInfoResolverCache.get(sessions)
+  if (!fn) {
+    fn = key => sessions.retainInfo(key)
+    retainInfoResolverCache.set(sessions, fn)
+  }
+  return fn
+}
+
+function getRemoteAccessResolvers(remoteAccess) {
+  let entry = remoteAccessResolverCache.get(remoteAccess)
+  if (!entry) {
+    entry = {
+      sessionAccess: (sid, action) => (action === undefined ? undefined : remoteAccess.source('session', sid, action)),
+      workspaceAccess: (wid, action) => (action === undefined ? undefined : remoteAccess.source('workspace', wid, action)),
+    }
+    remoteAccessResolverCache.set(remoteAccess, entry)
+  }
+  return entry
+}
+
+function getSessionAccessResolver(host, remoteAccess, sessionId) {
+  let perSession = host.accessResolvers.get(remoteAccess)
+  if (!perSession) {
+    perSession = new Map()
+    host.accessResolvers.set(remoteAccess, perSession)
+  }
+  let fn = lruMapGet(perSession, sessionId)
+  if (!fn) {
+    fn = action => remoteAccess.source('session', sessionId, action)
+    lruMapSet(perSession, sessionId, fn)
+  }
+  return fn
+}
+
+function getResourceResolver(resources) {
+  let fn = resourceResolverCache.get(resources)
+  if (!fn) {
+    fn = address => resources.source(address)
+    resourceResolverCache.set(resources, fn)
+  }
+  return fn
+}
+
+function resolveChatSource(ctx, binding, sessionId, uiConversation) {
+  if (typeof uiConversation?.binding === 'function') {
+    try {
+      const convBinding = uiConversation.binding(binding ?? sessionId)
+      const chatTarget = typeof convBinding?.target === 'function' ? convBinding.target('chat') : undefined
+      if (isObservableSource(chatTarget)) return { chat: chatTarget, conversation: convBinding?.snapshot }
+      if (isObservableSource(convBinding?.snapshot)) return { chat: undefined, conversation: convBinding.snapshot }
+    } catch { /* session may not have an active conversation binding */ }
+  }
+  const chatService = safeGetService(ctx, 'chat')
+  if (isObservableSource(chatService)) return { chat: chatService, conversation: undefined }
+  if (chatService && typeof chatService === 'object') {
+    for (const method of ['binding', 'forSession', 'source', 'get']) {
+      if (typeof chatService[method] !== 'function') continue
+      try {
+        const candidate = chatService[method](sessionId)
+        if (isObservableSource(candidate)) return { chat: candidate, conversation: undefined }
+      } catch { /* try next method */ }
+    }
+  }
+  return { chat: undefined, conversation: undefined }
+}
+
+// Synthesize DSH's `scope: 'session'` + global standard props kit safely from host `ctx`
+// services when present (`sessionId`, `useSession`, `useChat`, `useConversation`,
+// `useProjection`, `useSessions`, `useSessionStatus`, `useSessionRetainInfo`,
+// `useWorkspaces`, `usePanelInfo`, `useAccess`, `useSessionAccess`, `useWorkspaceAccess`,
+// `useResource`), plus any live contributions materialized by `ctx.uiSession.bindingSource`.
+function resolveStandardProps(host, sessionId) {
+  const props = {}
+  const hasSession = typeof sessionId === 'string' && sessionId !== ''
+  if (hasSession) props.sessionId = sessionId
+  const ctx = host?.ctx
+  if (!ctx) return hasSession ? props : null
+
+  // 1) Global standard props
+  const sessions = safeGetService(ctx, 'sessions')
+  const sessionsList = safeReadMember(ctx, 'sessions', 'list')
+  if (isObservableSource(sessionsList)) {
+    props.useSessions = bindObservableHook(sessionsList)
+  }
+
+  const sessionStatus = isObservableSource(host.sessionStatus)
+    ? host.sessionStatus
+    : safeReadMember(ctx, 'uiSession', 'sessionStatus')
+  if (isObservableSource(sessionStatus)) {
+    props.useSessionStatus = bindObservableHook(sessionStatus)
+  }
+
+  const retainInfoFn = safeReadMember(ctx, 'sessions', 'retainInfo')
+  if (typeof retainInfoFn === 'function' && sessions) {
+    props.useSessionRetainInfo = bindKeyedObservableHook(getRetainInfoResolver(sessions), hasSession ? sessionId : undefined)
+  }
+
+  const workspacesService = safeGetService(ctx, 'workspaces')
+  const workspacesList = safeReadMember(ctx, 'workspaces', 'list')
+    ?? (isObservableSource(workspacesService) ? workspacesService : undefined)
+  if (isObservableSource(workspacesList)) {
+    props.useWorkspaces = bindObservableHook(workspacesList)
+  }
+
+  const panelInfo = safeReadMember(ctx, 'layout', 'panelInfo')
+  if (isObservableSource(panelInfo)) {
+    props.usePanelInfo = bindObservableHook(panelInfo)
+  }
+
+  const remoteAccess = safeGetService(ctx, 'remoteAccess')
+  if (typeof remoteAccess?.source === 'function') {
+    const accessResolvers = getRemoteAccessResolvers(remoteAccess)
+    props.useSessionAccess = bindKeyedObservableHook(accessResolvers.sessionAccess, hasSession ? sessionId : undefined)
+    props.useWorkspaceAccess = bindKeyedObservableHook(accessResolvers.workspaceAccess)
+  }
+
+  const resources = safeGetService(ctx, 'resources')
+  if (typeof resources?.source === 'function') {
+    props.useResource = bindKeyedObservableHook(getResourceResolver(resources))
+  }
+
+  if (!hasSession) return Object.keys(props).length > 0 ? props : null
+
+  // 2) Session-scoped standard props
+  let binding
+  if (typeof sessions?.binding === 'function') {
+    try { binding = sessions.binding(sessionId) } catch { binding = undefined }
+  }
+
+  // Prefer DSH's live UiSession bindingSource when active so all `uiSession.provide(...)`
+  // contributions (e.g. useChat, useConversation, useInput, useTrajectory, useAccess) flow through.
+  if (binding) {
+    try {
+      const bindingSourceFn = safeReadMember(ctx, 'uiSession', 'bindingSource')
+      if (typeof bindingSourceFn === 'function') {
+        const uiSession = safeGetService(ctx, 'uiSession')
+        const source = bindingSourceFn.call(uiSession, { sessionId, binding })
+        const scopeBinding = source?.getSnapshot?.()
+        if (scopeBinding && typeof scopeBinding === 'object') {
+          if (scopeBinding.props && typeof scopeBinding.props === 'object') {
+            for (const [key, value] of Object.entries(scopeBinding.props)) {
+              if (value !== undefined) props[key] = value
+            }
+          }
+          if (scopeBinding.hooks && typeof scopeBinding.hooks === 'object') {
+            for (const [name, src] of Object.entries(scopeBinding.hooks)) {
+              const propName = standardHookPropName(name)
+              if (propName && isObservableSource(src)) props[propName] = bindObservableHook(src)
+            }
+          }
+          if (scopeBinding.keyedHooks && typeof scopeBinding.keyedHooks === 'object') {
+            for (const [name, resolver] of Object.entries(scopeBinding.keyedHooks)) {
+              const propName = standardHookPropName(name)
+              if (propName && typeof resolver === 'function') props[propName] = bindKeyedObservableHook(resolver)
+            }
+          }
+        }
+      }
+    } catch { /* fall through to direct service resolution */ }
+  }
+
+  if (props.useSession === undefined) {
+    let sessionSource = binding?.session
+    if (!isObservableSource(sessionSource) && typeof sessions?.get === 'function') {
+      try { sessionSource = sessions.get(sessionId) } catch { sessionSource = undefined }
+    }
+    if (isObservableSource(sessionSource)) {
+      props.useSession = bindObservableHook(sessionSource)
+    }
+  }
+
+  if (props.useProjection === undefined) {
+    const projections = binding?.session?.projections
+    if (typeof projections?.faceOf === 'function') {
+      props.useProjection = bindKeyedObservableHook(getProjectionResolver(projections))
+    }
+  }
+
+  if (props.useChat === undefined || props.useConversation === undefined) {
+    const uiConversation = safeGetService(ctx, 'uiConversation')
+    const { chat, conversation } = resolveChatSource(ctx, binding, sessionId, uiConversation)
+    if (props.useChat === undefined && isObservableSource(chat)) {
+      props.useChat = bindObservableHook(chat)
+    }
+    if (props.useConversation === undefined && isObservableSource(conversation)) {
+      props.useConversation = bindObservableHook(conversation)
+    }
+  }
+
+  if (props.useAccess === undefined && typeof remoteAccess?.source === 'function') {
+    props.useAccess = bindKeyedObservableHook(getSessionAccessResolver(host, remoteAccess, sessionId))
+  }
+
+  return props
 }
 
 class PluginFenceLayerBoundary extends BaseComponent {
@@ -400,26 +993,40 @@ class PluginFenceLayerBoundary extends BaseComponent {
   }
 }
 
-function PluginSlotComponent({ entry, owner, getLocale, children }) {
-  const storeProps = resolveStoreProps(entry)
-  const injectProps = resolveInjectProps(entry, owner.sessionId, storeProps?.actions)
-  const localeProps = resolveLocaleProp(entry, getLocale)
+function PluginSlotComponent({ host, entry, owner, localeService, localeRevision, children }) {
+  const standardProps = resolveStandardProps(host, owner.sessionId)
+  const storeProps = resolveStoreProps(host, entry, owner.sessionId)
+  const localeProps = resolveLocaleProp(entry, localeService, localeRevision)
+  const injectProps = resolveInjectProps(host, entry, owner.sessionId, storeProps?.actions)
+  // DSH prop merge order (scoped-slots.tsx:689): standard kit -> store -> locale -> inject -> owner -> children.
   const merged = {
-    ...injectProps,
+    ...standardProps,
     ...storeProps,
     ...localeProps,
+    ...injectProps,
     ...owner,
     children,
   }
   return h(entry.component, merged)
 }
 
-export function PluginMarkdownFenceOutlet({ lang, code, streaming = false, meta, sessionId, fallback }) {
-  const { active, entries } = useFenceState()
+export function PluginMarkdownFenceOutlet({
+  lang,
+  code,
+  streaming = false,
+  meta,
+  sessionId,
+  fallback,
+  unmatchedFallback,
+}) {
+  const { active, entries, host } = useFenceState()
+  const localeService = readHostLocale(host)
+  const localeRevision = useLocaleRevision(localeService)
   const normalizedLang = typeof lang === 'string' ? lang.trim().toLowerCase() : ''
-  if (!active || !normalizedLang || entries.length === 0) return fallback
+  const emptyFallback = unmatchedFallback !== undefined ? unmatchedFallback : fallback
+  if (!active || !host || !normalizedLang || entries.length === 0) return emptyFallback
   const layers = resolveFenceLayers(entries, normalizedLang)
-  if (layers.length === 0) return fallback
+  if (layers.length === 0) return emptyFallback
 
   const fenceOwner = {
     lang: normalizedLang,
@@ -428,21 +1035,27 @@ export function PluginMarkdownFenceOutlet({ lang, code, streaming = false, meta,
     ...(meta !== undefined && meta !== '' ? { meta } : {}),
     ...(sessionId ? { sessionId } : {}),
   }
-  const resetKey = `${normalizedLang}\0${meta ?? ''}\0${fenceOwner.streaming ? '1' : '0'}\0${fenceOwner.code}`
-  const host = activeHost
-  const getLocale = host?.getLocale
-  const reportError = host?.reportError
+  const reportError = host.reportError
+  const sessionKey = sessionId ?? ''
 
   let node = fallback
   for (let i = layers.length - 1; i >= 0; i -= 1) {
     const entry = layers[i]
     const opts = entryOptions(entry)
     const entryId = opts?.id ?? String(opts?.order ?? i)
+    const entryIdentity = entryKeyOf(entry)
     const inner = node
-    const slotEl = h(PluginSlotComponent, { entry, owner: fenceOwner, getLocale }, inner)
+    const slotEl = h(PluginSlotComponent, {
+      host,
+      entry,
+      owner: fenceOwner,
+      localeService,
+      localeRevision,
+    }, inner)
+    const resetKey = `${entryIdentity}\0${sessionKey}\0${normalizedLang}\0${meta ?? ''}\0${fenceOwner.streaming ? '1' : '0'}\0${fenceOwner.code}`
     node = HAS_COMPONENT
       ? h(PluginFenceLayerBoundary, {
-        key: `${entryId}:${i}`,
+        key: `${entryIdentity}:${sessionKey}:${entryId}:${i}`,
         lang: normalizedLang,
         entryId,
         resetKey,
@@ -595,17 +1208,31 @@ export function createPluginMarkdownText(primitives) {
   function PluginMarkdownText(props) {
     const parentDelegate = useParentDelegate()
     const fenceState = useFenceState()
-    const codeLabels = props?.labels?.code
+    const rawCodeLabels = props?.labels?.code
+    const codeLabels = useStableMemo(() => {
+      if (!rawCodeLabels || typeof rawCodeLabels !== 'object') return DEFAULT_CODE_LABELS
+      if (typeof rawCodeLabels.copyLabel === 'string' && typeof rawCodeLabels.copiedLabel === 'string') {
+        return rawCodeLabels
+      }
+      return {
+        ...DEFAULT_CODE_LABELS,
+        ...rawCodeLabels,
+        copyLabel: typeof rawCodeLabels.copyLabel === 'string' ? rawCodeLabels.copyLabel : DEFAULT_CODE_LABELS.copyLabel,
+        copiedLabel: typeof rawCodeLabels.copiedLabel === 'string' ? rawCodeLabels.copiedLabel : DEFAULT_CODE_LABELS.copiedLabel,
+      }
+    }, [rawCodeLabels])
     const sessionId = props?.sessionId
 
     const pluginRenderCode = useStableCallback((fence) => {
       const normalizedLang = typeof fence?.lang === 'string' ? fence.lang.trim().toLowerCase() : ''
       const code = typeof fence?.code === 'string' ? fence.code : ''
       const streaming = Boolean(fence?.streaming)
+      // Always pass plain FenceCodeBlock (diff: false) as HOC children & boundary fallback
+      // matching DSH ChatView.tsx:114-119; render FenceMathBlock only when no layer matches.
       const codeFallback = HAS_FENCE_CODE_BLOCK
         ? h(FenceCodeBlock, { lang: normalizedLang || fence?.lang, code, streaming, labels: codeLabels, diff: false })
         : h('pre', null, h('code', { className: normalizedLang ? `language-${normalizedLang}` : undefined }, code))
-      const fallback = !streaming && normalizedLang === 'math' && HAS_FENCE_MATH_BLOCK
+      const unmatchedFallback = !streaming && normalizedLang === 'math' && HAS_FENCE_MATH_BLOCK
         ? h(FenceMathBlock, { code })
         : codeFallback
       return h(PluginMarkdownFenceOutlet, {
@@ -614,7 +1241,8 @@ export function createPluginMarkdownText(primitives) {
         streaming,
         meta: fence?.meta,
         sessionId,
-        fallback,
+        fallback: codeFallback,
+        unmatchedFallback,
       })
     }, [codeLabels, sessionId])
 
@@ -660,7 +1288,7 @@ export function createPluginMarkdownText(primitives) {
           key: `fence:${seg.start}:${seg.lang}`,
           lang: seg.lang,
           code: seg.code,
-          streaming: Boolean(props?.streaming || seg.unclosed),
+          streaming: Boolean(props?.streaming),
           meta: seg.meta,
           sessionId,
           fallback: h(UpstreamMarkdownText, { ...props, text: seg.raw }),

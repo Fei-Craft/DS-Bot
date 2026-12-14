@@ -50280,7 +50280,9 @@ var BUILTIN_UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set([
   ...DEEP_VIEW_HTML_FENCE_LANGUAGES
 ]);
 var EMPTY_EXTRA_UI_FENCE_LANGUAGES = /* @__PURE__ */ new Set();
-var extraUiSource = null;
+var extraUiSourceStack = [];
+var activeExtraUiEntry = null;
+var activeExtraUiUnsub = null;
 var extraUiListeners = /* @__PURE__ */ new Set();
 var useExternalStore = typeof import_react15.useSyncExternalStore === "function" ? import_react15.useSyncExternalStore : (_subscribe, getSnapshot) => getSnapshot();
 var notifyUiFenceLanguages = () => {
@@ -50292,26 +50294,59 @@ var subscribeUiFenceLanguages = (listener) => {
     extraUiListeners.delete(listener);
   };
 };
-var getUiFenceLanguagesSnapshot = () => extraUiSource?.getSnapshot() ?? EMPTY_EXTRA_UI_FENCE_LANGUAGES;
+var getUiFenceLanguagesSnapshot = () => activeExtraUiEntry?.getSnapshot() ?? EMPTY_EXTRA_UI_FENCE_LANGUAGES;
+function topLiveExtraUiEntry() {
+  while (extraUiSourceStack.length > 0 && extraUiSourceStack[extraUiSourceStack.length - 1].disposed) {
+    extraUiSourceStack.pop();
+  }
+  return extraUiSourceStack.length > 0 ? extraUiSourceStack[extraUiSourceStack.length - 1] : null;
+}
+function syncActiveExtraUiSource() {
+  const next = topLiveExtraUiEntry();
+  if (next === activeExtraUiEntry) return false;
+  const prevUnsub = activeExtraUiUnsub;
+  activeExtraUiUnsub = null;
+  activeExtraUiEntry = next;
+  try {
+    prevUnsub?.();
+  } catch {
+  }
+  if (next && typeof next.subscribe === "function") {
+    const onSourceChange = () => {
+      if (activeExtraUiEntry === next && !next.disposed) notifyUiFenceLanguages();
+    };
+    try {
+      const unsub = next.subscribe(onSourceChange);
+      if (activeExtraUiEntry === next && !next.disposed) {
+        activeExtraUiUnsub = typeof unsub === "function" ? unsub : null;
+      } else {
+        try {
+          unsub?.();
+        } catch {
+        }
+      }
+    } catch {
+      activeExtraUiUnsub = null;
+    }
+  }
+  return true;
+}
 function registerUiFenceLanguagesSource(source) {
   if (!source || typeof source.getSnapshot !== "function") return () => {
   };
-  const prev = extraUiSource;
   const entry = {
     getSnapshot: source.getSnapshot,
-    unsub: typeof source.subscribe === "function" ? source.subscribe(notifyUiFenceLanguages) : null
+    subscribe: typeof source.subscribe === "function" ? source.subscribe : null,
+    disposed: false
   };
-  extraUiSource = entry;
-  notifyUiFenceLanguages();
-  let disposed = false;
+  extraUiSourceStack.push(entry);
+  if (syncActiveExtraUiSource()) notifyUiFenceLanguages();
   return () => {
-    if (disposed) return;
-    disposed = true;
-    entry.unsub?.();
-    if (extraUiSource === entry) {
-      extraUiSource = prev;
-      notifyUiFenceLanguages();
-    }
+    if (entry.disposed) return;
+    entry.disposed = true;
+    const idx = extraUiSourceStack.lastIndexOf(entry);
+    if (idx !== -1) extraUiSourceStack.splice(idx, 1);
+    if (syncActiveExtraUiSource()) notifyUiFenceLanguages();
   };
 }
 var CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
@@ -50483,13 +50518,111 @@ function useFold(text, { limit = FOLD_AT, whole: whole2, live: live2 = false, ma
   };
 }
 
+// src/client/host-service.js
+var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
+function hasContextProperty(ctx, name) {
+  const props = ctx?.reflect?.props;
+  return Boolean(props && Object.prototype.hasOwnProperty.call(props, name));
+}
+function readServiceMember(ctx, serviceName, propName) {
+  const dotted = `${serviceName}.${propName}`;
+  const direct = ctx?.get?.(dotted);
+  if (direct !== void 0) return direct;
+  if (hasContextProperty(ctx, dotted)) return void 0;
+  return ctx?.get?.(serviceName)?.[propName];
+}
+function callServiceMethod(ctx, serviceName, methodName, ...args) {
+  const dotted = `${serviceName}.${methodName}`;
+  const direct = ctx?.get?.(dotted);
+  if (typeof direct === "function") return direct(...args);
+  if (hasContextProperty(ctx, dotted)) return void 0;
+  const service2 = ctx?.get?.(serviceName);
+  return typeof service2?.[methodName] === "function" ? service2[methodName](...args) : void 0;
+}
+function createSessionStatusSource(ctx) {
+  const uiSession = ctx.uiSession;
+  const listeners6 = /* @__PURE__ */ new Set();
+  let disposed = false;
+  let active = null;
+  let unsubActive = null;
+  let dottedSource = null;
+  let fallbackSource = null;
+  const emit = () => {
+    if (disposed) return;
+    for (const listener of Array.from(listeners6)) listener();
+  };
+  const rebind = () => {
+    if (disposed) return;
+    const next = dottedSource ?? fallbackSource ?? null;
+    if (next === active) return;
+    unsubActive?.();
+    unsubActive = null;
+    active = next;
+    if (active && typeof active.subscribe === "function") {
+      unsubActive = active.subscribe(emit);
+    }
+    emit();
+  };
+  const dottedFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.sessionStatus"], (scope) => {
+    scope.effect(() => {
+      if (disposed) return () => {
+      };
+      const status = scope["uiSession.sessionStatus"];
+      dottedSource = status && typeof status.getSnapshot === "function" ? status : null;
+      rebind();
+      return () => {
+        dottedSource = null;
+        rebind();
+      };
+    }, "ds-bot: uiSession.sessionStatus");
+  }) : null;
+  if (!hasContextProperty(ctx, "uiSession.sessionStatus")) {
+    const direct = uiSession?.sessionStatus;
+    if (direct && typeof direct.getSnapshot === "function") {
+      fallbackSource = direct;
+      rebind();
+    }
+  }
+  return {
+    source: {
+      getSnapshot: () => disposed ? EMPTY_SESSION_STATUS : active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS,
+      subscribe: (listener) => {
+        if (disposed) return () => {
+        };
+        listeners6.add(listener);
+        return () => {
+          listeners6.delete(listener);
+        };
+      }
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      unsubActive?.();
+      unsubActive = null;
+      active = null;
+      dottedSource = null;
+      fallbackSource = null;
+      listeners6.clear();
+      dottedFiber?.dispose?.();
+    }
+  };
+}
+
 // src/client/plugin-markdown-fence.js
 var import_react16 = require("react");
 var MARKDOWN_FENCE_SLOT = "conversation.chat.markdown.fence";
 var NON_UI_FENCE_LANGS = /* @__PURE__ */ new Set(["diff", "patch", "math"]);
 var EMPTY_ENTRIES = Object.freeze([]);
 var EMPTY_LANG_SET = /* @__PURE__ */ new Set();
-var INACTIVE_STATE = Object.freeze({ active: false, entries: EMPTY_ENTRIES });
+var INACTIVE_STATE = Object.freeze({ active: false, entries: EMPTY_ENTRIES, host: null });
+var DEFAULT_CODE_LABELS = Object.freeze({
+  copyLabel: "Copy",
+  copiedLabel: "Copied"
+});
+var DEFAULT_SCOPE_KEY = /* @__PURE__ */ Symbol("default-scope");
+var NO_DEFAULT_KEY = /* @__PURE__ */ Symbol("no-default-key");
+var MAX_SCOPED_CACHE = 128;
 var HAS_COMPONENT = (() => {
   if (typeof import_react16.Component !== "function") return false;
   try {
@@ -50504,11 +50637,20 @@ var BaseComponent = HAS_COMPONENT ? import_react16.Component : class {
 };
 var useExternalStore2 = typeof import_react16.useSyncExternalStore === "function" ? import_react16.useSyncExternalStore : (_subscribe, getSnapshot) => getSnapshot();
 var useStableCallback = typeof import_react16.useCallback === "function" ? import_react16.useCallback : (fn2) => fn2;
+var useStableMemo = typeof import_react16.useMemo === "function" ? import_react16.useMemo : (fn2) => fn2();
+var useStableRef = typeof import_react16.useRef === "function" ? import_react16.useRef : (initial) => ({ current: initial });
 var noopSubscribe = () => () => {
 };
 var noopSnapshot = () => void 0;
+var zeroRevision = () => 0;
 var useNoopDelegate = () => void 0;
+var ABSENT_SOURCE = Object.freeze({
+  subscribe: noopSubscribe,
+  getSnapshot: noopSnapshot
+});
+var hostStack = [];
 var activeHost = null;
+var activeSlotUnsub = null;
 var hostEpoch = 0;
 var hostListeners2 = /* @__PURE__ */ new Set();
 var stateCache = {
@@ -50523,8 +50665,41 @@ var langCache = {
   entries: EMPTY_ENTRIES,
   langs: EMPTY_LANG_SET
 };
-var storeInstanceCache = /* @__PURE__ */ new WeakMap();
-var injectResultCache = /* @__PURE__ */ new WeakMap();
+var observableAdapterCache = /* @__PURE__ */ new WeakMap();
+var observableHookCache = /* @__PURE__ */ new WeakMap();
+var keyedObservableHookCache = /* @__PURE__ */ new WeakMap();
+var localeSubscriptionCache = /* @__PURE__ */ new WeakMap();
+var localeSeatCache = /* @__PURE__ */ new WeakMap();
+var projectionResolverCache = /* @__PURE__ */ new WeakMap();
+var retainInfoResolverCache = /* @__PURE__ */ new WeakMap();
+var remoteAccessResolverCache = /* @__PURE__ */ new WeakMap();
+var resourceResolverCache = /* @__PURE__ */ new WeakMap();
+var nextEntryKey = 0;
+var entryKeys = /* @__PURE__ */ new WeakMap();
+function entryKeyOf(entry) {
+  if (!entry || typeof entry !== "object" && typeof entry !== "function") return -1;
+  let key = entryKeys.get(entry);
+  if (key === void 0) {
+    key = nextEntryKey++;
+    entryKeys.set(entry, key);
+  }
+  return key;
+}
+function lruMapGet(map, key) {
+  if (!map.has(key)) return void 0;
+  const value = map.get(key);
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+function lruMapSet(map, key, value, max = MAX_SCOPED_CACHE) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
 function notifyHostListeners() {
   hostEpoch += 1;
   for (const listener of Array.from(hostListeners2)) listener();
@@ -50534,6 +50709,61 @@ function subscribeHost(listener) {
   return () => {
     hostListeners2.delete(listener);
   };
+}
+function clearHostCaches(host) {
+  if (!host) return;
+  host.factoryHandles = /* @__PURE__ */ new WeakMap();
+  host.storeInstances = /* @__PURE__ */ new WeakMap();
+  host.injectCache = /* @__PURE__ */ new WeakMap();
+  host.accessResolvers = /* @__PURE__ */ new WeakMap();
+}
+function topLiveHost() {
+  while (hostStack.length > 0 && hostStack[hostStack.length - 1].disposed) {
+    hostStack.pop();
+  }
+  return hostStack.length > 0 ? hostStack[hostStack.length - 1] : null;
+}
+function syncActiveHost() {
+  const next = topLiveHost();
+  if (next === activeHost) return false;
+  const prevSlotUnsub = activeSlotUnsub;
+  activeSlotUnsub = null;
+  activeHost = next;
+  stateCache = {
+    host: null,
+    epoch: -1,
+    version: -1,
+    rawRef: null,
+    entries: EMPTY_ENTRIES,
+    state: INACTIVE_STATE
+  };
+  langCache = {
+    entries: EMPTY_ENTRIES,
+    langs: EMPTY_LANG_SET
+  };
+  try {
+    prevSlotUnsub?.();
+  } catch {
+  }
+  if (next && next.slots) {
+    const onSlotChange = () => {
+      if (activeHost === next && !next.disposed) notifyHostListeners();
+    };
+    try {
+      const unsub = typeof next.slots.subscribe === "function" ? next.slots.subscribe(MARKDOWN_FENCE_SLOT, onSlotChange) : typeof next.slots.onChange === "function" ? next.slots.onChange(MARKDOWN_FENCE_SLOT, onSlotChange) : null;
+      if (activeHost === next && !next.disposed) {
+        activeSlotUnsub = typeof unsub === "function" ? unsub : null;
+      } else {
+        try {
+          unsub?.();
+        } catch {
+        }
+      }
+    } catch {
+      activeSlotUnsub = null;
+    }
+  }
+  return true;
 }
 function sameEntryArray(a, b2) {
   if (a === b2) return true;
@@ -50554,7 +50784,7 @@ function readRawSlotEntries(slots) {
 }
 function getFenceStateSnapshot() {
   const host = activeHost;
-  if (!host || !host.slots) return INACTIVE_STATE;
+  if (!host || host.disposed || !host.slots) return INACTIVE_STATE;
   const hasVersion = typeof host.slots.getVersion === "function";
   const version2 = hasVersion ? host.slots.getVersion(MARKDOWN_FENCE_SLOT) : -1;
   if (stateCache.host === host && stateCache.epoch === hostEpoch && hasVersion && stateCache.version === version2) {
@@ -50567,7 +50797,7 @@ function getFenceStateSnapshot() {
     return stateCache.state;
   }
   const entries3 = raw.length === 0 ? EMPTY_ENTRIES : raw;
-  const nextState = Object.freeze({ active: true, entries: entries3 });
+  const nextState = Object.freeze({ active: true, entries: entries3, host });
   stateCache = {
     host,
     epoch: hostEpoch,
@@ -50609,40 +50839,63 @@ function getRegisteredUiFenceLanguages() {
   langCache = { entries: entries3, langs: resolved };
   return resolved;
 }
-function installPluginFenceHost({ slots, getLocale, reportError: reportError2 } = {}) {
-  if (!slots) return () => {
+function installPluginFenceHost({ ctx, slots, getLocale, sessionStatus, reportError: reportError2 } = {}) {
+  const resolvedSlots = slots ?? ctx?.slots;
+  if (!resolvedSlots) return () => {
   };
   const host = {
-    slots,
-    getLocale: typeof getLocale === "function" ? getLocale : () => void 0,
-    reportError: typeof reportError2 === "function" ? reportError2 : void 0
+    ctx: ctx ?? null,
+    slots: resolvedSlots,
+    getLocale: typeof getLocale === "function" ? getLocale : () => safeGetService(ctx, "locale"),
+    sessionStatus: sessionStatus ?? null,
+    reportError: typeof reportError2 === "function" ? reportError2 : void 0,
+    factoryHandles: /* @__PURE__ */ new WeakMap(),
+    storeInstances: /* @__PURE__ */ new WeakMap(),
+    injectCache: /* @__PURE__ */ new WeakMap(),
+    accessResolvers: /* @__PURE__ */ new WeakMap(),
+    disposed: false
   };
-  activeHost = host;
-  const onSlotChange = () => {
-    if (activeHost === host) notifyHostListeners();
-  };
-  const unsubSlot = typeof slots.subscribe === "function" ? slots.subscribe(MARKDOWN_FENCE_SLOT, onSlotChange) : typeof slots.onChange === "function" ? slots.onChange(MARKDOWN_FENCE_SLOT, onSlotChange) : null;
+  hostStack.push(host);
+  syncActiveHost();
+  const unsubLocaleWatch = typeof ctx?.inject === "function" ? (() => {
+    try {
+      const fiber = ctx.inject(["locale"], (scope) => {
+        if (typeof scope?.effect !== "function") return;
+        scope.effect(() => {
+          if (activeHost === host && !host.disposed) notifyHostListeners();
+          return () => {
+            if (activeHost === host && !host.disposed) notifyHostListeners();
+          };
+        }, "ds-bot: markdown fence locale");
+      });
+      return typeof fiber?.dispose === "function" ? () => {
+        fiber.dispose();
+      } : null;
+    } catch {
+      return null;
+    }
+  })() : null;
   const unsubFold = registerUiFenceLanguagesSource({
     subscribe: subscribeHost,
     getSnapshot: getRegisteredUiFenceLanguages
   });
   notifyHostListeners();
-  let disposed = false;
   return () => {
-    if (disposed) return;
-    disposed = true;
+    if (host.disposed) return;
+    host.disposed = true;
+    clearHostCaches(host);
     try {
-      unsubSlot?.();
+      unsubLocaleWatch?.();
     } catch {
     }
+    const idx = hostStack.lastIndexOf(host);
+    if (idx !== -1) hostStack.splice(idx, 1);
+    const hostChanged = syncActiveHost();
     try {
       unsubFold?.();
     } catch {
     }
-    if (activeHost === host) {
-      activeHost = null;
-      notifyHostListeners();
-    }
+    if (hostChanged) notifyHostListeners();
   };
 }
 function resolveFenceLayers(entries3, lang) {
@@ -50697,25 +50950,121 @@ function resolveFenceLayers(entries3, lang) {
   return matched.map((item) => item.entry);
 }
 function standardHookPropName(name) {
+  if (typeof name !== "string" || name === "") return "";
   return `use${name.charAt(0).toUpperCase()}${name.slice(1)}`;
 }
+function isObservableSource(value) {
+  return (typeof value === "object" || typeof value === "function") && value !== null && typeof value.subscribe === "function" && typeof value.getSnapshot === "function";
+}
+function getObservableAdapter(source) {
+  if (!isObservableSource(source)) return ABSENT_SOURCE;
+  let adapter = observableAdapterCache.get(source);
+  if (!adapter) {
+    adapter = {
+      subscribe: (listener) => source.subscribe(listener),
+      getSnapshot: () => source.getSnapshot()
+    };
+    observableAdapterCache.set(source, adapter);
+  }
+  return adapter;
+}
+function useObservableSelection(source, selector, equal) {
+  const adapter = getObservableAdapter(source);
+  const sourceRef = useStableRef(source);
+  sourceRef.current = source;
+  const adapterRef = useStableRef(adapter);
+  adapterRef.current = adapter;
+  const selectorRef = useStableRef(selector);
+  selectorRef.current = selector;
+  const equalRef = useStableRef(equal);
+  equalRef.current = equal;
+  const lastRef = useStableRef({
+    has: false,
+    source: void 0,
+    snap: void 0,
+    selector: void 0,
+    value: void 0
+  });
+  const getSelected = useStableCallback(() => {
+    const currentSource = sourceRef.current;
+    const snap = adapterRef.current.getSnapshot();
+    const sel = selectorRef.current;
+    const prev = lastRef.current;
+    if (prev.has && Object.is(prev.source, currentSource) && Object.is(prev.snap, snap) && Object.is(prev.selector, sel)) {
+      return prev.value;
+    }
+    const next = typeof sel === "function" ? sel(snap) : snap;
+    const eq = equalRef.current;
+    if (prev.has && (typeof eq === "function" ? eq(prev.value, next) : Object.is(prev.value, next))) {
+      lastRef.current = { has: true, source: currentSource, snap, selector: sel, value: prev.value };
+      return prev.value;
+    }
+    lastRef.current = { has: true, source: currentSource, snap, selector: sel, value: next };
+    return next;
+  }, []);
+  return useExternalStore2(adapter.subscribe, getSelected, getSelected);
+}
+function useAbsentObservable(selector, equal) {
+  return useObservableSelection(ABSENT_SOURCE, selector, equal);
+}
 function bindObservableHook(source) {
-  if (typeof source === "function") return source;
-  const subscribe2 = typeof source?.subscribe === "function" ? source.subscribe.bind(source) : noopSubscribe;
-  const getSnapshot = typeof source?.getSnapshot === "function" ? source.getSnapshot.bind(source) : noopSnapshot;
-  return function useBoundObservable(selector) {
-    const snap = useExternalStore2(subscribe2, getSnapshot, getSnapshot);
-    return typeof selector === "function" ? selector(snap) : snap;
+  if (typeof source === "function" && !isObservableSource(source)) return source;
+  if (!isObservableSource(source)) return useAbsentObservable;
+  let hook = observableHookCache.get(source);
+  if (!hook) {
+    hook = function useBoundObservable(selector, equal) {
+      return useObservableSelection(source, selector, equal);
+    };
+    observableHookCache.set(source, hook);
+  }
+  return hook;
+}
+function parseKeyedHookCall(defaultKey, keyOrSelector, second, equal) {
+  if (typeof keyOrSelector !== "string") {
+    return {
+      key: defaultKey,
+      member: void 0,
+      selector: keyOrSelector,
+      equal: second
+    };
+  }
+  if (typeof second === "string") {
+    return {
+      key: keyOrSelector,
+      member: second,
+      selector: void 0,
+      equal: void 0
+    };
+  }
+  return {
+    key: keyOrSelector,
+    member: void 0,
+    selector: second,
+    equal
   };
 }
-function bindKeyedObservableHook(resolver) {
-  return function useKeyedBoundObservable(key, selector) {
-    const source = typeof resolver === "function" ? resolver(key) : void 0;
-    const subscribe2 = typeof source?.subscribe === "function" ? source.subscribe.bind(source) : noopSubscribe;
-    const getSnapshot = typeof source?.getSnapshot === "function" ? source.getSnapshot.bind(source) : noopSnapshot;
-    const snap = useExternalStore2(subscribe2, getSnapshot, getSnapshot);
-    return typeof selector === "function" ? selector(snap) : snap;
-  };
+function useAbsentKeyedObservable(keyOrSelector, second, equal) {
+  const call2 = parseKeyedHookCall(void 0, keyOrSelector, second, equal);
+  return useObservableSelection(ABSENT_SOURCE, call2.selector, call2.equal);
+}
+function bindKeyedObservableHook(resolver, defaultKey) {
+  if (typeof resolver !== "function") return useAbsentKeyedObservable;
+  let byDefault = keyedObservableHookCache.get(resolver);
+  if (!byDefault) {
+    byDefault = /* @__PURE__ */ new Map();
+    keyedObservableHookCache.set(resolver, byDefault);
+  }
+  const cacheKey = defaultKey ?? NO_DEFAULT_KEY;
+  let hook = lruMapGet(byDefault, cacheKey);
+  if (!hook) {
+    hook = function useKeyedBoundObservable(keyOrSelector, second, equal) {
+      const call2 = parseKeyedHookCall(defaultKey, keyOrSelector, second, equal);
+      const source = call2.key === void 0 ? void 0 : call2.member === void 0 ? resolver(call2.key) : resolver(call2.key, call2.member);
+      return useObservableSelection(source, call2.selector, call2.equal);
+    };
+    lruMapSet(byDefault, cacheKey, hook);
+  }
+  return hook;
 }
 function bindInjectFace(face) {
   if (!face || typeof face !== "object") return {};
@@ -50724,63 +51073,351 @@ function bindInjectFace(face) {
   const bound2 = { ...rest };
   if (hooks && typeof hooks === "object") {
     for (const [name, source] of Object.entries(hooks)) {
-      bound2[standardHookPropName(name)] = bindObservableHook(source);
+      const propName = standardHookPropName(name);
+      if (!propName) continue;
+      bound2[propName] = bindObservableHook(source);
     }
   }
   if (keyedHooks && typeof keyedHooks === "object") {
     for (const [name, resolver] of Object.entries(keyedHooks)) {
-      bound2[standardHookPropName(name)] = bindKeyedObservableHook(resolver);
+      const propName = standardHookPropName(name);
+      if (!propName) continue;
+      bound2[propName] = bindKeyedObservableHook(resolver);
     }
   }
   return bound2;
 }
-function resolveStoreProps(entry) {
+function resolveStoreHandle(host, entry) {
   const rawStore = entry?.store ?? entryOptions(entry)?.store;
   if (!rawStore) return null;
-  let cached = storeInstanceCache.get(entry);
+  if (typeof rawStore === "function") {
+    let handle = host.factoryHandles.get(entry);
+    if (handle === void 0) {
+      handle = rawStore();
+      host.factoryHandles.set(entry, handle ?? null);
+    }
+    return handle || null;
+  }
+  return rawStore;
+}
+function resolveStoreProps(host, entry, sessionId) {
+  const handle = resolveStoreHandle(host, entry);
+  if (!handle || typeof handle !== "object" && typeof handle !== "function") return null;
+  let perScope = host.storeInstances.get(handle);
+  if (!perScope) {
+    perScope = /* @__PURE__ */ new Map();
+    host.storeInstances.set(handle, perScope);
+  }
+  const hasSession = typeof sessionId === "string" && sessionId !== "";
+  const scopeKey = hasSession ? sessionId : DEFAULT_SCOPE_KEY;
+  const cached = lruMapGet(perScope, scopeKey);
   if (cached !== void 0) return cached;
-  let instance = rawStore;
-  if (typeof rawStore === "function") instance = rawStore();
-  else if (typeof rawStore.create === "function") instance = rawStore.create();
+  const instance = typeof handle.create === "function" ? hasSession ? handle.create(sessionId) : handle.create() : handle;
   const props = {};
-  if (instance && typeof instance.subscribe === "function" && typeof instance.getSnapshot === "function") {
+  if (isObservableSource(instance)) {
     props.useStore = bindObservableHook(instance);
   }
   if (instance && typeof instance.actions === "object" && instance.actions !== null) {
     props.actions = instance.actions;
   }
-  storeInstanceCache.set(entry, props);
+  lruMapSet(perScope, scopeKey, props);
   return props;
 }
-function resolveInjectProps(entry, sessionId, actions) {
+function resolveInjectProps(host, entry, sessionId, actions) {
   const inject2 = entry?.inject ?? entryOptions(entry)?.inject;
   if (!inject2) return null;
-  let perSession = injectResultCache.get(entry);
+  let perSession = host.injectCache.get(entry);
   if (!perSession) {
     perSession = /* @__PURE__ */ new Map();
-    injectResultCache.set(entry, perSession);
+    host.injectCache.set(entry, perSession);
   }
-  const cacheKey = sessionId ?? "__none__";
-  if (perSession.has(cacheKey)) return perSession.get(cacheKey);
+  const hasSession = typeof sessionId === "string" && sessionId !== "";
+  const cacheKey = hasSession ? sessionId : DEFAULT_SCOPE_KEY;
+  const cached = lruMapGet(perSession, cacheKey);
+  if (cached !== void 0) return cached;
   const face = typeof inject2 === "function" ? actions !== void 0 ? inject2(sessionId, actions) : inject2(sessionId) : inject2;
   const bound2 = bindInjectFace(face);
-  perSession.set(cacheKey, bound2);
+  lruMapSet(perSession, cacheKey, bound2);
   return bound2;
 }
-function resolveLocaleProp(entry, getLocale) {
+function readHostLocale(host) {
+  if (!host || typeof host.getLocale !== "function") return void 0;
+  try {
+    return host.getLocale();
+  } catch {
+    return void 0;
+  }
+}
+function getLocaleSubscription(service2) {
+  if (!service2 || typeof service2 !== "object" && typeof service2 !== "function") return void 0;
+  let cached = localeSubscriptionCache.get(service2);
+  if (!cached) {
+    cached = {
+      subscribe: typeof service2.subscribe === "function" ? (fn2) => service2.subscribe(fn2) : noopSubscribe,
+      getRevision: typeof service2.getSnapshot === "function" ? () => {
+        const snap = service2.getSnapshot();
+        if (typeof snap?.revision === "number") return snap.revision;
+        if (typeof snap?.active === "string") return snap.active;
+        return 0;
+      } : zeroRevision
+    };
+    localeSubscriptionCache.set(service2, cached);
+  }
+  return cached;
+}
+function useLocaleRevision(service2) {
+  const sub2 = getLocaleSubscription(service2);
+  return useExternalStore2(
+    sub2?.subscribe ?? noopSubscribe,
+    sub2?.getRevision ?? zeroRevision,
+    sub2?.getRevision ?? zeroRevision
+  );
+}
+function fallbackTranslate(key, params) {
+  const text = String(key ?? "");
+  if (!params || typeof params !== "object") return text;
+  return text.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ""));
+}
+function resolveLocaleProp(entry, service2, revision) {
   const ns = entry?.locale ?? entryOptions(entry)?.locale;
   if (typeof ns !== "string" || ns === "") return null;
-  const service2 = getLocale?.();
   if (service2 && typeof service2.bind === "function") {
-    return { t: service2.bind(ns) };
-  }
-  return {
-    t: (key, params) => {
-      const text = String(key ?? "");
-      if (!params || typeof params !== "object") return text;
-      return text.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ""));
+    let perNs = localeSeatCache.get(service2);
+    if (!perNs) {
+      perNs = /* @__PURE__ */ new Map();
+      localeSeatCache.set(service2, perNs);
     }
-  };
+    const cached = perNs.get(ns);
+    if (cached && cached.revision === revision) return cached.props;
+    const bound2 = service2.bind(ns);
+    const t2 = (key, params) => bound2(key, params);
+    const props = { t: t2 };
+    perNs.set(ns, { revision, props });
+    return props;
+  }
+  return { t: fallbackTranslate };
+}
+function safeGetService(ctx, name) {
+  if (!ctx) return void 0;
+  try {
+    if (typeof ctx.get === "function") {
+      const direct = ctx.get(name);
+      if (direct !== void 0) return direct;
+    }
+  } catch {
+  }
+  if (hasContextProperty(ctx, name)) return void 0;
+  try {
+    return ctx[name];
+  } catch {
+    return void 0;
+  }
+}
+function safeReadMember(ctx, serviceName, propName) {
+  if (!ctx) return void 0;
+  try {
+    if (typeof ctx.get === "function") {
+      const member = readServiceMember(ctx, serviceName, propName);
+      if (member !== void 0) return member;
+    }
+  } catch {
+  }
+  if (hasContextProperty(ctx, `${serviceName}.${propName}`)) return void 0;
+  if (hasContextProperty(ctx, serviceName)) {
+    try {
+      return ctx.get?.(serviceName)?.[propName];
+    } catch {
+      return void 0;
+    }
+  }
+  try {
+    return ctx[serviceName]?.[propName];
+  } catch {
+    return void 0;
+  }
+}
+function getProjectionResolver(projections) {
+  let fn2 = projectionResolverCache.get(projections);
+  if (!fn2) {
+    fn2 = (key) => projections.faceOf(key);
+    projectionResolverCache.set(projections, fn2);
+  }
+  return fn2;
+}
+function getRetainInfoResolver(sessions2) {
+  let fn2 = retainInfoResolverCache.get(sessions2);
+  if (!fn2) {
+    fn2 = (key) => sessions2.retainInfo(key);
+    retainInfoResolverCache.set(sessions2, fn2);
+  }
+  return fn2;
+}
+function getRemoteAccessResolvers(remoteAccess) {
+  let entry = remoteAccessResolverCache.get(remoteAccess);
+  if (!entry) {
+    entry = {
+      sessionAccess: (sid, action) => action === void 0 ? void 0 : remoteAccess.source("session", sid, action),
+      workspaceAccess: (wid, action) => action === void 0 ? void 0 : remoteAccess.source("workspace", wid, action)
+    };
+    remoteAccessResolverCache.set(remoteAccess, entry);
+  }
+  return entry;
+}
+function getSessionAccessResolver(host, remoteAccess, sessionId) {
+  let perSession = host.accessResolvers.get(remoteAccess);
+  if (!perSession) {
+    perSession = /* @__PURE__ */ new Map();
+    host.accessResolvers.set(remoteAccess, perSession);
+  }
+  let fn2 = lruMapGet(perSession, sessionId);
+  if (!fn2) {
+    fn2 = (action) => remoteAccess.source("session", sessionId, action);
+    lruMapSet(perSession, sessionId, fn2);
+  }
+  return fn2;
+}
+function getResourceResolver(resources) {
+  let fn2 = resourceResolverCache.get(resources);
+  if (!fn2) {
+    fn2 = (address) => resources.source(address);
+    resourceResolverCache.set(resources, fn2);
+  }
+  return fn2;
+}
+function resolveChatSource(ctx, binding, sessionId, uiConversation) {
+  if (typeof uiConversation?.binding === "function") {
+    try {
+      const convBinding = uiConversation.binding(binding ?? sessionId);
+      const chatTarget = typeof convBinding?.target === "function" ? convBinding.target("chat") : void 0;
+      if (isObservableSource(chatTarget)) return { chat: chatTarget, conversation: convBinding?.snapshot };
+      if (isObservableSource(convBinding?.snapshot)) return { chat: void 0, conversation: convBinding.snapshot };
+    } catch {
+    }
+  }
+  const chatService = safeGetService(ctx, "chat");
+  if (isObservableSource(chatService)) return { chat: chatService, conversation: void 0 };
+  if (chatService && typeof chatService === "object") {
+    for (const method of ["binding", "forSession", "source", "get"]) {
+      if (typeof chatService[method] !== "function") continue;
+      try {
+        const candidate = chatService[method](sessionId);
+        if (isObservableSource(candidate)) return { chat: candidate, conversation: void 0 };
+      } catch {
+      }
+    }
+  }
+  return { chat: void 0, conversation: void 0 };
+}
+function resolveStandardProps(host, sessionId) {
+  const props = {};
+  const hasSession = typeof sessionId === "string" && sessionId !== "";
+  if (hasSession) props.sessionId = sessionId;
+  const ctx = host?.ctx;
+  if (!ctx) return hasSession ? props : null;
+  const sessions2 = safeGetService(ctx, "sessions");
+  const sessionsList = safeReadMember(ctx, "sessions", "list");
+  if (isObservableSource(sessionsList)) {
+    props.useSessions = bindObservableHook(sessionsList);
+  }
+  const sessionStatus = isObservableSource(host.sessionStatus) ? host.sessionStatus : safeReadMember(ctx, "uiSession", "sessionStatus");
+  if (isObservableSource(sessionStatus)) {
+    props.useSessionStatus = bindObservableHook(sessionStatus);
+  }
+  const retainInfoFn = safeReadMember(ctx, "sessions", "retainInfo");
+  if (typeof retainInfoFn === "function" && sessions2) {
+    props.useSessionRetainInfo = bindKeyedObservableHook(getRetainInfoResolver(sessions2), hasSession ? sessionId : void 0);
+  }
+  const workspacesService = safeGetService(ctx, "workspaces");
+  const workspacesList = safeReadMember(ctx, "workspaces", "list") ?? (isObservableSource(workspacesService) ? workspacesService : void 0);
+  if (isObservableSource(workspacesList)) {
+    props.useWorkspaces = bindObservableHook(workspacesList);
+  }
+  const panelInfo = safeReadMember(ctx, "layout", "panelInfo");
+  if (isObservableSource(panelInfo)) {
+    props.usePanelInfo = bindObservableHook(panelInfo);
+  }
+  const remoteAccess = safeGetService(ctx, "remoteAccess");
+  if (typeof remoteAccess?.source === "function") {
+    const accessResolvers = getRemoteAccessResolvers(remoteAccess);
+    props.useSessionAccess = bindKeyedObservableHook(accessResolvers.sessionAccess, hasSession ? sessionId : void 0);
+    props.useWorkspaceAccess = bindKeyedObservableHook(accessResolvers.workspaceAccess);
+  }
+  const resources = safeGetService(ctx, "resources");
+  if (typeof resources?.source === "function") {
+    props.useResource = bindKeyedObservableHook(getResourceResolver(resources));
+  }
+  if (!hasSession) return Object.keys(props).length > 0 ? props : null;
+  let binding;
+  if (typeof sessions2?.binding === "function") {
+    try {
+      binding = sessions2.binding(sessionId);
+    } catch {
+      binding = void 0;
+    }
+  }
+  if (binding) {
+    try {
+      const bindingSourceFn = safeReadMember(ctx, "uiSession", "bindingSource");
+      if (typeof bindingSourceFn === "function") {
+        const uiSession = safeGetService(ctx, "uiSession");
+        const source = bindingSourceFn.call(uiSession, { sessionId, binding });
+        const scopeBinding = source?.getSnapshot?.();
+        if (scopeBinding && typeof scopeBinding === "object") {
+          if (scopeBinding.props && typeof scopeBinding.props === "object") {
+            for (const [key, value] of Object.entries(scopeBinding.props)) {
+              if (value !== void 0) props[key] = value;
+            }
+          }
+          if (scopeBinding.hooks && typeof scopeBinding.hooks === "object") {
+            for (const [name, src] of Object.entries(scopeBinding.hooks)) {
+              const propName = standardHookPropName(name);
+              if (propName && isObservableSource(src)) props[propName] = bindObservableHook(src);
+            }
+          }
+          if (scopeBinding.keyedHooks && typeof scopeBinding.keyedHooks === "object") {
+            for (const [name, resolver] of Object.entries(scopeBinding.keyedHooks)) {
+              const propName = standardHookPropName(name);
+              if (propName && typeof resolver === "function") props[propName] = bindKeyedObservableHook(resolver);
+            }
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  if (props.useSession === void 0) {
+    let sessionSource = binding?.session;
+    if (!isObservableSource(sessionSource) && typeof sessions2?.get === "function") {
+      try {
+        sessionSource = sessions2.get(sessionId);
+      } catch {
+        sessionSource = void 0;
+      }
+    }
+    if (isObservableSource(sessionSource)) {
+      props.useSession = bindObservableHook(sessionSource);
+    }
+  }
+  if (props.useProjection === void 0) {
+    const projections = binding?.session?.projections;
+    if (typeof projections?.faceOf === "function") {
+      props.useProjection = bindKeyedObservableHook(getProjectionResolver(projections));
+    }
+  }
+  if (props.useChat === void 0 || props.useConversation === void 0) {
+    const uiConversation = safeGetService(ctx, "uiConversation");
+    const { chat, conversation } = resolveChatSource(ctx, binding, sessionId, uiConversation);
+    if (props.useChat === void 0 && isObservableSource(chat)) {
+      props.useChat = bindObservableHook(chat);
+    }
+    if (props.useConversation === void 0 && isObservableSource(conversation)) {
+      props.useConversation = bindObservableHook(conversation);
+    }
+  }
+  if (props.useAccess === void 0 && typeof remoteAccess?.source === "function") {
+    props.useAccess = bindKeyedObservableHook(getSessionAccessResolver(host, remoteAccess, sessionId));
+  }
+  return props;
 }
 var PluginFenceLayerBoundary = class extends BaseComponent {
   constructor(props) {
@@ -50814,25 +51451,38 @@ var PluginFenceLayerBoundary = class extends BaseComponent {
     return this.props?.children ?? null;
   }
 };
-function PluginSlotComponent({ entry, owner, getLocale, children }) {
-  const storeProps = resolveStoreProps(entry);
-  const injectProps = resolveInjectProps(entry, owner.sessionId, storeProps?.actions);
-  const localeProps = resolveLocaleProp(entry, getLocale);
+function PluginSlotComponent({ host, entry, owner, localeService, localeRevision, children }) {
+  const standardProps = resolveStandardProps(host, owner.sessionId);
+  const storeProps = resolveStoreProps(host, entry, owner.sessionId);
+  const localeProps = resolveLocaleProp(entry, localeService, localeRevision);
+  const injectProps = resolveInjectProps(host, entry, owner.sessionId, storeProps?.actions);
   const merged = {
-    ...injectProps,
+    ...standardProps,
     ...storeProps,
     ...localeProps,
+    ...injectProps,
     ...owner,
     children
   };
   return (0, import_react16.createElement)(entry.component, merged);
 }
-function PluginMarkdownFenceOutlet({ lang, code, streaming = false, meta, sessionId, fallback }) {
-  const { active, entries: entries3 } = useFenceState();
+function PluginMarkdownFenceOutlet({
+  lang,
+  code,
+  streaming = false,
+  meta,
+  sessionId,
+  fallback,
+  unmatchedFallback
+}) {
+  const { active, entries: entries3, host } = useFenceState();
+  const localeService = readHostLocale(host);
+  const localeRevision = useLocaleRevision(localeService);
   const normalizedLang = typeof lang === "string" ? lang.trim().toLowerCase() : "";
-  if (!active || !normalizedLang || entries3.length === 0) return fallback;
+  const emptyFallback = unmatchedFallback !== void 0 ? unmatchedFallback : fallback;
+  if (!active || !host || !normalizedLang || entries3.length === 0) return emptyFallback;
   const layers = resolveFenceLayers(entries3, normalizedLang);
-  if (layers.length === 0) return fallback;
+  if (layers.length === 0) return emptyFallback;
   const fenceOwner = {
     lang: normalizedLang,
     code: typeof code === "string" ? code : "",
@@ -50840,19 +51490,25 @@ function PluginMarkdownFenceOutlet({ lang, code, streaming = false, meta, sessio
     ...meta !== void 0 && meta !== "" ? { meta } : {},
     ...sessionId ? { sessionId } : {}
   };
-  const resetKey = `${normalizedLang}\0${meta ?? ""}\0${fenceOwner.streaming ? "1" : "0"}\0${fenceOwner.code}`;
-  const host = activeHost;
-  const getLocale = host?.getLocale;
-  const reportError2 = host?.reportError;
+  const reportError2 = host.reportError;
+  const sessionKey2 = sessionId ?? "";
   let node = fallback;
   for (let i = layers.length - 1; i >= 0; i -= 1) {
     const entry = layers[i];
     const opts = entryOptions(entry);
     const entryId = opts?.id ?? String(opts?.order ?? i);
+    const entryIdentity = entryKeyOf(entry);
     const inner = node;
-    const slotEl = (0, import_react16.createElement)(PluginSlotComponent, { entry, owner: fenceOwner, getLocale }, inner);
+    const slotEl = (0, import_react16.createElement)(PluginSlotComponent, {
+      host,
+      entry,
+      owner: fenceOwner,
+      localeService,
+      localeRevision
+    }, inner);
+    const resetKey = `${entryIdentity}\0${sessionKey2}\0${normalizedLang}\0${meta ?? ""}\0${fenceOwner.streaming ? "1" : "0"}\0${fenceOwner.code}`;
     node = HAS_COMPONENT ? (0, import_react16.createElement)(PluginFenceLayerBoundary, {
-      key: `${entryId}:${i}`,
+      key: `${entryIdentity}:${sessionKey2}:${entryId}:${i}`,
       lang: normalizedLang,
       entryId,
       resetKey,
@@ -50982,21 +51638,34 @@ function createPluginMarkdownText(primitives) {
   function PluginMarkdownText(props) {
     const parentDelegate = useParentDelegate();
     const fenceState = useFenceState();
-    const codeLabels = props?.labels?.code;
+    const rawCodeLabels = props?.labels?.code;
+    const codeLabels = useStableMemo(() => {
+      if (!rawCodeLabels || typeof rawCodeLabels !== "object") return DEFAULT_CODE_LABELS;
+      if (typeof rawCodeLabels.copyLabel === "string" && typeof rawCodeLabels.copiedLabel === "string") {
+        return rawCodeLabels;
+      }
+      return {
+        ...DEFAULT_CODE_LABELS,
+        ...rawCodeLabels,
+        copyLabel: typeof rawCodeLabels.copyLabel === "string" ? rawCodeLabels.copyLabel : DEFAULT_CODE_LABELS.copyLabel,
+        copiedLabel: typeof rawCodeLabels.copiedLabel === "string" ? rawCodeLabels.copiedLabel : DEFAULT_CODE_LABELS.copiedLabel
+      };
+    }, [rawCodeLabels]);
     const sessionId = props?.sessionId;
     const pluginRenderCode = useStableCallback((fence) => {
       const normalizedLang = typeof fence?.lang === "string" ? fence.lang.trim().toLowerCase() : "";
       const code = typeof fence?.code === "string" ? fence.code : "";
       const streaming = Boolean(fence?.streaming);
       const codeFallback = HAS_FENCE_CODE_BLOCK ? (0, import_react16.createElement)(FenceCodeBlock, { lang: normalizedLang || fence?.lang, code, streaming, labels: codeLabels, diff: false }) : (0, import_react16.createElement)("pre", null, (0, import_react16.createElement)("code", { className: normalizedLang ? `language-${normalizedLang}` : void 0 }, code));
-      const fallback = !streaming && normalizedLang === "math" && HAS_FENCE_MATH_BLOCK ? (0, import_react16.createElement)(FenceMathBlock, { code }) : codeFallback;
+      const unmatchedFallback = !streaming && normalizedLang === "math" && HAS_FENCE_MATH_BLOCK ? (0, import_react16.createElement)(FenceMathBlock, { code }) : codeFallback;
       return (0, import_react16.createElement)(PluginMarkdownFenceOutlet, {
         lang: normalizedLang,
         code,
         streaming,
         meta: fence?.meta,
         sessionId,
-        fallback
+        fallback: codeFallback,
+        unmatchedFallback
       });
     }, [codeLabels, sessionId]);
     if (typeof UpstreamMarkdownText !== "function") return null;
@@ -51032,7 +51701,7 @@ function createPluginMarkdownText(primitives) {
           key: `fence:${seg.start}:${seg.lang}`,
           lang: seg.lang,
           code: seg.code,
-          streaming: Boolean(props?.streaming || seg.unclosed),
+          streaming: Boolean(props?.streaming),
           meta: seg.meta,
           sessionId,
           fallback: (0, import_react16.createElement)(UpstreamMarkdownText, { ...props, text: seg.raw })
@@ -78866,7 +79535,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
   const [toolsOpen, setToolsOpen] = (0, import_react64.useState)(false);
   useDismiss(toolsOpen, () => setToolsOpen(false), [row]);
   const tapTools = (event) => {
-    if (!noHover() || event.target instanceof Element && event.target.closest("a,button,input,textarea,select,pre,code,[role=button],[role=link],.dsb-fence-seat,[data-fence-lang]")) return;
+    if (!noHover() || event.target instanceof Element && event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link],.dsb-fence-seat,[data-fence-lang],[data-slot="conversation.chat.markdown.fence"]')) return;
     setToolsOpen((value) => !value);
   };
   const bubble = (0, import_react64.useRef)(null);
@@ -79101,7 +79770,7 @@ function useDisclosureBox(viewKey, contentDep) {
   }, [contentDep, open]);
   return { box, open, fade, measure, toggle };
 }
-function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionSource }) {
+function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionSource, sessionId }) {
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text);
   const title = live2 ? t("Thinking") : t("Thought it through");
   const preview = (0, import_react64.useMemo)(() => open ? "" : thinkingPreviewLine(text), [open, text]);
@@ -79120,7 +79789,7 @@ function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionS
     (0, import_react64.createElement)(
       "div",
       { ref: box, className: "bt-think-text", role: "region", "aria-label": title, tabIndex: 0, "data-fade": fade, "data-text-interaction-source": textInteractionSource && !live2 ? "" : void 0, onScroll: measure },
-      open && safeText !== "" ? (0, import_react64.createElement)(MarkdownText, { text: safeText, streaming: live2, labels: mdLabels(), variant: "compact" }) : null
+      open && safeText !== "" ? (0, import_react64.createElement)(MarkdownText, { text: safeText, streaming: live2, labels: mdLabels(), variant: "compact", ...sessionId ? { sessionId } : {} }) : null
     )
   );
 }
@@ -79214,6 +79883,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
       live: thinking !== void 0,
       viewKey: `${sessionId}:${data.turn}`,
       textInteractionSource,
+      sessionId,
       // The live clock counts the settled steps too: backing `at` by the settled
       // time makes one Elapsed show settled + running.
       ...thinking !== void 0 ? { at: liveThinkingAt({ thinking, ms, turnAt: serverTurnAt }) } : { ms }
@@ -79553,7 +80223,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     if (target === null) return;
     event.preventDefault();
     actions.openSession(target);
-  } }, (0, import_react64.createElement)(MarkdownText, { text: linkMentions(shown, roster.bots, void 0, row.time, shownMentionRefs), labels: mdLabels(), variant: "compact" })) : null;
+  } }, (0, import_react64.createElement)(MarkdownText, { text: linkMentions(shown, roster.bots, void 0, row.time, shownMentionRefs), labels: mdLabels(), variant: "compact", ...row.sessionId ?? sessionId ? { sessionId: row.sessionId ?? sessionId } : {} })) : null;
   const area = foldArea(body, code, codeHead, actions);
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
   const attachments = hasRich ? renderUserAttachments(row) : null;
@@ -107790,97 +108460,6 @@ function createConnectionFeedback(onChange, {
   };
 }
 
-// src/client/host-service.js
-var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
-function hasContextProperty(ctx, name) {
-  const props = ctx?.reflect?.props;
-  return Boolean(props && Object.prototype.hasOwnProperty.call(props, name));
-}
-function readServiceMember(ctx, serviceName, propName) {
-  const dotted = `${serviceName}.${propName}`;
-  const direct = ctx?.get?.(dotted);
-  if (direct !== void 0) return direct;
-  if (hasContextProperty(ctx, dotted)) return void 0;
-  return ctx?.get?.(serviceName)?.[propName];
-}
-function callServiceMethod(ctx, serviceName, methodName, ...args) {
-  const dotted = `${serviceName}.${methodName}`;
-  const direct = ctx?.get?.(dotted);
-  if (typeof direct === "function") return direct(...args);
-  if (hasContextProperty(ctx, dotted)) return void 0;
-  const service2 = ctx?.get?.(serviceName);
-  return typeof service2?.[methodName] === "function" ? service2[methodName](...args) : void 0;
-}
-function createSessionStatusSource(ctx) {
-  const uiSession = ctx.uiSession;
-  const listeners6 = /* @__PURE__ */ new Set();
-  let disposed = false;
-  let active = null;
-  let unsubActive = null;
-  let dottedSource = null;
-  let fallbackSource = null;
-  const emit = () => {
-    if (disposed) return;
-    for (const listener of Array.from(listeners6)) listener();
-  };
-  const rebind = () => {
-    if (disposed) return;
-    const next = dottedSource ?? fallbackSource ?? null;
-    if (next === active) return;
-    unsubActive?.();
-    unsubActive = null;
-    active = next;
-    if (active && typeof active.subscribe === "function") {
-      unsubActive = active.subscribe(emit);
-    }
-    emit();
-  };
-  const dottedFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.sessionStatus"], (scope) => {
-    scope.effect(() => {
-      if (disposed) return () => {
-      };
-      const status = scope["uiSession.sessionStatus"];
-      dottedSource = status && typeof status.getSnapshot === "function" ? status : null;
-      rebind();
-      return () => {
-        dottedSource = null;
-        rebind();
-      };
-    }, "ds-bot: uiSession.sessionStatus");
-  }) : null;
-  if (!hasContextProperty(ctx, "uiSession.sessionStatus")) {
-    const direct = uiSession?.sessionStatus;
-    if (direct && typeof direct.getSnapshot === "function") {
-      fallbackSource = direct;
-      rebind();
-    }
-  }
-  return {
-    source: {
-      getSnapshot: () => disposed ? EMPTY_SESSION_STATUS : active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS,
-      subscribe: (listener) => {
-        if (disposed) return () => {
-        };
-        listeners6.add(listener);
-        return () => {
-          listeners6.delete(listener);
-        };
-      }
-    },
-    dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      unsubActive?.();
-      unsubActive = null;
-      active = null;
-      dottedSource = null;
-      fallbackSource = null;
-      listeners6.clear();
-      dottedFiber?.dispose?.();
-    }
-  };
-}
-
 // src/client/settings-shell.js
 var import_react110 = require("react");
 var import_react_dom20 = require("react-dom");
@@ -118365,7 +118944,7 @@ function ReadingBody({ tab, text, revision, scroller, headings, onHeadings, open
   return (0, import_react138.createElement)(
     "div",
     { className: "bt-sapp-article", ref: article, onMouseUp: () => setTimeout(measure, 0), onKeyUp: measure, onClick: click },
-    parts.map((part, index) => part.kind === "image" ? (0, import_react138.createElement)(ReaderImage, { key: `${tab.key}:${index}:${part.path}`, tab, path: part.path, alt: part.alt, version: revision }) : (0, import_react138.createElement)(MarkdownText, { key: `${index}:text`, text: part.text, labels: mdLabels() })),
+    parts.map((part, index) => part.kind === "image" ? (0, import_react138.createElement)(ReaderImage, { key: `${tab.key}:${index}:${part.path}`, tab, path: part.path, alt: part.alt, version: revision }) : (0, import_react138.createElement)(MarkdownText, { key: `${index}:text`, text: part.text, labels: mdLabels(), ...sessionId ? { sessionId } : {} })),
     pick2 && !asking ? (0, import_react_dom23.createPortal)((0, import_react138.createElement)(AskPill, { pick: pick2, onOpen: () => setAsking(true) }), document.body) : null,
     pick2 && asking ? (0, import_react_dom23.createPortal)((0, import_react138.createElement)(AskCard, {
       pick: pick2,
@@ -123543,9 +124122,13 @@ var WINDOWS = globalThis.navigator?.userAgentData?.platform === "Windows" || Str
 var SuppressTakeover = () => (0, import_react146.createElement)("span", { "data-bt-suppress-takeover": "", hidden: true });
 function apply(ctx) {
   ctx.effect(() => installTitle(document), "ds-bot: window title");
+  const sessionStatus = createSessionStatusSource(ctx);
+  ctx.effect(() => () => sessionStatus.dispose(), "ds-bot: session status");
   ctx.effect(() => installPluginFenceHost({
+    ctx,
     slots: ctx.slots,
     getLocale: () => ctx.get?.("locale"),
+    sessionStatus: sessionStatus.source,
     reportError: noteClientError
   }), "ds-bot: markdown fence host");
   ctx.effect(() => {
@@ -123567,8 +124150,6 @@ function apply(ctx) {
       return fiber.dispose();
     };
   }, "ds-bot: interface copy lifecycle");
-  const sessionStatus = createSessionStatusSource(ctx);
-  ctx.effect(() => () => sessionStatus.dispose(), "ds-bot: session status");
   const store = createTeamStore({ surfaceExtra: { plain: false } });
   const {
     savedPrefs,

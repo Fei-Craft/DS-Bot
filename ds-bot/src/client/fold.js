@@ -20,7 +20,9 @@ const BUILTIN_UI_FENCE_LANGUAGES = new Set([
   ...DEEP_VIEW_HTML_FENCE_LANGUAGES,
 ])
 const EMPTY_EXTRA_UI_FENCE_LANGUAGES = new Set()
-let extraUiSource = null
+const extraUiSourceStack = []
+let activeExtraUiEntry = null
+let activeExtraUiUnsub = null
 const extraUiListeners = new Set()
 const useExternalStore = typeof useSyncExternalStore === 'function'
   ? useSyncExternalStore
@@ -33,29 +35,61 @@ const subscribeUiFenceLanguages = (listener) => {
   extraUiListeners.add(listener)
   return () => { extraUiListeners.delete(listener) }
 }
-const getUiFenceLanguagesSnapshot = () => extraUiSource?.getSnapshot() ?? EMPTY_EXTRA_UI_FENCE_LANGUAGES
+const getUiFenceLanguagesSnapshot = () => activeExtraUiEntry?.getSnapshot() ?? EMPTY_EXTRA_UI_FENCE_LANGUAGES
+
+function topLiveExtraUiEntry() {
+  while (extraUiSourceStack.length > 0 && extraUiSourceStack[extraUiSourceStack.length - 1].disposed) {
+    extraUiSourceStack.pop()
+  }
+  return extraUiSourceStack.length > 0 ? extraUiSourceStack[extraUiSourceStack.length - 1] : null
+}
+
+function syncActiveExtraUiSource() {
+  const next = topLiveExtraUiEntry()
+  if (next === activeExtraUiEntry) return false
+  const prevUnsub = activeExtraUiUnsub
+  activeExtraUiUnsub = null
+  activeExtraUiEntry = next
+  try { prevUnsub?.() } catch { /* ignore source unsubscribe failures */ }
+  if (next && typeof next.subscribe === 'function') {
+    const onSourceChange = () => {
+      if (activeExtraUiEntry === next && !next.disposed) notifyUiFenceLanguages()
+    }
+    try {
+      const unsub = next.subscribe(onSourceChange)
+      if (activeExtraUiEntry === next && !next.disposed) {
+        activeExtraUiUnsub = typeof unsub === 'function' ? unsub : null
+      } else {
+        try { unsub?.() } catch { /* ignore late unsubscribe failures */ }
+      }
+    } catch {
+      activeExtraUiUnsub = null
+    }
+  }
+  return true
+}
 
 // Allows plugin mode (or another host) to feed dynamically registered
 // `conversation.chat.markdown.fence` UI languages into `useFold` without
 // creating an import dependency from `fold.js` onto plugin-only modules.
+// Uses a live stack so overlapping installs only keep the top live source
+// subscribed (no duplicate notifications) and out-of-order disposes never
+// restore a dead source.
 export function registerUiFenceLanguagesSource(source) {
   if (!source || typeof source.getSnapshot !== 'function') return () => {}
-  const prev = extraUiSource
   const entry = {
     getSnapshot: source.getSnapshot,
-    unsub: typeof source.subscribe === 'function' ? source.subscribe(notifyUiFenceLanguages) : null,
+    subscribe: typeof source.subscribe === 'function' ? source.subscribe : null,
+    disposed: false,
   }
-  extraUiSource = entry
-  notifyUiFenceLanguages()
-  let disposed = false
+  extraUiSourceStack.push(entry)
+  if (syncActiveExtraUiSource()) notifyUiFenceLanguages()
   return () => {
-    if (disposed) return
-    disposed = true
-    entry.unsub?.()
-    if (extraUiSource === entry) {
-      extraUiSource = prev
-      notifyUiFenceLanguages()
-    }
+    if (entry.disposed) return
+    entry.disposed = true
+    const idx = extraUiSourceStack.lastIndexOf(entry)
+    if (idx !== -1) extraUiSourceStack.splice(idx, 1)
+    if (syncActiveExtraUiSource()) notifyUiFenceLanguages()
   }
 }
 
