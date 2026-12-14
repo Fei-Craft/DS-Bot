@@ -188,18 +188,25 @@ function assertRpcTarget(channel, endpoint) {
 function createStaticObservable(initial) {
   const listeners = new Set()
   let value = initial
+  let closed = false
   return {
     getSnapshot: () => value,
     subscribe: (listener) => {
+      if (closed || typeof listener !== 'function') return () => {}
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
     set(next) {
-      if (Object.is(value, next)) return
+      if (closed || Object.is(value, next)) return
       value = next
       for (const listener of Array.from(listeners)) {
+        if (closed || !listeners.has(listener)) continue
         try { listener() } catch { /* ignore */ }
       }
+    },
+    dispose() {
+      closed = true
+      listeners.clear()
     },
   }
 }
@@ -337,23 +344,97 @@ export function createDshRemote(rpc) {
   })
 }
 
-function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
+const BUILTIN_THEMES = Object.freeze([
+  Object.freeze({ id: 'light', colorScheme: 'light', tokens: Object.freeze({}) }),
+  Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: Object.freeze({}) }),
+])
+const DEFAULT_FONT_SIZES = Object.freeze({ text: 14, code: 11, terminal: 13 })
+const DEFAULT_FONT_FAMILIES = Object.freeze({ text: '', code: '', terminal: '' })
+
+function createThemeBridge(doc = typeof document !== 'undefined' ? document : null, onChange = null) {
   const readMode = () => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
-  const mode = createStaticObservable(readMode())
-  let observer = null
-  if (doc?.body && typeof globalThis.MutationObserver === 'function') {
-    observer = new globalThis.MutationObserver(() => { mode.set(readMode()) })
-    observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+  const readPreference = (currentMode) => {
+    const raw = doc?.documentElement?.dataset?.dsThemeSource
+      ?? doc?.documentElement?.getAttribute?.('data-ds-theme-source')
+    return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : currentMode
   }
+
+  let currentMode = readMode()
+  let currentPreference = readPreference(currentMode)
+  let revision = 0
+  let disposed = false
+  const buildSnapshot = () => Object.freeze({
+    preference: currentPreference,
+    fontSizes: DEFAULT_FONT_SIZES,
+    fontFamilies: DEFAULT_FONT_FAMILIES,
+    active: BUILTIN_THEMES[currentMode === 'dark' ? 1 : 0],
+    themes: BUILTIN_THEMES,
+    revision,
+  })
+
+  // Keep a referentially stable snapshot between theme mutations so React
+  // `useSyncExternalStore` consumers (e.g. `() => ctx.theme.getTheme()`) do not loop.
+  let snapshot = buildSnapshot()
+  let notifiedRevision = revision
+  const mode = createStaticObservable(currentMode)
+
+  const refresh = () => {
+    const nextMode = readMode()
+    const nextPreference = readPreference(nextMode)
+    if (nextMode === currentMode && nextPreference === currentPreference) return false
+    currentMode = nextMode
+    currentPreference = nextPreference
+    revision += 1
+    snapshot = buildSnapshot()
+    return true
+  }
+
+  const sync = () => {
+    if (disposed) return
+    refresh()
+    // Capture the batch state before notifying mode listeners so a re-entrant DOM
+    // mutation + eager getTheme() read cannot consume this batch's revision or skip
+    // the next observer delivery.
+    const batchMode = currentMode
+    const batchSnapshot = snapshot
+    mode.set(batchMode)
+    if (disposed || notifiedRevision >= batchSnapshot.revision) return
+    notifiedRevision = batchSnapshot.revision
+    onChange?.(batchSnapshot)
+  }
+
+  const getTheme = () => {
+    if (!disposed) refresh()
+    return snapshot
+  }
+
+  let observer = null
+  if (typeof globalThis.MutationObserver === 'function' && (doc?.body || doc?.documentElement)) {
+    observer = new globalThis.MutationObserver(sync)
+    if (doc?.body && doc.body === doc.documentElement) {
+      observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-ds-theme-source'] })
+    } else {
+      if (doc?.body) {
+        observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+      }
+      if (doc?.documentElement) {
+        observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-ds-theme-source'] })
+      }
+    }
+  }
+
   return {
     service: {
       mode,
       getSnapshot: mode.getSnapshot,
       subscribe: mode.subscribe,
+      getTheme,
     },
     dispose() {
+      disposed = true
       observer?.disconnect()
       observer = null
+      mode.dispose()
     },
   }
 }
@@ -557,11 +638,30 @@ export function createDshClientLoader({
       on: () => () => {},
     }
     const remote = createDshRemote(rpc)
-    const themeBridge = createThemeBridge()
-    ctx.effect(() => () => themeBridge.dispose())
-
     const locale = getAppLocale()
     const eventBus = new Map()
+    const runIsolated = (label, fn, ...args) => {
+      try {
+        return fn(...args)
+      } catch (error) {
+        console.error(`ds-bot: third-party plugin "${ownerId}" (${label}) failed`, error)
+        noteClientError?.(`dsh-plugin:${ownerId}:${label}`, error)
+        return undefined
+      }
+    }
+    const emit = (event, ...args) => {
+      const set = eventBus.get(event)
+      if (!set) return
+      for (const listener of Array.from(set)) {
+        if (!set.has(listener)) continue
+        runIsolated(`event:${String(event)}`, listener, ...args)
+      }
+    }
+    const themeBridge = createThemeBridge(undefined, (snapshot) => {
+      emit('theme/change', snapshot)
+    })
+    ctx.effect(() => () => themeBridge.dispose())
+
     const localServices = new Map([
       ['slots', ctx.slots],
       ['locale', locale],
@@ -593,16 +693,6 @@ export function createDshClientLoader({
       warn: (...args) => console.warn(`[dsh-plugin:${ownerId}]`, ...args),
       error: (...args) => console.error(`[dsh-plugin:${ownerId}]`, ...args),
       debug: (...args) => console.debug(`[dsh-plugin:${ownerId}]`, ...args),
-    }
-
-    const runIsolated = (label, fn, ...args) => {
-      try {
-        return fn(...args)
-      } catch (error) {
-        console.error(`ds-bot: third-party plugin "${ownerId}" (${label}) failed`, error)
-        noteClientError?.(`dsh-plugin:${ownerId}:${label}`, error)
-        return undefined
-      }
     }
 
     const dshCtx = {
@@ -660,13 +750,18 @@ export function createDshClientLoader({
       },
       on: (event, listener) => {
         if (typeof listener !== 'function') return () => {}
-        let set = eventBus.get(event)
-        if (!set) {
-          set = new Set()
-          eventBus.set(event, set)
-        }
-        set.add(listener)
-        return ctx.effect(() => () => { set.delete(listener) })
+        return ctx.effect(() => {
+          let set = eventBus.get(event)
+          if (!set) {
+            set = new Set()
+            eventBus.set(event, set)
+          }
+          set.add(listener)
+          return () => {
+            set.delete(listener)
+            if (set.size === 0 && eventBus.get(event) === set) eventBus.delete(event)
+          }
+        })
       },
       once: (event, listener) => {
         if (typeof listener !== 'function') return () => {}
@@ -677,13 +772,7 @@ export function createDshClientLoader({
         })
         return off
       },
-      emit: (event, ...args) => {
-        const set = eventBus.get(event)
-        if (!set) return
-        for (const listener of Array.from(set)) {
-          runIsolated(`event:${String(event)}`, listener, ...args)
-        }
-      },
+      emit,
     }
 
     return dshCtx
