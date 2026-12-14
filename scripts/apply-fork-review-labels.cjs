@@ -1,8 +1,9 @@
-const { parseTrustedReview, matchesReviewHead, createLabelWriter } = require('./pr-review-labels.cjs');
+const { REVIEW_STATUS_LABELS, parseTrustedReview, matchesReviewHead, createLabelWriter } = require('./pr-review-labels.cjs');
 
 const ARTIFACT_PREFIX = 'fork-pr-review-';
 const SUBMITTED_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED']);
-const MAX_EVENT_DELAY_MS = 120_000;
+const MAX_EVENT_DELAY_MS = 15 * 60_000;
+const MAX_CLOCK_SKEW_MS = 30_000;
 
 function isId(value) {
   return Number.isSafeInteger(value) && value > 0;
@@ -32,10 +33,11 @@ function matchesForkPull(pr, run, pullNumber) {
 }
 
 function getReviewMarker(review, headSha) {
-  if (!SUBMITTED_STATES.has(review?.state) || review.commit_id !== headSha) return null;
+  if (!SUBMITTED_STATES.has(review?.state)) return null;
   const parsed = parseTrustedReview(review);
-  if (!parsed || (parsed.reviewedSha && !headSha.startsWith(parsed.reviewedSha))) return null;
-  return parsed;
+  const commitId = String(review.commit_id || '').toLowerCase();
+  if (!parsed || (!commitId && parsed.status !== 'review/re-review')) return null;
+  return matchesReviewHead(parsed, headSha.toLowerCase(), commitId) ? parsed : null;
 }
 
 async function getForkReview({ github, context, run, pullNumber, reviewId }) {
@@ -48,7 +50,7 @@ async function getForkReview({ github, context, run, pullNumber, reviewId }) {
     if (review?.id !== reviewId || review.user?.type !== 'User' || review.user.id !== run.actor.id) return null;
     const submittedAt = Date.parse(review.submitted_at);
     const delay = Date.parse(run.created_at) - submittedAt;
-    if (!Number.isFinite(delay) || delay < 0 || delay > MAX_EVENT_DELAY_MS) return null;
+    if (!Number.isFinite(delay) || delay < -MAX_CLOCK_SKEW_MS || delay > MAX_EVENT_DELAY_MS) return null;
 
     const marker = getReviewMarker(review, pr.head.sha);
     return marker ? { pr, review, marker, submittedAt } : null;
@@ -82,7 +84,7 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
   if (!run || !isId(pullNumber) || !isId(reviewId)) return;
   const candidate = await getForkReview({ github, context, run, pullNumber, reviewId });
   if (!candidate) return;
-  const { pr, review, marker, submittedAt } = candidate;
+  const { pr, review, submittedAt } = candidate;
   const headSha = pr.head.sha;
   const issueParams = { ...context.repo, issue_number: pullNumber, per_page: 100 };
   const [reviews, comments, timeline] = await Promise.all([
@@ -91,8 +93,13 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
     github.paginate(github.rest.issues.listEventsForTimeline, issueParams),
   ]);
 
-  // A delayed relay must not overwrite a newer verdict or revive one from before a retarget.
-  if (timeline.some((event) => event.event === 'base_ref_changed' && Date.parse(event.created_at) >= submittedAt)) return;
+  // A delayed relay must not overwrite newer verdicts or manual decisions.
+  if (timeline.some((event) => {
+    if (!(Date.parse(event.created_at) >= submittedAt)) return false;
+    if (event.event === 'base_ref_changed') return true;
+    return (event.event === 'labeled' || event.event === 'unlabeled') &&
+      event.actor?.type === 'User' && REVIEW_STATUS_LABELS.includes(event.label?.name);
+  })) return;
   if (reviews.some((other) => {
     const time = Date.parse(other.submitted_at);
     return (time > submittedAt || (time === submittedAt && other.id > review.id)) &&
@@ -104,11 +111,11 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
     return parsed && matchesReviewHead(parsed, headSha, null);
   })) return;
 
-  const { data: livePr } = await github.rest.pulls.get({ ...context.repo, pull_number: pullNumber });
-  if (!matchesForkPull(livePr, run, pullNumber) || livePr.base.ref !== pr.base.ref) return;
+  const liveCandidate = await getForkReview({ github, context, run, pullNumber, reviewId });
+  if (!liveCandidate || liveCandidate.pr.base.ref !== pr.base.ref) return;
   const { syncReviewLabels } = createLabelWriter({ github, core });
   const { owner, repo } = context.repo;
-  await syncReviewLabels(owner, repo, pullNumber, marker);
+  await syncReviewLabels(owner, repo, pullNumber, liveCandidate.marker);
 }
 
 module.exports = { resolveForkReview, applyForkReview };

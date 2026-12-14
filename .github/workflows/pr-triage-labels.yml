@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null)) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open' && github.event.comment.user.type == 'User' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'pull_request_review' && github.event.pull_request.state == 'open' && github.event.pull_request.base.sha != null && github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id)
     steps:
       - name: Checkout label helpers from trusted base
@@ -49,6 +49,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           script: |
+            if (!require('node:fs').existsSync('./scripts/pr-review-labels.cjs')) {
+              core.warning('The trusted workflow revision does not yet have the PR label helper; skipping label sync.');
+              return;
+            }
             const {
               AGENT_LABELS, REVIEWED_BY_LABELS, TRUSTED_ASSOCIATIONS,
               parseAgentLine, parseReviewComment, parseTrustedReview, matchesReviewHead, createLabelWriter,

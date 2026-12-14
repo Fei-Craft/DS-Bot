@@ -263,12 +263,36 @@ describe('Fork PR review relaying', () => {
     })
   }
 
+  it('clears the verdict for a trusted re-review marker from an older commit', async () => {
+    const fixture = forkReviewFixture('re-review')
+    fixture.review.commit_id = 'b'.repeat(40)
+    fixture.review.body = fixture.review.body.replace('aaaaaaaa', 'bbbbbbbb')
+    fixture.labels.add('reviewed-by/devin')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/re-review'])
+  })
+
+  for (const [name, createdAt] of [
+    ['small clock skew', '2026-12-14T05:32:34Z'],
+    ['delayed dispatch', '2026-12-14T05:42:35Z'],
+  ]) {
+    it(`resolves a valid review with ${name}`, async () => {
+      const fixture = forkReviewFixture()
+      fixture.context.payload.workflow_run.created_at = createdAt
+      fixture.review.commit_id = fixture.review.commit_id.toUpperCase()
+      assert.deepEqual(await resolveForkReview(fixture), { pullNumber: 1, reviewId: 41 })
+    })
+  }
+
   for (const [name, change] of [
     ['untrusted contributor', ({ review }) => { review.author_association = 'CONTRIBUTOR' }],
     ['unaffiliated user', ({ review }) => { review.author_association = 'NONE' }],
     ['bot with a trusted association', ({ review }) => { review.user.type = 'Bot' }],
     ['different review author than run actor', ({ review }) => { review.user.id = 22 }],
     ['stale review commit', ({ review }) => { review.commit_id = 'b'.repeat(40) }],
+    ['verdict without a review commit', ({ review }) => { delete review.commit_id }],
     ['stale SHA in the marker', ({ review }) => { review.body = review.body.replace('aaaaaaa', 'bbbbbbb') }],
     ['dismissed review', ({ review }) => { review.state = 'DISMISSED' }],
     ['same-repository review', ({ pr }) => { pr.head.repo.id = pr.base.repo.id }],
@@ -293,11 +317,23 @@ describe('Fork PR review relaying', () => {
     ['later review verdict', ({ reviews, review }) => {
       reviews.push({ ...review, id: 42, body: review.body.replace('approved', 'changes-requested') })
     }],
+    ['later re-review on an older commit by another trusted reviewer', ({ reviews, review }) => {
+      reviews.push({ ...review, id: 42, user: { id: 22, type: 'User' }, commit_id: 'b'.repeat(40), body: 'Review: re-review' })
+    }],
     ['later regular PR comment verdict', ({ comments, review }) => {
       comments.push({ ...review, created_at: review.submitted_at, body: review.body.replace('approved', 'changes-requested') })
     }],
     ['base retarget', ({ review, timeline }) => {
       timeline.push({ event: 'base_ref_changed', created_at: review.submitted_at })
+    }],
+    ['manual verdict label change', ({ review, timeline }) => {
+      timeline.push({ event: 'unlabeled', created_at: review.submitted_at, actor: { type: 'User' }, label: { name: 'review/approved' } })
+    }],
+    ['dismissal during the timeline lookup', ({ github, review }) => {
+      github.rest.issues.listEventsForTimeline = async () => {
+        review.state = 'DISMISSED'
+        return []
+      }
     }],
   ]) {
     it(`does not write review labels after a ${name}`, async () => {
@@ -318,6 +354,9 @@ describe('Fork PR review relaying', () => {
     assert.deepEqual(producer.steps.filter((step) => step.uses).map((step) => step.uses), ['actions/upload-artifact@v4'])
     assert.match(producer.if, /head\.repo\.id != github\.event\.pull_request\.base\.repo\.id/)
     assert.match(triage.jobs['sync-labels'].if, /head\.repo\.id == github\.event\.pull_request\.base\.repo\.id/)
+    assert.match(triage.jobs['sync-labels'].if, /comment\.user\.type == 'User'.*comment\.author_association/)
+    const syncScript = triage.jobs['sync-labels'].steps.find((step) => step.with?.script).with.script
+    assert.match(syncScript, /existsSync\('\.\/scripts\/pr-review-labels\.cjs'\)/)
     assert.deepEqual(relay.on, { workflow_run: { workflows: [triage.name], types: ['completed'] } })
     assert.deepEqual(relay.permissions, {})
     assert.deepEqual(relay.jobs.resolve.permissions, { actions: 'read', contents: 'read', 'pull-requests': 'read' })
