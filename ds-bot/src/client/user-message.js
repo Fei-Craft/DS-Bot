@@ -110,17 +110,29 @@ export function mentionableBots(roster, sessionId) {
 }
 
 const openMentionChat = event => event?.metaKey || event?.ctrlKey
+const composerInput = '[data-bt-composer-input]'
+
+export function roomMentionSession(roster, sessionId, botId) {
+  const room = roster?.roomsById?.[sessionId]
+  if (!room || roster.readOnly) return undefined
+  if (botId !== undefined && (!roster.byId?.[botId]?.name || !room.members?.includes(botId))) return undefined
+  return sessionId
+}
 
 export function activateMention(event, sessionId, bot, actions) {
   if (!sessionId || !bot.name || !actions.mentionInsert || openMentionChat(event)) {
     actions.openSession(bot.id)
     return
   }
+  const selection = event?.target?.ownerDocument?.getSelection?.()
+  const anchor = selection?.anchorNode
+  if (selection?.isCollapsed === false && !(anchor?.closest?.(composerInput) || anchor?.parentElement?.closest(composerInput))) return
   actions.mentionInsert(sessionId, bot)
 }
 
 export function keepMentionCaret(event) {
-  if (event.button === 0 && !openMentionChat(event)) event.preventDefault()
+  if (event.button === 0 && !openMentionChat(event)
+    && event.target?.ownerDocument?.activeElement?.closest?.(composerInput)) event.preventDefault()
 }
 
 // Runs of plain text and Bot mentions, in order.
@@ -188,7 +200,7 @@ function UserText({ text, fullText, fullSecrets, revealedSecrets, onToggleSecret
 // matches every Bot of the team, so any other name stays the text it was typed as.
 export function BotMention({ node, raw, interactive, sessionId, useRoster, actions }) {
   const bot = useRoster(roster => mentionableBots(roster, sessionId).find(item => item.id === node.data.botId))
-  const mentionSessionId = useRoster(roster => (roster.roomsById[sessionId] ? sessionId : undefined))
+  const mentionSessionId = useRoster(roster => roomMentionSession(roster, sessionId, node.data.botId))
   if (!bot) return raw
   const mark = h(BotMark, { bot, size: 16 })
   return interactive
@@ -446,7 +458,7 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     skillNames: data.skillNames ?? [],
     references,
     actions,
-    mentionSessionId: roster.roomsById[sessionId] ? sessionId : undefined,
+    mentionSessionId: roomMentionSession(roster, sessionId),
   })
   return h(Fragment, null,
     attachments.length > 0 ? h(Attachments, { attachments, renderMessageImages }) : null,

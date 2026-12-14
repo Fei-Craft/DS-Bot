@@ -122,7 +122,7 @@ function formatDictationTime(seconds) {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
+export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, useInput, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster(state => sendsOnEnter(state.prefs))
   const composerRoot = useRef(null)
   useEffect(() => {
@@ -387,13 +387,15 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
   }, [draft?.token])
   const mention = useUi(state => (state.mention?.sessionId === sessionId ? state.mention : null))
   const mentionBots = useRoster(state => (mention ? state.bots : null))
+  const mentionDraft = useInput?.(state => (mention ? state.draft : undefined))
   useLayoutEffect(() => {
     if (!mention) return
     actions.clearMentionInsert(mention)
     if (!inputActions || disabled) return
+    syncHostAncestors(composerRoot.current)
     const box = composerRoot.current?.closest('[data-bt-composer]')?.querySelector('[data-bt-composer-input]')
-    if (box) insertComposerMention(box, inputActions, mention.bot, mentionBots)
-  }, [mention, actions, disabled, inputActions, mentionBots])
+    if (box) insertComposerMention(box, inputActions, mention.bot, mentionBots, mentionDraft)
+  }, [mention, actions, disabled, inputActions, mentionBots, mentionDraft])
   if (sessionId === undefined) return null
   // With DSH Web's Voice Input UI plugin on, its own microphone sits in this composer.
   // DS Bot's own desktop window provides no separate DSH UI mic, so it keeps this button

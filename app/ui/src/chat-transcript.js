@@ -9,7 +9,7 @@ import { useRosterPick } from '../../../ds-bot/src/client/memo.js'
 import { findMessageRow, highlightMessage, messageJumpStep } from '../../../ds-bot/src/client/message-jump.js'
 import { noteScrollTop, reducedMotion } from '../../../ds-bot/src/client/motion.js'
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
-import { activateMention, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { activateMention, mentionableBots, roomMentionSession } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
 import { isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
@@ -1468,6 +1468,7 @@ export const Transcript = memo(function Transcript({
     () => (Array.isArray(roster?.bots) ? mentionableBots(roster, activeSessionId) : []),
     [roster, activeSessionId],
   )
+  const mentionSessionId = roomMentionSession(roster, activeSessionId)
   const renderRoomUserText = useCallback(({ text, fullText, time, mentionRefs, revealedSecrets, onToggleSecret }) => h(UserMessageText, {
     text,
     fullText,
@@ -1477,10 +1478,12 @@ export const Transcript = memo(function Transcript({
     revealedSecrets,
     onToggleSecret,
     onOpenBot: actions?.openSession,
-    onMentionBot: (bot, event) => activateMention(event, activeSessionId, bot, actions),
+    onMentionBot: mentionSessionId && actions?.mentionInsert
+      ? (bot, event) => activateMention(event, mentionSessionId, bot, actions)
+      : undefined,
     onOpenFile: openRoomFile,
     onRevealFolder: revealRoomFolder,
-  }), [roomMentionBots, activeSessionId, actions, openRoomFile, revealRoomFolder])
+  }), [roomMentionBots, mentionSessionId, actions, openRoomFile, revealRoomFolder])
 
   const subagentProjection = dmChat.log?.projections?.values?.subagentCatalog
   const rootSubagentCatalog = useMemo(() => {

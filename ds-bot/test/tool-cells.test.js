@@ -308,6 +308,54 @@ test('group sender name, avatar and message mentions insert; modified and direct
   assert.deepEqual(opened, [chief.id, chief.id, chief.id])
 })
 
+test('read-only groups and non-member or deleted senders retain normal chat links', () => {
+  const opened = []
+  const actions = { mentionInsert: () => assert.fail('should not insert'), openSession: id => opened.push(id) }
+  const click = { target: new MentionAnchor(), preventDefault() {}, stopPropagation() {} }
+  const cases = [
+    team({ readOnly: true }),
+    team({ roomsById: { room: { ...room, members: [] } } }),
+    team({ bots: [chief], byId: { chief }, roomsById: { room: { ...room, members: [writer.id] } } }),
+  ]
+  for (const roster of cases) {
+    const out = expand(ChatRows({
+      items: [{ kind: 'post', botId: writer.id, name: writer.name, texts: ['@Chief review this'], seq: 1 }],
+      sessionId: room.id, roster, actions,
+    }))
+    effects = []
+    assert.equal(find(out, entry => entry.props?.className === 'bt-group-mention'), undefined)
+    const avatar = find(out, entry => entry.props?.className === 'bt-lead')
+    assert.equal(avatar.props.onMouseDown, undefined)
+    avatar.props.onClick({})
+    find(out, entry => entry.props?.className === 'bt-astack').props.onClickCapture(click)
+  }
+  assert.deepEqual(opened, [writer.id, chief.id, writer.id, chief.id, writer.id, chief.id])
+})
+
+test('group inline mentions allow transcript selection unless preserving a focused composer caret', () => {
+  const inserted = []
+  const actions = { mentionInsert: (...args) => inserted.push(args), openSession: () => assert.fail('should not navigate') }
+  const bubble = Bubbles({ texts: ['@Chief review this'], roster: team(), actions, sessionId: room.id, mentionSessionId: room.id })
+  const target = new MentionAnchor()
+  const composer = { closest: () => composer }
+  const selection = { isCollapsed: true, anchorNode: target }
+  target.ownerDocument = { activeElement: target, getSelection: () => selection }
+  let prevented = 0
+  const event = { target, button: 0, preventDefault: () => { prevented += 1 }, stopPropagation() {} }
+  bubble.props.onMouseDownCapture(event)
+  assert.equal(prevented, 0)
+  selection.isCollapsed = false
+  bubble.props.onClickCapture(event)
+  assert.equal(inserted.length, 0)
+
+  target.ownerDocument.activeElement = composer
+  selection.anchorNode = composer
+  bubble.props.onMouseDownCapture(event)
+  assert.equal(prevented, 2)
+  bubble.props.onClickCapture(event)
+  assert.deepEqual(inserted, [[room.id, chief]])
+})
+
 // One finished call of every kind ToolCell draws, and what it shows.
 const BRANCHES = [
   ['message_bot', { args: { to: 'Writer' } }, /Messaged.*Writer/],

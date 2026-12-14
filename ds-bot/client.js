@@ -77507,15 +77507,25 @@ function mentionableBots(roster, sessionId) {
   return roster.byId[sessionId] ? roster.bots : [];
 }
 var openMentionChat = (event) => event?.metaKey || event?.ctrlKey;
+var composerInput = "[data-bt-composer-input]";
+function roomMentionSession(roster, sessionId, botId) {
+  const room2 = roster?.roomsById?.[sessionId];
+  if (!room2 || roster.readOnly) return void 0;
+  if (botId !== void 0 && (!roster.byId?.[botId]?.name || !room2.members?.includes(botId))) return void 0;
+  return sessionId;
+}
 function activateMention(event, sessionId, bot, actions) {
   if (!sessionId || !bot.name || !actions.mentionInsert || openMentionChat(event)) {
     actions.openSession(bot.id);
     return;
   }
+  const selection = event?.target?.ownerDocument?.getSelection?.();
+  const anchor = selection?.anchorNode;
+  if (selection?.isCollapsed === false && !(anchor?.closest?.(composerInput) || anchor?.parentElement?.closest(composerInput))) return;
   actions.mentionInsert(sessionId, bot);
 }
 function keepMentionCaret(event) {
-  if (event.button === 0 && !openMentionChat(event)) event.preventDefault();
+  if (event.button === 0 && !openMentionChat(event) && event.target?.ownerDocument?.activeElement?.closest?.(composerInput)) event.preventDefault();
 }
 function userTextParts(text, bots, referenceLabels = [], time, mentionRefs) {
   const parts = [];
@@ -77587,7 +77597,7 @@ function UserText({ text, fullText, fullSecrets, revealedSecrets, onToggleSecret
 }
 function BotMention({ node, raw, interactive, sessionId, useRoster, actions }) {
   const bot = useRoster((roster) => mentionableBots(roster, sessionId).find((item) => item.id === node.data.botId));
-  const mentionSessionId = useRoster((roster) => roster.roomsById[sessionId] ? sessionId : void 0);
+  const mentionSessionId = useRoster((roster) => roomMentionSession(roster, sessionId, node.data.botId));
   if (!bot) return raw;
   const mark2 = (0, import_react62.createElement)(BotMark, { bot, size: 16 });
   return interactive ? (0, import_react62.createElement)("button", {
@@ -77855,7 +77865,7 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     skillNames: data.skillNames ?? [],
     references,
     actions,
-    mentionSessionId: roster.roomsById[sessionId] ? sessionId : void 0
+    mentionSessionId: roomMentionSession(roster, sessionId)
   });
   return (0, import_react62.createElement)(
     import_react62.Fragment,
@@ -78024,7 +78034,7 @@ init_i18n();
 var useNullUi = () => null;
 var EMPTY_PICKED = [];
 var ASSISTANT_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs"];
-var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "closedCards"];
+var TRIGGER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards"];
 var TOOL_ROSTER_FIELDS = ["bots", "byId", "rooms", "roomsById", "exchangeTurns", "prefs", "readOnly", "closedCards", "resolvedViews", "questions", "views", "secrets", "secretRequests", "connectors", "connectorRequests", "mailRequests", "browser", "computer"];
 var sameStringList = (a, b2) => a === b2 || Array.isArray(a) && Array.isArray(b2) && a.length === b2.length && a.every((item, i) => item === b2[i]);
 var sameLegacyEntry = (a, b2) => {
@@ -78048,14 +78058,14 @@ var sameMentionBots = (a, b2) => {
   }
   return true;
 };
-var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.mentionSessionId === b2.mentionSessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
+var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.mentionSessionId === b2.mentionSessionId && a.roster?.roomsById?.[a.mentionSessionId]?.members === b2.roster?.roomsById?.[b2.mentionSessionId]?.members && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
 var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, mentionSessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event);
     if (target === null) return;
     event.preventDefault();
     event.stopPropagation();
-    activateMention(event, mentionSessionId, roster.bots?.find((bot) => bot.id === target) ?? { id: target }, actions);
+    activateMention(event, roomMentionSession(roster, mentionSessionId, target), roster.byId?.[target] ?? { id: target }, actions);
   };
   const cleaned = (Array.isArray(texts2) ? texts2 : []).map((text, sourceIndex) => ({ text: stripToolCallTags(text), sourceIndex })).filter(({ text }) => text.trim() !== "");
   const useReadUi = useUi ?? useNullUi;
@@ -78076,8 +78086,9 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
       "data-lead": lead ? "" : void 0,
       ...anchor ? messageAnchor(anchorSessionId ?? sessionId, turn, "response", messageId) : void 0,
       onClickCapture: onClick,
-      onMouseDownCapture: mentionSessionId ? (event) => {
-        if (mentionTarget(event) !== null) keepMentionCaret(event);
+      onMouseDownCapture: mentionSessionId && actions.mentionInsert ? (event) => {
+        const target = mentionTarget(event);
+        if (target !== null && roomMentionSession(roster, mentionSessionId, target)) keepMentionCaret(event);
       } : void 0
     },
     cleaned.map(({ text, sourceIndex }, index) => {
@@ -78651,11 +78662,13 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
     scheduleGroupChains(flow);
     return () => scheduleGroupChains(flow);
   }, [safeBot.id]);
-  const mentionSessionId = room2 ? sessionId ?? room2.sessionId ?? room2.id : void 0;
-  const canMention = Boolean(mentionSessionId && safeBot.id && safeBot.name && actions.mentionInsert);
+  const mentionSessionId = roomMentionSession(roster, room2 ? sessionId ?? room2.sessionId ?? room2.id : void 0);
+  const senderMentionSession = roomMentionSession(roster, mentionSessionId, safeBot.id);
+  const mentionBot = senderMentionSession ? roster.byId[safeBot.id] : safeBot;
+  const canMention = Boolean(senderMentionSession && actions.mentionInsert);
   const onBotClick = (0, import_react63.useCallback)((event) => {
-    if (safeBot.id) activateMention(event, mentionSessionId, { id: safeBot.id, name: safeBot.name }, actions);
-  }, [safeBot.id, safeBot.name, mentionSessionId, actions]);
+    if (mentionBot.id) activateMention(event, senderMentionSession, mentionBot, actions);
+  }, [mentionBot, senderMentionSession, actions]);
   const lead = (0, import_react63.useMemo)(
     () => (0, import_react63.createElement)(
       "button",
@@ -78859,18 +78872,14 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       revealedSecrets,
       onToggleSecret: toggleSecret
     })
-  ) : secretSpans.length > 0 ? (0, import_react63.createElement)(MaskedUserInline, { text: shown, spans: secretSpans, revealed: revealedSecrets, onToggle: toggleSecret }) : (0, import_react63.createElement)("div", { onMouseDownCapture: roster.roomsById?.[sessionId] ? (event) => {
-    if (mentionTarget(event) !== null) keepMentionCaret(event);
+  ) : secretSpans.length > 0 ? (0, import_react63.createElement)(MaskedUserInline, { text: shown, spans: secretSpans, revealed: revealedSecrets, onToggle: toggleSecret }) : (0, import_react63.createElement)("div", { onMouseDownCapture: roomMentionSession(roster, sessionId) && actions.mentionInsert ? (event) => {
+    const target = mentionTarget(event);
+    if (target !== null && roomMentionSession(roster, sessionId, target)) keepMentionCaret(event);
   } : void 0, onClick: (event) => {
     const target = mentionTarget(event);
     if (target === null) return;
     event.preventDefault();
-    activateMention(
-      event,
-      roster.roomsById?.[sessionId] ? sessionId : void 0,
-      roster.bots?.find((bot) => bot.id === target) ?? { id: target },
-      actions
-    );
+    activateMention(event, roomMentionSession(roster, sessionId, target), roster.byId?.[target] ?? { id: target }, actions);
   } }, (0, import_react63.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: linkMentions(shown, roster.bots, void 0, row.time, shownMentionRefs), labels: mdLabels(), variant: "compact" })) : null;
   const area = foldArea(body, code, codeHead, actions);
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
@@ -79178,7 +79187,7 @@ var sameLegacyKeyList = (a, b2) => {
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b2[i]) return false;
   return true;
 };
-var sameGroupMessageProps = (a, b2) => a.bot === b2.bot && a.text === b2.text && a.texts === b2.texts && a.files === b2.files && a.openFile === b2.openFile && a.room === b2.room && a.sessionId === b2.sessionId && a.actions === b2.actions && a.msgKey === b2.msgKey && sameLegacyKeyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.time === b2.time && a.duration === b2.duration && a.claims === b2.claims && a.changes === b2.changes && a.useUi === b2.useUi && a.whole === b2.whole && a.locale === b2.locale && a.anchorSessionId === b2.anchorSessionId && a.turn === b2.turn && a.messageId === b2.messageId && a.messageIds === b2.messageIds && a.mentionRefs === b2.mentionRefs && a.mentionRefsByText === b2.mentionRefsByText && a.mentionTimesByText === b2.mentionTimesByText && layoutOf(a.roster?.prefs) === layoutOf(b2.roster?.prefs) && sameMentionBots(a.roster?.bots, b2.roster?.bots);
+var sameGroupMessageProps = (a, b2) => a.bot === b2.bot && a.text === b2.text && a.texts === b2.texts && a.files === b2.files && a.openFile === b2.openFile && a.room === b2.room && a.sessionId === b2.sessionId && a.actions === b2.actions && a.msgKey === b2.msgKey && sameLegacyKeyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.time === b2.time && a.duration === b2.duration && a.claims === b2.claims && a.changes === b2.changes && a.useUi === b2.useUi && a.whole === b2.whole && a.locale === b2.locale && a.anchorSessionId === b2.anchorSessionId && a.turn === b2.turn && a.messageId === b2.messageId && a.messageIds === b2.messageIds && a.mentionRefs === b2.mentionRefs && a.mentionRefsByText === b2.mentionRefsByText && a.mentionTimesByText === b2.mentionTimesByText && layoutOf(a.roster?.prefs) === layoutOf(b2.roster?.prefs) && a.roster?.readOnly === b2.roster?.readOnly && sameMentionBots(a.roster?.bots, b2.roster?.bots);
 var MemoEarlierUser = memo(EarlierUser, void 0, "EarlierUser");
 var MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, "GroupMessage");
 var MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, actions, useUi, hasUi, claimedPostKeys, openFile, locale }) {
@@ -110436,24 +110445,27 @@ function turnDetector({ loud = 0.12, quiet: quiet2 = 0.06, quietMs = 1200 } = {}
 
 // src/client/group-mention.js
 init_mentions();
-function draftBeforeCaret(box, start) {
+function draftBeforeCaret(box, start, draft) {
   if (typeof box.value === "string") return box.value.slice(0, start ?? box.value.length);
+  const fallback = () => (draft ?? box.innerText ?? box.textContent ?? "").slice(0, start).split("\n").at(-1);
+  if (Number.isInteger(start) && box.ownerDocument.activeElement !== box) return fallback();
   const selection = box.ownerDocument.getSelection();
-  if (!selection?.rangeCount) return null;
+  if (!selection?.rangeCount) return fallback();
   const range = selection.getRangeAt(0).cloneRange();
-  if (!box.contains(range.startContainer)) return null;
-  let line = range.startContainer;
+  if (!box.contains(range.startContainer)) return fallback();
+  const container = range.startContainer;
+  if (container === box && typeof draft === "string" && Number.isInteger(start)) return fallback();
+  let line = container === box ? box.childNodes[range.startOffset - 1] : container;
+  if (!line) return "";
   while (line.parentNode && line.parentNode !== box) line = line.parentNode;
-  if (line === box) return "";
-  range.setEnd(range.startContainer, range.startOffset);
+  range.setEnd(container, range.startOffset);
   range.setStartBefore(line);
   return range.toString();
 }
-function insertComposerMention(box, inputActions, bot, bots) {
+function insertComposerMention(box, inputActions, bot, bots, draft) {
   const at3 = inputActions.captureInsertion();
-  const retained = draftBeforeCaret(box, at3?.start);
+  const before = draftBeforeCaret(box, at3?.start, draft);
   box.focus({ preventScroll: true });
-  const before = retained ?? draftBeforeCaret(box, at3?.start) ?? "";
   const mention = mentionSpans(before, bots).at(-1);
   const duplicate = mention?.bot?.id === bot.id && before.slice(mention.end).trim() === "";
   if (!duplicate) inputActions.insertText(`${before && !/\s$/.test(before) ? " " : ""}@${bot.name} `, at3);
@@ -110566,7 +110578,7 @@ function formatDictationTime(seconds) {
   const s = safe2 % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
 }
-function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
+function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, useInput, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster((state) => sendsOnEnter(state.prefs));
   const composerRoot = (0, import_react117.useRef)(null);
   (0, import_react117.useEffect)(() => {
@@ -110830,13 +110842,15 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
   }, [draft?.token]);
   const mention = useUi((state) => state.mention?.sessionId === sessionId ? state.mention : null);
   const mentionBots = useRoster((state) => mention ? state.bots : null);
+  const mentionDraft = useInput?.((state) => mention ? state.draft : void 0);
   (0, import_react117.useLayoutEffect)(() => {
     if (!mention) return;
     actions.clearMentionInsert(mention);
     if (!inputActions || disabled) return;
+    syncHostAncestors(composerRoot.current);
     const box = composerRoot.current?.closest("[data-bt-composer]")?.querySelector("[data-bt-composer-input]");
-    if (box) insertComposerMention(box, inputActions, mention.bot, mentionBots);
-  }, [mention, actions, disabled, inputActions, mentionBots]);
+    if (box) insertComposerMention(box, inputActions, mention.bot, mentionBots, mentionDraft);
+  }, [mention, actions, disabled, inputActions, mentionBots, mentionDraft]);
   if (sessionId === void 0) return null;
   const pluginMic = typeof actions.hasPluginMic === "function" ? actions.hasPluginMic() : actions.speech() !== void 0;
   return (0, import_react117.createElement)(

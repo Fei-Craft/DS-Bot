@@ -40,6 +40,7 @@ test('the rich composer checks the current line for duplicates and keeps the rev
   const edits = []
   const inputActions = { captureInsertion: () => at, insertText: (...args) => edits.push(args) }
   const selection = window.getSelection()
+  box.focus()
   selection.collapse(box.children[1].firstChild, 8)
   insertComposerMention(box, inputActions, writer, bots)
   assert.equal(window.document.activeElement, box)
@@ -47,4 +48,41 @@ test('the rich composer checks the current line for duplicates and keeps the rev
   selection.collapse(box.children[2].firstChild, 0)
   insertComposerMention(box, inputActions, writer, bots)
   assert.deepEqual(edits, [['@Writer ', at]])
+})
+
+test('a rich composer handles the root caret in both an empty editor and a populated editor', () => {
+  const { window } = new JSDOM('<div contenteditable="true" tabindex="0"><br></div>')
+  const box = window.document.querySelector('div')
+  const at = { start: 0, end: 0, draftRev: 1 }
+  const edits = []
+  const inputActions = { captureInsertion: () => at, insertText: (...args) => edits.push(args) }
+  box.focus()
+  window.getSelection().collapse(box, 0)
+  insertComposerMention(box, inputActions, writer, bots)
+  assert.deepEqual(edits, [['@Writer ', at]])
+
+  box.textContent = '@Writer '
+  window.getSelection().collapse(box, 1)
+  insertComposerMention(box, inputActions, writer, bots)
+  assert.equal(edits.length, 1)
+})
+
+test('an unfocused rich composer uses the captured draft offset, not the DOM selection', () => {
+  const { window } = new JSDOM('<div contenteditable="true" tabindex="0"><p>First</p><p>Hello</p><p>@Writer </p></div><button>Outside</button>')
+  const box = window.document.querySelector('div')
+  const outside = window.document.querySelector('button')
+  const draft = 'First\nHello\n@Writer '
+  const at = { start: 11, end: 11, draftRev: 1 }
+  const edits = []
+  const inputActions = { captureInsertion: () => at, insertText: (...args) => edits.push(args) }
+  outside.focus()
+  window.getSelection().collapse(box, 0)
+  insertComposerMention(box, inputActions, writer, bots, draft)
+  assert.deepEqual(edits, [[' @Writer ', at]])
+  assert.equal(window.document.activeElement, box)
+
+  outside.focus()
+  at.start = at.end = draft.length
+  insertComposerMention(box, inputActions, writer, bots, draft)
+  assert.equal(edits.length, 1)
 })

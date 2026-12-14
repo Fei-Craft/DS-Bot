@@ -36,7 +36,7 @@ import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
-import { activateMention, keepMentionCaret, EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
+import { activateMention, keepMentionCaret, roomMentionSession, EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
 import { botReactionIdentity, firstPendingLegacyKey, postReactionIdentity, readReactionsFor } from './reaction-key.js'
 import { layoutOf, thinkingShown } from './themes.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -54,7 +54,7 @@ export { clockLabel }
 const useNullUi = () => null
 const EMPTY_PICKED = []
 const ASSISTANT_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs']
-const TRIGGER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs', 'closedCards']
+const TRIGGER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards']
 export const TOOL_ROSTER_FIELDS = ['bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'resolvedViews', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
 
 const sameStringList = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => item === b[i]))
@@ -94,6 +94,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && a.lang === b.lang
   && a.sessionId === b.sessionId
   && a.mentionSessionId === b.mentionSessionId
+  && a.roster?.roomsById?.[a.mentionSessionId]?.members === b.roster?.roomsById?.[b.mentionSessionId]?.members
   && a.anchorSessionId === b.anchorSessionId
   && a.anchor === b.anchor
   && a.turn === b.turn
@@ -124,7 +125,7 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
     if (target === null) return
     event.preventDefault()
     event.stopPropagation()
-    activateMention(event, mentionSessionId, roster.bots?.find(bot => bot.id === target) ?? { id: target }, actions)
+    activateMention(event, roomMentionSession(roster, mentionSessionId, target), roster.byId?.[target] ?? { id: target }, actions)
   }
   const cleaned = (Array.isArray(texts) ? texts : []).map((text, sourceIndex) => ({ text: stripToolCallTags(text), sourceIndex })).filter(({ text }) => text.trim() !== '')
   const useReadUi = useUi ?? useNullUi
@@ -140,7 +141,10 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
     if (firstLegacyKey && msgKey) actions?.migrateReactions?.(msgKey, legacyMsgKeys)
   }, [firstLegacyKey, msgKey, legacyMsgKeys, actions])
   return h('div', { className: 'bt-astack', 'data-lead': lead ? '' : undefined, ...(anchor ? messageAnchor(anchorSessionId ?? sessionId, turn, 'response', messageId) : undefined), onClickCapture: onClick,
-    onMouseDownCapture: mentionSessionId ? event => { if (mentionTarget(event) !== null) keepMentionCaret(event) } : undefined },
+    onMouseDownCapture: mentionSessionId && actions.mentionInsert ? event => {
+      const target = mentionTarget(event)
+      if (target !== null && roomMentionSession(roster, mentionSessionId, target)) keepMentionCaret(event)
+    } : undefined },
     cleaned.map(({ text, sourceIndex }, index) => {
       const first = index === 0
       const last = index === cleaned.length - 1
@@ -718,11 +722,13 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
     scheduleGroupChains(flow)
     return () => scheduleGroupChains(flow)
   }, [safeBot.id])
-  const mentionSessionId = room ? (sessionId ?? room.sessionId ?? room.id) : undefined
-  const canMention = Boolean(mentionSessionId && safeBot.id && safeBot.name && actions.mentionInsert)
+  const mentionSessionId = roomMentionSession(roster, room ? (sessionId ?? room.sessionId ?? room.id) : undefined)
+  const senderMentionSession = roomMentionSession(roster, mentionSessionId, safeBot.id)
+  const mentionBot = senderMentionSession ? roster.byId[safeBot.id] : safeBot
+  const canMention = Boolean(senderMentionSession && actions.mentionInsert)
   const onBotClick = useCallback(event => {
-    if (safeBot.id) activateMention(event, mentionSessionId, { id: safeBot.id, name: safeBot.name }, actions)
-  }, [safeBot.id, safeBot.name, mentionSessionId, actions])
+    if (mentionBot.id) activateMention(event, senderMentionSession, mentionBot, actions)
+  }, [mentionBot, senderMentionSession, actions])
   const lead = useMemo(
     () => h('button', { type: 'button', className: 'bt-lead', 'aria-label': canMention ? `@${safeBot.name}` : t("Open {name}'s chat", { name: safeBot.name }),
       onMouseDown: canMention ? keepMentionCaret : undefined, onClick: onBotClick },
@@ -924,14 +930,14 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
         }))
       : secretSpans.length > 0
         ? h(MaskedUserInline, { text: shown, spans: secretSpans, revealed: revealedSecrets, onToggle: toggleSecret })
-        : h('div', { onMouseDownCapture: roster.roomsById?.[sessionId] ? event => {
-          if (mentionTarget(event) !== null) keepMentionCaret(event)
+        : h('div', { onMouseDownCapture: roomMentionSession(roster, sessionId) && actions.mentionInsert ? event => {
+          const target = mentionTarget(event)
+          if (target !== null && roomMentionSession(roster, sessionId, target)) keepMentionCaret(event)
         } : undefined, onClick: event => {
           const target = mentionTarget(event)
           if (target === null) return
           event.preventDefault()
-          activateMention(event, roster.roomsById?.[sessionId] ? sessionId : undefined,
-            roster.bots?.find(bot => bot.id === target) ?? { id: target }, actions)
+          activateMention(event, roomMentionSession(roster, sessionId, target), roster.byId?.[target] ?? { id: target }, actions)
         } }, h(MarkdownText, { text: linkMentions(shown, roster.bots, undefined, row.time, shownMentionRefs), labels: mdLabels(), variant: 'compact' })))
     : null
   const area = foldArea(body, code, codeHead, actions)
@@ -1284,6 +1290,7 @@ const sameGroupMessageProps = (a, b) => a.bot === b.bot
   && a.mentionRefsByText === b.mentionRefsByText
   && a.mentionTimesByText === b.mentionTimesByText
   && layoutOf(a.roster?.prefs) === layoutOf(b.roster?.prefs)
+  && a.roster?.readOnly === b.roster?.readOnly
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
 const MemoEarlierUser = memo(EarlierUser, undefined, 'EarlierUser')
 const MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, 'GroupMessage')
