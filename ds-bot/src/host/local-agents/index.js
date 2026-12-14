@@ -44,11 +44,9 @@ import { QuotaProbes, parseClaudeRateLimitEvent, parseCodexRateLimits, unsupport
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
 const VERSION_FAIL_TTL_MS = 30_000
-// DSH's harness-level schedule and plugin-management tools the loopback MCP may carry;
-// DS Bot's own guards (this_session target, no background-task scheduling/plugin edits,
-// and human-only plugin approval + kill-list/slot sync) still apply when bridged calls execute.
+// Bridged DSH tools still execute in the calling Session under its normal guards.
 const BRIDGED_SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']
-const BRIDGED_HARNESS_TOOLS = [...BRIDGED_SCHEDULE_TOOLS, 'plugin_manager']
+const BRIDGED_HARNESS_TOOLS = [...BRIDGED_SCHEDULE_TOOLS, 'plugin_manager', 'present']
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
 const ACCOUNT_CHANNEL_ROUTES = Object.freeze({

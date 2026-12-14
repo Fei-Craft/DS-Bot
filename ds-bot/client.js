@@ -723,6 +723,7 @@ var init_zh = __esm({
       "Message {name}": "给 {name} 发消息",
       Message: "发消息",
       "Press Enter to steer queued messages": "按 Enter 插话发送排队的消息",
+      "Press Enter to send queued messages": "按 Enter 发送排队的消息",
       "Couldn’t steer the queued messages. Try again.": "插话发送失败，请重试。",
       "{n} queued messages": "{n} 条排队消息",
       "Sending…": "发送中…",
@@ -734,10 +735,12 @@ var init_zh = __esm({
       "Cancel editing": "取消编辑",
       "Delete queued message": "删除排队消息",
       "Steer queued message": "插话发送",
+      "Send queued message": "发送排队消息",
       "Only while a turn is running": "仅运行中可插话发送",
       "Couldn’t edit the queued message — it may have started already.": "编辑失败：这条消息可能已经开始发送。",
       "Couldn’t delete the queued message — it may have started already.": "删除失败：这条消息可能已经开始发送。",
       "Couldn’t steer the queued message. Try again.": "插话发送失败，请重试。",
+      "Couldn’t send the queued message. Try again.": "发送失败，请重试。",
       "View conversation details": "查看对话详情",
       "1 new message": "1 条新消息",
       "{count} new messages": "{count} 条新消息",
@@ -3384,6 +3387,7 @@ var init_zh = __esm({
       "Send now": "立即发送",
       "Queue for next turn": "加入下一轮排队",
       "Press {shortcut} to steer queued messages": "按 {shortcut} 插话发送排队消息",
+      "Press {shortcut} to send queued messages": "按 {shortcut} 发送排队消息",
       "Waiting to continue": "等待继续",
       "Pause goal": "暂停目标",
       "Resume goal": "恢复目标",
@@ -4989,6 +4993,7 @@ var init_ja = __esm({
       "Message {name}": "{name} にメッセージを送信",
       "Message": "メッセージ",
       "Press Enter to steer queued messages": "Enter キーで待機中のメッセージを割り込み送信",
+      "Press Enter to send queued messages": "Enter キーで待機中のメッセージを送信",
       "Couldn’t steer the queued messages. Try again.": "待機中のメッセージを割り込み送信できませんでした。再試行してください。",
       "{n} queued messages": "待機中のメッセージ {n} 件",
       "Sending…": "送信中…",
@@ -5000,10 +5005,12 @@ var init_ja = __esm({
       "Cancel editing": "編集をキャンセル",
       "Delete queued message": "待機中のメッセージを削除",
       "Steer queued message": "割り込み送信",
+      "Send queued message": "待機中のメッセージを送信",
       "Only while a turn is running": "ターンの実行中のみ割り込み送信できます",
       "Couldn’t edit the queued message — it may have started already.": "待機中のメッセージを編集できませんでした — すでに送信が開始されている可能性があります。",
       "Couldn’t delete the queued message — it may have started already.": "待機中のメッセージを削除できませんでした — すでに送信が開始されている可能性があります。",
       "Couldn’t steer the queued message. Try again.": "待機中のメッセージを割り込み送信できませんでした。再試行してください。",
+      "Couldn’t send the queued message. Try again.": "待機中のメッセージを送信できませんでした。再試行してください。",
       "View conversation details": "会話の詳細を表示",
       "1 new message": "新着メッセージ 1 件",
       "{count} new messages": "新着メッセージ {count} 件",
@@ -7921,6 +7928,7 @@ var init_ja = __esm({
       "Send now": "今すぐ送信",
       "Queue for next turn": "次のターンにキュー",
       "Press {shortcut} to steer queued messages": "{shortcut} でキュー中のメッセージを割り込み送信",
+      "Press {shortcut} to send queued messages": "{shortcut} でキュー中のメッセージを送信",
       "Waiting to continue": "続行待ち",
       "Pause goal": "目標を一時停止",
       "Resume goal": "目標を再開",
@@ -9567,6 +9575,7 @@ var init_ko = __esm({
       "Message {name}": "{name}에게 메시지 보내기",
       Message: "메시지 보내기",
       "Press Enter to steer queued messages": "Enter를 눌러 대기 중인 메시지 즉시 전송",
+      "Press Enter to send queued messages": "Enter를 눌러 대기 중인 메시지 전송",
       "Couldn’t steer the queued messages. Try again.": "대기 중인 메시지를 즉시 전송하지 못했습니다. 다시 시도하세요.",
       "{n} queued messages": "대기 중인 메시지 {n}개",
       "Sending…": "전송 중…",
@@ -9578,10 +9587,12 @@ var init_ko = __esm({
       "Cancel editing": "편집 취소",
       "Delete queued message": "대기 중인 메시지 삭제",
       "Steer queued message": "즉시 끼어들어 전송",
+      "Send queued message": "대기 중인 메시지 전송",
       "Only while a turn is running": "실행 중에만 끼어들어 전송 가능",
       "Couldn’t edit the queued message — it may have started already.": "편집 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.",
       "Couldn’t delete the queued message — it may have started already.": "삭제 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.",
       "Couldn’t steer the queued message. Try again.": "즉시 전송에 실패했습니다. 다시 시도하세요.",
+      "Couldn’t send the queued message. Try again.": "전송에 실패했습니다. 다시 시도하세요.",
       "View conversation details": "대화 상세 정보 보기",
       "1 new message": "새 메시지 1개",
       "{count} new messages": "새 메시지 {count}개",
@@ -12536,6 +12547,7 @@ var init_ko = __esm({
       "Send now": "지금 보내기",
       "Queue for next turn": "다음 턴 대기열에 추가",
       "Press {shortcut} to steer queued messages": "{shortcut}를 눌러 대기 중인 메시지 끼워 보내기",
+      "Press {shortcut} to send queued messages": "{shortcut}를 눌러 대기 중인 메시지 보내기",
       "Waiting to continue": "계속 대기 중",
       "Pause goal": "목표 일시 중지",
       "Resume goal": "목표 재개",
@@ -14183,6 +14195,7 @@ var init_es = __esm({
       "Message {name}": "Enviar mensaje a {name}",
       Message: "Mensaje",
       "Press Enter to steer queued messages": "Pulsa Enter para enviar ahora los mensajes en cola",
+      "Press Enter to send queued messages": "Pulsa Enter para enviar los mensajes en cola",
       "Couldn’t steer the queued messages. Try again.": "No se pudieron adelantar los mensajes en cola. Inténtalo de nuevo.",
       "{n} queued messages": "{n} mensajes en cola",
       "Sending…": "Enviando…",
@@ -14194,10 +14207,12 @@ var init_es = __esm({
       "Cancel editing": "Cancelar edición",
       "Delete queued message": "Eliminar mensaje en cola",
       "Steer queued message": "Enviar ahora",
+      "Send queued message": "Enviar mensaje en cola",
       "Only while a turn is running": "Solo mientras hay un turno en curso",
       "Couldn’t edit the queued message — it may have started already.": "No se pudo editar el mensaje en cola; puede que ya haya comenzado.",
       "Couldn’t delete the queued message — it may have started already.": "No se pudo eliminar el mensaje en cola; puede que ya haya comenzado.",
       "Couldn’t steer the queued message. Try again.": "No se pudo adelantar el mensaje en cola. Inténtalo de nuevo.",
+      "Couldn’t send the queued message. Try again.": "No se pudo enviar el mensaje en cola. Inténtalo de nuevo.",
       "View conversation details": "Ver detalles de la conversación",
       "1 new message": "1 mensaje nuevo",
       "{count} new messages": "{count} mensajes nuevos",
@@ -17152,6 +17167,7 @@ var init_es = __esm({
       "Send now": "Enviar ahora",
       "Queue for next turn": "Encolar para el siguiente turno",
       "Press {shortcut} to steer queued messages": "Pulsa {shortcut} para enviar ahora los mensajes en cola",
+      "Press {shortcut} to send queued messages": "Pulsa {shortcut} para enviar los mensajes en cola",
       "Waiting to continue": "Esperando para continuar",
       "Pause goal": "Pausar objetivo",
       "Resume goal": "Reanudar objetivo",
@@ -18792,6 +18808,7 @@ var init_fr = __esm({
       "Message {name}": "Message à {name}",
       "Message": "Message",
       "Press Enter to steer queued messages": "Appuyez sur Entrée pour envoyer immédiatement les messages en file d’attente",
+      "Press Enter to send queued messages": "Appuyez sur Entrée pour envoyer les messages en file d’attente",
       "Couldn’t steer the queued messages. Try again.": "Impossible d’envoyer immédiatement les messages en file d’attente. Réessayez.",
       "{n} queued messages": "{n} messages en file d’attente",
       "Sending…": "Envoi…",
@@ -18803,10 +18820,12 @@ var init_fr = __esm({
       "Cancel editing": "Annuler la modification",
       "Delete queued message": "Supprimer le message en file d’attente",
       "Steer queued message": "Envoyer maintenant",
+      "Send queued message": "Envoyer le message en file d’attente",
       "Only while a turn is running": "Uniquement lorsqu’un tour est en cours",
       "Couldn’t edit the queued message — it may have started already.": "Impossible de modifier ce message — son envoi a peut-être déjà commencé.",
       "Couldn’t delete the queued message — it may have started already.": "Impossible de supprimer ce message — son envoi a peut-être déjà commencé.",
       "Couldn’t steer the queued message. Try again.": "Impossible d’envoyer ce message immédiatement. Réessayez.",
+      "Couldn’t send the queued message. Try again.": "Impossible d’envoyer ce message. Réessayez.",
       "View conversation details": "Voir les détails de la discussion",
       "1 new message": "1 nouveau message",
       "{count} new messages": "{count} nouveaux messages",
@@ -21724,6 +21743,7 @@ var init_fr = __esm({
       "Send now": "Envoyer maintenant",
       "Queue for next turn": "Mettre en file pour le tour suivant",
       "Press {shortcut} to steer queued messages": "Appuyez sur {shortcut} pour envoyer les messages en file",
+      "Press {shortcut} to send queued messages": "Appuyez sur {shortcut} pour envoyer les messages en file d’attente",
       "Waiting to continue": "En attente de reprise",
       "Pause goal": "Mettre l’objectif en pause",
       "Resume goal": "Reprendre l’objectif",
@@ -23370,6 +23390,7 @@ var init_de = __esm({
       "Message {name}": "Nachricht an {name}",
       Message: "Nachricht senden",
       "Press Enter to steer queued messages": "Drücke Enter, um eingereihte Nachrichten sofort einzuschieben",
+      "Press Enter to send queued messages": "Drücke Enter, um eingereihte Nachrichten zu senden",
       "Couldn’t steer the queued messages. Try again.": "Eingereihte Nachrichten konnten nicht eingeschoben werden. Bitte erneut versuchen.",
       "{n} queued messages": "{n} eingereihte Nachrichten",
       "Sending…": "Wird gesendet…",
@@ -23381,10 +23402,12 @@ var init_de = __esm({
       "Cancel editing": "Bearbeitung abbrechen",
       "Delete queued message": "Eingereihte Nachricht löschen",
       "Steer queued message": "Sofort einschieben",
+      "Send queued message": "Eingereihte Nachricht senden",
       "Only while a turn is running": "Nur während eines laufenden Durchgangs möglich",
       "Couldn’t edit the queued message — it may have started already.": "Bearbeiten fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.",
       "Couldn’t delete the queued message — it may have started already.": "Löschen fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.",
       "Couldn’t steer the queued message. Try again.": "Nachricht konnte nicht eingeschoben werden. Bitte erneut versuchen.",
+      "Couldn’t send the queued message. Try again.": "Eingereihte Nachricht konnte nicht gesendet werden. Bitte erneut versuchen.",
       "View conversation details": "Chat-Details anzeigen",
       "1 new message": "1 neue Nachricht",
       "{count} new messages": "{count} neue Nachrichten",
@@ -26339,6 +26362,7 @@ var init_de = __esm({
       "Send now": "Jetzt senden",
       "Queue for next turn": "Für nächsten Zug einreihen",
       "Press {shortcut} to steer queued messages": "{shortcut} drücken, um eingereihte Nachrichten sofort zu senden",
+      "Press {shortcut} to send queued messages": "{shortcut} drücken, um eingereihte Nachrichten zu senden",
       "Waiting to continue": "Wartet auf Fortsetzung",
       "Pause goal": "Ziel pausieren",
       "Resume goal": "Ziel fortsetzen",
@@ -66747,7 +66771,11 @@ function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, h
       (0, import_react40.createElement)(SettledView, { title: shown.title, view: shown.view, closed, sessionId })
     );
   }
-  return (0, import_react40.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react40.createElement)(BlueprintCard, { title: shown.title, view: shown.view, sessionId }));
+  return (0, import_react40.createElement)(TranscriptView, { cellRef, title: shown.title, view: shown.view, sessionId });
+}
+function TranscriptView({ cellRef, title, view, sessionId }) {
+  if (view === null || typeof view !== "object" || Array.isArray(view)) return (0, import_react40.createElement)(CellEmpty);
+  return (0, import_react40.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react40.createElement)(BlueprintCard, { title, view, sessionId }));
 }
 function ClosedView({ title, view, closed, sessionId }) {
   return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { title, view, closed, sessionId }));
@@ -66812,7 +66840,7 @@ function AnsweredView({ node }) {
   if (view === null || typeof view !== "object" || view.view === void 0) return (0, import_react40.createElement)(CellEmpty);
   const answers = Array.isArray(payload.answers) ? payload.answers : [];
   const answer = answers.find((entry) => entry?.id === view.id) ?? answers[0] ?? null;
-  return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { id: view.id, title: view.title ?? "", view: view.view, answer }));
+  return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { id: view.id, title: view.title ?? "", view: view.view, answer, sessionId: data.sessionId }));
 }
 function AnsweredReply({ node }) {
   const data = node?.data ?? {};
@@ -79243,7 +79271,6 @@ var MemoBubbles = memo(Bubbles, void 0, "Bubbles");
 var MemoRelayEvent = memo(RelayEvent, void 0, "RelayEvent");
 var fallbackBotCache = /* @__PURE__ */ new WeakMap();
 var wholeLoaderCache = /* @__PURE__ */ new WeakMap();
-var viewArgsCache = /* @__PURE__ */ new WeakMap();
 function stableFallbackBot(row, id, name, color) {
   let cached = fallbackBotCache.get(row);
   if (!cached || cached.id !== id || cached.name !== name || cached.color !== color) {
@@ -79269,18 +79296,6 @@ function stableWhole(row, actions) {
       }
     };
     wholeLoaderCache.set(row, cached);
-  }
-  return cached.value;
-}
-function stableViewArgs(row) {
-  let cached = viewArgsCache.get(row);
-  if (!cached || cached.title !== row.title || cached.view !== row.view) {
-    cached = {
-      title: row.title,
-      view: row.view,
-      value: { text: (name) => name === "title" ? row.title : void 0, value: (name) => name === "view" ? row.view : void 0 }
-    };
-    viewArgsCache.set(row, cached);
   }
   return cached.value;
 }
@@ -79323,10 +79338,10 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return cardBoundary("answer", (0, import_react63.createElement)(AnsweredReply, { key, node: { data: row } }));
     // A question or view card closed without an answer on it.
     case "closed":
-      return cardBoundary("closed", row.view === void 0 ? (0, import_react63.createElement)("div", { key, className: "bt-q-inline" }, (0, import_react63.createElement)(SettledQuestion, { question: row.question, closed: row.closed })) : (0, import_react63.createElement)(ClosedView, { key, title: row.title, view: row.view, closed: row.closed }));
+      return cardBoundary("closed", row.view === void 0 ? (0, import_react63.createElement)("div", { key, className: "bt-q-inline" }, (0, import_react63.createElement)(SettledQuestion, { question: row.question, closed: row.closed })) : (0, import_react63.createElement)(ClosedView, { key, title: row.title, view: row.view, closed: row.closed, sessionId: row.sessionId ?? sessionId }));
     // A display-only view replays from the blueprint the host kept on the call.
     case "view":
-      return cardBoundary("view", (0, import_react63.createElement)(WidgetCell, { key, sessionId, callId: row.callId, args: stableViewArgs(row), done: true, isError: false, roster, actions }));
+      return cardBoundary("view", (0, import_react63.createElement)(TranscriptView, { key, title: row.title, view: row.view, sessionId: row.sessionId ?? sessionId }));
     case "bot": {
       const partSessionId = row.sessionId ?? sessionId;
       const reactionId = hasUi ? botReactionIdentity({
@@ -109647,8 +109662,8 @@ function findCleanHistoryAnchor(scope, ownHost) {
   }
   const scroller = scope.querySelector("[data-bt-scroll]");
   if (!scroller) return null;
-  const column = scroller.querySelector("[data-bt-column]");
-  if (!column || hasForeignEarlier(column)) return null;
+  const column = scroller.querySelector("[data-bt-column]") ?? scroller;
+  if (hasForeignEarlier(column)) return null;
   return { parent: column, before: column.firstChild };
 }
 function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMountedChange }) {
@@ -110927,9 +110942,11 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useRoster, actions }) {
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
+  const isRoom = Boolean(roster.roomsById?.[sessionId]);
+  const running = (useSession?.((s) => s.running) ?? true) === true;
   const [open, setOpen] = (0, import_react117.useState)(null);
   const [shown, leaving] = useLinger(open, 120);
   const button = (0, import_react117.useRef)(null);
@@ -110963,13 +110980,13 @@ function ComposerPlus({ sessionId, inputActions, useInput, useRoster, actions })
   (0, import_react117.useEffect)(() => {
     syncHostAncestors(button.current);
     const card = button.current?.closest("[data-bt-composer]");
-    if (!ready || card === null || card === void 0) return void 0;
-    const next = JSON.stringify(t("Press Enter to steer queued messages"));
+    if (!ready || !running && isRoom || card === null || card === void 0) return void 0;
+    const next = JSON.stringify(running ? t("Press Enter to steer queued messages") : t("Press Enter to send queued messages"));
     if (card.style.getPropertyValue("--bt-placeholder") !== next) card.style.setProperty("--bt-placeholder", next);
     return () => {
       if (card.style.getPropertyValue("--bt-placeholder") === next) card.style.removeProperty("--bt-placeholder");
     };
-  }, [ready, sessionId, target]);
+  }, [ready, running, isRoom, sessionId, target]);
   (0, import_react117.useEffect)(() => {
     let steering = false;
     const onKey = (event) => {
@@ -112388,7 +112405,7 @@ function presentedFileTarget(actionUrl) {
 // src/client/file-save.js
 var import_react121 = require("react");
 init_i18n();
-function SaveFileAction({ actionUrl, available = true, pending = false }) {
+function SaveFileAction({ actionUrl, pending = false }) {
   const [busy, setBusy] = (0, import_react121.useState)(false);
   const [error, setError] = (0, import_react121.useState)(null);
   const target = presentedFileTarget(actionUrl);
@@ -112416,7 +112433,7 @@ function SaveFileAction({ actionUrl, available = true, pending = false }) {
     { className: "bt-file-save" },
     (0, import_react121.createElement)(
       "button",
-      { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || pending || available !== true, onClick: save },
+      { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || pending, onClick: save },
       busy ? t("Saving…") : t("Save")
     ),
     error === null ? null : (0, import_react121.createElement)("span", { className: "bt-set-hint", role: "alert" }, error)
@@ -121830,6 +121847,7 @@ function QueueDockPresenter({
   queue: queue2,
   pendingQueue = EMPTY_QUEUE,
   running = false,
+  canSendIdle = true,
   queueMutable = true,
   updateQueue,
   loadImage: loadImage2,
@@ -121857,10 +121875,11 @@ function QueueDockPresenter({
     try {
       const result = await updateQueue(itemId, action);
       if (result && result.ok === false) {
-        if (result.error?.code !== "session/queue-item-not-found" && result.error?.code !== "session/steer-unavailable") {
+        const silent = result.error?.code === "session/queue-item-not-found" || action?.kind !== "send" && result.error?.code === "session/steer-unavailable";
+        if (!silent) {
           actions?.reportError?.(new Error(failure), "queue");
         }
-        return { settled: result.error?.code === "session/queue-item-not-found" || result.error?.code === "session/steer-unavailable", accepted: false };
+        return { settled: silent, accepted: false };
       }
       return { settled: true, accepted: result?.accepted !== false };
     } catch {
@@ -121936,9 +121955,18 @@ function QueueDockPresenter({
                 (0, import_react142.createElement)(RowButton, { label: t("Delete queued message"), disabled: busy !== null, onClick: () => {
                   void applyAction(row.id, { kind: "remove" }, t("Couldn’t delete the queued message — it may have started already."));
                 } }, (0, import_react142.createElement)(TrashIcon)),
-                (0, import_react142.createElement)(RowButton, { label: t("Steer queued message"), title: running ? void 0 : t("Only while a turn is running"), disabled: busy !== null || !running, onClick: () => {
-                  void applyAction(row.id, { kind: "steer" }, t("Couldn’t steer the queued message. Try again."));
-                } }, (0, import_react142.createElement)(ArrowUpIcon))
+                (0, import_react142.createElement)(RowButton, {
+                  label: running || !canSendIdle ? t("Steer queued message") : t("Send queued message"),
+                  title: running || canSendIdle ? void 0 : t("Only while a turn is running"),
+                  disabled: busy !== null || !running && !canSendIdle,
+                  onClick: () => {
+                    void applyAction(
+                      row.id,
+                      { kind: running ? "steer" : "send" },
+                      running ? t("Couldn’t steer the queued message. Try again.") : t("Couldn’t send the queued message. Try again.")
+                    );
+                  }
+                }, (0, import_react142.createElement)(ArrowUpIcon))
               )
             )
           );
@@ -121960,14 +121988,14 @@ function QueueDockPresenter({
             typeof onWithdraw === "function" && (0, import_react142.createElement)(RowButton, { label: t("Withdraw to input"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(WithdrawIcon)),
             (0, import_react142.createElement)(RowButton, { label: t("Edit queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(PencilIcon)),
             (0, import_react142.createElement)(RowButton, { label: t("Delete queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(TrashIcon)),
-            (0, import_react142.createElement)(RowButton, { label: t("Steer queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(ArrowUpIcon))
+            (0, import_react142.createElement)(RowButton, { label: running || !canSendIdle ? t("Steer queued message") : t("Send queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(ArrowUpIcon))
           )
         ))
       )
     )
   );
 }
-function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImage2, renderFactorySlot, actions }) {
+function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImage2, renderFactorySlot, actions, canSendIdle }) {
   const inbox = useProjection?.("inbox");
   const pendingSubmissions = useSession?.((s) => s.pendingSubmissions) ?? EMPTY_QUEUE;
   const queue2 = (0, import_react142.useMemo)(() => {
@@ -121980,18 +122008,23 @@ function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImag
     return pendingSubmissions.filter((submission) => submission.placement === "queued" && !admitted.has(submission.requestId));
   }, [pendingSubmissions, queue2]);
   const running = useSession?.((s) => s.running) === true;
+  const isSubagent = useSession?.((s) => s.subagent !== null && s.subagent !== void 0) === true;
   const queueMutable = useSession?.((s) => s.subagent === null || s.subagent === void 0 || s.subagent.address?.mode === "continuable") ?? true;
   if (queue2.length + pendingQueue.length === 0) return null;
   return (0, import_react142.createElement)(QueueDockPresenter, {
     queue: queue2,
     pendingQueue,
     running,
+    canSendIdle: canSendIdle ?? !isSubagent,
     queueMutable,
     updateQueue,
     loadImage: loadImage2,
     renderFactorySlot,
     actions
   });
+}
+function isTaskSession(bot, sessionId) {
+  return Boolean(bot?.tasks?.some((task) => task.sessionId === sessionId || task.parts?.includes(sessionId)));
 }
 function isPrivateQueue(roster, sessionId) {
   if (!roster.ready || !sessionId) return false;
@@ -122004,12 +122037,19 @@ function SessionQueueDock(props) {
   const { sessionId, useRoster, useSessionQueues, useSession, updateQueue, loadImage: loadImage2, renderFactorySlot, actions } = props;
   const parent = useSession((s) => s.subagent?.address?.parentSessionId);
   const privateQueue = useRoster((roster) => isPrivateQueue(roster, parent ?? sessionId));
+  const canSendIdle = useRoster((roster) => {
+    if (parent != null || !roster.ready || !sessionId) return false;
+    if (roster.agentOf?.[sessionId] !== void 0) return true;
+    const bot = roster.byId?.[sessionId];
+    if (bot === void 0 || isTaskSession(bot, sessionId)) return false;
+    return (bot.sessionId ?? bot.id) === sessionId;
+  });
   const queue2 = useSessionQueues((queues) => queues?.[sessionId]) ?? EMPTY_QUEUE;
   const running = useSession((s) => s.running) === true;
   const queueMutable = useSession((s) => s.subagent == null || s.subagent.address?.mode === "continuable");
-  if (privateQueue) return (0, import_react142.createElement)(QueueDock, props);
+  if (privateQueue) return (0, import_react142.createElement)(QueueDock, { ...props, canSendIdle });
   if (queue2.length === 0) return null;
-  return (0, import_react142.createElement)(QueueDockPresenter, { queue: queue2, running, queueMutable, updateQueue, loadImage: loadImage2, renderFactorySlot, actions });
+  return (0, import_react142.createElement)(QueueDockPresenter, { queue: queue2, running, canSendIdle: false, queueMutable, updateQueue, loadImage: loadImage2, renderFactorySlot, actions });
 }
 var QUEUE_CSS = `
 .bt-queue-dock{box-sizing:border-box;width:calc(100% - var(--bt-composer-side,0px) - var(--bt-composer-side,0px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));max-width:calc(var(--bt-composer-max-w,748px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));margin:0 auto calc(0px - var(--bt-composer-gap,8px) - 3px);padding:0 var(--bt-composer-dock-inset,0px);flex:none}
@@ -123427,9 +123467,24 @@ ${rules.join("\n")}` : rules.join("\n");
         }
         openChangesReview(changes);
       },
-      steerQueued: async (sessionId, { tryBotBatch, reportSteerError }) => {
+      steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions2 }) => {
         const session = ctx.sessions.binding(sessionId)?.session;
         if (session === void 0) return;
+        if (session.getSnapshot?.()?.running !== true) {
+          if (roster.getSnapshot().roomsById?.[sessionId] !== void 0) return;
+          const queued = session.projections?.faceOf?.("inbox")?.getSnapshot?.()?.["next-turn"] ?? [];
+          const ids = queued.filter((item) => item?.source?.kind === "user" && typeof item?.id === "string").map((item) => item.id);
+          if (ids.length === 0) return;
+          try {
+            const res = await call("session-queue-update", { sessionId, itemIds: ids, action: { kind: "send-all" } });
+            if (res?.accepted === false && res?.code !== "session/queue-item-not-found") {
+              teamActions2?.reportError?.(new Error(t("Couldn’t send the queued message. Try again.")), "queue");
+            }
+          } catch {
+            teamActions2?.reportError?.(new Error(t("Couldn’t send the queued message. Try again.")), "queue");
+          }
+          return;
+        }
         const steerBatch = roster.getSnapshot().byId?.[sessionId] !== void 0 ? tryBotBatch : void 0;
         if (await steerQueued(session, steerBatch) === "failed") reportSteerError();
       },
@@ -123689,7 +123744,18 @@ ${rules.join("\n")}` : rules.join("\n");
   const queueFace = (sessionId) => ({
     ...face(),
     hooks: { roster, sessionQueues },
-    updateQueue: async (itemId, action) => await ctx.sessions.binding(sessionId)?.session?.updateQueue(itemId, action) ?? { ok: false },
+    updateQueue: async (itemId, action) => {
+      if (action?.kind === "send") {
+        try {
+          const res = await call("session-queue-update", { sessionId, itemId, action });
+          if (res?.accepted === false) return { ok: false, error: { code: res.code ?? "session/queue-item-not-found" } };
+          return { ok: true, accepted: res?.accepted !== false };
+        } catch (error) {
+          return { ok: false, error };
+        }
+      }
+      return await ctx.sessions.binding(sessionId)?.session?.updateQueue(itemId, action) ?? { ok: false };
+    },
     loadImage: (attachment) => ctx.uiConversation.imageUrl(sessionId, attachment)
   });
   ctx.effect(() => {

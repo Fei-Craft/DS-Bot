@@ -558,6 +558,21 @@ export function install(rt) {
     const shown = headOf(whole, GROUP_LINE_READ)
     return whole.length > shown.length ? `${shown}… (cut; ${whole.length} characters in all)` : shown
   }
+  const memberTranscript = (room, lines) => {
+    const textOfLine = memberText(room)
+    const sessionId = rt.sessionOfRoom(room)
+    return lines.map(line => {
+      const user = line.botId === undefined && line.kind === undefined
+      const body = lineText(projectRoomLine(room, line), textOfLine(line)).replace(
+        /(\r\n?|[\n\u0085\u2028\u2029])([^\S\r\n\u0085\u2028\u2029]*)(\[IM metadata\b|User:)/g,
+        (match, newline, space, prefix) => user || prefix !== 'User:' ? `${newline}  ${space}${prefix}` : match,
+      )
+      const attribution = user ? rt.imPromptAttribution?.(line.rpcId) : undefined
+      if (attribution === undefined) return body
+      const metadata = rt.redactGroupVault?.(sessionId, attribution) ?? attribution
+      return `[IM metadata, not user text: ${metadata}]\n${body}`
+    }).join('\n')
+  }
 
   const cutLine = (line, text = line.text ?? '') => {
     const kept = headOf(text, TEXT_KEPT)
@@ -4083,6 +4098,58 @@ export function install(rt) {
     return seq
   }
 
+  const namedExternalPost = post => post.externalPost === true && isCallRoute(post.route) && (post.mentions?.ids?.length ?? 0) > 0
+  const visibleInvitePost = (room, postSeq, posterId, botId) => {
+    if (!Number.isInteger(postSeq) || isPrivateBot(rt.botOf(posterId))) return false
+    const book = bookOf(room.id)
+    const record = rt.ledger.record(book, postSeq)
+    return record?.botId === posterId && record.kind === undefined && record.openingPost === true
+      && isCallRoute(record.route) && record.route.to?.includes(botId) && rt.ledger.isPersisted(book, record)
+  }
+  const projectExternalInvites = (handle, room, active, limit) =>
+    (handle.listExternalGroupInvites?.(room.id, { active, limit }) ?? [])
+      .filter(invite => !isPrivateBot(rt.botOf(invite.botId)) && visibleInvitePost(room, invite.postSeq, invite.posterId, invite.botId))
+      .map(invite => {
+        const book = bookOf(room.id)
+        const record = invite.resultSeq === null ? undefined : rt.ledger.record(book, invite.resultSeq)
+        const verified = invite.status === 'done' && invite.resultSeq > invite.postSeq && record !== undefined
+          && rt.ledger.isPersisted(book, record)
+        return projectRoomDelegation(room, verified ? invite : { ...invite, resultRef: undefined })
+      })
+
+  const warnInvite = (error) => rt.warn('ds-bot: external group delegation projection failed: %s', error?.message ?? error)
+  rt.onRoomDelete?.(roomId => {
+    try {
+      existingWritableDb()?.deleteExternalGroupInvites?.(roomId)
+    } catch (error) {
+      warnInvite(error)
+    }
+  })
+
+  const finishExternalInvites = (roomId, slot, status, resultSeq) => {
+    if (!slot?.externalInvites?.size) return
+    const invites = slot.externalInvites
+    delete slot.externalInvites
+    externalInviteExchanges.delete(slot.exchangeId)
+    try {
+      const handle = existingWritableDb()
+      for (const postSeq of invites) {
+        handle?.settleExternalGroupInvite?.(roomId, postSeq, slot.id, status, status === 'done' ? resultSeq : undefined)
+      }
+    } catch (error) {
+      warnInvite(error)
+    }
+  }
+
+  const externalInviteExchanges = new Map()
+  const externalInviteByExchange = exchangeId => externalInviteExchanges.get(exchangeId)
+  const inviteAwaitsTurn = slot => ['working', 'waiting-approval', 'waiting-answer'].includes(slot.status)
+  const finishExternalInviteExchange = (exchangeId, status, resultSeq) => {
+    const tracked = externalInviteByExchange(exchangeId)
+    if (tracked === undefined) return
+    finishExternalInvites(tracked.roomId, tracked.slot, status, resultSeq)
+  }
+
   const projectRoomDelegation = (room, work) => {
     const startedAt = Number.isFinite(work.startedAt)
       ? work.startedAt
@@ -4118,7 +4185,9 @@ export function install(rt) {
       })
         .filter(isVisibleRoomDelegation)
         .map(work => projectRoomDelegation(room, work))
+        .concat(projectExternalInvites(handle, room, true, DELEGATION_ACTIVE_LIMIT))
         .sort((a, b) => (a.startedAt - b.startedAt) || a.id.localeCompare(b.id))
+        .slice(0, DELEGATION_ACTIVE_LIMIT)
       const settled = handle.listWorks({
         kind: 'room_work',
         roomId: room.id,
@@ -4127,6 +4196,7 @@ export function install(rt) {
       })
         .filter(isVisibleRoomDelegation)
         .map(work => projectRoomDelegation(room, work))
+        .concat(projectExternalInvites(handle, room, false, DELEGATION_RECENT_QUERY_LIMIT))
         .sort((a, b) => ((b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt)) || a.id.localeCompare(b.id))
         .slice(0, DELEGATION_RECENT_LIMIT)
       const entries = [...active, ...settled]
@@ -4513,8 +4583,9 @@ export function install(rt) {
     pendingLateTurnInvites.delete(exchangeId)
     consumeInvites(entries)
   }
-  const finishLateRoomExchange = (exchangeId) => {
+  const finishLateRoomExchange = (exchangeId, { publishing = false } = {}) => {
     if (typeof exchangeId !== 'string' || exchangeId === '') return
+    if (!publishing) finishExternalInviteExchange(exchangeId, 'stopped')
     if (pendingLateTurnInvites.has(exchangeId)) {
       consumeLateTurnInvites(exchangeId)
     } else {
@@ -6196,14 +6267,14 @@ export function install(rt) {
       ...headerBlocks,
       goal,
       earlier.length
-        ? `Earlier in the group, before this round (context only):\n${omittedNotice ? `${omittedNotice}\n` : ''}${transcript(earlier, memberText(room), line => projectRoomLine(room, line))}`
+        ? `Earlier in the group, before this round (context only):\n${omittedNotice ? `${omittedNotice}\n` : ''}${memberTranscript(room, earlier)}`
         : omittedNotice,
       owed.length ? `Results of the work you asked for that the lines here leave out (oldest first):\n${owed.map(result => (result.line
         ? transcript([result.line], memberText(room), line => projectRoomLine(room, line))
         : `[${result.name}'s result, message #${result.seq}, is not available here; read_group_chat with seq ${result.seq} reads it]`)).join('\n')}` : '',
       quiet.length ? `Finished without a closing message: ${quiet.join(' and ')}. What they said while they worked is their result; read_group_chat reads it.` : '',
       current.length
-        ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${transcript(current, memberText(room), line => projectRoomLine(room, line))}`
+        ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${memberTranscript(room, current)}`
         : 'Nothing new in this round since your last message.',
       round.shown?.includes(member.id) ? '' : referenceNote(round.references),
       working.length > 0 ? `Still at work on what they were asked; each posts here when done: ${working.map(item => `${item.bot.name} (${minutesSince(item.since)} min${item.unread > 0 ? `, with ${item.unread} group message(s) it has not read yet` : ''})`).join(', ')}.` : '',
@@ -6418,6 +6489,7 @@ export function install(rt) {
     explicitCallsByExchange.set(exchangeId, explicitCalls)
     if (explicitCallsByExchange.size > 200) explicitCallsByExchange.delete(explicitCallsByExchange.keys().next().value)
     slot.exchangeId = exchangeId
+    if (slot.externalInvites?.size) externalInviteExchanges.set(exchangeId, { roomId: room.id, slot })
     slot.explicitCalls = explicitCalls
     const turn = { botId: member.id, sessionId, exchangeId }
     const activity = {
@@ -6812,6 +6884,7 @@ export function install(rt) {
     inviteText,
     activitySeq,
     invitePosterId,
+    externalInvite = false,
     dedupExcludeExchangeId,
     userOriginated = false,
     ledgerDispatchSeq,
@@ -6886,6 +6959,15 @@ export function install(rt) {
       slot.note = note
       slot.activityGoal = goalText
       slot.activitySeq = activitySeq
+      if (externalInvite && room !== undefined && !isPrivateBot(peer) && visibleInvitePost(room, activitySeq, invitePosterId, peer.id)) {
+        try {
+          writableDb()?.addExternalGroupInvite?.(room.id, activitySeq, invitePosterId, peer.id)
+          slot.externalInvites ??= new Set()
+          slot.externalInvites.add(activitySeq)
+        } catch (error) {
+          warnInvite(error)
+        }
+      }
       slot.batch = round.batches
       if (userOriginated === true) slot.userOriginated = true
       if (Number.isInteger(ledgerDispatchSeq)) {
@@ -7333,6 +7415,7 @@ export function install(rt) {
     const member = rt.botOf(slot.id)
     if (member === undefined || !room.members.includes(slot.id)) {
       slot.status = 'left'
+      finishExternalInvites(room.id, slot, 'stopped')
       markSlotLedgerDispatched(room, slot, { skipped: 'left' })
       await exitMemberRoomCalls(room, slot.id, { round, signal })
       return
@@ -7381,6 +7464,7 @@ export function install(rt) {
       const text = session.brief === undefined ? prompt.text : `${session.brief}\n\n${prompt.text}`
       const said = []
       const posted = []
+      let externalResultSeq
       const startedAt = Date.now()
       const priorSecretRequests = new Set((rt.state.secretRequests?.[member.id] ?? []).map(request => request.id))
       let worked = false
@@ -7397,7 +7481,9 @@ export function install(rt) {
           ? roomVisible()
           : classifyBotGroupSpeech({ resultRef: slot.resultRef, activeCallId: slot.workId, askedBy: slot.by })
         const claims = body !== '' && completedSession ? claimsOf(completedSession, body, worked, (slot.explicitCalls?.size ?? 0) > 0) : undefined
-        posted.push(postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented, slot.explicitCalls))
+        const seq = postInRound(room, member, body, Date.now() - startedAt, claims, changes, route, presented, slot.explicitCalls)
+        posted.push(seq)
+        if (!interim) externalResultSeq = seq
       }
       // Snapshot the invites THIS turn is taking up before it starts: exactly these entries
       // retire when the turn ends. Invites posted during the turn arm the next turn, which
@@ -7486,8 +7572,11 @@ export function install(rt) {
       say(room, { who: member.name, botId: member.id, kind: 'working' })
     } else if (changes !== undefined && final === undefined && files.length === 0 && typeof reply === 'string') {
       slot.status = 'posted'
-      say(room, { who: member.name, botId: member.id, kind: 'done', text: '', changes })
-      posted.push(room.seq)
+      if (slot.externalInvites?.size && slot.workId === undefined) publish('', liveSession, changes)
+      else {
+        say(room, { who: member.name, botId: member.id, kind: 'done', text: '', changes })
+        posted.push(room.seq)
+      }
     } else if (final !== undefined || (typeof reply === 'string' && (said.length > 0 || files.length > 0))) {
       slot.status = 'posted'
       if ((final !== undefined && final.trim() !== '') || files.length > 0) {
@@ -7507,6 +7596,11 @@ export function install(rt) {
     // A result the admin asked for reports its goal task; a failed model call puts it back.
     if (slot.status === 'posted' && slot.by === room.admin && (final !== undefined || files.length > 0)) rt.goalTaskReported?.(room.id, member.id)
     if (reply?.failure !== undefined) rt.goalTaskReset?.(room.id, member.id, 'Could not finish: its model call failed')
+    if (slot.externalInvites?.size && slot.status === 'posted') {
+      const write = externalResultSeq === undefined ? undefined : lineWrites.get(lineWriteKey(room, externalResultSeq))
+      if (write !== undefined) await write.catch(() => { externalResultSeq = undefined })
+      finishExternalInvites(room.id, slot, 'done', externalResultSeq)
+    }
 
     // Hard-signal progress check on Bot-to-Bot calls (no round caps, no text heuristics).
     if (slot.workId !== undefined && slot.status === 'posted' && !hasPendingChildWork(slot.workId) && unreadChildResultsOf(slot.workId).length === 0) {
@@ -7570,6 +7664,10 @@ export function install(rt) {
       if (slot.workId !== undefined) await settleRoomCallWork(room, slot.workId, 'stopped', { round, signal, member })
     }
     } finally {
+      if (!inviteAwaitsTurn(slot)) {
+        const status = slot.status === 'failed' ? 'failed' : ['posted', 'passed'].includes(slot.status) ? 'done' : 'stopped'
+        finishExternalInvites(room.id, slot, status)
+      }
       releaseActiveMember()
     }
   }
@@ -7846,7 +7944,7 @@ export function install(rt) {
     // `by` is undefined for an invite even though a Bot posted it: no `openRoomCall` work
     // opens, so the invite registers its input for reverse-direction dedup instead — with
     // the poster's identity, so a private Bot's invite matches only for the poster.
-    callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id, activitySeq: extra.logged })
+    callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id, activitySeq: extra.logged, externalInvite: namedExternalPost(extra) })
     if (rt.isAdminOf(room, sender.id)) for (const peer of admittedSpeakers) rt.goalTaskWorking?.(room.id, peer.id)
     expandScopedReports(room.id, sender.id, admittedSpeakers)
     if (extra.reportBack) trackScopedReport(room, sender, extra, admittedSpeakers.map(peer => peer.id))
@@ -7955,6 +8053,9 @@ export function install(rt) {
           loggedSeq = say(room, { who: sender.name, botId: sender.id, text, exchangeId: post.exchangeId, ...(post.route ? { route: post.route } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(post.externalPost === true && post.fullText !== undefined ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), ...(post.duration === undefined ? {} : { duration: post.duration }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: post.externalPost === true })?.seq
         }
         const postWithSeq = typeof loggedSeq === 'number' ? { ...post, logged: loggedSeq } : post
+        if (namedExternalPost(postWithSeq) && Number.isInteger(loggedSeq)) {
+          await lineWrites.get(lineWriteKey(room, loggedSeq))?.catch(() => {})
+        }
         const callOutcome = callPost(room, round, sender, post.text ?? '', postWithSeq)
         if (callOutcome === 'closed') {
           clearDequeuedPost(round, room.id, post)
@@ -8496,6 +8597,14 @@ export function install(rt) {
       const opened = openingCall(room, post)
       const afterSeq = post._afterSeq ?? (typeof post.logged === 'number' ? post.logged + 1 : startSeq)
       const { kind, ordered } = opened
+      const externalInvite = kind === 'invite' && namedExternalPost(post)
+      if (externalInvite) {
+        await lineWrites.get(lineWriteKey(room, afterSeq - 1))?.catch(() => {})
+        if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+          for (const slot of round.slots) finishExternalInvites(room.id, slot, 'stopped')
+          return
+        }
+      }
       // A post deduped at admission carries its final speaker outcome: its deduped members
       // are never woken, however long the post queued, and nothing is scanned or merged
       // a second time (the admission-time merge is the single one).
@@ -8583,7 +8692,7 @@ export function install(rt) {
           // own: register the invite's input (text + poster) so private-DM admission dedup
           // sees the execution while it runs — Bot-authored cold-round posts dequeue exactly
           // here, and without registration a repeat private delegation re-ran the task.
-          callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, activitySeq: afterSeq - 1 })
+          callIn(round, deduped.speakers, postNote ?? 'new message in the group', undefined, { ordered, inviteText: post.fullText ?? post.text ?? '', invitePosterId: poster.id, activitySeq: afterSeq - 1, externalInvite })
           if (rt.isAdminOf(room, poster.id)) {
             for (const member of deduped.speakers) rt.goalTaskWorking?.(room.id, member.id)
           }
@@ -8608,6 +8717,7 @@ export function install(rt) {
             ordered,
             inviteText: post.fullText ?? post.text ?? '',
             activitySeq: afterSeq - 1,
+            externalInvite,
             ...(poster !== undefined ? { invitePosterId: poster.id } : {}),
             ...(userPost(post) || post.goal === 'draft' || post.goal === 'resume' ? { userOriginated: true } : {}),
             ...(Number.isInteger(effectiveLedgerSeq) ? { ledgerDispatchSeq: effectiveLedgerSeq } : {}),
@@ -8659,6 +8769,11 @@ export function install(rt) {
       // ended before the slot spoke) are no execution at all: their entries retire with the
       // round instead of blocking later admissions forever.
       dropRoundInvites(round)
+      for (const slot of round.slots) {
+        if (signal.aborted || !inviteAwaitsTurn(slot) || !externalInviteByExchange(slot.exchangeId)) {
+          finishExternalInvites(room.id, slot, 'stopped')
+        }
+      }
       // Nothing this round dequeued may outlive it in the scan lane: posts the pipeline
       // dropped before admitting are simply gone (a re-delivery re-enters through
       // `laterPosts` / the queues, which are scanned on their own).
@@ -9297,7 +9412,8 @@ export function install(rt) {
 
   async function postToRoom(room, sender, text, extra = {}, files = []) {
     text = rt.redactGroupVault?.(rt.sessionOfRoom(room), text, { storage: true }) ?? text
-    const { imOrigin, callerOrigin, called, ...postExtra } = extra
+    const { imOrigin, callerOrigin, called, externalInviteReply, ...postExtra } = extra
+    const stopGen = roomStopGen.get(room.id) ?? 0
     const presented = presentedFiles(postExtra.presented)
     if (presented.length > 0) postExtra.presented = presented
     else delete postExtra.presented
@@ -9409,7 +9525,7 @@ export function install(rt) {
               failure.delivered = true
               throw failure
             }
-            return undefined
+            return externalInviteReply ? { seq: record.seq } : undefined
           }
         }
         callOutcome = callPost(room, running, sender, text, typeof loggedSeq === 'number' ? { ...postExtra, logged: loggedSeq } : postExtra)
@@ -9515,7 +9631,7 @@ export function install(rt) {
       }
     }
 
-    const tracksRelay = postExtra.reportBack === true
+    const tracksRelay = externalInviteReply === true || postExtra.reportBack === true
       || (!noticeOnly && (text !== '' || files.length > 0 || presented.length > 0 || openingSpeakers(room, { ...postExtra, botId: sender.id, name: sender.name, text }).length > 0))
     const snapshot = openingBotPost ? snapshotOriginState(room.id) : undefined
     const originUpdate = openingBotPost
@@ -9529,6 +9645,32 @@ export function install(rt) {
     if (tracksRelay) noteRoomRelayQueued(room.id, exchangeId, postExtra.reportId)
     let enqueued = false
     try {
+      if (externalInviteReply) {
+        const record = appendLine(room, {
+          who: sender.name,
+          botId: sender.id,
+          exchangeId,
+          text: [text, ...files.map(fileLine)].filter(Boolean).join('\n'),
+          route: postExtra.route,
+          ...(files.length > 0 ? { files } : {}),
+          ...(presented.length > 0 ? { presented } : {}),
+          ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }),
+          ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }),
+          ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }),
+        }, undefined, { called })
+        try {
+          await lineWrites.get(lineWriteKey(room, record.seq))
+        } catch (error) {
+          sayUnsaved(room, error)
+          throw error
+        }
+        drawLine(room, record)
+        if ((roomStopGen.get(room.id) ?? 0) !== stopGen || rt.roomOf(room.id) !== room) {
+          roomRelayTaken(room.id, exchangeId)
+          return undefined
+        }
+        postExtra.logged = record.seq
+      }
       const msg = createUserMessage({
         content: [{ type: 'text', text: `[Group post from ${sender.name}]\n${text}` }, ...files.map(attachment => ({ type: 'file', attachment }))],
         source: { kind: SOURCE_KIND, form: 'relay', role: 'post', exchangeId, stopGen: roomStopGen.get(room.id) ?? 0, senderName: sender.name, senderSessionId: sender.id, roomId: room.id, ...(openingBotPost ? { openingPost: true } : {}), ...postExtra },
@@ -9569,7 +9711,7 @@ export function install(rt) {
     // no result can ever come back from it, so the entry caller (and the request receipt it
     // persists) must say exactly that instead of the false promise "Its result returns in
     // the group" that a cold round used to write before dedup even ran.
-    return coldDuplicate ? { duplicate: true } : undefined
+    return coldDuplicate ? { duplicate: true } : externalInviteReply ? { seq: postExtra.logged } : undefined
   }
   rt.postToRoom = postToRoom
 
@@ -9577,9 +9719,13 @@ export function install(rt) {
     const owner = rt.groupOwners.get(sessionId)
     const room = rt.roomOf(owner?.roomId ?? info.roomId)
     const member = rt.botOf(owner?.botId)
-    if (room === undefined || member === undefined || !room.members.includes(member.id)) return
+    if (room === undefined || member === undefined || !room.members.includes(member.id)) {
+      if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
+      return
+    }
     enterLate(room.id)
     let keepExplicit = false
+    const externalInviteReply = externalInviteByExchange(info?.exchangeId) !== undefined
     try {
       // Held step narration publishes strictly BEFORE the final reply (#2731): the flush
       // is awaited here, so a ledger-gated step line is drawn (and relayed to IM/mobile)
@@ -9791,10 +9937,12 @@ export function install(rt) {
           seq: postedSeq,
           worked: toolCount > 0,
         })
+        finishExternalInviteExchange(info?.exchangeId, outcome, postedSeq)
         if (postedSeq !== undefined) await rt.save()
-      } else if (!isPass(text) || hasFiles) {
-        await postToRoom(room, member, isPass(text) ? '' : text, {
+      } else if (!isPass(text) || hasFiles || (externalInviteReply && changes !== undefined)) {
+        const posted = await postToRoom(room, member, isPass(text) ? '' : text, {
           late: true,
+          externalInviteReply,
           called: explicitCalls,
           route: askedBy ? roomResult(askedBy) : roomVisible(),
           ...(askedBy ? { askedBy } : {}),
@@ -9803,6 +9951,7 @@ export function install(rt) {
           ...(changes === undefined ? {} : { changes }),
           ...(duration === undefined ? {} : { duration }),
         })
+        finishExternalInviteExchange(info?.exchangeId, 'done', posted?.seq)
       } else if (changes !== undefined) {
         await postToRoom(room, member, '', {
           late: true,
@@ -9811,7 +9960,12 @@ export function install(rt) {
           route: roomVisible(),
           changes,
         })
+      } else if (externalInviteReply) {
+        finishExternalInviteExchange(info.exchangeId, 'done')
       }
+    } catch (error) {
+      finishExternalInviteExchange(info?.exchangeId, 'failed')
+      throw error
     } finally {
       // The true end of a turn that outlived its round's view (work grace / busy steering):
       // the invites it snapshotted retire exactly now, never before.
@@ -10775,6 +10929,9 @@ export function install(rt) {
     const roomSid = rt.sessionOfRoom(room)
     const entryRound = runningRound(room.id)
     const entryFinalizing = finalizing.has(room.id)
+    const entryInviteSlots = [...externalInviteExchanges.values()]
+      .filter(invite => invite.roomId === room.id)
+      .map(invite => invite.slot)
     const round = entryRound !== undefined || entryFinalizing
     const entryHadLiveSession = liveSessionOf(roomSid) !== undefined
     const entryLiveRoomAgent = ctx.get?.('agents')?.get?.(roomSid)
@@ -10906,6 +11063,13 @@ export function install(rt) {
       }
     }
     stopRoomReports(room.id)
+    for (const slot of entryInviteSlots) finishExternalInvites(room.id, slot, 'stopped')
+    try {
+      existingWritableDb()?.stopRunningExternalGroupInvites?.(room.id)
+    } catch (error) {
+      warnInvite(error)
+      failures.push(error)
+    }
     const goalParkSave = rt.goalUserStopped?.(room.id)
     // Establish the old-turn admission barrier BEFORE entering any async cleanup/retry stage
     // using the agent snapshot from stop entry (never a brand-new post-stop agent created while
@@ -11235,10 +11399,14 @@ export function install(rt) {
     const owner = rt.groupOwners.get(sessionId)
     const room = rt.roomOf(owner?.roomId ?? info.roomId)
     const member = rt.botOf(owner?.botId)
-    if (room === undefined || member === undefined || !room.members.includes(member.id)) return
+    if (room === undefined || member === undefined || !room.members.includes(member.id)) {
+      if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
+      return
+    }
     clearPresented(room.id, member.id)
     enterLate(room.id)
     try {
+      finishExternalInviteExchange(info?.exchangeId, 'failed')
       const workId = activeWorkIdForSession(sessionId, info)
       const beforeWork = workId !== undefined ? writableDb()?.getWork(workId) : undefined
       if (beforeWork !== undefined && (TERMINAL_STATUSES.has(beforeWork.status) || isHeldRoomStatus(beforeWork.status))) {

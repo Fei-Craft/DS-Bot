@@ -862,6 +862,26 @@ test('chat with steps folds the turn tool calls into a steps row after its last 
   await stop()
 })
 
+test('a Bot chat user echo includes the send request ID in history and on the feed', async t => {
+  const { call, emit, history, routes, stop } = start()
+  t.after(stop)
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const abort = new AbortController()
+  t.after(() => abort.abort())
+  const next = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal })))
+  assert.equal((await next()).event, 'hello')
+  const event = user(1, 'From the phone')
+  event.data.source.rpcId = 'phone-send'
+  history[sessionId] = [event]
+  await emit(sessionId, event)
+  const frame = await next()
+  assert.equal(frame.event, 'message')
+  assert.equal(frame.data.item.requestId, 'phone-send')
+  const chat = (await call('chat', { botId: chief })).value
+  assert.equal(chat.items.find(item => item.kind === 'user')?.requestId, 'phone-send')
+})
+
 test('chat items carry imageRefs and image returns bytes for an owned session only', async () => {
   const { ctx, call, history, stop } = start()
   const { chief } = await team(call)

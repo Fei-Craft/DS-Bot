@@ -1170,6 +1170,9 @@ test('built-in Catalog skills stay off until a Bot gets them in catalog mode and
   for (const name of names) assert.match(loaded, new RegExp(`${name}: ready`))
   assert.deepEqual([...skills.get('chief').keys()].sort(), names)
   assert.match(skills.get('chief').get('test-first').content, /Watch it fail/)
+  assert.match(skills.get('chief').get('verification-skill').content, /After cleanup, check that the evidence still opens/)
+  assert.match(skills.get('chief').get('bug-fix-goal').content, /member who did not write the fix[\s\S]*rerun the reproduction on the same interface/)
+  assert.match(skills.get('chief').get('prove-it-works').content, /rejects an example of the old mistake and accepts the intended behavior/)
   assert.equal(skills.get('worker'), undefined)
 })
 
