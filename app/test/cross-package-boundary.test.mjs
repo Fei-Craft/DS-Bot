@@ -133,6 +133,7 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/shortcuts-page.js',
   'ds-bot/src/client/side-app-card.js',
   'ds-bot/src/client/side-app-icons.js',
+  'ds-bot/src/client/side-app-mode.js',
   'ds-bot/src/client/side-app-opens.js',
   'ds-bot/src/client/side-apps.js',
   'ds-bot/src/client/side-model.js',
