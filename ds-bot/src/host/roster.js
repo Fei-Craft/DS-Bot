@@ -1958,6 +1958,9 @@ export function install(rt) {
         rt.forgetSessionModel?.(sid)
       }
       rt.roomInbox.delete(room.id)
+      // A deleted room has no admin turn left to recover from: release the pause's timer
+      // now instead of letting a dead entry sit until its own expiry.
+      rt.clearGoalTurnFailures?.(room.id)
       rt.dropGroupLines(room.id)
       for (const entry of [...roomDeleteHooks]) noteCleanups.push(Promise.resolve().then(() => entry.hook(room.id)))
       await Promise.allSettled(noteCleanups)

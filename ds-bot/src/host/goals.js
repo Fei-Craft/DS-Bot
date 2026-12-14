@@ -753,9 +753,15 @@ export function install(rt) {
       if (goalsDisposed) return
       const current = rt.roomOf(room.id)
       const goal = current?.goal
-      if (current === undefined || goal === undefined) return
-      if (goal.id !== entry.goalId || goal.status !== 'active' || goal.idle === true) return
-      if (current.admin !== entry.adminId || adminSessionIdOf(current) !== entry.sessionId) return
+      // The room, the goal, the admin or the admin's part moved on while the pause ran:
+      // the entry can never hold anything again, so it goes with the timer.
+      const stale = current === undefined || goal === undefined
+        || goal.id !== entry.goalId || goal.status !== 'active' || goal.idle === true
+        || current.admin !== entry.adminId || adminSessionIdOf(current) !== entry.sessionId
+      if (stale) {
+        goalFailures.delete(room.id)
+        return
+      }
       void goalSettled(current).catch(error => rt.warn('ds-bot: goal failure wake in %s failed: %s', current.name, error))
     }, remaining)
     timer?.unref?.()
@@ -782,7 +788,10 @@ export function install(rt) {
     if (by !== undefined && by !== room.admin) return
     const now = Date.now()
     const adminId = room.admin
-    const adminSession = sessionId ?? adminSessionIdOf(room)
+    const adminSession = adminSessionIdOf(room)
+    // A turn of an archived part is not the admin's current turn: ignoring it keeps the
+    // entry, its count and its timer bound to the part that is actually serving the room.
+    if (sessionId !== undefined && sessionId !== adminSession) return
     const prev = goalFailures.get(roomId)
     const same = prev !== undefined && prev.goalId === goal.id
       && prev.adminId === adminId && prev.sessionId === adminSession
@@ -797,7 +806,17 @@ export function install(rt) {
     armGoalFailureTimer(room, entry)
   }
 
-  const clearGoalTurnFailures = (roomId) => {
+  // Two callers: the host's own lifecycle (a state change, a deleted room, a user
+  // message) clears whatever is there; a turn names itself and is ignored when it is not
+  // the room's admin or not the admin's current part, so an archived part cannot wipe the
+  // pause the active one earned.
+  const clearGoalTurnFailures = (roomId, { by, sessionId } = {}) => {
+    if (by !== undefined || sessionId !== undefined) {
+      const current = rt.roomOf(roomId)
+      if (current === undefined) return
+      if (by !== undefined && by !== current.admin) return
+      if (sessionId !== undefined && sessionId !== adminSessionIdOf(current)) return
+    }
     const entry = goalFailures.get(roomId)
     if (entry === undefined) return
     stopFailureTimer(entry)
@@ -1186,6 +1205,6 @@ export function install(rt) {
       goalsDisposed = true
       for (const entry of goalFailures.values()) stopFailureTimer(entry)
       goalFailures.clear()
-    })
+    }, 'ds-bot: goal failure timers')
   }
 }

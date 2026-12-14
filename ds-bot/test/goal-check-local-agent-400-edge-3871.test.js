@@ -379,9 +379,10 @@ test('#3871 a slow turn that fails after the room closed does not wake the admin
   for (let i = 0; i < 20; i += 1) await loopTurn()
   assert.deepEqual(host.goalChecks(), [], 'the failed turn must not wake the admin')
 
-  // The admin's next turn completes silently (an error card Retry that worked): the
-  // pause is over, so the next settlement checks the goal again.
+  // The admin's retry answers for real: the pause is over, so the settlement this turn
+  // triggers checks the goal again.
   host.emit('ga', 'turn/start', { turn: 2 })
+  host.emit('ga', 'assistant/message', { message: { content: [{ type: 'text', text: 'Retried: the release is verified.' }] } })
   host.emit('ga', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   for (let i = 0; i < 10; i += 1) await loopTurn()
   // Its own settlement now checks the goal: the pause ended with the good turn.
@@ -449,7 +450,11 @@ test('#3871 a turn the user stops writes no failure line', async t => {
   })
   const controller = new AbortController()
   const pending = collect(adapter.stream(options('s-stop', [user('m1', 'hang')], controller.signal)))
-  await delay(300)
+  // Poll for the turn actually running: a cold start can take longer than a fixed sleep,
+  // and aborting during openLive would test a stop that never had a turn to stop.
+  const until = Date.now() + 10_000
+  while (adapter.live.get('s-stop')?.state !== 'running' && Date.now() < until) await delay(20)
+  assert.equal(adapter.live.get('s-stop')?.state, 'running', 'the turn starts before the user stops it')
   controller.abort()
   const out = await pending
   assert.deepEqual(failedTurnLines(warnings), [], `a user stop is not a failure: ${JSON.stringify(warnings)}`)
@@ -496,4 +501,128 @@ test('#3871 a retried turn that re-throws its raw error still logs once', async 
   assert.equal(lines.length, 1, `a retried failure is one line: ${JSON.stringify(warnings)}`)
   assert.match(lines[0], /status 400/)
   assert.match(lines[0], /LOCAL_AGENT_ERROR/)
+})
+
+// ---------------------------------------------------------------------------
+// R2: what a turn may and may not tell the goal module about the pause.
+// ---------------------------------------------------------------------------
+
+const startRuntimeGoal = host => host.tool('group_goal', {
+  action: 'start',
+  title: 'Ship it',
+  objective: 'Ship the thing',
+  acceptance: 'it is shipped',
+  stages: [{ title: 'Draft', acceptance: 'draft reviewed', tasks: [{ bot: 'Writer', task: 'write the draft' }] }],
+}, 'ga')
+
+const turnOf = (host, sessionId, n, text, reason) => {
+  host.emit(sessionId, 'turn/start', { turn: n })
+  if (text !== undefined) host.emit(sessionId, 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+  host.emit(sessionId, 'turn/end', { turn: n, reason })
+}
+
+const drainTurns = async (rounds = 20) => { for (let i = 0; i < rounds; i += 1) await loopTurn() }
+
+test('#3871 a bare [PASS] turn never ends the admin pause', async t => {
+  const host = await startHost(t)
+  await startRuntimeGoal(host)
+  turnOf(host, 'ga', 1, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+  await drainTurns()
+  await host.rt.goalSettled(host.rt.roomOf('r1'))
+  await drainTurns()
+  assert.deepEqual(host.goalChecks(), [], 'the failed turn paused the goal')
+
+  // A plain pass, and a pass behind a reasoning tag, are the admin waiting — not working.
+  turnOf(host, 'ga', 2, '[PASS]', { kind: 'completed' })
+  await drainTurns()
+  turnOf(host, 'ga', 3, '<think>nothing to add</think>[PASS]', { kind: 'completed' })
+  await drainTurns()
+  await host.rt.goalSettled(host.rt.roomOf('r1'))
+  await drainTurns()
+  assert.deepEqual(host.goalChecks(), [], 'a bare [PASS] must not end the pause')
+
+  // A real reply is what ends it.
+  turnOf(host, 'ga', 4, 'The release is verified.', { kind: 'completed' })
+  await settle(() => host.goalChecks().length >= 1)
+  assert.equal(host.rt.roomOf('r1').goal.nudges, 1)
+})
+
+test('#3871 a turn that is being retried does not end the admin pause', async t => {
+  const host = await startHost(t)
+  await startRuntimeGoal(host)
+  turnOf(host, 'ga', 1, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+  await drainTurns()
+
+  // A reply that wrote a tool call as text is retried by the pipeline, so its completion
+  // says nothing about the admin working again.
+  turnOf(host, 'ga', 2, '<tool_call><function=post_to_group>', { kind: 'completed' })
+  await drainTurns()
+  await host.rt.goalSettled(host.rt.roomOf('r1'))
+  await drainTurns()
+  assert.deepEqual(host.goalChecks(), [], 'a retried turn must not end the pause')
+})
+
+test('#3871 an archived admin part cannot touch the active part pause', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000_000 })
+  const host = goalRoom()
+  // `new-part`: the admin now runs in 'gc2', and that part's failure earns the pause.
+  host.room.sessions.chief = 'gc2'
+  await host.rt.goalDrive(host.room, host.failedRound())
+  assert.deepEqual(checksOnly(host.checks), [])
+
+  // The old part finishes late: its failure must not rewrite the entry to a session the
+  // room no longer serves, which would drop the active part's pause on the next check.
+  host.rt.noteGoalTurnFailure('r1', { by: 'chief', sessionId: 'gc' })
+  await host.rt.goalSettled(host.room)
+  assert.deepEqual(checksOnly(host.checks), [], 'an archived part must not steal the pause')
+
+  // The same for a late success: it cannot clear what it did not earn.
+  host.rt.clearGoalTurnFailures('r1', { by: 'chief', sessionId: 'gc' })
+  await host.rt.goalSettled(host.room)
+  assert.deepEqual(checksOnly(host.checks), [], 'an archived part must not clear the pause')
+
+  // The serving part's own successful turn still ends it.
+  host.rt.clearGoalTurnFailures('r1', { by: 'chief', sessionId: 'gc2' })
+  await host.rt.goalSettled(host.room)
+  assert.equal(checksOnly(host.checks).length, 1, 'the serving part ends its own pause')
+})
+
+test('#3871 deleting the room releases the pause timer', async t => {
+  const host = await startHost(t)
+  await startRuntimeGoal(host)
+  turnOf(host, 'ga', 1, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+  await drainTurns()
+
+  const cleared = []
+  const real = host.rt.clearGoalTurnFailures
+  host.rt.clearGoalTurnFailures = (roomId, options) => {
+    cleared.push([roomId, options])
+    return real(roomId, options)
+  }
+  await host.rt.deleteRoom('r1')
+  assert.ok(cleared.some(([roomId]) => roomId === 'r1'), 'deleting a room releases its goal pause')
+  assert.equal(host.rt.roomOf('r1'), undefined)
+})
+
+test('#3871 a dead pause entry dies with its timer', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 90_000_000 })
+  const host = goalRoom()
+  await host.rt.goalDrive(host.room, host.failedRound())
+
+  // The admin changes before the pause expires: the timer finds the entry stale and the
+  // entry goes with it instead of waiting for the next failure to notice.
+  host.room.admin = 'writer'
+  t.mock.timers.tick(60_000)
+  await flush()
+  assert.deepEqual(checksOnly(host.checks), [])
+
+  // The original admin is back and fails again: a fresh pause counts from one.
+  host.room.admin = 'chief'
+  await host.rt.goalDrive(host.room, host.failedRound())
+  t.mock.timers.tick(59_000)
+  await flush()
+  assert.deepEqual(checksOnly(host.checks), [], 'a leaked entry would have doubled the pause')
+  t.mock.timers.tick(2_000)
+  await flush()
+  assert.equal(checksOnly(host.checks).length, 1, 'the pause is a fresh one')
 })
