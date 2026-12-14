@@ -66,7 +66,10 @@ test('planNative puts search APIs declared for the route host first, on the rout
   assert.deepEqual(plan({ baseURL: 'https://deepseek.example.com/v1' }).slice(0, 1), ['responses https://deepseek.example.com/v1/responses'])
   assert.deepEqual(plan({ baseURL: 'https://ollama.com/v1' }).slice(0, 1), ['ollama https://ollama.com/api/web_search'])
   assert.deepEqual(plan({ baseURL: 'https://api.moonshot.ai/v1' }).slice(0, 1), ['kimi https://api.moonshot.ai/v1/tools/search'])
-  assert.deepEqual(plan({ baseURL: 'https://open.bigmodel.cn/api/coding/paas/v4' }).slice(0, 1), ['zhipu https://open.bigmodel.cn/api/paas/v4/web_search'])
+  // A GLM Coding Plan route plans the plan's own search; only the standard API route
+  // plans the standard search API (#3893).
+  assert.deepEqual(plan({ baseURL: 'https://open.bigmodel.cn/api/coding/paas/v4' }).slice(0, 1), ['zhipu-coding https://open.bigmodel.cn/api/mcp/web_search_prime/mcp'])
+  assert.deepEqual(plan({ baseURL: 'https://open.bigmodel.cn/api/paas/v4' }).slice(0, 1), ['zhipu https://open.bigmodel.cn/api/paas/v4/web_search'])
   assert.deepEqual(plan({ baseURL: 'https://token-plan-cn.xiaomimimo.com/v1' }).slice(0, 1), ['mimo https://token-plan-cn.xiaomimimo.com/v1/chat/completions'])
   // A local Ollama is not ollama.com: no declared API, only the protocol.
   assert.deepEqual(plan({ baseURL: 'http://localhost:11434/v1' }), ['responses http://localhost:11434/v1/responses', 'messages http://localhost:11434/v1/messages'])
@@ -228,8 +231,8 @@ test('MiMo searches through its declared plugin request, with the route model an
 
 test('Zhipu queries are cut to the 70 characters its API accepts', async () => {
   const { provider, calls } = harness({
-    route: { provider: 'zai-coding-cn', model: 'glm-5', api: 'openai-completions', baseURL: 'https://open.bigmodel.cn/api/coding/paas/v4', apiKeyEnv: 'ZAI_CODING_CN_API_KEY' },
-    keys: { ZAI_CODING_CN_API_KEY: 'k' },
+    route: { provider: 'zai-api-cn', model: 'glm-5', api: 'openai-completions', baseURL: 'https://open.bigmodel.cn/api/paas/v4', apiKeyEnv: 'ZAI_API_KEY' },
+    keys: { ZAI_API_KEY: 'k' },
     fetch: () => json({ search_result: [{ title: 'Z', link: 'https://z.example/', content: 'zeta', publish_date: '2026-10-01', media: 'Z media' }] }),
   })
   const result = await provider.search({ query: '搜'.repeat(90) })
