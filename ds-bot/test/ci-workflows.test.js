@@ -198,7 +198,8 @@ describe('CI workflow separation and path classification', () => {
       number: 1,
       state: 'open',
       body: 'Agent: Gemini App (Gemini)',
-      head: { sha: headSha },
+      base: { repo: { full_name: 'owner/repo' } },
+      head: { sha: headSha, repo: { full_name: 'owner/repo' } },
     }
     const labels = new Set()
     const github = { rest: {
@@ -209,7 +210,8 @@ describe('CI workflow separation and path classification', () => {
         removeLabel: async ({ name }) => labels.delete(name),
       },
     } }
-    const core = { info: () => {} }
+    const warnings = []
+    const core = { info: () => {}, warning: (message) => warnings.push(message) }
     const runEvent = (eventName, payload) => run({
       repo: { owner: 'owner', repo: 'repo' },
       eventName,
@@ -219,19 +221,28 @@ describe('CI workflow separation and path classification', () => {
     await runEvent('pull_request_target', { action: 'opened' })
     assert.deepEqual([...labels], ['agent/other'])
 
-    await runEvent('pull_request_review', {
-      review: {
-        user: { type: 'User', login: 'klarkxy' },
-        author_association: 'COLLABORATOR',
-        state: 'COMMENTED',
-        commit_id: headSha,
-        body: `Review: changes-requested\nReviewer: Gemini App (Gemini) @ ${headSha.slice(0, 8)}`,
-      },
-    })
+    const marker = {
+      user: { type: 'User', login: 'klarkxy' },
+      author_association: 'COLLABORATOR',
+      body: `Review: changes-requested\nReviewer: Gemini App (Gemini) @ ${headSha.slice(0, 8)}`,
+    }
+    const review = { ...marker, state: 'COMMENTED', commit_id: headSha }
+    await runEvent('pull_request_review', { review })
     assert.deepEqual([...labels].sort(), ['agent/other', 'review/changes-requested', 'reviewed-by/gemini'])
 
     await runEvent('pull_request_target', { action: 'synchronize' })
     assert.deepEqual([...labels].sort(), ['agent/other', 'review/re-review'])
+
+    pr.head.repo.full_name = 'contributor/repo'
+    await runEvent('pull_request_review', { review })
+    assert.match(warnings.at(-1), /fork pull_request_review has a read-only token/)
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/re-review'])
+
+    await runEvent('issue_comment', {
+      issue: { number: pr.number, state: 'open', pull_request: {} },
+      comment: { ...marker, body: marker.body.replace('changes-requested', 'approved') },
+    })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/approved', 'reviewed-by/gemini'])
   })
 
   it('parses all workflow files and enforces cache isolation, sharding, macOS Intel gate, isolated PR merge guard, and release workflows', () => {
