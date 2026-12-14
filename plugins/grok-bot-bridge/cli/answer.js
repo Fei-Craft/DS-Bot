@@ -19,7 +19,7 @@
 // Exit codes: 0 accepted, 2 usage/frame error, 3 token/job mismatch,
 // 4 too large, 5 archived as late/orphan, 6 internal error.
 import { sha256hex, isValidJobId, createLedger, MAX_ANSWER_BYTES } from '../lib/ledger.js'
-import { loadConfig } from '../lib/config.js'
+import { loadConfig, redact } from '../lib/config.js'
 
 // Header slack beyond the body cap: the two header lines plus their newlines
 // can never exceed a few hundred bytes.
@@ -130,7 +130,7 @@ async function main() {
 
   const envConfig = loadConfig()
   const stateDir = args.stateDir ?? envConfig.stateDir
-  const ledger = createLedger({ stateDir, redact: (text) => String(text ?? '') })
+  const ledger = createLedger({ stateDir, redact: (text) => redact(text, envConfig) })
   await ledger.ensureDirs()
 
   try {
@@ -162,17 +162,21 @@ async function main() {
         process.stderr.write(`answer body exceeds the ${MAX_ANSWER_BYTES} byte cap\n`)
         process.exit(4)
         break
+      case 'corrupt':
+        process.stderr.write('ledger record is corrupt — nothing changed\n')
+        process.exit(6)
+        break
       default:
         process.stderr.write(`answer not accepted (${outcome.disposition})\n`)
         process.exit(5)
     }
   } catch (error) {
-    process.stderr.write(`internal error: ${String(error?.message ?? error).slice(0, 200)}\n`)
+    process.stderr.write(`internal error: ${redact(String(error?.message ?? error), envConfig).slice(0, 200)}\n`)
     process.exit(6)
   }
 }
 
 main().catch((error) => {
-  process.stderr.write(`internal error: ${String(error?.message ?? error).slice(0, 200)}\n`)
+  process.stderr.write(`internal error: ${redact(String(error?.message ?? error), loadConfig()).slice(0, 200)}\n`)
   process.exit(6)
 })

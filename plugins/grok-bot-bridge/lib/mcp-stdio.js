@@ -23,6 +23,19 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
   let buffer = Buffer.alloc(0)
   let framing = null // 'headers' | 'lines', locked by the first valid message
   let closed = false
+  let stdinEnded = false
+  let skipBytes = 0
+  let discardLine = false
+  const inFlight = new Set()
+  let resolveDone
+  const done = new Promise((resolve) => { resolveDone = resolve })
+
+  function maybeResolveDone() {
+    if (stdinEnded && inFlight.size === 0) {
+      closed = true
+      resolveDone()
+    }
+  }
 
   function writeMessage(message) {
     if (closed) return
@@ -55,26 +68,43 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
     }
   }
 
+  function startDispatch(message) {
+    const task = dispatch(message).finally(() => {
+      inFlight.delete(task)
+      maybeResolveDone()
+    })
+    inFlight.add(task)
+  }
+
   function tryExtractHeaders() {
-    const text = buffer.toString('utf8')
-    const end = text.indexOf('\r\n\r\n')
+    const end = buffer.indexOf('\r\n\r\n')
     if (end === -1) {
-      if (text.length > 8192 && !text.includes('\r\n')) {
+      if (buffer.length > 8192) {
         buffer = Buffer.alloc(0)
-        return undefined
+        writeMessage(jsonRpcError(null, -32600, 'invalid request'))
       }
       return undefined // need more data
     }
-    const header = text.slice(0, end)
-    const bodyStart = Buffer.byteLength(header, 'utf8') + 4
+    const header = buffer.subarray(0, end).toString('utf8')
+    const bodyStart = end + 4
     const match = /content-length\s*:\s*(\d+)/i.exec(header)
     if (!match) {
       buffer = buffer.subarray(bodyStart)
+      writeMessage(jsonRpcError(null, -32600, 'missing Content-Length header'))
       return null
     }
     const length = Number(match[1])
-    if (!Number.isFinite(length) || length > MAX_MESSAGE_BYTES) {
-      buffer = buffer.subarray(bodyStart)
+    if (!Number.isSafeInteger(length) || length < 0 || length > MAX_MESSAGE_BYTES) {
+      const remainingInBuf = buffer.length - bodyStart
+      if (Number.isSafeInteger(length) && length > remainingInBuf) {
+        skipBytes = length - remainingInBuf
+        buffer = Buffer.alloc(0)
+      } else if (Number.isSafeInteger(length) && length >= 0) {
+        buffer = buffer.subarray(bodyStart + length)
+      } else {
+        buffer = Buffer.alloc(0)
+      }
+      writeMessage(jsonRpcError(null, -32600, 'message exceeds maximum size'))
       return null
     }
     if (buffer.length < bodyStart + length) return undefined
@@ -85,11 +115,22 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
 
   function tryExtractLine() {
     const index = buffer.indexOf(0x0a)
-    if (index === -1) return undefined
-    const line = buffer.subarray(0, index).toString('utf8').trim()
+    if (index === -1) {
+      if (buffer.length > MAX_MESSAGE_BYTES) {
+        buffer = Buffer.alloc(0)
+        discardLine = true
+        writeMessage(jsonRpcError(null, -32600, 'message exceeds maximum size'))
+      }
+      return undefined
+    }
+    const lineBuf = buffer.subarray(0, index)
     buffer = buffer.subarray(index + 1)
+    if (lineBuf.length > MAX_MESSAGE_BYTES) {
+      writeMessage(jsonRpcError(null, -32600, 'message exceeds maximum size'))
+      return null
+    }
+    const line = lineBuf.toString('utf8').trim()
     if (line === '') return null
-    if (line.length * 2 > MAX_MESSAGE_BYTES) return null
     return line
   }
 
@@ -134,23 +175,41 @@ export function serveStdio({ handleRequest, onParseError = () => {} }) {
         writeMessage(jsonRpcError(null, -32700, 'parse error'))
         continue
       }
-      void dispatch(message)
+      startDispatch(message)
     }
   }
 
   process.stdin.on('data', (chunk) => {
-    buffer = Buffer.concat([buffer, chunk])
-    if (buffer.length > MAX_MESSAGE_BYTES * 2) {
-      buffer = buffer.subarray(buffer.length - MAX_MESSAGE_BYTES)
+    let incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    if (skipBytes > 0) {
+      if (incoming.length <= skipBytes) {
+        skipBytes -= incoming.length
+        return
+      }
+      incoming = incoming.subarray(skipBytes)
+      skipBytes = 0
     }
+    if (discardLine) {
+      const nl = incoming.indexOf(0x0a)
+      if (nl === -1) return
+      incoming = incoming.subarray(nl + 1)
+      discardLine = false
+    }
+    if (incoming.length === 0) return
+    buffer = buffer.length === 0 ? incoming : Buffer.concat([buffer, incoming])
     pump()
   })
-  process.stdin.on('end', () => { closed = true })
+  process.stdin.on('end', () => {
+    stdinEnded = true
+    maybeResolveDone()
+  })
   process.stdin.resume()
 
   return {
+    done,
     close() {
       closed = true
+      resolveDone()
     },
   }
 }

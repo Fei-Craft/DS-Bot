@@ -3,11 +3,13 @@
 // the key or any reply token — the answer command path is a placeholder, and
 // the job id / token arrive inside each webhook payload at runtime.
 
-const quotePath = (p) => `"${String(p).replace(/"/g, '\\"')}"`
+const quotePowerShell = (p) => `'${String(p).replace(/'/g, "''")}'`
+const quotePosix = (p) => `'${String(p).replace(/'/g, "'\\''")}'`
 
 export function renderSetupTemplate({ answerCliPath }) {
   const pathText = answerCliPath ?? '<PATH-TO-answer.js>'
-  const quoted = quotePath(pathText)
+  const psQuoted = quotePowerShell(pathText)
+  const posixQuoted = quotePosix(pathText)
   return `# Grok Bot routine — DS Bot delegation bridge (setup draft for review)
 
 This text is a starter template for the routine prompt. Review it before saving anything.
@@ -47,12 +49,12 @@ Expected payload fields (all present in every well-formed trigger):
 <jobId>
 <replyToken>
 <your answer text>
-'@ | node ${quoted}
+'@ | node ${psQuoted}
 
    POSIX (bash) equivalent. Also column 0: the heredoc word, all three frame
    lines, and the ANSWER_EOF terminator (do not indent it).
 
-node ${quoted} <<'ANSWER_EOF'
+node ${posixQuoted} <<'ANSWER_EOF'
 <jobId>
 <replyToken>
 <your answer text>

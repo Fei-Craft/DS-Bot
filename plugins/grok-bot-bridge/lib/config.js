@@ -111,6 +111,9 @@ function ipv6IsPublic(groups) {
   if (groups.slice(0, 5).every(g => g === 0) && groups[5] === 0xffff) {
     return ipv4IsPublic([(groups[6] >> 8) & 0xff, groups[6] & 0xff, (groups[7] >> 8) & 0xff, groups[7] & 0xff])
   }
+  // Deprecated IPv4-compatible ::/96 and SIIT ::ffff:0:0:0/96.
+  if (groups.slice(0, 6).every(g => g === 0)) return false
+  if (groups.slice(0, 4).every(g => g === 0) && groups[4] === 0xffff && groups[5] === 0) return false
   // Transition mechanisms embed IPv4 reachability in ways the IPv4 rules
   // cannot see — a webhook endpoint never legitimately uses them.
   if (first === 0x64 && groups[1] === 0xff9b) return false // NAT64 64:ff9b::/96
@@ -322,7 +325,10 @@ export function redact(text, config) {
   for (const value of config?.redactValues ?? []) {
     if (typeof value === 'string' && value.length > 0) secrets.add(value)
   }
-  for (const secret of secrets) {
+  // Replace longest secrets first so a shorter key that appears as a substring
+  // of a longer URL or credential cannot fragment redaction of the full value.
+  const sorted = [...secrets].sort((a, b) => b.length - a.length)
+  for (const secret of sorted) {
     out = out.split(secret).join('***')
   }
   return out

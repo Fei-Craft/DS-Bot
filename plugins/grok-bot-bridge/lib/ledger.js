@@ -70,11 +70,26 @@ export function contentDigestOf({ target, prompt, timeoutMs }) {
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
+const TRANSIENT_FS_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const FS_RETRY_MAX = 5
+const FS_RETRY_BASE_MS = 15
+
+async function retryTransientFs(fn) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fn()
+    } catch (error) {
+      if (!TRANSIENT_FS_CODES.has(error?.code) || attempt >= FS_RETRY_MAX) throw error
+      await sleep(FS_RETRY_BASE_MS * (attempt + 1))
+    }
+  }
+}
+
 async function writeTextAtomic(path, text, mode = 0o600) {
   const temp = `${path}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`
   try {
     await writeFile(temp, text, { encoding: 'utf8', mode })
-    await rename(temp, path)
+    await retryTransientFs(() => rename(temp, path))
   } catch (error) {
     await rm(temp, { force: true }).catch(() => {})
     throw error
@@ -89,10 +104,11 @@ export function createLedger({ stateDir, redact: redactFn }) {
   const requestsDir = join(stateDir, 'requests')
 
   async function ensureDirs() {
-    await mkdir(jobsDir, { recursive: true })
-    await mkdir(answersDir, { recursive: true })
-    await mkdir(archiveDir, { recursive: true })
-    await mkdir(requestsDir, { recursive: true })
+    await mkdir(stateDir, { recursive: true, mode: 0o700 })
+    await mkdir(jobsDir, { recursive: true, mode: 0o700 })
+    await mkdir(answersDir, { recursive: true, mode: 0o700 })
+    await mkdir(archiveDir, { recursive: true, mode: 0o700 })
+    await mkdir(requestsDir, { recursive: true, mode: 0o700 })
   }
 
   const jobPath = (jobId) => join(jobsDir, `${jobId}.json`)
@@ -109,7 +125,7 @@ export function createLedger({ stateDir, redact: redactFn }) {
 
   async function readJobRaw(jobId) {
     try {
-      const text = await readFile(jobPath(jobId), 'utf8')
+      const text = await retryTransientFs(() => readFile(jobPath(jobId), 'utf8'))
       return JSON.parse(text)
     } catch (error) {
       if (error?.code === 'ENOENT') return null
@@ -167,12 +183,14 @@ export function createLedger({ stateDir, redact: redactFn }) {
     }
   }
 
-  const requestPath = (requestId) => join(requestsDir, `${requestId}.json`)
-  const requestLockPath = (requestId) => join(requestsDir, `${requestId}.lock`)
+  const requestKey = (requestId) => sha256hex(requestId)
+  const requestPath = (requestId) => join(requestsDir, `${requestKey(requestId)}.json`)
+  const requestLockPath = (requestId) => join(requestsDir, `${requestKey(requestId)}.lock`)
 
   async function readRequestRaw(requestId) {
     try {
-      return JSON.parse(await readFile(requestPath(requestId), 'utf8'))
+      const record = JSON.parse(await retryTransientFs(() => readFile(requestPath(requestId), 'utf8')))
+      return record && record.requestId === requestId ? record : null
     } catch {
       return null
     }
@@ -270,7 +288,7 @@ export function createLedger({ stateDir, redact: redactFn }) {
     assertJobId(jobId)
     return withLock(jobId, async () => {
       const job = await readJobRaw(jobId)
-      if (job === null || job.status !== 'submitted') return job
+      if (job === null || job.corrupt || job.status !== 'submitted') return job
       if (outcome.outcome === 'accepted') {
         job.status = 'waiting'
         pushEvent(job, 'submit_accepted', { httpStatus: outcome.status })
@@ -294,7 +312,7 @@ export function createLedger({ stateDir, redact: redactFn }) {
   // Lazily fold a job whose deadline passed into timed_out. Returns the job
   // unchanged when no transition applies. Safe to call on every read.
   async function sweepDeadline(jobId, job) {
-    if (job === null) return null
+    if (job === null || job.corrupt) return job
     if (!ANSWERABLE_STATUSES.has(job.status)) return job
     const now = Date.now()
     const expired = typeof job.deadlineAt === 'number' && now >= job.deadlineAt
@@ -302,7 +320,7 @@ export function createLedger({ stateDir, redact: redactFn }) {
     if (!expired && !interrupted) return job
     return withLock(jobId, async () => {
       const fresh = await readJobRaw(jobId)
-      if (fresh === null || !ANSWERABLE_STATUSES.has(fresh.status)) return fresh ?? job
+      if (fresh === null || fresh.corrupt || !ANSWERABLE_STATUSES.has(fresh.status)) return fresh ?? job
       const freshNow = Date.now()
       if (typeof fresh.deadlineAt === 'number' && freshNow >= fresh.deadlineAt) {
         fresh.status = 'timed_out'
@@ -367,6 +385,9 @@ export function createLedger({ stateDir, redact: redactFn }) {
         const orphanArchived = await archiveOrphan(jobId, body)
         return { disposition: 'missing', job: null, orphanArchived }
       }
+      if (job.corrupt) {
+        return { disposition: 'corrupt', job }
+      }
       // The deadline is enforced inside the same lock that accepts answers:
       // a job whose deadline passed is folded to timed_out before any token
       // check, so a valid answer can never resurrect it and a forged one is
@@ -415,7 +436,7 @@ export function createLedger({ stateDir, redact: redactFn }) {
   async function readAnswer(jobId) {
     assertJobId(jobId)
     try {
-      return await readFile(answerPath(jobId), 'utf8')
+      return await retryTransientFs(() => readFile(answerPath(jobId), 'utf8'))
     } catch {
       return null
     }

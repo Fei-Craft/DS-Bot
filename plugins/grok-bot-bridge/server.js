@@ -102,9 +102,10 @@ async function main() {
     throw error
   }
 
-  serveStdio({ handleRequest })
-  process.stdin.on('end', () => process.exit(0))
+  const stdio = serveStdio({ handleRequest })
   log(`server ready (stateDir: ${config.stateDir})`)
+  await stdio.done
+  process.stdout.write('', () => process.exit(0))
 }
 
 process.on('uncaughtException', (error) => {

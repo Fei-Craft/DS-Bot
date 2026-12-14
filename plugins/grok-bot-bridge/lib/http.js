@@ -56,6 +56,7 @@ export async function postWebhook({ url, key, payload, timeoutMs = WEBHOOK_TIMEO
   }
   const status = res.status
   if (status >= 200 && status < 300) {
+    await res.body?.cancel?.().catch(() => {})
     return { outcome: 'accepted', status }
   }
   const preview = await readBodyPreview(res)

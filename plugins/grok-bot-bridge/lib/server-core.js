@@ -93,7 +93,9 @@ function clampInt(value, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.trunc(n)))
 }
 
-const quoteForShell = (p) => `"${String(p).replace(/"/g, '\\"')}"`
+const quoteForShell = (p) => (process.platform === 'win32'
+  ? `'${String(p).replace(/'/g, "''")}'`
+  : `'${String(p).replace(/'/g, "'\\''")}'`)
 
 // Truncate at a UTF-8 codepoint boundary at or before the byte cap.
 export function truncateUtf8(buffer, cap) {
@@ -187,14 +189,16 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
       const tokenHash = sha256hex(replyToken)
       const deadlineAt = Date.now() + timeoutMs
 
-      // Persist the dedupe record and job record inside the request lock BEFORE
-      // releasing the lock and making the single network POST, so:
-      //   1. concurrent or post-crash retries always find the record and
+      // Persist the job record BEFORE publishing the dedupe index inside the
+      // request lock, and release the lock before the single network POST, so:
+      //   1. a crash between the two writes never leaves a dangling request
+      //      index pointing to a nonexistent job;
+      //   2. concurrent or post-crash retries always find both records and
       //      deduplicate instead of re-posting;
-      //   2. the filesystem mutex is never held across a 20s network call, so a
+      //   3. the filesystem mutex is never held across a 20s network call, so a
       //      crash mid-POST leaves no stale lock behind.
-      await saveRecord({ requestId, contentDigest: digest, jobId, createdAt: Date.now() })
       await ledger.createJob({ jobId, target, prompt, tokenHash, deadlineAt, requestId })
+      await saveRecord({ requestId, contentDigest: digest, jobId, createdAt: Date.now() })
       notify(`job ${jobId} created for target "${target}"`)
       return { jobId, replyToken, deadlineAt }
     })
@@ -230,18 +234,20 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
     const budget = clampInt(args?.timeoutMs, WAIT_DEFAULT_MS, WAIT_MIN_MS, WAIT_MAX_MS)
     const started = Date.now()
     const until = started + budget
+    const isPending = (j) => !j.corrupt && (j.status === 'submitted' || j.status === 'waiting' || j.status === 'unknown')
     let job = await ledger.getJob(jobId)
     if (job === null) throw toolError('not_found', `no job ${jobId}`)
-    while ((job.status === 'submitted' || job.status === 'waiting' || job.status === 'unknown') && Date.now() < until) {
+    while (isPending(job) && Date.now() < until) {
       await new Promise(resolve => setTimeout(resolve, POLL_MS))
       job = await ledger.getJob(jobId)
+      if (job === null) throw toolError('not_found', `no job ${jobId}`)
     }
-    const terminal = !(job.status === 'submitted' || job.status === 'waiting' || job.status === 'unknown')
+    const terminal = !job.corrupt && !isPending(job)
     return {
       ...ledger.publicJob(job),
       generatedAt: Date.now(),
       terminal,
-      waitExpired: !terminal && Date.now() >= until,
+      waitExpired: !terminal && !job.corrupt && Date.now() >= until,
       waitedMs: Date.now() - started,
     }
   }
