@@ -494,6 +494,34 @@ test('delete_bot stops the in-flight work of the deleted Bot', async (t) => {
   assert.equal(rt.coordDb.listWorks({ botId: 'b', activeOnly: true }).length, 0, 'the in-flight work was aborted by the deletion')
 })
 
+test('delete_bot re-checks the fences after the approval card comes back', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.requestActionApproval = async () => {
+    // The approval card hangs: while it is open, the target goes private, then the caller
+    // loses its Main role. Each flip must stop the deletion with nothing touched.
+    rt.state.bots.b.private = true
+    return 'allowed-once'
+  }
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer became a private Bot while the approval was open/)
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+
+  rt.state.bots.b.private = false
+  rt.requestActionApproval = async () => {
+    delete rt.state.mainBotIds[rt.state.mainBotIds.indexOf('a')]
+    return 'allowed-once'
+  }
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore/)
+  assert.equal(rt.findBot('Writer') !== undefined, true)
+
+  rt.state.mainBotIds = ['a']
+  rt.requestActionApproval = async () => {
+    delete rt.state.bots.b
+    return 'allowed-once'
+  }
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer was already deleted/)
+})
+
 function turnsHost() {
   let listener
   const delivered = []

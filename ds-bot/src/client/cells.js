@@ -2148,6 +2148,10 @@ function toolActivity(name, arg, findBot, self) {
       return { label: target ? t('Stopping {name}', { name: target.name }) : t('Stopping another Bot'), state: 'sending' }
     }
     case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
+    case 'delete_bot': {
+      const target = findBot(arg('bot'))
+      return { label: target ? t('Deleting {name}', { name: target.name }) : t('Deleting a Bot'), state: 'sending' }
+    }
     case 'update_bot': {
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
@@ -2309,6 +2313,12 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       const created = findBot(arg('name'))
       if (!done || created === undefined) return h(CellEmpty)
       return h(EventLine, { prefix: t('Created'), bots: [created], onOpen: bot => actions.openSession(bot.id) })
+    }
+    case 'delete_bot': {
+      const deleted = { name: arg('bot') ?? '…', color: 'gray' }
+      if (!done) return h(CellEmpty)
+      if (call.isError || !contentText(call.content).startsWith('Deleted ')) return h('div', { className: 'bt-event' }, t("Couldn't delete the Bot"))
+      return h(EventLine, { prefix: t('Deleted'), bots: [deleted], whole: true })
     }
     case 'update_bot': {
       if (!done) return h(CellEmpty)
