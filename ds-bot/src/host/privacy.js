@@ -4947,11 +4947,13 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map() } = {}) {
+  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
-    const keys = await spellings(expanded, memo, base)
+    const keys = lexical
+      ? [fold(base === undefined ? resolve(expanded) : resolve(base, expanded))]
+      : await spellings(expanded, memo, base)
     for (const bot of bots) {
       if (bot.id === self) continue
       const needles = sessionsOf(bot).map(fold)

@@ -90,6 +90,8 @@ export interface HostRuntime {
   apiView: any
   /** @owner src/host/appearance.js */
   appearancePrefs: any
+  /** @owner src/host/im/index.js */
+  appendImChannelContext: any
   /** @owner src/host/parts.js */
   applyBotPreset: any
   /** @owner src/host/models.js */
@@ -210,6 +212,8 @@ export interface HostRuntime {
   cancelEffortReplay: any
   /** @owner src/host/secrets.js */
   cancelGroupSecretRequests: any
+  /** @owner src/host/parts.js */
+  cancelIdleCompaction: any
   /** @owner src/host/tasks.js */
   cancelMemberTasks: any
   /** @owner src/host/secrets.js */
@@ -435,6 +439,8 @@ export interface HostRuntime {
   /** @owner src/host/store.js */
   deleteSegmentNotes: any
   /** @owner src/host/roster.js */
+  deletingBots: any
+  /** @owner src/host/roster.js */
   deletingRooms: any
   /** @owner src/host/delivery.js */
   deliver: any
@@ -558,6 +564,8 @@ export interface HostRuntime {
   feedTap: any
   /** @owner src/host/delivery.js */
   fileText: any
+  /** @owner src/host/groups.js */
+  filterGroupLines: any
   /** @owner src/host/bot-tasks.js */
   findAdmittedForSend: any
   /** @owner src/host/store.js */
@@ -766,6 +774,8 @@ export interface HostRuntime {
   imProactiveRoutes: any
   /** @owner src/host/im/index.js */
   imProactiveSet: any
+  /** @owner src/host/im/index.js */
+  imPromptAttribution: any
   /** @owner src/host/handoffs.js */
   imReplyOrigin: any
   /** @owner src/host/im/index.js */
@@ -1360,6 +1370,8 @@ export interface HostRuntime {
   remoteRpc: any
   /** @owner src/host/agents.js */
   removeAgent: any
+  /** @owner src/host/parts.js */
+  removeInboxMessageForMove: any
   /** @owner src/host/providers.js */
   removeProvider: any
   /** @owner src/host/roster.js */
@@ -1858,6 +1870,8 @@ export interface HostRuntime {
   withLocalAgentWorkspaceModels: any
   /** @owner src/host/groups.js */
   withoutLocalRoomRetryEchoes: any
+  /** @owner src/host/im/index.js */
+  withRoomImText: any
   /** @owner src/host/groups.js */
   withRoomSteps: any
   /** @owner src/host/session-pool.js */
