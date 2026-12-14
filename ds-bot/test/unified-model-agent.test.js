@@ -77,10 +77,12 @@ const sandbox = {
   },
   document: { activeElement: null, body: {} },
   navigator: { clipboard: { writeText: async () => {} } },
-  fetch: async (url) => {
-    const key = String(url).split('/').pop()
+  fetch: async (url, init) => {
+    const parsed = init?.body ? JSON.parse(init.body) : null
+    const key = parsed?.endpoint ?? String(url).split('/').pop()
     const payload = fetchResponses[key] ?? { detected: [], profiles: [], custom: [] }
-    return { ok: true, status: 200, text: async () => JSON.stringify(payload), json: async () => payload }
+    const envelope = { ok: true, value: payload }
+    return { ok: true, status: 200, text: async () => JSON.stringify(envelope), json: async () => envelope }
   },
   setTimeout, clearTimeout, btoa, unescape, encodeURIComponent,
 }
@@ -226,12 +228,12 @@ test('InlineModelMenu with allowEngineSwitch handles same-engine direct save and
   const el = ModelMenu(props)
   const view = mount(el.type, el.props)
 
-  // Open menu: defaults to Models tab for a model Bot.
+  // Open menu: shows both Models and Local agents sections directly in the same list (Models first for a model Bot).
   const trigger = () => nodes(view.tree, n => n.props.className === 'bt-model-trigger')[0]
   trigger().props.onClick()
-  const segButtons = () => nodes(view.tree, n => n.type === 'button' && (n.children.includes('Models') || n.children.includes('Local agents')))
-  assert.equal(segButtons().find(b => b.children.includes('Models')).props['aria-pressed'], true)
-  assert.equal(segButtons().find(b => b.children.includes('Local agents')).props['aria-pressed'], false)
+  await settle()
+  const sectionLabels = () => nodes(view.tree, n => n.props.className === 'bt-model-section').map(n => n.children.join(''))
+  assert.deepEqual(sectionLabels(), ['Models', 'Local agents'])
 
   // Picking another built-in model saves immediately without confirmation.
   const rows = nodes(view.tree, n => n.type?.name === 'ModelRows')[0]
@@ -239,19 +241,29 @@ test('InlineModelMenu with allowEngineSwitch handles same-engine direct save and
   assert.equal(JSON.stringify(updates), JSON.stringify([['writer', { model: 'ds/reasoner' }]]))
   assert.equal(nodes(view.tree, n => n.type === EngineSwitchConfirm).length, 0)
 
-  // Reopen and switch to Local agents tab.
+  // Reopen: LocalAgentMenuList is immediately present alongside ModelRows (no secondary tab needed).
   trigger().props.onClick()
-  segButtons().find(b => b.children.includes('Local agents')).props.onClick()
   await settle()
 
   const localList = nodes(view.tree, n => n.type === LocalAgentMenuList)[0]
-  assert.ok(localList, 'renders LocalAgentMenuList on Local agents tab')
+  assert.ok(localList, 'renders LocalAgentMenuList directly inside unified menu')
   // Expanding Claude Code probes its models.
   localList.props.onExpand('local-claude-code')
   assert.deepEqual(probed, ['local-claude-code'])
 
+  // Cross-engine search filters both built-in models and local agents simultaneously.
+  const searchInput = () => nodes(view.tree, n => n.type === 'input' && String(n.props.className ?? '').includes('bt-model-search-input'))[0]
+  searchInput().props.onChange({ target: { value: 'codex' } })
+  assert.deepEqual(sectionLabels(), ['Local agents'])
+  searchInput().props.onChange({ target: { value: 'deepseek' } })
+  assert.deepEqual(sectionLabels(), ['Models'])
+  searchInput().props.onChange({ target: { value: 'zz-no-match' } })
+  assert.equal(nodes(view.tree, n => n.props.className === 'bt-model-none' && n.children.includes('No matching models or local agents.')).length, 1)
+  searchInput().props.onChange({ target: { value: '' } })
+  assert.deepEqual(sectionLabels(), ['Models', 'Local agents'])
+
   // Picking Claude Sonnet 4.5 stages confirmation instead of writing immediately.
-  localList.props.onPick('local-claude-code/claude-sonnet-4-5', { agent: fetchResponses['local-agents'].detected[0] })
+  nodes(view.tree, n => n.type === LocalAgentMenuList)[0].props.onPick('local-claude-code/claude-sonnet-4-5', { agent: fetchResponses['local-agents'].detected[0] })
   assert.equal(updates.length, 1)
   const confirm = () => nodes(view.tree, n => n.type === EngineSwitchConfirm)[0]
   assert.ok(confirm(), 'opens EngineSwitchConfirm for cross-engine pick')
@@ -271,7 +283,6 @@ test('InlineModelMenu with allowEngineSwitch handles same-engine direct save and
 
   // Stage again and confirm: sends changeEngine: true and clears effort.
   trigger().props.onClick()
-  segButtons().find(b => b.children.includes('Local agents')).props.onClick()
   nodes(view.tree, n => n.type === LocalAgentMenuList)[0].props.onPick('local-claude-code/claude-sonnet-4-5', { agent: fetchResponses['local-agents'].detected[0] })
   confirm().props.onConfirm()
   await settle()
@@ -283,7 +294,6 @@ test('InlineModelMenu with allowEngineSwitch handles same-engine direct save and
 
   // Switching to another Bot clears any staged confirmation.
   trigger().props.onClick()
-  segButtons().find(b => b.children.includes('Local agents')).props.onClick()
   nodes(view.tree, n => n.type === LocalAgentMenuList)[0].props.onPick('local-codex-cli/default', { agent: fetchResponses['local-agents'].detected[1] })
   assert.ok(confirm())
   view.rerender({ ...props, bot: { id: 'other', name: 'Other', model: 'ds/chat' } })
@@ -317,17 +327,17 @@ test('CLI Bot switches same-CLI models directly and stages confirmation when ret
   assert.equal(nodes(trigger, n => n.props.className === 'bt-model-cli-logo').length, 1)
 
   trigger.props.onClick()
+  const sectionLabels = nodes(view.tree, n => n.props.className === 'bt-model-section').map(n => n.children.join(''))
+  assert.deepEqual(sectionLabels, ['Local agents', 'Models'], 'CLI Bot puts Local agents first with Models directly below')
   const localList = nodes(view.tree, n => n.type === LocalAgentMenuList)[0]
-  assert.ok(localList, 'CLI Bot opens directly on the Local agents tab')
+  assert.ok(localList, 'CLI Bot renders LocalAgentMenuList directly')
   // Same CLI model pick saves directly and clears staged state.
   localList.props.onPick('local-claude-code/claude-opus-4-6', { agent: { route: 'local-claude-code', name: 'Claude Code' } })
   assert.deepEqual(plain(updates), [['coder', { model: 'local-claude-code/claude-opus-4-6' }]])
   assert.deepEqual(plain(staged), [null])
 
-  // Reopen, switch to Models tab, pick built-in model -> stages cross-engine confirmation.
+  // Reopen and pick built-in model directly from the Models section -> stages cross-engine confirmation.
   trigger.props.onClick()
-  const modelsTab = nodes(view.tree, n => n.type === 'button' && n.children.includes('Models'))[0]
-  modelsTab.props.onClick()
   nodes(view.tree, n => n.type?.name === 'ModelRows')[0].props.onPick('ds/chat')
   assert.equal(updates.length, 1)
   assert.deepEqual(plain(staged.at(-1)), { target: 'ds/chat' })

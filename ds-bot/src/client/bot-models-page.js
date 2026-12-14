@@ -1,15 +1,15 @@
 import { createElement as h, useEffect, useState } from 'react'
 import { BotAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
+import { AgentLogo, EngineSwitchConfirm } from './agent-cards.js'
 import { CheckIcon } from './icons.js'
 import { ModelMenu, modelOf } from './model-menu.js'
 import { isLocalRoute, routeOf } from './agent-routes.js'
-import { SKIP_LOCAL_AGENT, modelRefOf, runModelChange, summarizeModelChange } from './bot-model-batch.js'
+import { SKIP_LOCAL_AGENT, batchEngineSwitches, modelRefOf, runModelChange, summarizeModelChange } from './bot-model-batch.js'
 import { t } from './i18n.js'
 
-// Settings → Bot models: every Bot with its model, and one pick that moves the selected
-// Bots together. How a Bot runs belongs to the Bot, so a Bot on a local agent is listed
-// but cannot be selected; it changes only in its own settings.
+// Settings → Bot models: every Bot with its model or local agent, and one pick that moves
+// the selected Bots together. Cross-engine picks ask for confirmation before rolling parts.
 
 export const modelLine = (bot, roster) => {
   const shown = modelOf(bot, roster)
@@ -40,19 +40,53 @@ export const summaryLine = (results) => {
   return parts.join(' · ')
 }
 
+function BatchEngineSwitchConfirm({ bots, crossing, roster, target, agent, busy, onConfirm, onCancel }) {
+  if (bots.length === 1 && crossing.length === 1) {
+    return h('div', { className: 'bt-runmode bt-bm-confirm' },
+      h(EngineSwitchConfirm, { bot: crossing[0], roster, target, agent, busy, onConfirm, onCancel }))
+  }
+  const local = isLocalRoute(target)
+  const served = (roster?.models ?? []).find(model => model.ref === target)
+  const [provider, ...rest] = String(target).split('/')
+  const label = served ? (served.id === 'default' && local ? t('CLI default') : served.name) : (rest.join('/') === 'default' && local ? t('CLI default') : rest.join('/'))
+  const providerLabel = agent?.name ?? served?.providerName ?? provider
+  const summary = [providerLabel, label].filter(Boolean).join(' · ')
+  const notes = [
+    t('{count} Bots will start a new part with a handoff in their chats before the next turn.', { count: crossing.length }),
+    t('Earlier messages stay readable. Their memory and instructions stay the same.'),
+  ]
+  if (local) {
+    if (crossing.some(bot => (bot.capabilities ?? []).length > 0)) notes.push(t('Shared MCP servers and skills do not reach a local agent.'))
+    if (agent?.signedIn === false) notes.push(t('{agent} is not signed in. Sign in first, or its turns fail.', { agent: agent.name }))
+    if (crossing.some(bot => bot.private === true)) notes.push(t('The privacy rules of a private Bot do not cover the tools of a local agent.'))
+  }
+  return h('div', { className: 'bt-runmode bt-bm-confirm' },
+    h('div', { className: 'bt-runmode-confirm', role: 'group', 'aria-label': t('Change what {count} Bots run on?', { count: crossing.length }) },
+      h('div', { className: 'bt-runmode-head' },
+        local ? h(AgentLogo, { route: routeOf(target), name: providerLabel, size: 22, className: 'bt-runmode-logo' }) : null,
+        h('div', { className: 'bt-runmode-heading' },
+          h('div', { className: 'bt-runmode-title' }, t('Change what {count} Bots run on?', { count: crossing.length })),
+          summary ? h('div', { className: 'bt-runmode-target' }, summary) : null)),
+      h('ul', { className: 'bt-runmode-notes' }, notes.map(note => h('li', { key: note }, note))),
+      h('div', { className: 'bt-runmode-actions' },
+        h('button', { type: 'button', className: 'bt-send bt-runmode-go', disabled: busy, onClick: onConfirm }, busy ? t('Switching…') : t('Change and start a new part')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onCancel }, t('Cancel')))))
+}
+
 // `preset`: a model search offered to switch to; the page asks before it moves any Bot.
 export function BotModelsPage({ roster, actions, run, Section, preset = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const bots = roster.bots ?? []
   const [selected, setSelected] = useState(() => new Set())
   const [target, setTarget] = useState(undefined)
+  const [staged, setStaged] = useState(null)
   const [results, setResults] = useState(null)
   const [busy, setBusy] = useState(false)
-  const eligible = bots.filter(bot => !isLocalRoute(modelRefOf(bot)))
-  const hasLocal = eligible.length < bots.length
+  const builtInBots = bots.filter(bot => !isLocalRoute(modelRefOf(bot)))
   const resultsById = new Map((results ?? []).map(entry => [entry.id, entry]))
   const toggle = (id) => {
     if (busy || readOnly) return
+    setStaged(null)
     setSelected((previous) => {
       const next = new Set(previous)
       if (next.has(id)) next.delete(id)
@@ -63,36 +97,57 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
   const [offer, setOffer] = useState(preset)
   useEffect(() => { setOffer(preset) }, [preset])
   const offered = offer ? (roster.models ?? []).find(entry => entry.ref === offer) : undefined
-  // Only the Bots that would change: one already on the model is not counted.
-  const moving = offered ? eligible.filter(bot => modelRefOf(bot) !== offered.ref) : []
-  const apply = (ref, chosen = bots.filter(bot => selected.has(bot.id))) => {
+  // Only the Bots that would change without crossing engines for an automatic command-palette offer.
+  const moving = offered ? builtInBots.filter(bot => modelRefOf(bot) !== offered.ref) : []
+  const apply = (ref, chosen = bots.filter(bot => selected.has(bot.id)), { allowEngineSwitch = true } = {}) => {
     if (busy || readOnly) return
     if (chosen.length === 0) return
+    setStaged(null)
     setTarget(ref)
     setBusy(true)
-    void runModelChange({ bots: chosen, ref, models: roster.models, updateBot: actions.updateBot })
+    void runModelChange({ bots: chosen, ref, models: roster.models, updateBot: actions.updateBot, allowEngineSwitch })
       .then((out) => { setResults(out); setSelected(new Set()) })
       .finally(() => setBusy(false))
   }
+  const pick = (ref, meta) => {
+    if (busy || readOnly) return
+    const chosen = bots.filter(bot => selected.has(bot.id))
+    if (chosen.length === 0) return
+    const crossing = batchEngineSwitches(chosen, ref)
+    if (crossing.length > 0) {
+      setStaged({ ref, agent: meta?.agent, bots: chosen, crossing })
+      return
+    }
+    apply(ref, chosen, { allowEngineSwitch: true })
+  }
   const picker = h(ModelMenu, {
     bot: { id: 'selected-bots', name: t('Selected Bots'), model: target }, roster, actions, run,
-    wide: true, withEfforts: false, disabled: readOnly, onPick: apply,
+    wide: true, withEfforts: false, allowEngineSwitch: true, disabled: readOnly, onPick: pick,
   })
   return h(Section, { title: t('Bots · {count}', { count: bots.length }), tour: 'bm-list' },
     offered && moving.length > 0 ? h('div', { className: 'bt-set-row bt-bm-offer', role: 'status' },
       h('span', { className: 'bt-set-copy' }, h('span', null, t('Switch {names} to {model}?', { names: moving.map(bot => bot.name).join(t(', ')), model: modelName(offered, (roster.models ?? []).filter(entry => !entry.needsKey && !isLocalRoute(entry.ref))) }))),
       h('div', { className: 'bt-set-control bt-bm-actions' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setOffer(null) }, t('Cancel')),
-        h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: () => { setOffer(null); apply(offered.ref, moving) } }, t('Switch')))) : null,
+        h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: () => { setOffer(null); apply(offered.ref, moving, { allowEngineSwitch: false }) } }, t('Switch')))) : null,
     h('div', { className: 'bt-set-row bt-bm-bar', 'data-tour': 'bm-bar' },
       h('span', { className: 'bt-set-copy' },
-        h('span', null, t('{selected} of {total} selected', { selected: selected.size, total: bots.length })),
-        hasLocal ? h('span', { className: 'bt-set-hint' }, t('Bots on a local agent keep their own model.')) : null),
+        h('span', null, t('{selected} of {total} selected', { selected: selected.size, total: bots.length }))),
       h('div', { className: 'bt-set-control bt-bm-actions' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busy || eligible.length === 0 || selected.size === eligible.length, onClick: () => setSelected(new Set(eligible.map(bot => bot.id))) }, t('Select all')),
-        selected.size > 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busy, onClick: () => setSelected(new Set()) }, t('Clear')) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busy || bots.length === 0 || selected.size === bots.length, onClick: () => { setStaged(null); setSelected(new Set(bots.map(bot => bot.id))) } }, t('Select all')),
+        selected.size > 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busy, onClick: () => { setStaged(null); setSelected(new Set()) } }, t('Clear')) : null,
         busy ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: true }, t('Changing…'))
           : selected.size === 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: true }, t('Choose a model')) : picker)),
+    staged ? h(BatchEngineSwitchConfirm, {
+      bots: staged.bots,
+      crossing: staged.crossing,
+      roster,
+      target: staged.ref,
+      agent: staged.agent,
+      busy,
+      onConfirm: () => apply(staged.ref, staged.bots, { allowEngineSwitch: true }),
+      onCancel: () => setStaged(null),
+    }) : null,
     results === null ? null : h('div', { className: 'bt-set-row bt-bm-summary', role: 'status' },
       h('span', { className: 'bt-set-copy' }, h('span', null, summaryLine(results)))),
     bots.map((bot) => {
@@ -101,7 +156,7 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
       return h('label', { key: bot.id, className: 'bt-set-row bt-bm-row', 'data-selected': selected.has(bot.id) ? '' : undefined, 'data-local': local ? '' : undefined },
         h('span', { className: 'bt-bm-check' },
           h('input', {
-            type: 'checkbox', checked: selected.has(bot.id), disabled: readOnly || local || busy,
+            type: 'checkbox', checked: selected.has(bot.id), disabled: readOnly || busy,
             'aria-label': t('Select {name}', { name: bot.name }),
             onChange: () => toggle(bot.id),
           }),
@@ -122,16 +177,15 @@ export function BotModelsPage({ roster, actions, run, Section, preset = null }) 
 export const BOT_MODELS_CSS = `
 .bt-bm-bar{flex-wrap:wrap}
 .bt-bm-actions{flex-wrap:wrap;justify-content:flex-end}
+.bt-bm-confirm{padding:12px}
 .bt-bm-row{cursor:pointer;gap:10px}
-.bt-bm-row[data-local]{cursor:default}
 .bt-bm-row[data-selected]{background:var(--bt-active)}
 .bt-bm-check{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center}
 .bt-bm-check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
 .bt-bm-box{width:18px;height:18px;border-radius:6px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-accent-ink);display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;transition:background-color .12s ease,border-color .12s ease}
 .bt-bm-box svg{width:12px;height:12px}
 .bt-bm-box[data-on]{background:var(--bt-accent);border-color:var(--bt-accent)}
-.bt-bm-row:not([data-local]):hover .bt-bm-box:not([data-on]){border-color:color-mix(in srgb,var(--bt-ink) 32%,transparent);background:var(--bt-hover)}
-.bt-bm-row[data-local] .bt-bm-box{opacity:.4}
+.bt-bm-row:hover .bt-bm-box:not([data-on]){border-color:color-mix(in srgb,var(--bt-ink) 32%,transparent);background:var(--bt-hover)}
 .bt-bm-check input:focus-visible+.bt-bm-box{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-bm-copy{gap:2px}
 .bt-bm-name{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}

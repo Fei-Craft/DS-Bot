@@ -1035,7 +1035,17 @@ var init_zh = __esm({
       "Local agents…": "本地 Agent…",
       "Search local agents": "搜索本地 Agent",
       "Search local agents…": "搜索本地 Agent…",
+      "Search models or local agents": "搜索模型或本地 Agent",
+      "Search models or local agents…": "搜索模型或本地 Agent…",
       "No matching local agents.": "没有匹配的本地 Agent。",
+      "No matching models or local agents.": "没有匹配的模型或本地 Agent。",
+      "Use a local agent": "使用本地 Agent",
+      "Set up a model": "配置模型",
+      "Enter a {provider} API key": "填写 {provider} API 密钥",
+      "Change what {count} Bots run on?": "更改 {count} 个 Bot 的运行方式？",
+      "{count} Bots will start a new part with a handoff in their chats before the next turn.": "这 {count} 个 Bot 会在下一轮前各自开启新对话分段并交接上下文。",
+      "Earlier messages stay readable. Their memory and instructions stay the same.": "之前的消息仍可查看，记忆和指令保持不变。",
+      "Shared MCP servers and skills do not reach a local agent.": "共享的 MCP 服务和技能不会传递给本地 Agent。",
       Models: "模型",
       "Harness default": "Harness 默认",
       Saving: "保存中",
@@ -5266,7 +5276,17 @@ var init_ja = __esm({
       "Local agents…": "ローカルエージェント…",
       "Search local agents": "ローカルエージェントを検索",
       "Search local agents…": "ローカルエージェントを検索…",
+      "Search models or local agents": "モデルまたはローカルエージェントを検索",
+      "Search models or local agents…": "モデルまたはローカルエージェントを検索…",
       "No matching local agents.": "一致するローカルエージェントがありません。",
+      "No matching models or local agents.": "一致するモデルまたはローカルエージェントがありません。",
+      "Use a local agent": "ローカルエージェントを使う",
+      "Set up a model": "モデルを設定",
+      "Enter a {provider} API key": "{provider} の API キーを入力",
+      "Change what {count} Bots run on?": "{count} 件の Bot の実行先を変更しますか？",
+      "{count} Bots will start a new part with a handoff in their chats before the next turn.": "{count} 件の Bot は次のターン前にチャットで引き継ぎ付きの新パートを開始します。",
+      "Earlier messages stay readable. Their memory and instructions stay the same.": "以前のメッセージはそのまま読めます。メモリと指示も変わりません。",
+      "Shared MCP servers and skills do not reach a local agent.": "共有 MCP サーバーとスキルはローカルエージェントには届きません。",
       "Models": "モデル",
       "Harness default": "Harness デフォルト",
       "Saving": "保存中",
@@ -9852,7 +9872,17 @@ var init_ko = __esm({
       "Local agents…": "로컬 에이전트…",
       "Search local agents": "로컬 에이전트 검색",
       "Search local agents…": "로컬 에이전트 검색…",
+      "Search models or local agents": "모델 또는 로컬 에이전트 검색",
+      "Search models or local agents…": "모델 또는 로컬 에이전트 검색…",
       "No matching local agents.": "일치하는 로컬 에이전트가 없습니다.",
+      "No matching models or local agents.": "일치하는 모델이나 로컬 에이전트가 없습니다.",
+      "Use a local agent": "로컬 에이전트 사용",
+      "Set up a model": "모델 설정",
+      "Enter a {provider} API key": "{provider} API 키 입력",
+      "Change what {count} Bots run on?": "Bot {count}개의 실행 방식을 변경할까요?",
+      "{count} Bots will start a new part with a handoff in their chats before the next turn.": "Bot {count}개는 다음 턴 전에 대화에서 인수인계와 함께 새 파트를 시작합니다.",
+      "Earlier messages stay readable. Their memory and instructions stay the same.": "이전 메시지는 계속 읽을 수 있으며 메모리와 지침도 그대로 유지됩니다.",
+      "Shared MCP servers and skills do not reach a local agent.": "공유 MCP 서버와 스킬은 로컬 에이전트에 전달되지 않습니다.",
       Models: "모델",
       "Harness default": "Harness 기본값",
       Saving: "저장 중",
@@ -14468,7 +14498,17 @@ var init_es = __esm({
       "Local agents…": "Agentes locales…",
       "Search local agents": "Buscar agentes locales",
       "Search local agents…": "Buscar agentes locales…",
+      "Search models or local agents": "Buscar modelos o agentes locales",
+      "Search models or local agents…": "Buscar modelos o agentes locales…",
       "No matching local agents.": "No hay agentes locales coincidentes.",
+      "No matching models or local agents.": "No hay modelos ni agentes locales coincidentes.",
+      "Use a local agent": "Usar un agente local",
+      "Set up a model": "Configurar un modelo",
+      "Enter a {provider} API key": "Introduce una clave API de {provider}",
+      "Change what {count} Bots run on?": "¿Cambiar en qué se ejecutan {count} Bots?",
+      "{count} Bots will start a new part with a handoff in their chats before the next turn.": "{count} Bots iniciarán una nueva parte con relevo en sus chats antes del siguiente turno.",
+      "Earlier messages stay readable. Their memory and instructions stay the same.": "Los mensajes anteriores siguen siendo legibles. Su memoria e instrucciones no cambian.",
+      "Shared MCP servers and skills do not reach a local agent.": "Los servidores MCP y habilidades compartidos no llegan a un agente local.",
       Models: "Modelos",
       "Harness default": "Predeterminado de Harness",
       Saving: "Guardando",
@@ -19069,7 +19109,17 @@ var init_fr = __esm({
       "Local agents…": "Agents locaux…",
       "Search local agents": "Rechercher des agents locaux",
       "Search local agents…": "Rechercher des agents locaux…",
+      "Search models or local agents": "Rechercher des modèles ou des agents locaux",
+      "Search models or local agents…": "Rechercher des modèles ou des agents locaux…",
       "No matching local agents.": "Aucun agent local correspondant.",
+      "No matching models or local agents.": "Aucun modèle ni agent local correspondant.",
+      "Use a local agent": "Utiliser un agent local",
+      "Set up a model": "Configurer un modèle",
+      "Enter a {provider} API key": "Saisir une clé API {provider}",
+      "Change what {count} Bots run on?": "Changer le moteur de {count} Bots ?",
+      "{count} Bots will start a new part with a handoff in their chats before the next turn.": "{count} Bots ouvriront une nouvelle partie avec un relais dans leurs discussions avant le prochain tour.",
+      "Earlier messages stay readable. Their memory and instructions stay the same.": "Les messages précédents restent lisibles. Leur mémoire et leurs instructions ne changent pas.",
+      "Shared MCP servers and skills do not reach a local agent.": "Les serveurs MCP et compétences partagés ne sont pas accessibles à un agent local.",
       "Models": "Modèles",
       "Harness default": "Par défaut de Harness",
       "Saving": "Enregistrement",
@@ -23655,7 +23705,17 @@ var init_de = __esm({
       "Local agents…": "Lokale Agenten…",
       "Search local agents": "Lokale Agenten suchen",
       "Search local agents…": "Lokale Agenten suchen…",
+      "Search models or local agents": "Modelle oder lokale Agenten suchen",
+      "Search models or local agents…": "Modelle oder lokale Agenten suchen…",
       "No matching local agents.": "Keine passenden lokalen Agenten.",
+      "No matching models or local agents.": "Keine passenden Modelle oder lokalen Agenten.",
+      "Use a local agent": "Lokalen Agenten verwenden",
+      "Set up a model": "Modell einrichten",
+      "Enter a {provider} API key": "{provider}-API-Schlüssel eingeben",
+      "Change what {count} Bots run on?": "Laufzeit für {count} Bots ändern?",
+      "{count} Bots will start a new part with a handoff in their chats before the next turn.": "{count} Bots starten vor dem nächsten Schritt jeweils einen neuen Abschnitt mit Übergabe in ihren Chats.",
+      "Earlier messages stay readable. Their memory and instructions stay the same.": "Frühere Nachrichten bleiben lesbar. Ihr Gedächtnis und ihre Anweisungen bleiben unverändert.",
+      "Shared MCP servers and skills do not reach a local agent.": "Geteilte MCP-Server und Skills erreichen keinen lokalen Agenten.",
       Models: "Modelle",
       "Harness default": "Harness-Standard",
       Saving: "Wird gespeichert",
@@ -67728,9 +67788,17 @@ function freshBotName(roster, base = "New Bot") {
   while (taken.has(`${base.toLowerCase()} ${index}`)) index += 1;
   return `${base} ${index}`;
 }
-function startModel(roster) {
+function startBuiltInModel(roster) {
   const usable = modelsFor(roster.models).filter((model) => model.needsKey !== true);
   return (usable.find((model) => model.ref === roster.prefs?.defaultBotModel) ?? usable.find((model) => model.ref === roster.defaultModel) ?? usable[0])?.ref ?? "";
+}
+function startModel(roster) {
+  const preferred = roster.prefs?.defaultBotModel;
+  if (isLocalRoute(preferred)) {
+    const served = (roster.models ?? []).find((model) => model.ref === preferred);
+    if (served) return served.ref;
+  }
+  return startBuiltInModel(roster);
 }
 function createPayload({ name, look, image, model, effort, brief, role, instructions, agentPreset, ownLook = false, sectionId }) {
   const badge = !image && !ownLook && isLocalRoute(model) ? agentAvatar(String(model).split("/")[0]) : void 0;
@@ -67961,7 +68029,7 @@ function CliGroupSignIn({ command }) {
     onClick: copy2
   }, copied ? t("Copied") : t("Sign in"));
 }
-function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current: current2, currentEngine, query = "", opening = 0, readingRoute = "", onExpand, onPick, actions, onClose }) {
+function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current: current2, currentEngine, query = "", opening = 0, readingRoute = "", onExpand, onPick, actions, onClose, embedded = false, autoExpandSingle = !embedded }) {
   const [state, setState] = (0, import_react42.useState)({ opening, manual: NO_MANUAL });
   const expandedRef = (0, import_react42.useRef)("");
   const merged = mergeLocalAgents(agents, rosterModels, currentEngine);
@@ -67969,7 +68037,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
   const filtering = trimmed2.length > 0;
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed2) : [];
   const manual = state.opening === opening ? state.manual : NO_MANUAL;
-  const autoExpandedRoute = !filtering && !currentEngine && groups.length === 1 && manual[groups[0].agent.route] === void 0 ? groups[0].agent.route : void 0;
+  const autoExpandedRoute = autoExpandSingle && !filtering && !currentEngine && groups.length === 1 && manual[groups[0].agent.route] === void 0 ? groups[0].agent.route : void 0;
   (0, import_react42.useEffect)(() => {
     if (!autoExpandedRoute) return;
     const key = `${opening}:${autoExpandedRoute}`;
@@ -67981,6 +68049,15 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
     return (0, import_react42.createElement)("div", { className: "bt-model-none", role: "status" }, t("Looking for agent CLIs…"));
   }
   if (merged.length === 0) {
+    if (filtering && embedded) return null;
+    if (embedded) {
+      return (0, import_react42.createElement)(
+        "div",
+        { className: "bt-cli-none-inline" },
+        (0, import_react42.createElement)("span", { className: "bt-model-none" }, scanning ? t("Looking for agent CLIs…") : t("No agent CLIs found")),
+        (0, import_react42.createElement)("button", { type: "button", className: "bt-mini", disabled: scanning, onClick: refresh }, t("Refresh"))
+      );
+    }
     return (0, import_react42.createElement)(
       "div",
       { className: "bt-cli-none bt-cli-none-menu" },
@@ -67997,6 +68074,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
     );
   }
   if (groups.length === 0) {
+    if (embedded) return null;
     return (0, import_react42.createElement)("div", { className: "bt-model-none", role: "status" }, t("No matching local agents."));
   }
   const toggle = (route, open) => {
@@ -68011,7 +68089,7 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
     if (filtering) return true;
     if (manual[route] !== void 0) return manual[route];
     if (currentEngine) return route === currentEngine;
-    return groups.length === 1;
+    return autoExpandSingle && groups.length === 1;
   };
   return groups.map(({ agent, models: models2 }) => {
     const open = openOf(agent.route);
@@ -68147,6 +68225,8 @@ var AGENT_CARDS_CSS = `
 .bt-cli-login{flex:none;margin-right:2px}
 .bt-cli-none{display:flex;flex-direction:column;align-items:center;gap:10px;padding:20px 12px;border:1px dashed var(--bt-line-2);border-radius:12px;background:var(--bt-card)}
 .bt-cli-none-menu{padding:14px 10px;border:0;background:transparent}
+.bt-cli-none-inline{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 6px 2px 0}
+.bt-cli-none-inline .bt-model-none{padding:4px 8px}
 .bt-cli-none .bt-empty{padding:0}
 .bt-cli-none-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
 .bt-field-label .bt-loading{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-weight:400;color:var(--bt-ink-3)}
@@ -68359,17 +68439,17 @@ function currentGroupId(groups, current2) {
   const found = groups.find(([, list]) => list.some((model) => model.ref === current2));
   return found === void 0 ? void 0 : groupIdOf(found[1]);
 }
-function groupOpen({ id, index, currentId, filtering, manual }) {
+function groupOpen({ id, index, currentId, filtering, manual, defaultOpen = true }) {
   if (filtering) return true;
   const chosen = manual[id];
   if (chosen !== void 0) return chosen;
-  return currentId === void 0 ? index === 0 : id === currentId;
+  return currentId === void 0 ? defaultOpen && index === 0 : id === currentId;
 }
 var toggledGroup = (manual, id, open) => ({ ...manual, [id]: !open });
-function ModelGroupList({ groups, current: current2, currentId, defaultModel, onPick, manual, onToggle, filtering = false }) {
+function ModelGroupList({ groups, current: current2, currentId, defaultModel, onPick, manual, onToggle, filtering = false, defaultOpen = true }) {
   return groups.map(([provider, list], index) => {
     const id = groupIdOf(list);
-    const open = groupOpen({ id, index, currentId, filtering, manual });
+    const open = groupOpen({ id, index, currentId, filtering, manual, defaultOpen });
     return (0, import_react43.createElement)(
       import_react43.Fragment,
       { key: `group:${id || provider}` },
@@ -68415,7 +68495,7 @@ function filterModelGroups(models2, query) {
     return tokens.every((token) => hay.includes(token));
   })]).filter(([, list]) => list.length > 0);
 }
-function ModelRows({ roster, current: current2, onPick, query = "", filtering = false, opening = 0 }) {
+function ModelRows({ roster, current: current2, onPick, query = "", filtering = false, opening = 0, defaultOpen = true }) {
   const trimmed2 = typeof query === "string" ? query.trim() : "";
   const groups = filterModelGroups(roster.models, trimmed2);
   const [state, setState] = (0, import_react43.useState)({ opening, manual: NO_MANUAL2 });
@@ -68429,6 +68509,7 @@ function ModelRows({ roster, current: current2, onPick, query = "", filtering = 
     onPick,
     filtering: filtering || trimmed2.length > 0,
     manual,
+    defaultOpen,
     onToggle: (id, open) => setState((previous) => ({ opening, manual: toggledGroup(manualFor(previous, opening), id, open) }))
   });
 }
@@ -68447,7 +68528,7 @@ function useAgentModels(actions) {
 }
 function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false }) {
   const [reading, readModels, readingRoute] = useAgentModels(actions);
-  const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some((model) => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref));
+  const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some((model) => model.ref === fallbackModel && !model.needsKey && (allowEngineSwitch || !isLocalRoute(model.ref)));
   const current2 = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : void 0);
   const shown = modelOf({ ...bot, model: current2 }, roster);
   const currentEngine = botEngineOf(bot);
@@ -68455,15 +68536,14 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const served = servedOf(roster, current2);
   const [opening, setOpening] = (0, import_react43.useState)(0);
   const [query, setQuery] = (0, import_react43.useState)("");
-  const [tab, setTab] = (0, import_react43.useState)(() => local ? "local" : "model");
-  const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
+  const localAgents = useLocalAgents(allowEngineSwitch && isOpen);
   const reasoning = useEfforts(served, withEfforts ? current2 : void 0, actions, opening);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;
   const currentEffort = picked ?? reasoning?.defaultEffort;
   const effortLabel = currentEffort === void 0 ? reasoning?.efforts?.length > 0 ? t("Default") : void 0 : reasoning.efforts.find((effort) => effort.id === currentEffort)?.name ?? currentEffort;
   const models2 = allowEngineSwitch ? modelsFor(roster.models) : modelsFor(roster.models, current2);
-  const activeTab = allowEngineSwitch ? tab : local ? "local" : "model";
-  const manageLocal = actions?.openSettings ? () => actions.openSettings("local-agents") : void 0;
+  const manageLocal = allowEngineSwitch && actions?.openSettings ? () => actions.openSettings("local-agents") : void 0;
+  const manageBuiltIn = allowEngineSwitch ? manageModels(actions) : local ? void 0 : manageModels(actions);
   return {
     bot,
     roster,
@@ -68485,35 +68565,22 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     readModels,
     withEfforts,
     allowEngineSwitch,
-    tab: activeTab,
     localAgents,
-    manage: allowEngineSwitch ? activeTab === "local" ? manageLocal : manageModels(actions) : local ? void 0 : manageModels(actions),
+    manage: manageBuiltIn,
+    manageLocal,
     hasEfforts: withEfforts && effortStops(reasoning).length > 0,
-    switchTab: (next) => {
-      if (next === tab) return;
-      setTab(next);
-      setQuery("");
-      if (next === "local") {
-        if (currentEngine) readModels(currentEngine);
-      } else {
-        effortCache.clear();
-        void actions?.refreshModels?.();
-      }
-    },
     // DSH settings can change the list at any time, so opening asks again.
     opened: () => {
-      const startTab = local ? "local" : "model";
-      if (allowEngineSwitch) setTab(startTab);
       if (local) readModels(routeOf(current2));
-      else {
+      if (allowEngineSwitch || !local) {
         effortCache.clear();
         void actions?.refreshModels?.();
       }
       setQuery("");
       setOpening((count) => count + 1);
     },
-    choose: (ref) => {
-      if (onPick) onPick(ref);
+    choose: (ref, meta) => {
+      if (onPick) onPick(ref, meta);
       else if (ref !== current2 || !bot.model) void run2(actions.updateBot(bot.id, { model: ref }));
     },
     // Hands the save back, so the slider can tell when the Bot has caught up with its pick.
@@ -68577,30 +68644,16 @@ var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen,
     (0, import_react43.createElement)(Caret)
   );
 };
-var modelEngineTabs = (picker) => {
-  if (!picker.allowEngineSwitch) return null;
-  return (0, import_react43.createElement)(
-    "div",
-    { className: "bt-model-tabs", role: "presentation" },
-    (0, import_react43.createElement)(
-      Segmented,
-      { label: t("Engine"), value: picker.tab },
-      (0, import_react43.createElement)("button", { type: "button", "aria-pressed": picker.tab === "model", onClick: () => picker.switchTab("model") }, t("Models")),
-      (0, import_react43.createElement)("button", { type: "button", "aria-pressed": picker.tab === "local", onClick: () => picker.switchTab("local") }, t("Local agents"))
-    )
-  );
-};
-var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
-  const inLocal = allowEngineSwitch && tab === "local";
-  const show2 = inLocal ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0 : models2.length > 0;
+var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, localAgents, roster, currentEngine }, menu) => {
+  const show2 = allowEngineSwitch ? models2.length > 0 || mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0 : models2.length > 0;
   return show2 ? (0, import_react43.createElement)(
     "div",
     { className: "bt-model-search", role: "presentation" },
     (0, import_react43.createElement)("input", {
       type: "search",
       className: "bt-input bt-model-search-input",
-      placeholder: inLocal ? t("Search local agents…") : t("Search models…"),
-      "aria-label": inLocal ? t("Search local agents") : t("Search models"),
+      placeholder: allowEngineSwitch ? t("Search models or local agents…") : t("Search models…"),
+      "aria-label": allowEngineSwitch ? t("Search models or local agents") : t("Search models"),
       value: query,
       autoFocus: true,
       autoComplete: "off",
@@ -68613,11 +68666,37 @@ var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, l
   ) : null;
 };
 var modelScroll = (picker, pick2, unsetLabel, close) => {
-  const { roster, models: models2, current: current2, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, tab, localAgents, actions } = picker;
-  if (allowEngineSwitch && tab === "local") {
-    return (0, import_react43.createElement)(
-      "div",
-      { className: "bt-model-scroll" },
+  const { roster, models: models2, current: current2, currentEngine, local, reading, readingRoute, readModels, opening, query, allowEngineSwitch, localAgents, actions } = picker;
+  const unsetRow = unsetLabel !== void 0 ? (0, import_react43.createElement)(
+    "button",
+    { type: "button", role: "menuitemradio", "aria-checked": current2 === void 0, onClick: () => pick2(null) },
+    (0, import_react43.createElement)("span", { className: "bt-menu-label" }, unsetLabel),
+    (0, import_react43.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, current2 === void 0 ? (0, import_react43.createElement)(CheckIcon) : null)
+  ) : null;
+  if (allowEngineSwitch) {
+    const trimmed2 = typeof query === "string" ? query.trim() : "";
+    const filtering = trimmed2.length > 0;
+    const mergedLocal = mergeLocalAgents(localAgents.agents, roster.models, currentEngine);
+    const builtInMatched = filtering ? filterModelGroups(models2, trimmed2).length > 0 : true;
+    const localMatched = filtering ? filterLocalAgents(mergedLocal, roster.models, trimmed2).length > 0 : true;
+    if (filtering && !builtInMatched && !localMatched) {
+      return (0, import_react43.createElement)(
+        "div",
+        { className: "bt-model-scroll" },
+        (0, import_react43.createElement)("div", { className: "bt-model-none", role: "status" }, t("No matching models or local agents."))
+      );
+    }
+    const localFirst = local || models2.length === 0 && mergedLocal.length > 0;
+    const builtInSection = builtInMatched ? (0, import_react43.createElement)(
+      import_react43.Fragment,
+      { key: "models" },
+      (0, import_react43.createElement)("div", { className: "bt-model-section", role: "presentation" }, t("Models")),
+      models2.length > 0 ? (0, import_react43.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening, defaultOpen: !localFirst }) : (0, import_react43.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet."))
+    ) : null;
+    const localSection = localMatched ? (0, import_react43.createElement)(
+      import_react43.Fragment,
+      { key: "local" },
+      (0, import_react43.createElement)("div", { className: "bt-model-section", role: "presentation" }, t("Local agents")),
       (0, import_react43.createElement)(LocalAgentMenuList, {
         ...localAgents,
         rosterModels: roster.models,
@@ -68626,24 +68705,29 @@ var modelScroll = (picker, pick2, unsetLabel, close) => {
         query,
         opening,
         readingRoute,
+        embedded: true,
+        autoExpandSingle: models2.length === 0,
         onExpand: (route) => readModels(route),
         onPick: pick2,
         actions,
         onClose: close
       })
+    ) : null;
+    const sections = localFirst ? [localSection, builtInSection] : [builtInSection, localSection];
+    const visible = sections.filter(Boolean);
+    return (0, import_react43.createElement)(
+      "div",
+      { className: "bt-model-scroll" },
+      unsetRow,
+      visible.length === 2 ? [visible[0], (0, import_react43.createElement)("div", { key: "sep", className: "bt-menu-sep", role: "separator" }), visible[1]] : visible
     );
   }
   return (0, import_react43.createElement)(
     "div",
     { className: "bt-model-scroll" },
-    unsetLabel !== void 0 ? (0, import_react43.createElement)(
-      "button",
-      { type: "button", role: "menuitemradio", "aria-checked": current2 === void 0, onClick: () => pick2(null) },
-      (0, import_react43.createElement)("span", { className: "bt-menu-label" }, unsetLabel),
-      (0, import_react43.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, current2 === void 0 ? (0, import_react43.createElement)(CheckIcon) : null)
-    ) : null,
-    models2.length > 0 ? (0, import_react43.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening }) : local && !allowEngineSwitch ? null : (0, import_react43.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
-    reading && !allowEngineSwitch ? (0, import_react43.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
+    unsetRow,
+    models2.length > 0 ? (0, import_react43.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening }) : local ? null : (0, import_react43.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
+    reading ? (0, import_react43.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
   );
 };
 var manageButton = (manage, close, isLocalTab = false) => (0, import_react43.createElement)(
@@ -68655,6 +68739,18 @@ var manageButton = (manage, close, isLocalTab = false) => (0, import_react43.cre
   isLocalTab ? (0, import_react43.createElement)(TerminalIcon) : (0, import_react43.createElement)(SlidersIcon),
   (0, import_react43.createElement)("span", { className: "bt-menu-label" }, isLocalTab ? t("Local agents…") : t("Models and providers…"))
 );
+var modelFoot = ({ hasEfforts, reasoning, picked, chooseEffort, manage, manageLocal }, close) => {
+  const hasManage = Boolean(manage || manageLocal);
+  if (!hasEfforts && !hasManage) return null;
+  return (0, import_react43.createElement)(
+    "div",
+    { className: "bt-model-foot" },
+    hasEfforts ? (0, import_react43.createElement)(EffortBar, { reasoning, current: picked, onPick: chooseEffort }) : null,
+    hasEfforts && hasManage ? (0, import_react43.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
+    manage ? manageButton(manage, close, false) : null,
+    manageLocal ? manageButton(manageLocal, close, true) : null
+  );
+};
 var modelMenuLabel = (bot) => t("Model for {name}", { name: bot.name });
 function ModelMenu(props) {
   return props.inline ? (0, import_react43.createElement)(InlineModelMenu, props) : (0, import_react43.createElement)(PopupModelMenu, props);
@@ -68662,7 +68758,6 @@ function ModelMenu(props) {
 function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen });
-  const { manage, hasEfforts } = picker;
   const hasModels = picker.models.length > 0;
   (0, import_react43.useEffect)(() => {
     if (!openRef) return void 0;
@@ -68700,14 +68795,13 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
   const pick2 = (ref, meta) => {
     close();
     if (disabled) return;
-    if (allowEngineSwitch && isEngineSwitch(bot, ref)) {
+    if (allowEngineSwitch && (onStageEngineSwitch || !onPick) && isEngineSwitch(bot, ref)) {
       onStageEngineSwitch?.({ target: ref, agent: meta?.agent });
       return;
     }
     if (allowEngineSwitch) onStageEngineSwitch?.(null);
-    picker.choose(ref);
+    picker.choose(ref, meta);
   };
-  const isLocalTab = allowEngineSwitch && picker.tab === "local";
   return (0, import_react43.createElement)(
     import_react43.Fragment,
     null,
@@ -68715,23 +68809,16 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
     shownPlace ? (0, import_react_dom7.createPortal)((0, import_react43.createElement)(
       "div",
       { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, "data-wide": wide || void 0, role: "menu", "aria-label": modelMenuLabel(bot), style: shownPlace, "data-leaving": leaving || void 0 },
-      modelEngineTabs(picker),
       modelSearch(picker, menu),
       modelScroll(picker, pick2, unsetLabel, close),
-      hasEfforts || manage ? (0, import_react43.createElement)(
-        "div",
-        { className: "bt-model-foot" },
-        hasEfforts ? (0, import_react43.createElement)(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
-        hasEfforts && manage ? (0, import_react43.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
-        manage ? manageButton(manage, close, isLocalTab) : null
-      ) : null
+      modelFoot(picker, close)
     ), portalRef?.current ?? document.body) : null
   );
 }
 function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabled = false, onPick, onPickEffort, withEfforts = true, allowEngineSwitch = false, onStageEngineSwitch }) {
   const { isOpen, root, button, menu, open, close } = useInlineMenu();
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, allowEngineSwitch, isOpen });
-  const { manage, hasEfforts } = picker;
+  const { manage, manageLocal, hasEfforts } = picker;
   const [pending, setPending] = (0, import_react43.useState)(null);
   const [confirming, setConfirming] = (0, import_react43.useState)(false);
   const confirmGenRef = (0, import_react43.useRef)(0);
@@ -68756,7 +68843,7 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabl
     close();
     button.current?.focus();
     if (disabled || confirming) return;
-    if (allowEngineSwitch && isEngineSwitch(bot, ref)) {
+    if (allowEngineSwitch && (onStageEngineSwitch || !onPick) && isEngineSwitch(bot, ref)) {
       if (onStageEngineSwitch) onStageEngineSwitch({ target: ref, agent: meta?.agent });
       else setPending({ target: ref, agent: meta?.agent });
       return;
@@ -68765,7 +68852,7 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabl
       onStageEngineSwitch?.(null);
       setPending(null);
     }
-    picker.choose(ref);
+    picker.choose(ref, meta);
   };
   const confirmPending = () => {
     if (!pending || confirming || disabled) return;
@@ -68777,7 +68864,6 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabl
       if (confirmGenRef.current === mine) setConfirming(false);
     });
   };
-  const isLocalTab = allowEngineSwitch && picker.tab === "local";
   const showConfirm = allowEngineSwitch && !onStageEngineSwitch && pending !== null;
   return (0, import_react43.createElement)(
     "div",
@@ -68789,10 +68875,14 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, disabl
       (0, import_react43.createElement)(
         "div",
         { ref: menu, className: "bt-menu bt-model-menu bt-model-inline-menu", role: "menu", "aria-label": modelMenuLabel(bot) },
-        modelEngineTabs(picker),
         modelSearch(picker, menu),
         modelScroll(picker, pick2, void 0, close),
-        manage ? (0, import_react43.createElement)("div", { className: "bt-model-foot" }, manageButton(manage, close, isLocalTab)) : null
+        manage || manageLocal ? (0, import_react43.createElement)(
+          "div",
+          { className: "bt-model-foot" },
+          manage ? manageButton(manage, close, false) : null,
+          manageLocal ? manageButton(manageLocal, close, true) : null
+        ) : null
       )
     ),
     ...allowEngineSwitch && !onStageEngineSwitch ? [(0, import_react43.createElement)(
@@ -68825,28 +68915,53 @@ function ModelChoiceTail({ ctx }) {
   const bot = roster.byId?.[sessionId];
   const [busy, setBusy] = (0, import_react43.useState)("");
   const [error, setError] = (0, import_react43.useState)("");
+  const [staged, setStaged] = (0, import_react43.useState)(null);
+  const [pickLocal, setPickLocal] = (0, import_react43.useState)(false);
   const shown = Boolean(bot) && currentPart(bot) === sessionId && roster.ready;
+  const localAgents = useLocalAgents(shown && !isLocalRoute(bot?.model));
   (0, import_react43.useEffect)(() => {
     if (shown) void actions.refreshModels?.();
   }, [shown, sessionId]);
+  (0, import_react43.useEffect)(() => {
+    setStaged(null);
+    setPickLocal(false);
+  }, [sessionId, bot?.model]);
   if (!bot || currentPart(bot) !== sessionId || !roster.ready) return null;
   if (isLocalRoute(bot.model)) return null;
   const models2 = modelsFor(roster.models);
   const usable = models2.filter((model) => !model.needsKey);
+  const mergedLocal = mergeLocalAgents(localAgents.agents, roster.models);
   const lost = bot.model ? !models2.some((model) => model.ref === bot.model) : false;
   if (bot.model && (!lost || models2.length === 0)) return null;
   const keyFor = usable.length === 0 && actions.setProviderKey ? models2.find((model) => model.needsKey) : void 0;
   const manage = manageModels(actions);
-  const pick2 = (ref) => {
+  const commitPick = (ref, patch) => {
     setBusy(ref);
     setError("");
-    void Promise.resolve(actions.updateBot(bot.id, { model: ref })).catch((failure) => {
+    void Promise.resolve(actions.updateBot(bot.id, patch)).then(() => {
+      setStaged(null);
+    }).catch((failure) => {
       setError(failure?.message ?? String(failure));
       void actions.refreshModels?.();
     }).finally(() => setBusy(""));
   };
-  const text = lost ? t("{model} is not available anymore. Pick another model for me.", { model: bot.model.split("/").slice(1).join("/") }) : keyFor ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider }) : usable.length === 0 ? t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name }) : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name });
-  if (keyFor) {
+  const pick2 = (ref, option) => {
+    if (option?.run) {
+      option.run();
+      return;
+    }
+    if (isLocalRoute(ref)) {
+      if (bot.model || bot.appliedModel) {
+        setStaged({ target: ref, agent: option?.agent });
+        return;
+      }
+      commitPick(ref, engineSwitchPatch(bot, ref));
+      return;
+    }
+    commitPick(ref, { model: ref });
+  };
+  const text = lost ? t("{model} is not available anymore. Pick another model for me.", { model: bot.model.split("/").slice(1).join("/") }) : keyFor && !pickLocal ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider }) : usable.length === 0 && mergedLocal.length === 0 ? t("Hi, I'm {name}. I don't have a model yet. How do you want to set one up?", { name: bot.name }) : t("Hi, I'm {name}. Pick a model for me first. You can change it later in my details.", { name: bot.name });
+  if (keyFor && !pickLocal) {
     return (0, import_react43.createElement)(
       "div",
       { className: "bt-q-inline" },
@@ -68855,11 +68970,62 @@ function ModelChoiceTail({ ctx }) {
         model: keyFor,
         actions,
         icon: (0, import_react43.createElement)(BotMark, { bot, size: 22 }),
-        detail: text
+        detail: text,
+        onUseLocalAgent: mergedLocal.length > 0 ? () => setPickLocal(true) : void 0
       })
     );
   }
-  const body = usable.length === 0 ? (0, import_react43.createElement)(DeepViewOptions, {
+  const localGroup = mergedLocal.length > 0 ? {
+    key: "local-agents",
+    label: t("Local agents"),
+    options: mergedLocal.map((agent) => {
+      const ref = `${agent.route}/default`;
+      return {
+        key: ref,
+        value: ref,
+        agent,
+        icon: (0, import_react43.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 18, className: "bt-model-cli-logo" }),
+        label: agent.name,
+        ariaLabel: `${agent.name} · ${t("Local agent")}`,
+        title: ref,
+        disabled: busy !== "",
+        busy: busy === ref,
+        trailing: busy === ref ? (0, import_react43.createElement)("span", { className: "bt-model-spin", "aria-label": t("Saving…") }) : agent.signedIn === false ? (0, import_react43.createElement)("span", { className: "bt-q-badge" }, t("Not signed in")) : (0, import_react43.createElement)("span", { className: "bt-q-badge" }, t("Local agent"))
+      };
+    })
+  } : null;
+  const builtInGroups = groupModels(usable).map(([provider, list]) => ({
+    key: list[0].provider ?? provider,
+    label: provider,
+    options: list.map((model) => ({
+      key: model.ref,
+      value: model.ref,
+      label: model.name,
+      ariaLabel: `${model.name} · ${provider}`,
+      title: model.ref === roster.defaultModel ? `${model.ref} · ${t("Harness default")}` : model.ref,
+      disabled: busy !== "",
+      busy: busy === model.ref,
+      trailing: busy === model.ref ? (0, import_react43.createElement)("span", { className: "bt-model-spin", "aria-label": t("Saving…") }) : model.ref === roster.defaultModel ? (0, import_react43.createElement)("span", { className: "bt-q-badge" }, t("Default")) : null
+    }))
+  }));
+  const fallbackSetup = usable.length === 0 ? [
+    ...keyFor ? [[t("Enter a {provider} API key", { provider: keyFor.providerName ?? keyFor.provider }), () => setPickLocal(false)]] : [],
+    ...setupChoices(actions)
+  ].map(([label, run2]) => ({ key: `setup:${label}`, label, run: run2 })) : [];
+  const groups = [
+    ...builtInGroups,
+    ...localGroup ? [localGroup] : [],
+    ...usable.length === 0 && mergedLocal.length > 0 && fallbackSetup.length > 0 ? [{ key: "setup", label: t("Set up a model"), options: fallbackSetup }] : []
+  ];
+  const body = staged ? (0, import_react43.createElement)(EngineSwitchConfirm, {
+    bot,
+    roster,
+    target: staged.target,
+    agent: staged.agent,
+    busy: busy !== "",
+    onConfirm: () => commitPick(staged.target, engineSwitchPatch(bot, staged.target)),
+    onCancel: () => setStaged(null)
+  }) : usable.length === 0 && mergedLocal.length === 0 ? (0, import_react43.createElement)(DeepViewOptions, {
     keys: false,
     ariaLabel: t("Choose a model"),
     options: setupChoices(actions).map(([label, run2]) => ({ key: label, label, run: run2 })),
@@ -68870,21 +69036,8 @@ function ModelChoiceTail({ ctx }) {
     (0, import_react43.createElement)(DeepViewOptions, {
       keys: false,
       ariaLabel: t("Choose a model"),
-      groups: groupModels(usable).map(([provider, list]) => ({
-        key: list[0].provider ?? provider,
-        label: provider,
-        options: list.map((model) => ({
-          key: model.ref,
-          value: model.ref,
-          label: model.name,
-          ariaLabel: `${model.name} · ${provider}`,
-          title: model.ref === roster.defaultModel ? `${model.ref} · ${t("Harness default")}` : model.ref,
-          disabled: busy !== "",
-          busy: busy === model.ref,
-          trailing: busy === model.ref ? (0, import_react43.createElement)("span", { className: "bt-model-spin", "aria-label": t("Saving…") }) : model.ref === roster.defaultModel ? (0, import_react43.createElement)("span", { className: "bt-q-badge" }, t("Default")) : null
-        }))
-      })),
-      onPick: (ref) => pick2(ref),
+      groups,
+      onPick: (ref, option) => pick2(ref, option),
       trailingRow: manage ? (0, import_react43.createElement)(
         "button",
         { type: "button", className: "bt-q-opt bt-model-manage-opt", onClick: manage },
@@ -68907,7 +69060,7 @@ function ModelChoiceTail({ ctx }) {
   );
 }
 var DEEPSEEK_KEYS_URL = "https://platform.deepseek.com/api_keys";
-function ModelKeyCard({ model, actions, onSaved, icon: icon4 = null, detail = null }) {
+function ModelKeyCard({ model, actions, onSaved, icon: icon4 = null, detail = null, onUseLocalAgent = void 0 }) {
   const [value, setValue] = (0, import_react43.useState)("");
   const label = t("{provider} API key", { provider: model.providerName ?? model.provider });
   const { busy, error, run: run2 } = useCardAction(
@@ -68922,6 +69075,10 @@ function ModelKeyCard({ model, actions, onSaved, icon: icon4 = null, detail = nu
     if (ready) void run2();
   };
   const official = model.provider === "deepseek-official";
+  const startButtons = [
+    actions.openModels ? (0, import_react43.createElement)("button", { key: "other", type: "button", className: "bt-q-btn", onClick: actions.openModels }, t("Another provider")) : null,
+    onUseLocalAgent ? (0, import_react43.createElement)("button", { key: "local", type: "button", className: "bt-q-btn", onClick: onUseLocalAgent }, t("Use a local agent")) : null
+  ].filter(Boolean);
   return (0, import_react43.createElement)(
     DeepView,
     {
@@ -68933,7 +69090,7 @@ function ModelKeyCard({ model, actions, onSaved, icon: icon4 = null, detail = nu
       detail,
       error,
       footer: (0, import_react43.createElement)(DeepViewActions, {
-        start: actions.openModels ? (0, import_react43.createElement)("button", { type: "button", className: "bt-q-btn", onClick: actions.openModels }, t("Another provider")) : null,
+        start: startButtons.length > 0 ? startButtons : null,
         actions: [
           { key: "save", label: busy ? t("Saving…") : t("Save"), variant: "primary", disabled: !ready, onClick: save }
         ]
@@ -69029,9 +69186,8 @@ var MODEL_CSS = `
 .bt-model-menu{overflow-y:auto;scrollbar-width:thin}
 .bt-model-menu:not(.bt-folder-menu){padding:0;overflow:hidden;display:flex;flex-direction:column;gap:0}
 .bt-model-cli-logo{flex:none;width:16px;height:16px;border-radius:4px;box-shadow:0 0 0 .5px var(--bt-line-2);object-fit:cover;font-size:8px}
-.bt-model-tabs{flex:none;padding:6px 6px 0}
-.bt-model-tabs .bt-seg{width:100%}
-.bt-model-tabs .bt-seg button{height:28px;font-size:12px;padding:0 8px}
+.bt-model-section{flex:none;padding:6px 8px 2px;font-size:11px;line-height:14px;font-weight:600;color:var(--bt-ink-2);letter-spacing:.02em}
+.bt-model-section:first-child{padding-top:2px}
 .bt-model-search{flex:none;display:flex;padding:6px 6px 6px;border-bottom:.5px solid var(--bt-line-2)}
 .bt-model-search-input{flex:1 1 auto;width:100%;box-sizing:border-box;height:28px;padding:4px 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;line-height:18px;outline:0}
 .bt-model-search-input:focus-visible{box-shadow:inset 0 0 0 1px var(--bt-accent)}
@@ -83182,19 +83338,22 @@ var SIDEBAR_CSS = `
 var SKIP_LOCAL_AGENT = "local-agent";
 var SKIP_UNAVAILABLE = "unavailable";
 var modelRefOf = (bot) => bot?.model ?? bot?.appliedModel;
-function planModelChange(bots, ref, models2) {
-  const served = (models2 ?? []).some((model) => model.ref === ref);
+var batchEngineSwitches = (bots, ref) => (bots ?? []).filter((bot) => bot.model !== ref && isEngineSwitch(bot, ref));
+function planModelChange(bots, ref, models2, { allowEngineSwitch = false } = {}) {
+  const localTarget = isLocalRoute(ref);
+  const served = (models2 ?? []).some((model) => model.ref === ref) || allowEngineSwitch && localTarget;
   return (bots ?? []).map((bot) => {
     const current2 = modelRefOf(bot);
-    if (isLocalRoute(current2)) return { bot, action: "skip", reason: SKIP_LOCAL_AGENT };
+    const crossing = isEngineSwitch(bot, ref);
+    if (!allowEngineSwitch && (isLocalRoute(current2) || localTarget)) return { bot, action: "skip", reason: SKIP_LOCAL_AGENT };
     if (!served) return { bot, action: "skip", reason: SKIP_UNAVAILABLE };
     if (bot.model === ref) return { bot, action: "keep" };
-    return { bot, action: "change" };
+    return { bot, action: "change", changeEngine: crossing };
   });
 }
-async function runModelChange({ bots, ref, models: models2, updateBot }) {
+async function runModelChange({ bots, ref, models: models2, updateBot, allowEngineSwitch = false }) {
   const results = [];
-  for (const entry of planModelChange(bots, ref, models2)) {
+  for (const entry of planModelChange(bots, ref, models2, { allowEngineSwitch })) {
     const { bot } = entry;
     if (entry.action === "skip") {
       results.push({ id: bot.id, name: bot.name, status: "skipped", reason: entry.reason });
@@ -83205,7 +83364,8 @@ async function runModelChange({ bots, ref, models: models2, updateBot }) {
       continue;
     }
     try {
-      await updateBot(bot.id, { model: ref });
+      const patch = entry.changeEngine ? engineSwitchPatch(bot, ref) : { model: ref };
+      await updateBot(bot.id, patch);
       results.push({ id: bot.id, name: bot.name, status: "updated" });
     } catch (failure) {
       results.push({ id: bot.id, name: bot.name, status: "failed", message: failure?.message ?? String(failure) });
@@ -83245,18 +83405,69 @@ var summaryLine = (results) => {
   if (counts2.failed > 0) parts.push(t("Failed: {count}", { count: counts2.failed }));
   return parts.join(" · ");
 };
+function BatchEngineSwitchConfirm({ bots, crossing, roster, target, agent, busy, onConfirm, onCancel }) {
+  if (bots.length === 1 && crossing.length === 1) {
+    return (0, import_react68.createElement)(
+      "div",
+      { className: "bt-runmode bt-bm-confirm" },
+      (0, import_react68.createElement)(EngineSwitchConfirm, { bot: crossing[0], roster, target, agent, busy, onConfirm, onCancel })
+    );
+  }
+  const local = isLocalRoute(target);
+  const served = (roster?.models ?? []).find((model) => model.ref === target);
+  const [provider, ...rest] = String(target).split("/");
+  const label = served ? served.id === "default" && local ? t("CLI default") : served.name : rest.join("/") === "default" && local ? t("CLI default") : rest.join("/");
+  const providerLabel3 = agent?.name ?? served?.providerName ?? provider;
+  const summary = [providerLabel3, label].filter(Boolean).join(" · ");
+  const notes = [
+    t("{count} Bots will start a new part with a handoff in their chats before the next turn.", { count: crossing.length }),
+    t("Earlier messages stay readable. Their memory and instructions stay the same.")
+  ];
+  if (local) {
+    if (crossing.some((bot) => (bot.capabilities ?? []).length > 0)) notes.push(t("Shared MCP servers and skills do not reach a local agent."));
+    if (agent?.signedIn === false) notes.push(t("{agent} is not signed in. Sign in first, or its turns fail.", { agent: agent.name }));
+    if (crossing.some((bot) => bot.private === true)) notes.push(t("The privacy rules of a private Bot do not cover the tools of a local agent."));
+  }
+  return (0, import_react68.createElement)(
+    "div",
+    { className: "bt-runmode bt-bm-confirm" },
+    (0, import_react68.createElement)(
+      "div",
+      { className: "bt-runmode-confirm", role: "group", "aria-label": t("Change what {count} Bots run on?", { count: crossing.length }) },
+      (0, import_react68.createElement)(
+        "div",
+        { className: "bt-runmode-head" },
+        local ? (0, import_react68.createElement)(AgentLogo, { route: routeOf(target), name: providerLabel3, size: 22, className: "bt-runmode-logo" }) : null,
+        (0, import_react68.createElement)(
+          "div",
+          { className: "bt-runmode-heading" },
+          (0, import_react68.createElement)("div", { className: "bt-runmode-title" }, t("Change what {count} Bots run on?", { count: crossing.length })),
+          summary ? (0, import_react68.createElement)("div", { className: "bt-runmode-target" }, summary) : null
+        )
+      ),
+      (0, import_react68.createElement)("ul", { className: "bt-runmode-notes" }, notes.map((note) => (0, import_react68.createElement)("li", { key: note }, note))),
+      (0, import_react68.createElement)(
+        "div",
+        { className: "bt-runmode-actions" },
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-runmode-go", disabled: busy, onClick: onConfirm }, busy ? t("Switching…") : t("Change and start a new part")),
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onCancel }, t("Cancel"))
+      )
+    )
+  );
+}
 function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset = null }) {
   const readOnly = Boolean(roster?.readOnly);
   const bots = roster.bots ?? [];
   const [selected, setSelected] = (0, import_react68.useState)(() => /* @__PURE__ */ new Set());
   const [target, setTarget] = (0, import_react68.useState)(void 0);
+  const [staged, setStaged] = (0, import_react68.useState)(null);
   const [results, setResults] = (0, import_react68.useState)(null);
   const [busy, setBusy] = (0, import_react68.useState)(false);
-  const eligible = bots.filter((bot) => !isLocalRoute(modelRefOf(bot)));
-  const hasLocal = eligible.length < bots.length;
+  const builtInBots = bots.filter((bot) => !isLocalRoute(modelRefOf(bot)));
   const resultsById = new Map((results ?? []).map((entry) => [entry.id, entry]));
   const toggle = (id) => {
     if (busy || readOnly) return;
+    setStaged(null);
     setSelected((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
@@ -83269,16 +83480,28 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
     setOffer(preset);
   }, [preset]);
   const offered = offer ? (roster.models ?? []).find((entry) => entry.ref === offer) : void 0;
-  const moving = offered ? eligible.filter((bot) => modelRefOf(bot) !== offered.ref) : [];
-  const apply2 = (ref, chosen = bots.filter((bot) => selected.has(bot.id))) => {
+  const moving = offered ? builtInBots.filter((bot) => modelRefOf(bot) !== offered.ref) : [];
+  const apply2 = (ref, chosen = bots.filter((bot) => selected.has(bot.id)), { allowEngineSwitch = true } = {}) => {
     if (busy || readOnly) return;
     if (chosen.length === 0) return;
+    setStaged(null);
     setTarget(ref);
     setBusy(true);
-    void runModelChange({ bots: chosen, ref, models: roster.models, updateBot: actions.updateBot }).then((out) => {
+    void runModelChange({ bots: chosen, ref, models: roster.models, updateBot: actions.updateBot, allowEngineSwitch }).then((out) => {
       setResults(out);
       setSelected(/* @__PURE__ */ new Set());
     }).finally(() => setBusy(false));
+  };
+  const pick2 = (ref, meta) => {
+    if (busy || readOnly) return;
+    const chosen = bots.filter((bot) => selected.has(bot.id));
+    if (chosen.length === 0) return;
+    const crossing = batchEngineSwitches(chosen, ref);
+    if (crossing.length > 0) {
+      setStaged({ ref, agent: meta?.agent, bots: chosen, crossing });
+      return;
+    }
+    apply2(ref, chosen, { allowEngineSwitch: true });
   };
   const picker = (0, import_react68.createElement)(ModelMenu, {
     bot: { id: "selected-bots", name: t("Selected Bots"), model: target },
@@ -83287,8 +83510,9 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
     run: run2,
     wide: true,
     withEfforts: false,
+    allowEngineSwitch: true,
     disabled: readOnly,
-    onPick: apply2
+    onPick: pick2
   });
   return (0, import_react68.createElement)(
     Section2,
@@ -83303,7 +83527,7 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
         (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setOffer(null) }, t("Cancel")),
         (0, import_react68.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly, onClick: () => {
           setOffer(null);
-          apply2(offered.ref, moving);
+          apply2(offered.ref, moving, { allowEngineSwitch: false });
         } }, t("Switch"))
       )
     ) : null,
@@ -83313,17 +83537,32 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
       (0, import_react68.createElement)(
         "span",
         { className: "bt-set-copy" },
-        (0, import_react68.createElement)("span", null, t("{selected} of {total} selected", { selected: selected.size, total: bots.length })),
-        hasLocal ? (0, import_react68.createElement)("span", { className: "bt-set-hint" }, t("Bots on a local agent keep their own model.")) : null
+        (0, import_react68.createElement)("span", null, t("{selected} of {total} selected", { selected: selected.size, total: bots.length }))
       ),
       (0, import_react68.createElement)(
         "div",
         { className: "bt-set-control bt-bm-actions" },
-        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busy || eligible.length === 0 || selected.size === eligible.length, onClick: () => setSelected(new Set(eligible.map((bot) => bot.id))) }, t("Select all")),
-        selected.size > 0 ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busy, onClick: () => setSelected(/* @__PURE__ */ new Set()) }, t("Clear")) : null,
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busy || bots.length === 0 || selected.size === bots.length, onClick: () => {
+          setStaged(null);
+          setSelected(new Set(bots.map((bot) => bot.id)));
+        } }, t("Select all")),
+        selected.size > 0 ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busy, onClick: () => {
+          setStaged(null);
+          setSelected(/* @__PURE__ */ new Set());
+        } }, t("Clear")) : null,
         busy ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: true }, t("Changing…")) : selected.size === 0 ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: true }, t("Choose a model")) : picker
       )
     ),
+    staged ? (0, import_react68.createElement)(BatchEngineSwitchConfirm, {
+      bots: staged.bots,
+      crossing: staged.crossing,
+      roster,
+      target: staged.ref,
+      agent: staged.agent,
+      busy,
+      onConfirm: () => apply2(staged.ref, staged.bots, { allowEngineSwitch: true }),
+      onCancel: () => setStaged(null)
+    }) : null,
     results === null ? null : (0, import_react68.createElement)(
       "div",
       { className: "bt-set-row bt-bm-summary", role: "status" },
@@ -83341,7 +83580,7 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
           (0, import_react68.createElement)("input", {
             type: "checkbox",
             checked: selected.has(bot.id),
-            disabled: readOnly || local || busy,
+            disabled: readOnly || busy,
             "aria-label": t("Select {name}", { name: bot.name }),
             onChange: () => toggle(bot.id)
           }),
@@ -83371,16 +83610,15 @@ function BotModelsPage({ roster, actions, run: run2, Section: Section2, preset =
 var BOT_MODELS_CSS = `
 .bt-bm-bar{flex-wrap:wrap}
 .bt-bm-actions{flex-wrap:wrap;justify-content:flex-end}
+.bt-bm-confirm{padding:12px}
 .bt-bm-row{cursor:pointer;gap:10px}
-.bt-bm-row[data-local]{cursor:default}
 .bt-bm-row[data-selected]{background:var(--bt-active)}
 .bt-bm-check{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center}
 .bt-bm-check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
 .bt-bm-box{width:18px;height:18px;border-radius:6px;border:.5px solid var(--bt-line-2);background:var(--bt-main);color:var(--bt-accent-ink);display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;transition:background-color .12s ease,border-color .12s ease}
 .bt-bm-box svg{width:12px;height:12px}
 .bt-bm-box[data-on]{background:var(--bt-accent);border-color:var(--bt-accent)}
-.bt-bm-row:not([data-local]):hover .bt-bm-box:not([data-on]){border-color:color-mix(in srgb,var(--bt-ink) 32%,transparent);background:var(--bt-hover)}
-.bt-bm-row[data-local] .bt-bm-box{opacity:.4}
+.bt-bm-row:hover .bt-bm-box:not([data-on]){border-color:color-mix(in srgb,var(--bt-ink) 32%,transparent);background:var(--bt-hover)}
 .bt-bm-check input:focus-visible+.bt-bm-box{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-bm-copy{gap:2px}
 .bt-bm-name{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
@@ -89059,9 +89297,10 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [image, setImage] = (0, import_react81.useState)(null);
   const [library, setLibrary] = (0, import_react81.useState)(false);
   const [name, setName] = (0, import_react81.useState)(start?.name ?? "");
-  const [mode, setMode] = (0, import_react81.useState)("model");
-  const [model, setModel] = (0, import_react81.useState)(() => startModel(roster));
-  const [agentModel, setAgentModel] = (0, import_react81.useState)("");
+  const [initialModel] = (0, import_react81.useState)(() => startModel(roster));
+  const [mode, setMode] = (0, import_react81.useState)(() => isLocalRoute(initialModel) ? "local" : "model");
+  const [model, setModel] = (0, import_react81.useState)(() => isLocalRoute(initialModel) ? startBuiltInModel(roster) : initialModel);
+  const [agentModel, setAgentModel] = (0, import_react81.useState)(() => isLocalRoute(initialModel) ? initialModel : "");
   const [ownLook, setOwnLook] = (0, import_react81.useState)(false);
   const [effort, setEffort] = (0, import_react81.useState)(void 0);
   const [agentEffort, setAgentEffort] = (0, import_react81.useState)(void 0);
@@ -89220,19 +89459,31 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       "div",
       { className: "bt-field" },
       (0, import_react81.createElement)("span", { className: "bt-field-label" }, t("Model"), local && reading ? (0, import_react81.createElement)(ReadingModels) : null),
-      (0, import_react81.createElement)(ModelMenu, { bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort }, roster, actions, wide: true, portalRef, onPick: (ref) => {
-        if (local) {
-          if (ref !== agentModel) {
-            setAgentModel(ref);
-            setAgentEffort(void 0);
+      (0, import_react81.createElement)(ModelMenu, {
+        bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort },
+        roster,
+        actions,
+        wide: true,
+        portalRef,
+        allowEngineSwitch: true,
+        onPick: (ref) => {
+          if (isLocalRoute(ref)) {
+            setMode("local");
+            if (ref !== agentModel) {
+              setAgentModel(ref);
+              setAgentEffort(void 0);
+            }
+            readModels(routeOf(ref));
+            return;
           }
-          return;
-        }
-        if (ref !== model) {
-          setModel(ref);
-          setEffort(void 0);
-        }
-      }, onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null) }),
+          setMode("model");
+          if (ref !== model) {
+            setModel(ref);
+            setEffort(void 0);
+          }
+        },
+        onPickEffort: (picked) => local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)
+      }),
       !chosen ? (0, import_react81.createElement)("span", { className: "bt-note" }, modelsFor(roster.models).length > 0 ? t("Pick a model here, or the Bot asks for one in its chat.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
     ) : null,
     !local ? (0, import_react81.createElement)(
@@ -103618,12 +103869,13 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
         SettingRow,
         { label: t("Default model"), className: "bt-set-model", tour: "default-model", settingId: "default-model" },
         (0, import_react104.createElement)(ModelMenu, {
-          bot: { id: "new-bots", name: t("New Bots"), model: isLocalRoute(prefs.defaultBotModel) ? void 0 : prefs.defaultBotModel },
+          bot: { id: "new-bots", name: t("New Bots"), model: prefs.defaultBotModel },
           roster,
           actions,
           run: run2,
           wide: true,
           withEfforts: false,
+          allowEngineSwitch: true,
           disabled: readOnly,
           fallbackModel: roster.defaultModel,
           onPick: (ref) => run2(actions.setPrefs({ defaultBotModel: ref }))
@@ -103675,7 +103927,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
         SettingRow,
         { label: t("Approval model"), className: "bt-set-model", settingId: "approval-model" },
         (0, import_react104.createElement)(ModelMenu, {
-          bot: { id: "approval-model", name: t("Approval model"), model: prefs.approvalModel || prefs.defaultBotModel || roster.defaultModel },
+          bot: { id: "approval-model", name: t("Approval model"), model: prefs.approvalModel || (isLocalRoute(prefs.defaultBotModel) ? void 0 : prefs.defaultBotModel) || roster.defaultModel },
           roster: { ...roster, models: (roster.models ?? []).filter((model) => !isLocalRoute(model.ref)) },
           actions,
           run: run2,

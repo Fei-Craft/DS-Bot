@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE, planModelChange, runModelChange, summarizeModelChange } from '../src/client/bot-model-batch.js'
+import { SKIP_LOCAL_AGENT, SKIP_UNAVAILABLE, batchEngineSwitches, planModelChange, runModelChange, summarizeModelChange } from '../src/client/bot-model-batch.js'
 
 // #1502: one place to move several Bots to the same model. A Bot's run mode is its own
 // property, so a Bot on a local agent keeps it and is reported instead of being moved
@@ -83,4 +83,28 @@ test('a cleared selection is saved even when the last applied model matches', as
   })
   assert.deepEqual(calls, [[bot.id, { model: models[0].ref }]])
   assert.equal(results[0].status, 'updated')
+})
+
+test('with allowEngineSwitch, cross-engine moves send changeEngine while same-CLI moves stay lightweight', async () => {
+  const calls = []
+  const bots = [
+    bot('chief', 'official/pro'),
+    bot('claude', 'local-claude-code/default', { engine: 'local-claude-code' }),
+    bot('already', 'local-claude-code/opus', { engine: 'local-claude-code' }),
+  ]
+  assert.deepEqual(batchEngineSwitches(bots, 'local-claude-code/opus').map(b => b.id), ['chief'])
+  const results = await runModelChange({
+    bots,
+    ref: 'local-claude-code/opus',
+    models: MODELS,
+    allowEngineSwitch: true,
+    updateBot: async (id, patch) => { calls.push([id, patch]) },
+  })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0][0], 'chief')
+  assert.equal(calls[0][1].model, 'local-claude-code/opus')
+  assert.equal(calls[0][1].changeEngine, true)
+  assert.equal(calls[0][1].effort, null)
+  assert.deepEqual(calls[1], ['claude', { model: 'local-claude-code/opus' }])
+  assert.deepEqual(results.map(entry => entry.status), ['updated', 'updated', 'unchanged'])
 })

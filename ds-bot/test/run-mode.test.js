@@ -520,11 +520,14 @@ test('a fallback never crosses the line, in either direction', async (t) => {
   // A model that is gone falls to a model, not to a CLI it last ran on.
   const lost = { id: 'x', model: 'ds/gone', appliedModel: CLI }
   assert.equal(await rt.desiredModel(lost), DS)
-  // Nothing picks a CLI as a default.
+  // DSH's own defaultModel never picks a CLI on its own; an explicit available defaultBotModel can.
   assert.equal(await rt.defaultModel(), DS)
   await env.call('set-prefs', { defaultBotModel: 'ds/pro' })
   assert.equal(await rt.defaultBotModel(), 'ds/pro')
   env.rt.state.prefs.defaultBotModel = CLI
+  assert.equal(await rt.defaultBotModel(), CLI)
+  // An unavailable local-agent defaultBotModel falls back to the built-in default.
+  env.rt.state.prefs.defaultBotModel = 'local-acp-gone/default'
   assert.equal(await rt.defaultBotModel(), DS)
 })
 
@@ -575,11 +578,15 @@ for (const field of ['approvalModel', 'defaultBotModel']) for (const next of ['d
   })
 }
 
-test('a CLI cannot become the team default model', async (t) => {
+test('an available local agent CLI can be chosen as the team default model for new Bots', async (t) => {
   const env = await start(t)
-  const refused = await env.call('set-prefs', { defaultBotModel: CLI })
+  const saved = await env.call('set-prefs', { defaultBotModel: CLI })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.value.defaultBotModel, CLI)
+  assert.equal(await env.rt.defaultBotModel(), CLI)
+  // An unavailable local agent CLI is still refused.
+  const refused = await env.call('set-prefs', { defaultBotModel: 'local-acp-gone/default' })
   assert.equal(refused.ok, false)
-  assert.match(refused.error.message, /cannot be the default model/)
 })
 
 test('a local Bot whose route is not registered yet keeps its applied model', async (t) => {
@@ -847,8 +854,10 @@ test('a menu lists only what its Bot may pick', () => {
   assert.deepEqual(modelsFor(undefined, 'ds/flash'), [])
 })
 
-test('the form never starts on a local agent', () => {
-  assert.equal(startModel({ models: CATALOG, prefs: { defaultBotModel: 'local-codex-cli/gpt' }, defaultModel: 'local-devin-cli/default' }), 'ds/flash')
+test('the form honors an explicit local-agent team default when served, but never starts on a local DSH default', () => {
+  assert.equal(startModel({ models: CATALOG, prefs: { defaultBotModel: 'local-codex-cli/gpt' }, defaultModel: 'local-devin-cli/default' }), 'local-codex-cli/gpt')
+  assert.equal(startModel({ models: CATALOG, prefs: { defaultBotModel: 'local-acp-gone/default' }, defaultModel: 'local-devin-cli/default' }), 'ds/flash')
+  assert.equal(startModel({ models: CATALOG, defaultModel: 'local-devin-cli/default' }), 'ds/flash')
   assert.equal(startModel({ models: CATALOG.filter(model => model.provider !== 'ds') }), '')
 })
 

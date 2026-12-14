@@ -412,3 +412,56 @@ test('the Default mark, the tick and the pick stay on the open group\'s rows', (
   rows[1].props.onClick()
   assert.deepEqual(picked, ['official/pro'])
 })
+
+test('the first model choice also offers detected local agents directly and saves with changeEngine', () => {
+  const patches = []
+  const bot = { id: 'chief', name: 'Chief' }
+  const roster = {
+    ready: true,
+    byId: { chief: bot },
+    defaultModel: models[0].ref,
+    models: [
+      ...models,
+      { ref: 'local-claude-code/default', id: 'default', provider: 'local-claude-code', providerName: 'Claude Code', name: 'CLI default' },
+    ],
+  }
+  const tree = ModelChoiceTail({
+    ctx: makeTailContext({
+      sessionId: bot.id,
+      hooks: { useRoster: select => select(roster) },
+      actions: { updateBot: (id, patch) => { patches.push([id, patch]); return Promise.resolve() } },
+    }),
+  })
+  const groups = nodes(tree, node => node.props.className === 'bt-q-group')
+  assert.deepEqual(groups.map(group => group.props['aria-label']), ['DeepSeek', 'Ollama', 'Local agents'])
+  const localButtons = nodes(groups[2], node => node.type === 'button')
+  assert.equal(localButtons.length, 1)
+  assert.equal(textOf(nodes(localButtons[0], n => n.props.className === 'bt-q-label')[0]), 'Claude Code')
+  localButtons[0].props.onClick()
+  assert.equal(patches.length, 1)
+  assert.equal(patches[0][0], 'chief')
+  assert.equal(patches[0][1].model, 'local-claude-code/default')
+  assert.equal(patches[0][1].changeEngine, true)
+})
+
+test('the missing-key card offers switching to a local agent when one is available', () => {
+  const bot = { id: 'chief', name: 'Chief' }
+  const roster = {
+    ready: true,
+    byId: { chief: bot },
+    models: [
+      { ref: 'deepseek-official/deepseek-chat', provider: 'deepseek-official', providerName: 'DeepSeek', name: 'DeepSeek Chat', needsKey: true },
+      { ref: 'local-codex-cli/default', id: 'default', provider: 'local-codex-cli', providerName: 'Codex', name: 'CLI default' },
+    ],
+  }
+  const tree = ModelChoiceTail({
+    ctx: makeTailContext({
+      sessionId: bot.id,
+      hooks: { useRoster: select => select(roster) },
+      actions: { setProviderKey: async () => {}, openModels: () => {} },
+    }),
+  })
+  const keyCard = nodes(tree, node => typeof node.type === 'function' && node.type.name === 'ModelKeyCard')[0]
+  assert.ok(keyCard, 'renders ModelKeyCard when only keyed provider exists')
+  assert.equal(typeof keyCard.props.onUseLocalAgent, 'function', 'offers Use a local agent button when a local CLI is available')
+})

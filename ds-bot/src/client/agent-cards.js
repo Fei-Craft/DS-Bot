@@ -193,8 +193,8 @@ function CliGroupSignIn({ command }) {
   }, copied ? t('Copied') : t('Sign in'))
 }
 
-// Expandable CLI groups inside the unified ModelMenu's Local agents tab.
-export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current, currentEngine, query = '', opening = 0, readingRoute = '', onExpand, onPick, actions, onClose }) {
+// Expandable CLI groups inside the unified ModelMenu's Local agents section.
+export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current, currentEngine, query = '', opening = 0, readingRoute = '', onExpand, onPick, actions, onClose, embedded = false, autoExpandSingle = !embedded }) {
   const [state, setState] = useState({ opening, manual: NO_MANUAL })
   const expandedRef = useRef('')
   const merged = mergeLocalAgents(agents, rosterModels, currentEngine)
@@ -202,7 +202,7 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
   const filtering = trimmed.length > 0
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed) : []
   const manual = state.opening === opening ? state.manual : NO_MANUAL
-  const autoExpandedRoute = !filtering && !currentEngine && groups.length === 1 && manual[groups[0].agent.route] === undefined
+  const autoExpandedRoute = autoExpandSingle && !filtering && !currentEngine && groups.length === 1 && manual[groups[0].agent.route] === undefined
     ? groups[0].agent.route
     : undefined
   useEffect(() => {
@@ -216,6 +216,12 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
     return h('div', { className: 'bt-model-none', role: 'status' }, t('Looking for agent CLIs…'))
   }
   if (merged.length === 0) {
+    if (filtering && embedded) return null
+    if (embedded) {
+      return h('div', { className: 'bt-cli-none-inline' },
+        h('span', { className: 'bt-model-none' }, scanning ? t('Looking for agent CLIs…') : t('No agent CLIs found')),
+        h('button', { type: 'button', className: 'bt-mini', disabled: scanning, onClick: refresh }, t('Refresh')))
+    }
     return h('div', { className: 'bt-cli-none bt-cli-none-menu' },
       h('div', { className: 'bt-empty' }, scanning ? t('Looking for agent CLIs…') : t('No agent CLIs found')),
       h('div', { className: 'bt-cli-none-actions' },
@@ -223,6 +229,7 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
         actions?.openSettings ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { onClose?.(); actions.openSettings('local-agents') } }, t('Local agents')) : null))
   }
   if (groups.length === 0) {
+    if (embedded) return null
     return h('div', { className: 'bt-model-none', role: 'status' }, t('No matching local agents.'))
   }
   const toggle = (route, open) => {
@@ -237,7 +244,7 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
     if (filtering) return true
     if (manual[route] !== undefined) return manual[route]
     if (currentEngine) return route === currentEngine
-    return groups.length === 1
+    return autoExpandSingle && groups.length === 1
   }
   return groups.map(({ agent, models }) => {
     const open = openOf(agent.route)
@@ -335,6 +342,8 @@ export const AGENT_CARDS_CSS = `
 .bt-cli-login{flex:none;margin-right:2px}
 .bt-cli-none{display:flex;flex-direction:column;align-items:center;gap:10px;padding:20px 12px;border:1px dashed var(--bt-line-2);border-radius:12px;background:var(--bt-card)}
 .bt-cli-none-menu{padding:14px 10px;border:0;background:transparent}
+.bt-cli-none-inline{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 6px 2px 0}
+.bt-cli-none-inline .bt-model-none{padding:4px 8px}
 .bt-cli-none .bt-empty{padding:0}
 .bt-cli-none-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
 .bt-field-label .bt-loading{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-weight:400;color:var(--bt-ink-3)}

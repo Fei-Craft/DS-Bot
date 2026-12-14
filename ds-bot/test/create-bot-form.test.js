@@ -269,3 +269,32 @@ test('the New chat form has no label or instructions and sends none', async () =
   assert.equal('role' in created[0], false)
   assert.equal('instructions' in created[0], false)
 })
+
+test('picking a local agent directly from the Model dropdown switches the form to Local agent mode', async () => {
+  const created = []
+  const probed = []
+  render({ models: MODELS })
+  props.actions = { createBot: async payload => { created.push(payload); return { id: 'new' } }, agentModels: route => probed.push(route) }
+  rerender()
+  assert.equal(button('Built-in engine').props['aria-pressed'], true)
+  assert.equal(modelMenuProps.allowEngineSwitch, true)
+  modelMenuProps.onPick('local-codex-cli/default')
+  assert.equal(button('Local agent').props['aria-pressed'], true)
+  assert.deepEqual(probed, ['local-codex-cli'])
+  assert.equal(button('Create').props.disabled, false)
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created.length, 1)
+  assert.equal(created[0].model, 'local-codex-cli/default')
+
+  // Picking a built-in model back from the Model dropdown returns to Built-in engine mode.
+  modelMenuProps.onPick('ds/flash')
+  assert.equal(button('Built-in engine').props['aria-pressed'], true)
+})
+
+test('when the team default model is a served local agent, the form starts in Local agent mode on it', () => {
+  render({ models: MODELS, prefs: { defaultBotModel: 'local-codex-cli/default' } })
+  assert.equal(button('Local agent').props['aria-pressed'], true)
+  assert.equal(button('Create').props.disabled, false)
+  assert.equal(modelMenuProps.bot.model, 'local-codex-cli/default')
+})

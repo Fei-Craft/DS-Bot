@@ -10,11 +10,21 @@ export function freshBotName(roster, base = 'New Bot') {
   return `${base} ${index}`
 }
 
-// The form starts on the team default model from settings when it is served, then
-// the DSH default, else the first one. A local agent is never a start: it is chosen.
-export function startModel(roster) {
+// The best usable built-in model: the team default when served, then the DSH default, else the first usable one.
+export function startBuiltInModel(roster) {
   const usable = modelsFor(roster.models).filter(model => model.needsKey !== true)
   return (usable.find(model => model.ref === roster.prefs?.defaultBotModel) ?? usable.find(model => model.ref === roster.defaultModel) ?? usable[0])?.ref ?? ''
+}
+
+// The form starts on the team default model from settings when it is served (including a
+// configured local agent), then the DSH default, else the first usable built-in model.
+export function startModel(roster) {
+  const preferred = roster.prefs?.defaultBotModel
+  if (isLocalRoute(preferred)) {
+    const served = (roster.models ?? []).find(model => model.ref === preferred)
+    if (served) return served.ref
+  }
+  return startBuiltInModel(roster)
 }
 
 // A chosen model is always sent: the host fixes it on the Bot at creation.
