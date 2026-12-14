@@ -4,6 +4,7 @@
 //   - `list_watches` : list Watches visible to the calling Bot (strict privacy + room fencing)
 //   - `read_event`   : read the full EventEnvelope and routing decisions of an event by ID
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { canBotReadEvent } from './envelope.js'
 import { WATCH_KINDS } from './router.js'
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
@@ -65,6 +66,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
       output: openOutput,
       async execute(args, exec) {
         await rt.load?.()
+        if (args.kind === 'github' || args.kind === 'http') await rt.loadSecrets?.()
         const { botId, roomId } = callerOf(exec)
         const config = parseMaybeJsonObject(args.config)
         const defaultTarget = roomId ? { kind: 'room', roomId } : { kind: 'bot', botId }
@@ -138,14 +140,9 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
           includeShared: true,
         })
         if (!event) throw invalid(`Event "${id}" not found`)
-        if (event.privateBotId && event.privateBotId !== botId) {
-          throw forbidden('Cannot access another private Bot event')
-        }
-        if (event.target?.kind === 'room') {
-          const room = rt.roomOf?.(event.target.roomId)
-          if (room && !rt.isMain?.(botId) && !room.members.includes(botId)) {
-            throw forbidden('Cannot read events targeting a group chat you do not belong to')
-          }
+        const access = canBotReadEvent(rt, botId, event)
+        if (!access.allowed) {
+          throw forbidden(access.reason)
         }
         return { event }
       },

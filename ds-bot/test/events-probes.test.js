@@ -217,6 +217,7 @@ test('GitHub pull probe uses ETag 304 zero-quota polling and wakes only on real 
     config: {
       repo: 'acme/widgets',
       apiBase: baseUrl,
+      tokenSecret: 'GITHUB_TOKEN',
       watch: ['pr_ci', 'pr_review', 'issues'],
     },
   })
@@ -348,7 +349,7 @@ test('GitHub probe handles commit-status fallback, 429 rate-limit backoff, and 4
     name: 'PR 9 Watcher',
     kind: 'github',
     target: { kind: 'bot', botId: 'b1' },
-    config: { repo: 'acme/legacy', apiBase: baseUrl, watch: ['pr_ci'], prNumbers: [9], ignoreSelf: false },
+    config: { repo: 'acme/legacy', apiBase: baseUrl, tokenSecret: 'GITHUB_TOKEN', watch: ['pr_ci'], prNumbers: [9], ignoreSelf: false },
   })
   const probeId = saved.value.id
 
@@ -588,7 +589,8 @@ test('HTTP probe SSRF guard blocks private/loopback/metadata/NAT64 IPs, redirect
   )
   assert.equal(downgradeSpy.dialed.length, 1)
 
-  // Cross-origin redirect must strip Authorization, Cookie, Proxy-Authorization, and caller Host
+  // Cross-origin redirect must strip Authorization, Cookie, Proxy-Authorization, caller Host,
+  // and ALL non-allowlisted custom headers (only safe standard headers like Accept / User-Agent survive).
   const redirectSpy = makePinnedRequestSpy((entry) => {
     if (entry.hostname === 'origin-a.example') {
       return { status: 302, headers: { Location: 'https://origin-b.example/final' } }
@@ -601,7 +603,9 @@ test('HTTP probe SSRF guard blocks private/loopback/metadata/NAT64 IPs, redirect
       Authorization: 'Bearer fake-test-token-value',
       Cookie: 'sid=abc',
       'Proxy-Authorization': 'Basic ZmFrZQ==',
-      'X-Custom': 'keep',
+      'X-Custom': 'strip-me',
+      'X-Api-Key': 'secret-api-key',
+      Accept: 'application/json',
     },
     lookup: async host => [{ address: host === 'origin-a.example' ? '93.184.216.34' : '93.184.216.35', family: 4 }],
     requestImpl: redirectSpy.requestImpl,
@@ -610,12 +614,15 @@ test('HTTP probe SSRF guard blocks private/loopback/metadata/NAT64 IPs, redirect
   assert.equal(await readBoundedText(okRedirect.response), 'ok')
   assert.equal(redirectSpy.dialed[0].headers.Host, undefined)
   assert.equal(redirectSpy.dialed[0].headers.Authorization, 'Bearer fake-test-token-value')
+  assert.equal(redirectSpy.dialed[0].headers['X-Custom'], 'strip-me')
   assert.equal(redirectSpy.dialed[0].servername, 'origin-a.example')
   assert.deepEqual(redirectSpy.dialed[0].dialedIps, ['93.184.216.34'])
   assert.equal(redirectSpy.dialed[1].headers.Authorization, undefined)
   assert.equal(redirectSpy.dialed[1].headers.Cookie, undefined)
   assert.equal(redirectSpy.dialed[1].headers['Proxy-Authorization'], undefined)
-  assert.equal(redirectSpy.dialed[1].headers['X-Custom'], 'keep')
+  assert.equal(redirectSpy.dialed[1].headers['X-Custom'], undefined)
+  assert.equal(redirectSpy.dialed[1].headers['X-Api-Key'], undefined)
+  assert.equal(redirectSpy.dialed[1].headers.Accept, 'application/json')
   assert.equal(redirectSpy.dialed[1].servername, 'origin-b.example')
   assert.deepEqual(redirectSpy.dialed[1].dialedIps, ['93.184.216.35'])
 })

@@ -2961,6 +2961,7 @@ export function install(rt) {
             ...(source.eventId ? { eventId: source.eventId } : {}),
             ...(source.watchId ? { watchId: source.watchId } : {}),
             ...(source.sourceName ? { sourceName: source.sourceName } : {}),
+            ...(source.causalChain ? { causalChain: source.causalChain } : {}),
             eventSource: true,
           })
         } else if (source?.kind === SOURCE_KIND) {
@@ -3299,6 +3300,7 @@ export function install(rt) {
             ...(failure !== undefined ? { error: failureLine(failure), code: failure.code } : {}),
             ...(info?.watchId ? { triggerWatchId: info.watchId } : {}),
             ...(info?.role ? { triggerRole: info.role } : {}),
+            ...(info?.causalChain ? { triggerCausalChain: info.causalChain } : {}),
           })
         }
         const wroteCall = failure === undefined && reason?.kind === 'completed' && lastCalled !== true && writesToolCall(lastText)

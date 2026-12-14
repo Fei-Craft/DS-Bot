@@ -849,6 +849,7 @@ export function install(rt) {
             fromName: record.who,
             text: record.text,
             ...(record.watchId ? { watchId: record.watchId } : {}),
+            ...(record.causalChain ? { causalChain: record.causalChain } : {}),
           },
         })
       }
@@ -8411,6 +8412,7 @@ export function install(rt) {
         ...(post.botId ? { botId: post.botId } : {}),
         ...(post.eventSource === true ? { eventSource: true } : {}),
         ...(post.watchId ? { watchId: post.watchId } : {}),
+        ...(post.causalChain ? { causalChain: post.causalChain } : {}),
         ...(post.botId && post.exchangeId ? { exchangeId: post.exchangeId } : {}),
         ...(post.route ? { route: post.route } : {}),
         text,

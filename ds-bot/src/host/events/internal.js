@@ -12,6 +12,7 @@
 //   - Strict self-trigger suppression and private Bot / group membership fences.
 import { mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { canWatchReceiveEvent, mergeCausalChains } from './envelope.js'
 import { writeJsonAtomic } from './router.js'
 
 export const INTERNAL_WATCH_KINDS = new Set(['session', 'work', 'room', 'watchdog'])
@@ -68,7 +69,7 @@ function goalFingerprint(goal) {
   return `${goal.status ?? ''}|${goal.title ?? ''}|${goal.current ?? ''}|${goal.idle ?? ''}|${goal.finishedAt ?? ''}|${stages}`
 }
 
-export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
+export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, getActiveCausalChain } = {}) {
   const runtimeDir = join(rt.home, 'events', 'runtime')
   const timers = new Map()
   const activeSessions = new Map() // sessionId -> { botId, roomId, startedAt, lastActivityAt }
@@ -79,20 +80,62 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
   let signalSeq = 0
 
   const writes = () => rt.readOnly?.() === undefined
+  const isTokenValid = (token) => {
+    if (disposed || !writes()) return false
+    if (leaseFence) return token ? leaseFence.isCurrent(token) : leaseFence.isWritable()
+    return true
+  }
+  const tryCaptureToken = (explicitToken) => {
+    if (explicitToken) return isTokenValid(explicitToken) ? explicitToken : null
+    if (leaseFence) return leaseFence.tryCapture()
+    return writes() ? null : undefined
+  }
+  const captureToken = (explicitToken) => {
+    if (explicitToken) {
+      leaseFence?.assertCurrent(explicitToken, 'internal')
+      if (!writes()) throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+      return explicitToken
+    }
+    if (leaseFence) return leaseFence.capture()
+    if (!writes()) throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+    return null
+  }
   const runtimePath = id => join(runtimeDir, `${String(id).replace(/[^a-zA-Z0-9_-]/g, '_')}.json`)
 
   function readRuntime(id) {
     return readJson(runtimePath(id), {})
   }
 
-  function saveRuntime(id, state) {
-    if (!writes()) return
+  function saveRuntime(id, state, token) {
+    if (!isTokenValid(token)) return
     mkdirSync(runtimeDir, { recursive: true })
-    writeJsonAtomic(rt, runtimePath(id), state)
+    writeJsonAtomic(rt, runtimePath(id), state, { leaseFence, token })
   }
 
   function clearRuntime(id) {
     try { unlinkSync(runtimePath(id)) } catch { /* ignore */ }
+  }
+
+  function workAllowedBotIds(work) {
+    const allowed = new Set()
+    if (!work) return []
+    if (work.botId) allowed.add(work.botId)
+    if (work.meta?.callerBotId) allowed.add(work.meta.callerBotId)
+    if (work.meta?.fromId) allowed.add(work.meta.fromId)
+    const call = rt.coordDb?.getIncomingCallForChildWork?.(work.workId)
+    if (call?.callerBotId) allowed.add(call.callerBotId)
+    return [...allowed]
+  }
+
+  function buildWorkSourceScope(work) {
+    const priv = isWorkPrivate(work)
+    return {
+      kind: 'work',
+      workId: work.workId,
+      ...(work.botId ? { botId: work.botId } : {}),
+      ...(work.roomId ? { roomId: work.roomId } : {}),
+      ...(priv ? { private: true, allowedBotIds: workAllowedBotIds(work) } : {}),
+    }
   }
 
   function resolveBotId(raw) {
@@ -266,6 +309,15 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
       if (!isUser && (!callerBotId || !room.members.includes(callerBotId))) {
         throw forbidden('Only members of a group chat or the user can watch that group chat')
       }
+      if (target?.kind === 'bot' && !room.members.includes(target.botId)) {
+        throw forbidden('Room watch target Bot must be a member of that group chat')
+      }
+      if (target?.kind === 'room' && target.roomId !== room.id) {
+        const targetRoom = rt.roomOf?.(target.roomId)
+        if (!targetRoom || !targetRoom.members.every(m => room.members.includes(m))) {
+          throw forbidden('Room watch cannot forward group events to a group chat containing non-members')
+        }
+      }
       const rawEvents = Array.isArray(cfg.events) && cfg.events.length > 0 ? cfg.events.map(String) : DEFAULT_ROOM_EVENTS
       const events = [...new Set(rawEvents.filter(e => ROOM_EVENTS.has(e)))]
       if (events.length === 0) {
@@ -331,8 +383,8 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
     }
   }
 
-  function baselineWorkWatch(watchObj) {
-    if (!writes() || watchObj.kind !== 'work') return
+  function baselineWorkWatch(watchObj, token) {
+    if (!isTokenValid(token) || watchObj.kind !== 'work') return
     const existing = readRuntime(watchObj.id)
     if (existing.baselined) return
     const work = lookupWorkRecord(watchObj.config)
@@ -342,7 +394,7 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
       lastUpdatedAt: work?.updatedAt ?? 0,
       lastStaleKey: null,
     }
-    saveRuntime(watchObj.id, state)
+    saveRuntime(watchObj.id, state, token)
   }
 
   // --- Session & Room real-time activity tracking ---
@@ -408,10 +460,20 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
   // --- Signal dispatchers ---
 
   async function onSessionSignal(signal) {
-    if (disposed || !writes() || !signal || !signal.botId) return 0
+    const token = tryCaptureToken()
+    if (disposed || token === undefined || (leaseFence && !token) || !signal || !signal.botId) return 0
     const nowMs = signal.nowMs ?? Date.now()
     const bot = rt.botOf?.(signal.botId)
     if (!bot) return 0
+
+    const causalChain = mergeCausalChains([
+      signal.causalChain,
+      signal.triggerCausalChain,
+      getActiveCausalChain?.({ sessionId: signal.sessionId, botId: signal.botId }),
+    ])
+    const sourceScope = signal.roomId
+      ? { kind: 'room', roomId: signal.roomId, botId: bot.id, ...(bot.private ? { private: true } : {}) }
+      : { kind: 'bot', botId: bot.id, ...(bot.private ? { private: true } : {}) }
 
     const watches = router.listWatches({ isUser: true })
     let emittedCount = 0
@@ -427,19 +489,20 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
     }
 
     for (const w of watches) {
-      if (!w.enabled || w.kind !== 'session') continue
+      if (!isTokenValid(token)) break
+      if (!w.enabled || w.status !== 'active' || w.kind !== 'session') continue
       if (w.config?.botId !== signal.botId) continue
-      // Enforce private Bot isolation at runtime as defense-in-depth.
-      if (bot.private && w.target && !(w.target.kind === 'bot' && w.target.botId === bot.id)) continue
       // Self-trigger suppression.
       if (signal.triggerWatchId && signal.triggerWatchId === w.id) continue
       if (w.config?.ignoreSelf !== false && signal.triggerRole === 'event' && w.target?.kind === 'bot' && w.target.botId === signal.botId) {
         continue
       }
 
+      const startVersion = w.version
       const subscribed = Array.isArray(w.config?.events) ? w.config.events : DEFAULT_SESSION_EVENTS
       for (const evKind of typesToEmit) {
         if (!subscribed.includes(evKind)) continue
+        if (!isTokenValid(token) || !router.isWatchCurrent(w.id, startVersion)) break
         signalSeq += 1
         const replyPreview = String(signal.reply ?? '').trim()
         const errText = String(signal.error ?? signal.code ?? '').trim()
@@ -471,10 +534,12 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
           if (signal.previousSessionId) bodyLines.push(`Previous session: ${signal.previousSessionId}`)
         }
 
-        await onEvent?.({
+        const candidate = {
           watchId: w.id,
           source: { kind: 'session', id: w.id, name: w.name, actor: bot.name, actorTrusted: true },
           trust: 'internal',
+          sourceScope,
+          ...(causalChain ? { causalChain } : {}),
           threadKey: `session:${bot.id}`,
           entityKey: `session:${bot.id}:${evKind}`,
           eventType: `session.${evKind}`,
@@ -489,7 +554,11 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
             ...(signal.roomId ? { roomId: signal.roomId } : {}),
             ...(signal.code ? { code: signal.code } : {}),
           },
-        }, w, { nowMs })
+        }
+        // Live runtime enforcement of private Bot and room membership permissions (P1-2)
+        if (!canWatchReceiveEvent(rt, w, candidate).allowed) continue
+
+        await onEvent?.(candidate, w, { nowMs, expectedVersion: startVersion, token })
         emittedCount += 1
         // If watch was `once: true`, stop after first emitted event for this watch.
         if (w.persistent === false) break
@@ -506,6 +575,7 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
         reply: signal.reply,
         error: signal.error,
         triggerWatchId: signal.triggerWatchId,
+        ...(causalChain ? { causalChain } : {}),
         nowMs,
       })
     }
@@ -514,15 +584,27 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
   }
 
   async function onRoomSignal(signal) {
-    if (disposed || !writes() || !signal || !signal.roomId) return 0
+    const token = tryCaptureToken()
+    if (disposed || token === undefined || (leaseFence && !token) || !signal || !signal.roomId) return 0
     const nowMs = signal.nowMs ?? Date.now()
     const room = rt.roomOf?.(signal.roomId)
     if (!room) return 0
+
+    const senderBotId = signal.botId ?? (signal.record?.from && signal.record.from !== 'user' && signal.record.from !== 'event' ? signal.record.from : null)
+    const causalChain = mergeCausalChains([
+      signal.causalChain,
+      signal.record?.causalChain,
+      signal.record?.source?.causalChain,
+      senderBotId ? getActiveCausalChain?.({ botId: senderBotId, roomId: room.id }) : null,
+    ])
+    const sourceScope = { kind: 'room', roomId: room.id }
+
     const watches = router.listWatches({ isUser: true })
     let emittedCount = 0
 
     for (const w of watches) {
-      if (!w.enabled || w.kind !== 'room') continue
+      if (!isTokenValid(token)) break
+      if (!w.enabled || w.status !== 'active' || w.kind !== 'room') continue
       if (w.config?.roomId !== room.id) continue
       const subscribed = Array.isArray(w.config?.events) ? w.config.events : DEFAULT_ROOM_EVENTS
       if (!subscribed.includes(signal.type)) continue
@@ -537,6 +619,9 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
       } else if (signal.type === 'member_done') {
         if (w.config?.ignoreSelf !== false && w.target?.kind === 'bot' && signal.botId === w.target.botId) continue
       }
+
+      const startVersion = w.version
+      if (!router.isWatchCurrent(w.id, startVersion)) continue
 
       signalSeq += 1
       let title = `${room.name}: ${signal.type}`
@@ -568,10 +653,12 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
         if (g?.status) bodyLines.push(`Status: ${g.status}`)
       }
 
-      await onEvent?.({
+      const candidate = {
         watchId: w.id,
         source: { kind: 'room', id: w.id, name: w.name, actor, actorTrusted: true },
         trust: 'internal',
+        sourceScope,
+        ...(causalChain ? { causalChain } : {}),
         threadKey: `room:${room.id}`,
         entityKey: `room:${room.id}:${signal.type}`,
         eventType: `room.${signal.type}`,
@@ -585,7 +672,11 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
           ...(signal.botId ? { botId: signal.botId } : {}),
           ...(signal.record?.seq !== undefined ? { seq: signal.record.seq } : {}),
         },
-      }, w, { nowMs })
+      }
+      // Live room membership re-verification before emitting (P1-2)
+      if (!canWatchReceiveEvent(rt, w, candidate).allowed) continue
+
+      await onEvent?.(candidate, w, { nowMs, expectedVersion: startVersion, token })
       emittedCount += 1
     }
 
@@ -632,16 +723,19 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
     await checkWorkWatches({ nowMs })
   }
 
-  async function pollWorkWatch(watchObj, { nowMs = Date.now() } = {}) {
-    if (!writes() || !watchObj.enabled) return 0
+  async function pollWorkWatch(watchObj, { nowMs = Date.now(), token: explicitToken } = {}) {
+    const token = tryCaptureToken(explicitToken)
+    if (token === undefined || (leaseFence && !token) || !watchObj.enabled || watchObj.status !== 'active') return 0
+    const startVersion = watchObj.version
     const work = lookupWorkRecord(watchObj.config)
     const rtState = readRuntime(watchObj.id)
     if (!work) {
-      router.recordWatchCheck(watchObj.id, { nowMs })
+      router.recordWatchCheck(watchObj.id, { nowMs, expectedVersion: startVersion, token })
       return 0
     }
-    if (isWorkPrivate(work) && watchObj.target && !(watchObj.target.kind === 'bot' && isBotAuthorizedForWork(work, watchObj.target.botId))) {
-      router.recordWatchCheck(watchObj.id, { nowMs })
+    const sourceScope = buildWorkSourceScope(work)
+    if (!canWatchReceiveEvent(rt, watchObj, { source: { kind: 'work' }, trust: 'internal', sourceScope }).allowed) {
+      router.recordWatchCheck(watchObj.id, { nowMs, expectedVersion: startVersion, token })
       return 0
     }
 
@@ -664,6 +758,7 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
         watchId: watchObj.id,
         source: { kind: 'work', id: watchObj.id, name: watchObj.name, actor: botName, actorTrusted: true },
         trust: 'internal',
+        sourceScope,
         threadKey: `work:${work.workRef || work.workId}`,
         entityKey: `work:${work.workId}:${currStatus}`,
         eventType: `work.${currStatus}`,
@@ -680,10 +775,11 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
           workId: work.workId,
           workRef: work.workRef ?? null,
           botId: work.botId ?? null,
+          ...(work.roomId ? { roomId: work.roomId } : {}),
           status: currStatus,
           rawStatus: work.status,
         },
-      }, watchObj, { nowMs })
+      }, watchObj, { nowMs, expectedVersion: startVersion, token })
       emittedCount += 1
     } else if (currStatus === 'active' && subscribed.includes('stale')) {
       const lastProgress = Number(work.updatedAt || work.startedAt || work.createdAt || 0)
@@ -696,6 +792,7 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
             watchId: watchObj.id,
             source: { kind: 'work', id: watchObj.id, name: watchObj.name, actor: botName, actorTrusted: true },
             trust: 'internal',
+            sourceScope,
             threadKey: `work:${work.workRef || work.workId}`,
             entityKey: `work:${work.workId}:stale`,
             eventType: 'work.stale',
@@ -707,38 +804,48 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
               workId: work.workId,
               workRef: work.workRef ?? null,
               botId: work.botId ?? null,
+              ...(work.roomId ? { roomId: work.roomId } : {}),
               elapsedSec,
             },
-          }, watchObj, { nowMs })
+          }, watchObj, { nowMs, expectedVersion: startVersion, token })
           rtState.lastStaleKey = staleKey
           emittedCount += 1
         }
       }
     }
 
+    if (!isTokenValid(token)) return emittedCount
+    const afterWatch = router.getWatch(watchObj.id)
+    const completedOneShot = Boolean(afterWatch && watchObj.persistent === false && afterWatch.status === 'completed' && emittedCount > 0)
+    if (!afterWatch || (afterWatch.version !== startVersion && !completedOneShot)) return emittedCount
+
     rtState.baselined = true
     rtState.lastStatus = currStatus
     rtState.lastUpdatedAt = work.updatedAt ?? nowMs
     if (currStatus !== 'active') rtState.lastStaleKey = null
-    saveRuntime(watchObj.id, rtState)
-    router.recordWatchCheck(watchObj.id, { nowMs })
+    saveRuntime(watchObj.id, rtState, token)
+    router.recordWatchCheck(watchObj.id, { nowMs, expectedVersion: afterWatch.version, token })
     return emittedCount
   }
 
-  async function checkWorkWatches({ nowMs = Date.now() } = {}) {
-    if (disposed || !writes()) return 0
+  async function checkWorkWatches({ nowMs = Date.now(), token: explicitToken } = {}) {
+    const token = tryCaptureToken(explicitToken)
+    if (disposed || token === undefined || (leaseFence && !token)) return 0
     let total = 0
     for (const w of router.listWatches({ isUser: true, kind: 'work' })) {
-      if (!w.enabled) continue
-      total += await pollWorkWatch(w, { nowMs })
+      if (!isTokenValid(token)) break
+      if (!w.enabled || w.status !== 'active') continue
+      total += await pollWorkWatch(w, { nowMs, token })
     }
     return total
   }
 
   // --- Watchdog stall detector ---
 
-  async function pollWatchdog(watchObj, { nowMs = Date.now() } = {}) {
-    if (!writes() || !watchObj.enabled) return 0
+  async function pollWatchdog(watchObj, { nowMs = Date.now(), token: explicitToken } = {}) {
+    const token = tryCaptureToken(explicitToken)
+    if (token === undefined || (leaseFence && !token) || !watchObj.enabled || watchObj.status !== 'active') return 0
+    const startVersion = watchObj.version
     const cfg = watchObj.config ?? {}
     const staleAfterMs = (cfg.staleAfterSec ?? DEFAULT_STALE_AFTER_SEC) * 1000
     const rtState = readRuntime(watchObj.id)
@@ -749,9 +856,13 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
     // 1. Check active Bot sessions tracked via session/event + agent/status + assistant-stream
     if (!cfg.workRef && !cfg.workId) {
       for (const [sessionId, info] of activeSessions.entries()) {
+        if (!isTokenValid(token) || !router.isWatchCurrent(watchObj.id, startVersion)) break
         if (cfg.botId && info.botId !== cfg.botId) continue
         const bot = info.botId ? rt.botOf?.(info.botId) : null
-        if (bot?.private && watchObj.target && !(watchObj.target.kind === 'bot' && watchObj.target.botId === bot.id)) {
+        const sourceScope = info.roomId
+          ? { kind: 'room', roomId: info.roomId, ...(info.botId ? { botId: info.botId } : {}), ...(bot?.private ? { private: true } : {}) }
+          : { kind: 'bot', ...(info.botId ? { botId: info.botId } : {}), ...(bot?.private ? { private: true } : {}) }
+        if (!canWatchReceiveEvent(rt, watchObj, { source: { kind: 'watchdog' }, trust: 'internal', sourceScope }).allowed) {
           continue
         }
         const key = `session:${sessionId}`
@@ -769,6 +880,7 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
           watchId: watchObj.id,
           source: { kind: 'watchdog', id: watchObj.id, name: watchObj.name, actor: 'watchdog', actorTrusted: true },
           trust: 'internal',
+          sourceScope,
           threadKey: `watchdog:session:${info.botId ?? sessionId}`,
           entityKey: `watchdog:session:${sessionId}`,
           eventType: 'watchdog.stalled',
@@ -783,11 +895,12 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
           meta: {
             kind: 'session',
             botId: info.botId ?? null,
+            ...(info.roomId ? { roomId: info.roomId } : {}),
             sessionId,
             elapsedSec,
             staleAfterSec: cfg.staleAfterSec,
           },
-        }, watchObj, { nowMs })
+        }, watchObj, { nowMs, expectedVersion: startVersion, token })
         alerted[key] = stamp
         emittedCount += 1
         if (watchObj.persistent === false) break
@@ -795,7 +908,7 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
     }
 
     // 2. Check active works in coordDb
-    if (emittedCount === 0 || watchObj.persistent !== false) {
+    if ((emittedCount === 0 || watchObj.persistent !== false) && isTokenValid(token) && router.isWatchCurrent(watchObj.id, startVersion)) {
       const activeWorks = []
       if (cfg.workRef || cfg.workId) {
         const one = lookupWorkRecord(cfg)
@@ -812,7 +925,9 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
       }
 
       for (const work of activeWorks) {
-        if (isWorkPrivate(work) && watchObj.target && !(watchObj.target.kind === 'bot' && isBotAuthorizedForWork(work, watchObj.target.botId))) {
+        if (!isTokenValid(token) || !router.isWatchCurrent(watchObj.id, startVersion)) break
+        const sourceScope = buildWorkSourceScope(work)
+        if (!canWatchReceiveEvent(rt, watchObj, { source: { kind: 'watchdog' }, trust: 'internal', sourceScope }).allowed) {
           continue
         }
         const key = `work:${work.workId}`
@@ -833,6 +948,7 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
           watchId: watchObj.id,
           source: { kind: 'watchdog', id: watchObj.id, name: watchObj.name, actor: 'watchdog', actorTrusted: true },
           trust: 'internal',
+          sourceScope,
           threadKey: `watchdog:work:${work.workRef || work.workId}`,
           entityKey: `watchdog:work:${work.workId}`,
           eventType: 'watchdog.stalled',
@@ -850,15 +966,21 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
             workId: work.workId,
             workRef: work.workRef ?? null,
             botId: work.botId ?? null,
+            ...(work.roomId ? { roomId: work.roomId } : {}),
             elapsedSec,
             staleAfterSec: cfg.staleAfterSec,
           },
-        }, watchObj, { nowMs })
+        }, watchObj, { nowMs, expectedVersion: startVersion, token })
         alerted[key] = stamp
         emittedCount += 1
         if (watchObj.persistent === false) break
       }
     }
+
+    if (!isTokenValid(token)) return emittedCount
+    const afterWatch = router.getWatch(watchObj.id)
+    const completedOneShot = Boolean(afterWatch && watchObj.persistent === false && afterWatch.status === 'completed' && emittedCount > 0)
+    if (!afterWatch || (afterWatch.version !== startVersion && !completedOneShot)) return emittedCount
 
     // Prune cleared keys so runtime file stays small.
     const nextAlerted = {}
@@ -866,19 +988,22 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
       if (stillActiveKeys.has(k)) nextAlerted[k] = v
     }
     rtState.alerted = nextAlerted
-    saveRuntime(watchObj.id, rtState)
-    router.recordWatchCheck(watchObj.id, { nowMs })
+    saveRuntime(watchObj.id, rtState, token)
+    router.recordWatchCheck(watchObj.id, { nowMs, expectedVersion: afterWatch.version, token })
     return emittedCount
   }
 
-  async function pollWatch(id, { nowMs = Date.now() } = {}) {
-    if (!writes()) throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+  async function pollWatch(id, { nowMs = Date.now(), token: explicitToken } = {}) {
+    const token = captureToken(explicitToken)
     const w = router.getWatch(id)
     if (!w || !INTERNAL_WATCH_KINDS.has(w.kind)) throw invalid(`Unknown internal watch "${id}"`)
+    if (!w.enabled || w.status !== 'active') {
+      return { ok: true, skipped: 'inactive', emitted: 0, watch: w }
+    }
     let emitted = 0
-    if (w.kind === 'work') emitted = await pollWorkWatch(w, { nowMs })
-    else if (w.kind === 'watchdog') emitted = await pollWatchdog(w, { nowMs })
-    else router.recordWatchCheck(id, { nowMs })
+    if (w.kind === 'work') emitted = await pollWorkWatch(w, { nowMs, token })
+    else if (w.kind === 'watchdog') emitted = await pollWatchdog(w, { nowMs, token })
+    else router.recordWatchCheck(id, { nowMs, expectedVersion: w.version, token })
     return { ok: true, emitted, watch: router.getWatch(id) }
   }
 
@@ -893,23 +1018,25 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
   }
 
   function needsTimer(watchObj) {
-    if (!watchObj?.enabled) return false
+    if (!watchObj?.enabled || watchObj.status !== 'active') return false
     if (watchObj.kind === 'watchdog') return true
     if (watchObj.kind === 'work' && Array.isArray(watchObj.config?.events) && watchObj.config.events.includes('stale')) return true
     return false
   }
 
-  function reschedule(watchObj) {
+  function reschedule(watchObj, token) {
     unschedule(watchObj.id)
-    if (disposed || !writes() || !needsTimer(watchObj)) return
+    if (!isTokenValid(token) || !needsTimer(watchObj)) return
+    const boundToken = token ?? leaseFence?.tryCapture() ?? null
+    if (leaseFence && !boundToken) return
     const fallback = watchObj.kind === 'watchdog' ? DEFAULT_WATCHDOG_INTERVAL_SEC : DEFAULT_WORK_INTERVAL_SEC
     const ms = Math.max(MIN_INTERNAL_INTERVAL_SEC, watchObj.intervalSec || fallback) * 1000
     const timer = setInterval(() => {
-      if (disposed || !writes()) {
+      if (!isTokenValid(boundToken)) {
         unschedule(watchObj.id)
         return
       }
-      void pollWatch(watchObj.id).catch(err => rt.warn?.('ds-bot: internal watch poll failed: %s', err))
+      void pollWatch(watchObj.id, { token: boundToken }).catch(err => rt.warn?.('ds-bot: internal watch poll failed: %s', err))
     }, ms)
     timer.unref?.()
     timers.set(watchObj.id, timer)
@@ -926,34 +1053,47 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
       clearRuntime(watchObj.id)
       return
     }
+    const token = tryCaptureToken()
     if (watchObj.kind === 'work' && (action === 'created' || action === 'updated')) {
-      baselineWorkWatch(watchObj)
+      if (token !== undefined && (!leaseFence || token)) baselineWorkWatch(watchObj, token)
     }
-    if (watchObj.enabled) reschedule(watchObj)
+    if (watchObj.enabled && watchObj.status === 'active') reschedule(watchObj, token)
     else unschedule(watchObj.id)
   }
 
-  function reconcile() {
+  function reconcile(token) {
     if (disposed) return
-    if (!writes()) {
-      for (const id of [...timers.keys()]) unschedule(id)
+    const activeToken = token ?? leaseFence?.tryCapture() ?? null
+    if (!writes() || (leaseFence && !activeToken)) {
+      for (const id of Array.from(timers.keys())) unschedule(id)
       return
     }
     seedBaselines()
     const activeIds = new Set()
     for (const w of router.listWatches({ isUser: true })) {
       if (!INTERNAL_WATCH_KINDS.has(w.kind)) continue
-      if (w.kind === 'work' && w.enabled) baselineWorkWatch(w)
+      if (w.kind === 'work' && w.enabled && w.status === 'active') baselineWorkWatch(w, activeToken)
       if (needsTimer(w)) {
         activeIds.add(w.id)
-        if (!timers.has(w.id)) reschedule(w)
+        if (!timers.has(w.id)) reschedule(w, activeToken)
       } else {
         unschedule(w.id)
       }
     }
-    for (const id of [...timers.keys()]) {
+    for (const id of Array.from(timers.keys())) {
       if (!activeIds.has(id)) unschedule(id)
     }
+  }
+
+  function reloadForLease(token) {
+    for (const id of Array.from(timers.keys())) unschedule(id)
+    knownChatSessions.clear()
+    knownRoomGoals.clear()
+    reconcile(token)
+  }
+
+  function stopForLostLease() {
+    for (const id of Array.from(timers.keys())) unschedule(id)
   }
 
   function dispose() {
@@ -976,6 +1116,8 @@ export function createInternalWatchRunner(rt, router, { onEvent } = {}) {
     pollWatch,
     onWatchChanged,
     reconcile,
+    reloadForLease,
+    stopForLostLease,
     dispose,
   }
 }

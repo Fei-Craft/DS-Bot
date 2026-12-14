@@ -540,6 +540,13 @@ function requestWithPinnedIp(resolved, {
   })
 }
 
+export const CROSS_ORIGIN_SAFE_HEADERS = Object.freeze(new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'user-agent',
+]))
+
 export async function fetchSafeProbe(initialUrl, {
   method = 'GET',
   headers = {},
@@ -564,6 +571,8 @@ export async function fetchSafeProbe(initialUrl, {
   let current = initialUrl
   let currentMethod = String(method || 'GET').toUpperCase()
   const initialOrigin = new URL(initialUrl).origin
+  let prevOrigin = initialOrigin
+  let crossedOrigin = false
   const deadline = AbortSignal.timeout(timeoutMs)
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
@@ -572,13 +581,18 @@ export async function fetchSafeProbe(initialUrl, {
       allowLoopbackHttp,
       signal: deadline,
     })
+    if (resolved.url.origin !== prevOrigin || resolved.url.origin !== initialOrigin) {
+      crossedOrigin = true
+    }
+    prevOrigin = resolved.url.origin
     const hopHeaders = {}
-    const crossOrigin = resolved.url.origin !== initialOrigin
     for (const [key, value] of Object.entries(headers)) {
       const lower = key.toLowerCase()
       if (lower === 'host') continue
-      // Never forward credentials across cross-origin redirects.
-      if (crossOrigin && (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization')) {
+      // On any cross-origin redirect (including multi-hop A -> B -> A), strip
+      // credentials and all non-allowlisted custom headers (e.g. X-API-Key, Cookie,
+      // Authorization, conditional validators) so nothing sensitive leaks cross-origin.
+      if (crossedOrigin && !CROSS_ORIGIN_SAFE_HEADERS.has(lower)) {
         continue
       }
       hopHeaders[key] = value

@@ -10,7 +10,19 @@
 //   - Runtime state (`<home>/events/runtime/<watchId>.json`) commits ONLY after `onEvent` succeeds.
 //   - 401/403 auth errors or consecutive failures pause the Watch (`status: 'error'`) instead of spinning.
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs'
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { within } from '../folders.js'
 import { writeJsonAtomic } from './router.js'
@@ -41,6 +53,10 @@ const DEFAULT_FOLDER_MAX_DEPTH = 6
 const MAX_FOLDER_DEPTH = 12
 const DEFAULT_FOLDER_MAX_FILES = 2_000
 const MAX_FOLDER_FILES = 10_000
+const DEFAULT_FOLDER_MAX_VISITED = 20_000
+const MAX_FOLDER_VISITED = 100_000
+const DEFAULT_FOLDER_MAX_WALK_MS = 2_000
+const MAX_FOLDER_WALK_MS = 15_000
 const DEFAULT_FOLDER_IGNORES = new Set(['.git', 'node_modules', '.DS_Store', '.svn', '.hg'])
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
@@ -233,7 +249,7 @@ function computeRateLimitBackoffMs(res, nowMs) {
   return 60_000
 }
 
-export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
+export function createProbeRunner(rt, router, { leaseFence, onEvent, onPauseAlert } = {}) {
   const dir = join(rt.home, 'events')
   const runtimeDir = join(dir, 'runtime')
 
@@ -252,20 +268,185 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
   }
 
   const writes = () => rt.readOnly?.() === undefined
+  const isTokenValid = (token) => {
+    if (disposed || !writes()) return false
+    if (leaseFence) return token ? leaseFence.isCurrent(token) : leaseFence.isWritable()
+    return true
+  }
+  const captureToken = (explicitToken) => {
+    if (explicitToken) {
+      leaseFence?.assertCurrent(explicitToken, 'probes')
+      if (!writes()) throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+      return explicitToken
+    }
+    if (leaseFence) return leaseFence.capture()
+    if (!writes()) throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+    return null
+  }
   const runtimePath = id => join(runtimeDir, `${String(id).replace(/[^a-zA-Z0-9_-]/g, '_')}.json`)
 
   function readRuntime(id) {
     return { ...defaultRuntimeState(), ...readJson(runtimePath(id), {}) }
   }
 
-  function saveRuntime(id, state) {
-    if (!writes()) return
+  function saveRuntime(id, state, token) {
+    if (!isTokenValid(token)) {
+      if (leaseFence && token) leaseFence.assertCurrent(token, `runtime:${id}`)
+      return
+    }
     mkdirSync(runtimeDir, { recursive: true })
-    writeJsonAtomic(rt, runtimePath(id), state)
+    writeJsonAtomic(rt, runtimePath(id), state, { leaseFence, token })
   }
 
   function clearRuntime(id) {
     try { unlinkSync(runtimePath(id)) } catch { /* ignore */ }
+  }
+
+  function originOf(rawUrl) {
+    try {
+      return new URL(String(rawUrl ?? '')).origin
+    } catch {
+      return ''
+    }
+  }
+
+  function officialGithubOrigin() {
+    return originOf(rt.config?.github?.api || 'https://api.github.com') || 'https://api.github.com'
+  }
+
+  function isGithubConnectorAuthorizedForBot(botId) {
+    if (!botId || rt.config?.github === false) return false
+    const gh = rt.state?.connectors?.github
+    if (!gh || typeof gh !== 'object') return false
+    const connected = Boolean(gh.connectedAt || gh.login || gh.account || gh.connected === true)
+    if (!connected) return false
+    const offFor = Array.isArray(gh.offFor) ? gh.offFor : []
+    return !offFor.includes(botId)
+  }
+
+  function isBotAuthorizedForSecret(botId, secretName, { kind, urlOrigin } = {}) {
+    if (!botId || !secretName) return false
+    if (rt.botOf?.(botId) === undefined) return false
+    if (typeof rt.canUseSecret === 'function' && rt.canUseSecret(secretName, botId)) {
+      return true
+    }
+    if (kind === 'github' && secretName === 'GITHUB_TOKEN' && urlOrigin === officialGithubOrigin()) {
+      return isGithubConnectorAuthorizedForBot(botId)
+    }
+    return false
+  }
+
+  // Enforced at save time (`validateConfig`): computes authoritative server-side
+  // `approvedOrigin` and `secretApprovedBy` and never trusts caller-supplied fields.
+  function authorizeSecretAtSave({ kind, secretName, urlOrigin, isUser, callerBotId }) {
+    if (!secretName) {
+      return { approvedOrigin: null, secretApprovedBy: null }
+    }
+    if (!urlOrigin) {
+      throw invalid('Cannot bind a secret to an invalid URL origin')
+    }
+    if (kind === 'http') {
+      if (!isUser) {
+        throw forbidden('Bots cannot attach authSecret to HTTP watches; ask the user to configure an authenticated HTTP watch')
+      }
+      return { approvedOrigin: urlOrigin, secretApprovedBy: 'user' }
+    }
+    if (kind === 'github') {
+      if (!isUser) {
+        const official = officialGithubOrigin()
+        if (urlOrigin !== official) {
+          throw forbidden(`Bots cannot send secrets to a custom GitHub apiBase (${urlOrigin}); only ${official} is allowed`)
+        }
+        if (!callerBotId || !isBotAuthorizedForSecret(callerBotId, secretName, { kind: 'github', urlOrigin })) {
+          throw forbidden(`You are not authorized to use secret "${secretName}" for GitHub watches`)
+        }
+        return { approvedOrigin: official, secretApprovedBy: callerBotId }
+      }
+      return { approvedOrigin: urlOrigin, secretApprovedBy: 'user' }
+    }
+    throw forbidden(`Secrets are not supported on "${kind}" watches`)
+  }
+
+  // Re-enforced BEFORE reading `rt.secretValue` on every poll and before re-enable.
+  function verifyWatchSecretAtRuntime(watchObj) {
+    const cfg = watchObj?.config ?? {}
+    const kind = watchObj?.kind
+    const secretName = kind === 'github' ? String(cfg.tokenSecret ?? '').trim() : (kind === 'http' ? String(cfg.authSecret ?? '').trim() : '')
+    if (!secretName) return { status: 'ok', secretName: '' }
+
+    if (rt.secretStoreStatus?.().locked === true) {
+      return { status: 'locked', secretName }
+    }
+
+    const urlOrigin = originOf(kind === 'github' ? cfg.apiBase : cfg.url)
+    if (!urlOrigin || typeof cfg.approvedOrigin !== 'string' || cfg.approvedOrigin === '' || cfg.approvedOrigin !== urlOrigin) {
+      return {
+        status: 'revoked',
+        secretName,
+        reason: `Secret "${secretName}" is not approved for origin "${urlOrigin || 'unknown'}"`,
+      }
+    }
+
+    const creator = watchObj.createdBy
+    if (creator !== 'user') {
+      if (kind === 'http') {
+        return {
+          status: 'revoked',
+          secretName,
+          reason: `Bot-created HTTP watch cannot use secret "${secretName}"`,
+        }
+      }
+      if (kind === 'github') {
+        const official = officialGithubOrigin()
+        if (urlOrigin !== official) {
+          return {
+            status: 'revoked',
+            secretName,
+            reason: `Bot-created GitHub watch cannot send secret "${secretName}" to custom origin "${urlOrigin}"`,
+          }
+        }
+        if (!isBotAuthorizedForSecret(creator, secretName, { kind: 'github', urlOrigin })) {
+          return {
+            status: 'revoked',
+            secretName,
+            reason: `Bot "${creator}" is no longer authorized to use secret "${secretName}"`,
+          }
+        }
+      }
+      if (cfg.secretApprovedBy && cfg.secretApprovedBy !== creator && cfg.secretApprovedBy !== 'user') {
+        return {
+          status: 'revoked',
+          secretName,
+          reason: `Secret approval metadata mismatch for watch "${watchObj.id}"`,
+        }
+      }
+    } else if (cfg.secretApprovedBy && cfg.secretApprovedBy !== 'user') {
+      return {
+        status: 'revoked',
+        secretName,
+        reason: `User watch secret approval metadata mismatch for watch "${watchObj.id}"`,
+      }
+    }
+
+    return { status: 'ok', secretName }
+  }
+
+  function verifyWatchEnable(watchObj, { isUser = true, callerBotId } = {}) {
+    if (!watchObj || (watchObj.kind !== 'github' && watchObj.kind !== 'http')) return
+    const check = verifyWatchSecretAtRuntime(watchObj)
+    if (check.status === 'revoked') {
+      throw forbidden(check.reason)
+    }
+    if (!isUser && check.secretName) {
+      const urlOrigin = originOf(watchObj.kind === 'github' ? watchObj.config?.apiBase : watchObj.config?.url)
+      authorizeSecretAtSave({
+        kind: watchObj.kind,
+        secretName: check.secretName,
+        urlOrigin,
+        isUser: false,
+        callerBotId,
+      })
+    }
   }
 
   function sanitizeHeaders(raw) {
@@ -322,6 +503,53 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
       absPath = resolve(base, trimmed)
     }
 
+    // Pre-stat security checks prevent existence-oracle probing of guarded data
+    // roots, private Bot folders, or out-of-workspace paths before touching disk.
+    const checkFolderPolicy = async (candidatePath, { preStat = false } = {}) => {
+      // 1. Block host data roots (`rt.home`, `rt.dshHome`, `DS_BOT_USER_DSH_HOME`) and their ancestors,
+      //    preserving the exact team-workspace-inside-data-root exception used by `folders.js`.
+      if (isGuardedDataPath(candidatePath)) {
+        throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
+      }
+      if (typeof rt.guarded === 'function' && (await rt.guarded(candidatePath))) {
+        throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
+      }
+
+      // 2. Enforce private Bot directory isolation.
+      const bots = valuesOf(rt.state?.bots)
+      for (const b of bots) {
+        if (!b?.private) continue
+        const privDirs = [b.workDir, ...(Array.isArray(b.extraDirs) ? b.extraDirs : [])].filter(Boolean)
+        for (const dirPath of privDirs) {
+          if (!pathsOverlap(candidatePath, dirPath)) continue
+          if (!isUser && callerBotId !== b.id) {
+            throw forbidden('Folder watch cannot access another private Bot directory')
+          }
+          if (isUser && !(target?.kind === 'bot' && target.botId === b.id)) {
+            throw forbidden('Cannot attach a private Bot directory watch to a shared or non-owner target')
+          }
+        }
+      }
+
+      // 3. When created by a Bot, constrain folder watches to that Bot's permitted working folders.
+      if (!isUser && callerBotId) {
+        const bot = rt.botOf?.(callerBotId)
+        const rawAllowed = [
+          rt.workDirOf?.({ botId: callerBotId }),
+          ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : []),
+        ].filter(Boolean)
+        const allowed = rawAllowed.map(realOrResolve)
+        const candidateReal = realOrResolve(candidatePath)
+        const ok = allowed.some(root => within(candidateReal, root))
+          || (preStat && rawAllowed.some(root => within(candidatePath, resolve(root))))
+        if (allowed.length > 0 && !ok) {
+          throw forbidden('Bots can only watch folders inside their own working directory or extra directories')
+        }
+      }
+    }
+
+    await checkFolderPolicy(absPath, { preStat: true })
+
     let st
     try {
       st = statSync(absPath)
@@ -337,42 +565,8 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
       throw invalid(`Folder watch path cannot be resolved: ${trimmed}`)
     }
 
-    // 1. Block host data roots (`rt.home`, `rt.dshHome`, `DS_BOT_USER_DSH_HOME`) and their ancestors,
-    //    preserving the exact team-workspace-inside-data-root exception used by `folders.js`.
-    if (isGuardedDataPath(realPath) || isGuardedDataPath(resolve(absPath))) {
-      throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
-    }
-    if (typeof rt.guarded === 'function' && (await rt.guarded(realPath))) {
-      throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
-    }
-
-    // 2. Enforce private Bot directory isolation.
-    const bots = valuesOf(rt.state?.bots)
-    for (const b of bots) {
-      if (!b?.private) continue
-      const privDirs = [b.workDir, ...(Array.isArray(b.extraDirs) ? b.extraDirs : [])].filter(Boolean)
-      for (const dirPath of privDirs) {
-        if (!pathsOverlap(realPath, dirPath) && !pathsOverlap(absPath, dirPath)) continue
-        if (!isUser && callerBotId !== b.id) {
-          throw forbidden('Folder watch cannot access another private Bot directory')
-        }
-        if (isUser && !(target?.kind === 'bot' && target.botId === b.id)) {
-          throw forbidden('Cannot attach a private Bot directory watch to a shared or non-owner target')
-        }
-      }
-    }
-
-    // 3. When created by a Bot, constrain folder watches to that Bot's permitted working folders.
-    if (!isUser && callerBotId) {
-      const bot = rt.botOf?.(callerBotId)
-      const allowed = [
-        rt.workDirOf?.({ botId: callerBotId }),
-        ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : []),
-      ].filter(Boolean).map(realOrResolve)
-      if (allowed.length > 0 && !allowed.some(root => within(realPath, root))) {
-        throw forbidden('Bots can only watch folders inside their own working directory or extra directories')
-      }
-    }
+    // Re-check policy strictly on the resolved realpath to defeat symlinks pointing outside allowed roots.
+    await checkFolderPolicy(realPath, { preStat: false })
 
     return realPath
   }
@@ -417,9 +611,19 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
       } catch (error) {
         if (error?.code === 'bot/invalid') throw error
       }
-      const tokenSecret = cfg.tokenSecret === null || cfg.tokenSecret === ''
-        ? ''
-        : String(cfg.tokenSecret ?? 'GITHUB_TOKEN').trim().slice(0, 80)
+      // Never default tokenSecret to 'GITHUB_TOKEN': public repos poll unauthenticated
+      // unless a secret is explicitly requested and authorized for the caller + origin.
+      const tokenSecret = typeof cfg.tokenSecret === 'string' && cfg.tokenSecret.trim() !== ''
+        ? cfg.tokenSecret.trim().slice(0, 80)
+        : ''
+      if (tokenSecret !== '') await rt.loadSecrets?.()
+      const { approvedOrigin, secretApprovedBy } = authorizeSecretAtSave({
+        kind: 'github',
+        secretName: tokenSecret,
+        urlOrigin: originOf(rawBase),
+        isUser: ctx.isUser !== false,
+        callerBotId: ctx.callerBotId,
+      })
       const ignoreActors = Array.isArray(cfg.ignoreActors)
         ? [...new Set(cfg.ignoreActors.map(a => String(a ?? '').trim().toLowerCase()).filter(Boolean))].slice(0, 50)
         : []
@@ -432,6 +636,7 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
           prNumbers,
           maxPrs,
           tokenSecret,
+          ...(approvedOrigin ? { approvedOrigin, secretApprovedBy } : {}),
           ignoreActors,
           ignoreSelf: cfg.ignoreSelf !== false,
           includeCommitStatus: cfg.includeCommitStatus !== false,
@@ -466,6 +671,14 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
       const authSecret = typeof cfg.authSecret === 'string' && cfg.authSecret.trim() !== ''
         ? cfg.authSecret.trim().slice(0, 80)
         : ''
+      if (authSecret !== '') await rt.loadSecrets?.()
+      const { approvedOrigin, secretApprovedBy } = authorizeSecretAtSave({
+        kind: 'http',
+        secretName: authSecret,
+        urlOrigin: originOf(url),
+        isUser: ctx.isUser !== false,
+        callerBotId: ctx.callerBotId,
+      })
       const rawMaxBytes = Number(cfg.maxBodyBytes ?? eventsCfg().maxHttpBodyBytes ?? DEFAULT_MAX_BODY_BYTES)
       const maxBodyBytes = Math.max(1024, Math.min(MAX_ALLOWED_BODY_BYTES, Number.isFinite(rawMaxBytes) ? Math.round(rawMaxBytes) : DEFAULT_MAX_BODY_BYTES))
       return {
@@ -477,6 +690,7 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
           expectedStatus,
           headers,
           authSecret,
+          ...(approvedOrigin ? { approvedOrigin, secretApprovedBy } : {}),
           maxBodyBytes,
         },
         intervalSec: clampInterval(ctx.intervalSec, DEFAULT_INTERVALS.http),
@@ -495,6 +709,14 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
       const maxDepth = Math.max(1, Math.min(MAX_FOLDER_DEPTH, Number.isFinite(rawDepth) ? Math.round(rawDepth) : DEFAULT_FOLDER_MAX_DEPTH))
       const rawFiles = Number(cfg.maxFiles ?? DEFAULT_FOLDER_MAX_FILES)
       const maxFiles = Math.max(10, Math.min(MAX_FOLDER_FILES, Number.isFinite(rawFiles) ? Math.round(rawFiles) : DEFAULT_FOLDER_MAX_FILES))
+      const rawVisited = cfg.maxVisitedEntries !== undefined ? Number(cfg.maxVisitedEntries) : undefined
+      const maxVisitedEntries = rawVisited !== undefined && Number.isFinite(rawVisited)
+        ? Math.max(10, Math.min(MAX_FOLDER_VISITED, Math.round(rawVisited)))
+        : undefined
+      const rawWalkMs = cfg.maxWalkMs !== undefined ? Number(cfg.maxWalkMs) : undefined
+      const maxWalkMs = rawWalkMs !== undefined && Number.isFinite(rawWalkMs)
+        ? Math.max(50, Math.min(MAX_FOLDER_WALK_MS, Math.round(rawWalkMs)))
+        : undefined
       return {
         config: {
           ...(cfg.fastPath ? { fastPath: cfg.fastPath } : {}),
@@ -503,6 +725,8 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
           ignore,
           maxDepth,
           maxFiles,
+          ...(maxVisitedEntries !== undefined ? { maxVisitedEntries } : {}),
+          ...(maxWalkMs !== undefined ? { maxWalkMs } : {}),
         },
         intervalSec: clampInterval(ctx.intervalSec, DEFAULT_INTERVALS.folder),
       }
@@ -620,17 +844,21 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
     if (Number.isFinite(rtState.backoffUntilMs) && rtState.backoffUntilMs > nowMs) {
       return { events: [], changed: false, rateLimited: true }
     }
-    await rt.loadSecrets?.()
-    if (cfg.tokenSecret && rt.secretStoreStatus?.().locked === true) {
-      return { events: [], changed: false, skippedLocked: true }
-    }
     let token = ''
     if (cfg.tokenSecret) {
+      await rt.loadSecrets?.()
+      const authCheck = verifyWatchSecretAtRuntime(watchObj)
+      if (authCheck.status === 'locked') {
+        return { events: [], changed: false, skippedLocked: true }
+      }
+      if (authCheck.status === 'revoked') {
+        throw Object.assign(new Error(authCheck.reason), { authRevoked: true })
+      }
       token = String(rt.secretValue?.(cfg.tokenSecret) ?? '')
-      if (token === '' && cfg.tokenSecret === 'GITHUB_TOKEN') {
+      if (token === '' && cfg.tokenSecret === 'GITHUB_TOKEN' && watchObj.createdBy === 'user') {
         token = String(eventsCfg().githubToken ?? '')
       }
-      if (token === '' && cfg.tokenSecret !== 'GITHUB_TOKEN') {
+      if (token === '') {
         throw Object.assign(new Error(`Secret "${cfg.tokenSecret}" is not configured`), { authFailed: true })
       }
     }
@@ -1004,8 +1232,12 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
     const headers = { 'User-Agent': 'ds-bot', ...cfg.headers }
     if (cfg.authSecret) {
       await rt.loadSecrets?.()
-      if (rt.secretStoreStatus?.().locked === true) {
+      const authCheck = verifyWatchSecretAtRuntime(watchObj)
+      if (authCheck.status === 'locked') {
         return { events: [], changed: false, skippedLocked: true }
+      }
+      if (authCheck.status === 'revoked') {
+        throw Object.assign(new Error(authCheck.reason), { authRevoked: true })
       }
       const secretVal = String(rt.secretValue?.(cfg.authSecret) ?? '')
       if (secretVal === '') {
@@ -1180,62 +1412,149 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
     return { events: emitted, changed: emitted.length > 0 }
   }
 
-  // --- Local Folder Snapshot Watch (strict path + symlink escape fence) ---
+  // --- Local Folder Snapshot Watch (strict path + symlink TOCTOU + budget fences) ---
 
-  function walkFolderSafe(rootReal, cfg) {
+  function walkFolderSafe(rootReal, cfg = {}) {
     const extSet = Array.isArray(cfg.extensions) && cfg.extensions.length > 0 ? new Set(cfg.extensions) : null
     const ignores = new Set([...DEFAULT_FOLDER_IGNORES, ...(cfg.ignore ?? [])])
     const maxDepth = cfg.maxDepth ?? DEFAULT_FOLDER_MAX_DEPTH
     const maxFiles = cfg.maxFiles ?? DEFAULT_FOLDER_MAX_FILES
-    const snapshot = {}
-    let count = 0
+    const rawVisited = Number(cfg.maxVisitedEntries ?? eventsCfg().maxFolderVisitedEntries ?? DEFAULT_FOLDER_MAX_VISITED)
+    const maxVisited = Math.max(10, Math.min(MAX_FOLDER_VISITED, Number.isFinite(rawVisited) ? Math.round(rawVisited) : DEFAULT_FOLDER_MAX_VISITED))
+    const rawWalkMs = Number(cfg.maxWalkMs ?? eventsCfg().maxFolderWalkMs ?? DEFAULT_FOLDER_MAX_WALK_MS)
+    const maxWalkMs = Math.max(50, Math.min(MAX_FOLDER_WALK_MS, Number.isFinite(rawWalkMs) ? Math.round(rawWalkMs) : DEFAULT_FOLDER_MAX_WALK_MS))
 
-    function visit(dirPath, depth) {
-      if (depth > maxDepth || count >= maxFiles) return
+    const now = typeof cfg.now === 'function' ? cfg.now : () => Date.now()
+    const startedAt = now()
+    const snapshot = {}
+    const visitedDirs = new Set()
+    let count = 0
+    let visitedEntries = 0
+    let truncated = false
+    let truncatedReason = null
+
+    const canNoFollowDir = fsConstants.O_NOFOLLOW !== undefined && fsConstants.O_DIRECTORY !== undefined
+
+    function verifyRealDir(dirPath, expectedParentReal, entryName) {
+      let lst
+      try { lst = lstatSync(dirPath) } catch { return null }
+      if (lst.isSymbolicLink() || !lst.isDirectory()) return null
+      if (canNoFollowDir) {
+        let fd = -1
+        try {
+          fd = openSync(dirPath, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+          const fst = fstatSync(fd)
+          if (!fst.isDirectory() || fst.dev !== lst.dev || fst.ino !== lst.ino) return null
+        } catch {
+          return null
+        } finally {
+          if (fd >= 0) {
+            try { closeSync(fd) } catch { /* ignore */ }
+          }
+        }
+      }
+      let real
+      try { real = realpathSync(dirPath) } catch { return null }
+      if (!within(real, rootReal) || isGuardedDataPath(real)) return null
+      if (expectedParentReal !== null && real !== resolve(expectedParentReal, entryName)) return null
+      return { real, key: `${lst.dev}:${lst.ino}` }
+    }
+
+    function visit(dirReal, depth) {
+      if (depth > maxDepth) return
+      if (count >= maxFiles) {
+        truncated = true
+        truncatedReason ??= 'max_files'
+        return
+      }
+      if (visitedEntries >= maxVisited) {
+        truncated = true
+        truncatedReason ??= 'max_visited'
+        return
+      }
+      if (now() - startedAt >= maxWalkMs) {
+        truncated = true
+        truncatedReason ??= 'max_walk_ms'
+        return
+      }
+
+      const dirInfo = verifyRealDir(dirReal, null, null)
+      if (!dirInfo || dirInfo.real !== dirReal) return
+      if (visitedDirs.has(dirInfo.key)) return
+      visitedDirs.add(dirInfo.key)
+
       let entries
       try {
-        entries = readdirSync(dirPath, { withFileTypes: true })
+        entries = readdirSync(dirReal, { withFileTypes: true })
       } catch {
         return
       }
+      // Post-readdir realpath check closes symlink-swap TOCTOU windows.
+      try {
+        const afterReal = realpathSync(dirReal)
+        if (afterReal !== dirReal || !within(afterReal, rootReal) || isGuardedDataPath(afterReal)) return
+      } catch {
+        return
+      }
+
       for (const entry of entries) {
-        if (count >= maxFiles) break
+        visitedEntries += 1
+        if (visitedEntries > maxVisited) {
+          truncated = true
+          truncatedReason ??= 'max_visited'
+          break
+        }
+        if ((typeof cfg.now === 'function' || (visitedEntries & 63) === 0) && now() - startedAt >= maxWalkMs) {
+          truncated = true
+          truncatedReason ??= 'max_walk_ms'
+          break
+        }
+        if (count >= maxFiles) {
+          truncated = true
+          truncatedReason ??= 'max_files'
+          break
+        }
         if (ignores.has(entry.name)) continue
-        const full = join(dirPath, entry.name)
+        // Never follow ANY symbolic link (file or directory) during folder walks.
+        if (entry.isSymbolicLink()) continue
+
+        const full = join(dirReal, entry.name)
         let lst
         try {
           lst = lstatSync(full)
         } catch {
           continue
         }
-        // Never follow symlinks to directories or symlinks escaping the watched root / hitting guarded data.
-        if (lst.isSymbolicLink()) {
-          let targetReal
-          try { targetReal = realpathSync(full) } catch { continue }
-          if (!within(targetReal, rootReal) || isGuardedDataPath(targetReal)) continue
-          let targetStat
-          try { targetStat = statSync(targetReal) } catch { continue }
-          if (targetStat.isDirectory()) continue
-          const rel = relative(rootReal, full).replace(/\\/g, '/')
-          if (extSet && !extSet.has(extOf(entry.name))) continue
-          snapshot[rel] = { size: targetStat.size, mtimeMs: Math.round(targetStat.mtimeMs) }
-          count += 1
-          continue
-        }
+        if (lst.isSymbolicLink()) continue
+
         if (lst.isDirectory()) {
-          visit(full, depth + 1)
+          const child = verifyRealDir(full, dirReal, entry.name)
+          if (!child) continue
+          visit(child.real, depth + 1)
           continue
         }
         if (!lst.isFile()) continue
         if (extSet && !extSet.has(extOf(entry.name))) continue
-        const rel = relative(rootReal, full).replace(/\\/g, '/')
+
+        let fileReal
+        try { fileReal = realpathSync(full) } catch { continue }
+        if (fileReal !== resolve(dirReal, entry.name) || !within(fileReal, rootReal) || isGuardedDataPath(fileReal)) {
+          continue
+        }
+        const rel = relative(rootReal, fileReal).replace(/\\/g, '/')
         snapshot[rel] = { size: lst.size, mtimeMs: Math.round(lst.mtimeMs) }
         count += 1
       }
     }
 
     visit(rootReal, 0)
-    return snapshot
+    return {
+      snapshot,
+      truncated,
+      truncatedReason,
+      visitedEntries,
+      elapsedMs: Date.now() - startedAt,
+    }
   }
 
   function extOf(name) {
@@ -1249,10 +1568,19 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
     const callerBotId = isUser ? undefined : watchObj.createdBy
     // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots.
     const realRoot = await assertSafeFolderPath(cfg.path, { isUser, callerBotId, target: watchObj.target })
-    const current = walkFolderSafe(realRoot, cfg)
+    const walk = walkFolderSafe(realRoot, cfg)
+    const current = walk.snapshot
     const prev = rtState.folderSnapshot
 
-    rtState.folderSnapshot = current
+    rtState.folderSnapshot = walk.truncatedReason === 'max_walk_ms' && prev && typeof prev === 'object'
+      ? { ...prev, ...current }
+      : current
+    rtState.lastWalkStats = {
+      visitedEntries: walk.visitedEntries,
+      elapsedMs: walk.elapsedMs,
+      truncated: walk.truncated,
+      truncatedReason: walk.truncatedReason,
+    }
     if (!rtState.baselined || !prev || typeof prev !== 'object') {
       rtState.baselined = true
       return { events: [], changed: false }
@@ -1268,9 +1596,11 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
         modified.push(rel)
       }
     }
-    for (const rel of Object.keys(prev)) {
-      if (!Object.prototype.hasOwnProperty.call(current, rel)) {
-        deleted.push(rel)
+    if (walk.truncatedReason !== 'max_walk_ms') {
+      for (const rel of Object.keys(prev)) {
+        if (!Object.prototype.hasOwnProperty.call(current, rel)) {
+          deleted.push(rel)
+        }
       }
     }
 
@@ -1426,12 +1756,16 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
 
   // --- Polling execution + scheduling (lock-holding host only) ---
 
-  async function pollWatch(id, { nowMs = Date.now(), manual = false } = {}) {
-    if (!writes()) throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+  async function pollWatch(id, { nowMs = Date.now(), manual = false, token: explicitToken } = {}) {
+    const token = captureToken(explicitToken)
     const watchObj = router.getWatch(id)
     if (!watchObj || !EXTERNAL_WATCH_KINDS.has(watchObj.kind)) {
       throw invalid(`Unknown external watch "${id}"`)
     }
+    if (!watchObj.enabled || watchObj.status !== 'active') {
+      return { ok: true, skipped: 'inactive', emitted: 0, watch: watchObj }
+    }
+    const startVersion = watchObj.version
     if (running.has(id)) return { ok: true, skipped: 'in_flight', emitted: 0, watch: watchObj }
     running.add(id)
     const rtState = readRuntime(id)
@@ -1445,19 +1779,43 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
       else if (watchObj.kind === 'mail') result = await probeMail(watchObj, rtState)
       else throw invalid(`Unsupported external watch kind: ${watchObj.kind}`)
 
+      // Fence in-flight poll completion against lock takeover or watch disable/delete/edit.
+      if (!isTokenValid(token)) {
+        return { ok: false, skipped: 'stale_lease', emitted: 0 }
+      }
+      if (!router.isWatchCurrent(id, startVersion)) {
+        return { ok: true, skipped: 'stale_watch', emitted: 0, watch: router.getWatch(id) }
+      }
+
       // Commit-after-intake: deliver every emitted event BEFORE persisting cursor/runtime state.
       let deliveredCount = 0
       for (const ev of result.events) {
-        await onEvent?.(ev, watchObj, { nowMs })
+        if (!isTokenValid(token)) {
+          return { ok: false, skipped: 'stale_lease', emitted: deliveredCount }
+        }
+        if (!router.isWatchCurrent(id, startVersion)) break
+        const intakeRes = await onEvent?.(ev, watchObj, { nowMs, expectedVersion: startVersion, token })
+        if (intakeRes?.skipped || intakeRes?.outcomes?.every(o => o.outcome === 'skipped_stale_watch')) {
+          break
+        }
         deliveredCount += 1
+      }
+
+      if (!isTokenValid(token)) {
+        return { ok: false, skipped: 'stale_lease', emitted: deliveredCount }
+      }
+      const afterWatch = router.getWatch(id)
+      const completedOneShot = Boolean(afterWatch && watchObj.persistent === false && afterWatch.status === 'completed' && deliveredCount > 0)
+      if (!afterWatch || (afterWatch.version !== startVersion && !completedOneShot)) {
+        return { ok: true, skipped: 'stale_watch', emitted: deliveredCount, watch: afterWatch }
       }
 
       rtState.lastOkAt = nowMs
       rtState.errorCount = 0
       rtState.lastError = null
       if (!result.rateLimited) rtState.backoffUntilMs = 0
-      saveRuntime(id, rtState)
-      router.recordWatchCheck(id, { nowMs, lastError: null })
+      saveRuntime(id, rtState, token)
+      router.recordWatchCheck(id, { nowMs, lastError: null, expectedVersion: afterWatch.version, token })
       return {
         ok: true,
         emitted: deliveredCount,
@@ -1467,33 +1825,48 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
         watch: router.getWatch(id),
       }
     } catch (error) {
+      if (error?.code === 'ELOCKLOST' || error?.code === 'bot/read-only' || !isTokenValid(token)) {
+        return { ok: false, skipped: 'stale_lease', emitted: 0 }
+      }
+      const liveWatch = router.getWatch(id)
+      if (!liveWatch || liveWatch.version !== startVersion) {
+        return { ok: true, skipped: 'stale_watch', emitted: 0, watch: liveWatch }
+      }
       const msg = String(rt.redactSecrets?.(error?.message ?? String(error)) ?? error?.message ?? error).slice(0, 300)
       rtState.lastError = msg
+      if (error?.authRevoked === true) {
+        rtState.pausedReason = `Authorization revoked: ${msg}`
+        saveRuntime(id, rtState, token)
+        router.pauseWatch(id, 'auth_revoked', { status: 'paused', lastError: msg, nowMs, token })
+        unschedule(id)
+        await onPauseAlert?.(router.getWatch(id) ?? watchObj, rtState.pausedReason)
+        return { ok: false, error: msg, paused: true, pauseReason: 'auth_revoked', emitted: 0, watch: router.getWatch(id) }
+      }
       if (error?.rateLimited === true) {
         rtState.backoffUntilMs = nowMs + (error.backoffMs ?? 60_000)
-        saveRuntime(id, rtState)
-        router.recordWatchCheck(id, { nowMs, lastError: msg })
+        saveRuntime(id, rtState, token)
+        router.recordWatchCheck(id, { nowMs, lastError: msg, expectedVersion: startVersion, token })
         return { ok: false, error: msg, rateLimited: true, emitted: 0, watch: router.getWatch(id) }
       }
       rtState.errorCount = (rtState.errorCount ?? 0) + 1
       if (error?.authFailed === true) {
         rtState.pausedReason = `Authentication failed: ${msg}`
-        saveRuntime(id, rtState)
-        router.pauseWatch(id, 'auth_failed', { status: 'error', lastError: msg, nowMs })
+        saveRuntime(id, rtState, token)
+        router.pauseWatch(id, 'auth_failed', { status: 'error', lastError: msg, nowMs, token })
         unschedule(id)
         await onPauseAlert?.(router.getWatch(id) ?? watchObj, rtState.pausedReason)
         return { ok: false, error: msg, paused: true, emitted: 0, watch: router.getWatch(id) }
       }
       if (rtState.errorCount >= MAX_CONSECUTIVE_ERRORS) {
         rtState.pausedReason = `Paused after ${rtState.errorCount} consecutive errors: ${msg}`
-        saveRuntime(id, rtState)
-        router.pauseWatch(id, 'consecutive_errors', { status: 'error', lastError: msg, nowMs })
+        saveRuntime(id, rtState, token)
+        router.pauseWatch(id, 'consecutive_errors', { status: 'error', lastError: msg, nowMs, token })
         unschedule(id)
         await onPauseAlert?.(router.getWatch(id) ?? watchObj, rtState.pausedReason)
         return { ok: false, error: msg, paused: true, emitted: 0, watch: router.getWatch(id) }
       }
-      saveRuntime(id, rtState)
-      router.recordWatchCheck(id, { nowMs, lastError: msg })
+      saveRuntime(id, rtState, token)
+      router.recordWatchCheck(id, { nowMs, lastError: msg, expectedVersion: startVersion, token })
       if (!manual) rt.warn?.('ds-bot: external watch %s (%s) error: %s', watchObj.name, watchObj.id, msg)
       return { ok: false, error: msg, emitted: 0, watch: router.getWatch(id) }
     } finally {
@@ -1509,16 +1882,18 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
     }
   }
 
-  function reschedule(watchObj) {
+  function reschedule(watchObj, token) {
     unschedule(watchObj.id)
-    if (disposed || !watchObj.enabled || !writes() || !EXTERNAL_WATCH_KINDS.has(watchObj.kind)) return
+    if (!isTokenValid(token) || !watchObj.enabled || watchObj.status !== 'active' || !EXTERNAL_WATCH_KINDS.has(watchObj.kind)) return
+    const boundToken = token ?? leaseFence?.tryCapture() ?? null
+    if (leaseFence && !boundToken) return
     const ms = Math.max(MIN_INTERVAL_SEC, watchObj.intervalSec || DEFAULT_INTERVALS[watchObj.kind] || 60) * 1000
     const timer = setInterval(() => {
-      if (disposed || !writes()) {
+      if (!isTokenValid(boundToken)) {
         unschedule(watchObj.id)
         return
       }
-      void pollWatch(watchObj.id).catch(err => rt.warn?.('ds-bot: watch poll crashed: %s', err))
+      void pollWatch(watchObj.id, { token: boundToken }).catch(err => rt.warn?.('ds-bot: watch poll crashed: %s', err))
     }, ms)
     timer.unref?.()
     timers.set(watchObj.id, timer)
@@ -1526,13 +1901,15 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
 
   function onWatchResume(watchObj) {
     if (!watchObj || !EXTERNAL_WATCH_KINDS.has(watchObj.kind)) return
+    const token = leaseFence ? leaseFence.tryCapture() : null
+    if (leaseFence && !token) return
     const rtState = readRuntime(watchObj.id)
     rtState.errorCount = 0
     rtState.lastError = null
     rtState.pausedReason = null
     rtState.backoffUntilMs = 0
-    saveRuntime(watchObj.id, rtState)
-    reschedule(watchObj)
+    saveRuntime(watchObj.id, rtState, token)
+    reschedule(watchObj, token)
   }
 
   function onWatchChanged(watchObj, action) {
@@ -1546,29 +1923,39 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
       clearRuntime(watchObj.id)
       return
     }
-    if (watchObj.enabled) reschedule(watchObj)
+    if (watchObj.enabled && watchObj.status === 'active') reschedule(watchObj)
     else unschedule(watchObj.id)
   }
 
-  function reconcile() {
+  function reconcile(token) {
     if (disposed) return
-    if (!writes()) {
-      for (const id of [...timers.keys()]) unschedule(id)
+    const activeToken = token ?? leaseFence?.tryCapture() ?? null
+    if (!writes() || (leaseFence && !activeToken)) {
+      for (const id of Array.from(timers.keys())) unschedule(id)
       return
     }
     const activeIds = new Set()
     for (const w of router.listWatches({ isUser: true })) {
       if (!EXTERNAL_WATCH_KINDS.has(w.kind)) continue
-      if (w.enabled) {
+      if (w.enabled && w.status === 'active') {
         activeIds.add(w.id)
-        if (!timers.has(w.id)) reschedule(w)
+        if (!timers.has(w.id)) reschedule(w, activeToken)
       } else {
         unschedule(w.id)
       }
     }
-    for (const id of [...timers.keys()]) {
+    for (const id of Array.from(timers.keys())) {
       if (!activeIds.has(id)) unschedule(id)
     }
+  }
+
+  function reloadForLease(token) {
+    for (const id of Array.from(timers.keys())) unschedule(id)
+    reconcile(token)
+  }
+
+  function stopForLostLease() {
+    for (const id of Array.from(timers.keys())) unschedule(id)
   }
 
   function dispose() {
@@ -1584,7 +1971,10 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
 
   return {
     validateConfig,
+    verifyWatchEnable,
+    verifyWatchSecretAtRuntime,
     assertSafeFolderPath,
+    walkFolderSafe,
     readRuntime,
     clearRuntime,
     getProbe,
@@ -1596,6 +1986,8 @@ export function createProbeRunner(rt, router, { onEvent, onPauseAlert } = {}) {
     onWatchResume,
     onWatchChanged,
     reconcile,
+    reloadForLease,
+    stopForLostLease,
     dispose,
   }
 }

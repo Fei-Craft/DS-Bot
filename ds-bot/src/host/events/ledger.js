@@ -4,11 +4,26 @@
 // - Atomic in-flight deduplication prevents concurrent identical pushes/polls from
 //   double-persisting or double-waking targets.
 import { randomBytes } from 'node:crypto'
-import { normalizeTrust } from './envelope.js'
+import { normalizeCausalChain, normalizeSourceScope, normalizeTrust } from './envelope.js'
 
 const DEDUPE_CACHE_MAX = 4_000
+const COMPLETED_DELIVERY_CACHE_MAX = 8_000
 const DEFAULT_LIST_LIMIT = 50
 const MAX_LIST_LIMIT = 200
+
+export const TERMINAL_DECISION_OUTCOMES = new Set([
+  'delivered',
+  'context_queued',
+  'notified',
+  'failed_dlq',
+  'paused_rate_limit',
+  'dropped_quiet_hours',
+  'denied_source_scope',
+  'skipped_stale_watch',
+  'blocked_causal_loop',
+  'dry_run',
+  'no_match',
+])
 
 export function monthKey(ms = Date.now()) {
   const d = new Date(ms)
@@ -39,6 +54,7 @@ const newEventId = () => `ev_${randomBytes(6).toString('hex')}`
 export function createEventLedger(rt) {
   const dedupeCache = new Map()
   const inFlightDedupe = new Map()
+  const completedDeliveryCache = new Set()
 
   const rememberDedupe = (cacheKey, eventId) => {
     dedupeCache.delete(cacheKey)
@@ -46,6 +62,20 @@ export function createEventLedger(rt) {
     while (dedupeCache.size > DEDUPE_CACHE_MAX) {
       dedupeCache.delete(dedupeCache.keys().next().value)
     }
+  }
+
+  const rememberCompletedDelivery = (key) => {
+    if (typeof key !== 'string' || key === '') return
+    completedDeliveryCache.delete(key)
+    completedDeliveryCache.add(key)
+    while (completedDeliveryCache.size > COMPLETED_DELIVERY_CACHE_MAX) {
+      completedDeliveryCache.delete(completedDeliveryCache.values().next().value)
+    }
+  }
+
+  const resetCaches = () => {
+    dedupeCache.clear()
+    completedDeliveryCache.clear()
   }
 
   function findDedupeEventId(dedupeKey, { privateBotId, nowMs = Date.now() } = {}) {
@@ -72,15 +102,17 @@ export function createEventLedger(rt) {
       return await fn()
     }
     const cacheKey = `${privateBotId ?? 'shared'}\u0000${dedupeKey}`
-    const existing = findDedupeEventId(dedupeKey, { privateBotId, nowMs })
-    if (existing !== undefined) {
-      return { deduplicated: true, eventId: existing }
-    }
+    // Check in-flight first so concurrent callers wait for the winner's full
+    // record + route + decision cycle rather than peeking at `dedupeCache` mid-flight.
     const pending = inFlightDedupe.get(cacheKey)
     if (pending !== undefined) {
       const winner = await pending
-      if (winner?.eventId) return { deduplicated: true, eventId: winner.eventId }
+      if (winner?.eventId) return { deduplicated: true, inFlightDeduplicated: true, eventId: winner.eventId }
       return await withDedupeGuard(dedupeKey, { privateBotId, nowMs }, fn)
+    }
+    const existing = findDedupeEventId(dedupeKey, { privateBotId, nowMs })
+    if (existing !== undefined) {
+      return { deduplicated: true, inFlightDeduplicated: false, eventId: existing }
     }
     let resolvePending
     const promise = new Promise((resolve) => { resolvePending = resolve })
@@ -106,6 +138,8 @@ export function createEventLedger(rt) {
     const trust = normalizeTrust(input.trust, sourceKind)
     const title = String(input.title ?? input.summary ?? input.eventType ?? 'event').slice(0, 240)
     const summary = String(input.summary ?? title).slice(0, 500)
+    const sourceScope = normalizeSourceScope(input.sourceScope)
+    const causalChain = normalizeCausalChain(input.causalChain)
     const record = {
       recordKind: 'event',
       seq,
@@ -128,11 +162,14 @@ export function createEventLedger(rt) {
       summary,
       body: String(input.body ?? ''),
       target: input.target ?? null,
+      ...(sourceScope ? { sourceScope } : {}),
+      ...(causalChain ? { causalChain } : {}),
       ...(typeof input.dedupeKey === 'string' && input.dedupeKey !== '' ? { dedupeKey: input.dedupeKey } : {}),
       ...(input.meta !== undefined ? { meta: input.meta } : {}),
       ...(input.payload !== undefined ? { payload: input.payload } : {}),
       ...(privateBotId ? { privateBotId } : {}),
       ...(input.dryRun === true ? { dryRun: true } : {}),
+      ...(input.auditOnly === true ? { auditOnly: true } : {}),
     }
     rt.ledger.append(book, record)
     await rt.ledger.written?.(book)
@@ -144,11 +181,15 @@ export function createEventLedger(rt) {
 
   async function recordDecision(decision, { privateBotId, nowMs = Date.now() } = {}) {
     const book = eventBookName({ privateBotId, nowMs })
+    const deliveryKey = typeof decision.deliveryKey === 'string' && decision.deliveryKey !== ''
+      ? decision.deliveryKey
+      : undefined
     const record = {
       recordKind: 'decision',
       seq: rt.ledger.lastSeq(book) + 1,
       time: nowMs,
       eventId: String(decision.eventId),
+      ...(deliveryKey ? { deliveryKey } : {}),
       ...(decision.watchId ? { watchId: String(decision.watchId) } : {}),
       ...(decision.subId ? { subId: String(decision.subId) } : {}),
       outcome: String(decision.outcome),
@@ -159,7 +200,95 @@ export function createEventLedger(rt) {
     }
     rt.ledger.append(book, record)
     await rt.ledger.written?.(book)
+    if (deliveryKey && TERMINAL_DECISION_OUTCOMES.has(record.outcome)) {
+      rememberCompletedDelivery(`${privateBotId ?? 'shared'}\u0000${deliveryKey}`)
+    }
     return record
+  }
+
+  function decisionTargetKey(target) {
+    if (!target || typeof target !== 'object') return 'user'
+    return target.kind === 'room' ? `room:${target.roomId}` : `bot:${target.botId}`
+  }
+
+  function hasTerminalDecision(deliveryKey, { eventId, watchId, targetKey, privateBotId, nowMs = Date.now() } = {}) {
+    const cacheKey = deliveryKey ? `${privateBotId ?? 'shared'}\u0000${deliveryKey}` : ''
+    if (cacheKey && completedDeliveryCache.has(cacheKey)) return true
+    const books = []
+    if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
+    books.push(...booksToScan({ nowMs }))
+    const seenBooks = new Set()
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      const records = rt.ledger.records(book)
+      for (let i = records.length - 1; i >= 0; i -= 1) {
+        const rec = records[i]
+        if (rec?.recordKind !== 'decision' || !TERMINAL_DECISION_OUTCOMES.has(rec.outcome)) continue
+        if (deliveryKey && rec.deliveryKey === deliveryKey) {
+          rememberCompletedDelivery(cacheKey)
+          return true
+        }
+        if (eventId && rec.eventId === eventId) {
+          const recWatchId = rec.watchId ?? rec.subId ?? null
+          const recTargetKey = decisionTargetKey(rec.target)
+          if (watchId && recWatchId === watchId && (!targetKey || recTargetKey === targetKey)) {
+            if (cacheKey) rememberCompletedDelivery(cacheKey)
+            return true
+          }
+        }
+      }
+    }
+    return false
+  }
+
+  function eventHasAnyDecision(eventId, { privateBotId, nowMs = Date.now() } = {}) {
+    if (typeof eventId !== 'string' || eventId === '') return false
+    const books = []
+    if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
+    books.push(...booksToScan({ nowMs }))
+    const seenBooks = new Set()
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      for (const rec of rt.ledger.records(book)) {
+        if (rec?.recordKind === 'decision' && rec.eventId === eventId) return true
+      }
+    }
+    return false
+  }
+
+  function findOrphanedEvents({ privateBotIds = [], nowMs = Date.now(), limit = 200 } = {}) {
+    const books = [...booksToScan({ nowMs })]
+    for (const bid of privateBotIds) {
+      if (bid) books.push(...booksToScan({ privateBotId: bid, nowMs }))
+    }
+    const seenBooks = new Set()
+    const eventsById = new Map()
+    const decidedEventIds = new Set()
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      for (const rec of rt.ledger.records(book)) {
+        if (!rec || typeof rec !== 'object') continue
+        if (rec.recordKind === 'event' && rec.id) {
+          eventsById.set(rec.id, rec)
+        } else if (rec.recordKind === 'decision' && rec.eventId) {
+          decidedEventIds.add(rec.eventId)
+        }
+      }
+    }
+    const orphans = []
+    for (const ev of eventsById.values()) {
+      if (ev.dryRun === true || ev.auditOnly === true || ev.eventType === 'events.probe_paused') continue
+      if (decidedEventIds.has(ev.id)) continue
+      orphans.push(ev)
+    }
+    orphans.sort((a, b) => (a.createdAt ?? a.time ?? 0) - (b.createdAt ?? b.time ?? 0))
+    return orphans.slice(0, limit)
   }
 
   function normalizeEnvelopeView(ev, decisions = []) {
@@ -260,6 +389,10 @@ export function createEventLedger(rt) {
     withDedupeGuard,
     recordEvent,
     recordDecision,
+    hasTerminalDecision,
+    eventHasAnyDecision,
+    findOrphanedEvents,
+    resetCaches,
     listEvents,
     readEvent,
   }

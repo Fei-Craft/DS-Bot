@@ -250,7 +250,7 @@ export const STORAGE_MANIFEST = Object.freeze([
     owner: 'src/host/events/index.js',
     writeDiscipline: 'dir-entries',
     writeLeaseRequired: true,
-    recovery: 'Atomic temp+rename JSON files (watches.json, dead-letters.json, context-queue.json, runtime/<watchId>.json) fenced by assertTeamWriteLease; missing runtime files cleanly re-baseline on next poll.',
+    recovery: 'Atomic temp+rename JSON files (watches.json, dead-letters.json, context-queue.json, pending-deliveries.json, runtime/<watchId>.json) fenced by assertTeamWriteLease; missing runtime files cleanly re-baseline on next poll.',
     rebuildable: false,
     hideFromBots: true,
     moveWithData: true,

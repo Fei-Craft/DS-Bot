@@ -10,7 +10,7 @@
 //   - Silent next-turn `agent/pre-step` context injection (`mode: 'context'`)
 //   - Frozen local channel endpoints + `POST /v1/events` ingestor (`rt.eventsIngest`)
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { normalizeTrust } from './envelope.js'
+import { mergeCausalChains, normalizeTrust } from './envelope.js'
 import { createInternalWatchRunner, INTERNAL_WATCH_KINDS } from './internal.js'
 import { createEventLedger } from './ledger.js'
 import { createProbeRunner, EXTERNAL_WATCH_KINDS } from './probes.js'
@@ -21,10 +21,90 @@ const LOCK_SYNC_MS = 5_000
 const PAUSE_ALERTS_MAX = 40
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
+function createLeaseFence(rt) {
+  let generation = 0
+  let activeKey = null
+  let activeLease = undefined
+  const onTakeoverListeners = []
+  const onLostListeners = []
+
+  function currentLeaseSnapshot() {
+    if (rt.readOnly?.() !== undefined) return null
+    if (typeof rt.teamWriteLease === 'function') {
+      const lease = rt.teamWriteLease()
+      if (!lease) return null
+      return { key: `${lease.access}:${lease.epoch}:${lease.serial}`, lease }
+    }
+    return { key: 'writable', lease: undefined }
+  }
+
+  function sync({ forceReload = false } = {}) {
+    const snap = currentLeaseSnapshot()
+    if (snap === null) {
+      if (activeKey !== null) {
+        generation += 1
+        activeKey = null
+        activeLease = undefined
+        for (const fn of onLostListeners) fn(generation)
+      }
+      return null
+    }
+    if (forceReload || snap.key !== activeKey) {
+      generation += 1
+      activeKey = snap.key
+      activeLease = snap.lease
+      const token = Object.freeze({ generation, key: activeKey, lease: activeLease })
+      for (const fn of onTakeoverListeners) fn(token)
+      return token
+    }
+    return Object.freeze({ generation, key: activeKey, lease: activeLease })
+  }
+
+  function capture() {
+    const token = sync()
+    if (!token) {
+      throw Object.assign(new Error(rt.readOnly?.() || 'Host is read-only'), { code: 'bot/read-only' })
+    }
+    return token
+  }
+
+  function tryCapture() {
+    return sync()
+  }
+
+  function isCurrent(token) {
+    if (!token) return false
+    const snap = currentLeaseSnapshot()
+    return snap !== null && token.generation === generation && snap.key === activeKey && token.key === activeKey
+  }
+
+  function assertCurrent(token, context = 'events') {
+    if (!isCurrent(token)) {
+      throw Object.assign(new Error(`ds-bot lost the state lock (${context})`), { code: 'ELOCKLOST' })
+    }
+  }
+
+  return {
+    sync,
+    capture,
+    tryCapture,
+    isCurrent,
+    assertCurrent,
+    generation: () => generation,
+    isWritable: () => currentLeaseSnapshot() !== null,
+    onTakeover: (fn) => { onTakeoverListeners.push(fn) },
+    onLost: (fn) => { onLostListeners.push(fn) },
+  }
+}
+
 export function install(rt) {
   const { ctx } = rt
   const eventLedger = createEventLedger(rt)
+  const leaseFence = createLeaseFence(rt)
   const pauseAlerts = []
+  const activeSessionCausal = new Map() // sessionId -> causalChain
+  const activeBotCausal = new Map() // botId -> { sessionId, chain }
+  let recoveryInFlight = null
 
   const pushPauseAlert = async (watch, reason) => {
     const label = watch?.name || watch?.id || 'watch'
@@ -54,6 +134,7 @@ export function install(rt) {
         summary: `Watch "${label}" paused: ${reason}`,
         body: String(reason),
         target: watch?.target ?? null,
+        auditOnly: true,
       }, { privateBotId }).catch(() => {})
     }
   }
@@ -62,6 +143,10 @@ export function install(rt) {
   let internal = null
 
   const router = createEventRouter(rt, eventLedger, {
+    leaseFence,
+    verifyWatchEnable: (watch, enableCtx) => {
+      probes?.verifyWatchEnable?.(watch, enableCtx)
+    },
     onCircuitBreak: async (watch, _event, reason) => {
       await pushPauseAlert(watch, reason)
     },
@@ -73,6 +158,47 @@ export function install(rt) {
       probes?.onWatchResume(watch)
     },
   })
+
+  function schedulePendingRecovery(token) {
+    if (!token || !leaseFence.isCurrent(token)) return null
+    if (rt.hasLoaded?.() === false) return null
+    const run = Promise.resolve().then(async () => {
+      if (!leaseFence.isCurrent(token)) return { recovered: 0, pruned: 0 }
+      return await router.recoverPendingDeliveries({ token })
+    }).catch((err) => {
+      rt.warn?.('ds-bot: pending event recovery failed: %s', err)
+      return { recovered: 0, pruned: 0 }
+    }).finally(() => {
+      if (recoveryInFlight === run) recoveryInFlight = null
+    })
+    recoveryInFlight = run
+    return run
+  }
+
+  // On lock acquisition or reclaim: reload all durable state from disk BEFORE
+  // any write or timer fires, then recover any pending deliveries.
+  leaseFence.onTakeover((token) => {
+    router.reloadForLease(token)
+    probes?.reloadForLease(token)
+    internal?.reloadForLease(token)
+    schedulePendingRecovery(token)
+  })
+  leaseFence.onLost(() => {
+    probes?.stopForLostLease()
+    internal?.stopForLostLease()
+    router.stopForLostLease()
+  })
+
+  function getActiveCausalChain({ sessionId, botId } = {}) {
+    const chains = []
+    if (sessionId && activeSessionCausal.has(sessionId)) {
+      chains.push(activeSessionCausal.get(sessionId))
+    }
+    if (botId && activeBotCausal.has(botId)) {
+      chains.push(activeBotCausal.get(botId)?.chain)
+    }
+    return mergeCausalChains(chains)
+  }
 
   function privateBotIdForTarget(target, createdBy) {
     if (target?.kind === 'bot' && rt.botOf?.(target.botId)?.private === true) {
@@ -116,10 +242,83 @@ export function install(rt) {
     throw Object.assign(new Error('Token is not authorized to deliver events to this group chat'), { status: 403, code: 'api/target-forbidden' })
   }
 
-  async function acceptEvent(input, { watch, directTarget, principal, canAccessTarget, privateBotId: explicitPrivateBotId, nowMs = Date.now() } = {}) {
-    if (rt.readOnly?.() !== undefined) {
-      throw Object.assign(new Error(rt.readOnly()), { code: 'bot/read-only' })
+  async function dispatchRecordedEvent(record, {
+    watch,
+    directTarget,
+    principal,
+    canAccessTarget,
+    privateBotId,
+    nowMs = Date.now(),
+    expectedVersion,
+    mode,
+    token,
+  } = {}) {
+    const decisions = []
+    const handledTargets = new Set()
+
+    if (watch) {
+      const res = await router.deliverToWatch(record, watch, {
+        privateBotId,
+        nowMs,
+        expectedVersion: expectedVersion ?? watch.version,
+        token,
+      })
+      decisions.push({ watchId: watch.id, ...res })
+      if (watch.target && res?.outcome !== 'skipped_stale_watch' && res?.outcome !== 'denied_source_scope') {
+        handledTargets.add(router.targetKey(watch.target))
+      }
     }
+
+    // Also route through matching `push` watches (for API/push events or fan-out subscriptions).
+    const routed = await router.routeEvent(record, {
+      privateBotId,
+      canAccessTarget: t => canPrincipalAccessTarget(principal, t, canAccessTarget) && !handledTargets.has(router.targetKey(t)),
+      nowMs,
+      token,
+    })
+    decisions.push(...routed.results)
+    for (const k of routed.handledTargets) handledTargets.add(k)
+
+    // Direct push target delivery if not already delivered by a matching `push` watch.
+    if (!watch && directTarget && !handledTargets.has(router.targetKey(directTarget))) {
+      const virtualWatch = {
+        id: `direct:${record.source.id || 'api'}:${router.targetKey(directTarget)}`,
+        name: record.source.name || 'Direct event',
+        kind: 'push',
+        enabled: true,
+        persistent: true,
+        mode: mode ?? 'wake',
+        target: directTarget,
+        config: {
+          fastPath: { maxPerHour: 60, coalesceMs: 0 },
+          mandate: { scope: '', createdBy: 'api' },
+        },
+      }
+      const directRes = await router.deliverToVirtual(record, virtualWatch, { privateBotId, nowMs, token })
+      decisions.push({ watchId: virtualWatch.id, subId: virtualWatch.id, ...directRes })
+    }
+
+    if (decisions.length === 0) {
+      await eventLedger.recordDecision({
+        eventId: record.id,
+        outcome: 'no_match',
+      }, { privateBotId, nowMs })
+    }
+
+    return decisions
+  }
+
+  async function acceptEvent(input, {
+    watch,
+    directTarget,
+    principal,
+    canAccessTarget,
+    privateBotId: explicitPrivateBotId,
+    expectedVersion,
+    token: explicitToken,
+    nowMs = Date.now(),
+  } = {}) {
+    const token = explicitToken ? (leaseFence.assertCurrent(explicitToken, 'acceptEvent'), explicitToken) : leaseFence.capture()
     const target = directTarget ?? watch?.target ?? input.target ?? null
     if (target) assertPrincipalCanAccessTarget(principal, target, canAccessTarget)
 
@@ -133,6 +332,7 @@ export function install(rt) {
         watchId: input.watchId ?? watch?.id ?? null,
         trust,
         target,
+        ...(principal ? { meta: { ...(input.meta && typeof input.meta === 'object' ? input.meta : {}), principalScoped: true } } : {}),
       }, { privateBotId, nowMs })
 
       if (input.dryRun === true) {
@@ -144,47 +344,55 @@ export function install(rt) {
         return { eventId: record.id, record, decisions: [{ outcome: 'dry_run' }] }
       }
 
-      const decisions = []
-      const handledTargets = new Set()
-
-      if (watch) {
-        const res = await router.deliverToWatch(record, watch, { privateBotId, nowMs })
-        decisions.push({ watchId: watch.id, ...res })
-        if (watch.target) handledTargets.add(router.targetKey(watch.target))
-      }
-
-      // Also route through matching `push` watches (for API/push events or fan-out subscriptions).
-      const routed = await router.routeEvent(record, {
+      const decisions = await dispatchRecordedEvent(record, {
+        watch,
+        directTarget,
+        principal,
+        canAccessTarget,
         privateBotId,
-        canAccessTarget: t => canPrincipalAccessTarget(principal, t, canAccessTarget) && !handledTargets.has(router.targetKey(t)),
         nowMs,
+        expectedVersion,
+        mode: input.mode,
+        token,
       })
-      decisions.push(...routed.results)
-      for (const k of routed.handledTargets) handledTargets.add(k)
-
-      // Direct push target delivery if not already delivered by a matching `push` watch.
-      if (!watch && directTarget && !handledTargets.has(router.targetKey(directTarget))) {
-        const virtualWatch = {
-          id: `direct:${record.source.id || 'api'}:${router.targetKey(directTarget)}`,
-          name: record.source.name || 'Direct event',
-          kind: 'push',
-          enabled: true,
-          persistent: true,
-          mode: input.mode ?? 'wake',
-          target: directTarget,
-          config: {
-            fastPath: { maxPerHour: 60, coalesceMs: 0 },
-            mandate: { scope: '', createdBy: 'api' },
-          },
-        }
-        const directRes = await router.deliverToVirtual(record, virtualWatch, { privateBotId, nowMs })
-        decisions.push({ watchId: virtualWatch.id, subId: virtualWatch.id, ...directRes })
-      }
-
       return { eventId: record.id, record, decisions }
     })
 
     if (guardRes.deduplicated) {
+      // Decouple ledger append from delivery completion (P1-4): if a prior process
+      // crashed between `recordEvent` and staging/completing delivery, finish routing
+      // the orphaned event instead of dropping it permanently.
+      if (!guardRes.inFlightDeduplicated && input.dryRun !== true) {
+        const hasDecision = eventLedger.eventHasAnyDecision?.(guardRes.eventId, { privateBotId, nowMs })
+        const hasPending = router.listPendingDeliveries().some(p => p.eventId === guardRes.eventId)
+        if (!hasDecision && !hasPending) {
+          const existingEv = eventLedger.readEvent(guardRes.eventId, { privateBotId, includeShared: !privateBotId })
+          if (existingEv && existingEv.dryRun !== true && existingEv.auditOnly !== true) {
+            const recoveredDecisions = await dispatchRecordedEvent(existingEv, {
+              watch,
+              directTarget,
+              principal,
+              canAccessTarget,
+              privateBotId,
+              nowMs,
+              expectedVersion,
+              mode: input.mode,
+              token,
+            })
+            const matchedSubscriptions = recoveredDecisions
+              .filter(d => typeof d.subId === 'string' && !d.subId.startsWith('direct:'))
+              .map(d => d.subId)
+            return {
+              status: 'accepted',
+              recovered: true,
+              ledgerEventId: existingEv.id,
+              event: existingEv,
+              decisions: recoveredDecisions,
+              matchedSubscriptions,
+            }
+          }
+        }
+      }
       return { status: 'duplicate', ledgerEventId: guardRes.eventId, decisions: [], matchedSubscriptions: [] }
     }
     const matchedSubscriptions = (guardRes.decisions ?? [])
@@ -200,8 +408,14 @@ export function install(rt) {
   }
 
   probes = createProbeRunner(rt, router, {
+    leaseFence,
     onEvent: async (ev, watchObj, opts) => {
-      await acceptEvent(ev, { watch: watchObj, nowMs: opts?.nowMs })
+      return await acceptEvent(ev, {
+        watch: watchObj,
+        nowMs: opts?.nowMs,
+        expectedVersion: opts?.expectedVersion,
+        token: opts?.token,
+      })
     },
     onPauseAlert: async (watchObj, reason) => {
       await pushPauseAlert(watchObj, reason)
@@ -209,12 +423,20 @@ export function install(rt) {
   })
 
   internal = createInternalWatchRunner(rt, router, {
+    leaseFence,
+    getActiveCausalChain,
     onEvent: async (ev, watchObj, opts) => {
-      await acceptEvent(ev, { watch: watchObj, nowMs: opts?.nowMs })
+      return await acceptEvent(ev, {
+        watch: watchObj,
+        nowMs: opts?.nowMs,
+        expectedVersion: opts?.expectedVersion,
+        token: opts?.token,
+      })
     },
   })
 
   async function saveWatch(input, { isUser = true, callerBotId } = {}) {
+    const token = leaseFence.capture()
     if (!input || typeof input !== 'object') throw invalid('Watch payload must be an object')
     const existing = input.id ? router.getWatch(input.id) : null
     const kind = String(input.kind ?? existing?.kind ?? '').trim()
@@ -253,7 +475,7 @@ export function install(rt) {
       kind,
       config: validatedConfig,
       intervalSec: validatedInterval,
-    }, { isUser, callerBotId })
+    }, { isUser, callerBotId, token })
 
     // Reset runtime cursor when the external watch source identity changed.
     if (existing && EXTERNAL_WATCH_KINDS.has(kind)) {
@@ -273,11 +495,12 @@ export function install(rt) {
   }
 
   async function pollWatch(id, opts = {}) {
+    const token = leaseFence.capture()
     const watch = router.getWatch(id)
     if (!watch) throw invalid(`Unknown watch "${id}"`)
-    if (EXTERNAL_WATCH_KINDS.has(watch.kind)) return await probes.pollWatch(id, opts)
-    if (INTERNAL_WATCH_KINDS.has(watch.kind)) return await internal.pollWatch(id, opts)
-    router.recordWatchCheck(id, { nowMs: opts.nowMs ?? Date.now() })
+    if (EXTERNAL_WATCH_KINDS.has(watch.kind)) return await probes.pollWatch(id, { ...opts, token })
+    if (INTERNAL_WATCH_KINDS.has(watch.kind)) return await internal.pollWatch(id, { ...opts, token })
+    router.recordWatchCheck(id, { nowMs: opts.nowMs ?? Date.now(), expectedVersion: watch.version, token })
     return { ok: true, emitted: 0, watch: router.getWatch(id) }
   }
 
@@ -301,7 +524,9 @@ export function install(rt) {
     const eventId = typeof payload.eventId === 'string' && payload.eventId.trim() !== ''
       ? payload.eventId.trim().slice(0, 200)
       : ''
-    const dedupeKey = eventId !== '' ? `api:${sourceId}:${eventId}` : ''
+    // Strictly isolate external API idempotency keys by principal.keyId (P2-9).
+    const principalKeyId = String(principal?.keyId ?? keyId ?? '').trim() || 'anon'
+    const dedupeKey = eventId !== '' ? `api:${JSON.stringify([principalKeyId, sourceId, eventId])}` : ''
     const dryRun = payload.dryRun === true
 
     const hasTargetObj = payload.target !== undefined && payload.target !== null
@@ -404,6 +629,20 @@ export function install(rt) {
       restoreStaged()
       return decision
     }
+    const sid = agent?.id
+    const botId = sid ? (rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)) : undefined
+    const msgChains = decision.messages.map(m => m?.source?.causalChain).filter(Boolean)
+    const stagedChains = staged.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
+    const mergedChain = mergeCausalChains([...msgChains, ...stagedChains])
+    if (sid) {
+      if (mergedChain) {
+        activeSessionCausal.set(sid, mergedChain)
+        if (botId) activeBotCausal.set(botId, { sessionId: sid, chain: mergedChain })
+      } else {
+        activeSessionCausal.delete(sid)
+        if (botId && activeBotCausal.get(botId)?.sessionId === sid) activeBotCausal.delete(botId)
+      }
+    }
     if (staged.length === 0) return decision
     const injected = staged.map(item => createUserMessage({
       content: [
@@ -430,7 +669,10 @@ export function install(rt) {
   })
 
   rt.onSaved?.(() => {
-    void internal.onStateSaved().catch(err => rt.warn?.('ds-bot: state watch diff failed: %s', err))
+    void internal.onStateSaved().catch((err) => {
+      if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only') return
+      rt.warn?.('ds-bot: state watch diff failed: %s', err)
+    })
   })
   rt.onBotDelete?.(id => router.handleTargetRemoved('bot', id))
   rt.onRoomDelete?.(id => router.handleTargetRemoved('room', id))
@@ -646,23 +888,27 @@ export function install(rt) {
 
   // --- Host lock lifecycle effect ---
   ctx.effect(() => {
-    let lastWritable = rt.readOnly?.() === undefined
     const sync = () => {
-      const writable = rt.readOnly?.() === undefined
-      if (writable !== lastWritable || writable) {
-        lastWritable = writable
-        probes.reconcile()
-        internal.reconcile()
+      if (rt.hasLoaded?.() === false) return
+      const token = leaseFence.sync()
+      if (token) {
+        probes.reconcile(token)
+        internal.reconcile(token)
       }
     }
+    const offAdopted = rt.onAdopted?.(() => {
+      leaseFence.sync({ forceReload: true })
+    })
     const timer = setInterval(sync, LOCK_SYNC_MS)
     timer.unref?.()
-    if (lastWritable) {
-      probes.reconcile()
-      internal.reconcile()
+    if (rt.hasLoaded?.() !== false) {
+      leaseFence.sync()
     }
     return () => {
       clearInterval(timer)
+      offAdopted?.()
+      activeSessionCausal.clear()
+      activeBotCausal.clear()
       probes.dispose()
       internal.dispose()
       router.dispose()
@@ -678,11 +924,19 @@ export function install(rt) {
       router,
       probes,
       internal,
+      leaseFence,
       acceptEvent,
       saveWatch,
       deleteWatch,
       pollWatch,
       pauseAlerts,
+      syncLease: (opts) => leaseFence.sync(opts),
+      leaseGeneration: () => leaseFence.generation(),
+      recoverPending: async (opts) => {
+        if (recoveryInFlight) await recoveryInFlight
+        return await router.recoverPendingDeliveries(opts)
+      },
+      getActiveCausalChain,
       isReadOnly: () => rt.readOnly?.() !== undefined,
     },
   })

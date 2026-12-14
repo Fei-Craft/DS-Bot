@@ -487,6 +487,7 @@ export function install(rt) {
         ...(typeof eventMeta.subId === 'string' ? { subId: eventMeta.subId } : {}),
         ...(typeof eventMeta.mandate === 'string' ? { mandate: eventMeta.mandate } : {}),
         ...(eventMeta.speculative === true ? { speculative: true } : {}),
+        ...(eventMeta.causalChain && typeof eventMeta.causalChain === 'object' ? { causalChain: eventMeta.causalChain } : {}),
       } : {}),
     }
     const bookPeer = fromId !== undefined && from !== undefined
