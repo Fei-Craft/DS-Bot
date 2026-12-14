@@ -181,7 +181,7 @@ function useWrite(navigation: any) {
     catch (failure) {
       const code = (failure as { code?: string })?.code
       if (code === 'unlock/canceled') return
-      setError((failure as Error)?.message ?? String(failure))
+      setError(t((failure as Error)?.message ?? String(failure)))
     }
   }
   // For a write that leaves the screen when it lands: a second tap while the first is

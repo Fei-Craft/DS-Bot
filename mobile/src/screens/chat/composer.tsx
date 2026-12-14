@@ -68,12 +68,14 @@ export function Composer({
   sends: boolean
   onSend: (text: string, attachments: DraftAttachment[]) => Promise<void>
   // A command the chat runs itself: 'taken' clears the draft, 'kept' leaves it as typed.
-  onCommand?: (text: string, attachments: number) => 'none' | 'kept' | 'taken'
+  onCommand?: (text: string, attachments: number) => 'none' | 'kept' | Promise<boolean>
   onStop: () => void
   p: Palette
 }) {
   const { call, callBinary } = useTeam()
   const [text, setText] = useState(() => draftTextOf(chatKey))
+  const textRef = useRef(text)
+  textRef.current = text
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
   const [preparing, setPreparing] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -288,6 +290,7 @@ export function Composer({
 
   const changeText = (value: string) => {
     keepDraftText(chatKey, value)
+    textRef.current = value
     setText(value)
   }
 
@@ -315,9 +318,11 @@ export function Composer({
     if (!ready) return
     const command = onCommand?.(draft, attachmentsRef.current.length) ?? 'none'
     if (command === 'kept') return
-    if (command === 'taken') {
+    if (command !== 'none') {
+      // The draft stays until the host accepts the command, and only if it was not edited meanwhile.
       setMenuOpen(false)
-      changeText('')
+      const typed = textRef.current
+      void command.then(done => { if (done && mountedRef.current && textRef.current === typed) changeText('') })
       return
     }
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)

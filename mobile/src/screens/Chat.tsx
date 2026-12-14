@@ -543,6 +543,11 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [isFocused, hostId, id, bot !== undefined, room !== undefined, latestAt])
   // Back online after a drop or opening a chat: read what was missed and reconcile team pending state.
   useEffect(() => { refreshTeam?.() }, [refreshTeam, chatKey])
+  // A new part started elsewhere (Bot details, the drawer, the computer) shows here at once.
+  const botSessionId = bot?.sessionId
+  useEffect(() => {
+    if (botSessionId !== undefined && page !== null && page.sessionId !== undefined && page.sessionId !== botSessionId) void latest.current(generation.current)
+  }, [botSessionId])
   const wasOnline = useRef(online)
   useEffect(() => {
     if (online && !wasOnline.current) { void refresh(generation.current); refreshTeam?.() }
@@ -707,7 +712,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         ...(pendingFiles.length > 0 ? { fileRefs: pendingFiles } : {}),
       },
       attachments,
-      sessionId,
+      sessionId: bot?.sessionId ?? sessionId,
       ...(agent !== undefined ? { agentId: agent.id } : {}),
     }
     setOutbox(chatKey, list => [...list, entry])
@@ -735,27 +740,31 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     void deliver(chatKey, entry)
   }, [call, chatKey, deliver])
   const startingPart = useRef(false)
-  const command = (text: string, attachments: number): 'none' | 'kept' | 'taken' => {
-    const direct = bot !== undefined && room === undefined && agent === undefined
-    const parsed = newPartCommand(text, { direct, attachments, allowed: canCallEndpoint('new-part', Platform.OS) })
-    if (parsed.kind === 'none' || bot === undefined) return 'none'
-    if (parsed.kind === 'refuse') { setLoadError(t(parsed.message)); return 'kept' }
-    if (startingPart.current) return 'kept'
-    startingPart.current = true
-    setLoadError(null)
+  const [commandError, setCommandError] = useState<{ key: string; text: string } | null>(null)
+  const command = (text: string, attachments: number): 'none' | 'kept' | Promise<boolean> => {
+    const chat = room !== undefined ? 'group' : agent !== undefined ? 'agent' : 'bot'
+    const parsed = newPartCommand(text, { chat, attachments, allowed: canCallEndpoint('new-part', Platform.OS) })
+    if (parsed.kind === 'none') return 'none'
     const key = chatKey
-    void call('new-part', { botId: bot.id, ...(sessionId ? { sessionId } : {}), manual: true, clean: true })
+    if (parsed.kind === 'refuse') { setCommandError({ key, text: t(parsed.message) }); return 'kept' }
+    if (bot === undefined || startingPart.current) return 'kept'
+    startingPart.current = true
+    setCommandError(null)
+    const current = bot.sessionId ?? sessionId
+    return call('new-part', { botId: bot.id, ...(current ? { sessionId: current } : {}), manual: true, clean: true })
       .then(() => {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
         refreshTeam?.()
         if (key === latestKey.current) void latest.current(generation.current)
+        return true
       })
       .catch(failure => {
-        if ((failure as { code?: string })?.code === 'unlock/canceled') return
-        if (key === latestKey.current) setLoadError(failure instanceof Error ? failure.message : String(failure))
+        if ((failure as { code?: string })?.code !== 'unlock/canceled' && key === latestKey.current) {
+          setCommandError({ key, text: t(failure instanceof Error ? failure.message : String(failure)) })
+        }
+        return false
       })
       .finally(() => { startingPart.current = false })
-    return 'taken'
   }
   const stop = () => {
     if (room !== undefined) void call('stop-room-work', { roomId: room.id }).catch(() => {})
@@ -1067,6 +1076,8 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
               />}
         {fileError !== null ? (
           <ChatAlertToast text={fileError} p={p} onClose={() => setFileError(null)} />
+        ) : commandError !== null && commandError.key === chatKey ? (
+          <ChatAlertToast text={commandError.text} p={p} onClose={() => setCommandError(null)} />
         ) : page !== null && loadError !== null ? (
           <ChatAlertToast text={loadError} p={p} onClose={() => setLoadError(null)} onRetry={() => { setLoadError(null); void refresh(generation.current) }} />
         ) : null}

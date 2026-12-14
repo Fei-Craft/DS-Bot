@@ -1,7 +1,7 @@
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { useNavigation, type NavigationProp, type ParamListBase } from '@react-navigation/native'
 import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, AppState, Dimensions, Image, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, AppState, Dimensions, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as SecureStore from '../storage'
 import { onPrefsChange, readPrefs } from '../store.ts'
@@ -17,7 +17,7 @@ import { t } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
 import { shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, RoomAvatar } from '../ui/marks.tsx'
-import { FishLogo, GearIcon, InboxIcon, PeopleIcon, PlusIcon, SearchIcon, SidebarIcon, SideIcon } from '../ui/icons.tsx'
+import { ChevronLeftIcon, ChevronRightIcon, FishLogo, GearIcon, InboxIcon, PeopleIcon, PlusIcon, SearchIcon, SidebarIcon, SideIcon } from '../ui/icons.tsx'
 import { Account } from '../screens/Account.tsx'
 import { AppUpdate } from '../screens/AppUpdate.tsx'
 import { ChatView, prefetchChat } from '../screens/Chat.tsx'
@@ -45,7 +45,7 @@ const NOTICE_AVATAR = 40
 // Drawer content = the desktop sidebar as a drawer: "Needs you" row on top when
 // anything is pending, the team list, and a footer with the You mark + gear.
 function DrawerContent() {
-  const { p } = useTheme()
+  const { p, dark } = useTheme()
   const { team, call, refresh, hello } = useTeam()
   const appUpdate = useAppUpdate()
   const insets = useSafeAreaInsets()
@@ -57,6 +57,28 @@ function DrawerContent() {
   const [query, setQuery] = useState('')
   const [newOpen, setNewOpen] = useState(false)
   const create = (screen: 'NewBot' | 'NewGroup') => { setNewOpen(false); drawer.close(); navigation.navigate(screen) }
+  // New chat with an existing Bot: the desktop New… dialog's To: picker, as a clean new part.
+  const pickable = (team?.bots ?? []).filter(bot => bot.hidden !== true)
+  const canNewChat = canCallEndpoint('new-part', Platform.OS) && pickable.length > 0
+  const [picking, setPicking] = useState(false)
+  const [starting, setStarting] = useState<string | null>(null)
+  const closeNew = () => { setNewOpen(false); setPicking(false); setAddError(null) }
+  const newChat = async (bot: Bot) => {
+    if (starting !== null) return
+    setStarting(bot.id)
+    setAddError(null)
+    try {
+      await call('new-part', { botId: bot.id, ...(bot.sessionId ? { sessionId: bot.sessionId } : {}), manual: true, clean: true })
+      closeNew()
+      drawer.close()
+      refresh?.()
+      openChat(navigation, { kind: 'bot', id: bot.id })
+    } catch (failure) {
+      if ((failure as { code?: string })?.code !== 'unlock/canceled') setAddError(t(failure instanceof Error ? failure.message : String(failure)))
+    } finally {
+      setStarting(null)
+    }
+  }
   // A team holds at most one DSH Agent; the entry exists only while there is none.
   const canAddAgent = hello?.capabilities?.includes('agents') === true && (team?.agents ?? []).length === 0
   const [adding, setAdding] = useState(false)
@@ -128,9 +150,32 @@ function DrawerContent() {
       <View style={{ flex: 1 }}>
         <TeamList onOpen={open} query={searching ? query : ''} current={current} />
       </View>
-      <Modal visible={newOpen} transparent animationType="fade" onRequestClose={() => { setNewOpen(false); setAddError(null) }}>
-        <Pressable style={styles.sheetScrim} onPress={() => { setNewOpen(false); setAddError(null) }} accessibilityLabel={t('Close')}>
+      <Modal visible={newOpen} transparent animationType="fade" onRequestClose={() => { if (picking) { setPicking(false); setAddError(null) } else closeNew() }}>
+        <Pressable style={styles.sheetScrim} onPress={closeNew} accessibilityLabel={t('Close')}>
           <View style={[styles.newSheet, { backgroundColor: p.card, borderColor: p.line, marginBottom: insets.bottom + 12 }, shadow(3)]}>
+            {picking ? <>
+              <Pressable accessibilityRole="button" accessibilityLabel={t('Back')} onPress={() => { setPicking(false); setAddError(null) }} style={styles.pickHead}>
+                <ChevronLeftIcon color={p.ink2} />
+                <Text style={[typeScale.settingsRow, { color: p.ink, fontWeight: '600' }]}>{t('Pick a Bot')}</Text>
+              </Pressable>
+              <ScrollView style={{ maxHeight: Dimensions.get('window').height * 0.5 }}>
+                {pickable.map(bot => (
+                  <Pressable key={bot.id} accessibilityRole="button" accessibilityState={{ busy: starting === bot.id, disabled: starting !== null }} disabled={starting !== null} onPress={() => void newChat(bot)} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
+                    <Avatar bot={bot} dark={dark} size={36} ring={p.card} badge={false} />
+                    <Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} numberOfLines={1}>{bot.name}</Text>
+                    {starting === bot.id ? <ActivityIndicator size="small" color={p.ink3} /> : null}
+                  </Pressable>
+                ))}
+              </ScrollView>
+            </> : <>
+            {canNewChat ? <>
+              <Pressable accessibilityRole="button" onPress={() => { setAddError(null); setPicking(true) }} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
+                <Avatar bot={pickable.find(bot => bot.id === fallbackId) ?? pickable[0]} dark={dark} size={36} ring={p.card} badge={false} />
+                <Text style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]}>{t('New chat with a Bot')}</Text>
+                <ChevronRightIcon color={p.ink3} />
+              </Pressable>
+              <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: p.line, marginLeft: 64 }} />
+            </> : null}
             <Pressable accessibilityRole="button" onPress={() => create('NewBot')} style={({ pressed }) => [styles.newRow, pressed && { backgroundColor: p.hover }]}>
               <View style={[styles.newIcon, { backgroundColor: p.hover }]}><PlusIcon size={18} color={p.ink} /></View>
               <Text style={[typeScale.settingsRow, { color: p.ink }]}>{t('Create new Bot')}</Text>
@@ -148,6 +193,7 @@ function DrawerContent() {
                 {adding ? <ActivityIndicator size="small" color={p.ink3} /> : null}
               </Pressable>
             </> : null}
+            </>}
             {addError !== null ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 16, paddingBottom: 12 }]} accessibilityRole="alert">{addError}</Text> : null}
           </View>
         </Pressable>
@@ -587,6 +633,7 @@ const styles = StyleSheet.create({
   newSheet: { marginHorizontal: 12, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   newRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 14 },
   newIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  pickHead: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 14 },
   notice: { position: 'absolute', left: 12, right: 12, zIndex: 10, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 12, paddingLeft: 14, paddingRight: 14 },
   noticeIcon: { width: NOTICE_AVATAR, height: NOTICE_AVATAR, borderRadius: 10 },
   noticeCopy: { flex: 1, minWidth: 0 },
