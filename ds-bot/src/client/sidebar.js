@@ -1048,7 +1048,7 @@ export function TeamSidebar(props) {
     const panel = document.querySelector?.('.bt-leftcol')
     const column = document.querySelector?.('[data-bt-center]')
     if (!panel || !column) return
-    const current = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0
+    const current = (parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0) - (chatRoom.workbenchLeft() ?? 0)
     const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current)
     if (next - current < 0.5) return
     if (state) state.finalMargin = next

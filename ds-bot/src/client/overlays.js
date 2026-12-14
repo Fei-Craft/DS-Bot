@@ -13,7 +13,8 @@ import { TelemetryNotice } from './privacy-page.js'
 import { ReleaseNotesDialog } from './release-notes-dialog.js'
 import { ContextMenu } from './context-menu.js'
 import { PANEL_LINGER_MS, BotPanel } from './browser-pane.js'
-import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from './frame-layout.js'
+import { sideAppFrame, FALLBACK_SIDEBAR_WIDTH } from './frame-layout.js'
+import { WORKBENCH_CHAT, WORKBENCH_CHAT_KEY, drawnMode, readGeometry, sideAppModeOf } from './side-app-mode.js'
 import { MemoryDialog } from './memory-panel.js'
 import { reducedMotion, useLinger } from './motion.js'
 import { OpeningCover, openingModel } from './opening.js'
@@ -60,10 +61,14 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   // A panel that no longer fits folds away: its state stays open, it just is not
   // mounted — the usual exit plays and the webview goes with it — until the room
   // returns and it shows again on its own.
-  const layout = frameLayout({
+  // The Side App's placement follows the subject the panel is open for: its own
+  // override, else the team's default (side-app-mode.js).
+  const mode = sideAppModeOf(roster.prefs, open ? (roster.byId[open.id] ?? roster.roomsById[open.id]) : undefined)
+  const layout = sideAppFrame({
     viewport: frameSnap.viewport, sidebarWidth: frameSnap.sidebarWidth,
     pref, drawer: ui.leftDrawer === true,
     panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
+    mode, chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max]),
   })
   const shown = open !== null && layout.panel !== 'folded' ? open : null
   const [kept, setKept] = useState(shown)
@@ -227,7 +232,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${pane.fileTab ?? ''}:${workspace?.active ?? ''}`,
       onDismiss: () => actions.closePanel?.(), actions,
-    }, createPortal(h(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
+    }, createPortal(h(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', mode: drawnMode(mode), roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,
