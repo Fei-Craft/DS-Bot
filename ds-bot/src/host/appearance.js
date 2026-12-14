@@ -140,9 +140,11 @@ export function install(rt) {
   const setChatSideAppLayout = async (body) => {
     const owner = typeof body.roomId === 'string' ? rt.roomOf(body.roomId) : rt.botOf(String(body.botId ?? ''))
     if (owner === undefined) throw Object.assign(new Error(typeof body.roomId === 'string' ? 'Unknown group chat' : 'Unknown Bot'), { code: 'bot/not-found' })
-    const value = body.layout ?? body.sideAppLayout
-    if (value === null || value === undefined) delete owner.sideAppLayout
-    else if (isSideAppLayout(value)) owner.sideAppLayout = value
+    // Only an explicit `layout` field acts: a missing one is a client mistake, never a
+    // silent clear of a saved override.
+    if (!Object.hasOwn(body, 'layout') || body.layout === undefined) throw invalid('Name the Side App layout in the layout field, or null to follow the team again')
+    if (body.layout === null) delete owner.sideAppLayout
+    else if (isSideAppLayout(body.layout)) owner.sideAppLayout = body.layout
     else throw invalid('Side App layout must be sidebar, drawer, workbench, fullscreen or window')
     await rt.save()
     return owner.sideAppLayout ?? null

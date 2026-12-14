@@ -410,6 +410,20 @@ test('a chat can have its own Side App layout, cleared back to the team global',
   assert.equal((await call('state', {})).value.rooms.find(entry => entry.id === room.id).sideAppLayout, undefined)
 })
 
+test('a missing layout field never silently clears a saved Side App layout override', async (t) => {
+  const { call } = team(t)
+  const chief = (await call('state', {})).value.mainBotId
+  assert.equal((await call('set-chat-side-app-layout', { botId: chief, layout: 'workbench' })).value, 'workbench')
+  // No `layout` field at all, and an explicit undefined: both are client mistakes, refused
+  // with `bot/invalid`, and the saved override stays exactly as it was.
+  for (const body of [{ botId: chief }, { botId: chief, layout: undefined }, { botId: chief, sideAppLayout: 'drawer' }]) {
+    const answer = await call('set-chat-side-app-layout', body)
+    assert.equal(answer.ok, false, JSON.stringify(body))
+    assert.equal(answer.error.code, 'bot/invalid')
+  }
+  assert.equal((await call('state', {})).value.bots.find(bot => bot.id === chief).sideAppLayout, 'workbench')
+})
+
 test('the Side App layout survives a host restart, on the subject and in the prefs', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-layout-persist-'))
   t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
