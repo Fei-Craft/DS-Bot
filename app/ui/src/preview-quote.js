@@ -1,0 +1,46 @@
+function quoteFilename(source, location) {
+  let name = source.split(/[/\\]/).at(-1)
+  if (/^https?:\/\//i.test(source)) {
+    name = URL.parse(source)?.hostname ?? ''
+  } else {
+    name = name.replace(/\.[^.]+$/, '')
+  }
+  const safe = (value, limit) => Array.from(value.replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, '-').trim()).slice(0, limit).join('').replace(/[. ]+$/, '')
+  const stem = safe(name, 72) || 'Preview quote'
+  const suffix = safe(location, 36)
+  return `${stem}${suffix ? ` - ${suffix}` : ''}.txt`
+}
+
+export function previewQuoteFile(excerpt) {
+  const { text, source, location: rawLocation } = excerpt ?? {}
+  if (typeof text !== 'string' || !text.trim() || typeof source !== 'string' || !source.trim()) return null
+  const location = typeof rawLocation === 'string' ? rawLocation.trim() : ''
+  const content = `Source: ${source}${location ? ` (${location})` : ''}\n\n${text.trim()}`
+  return {
+    file: new File([content], quoteFilename(source, location), { type: 'text/plain' }),
+    text: content,
+  }
+}
+
+export function pdfPreviewSelection(stage, selection, url) {
+  if (!selection?.rangeCount) return null
+  const text = selection.toString().trim()
+  if (!text) return null
+  const range = selection.getRangeAt(0)
+  const { startContainer, endContainer } = range
+  if (!stage.contains(startContainer) || !stage.contains(endContainer)) return null
+  let first = null
+  let last = null
+  for (const layer of stage.querySelectorAll('.page[data-page-number] .textLayer')) {
+    if (!range.intersectsNode(layer)) continue
+    const slice = range.cloneRange()
+    const end = layer.childNodes.length
+    if (range.comparePoint(layer, 0) >= 0) slice.setStart(layer, 0)
+    if (range.comparePoint(layer, end) <= 0) slice.setEnd(layer, end)
+    if (!slice.toString().trim()) continue
+    const page = Number(layer.closest('.page').dataset.pageNumber)
+    first ??= page
+    last = page
+  }
+  return first > 0 && last >= first ? { url, text, first, last } : null
+}
