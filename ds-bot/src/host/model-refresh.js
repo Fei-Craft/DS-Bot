@@ -4,13 +4,13 @@
 // models and `modelOverrides` are never touched here. Whatever the gateway answers,
 // a failure keeps the existing list exactly as it is.
 //
-// The merge rules and their exclusions are decided in
-// docs/plans/2026-11-14-gateway-model-auto-refresh.md: the first successful refresh
-// only builds a baseline (models beyond the saved list count as not chosen, so a
-// previously removed model does not come back), later rounds append genuinely new
-// ids at the end, and a field follows the gateway only while it still matches the
-// last synced baseline — a value the user (or the original add flow) set differently
-// is a customization and stays.
+// The merge rules: the first successful refresh only builds a baseline (models beyond
+// the saved list count as not chosen, so a previously removed model does not come
+// back), later rounds append genuinely new ids at the end, and a field follows the
+// gateway only while it still matches the last synced baseline — a value the user
+// (or the original add flow) set differently is a customization and stays.
+
+import { catalogProtocol, resolveStoredKey } from './providers.js'
 
 export const REFRESH_INTERVAL_MS = 30 * 60 * 1000
 const FIRST_DELAY_MS = 60 * 1000
@@ -29,13 +29,24 @@ const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 // hand: an automatic round never adds them back.
 const emptyRecord = () => ({ identity: '', baseline: {}, excluded: [], added: [] })
 
+// The protocol a route really speaks: the explicit one when the user layer names it,
+// the catalog provider's own protocol for a built-in route (whose user layer normally
+// carries no `api` at all), and the pi-ai default for a hand-declared route. Both the
+// route identity and the discovery request must use this same answer, or the baseline
+// binds to a protocol the endpoint never sees.
+export function effectiveApi(entry, profile) {
+  if (typeof profile?.api === 'string' && profile.api !== '') return profile.api
+  if (entry?.declared === false) return catalogProtocol(entry.provider) ?? 'openai-completions'
+  return 'openai-completions'
+}
+
 // What binds a sync record to one route: the answers discovery makes depend on all
 // of these, so a change of any of them invalidates the baseline.
 export function routeIdentity(entry, profile) {
   return JSON.stringify({
     provider: entry.provider,
     baseURL: typeof profile?.baseURL === 'string' ? profile.baseURL : '',
-    api: typeof profile?.api === 'string' ? profile.api : '',
+    api: effectiveApi(entry, profile),
     declared: entry.declared === true,
   })
 }
@@ -48,8 +59,7 @@ export function refreshableRoute(entry, profile, userLayer) {
   if (entry?.settingsNs !== 'llm-pi-ai') return false
   if (profile === undefined || userLayer === undefined) return false
   if (typeof profile.baseURL !== 'string' || profile.baseURL === '') return false
-  const api = typeof profile.api === 'string' ? profile.api : 'openai-completions'
-  return LISTABLE.has(api)
+  return LISTABLE.has(effectiveApi(entry, profile))
 }
 const LISTABLE = new Set(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'])
 
@@ -161,10 +171,21 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false 
     addedIds.add(row.id)
   }
 
-  // The baseline advances to what the gateway served this round, per id. Ids the
-  // gateway stopped serving keep their last baseline entry, so a temporary outage of
-  // one model does not readmit a removed one later — removal only dies with exclusion.
-  for (const row of rows) baseline[row.id] = row.fields
+  // The baseline advances to what the gateway served this round, per id and per field:
+  // a field the answer omitted this time keeps its previous baseline entry rather than
+  // being forgotten, so the customization check still compares against the last value
+  // the gateway actually stated. Ids the gateway stopped serving keep their last
+  // baseline entry, so a temporary outage of one model does not readmit a removed one
+  // later — removal only dies with exclusion. An id the capacity cap kept out of the
+  // list earns no baseline entry either: it must still count as genuinely new next round.
+  const appendedIds = new Set(appended.map(model => model.id))
+  for (const row of rows) {
+    const isNew = !storedIds.has(row.id) && baseline[row.id] === undefined
+    if (isNew && !appendedIds.has(row.id)) continue
+    const base = { ...baseline[row.id] }
+    for (const field of Object.keys(row.fields)) base[field] = row.fields[field]
+    baseline[row.id] = base
+  }
 
   const merged = [...next, ...appended]
   const changed = appended.length > 0 || merged.some((model, index) => !sameValue(model, stored[index]))
@@ -253,21 +274,6 @@ export function install(rt) {
   const sections = settings => new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
   const profileOf = (entry, map, layer = 'value') => entry.settingsPath.reduce((value, key) => value?.[key], map.get(entry.settingsNs)?.[layer])
 
-  // The stored key of a catalog route asked live: the reference its profile names, else
-  // the reference DSH's own Models page derives. Only the resolved value goes with the
-  // request; it is never logged or persisted here.
-  async function resolveRouteKey(entry, profile) {
-    const credentials = ctx.get?.('credentials')
-    if (typeof credentials?.resolve !== 'function') return undefined
-    const named = typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv !== '' ? profile.apiKeyEnv : undefined
-    const refs = named !== undefined ? [named] : [`${entry.provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`]
-    for (const ref of refs) {
-      const resolved = await credentials.resolve(ref).catch(() => undefined)
-      if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') return resolved.value.trim()
-    }
-    return undefined
-  }
-
   // One round over every refreshable route, serially: shared discovery namespaces
   // must not overlap, and one slow gateway never delays the others beyond its timeout.
   async function refreshAll() {
@@ -324,17 +330,18 @@ export function install(rt) {
         // a custom route goes with provider + endpoint + protocol so pi-ai resolves its
         // stored key; a catalog route (declared === false) pointed at a custom endpoint
         // must omit `provider` — naming it returns the bundled catalog instead of asking
-        // the live endpoint — and its stored key resolves here under the derived ref.
+        // the live endpoint — and its stored key resolves through the same references
+        // the page's manual refresh uses (derived ref and native auth hints alike).
         const baseURL = beforeUser?.baseURL ?? beforeProfile?.baseURL
-        const api = typeof (beforeUser?.api ?? beforeProfile?.api) === 'string' ? beforeUser?.api ?? beforeProfile?.api : undefined
+        const api = effectiveApi(entry, beforeUser ?? beforeProfile)
         let request
         if (entry.declared === true) {
-          request = { provider, ...(baseURL ? { baseURL } : {}), ...(api ? { api } : {}) }
+          request = { provider, ...(baseURL ? { baseURL } : {}), api }
         } else {
-          const apiKey = await resolveRouteKey(entry, beforeProfile)
+          const apiKey = await resolveStoredKey(entry, beforeProfile ?? undefined, ctx.get?.('credentials'))
           request = {
             baseURL,
-            ...(api ? { api } : {}),
+            api,
             ...(apiKey !== undefined ? { apiKey } : {}),
           }
         }
@@ -444,16 +451,30 @@ export function install(rt) {
 
   // Manual provider edits keep the record honest. `saveProviderModels` calls this with
   // the ids the user kept; `saveProvider` with an endpoint/protocol change and
-  // `removeProvider` invalidate the whole record. Both settle with the save that the
-  // manual edit itself already queues, so they simply mutate the in-memory state here.
+  // `removeProvider` invalidate the whole record. The manual edit itself queues a
+  // settings save, but that write does not carry the team state file — without a save
+  // of its own the exclusion would vanish on a restart and the next round would readmit
+  // a model the user removed. So a real change on a writable host is persisted here.
+  const persistManual = () => {
+    if (!writable()) return
+    const lease = rt.teamWriteLease?.()
+    void rt.save?.({ lease })?.catch?.((error) => {
+      rt.warn?.('ds-bot: the model sync record could not be saved: %s', error?.code ?? error?.message ?? error)
+    })
+  }
   rt.modelSyncRecordManual = (provider, keptIds) => {
     const table = syncTable()
     const current = table[provider]
     if (current === undefined) return
-    table[provider] = recordManualModels(current, keptIds)
+    const next = recordManualModels(current, keptIds)
+    if (sameValue(next, current)) return
+    table[provider] = next
+    persistManual()
   }
   rt.modelSyncInvalidate = (provider) => {
-    if (state.providerSync !== undefined) delete state.providerSync[provider]
+    if (state.providerSync?.[provider] === undefined) return
+    delete state.providerSync[provider]
+    persistManual()
   }
 
   // A running round is cancelled with the host; a late answer is dropped by the
@@ -475,8 +496,13 @@ export function install(rt) {
       schedule(firstDelayMs())
       return
     }
-    const retry = setTimeout(boot, 5_000)
-    retry.unref?.()
+    // The retry rides the same timer slot so the effect cleanup clears it too.
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = undefined
+      boot()
+    }, 5_000)
+    timer.unref?.()
   }
   boot()
 

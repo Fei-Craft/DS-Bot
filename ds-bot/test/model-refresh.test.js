@@ -60,7 +60,10 @@ test('a field the gateway omits keeps the local value, never a guessed default',
     record,
   )
   assert.equal(merged.models, undefined)
-  assert.deepEqual(merged.baseline.a, {})
+  // The omitted field keeps its baseline entry: a later round that serves it again must
+  // still compare against the last value the gateway actually stated, or a user-tuned
+  // window would silently lose its customization protection.
+  assert.deepEqual(merged.baseline.a, { contextWindow: 100 })
 })
 
 test('an explicit reasoningEfforts false syncs as a real capability change', () => {
@@ -115,6 +118,27 @@ test('nothing changed means no write at all', () => {
     record,
   )
   assert.equal(merged.models, undefined)
+})
+
+test('a model the capacity cap keeps out earns no baseline entry and joins once capacity frees', () => {
+  // Fill the stored list to the cap so a genuinely new id cannot append this round.
+  const full = Array.from({ length: 500 }, (_, index) => [`s${index}`, { contextWindow: 100 }])
+  const record = { identity: 'x', baseline: Object.fromEntries(full.map(([id]) => [id, { contextWindow: 100 }])), excluded: [], added: [] }
+  const merged = mergeDiscovered(
+    stored(...full),
+    remote(...full, ['newcomer', { contextWindow: 50 }]),
+    record,
+  )
+  assert.equal(merged.models, undefined, 'the capped model does not append')
+  assert.equal(merged.baseline.newcomer, undefined, 'the capped model earns no baseline entry')
+  // A round later with capacity free, the id must still count as genuinely new.
+  const slim = mergeDiscovered(
+    stored(['s0', { contextWindow: 100 }]),
+    remote(['s0', { contextWindow: 100 }], ['newcomer', { contextWindow: 50 }]),
+    { ...record, baseline: merged.baseline, added: merged.added },
+  )
+  assert.deepEqual(slim.models.map(model => model.id), ['s0', 'newcomer'])
+  assert.deepEqual(slim.baseline.newcomer, { contextWindow: 50 })
 })
 
 // --- manual-save linkage ---------------------------------------------------
@@ -328,6 +352,28 @@ test('an overridden route never materializes and pure catalog routes are left al
   })
   await rt.modelRefreshRound()
   assert.deepEqual(mutations, [])
+})
+
+test('a manual exclusion persists on a writable host and survives the adopt wipe', async () => {
+  const sync = { magpie: { identity: 'x', baseline: { a: {}, b: {} }, excluded: [], added: [] } }
+  const { rt, state, saves } = host({ user: customRoute, providerSync: sync })
+  const before = saves.length
+  rt.modelSyncRecordManual('magpie', ['a'])
+  assert.deepEqual(state.providerSync.magpie.excluded, ['b'])
+  // The exclusion must reach the team file on its own: the settings save of the manual
+  // edit does not carry the sync record, and a restart without it would readmit `b`.
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(saves.length > before, 'the manual record change is persisted')
+  // An unchanged repeat is a no-op without another save.
+  const counted = saves.length
+  rt.modelSyncRecordManual('magpie', ['a'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(saves.length, counted)
+  // Invalidating a route without a record writes nothing either.
+  rt.modelSyncInvalidate('magpie')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(saves.length > counted, 'the invalidation is persisted')
+  assert.equal(state.providerSync.magpie, undefined)
 })
 
 test('no model of any Bot is ever written by a round', async () => {

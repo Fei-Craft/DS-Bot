@@ -66,7 +66,9 @@ test('the pinned pi-ai discovery carries only id/name/contextWindow/maxTokens fr
   const user = {
     providers: {
       magpie: { baseURL: `${base}/gw/v1`, api: 'openai-completions', models: [{ id: 'a', name: 'A', contextWindow: 200, maxTokens: 8000 }] },
-      anthropic: { baseURL: `${base}/anthropic`, api: 'anthropic-messages', models: [{ id: 'claude-x', contextWindow: 300000, maxTokens: 64000 }] },
+      // A catalog route's user layer never carries `api`: the host infers the protocol
+      // from the catalog (anthropic → anthropic-messages), and the refresh must too.
+      anthropic: { baseURL: `${base}/anthropic`, models: [{ id: 'claude-x', contextWindow: 300000, maxTokens: 64000 }] },
     },
   }
   const settings = fakeSettings({ user, base: { providers: { anthropic: { displayName: 'Anthropic' } } } })
@@ -86,7 +88,9 @@ test('the pinned pi-ai discovery carries only id/name/contextWindow/maxTokens fr
   // real plugin over the wire.
   const entries = [
     { provider: 'magpie', displayName: 'Magpie', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'magpie'], declared: true },
-    { provider: 'anthropic', displayName: 'Anthropic', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'anthropic'], declared: false },
+    // The nativeAuth shape the real adapter ships for anthropic, per provider-data:
+    // the derived key reference lives in these hints, not in a `<PROVIDER>_API_KEY` guess.
+    { provider: 'anthropic', displayName: 'Anthropic', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'anthropic'], declared: false, nativeAuth: { env: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'], oauth: true }, defaultBaseURL: 'https://api.anthropic.com' },
   ]
   const llm = new Proxy(root.llm, {
     get(target, property) {

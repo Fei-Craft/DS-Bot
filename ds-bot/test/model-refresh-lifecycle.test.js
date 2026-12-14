@@ -82,6 +82,9 @@ function makeHost({
         settingsNs: 'llm-pi-ai',
         settingsPath: ['providers', id],
         declared: !(id in (pi.base.providers ?? {})),
+        // The catalog entries the real adapter ships carry their native auth hints;
+        // the key reference of a catalog route is derived from these, never guessed.
+        ...((id in (pi.base.providers ?? {})) ? { nativeAuth: { env: [`${id.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`], oauth: false } } : {}),
       })),
       discoverModels: async (ns, request, signal) => {
         requests.push({ ns, request, signal })

@@ -70,17 +70,62 @@ const COMPLETIONS_PROVIDERS = new Set([
   'xiaomi', 'xiaomi-token-plan-ams', 'xiaomi-token-plan-cn', 'xiaomi-token-plan-sgp',
   'zai', 'zai-coding-cn',
 ])
-const catalogProtocol = id => (
+const catalogProtocolLookup = id => (
   RESPONSES_PROVIDERS.has(id) ? 'openai-responses'
     : ANTHROPIC_PROVIDERS.has(id) ? 'anthropic-messages'
       : GEMINI_PROVIDERS.has(id) ? 'google-generative-ai'
         : COMPLETIONS_PROVIDERS.has(id) ? 'openai-completions'
           : undefined
 )
+// The wire protocol of a catalog provider's own endpoint, exported for the background
+// model refresh which must infer the same effective `{ baseURL, api }` the page uses.
+export const catalogProtocol = catalogProtocolLookup
 
 // The reference DSH's own Models page derives for a route's key, so a provider added
 // here and one added there read the same key.
 export const keyRefFor = provider => `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+
+const refOf = profile => (typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv !== '' ? profile.apiKeyEnv : undefined)
+
+// Which editor a provider's settings take: a pi-ai route, the DeepSeek section, or none.
+export const familyOf = entry => (entry?.settingsNs === PI_AI ? 'pi-ai' : entry?.settingsNs === DEEPSEEK ? 'deepseek' : undefined)
+
+// The environment references a catalog provider's native auth advertises, minus the
+// ones that name its endpoint rather than its key.
+export const credentialHints = (entry) => {
+  const endpointEnv = new Set(entry.baseURLEnv ?? [])
+  return (entry.nativeAuth?.env ?? []).filter(name => !endpointEnv.has(name))
+}
+
+// The references a stored key can sit under, in the order the page's own flows try
+// them: the reference the profile names, the derived one of a pi-ai route without a
+// profile, then the catalog provider's native auth hints (no oauth token slots).
+export const credentialRefsFor = (entry, profile) => {
+  if (entry === undefined) return []
+  const named = refOf(profile)
+  if (named !== undefined) return [named]
+  const out = []
+  if (profile === undefined && familyOf(entry) === 'pi-ai') out.push(keyRefFor(entry.provider))
+  if (entry.declared === false) {
+    for (const name of credentialHints(entry)) {
+      if (!name.toLowerCase().includes('oauth') && !out.includes(name)) out.push(name)
+    }
+  }
+  return out
+}
+
+// The stored key of a route, from the same references and in the same shape the page's
+// manual refresh uses — validated as a key, never logged or persisted by the caller.
+export async function resolveStoredKey(entry, profile, credentials) {
+  if (typeof credentials?.resolve !== 'function') return undefined
+  for (const ref of credentialRefsFor(entry, profile)) {
+    const resolved = await credentials.resolve(ref).catch(() => undefined)
+    if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
+      try { return checkKey(resolved.value) } catch { return undefined }
+    }
+  }
+  return undefined
+}
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
@@ -385,7 +430,6 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   }
   const sections = settings => new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
   const profileOf = (entry, map, layer = 'value') => entry.settingsPath.reduce((value, key) => value?.[key], map.get(entry.settingsNs)?.[layer])
-  const refOf = profile => (typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv !== '' ? profile.apiKeyEnv : undefined)
   const entryOf = provider => ctx.llm.listConfigurableProviders().find(entry => entry.provider === provider)
 
   let knownCache
@@ -826,31 +870,6 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     return envURL?.trim() || entry?.defaultBaseURL || DEEPSEEK_ENDPOINT
   }
 
-  const credentialRefsFor = (entry, profile) => {
-    if (entry === undefined) return []
-    const named = refOf(profile)
-    if (named !== undefined) return [named]
-    const out = []
-    if (profile === undefined && familyOf(entry) === 'pi-ai') out.push(keyRefFor(entry.provider))
-    if (entry.declared === false) {
-      for (const name of credentialHints(entry)) {
-        if (!name.toLowerCase().includes('oauth') && !out.includes(name)) out.push(name)
-      }
-    }
-    return out
-  }
-
-  async function resolveStoredKey(entry, profile, credentials) {
-    if (typeof credentials?.resolve !== 'function') return undefined
-    for (const ref of credentialRefsFor(entry, profile)) {
-      const resolved = await credentials.resolve(ref).catch(() => undefined)
-      if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
-        try { return checkKey(resolved.value) } catch { return undefined }
-      }
-    }
-    return undefined
-  }
-
   async function hasStoredKey(entry, profile, credentials) {
     for (const ref of credentialRefsFor(entry, profile)) {
       const info = await credentials.describe(ref).catch(() => undefined)
@@ -1139,7 +1158,6 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   }
 
   // Which editor a provider's settings take: a pi-ai route, the DeepSeek section, or none.
-  const familyOf = entry => (entry?.settingsNs === PI_AI ? 'pi-ai' : entry?.settingsNs === DEEPSEEK ? 'deepseek' : undefined)
   // The profile fields this page edits. A route the adapter ships keeps its own name and
   // protocol; only a hand-declared route names them.
   const fieldsOf = (entry) => {
@@ -1153,10 +1171,6 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       : ['baseURL', 'models', 'modelOverrides', 'retryPolicy']
   }
   const sectionPath = (entry, field) => [...entry.settingsPath, field]
-  const credentialHints = (entry) => {
-    const endpointEnv = new Set(entry.baseURLEnv ?? [])
-    return (entry.nativeAuth?.env ?? []).filter(name => !endpointEnv.has(name))
-  }
 
   // Everything one provider's page shows: its key, endpoint and protocol, its model list
   // as the user layer holds it beside what it inherits, and its retry policy. Secrets
