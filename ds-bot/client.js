@@ -1537,6 +1537,8 @@ var init_zh = __esm({
       "Asking {name}": "询问 {name}",
       "Asking another Bot": "询问其他 Bot",
       "Stopping {name}": "叫停 {name}",
+      "Deleting {name}": "删除 {name}",
+      "Deleting a Bot": "删除 Bot",
       "Stopping another Bot": "叫停其他 Bot",
       "Creating {name}": "创建 {name}",
       "Updating {name}": "更新 {name}",
@@ -1621,6 +1623,7 @@ var init_zh = __esm({
       "Couldn't create the group": "没能创建群聊",
       "Updated group": "已更新群聊",
       "Couldn't update the Bot": "没能更新 Bot",
+      "Couldn't delete the Bot": "无法删除 Bot",
       "Couldn't update the group": "没能更新群聊",
       "Deleted group": "已删除群聊",
       "Couldn't delete the group": "没能删除群聊",
@@ -5580,6 +5583,8 @@ var init_ja = __esm({
       "Asking {name}": "{name} に確認中",
       "Asking another Bot": "他の Bot に確認中",
       "Stopping {name}": "{name} を停止中",
+      "Deleting {name}": "{name} を削除中",
+      "Deleting a Bot": "Bot を削除中",
       "Stopping another Bot": "他の Bot を停止中",
       "Creating {name}": "{name} を作成中",
       "Updating {name}": "{name} を更新中",
@@ -5663,6 +5668,7 @@ var init_ja = __esm({
       "Couldn't create the group": "グループを作成できませんでした",
       "Updated group": "グループを更新しました",
       "Couldn't update the Bot": "Bot を更新できませんでした",
+      "Couldn't delete the Bot": "Bot を削除できませんでした",
       "Couldn't update the group": "グループを更新できませんでした",
       "Deleted group": "グループを削除しました",
       "Couldn't delete the group": "グループを削除できませんでした",
@@ -10180,6 +10186,8 @@ var init_ko = __esm({
       "Asking {name}": "{name}에게 질문 중",
       "Asking another Bot": "다른 Bot에게 질문 중",
       "Stopping {name}": "{name} 중지하는 중",
+      "Deleting {name}": "{name} 삭제하는 중",
+      "Deleting a Bot": "Bot 삭제하는 중",
       "Stopping another Bot": "다른 Bot 중지하는 중",
       "Creating {name}": "{name} 만드는 중",
       "Updating {name}": "{name} 업데이트 중",
@@ -10264,6 +10272,7 @@ var init_ko = __esm({
       "Couldn't create the group": "그룹 채팅을 만들지 못했습니다",
       "Updated group": "그룹 채팅 업데이트됨",
       "Couldn't update the Bot": "Bot을 업데이트하지 못했습니다",
+      "Couldn't delete the Bot": "Bot을 삭제하지 못했습니다",
       "Couldn't update the group": "그룹 채팅을 업데이트하지 못했습니다",
       "Deleted group": "그룹 채팅 삭제됨",
       "Couldn't delete the group": "그룹 채팅을 삭제하지 못했습니다",
@@ -14796,6 +14805,8 @@ var init_es = __esm({
       "Asking {name}": "Preguntando a {name}",
       "Asking another Bot": "Preguntando a otro Bot",
       "Stopping {name}": "Deteniendo a {name}",
+      "Deleting {name}": "Eliminando a {name}",
+      "Deleting a Bot": "Eliminando un Bot",
       "Stopping another Bot": "Deteniendo a otro Bot",
       "Creating {name}": "Creando a {name}",
       "Updating {name}": "Actualizando a {name}",
@@ -14880,6 +14891,7 @@ var init_es = __esm({
       "Couldn't create the group": "No se pudo crear el grupo",
       "Updated group": "Grupo actualizado",
       "Couldn't update the Bot": "No se pudo actualizar el Bot",
+      "Couldn't delete the Bot": "No se pudo eliminar el Bot",
       "Couldn't update the group": "No se pudo actualizar el grupo",
       "Deleted group": "Grupo eliminado",
       "Couldn't delete the group": "No se pudo eliminar el grupo",
@@ -19383,6 +19395,8 @@ var init_fr = __esm({
       "Asking {name}": "Demande à {name}",
       "Asking another Bot": "Demande à un autre Bot",
       "Stopping {name}": "Arrêt de {name}",
+      "Deleting {name}": "Suppression de {name}",
+      "Deleting a Bot": "Suppression d’un Bot",
       "Stopping another Bot": "Arrêt d’un autre Bot",
       "Creating {name}": "Création de {name}",
       "Updating {name}": "Mise à jour de {name}",
@@ -19466,6 +19480,7 @@ var init_fr = __esm({
       "Couldn't create the group": "Impossible de créer le groupe",
       "Updated group": "Groupe mis à jour",
       "Couldn't update the Bot": "Impossible de mettre à jour le Bot",
+      "Couldn't delete the Bot": "Impossible de supprimer le Bot",
       "Couldn't update the group": "Impossible de mettre à jour le groupe",
       "Deleted group": "Groupe supprimé",
       "Couldn't delete the group": "Impossible de supprimer le groupe",
@@ -23984,6 +23999,8 @@ var init_de = __esm({
       "Asking another Bot": "Fragt einen anderen Bot",
       "Stopping {name}": "Stoppt {name}",
       "Stopping another Bot": "Stoppt einen anderen Bot",
+      "Deleting {name}": "Löscht {name}",
+      "Deleting a Bot": "Löscht einen Bot",
       "Creating {name}": "Erstellt {name}",
       "Updating {name}": "Aktualisiert {name}",
       "Checking the team": "Prüft das Team",
@@ -24067,6 +24084,7 @@ var init_de = __esm({
       "Couldn't create the group": "Gruppenchat konnte nicht erstellt werden",
       "Updated group": "Gruppenchat aktualisiert",
       "Couldn't update the Bot": "Bot konnte nicht aktualisiert werden",
+      "Couldn't delete the Bot": "Bot konnte nicht gelöscht werden",
       "Couldn't update the group": "Gruppenchat konnte nicht aktualisiert werden",
       "Deleted group": "Gruppenchat gelöscht",
       "Couldn't delete the group": "Gruppenchat konnte nicht gelöscht werden",
@@ -36221,7 +36239,7 @@ var MARK_STATES = ["idle", "thinking", "searching", "working", "sending", "orbit
 var RUNNING_STATES = /* @__PURE__ */ new Set(["thinking", "searching", "working", "sending", "orbit", "done"]);
 var BETWEEN = /* @__PURE__ */ new Set(["waiting", "background", "failed", "replied"]);
 var botState = (running, activity, alert, { failed = false, background = false, replied = false } = {}) => running ? MARK_STATES.includes(activity) && !BETWEEN.has(activity) ? activity : "working" : alert ? "alert" : failed ? "failed" : activity === "waiting" ? "waiting" : background ? "background" : replied ? "replied" : "idle";
-var toolState = (name) => /^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? "sending" : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? "searching" : "working";
+var toolState = (name) => /^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|delete_bot|create_group|update_group|delete_group|post_to_group)$/.test(name) ? "sending" : /search|fetch|browse|read|grep|glob|list|recall/i.test(name) ? "searching" : "working";
 var avatarBadge = (state, { main = false, admin = false, badge = true } = {}) => !badge ? null : state === "alert" ? "alert" : RUNNING_STATES.has(state) ? "working" : admin ? "admin" : main ? "main" : null;
 var isBrowserHandoff = (hold) => hold?.callId !== void 0;
 var isComputerHandoff = (hold) => hold != null && (hold.by === "bot" || hold.fromBot === true || hold.callId !== void 0 || typeof hold.reason === "string" && hold.reason !== "" && hold.reason !== "takeover");
@@ -79761,6 +79779,10 @@ function toolActivity(name, arg, findBot, self) {
     }
     case "create_bot":
       return { label: t("Creating {name}", { name: arg("name") ?? t("a Bot") }), state: "sending" };
+    case "delete_bot": {
+      const target = findBot(arg("bot"));
+      return { label: target ? t("Deleting {name}", { name: target.name }) : t("Deleting a Bot"), state: "sending" };
+    }
     case "update_bot": {
       const target = findBot(arg("name")) ?? findBot(arg("bot")) ?? (arg("bot") ? void 0 : self);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
@@ -80235,7 +80257,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
   );
 }
 var isComputerCall = (name) => name === "cua" || name?.startsWith("cua_driver_native__") === true;
-var DRAWN = /* @__PURE__ */ new Set(["message_bot", "delegate_work", "ask_back", "answer_work", "cancel_work", "note_bot", "stop_bot", "create_bot", "update_bot", "group_relay", "create_group", "update_group", "delete_group", "post_to_group", "ask_user", "request_secret", "request_connector", "mail_send", "ask_user_question", "show_view", "browser_handoff", "computer_handoff", "read_group_chat", "bot_remember", "bot_forget", "remember", "forget", "open_canvas", "open_reader", "wait_for_script"]);
+var DRAWN = /* @__PURE__ */ new Set(["message_bot", "delegate_work", "ask_back", "answer_work", "cancel_work", "note_bot", "stop_bot", "create_bot", "update_bot", "delete_bot", "group_relay", "create_group", "update_group", "delete_group", "post_to_group", "ask_user", "request_secret", "request_connector", "mail_send", "ask_user_question", "show_view", "browser_handoff", "computer_handoff", "read_group_chat", "bot_remember", "bot_forget", "remember", "forget", "open_canvas", "open_reader", "wait_for_script"]);
 var CARDS = /* @__PURE__ */ new Set(["ask_user", "request_secret", "request_connector", "mail_send", "show_view", "browser_handoff", "computer_handoff"]);
 var isBotTool = (name) => DRAWN.has(name) || isComputerCall(name);
 function callTree(root) {
@@ -80322,6 +80344,12 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       const created = findBot(arg("name"));
       if (!done || created === void 0) return (0, import_react63.createElement)(CellEmpty);
       return (0, import_react63.createElement)(EventLine, { prefix: t("Created"), bots: [created], onOpen: (bot) => actions.openSession(bot.id) });
+    }
+    case "delete_bot": {
+      const deleted = { name: arg("bot") ?? "…", color: "gray" };
+      if (!done) return (0, import_react63.createElement)(CellEmpty);
+      if (call2.isError || !contentText(call2.content).startsWith("Deleted ")) return (0, import_react63.createElement)("div", { className: "bt-event" }, t("Couldn't delete the Bot"));
+      return (0, import_react63.createElement)(EventLine, { prefix: t("Deleted"), bots: [deleted], whole: true });
     }
     case "update_bot": {
       if (!done) return (0, import_react63.createElement)(CellEmpty);

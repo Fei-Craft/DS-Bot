@@ -1503,9 +1503,20 @@ export function createScriptSchedules(rt) {
       }, 'ds-bot: script schedules ptc timer')
     })
   }
+  // A deleted Bot's check scripts must not linger armed in script-schedules.json: the
+  // ticking driver would only pause them on the next due run. Drop them as the Bot goes.
+  const stopBotSchedules = rt.onBotDelete?.((botId) => {
+    if (disposed) return
+    void mutateStore((draft) => {
+      const before = draft.tasks.length
+      draft.tasks = draft.tasks.filter(task => !(task.target?.kind === 'bot' && task.target.botId === botId))
+      return draft.tasks.length !== before
+    }).then(() => armTimer()).catch(error => rt.warn?.('ds-bot: cleaning script schedules of deleted Bot %s failed: %s', botId, error?.message ?? error))
+  })
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
       disposed = true
+      stopBotSchedules?.()
       clearTimer()
       for (const controller of [...inflightControllers]) {
         controller.abort(new Error('Host shutting down'))
