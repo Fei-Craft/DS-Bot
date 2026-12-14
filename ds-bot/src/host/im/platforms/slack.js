@@ -159,11 +159,17 @@ export default {
     let helloTimer
     let reconnectAttempt = 0
     let selfId = ''
+    let selfBotId = ''
     // A bot mentioning us is a real mention, but two bots mentioning each other would wake each
     // other forever: a redelivery is dropped by event id, and a burst from one bot in one channel
     // is capped.
     const BOT_MENTION_WINDOW_MS = 60_000
     const BOT_MENTION_LIMIT = 3
+    // Two paired bots ping-pong slower than the burst window: a turn takes 15-60s, so the fourth
+    // mention can fall outside the last 60s and the burst cap never fires. A longer window
+    // catches that slow loop.
+    const BOT_MENTION_LONG_WINDOW_MS = 600_000
+    const BOT_MENTION_LONG_LIMIT = 5
     const BOT_MENTION_KEYS_MAX = 256
     const SEEN_EVENT_IDS_MAX = 512
     const seenEventIds = new Set()
@@ -179,18 +185,19 @@ export default {
     // bot mentions, which always carry one.
     const botMentionAllowed = (channel, botId, now) => {
       const key = `${channel}|${botId}`
-      const recent = (botMentionTimes.get(key) ?? []).filter(at => now - at < BOT_MENTION_WINDOW_MS)
-      if (recent.length >= BOT_MENTION_LIMIT) {
+      const recent = (botMentionTimes.get(key) ?? []).filter(at => now - at < BOT_MENTION_LONG_WINDOW_MS)
+      const burst = recent.filter(at => now - at < BOT_MENTION_WINDOW_MS).length
+      if (burst >= BOT_MENTION_LIMIT || recent.length >= BOT_MENTION_LONG_LIMIT) {
         botMentionTimes.set(key, recent)
         return false
       }
       recent.push(now)
       botMentionTimes.set(key, recent)
-      // Expired pairs are dropped first; 256 channels each waking us inside one minute is not a
-      // case worth an eviction policy of its own.
+      // Expired pairs are dropped first; 256 channels each waking us inside the long window is
+      // not a case worth an eviction policy of its own.
       if (botMentionTimes.size > BOT_MENTION_KEYS_MAX) {
         for (const [otherKey, times] of botMentionTimes) {
-          if (times.every(at => now - at >= BOT_MENTION_WINDOW_MS)) botMentionTimes.delete(otherKey)
+          if (times.every(at => now - at >= BOT_MENTION_LONG_WINDOW_MS)) botMentionTimes.delete(otherKey)
         }
       }
       return true
@@ -266,37 +273,46 @@ export default {
     const onEvent = async (event, eventId) => {
       const direct = event.type === 'message' && event.channel_type === 'im'
       const mentioned = event.type === 'app_mention'
+      const fromBot = event.bot_id !== undefined || event.subtype === 'bot_message'
       // Our own messages are never inbound, mention or not. Before bot mentions were admitted the
       // `bot_id` early return covered this by accident.
       if (selfId !== '' && event.user === selfId) return
+      if (selfBotId !== '' && event.bot_id === selfBotId) return
+      // An incoming webhook posts as our own app with no `user`. When we cannot name ourselves
+      // yet, a bot mention cannot be told apart from our own echo, so it is dropped.
+      if (fromBot && selfId === '' && selfBotId === '') return
       if (mentioned) {
         // A bot mentioning us arrives with `bot_id` and usually `subtype: 'bot_message'`; a person
         // attaching a file and mentioning us arrives with `subtype: 'file_share'`. Every other
         // subtype — an edit, a delete, a join — is still not a message.
         if (event.subtype !== undefined && event.subtype !== 'bot_message' && event.subtype !== 'file_share') return
-      } else if (event.bot_id !== undefined || (event.subtype !== undefined && event.subtype !== 'file_share')) {
+      } else if (fromBot || (event.subtype !== undefined && event.subtype !== 'file_share')) {
         // Bots and message subtypes (joins, edits) are not user messages.
         return
       }
       if (!direct && !mentioned) return
-      // Only the events that become messages take a dedupe slot.
+      // Only the events that become messages take a dedupe slot. A message that is abandoned
+      // before it reaches the core gives the slot back, so a redelivery can still be retried.
       if (!noteEventId(eventId)) return
+      const abandon = () => { if (typeof eventId === 'string') seenEventIds.delete(eventId) }
       // Two bots mentioning each other would otherwise wake each other forever.
+      const loopKey = String(event.bot_id ?? '') !== '' ? String(event.bot_id) : String(event.user ?? '')
       if (
         mentioned
-        && event.bot_id !== undefined
-        && !botMentionAllowed(String(event.channel ?? ''), String(event.bot_id), Date.now())
+        && fromBot
+        && !botMentionAllowed(String(event.channel ?? ''), loopKey, Date.now())
       ) {
         env.log?.warn?.(
-          'ds-bot im: slack ignored a bot mention in %s from %s after %d in %dms (loop guard, not an error)',
-          String(event.channel ?? ''), String(event.bot_id), BOT_MENTION_LIMIT, BOT_MENTION_WINDOW_MS,
+          'ds-bot im: slack ignored a bot mention in %s from %s after %d in %dms / %d in %dms (loop guard, not an error)',
+          String(event.channel ?? ''), loopKey,
+          BOT_MENTION_LIMIT, BOT_MENTION_WINDOW_MS, BOT_MENTION_LONG_LIMIT, BOT_MENTION_LONG_WINDOW_MS,
         )
         return
       }
       const images = []
       const files = []
       for (const file of event.files ?? []) {
-        if (stopped) return
+        if (stopped) return abandon()
         const mediaType = String(file.mimetype ?? '')
         const asImage = mediaType.startsWith('image/')
         const bytes = await download(file.url_private, botToken, env, asImage ? IMAGE_LIMIT : FILE_LIMIT, stopping.signal).catch(() => undefined)
@@ -304,7 +320,7 @@ export default {
         if (asImage) images.push({ mediaType, data: Buffer.from(bytes).toString('base64') })
         else files.push({ name: String(file.name ?? 'file'), data: bytes })
       }
-      if (stopped) return
+      if (stopped) return abandon()
       // DM channels (`D…`) have no name worth one API call — conversations.info
       // answers them without one — so a direct chat keeps the empty title the
       // settings page reads as a direct message. A group channel is titled by
@@ -313,18 +329,28 @@ export default {
       const title = direct || key.startsWith('D')
         ? ''
         : (await channelTitle(key)) || key
-      if (stopped) return
+      if (stopped) return abandon()
       const text = String(event.text ?? '').replaceAll(`<@${selfId}>`, '').trim()
       // A webhook-shaped bot carries no `user`: its `bot_id` is the only identity it has, and a
       // pairing request must never record an empty id (one empty entry would pair every empty id).
-      const senderId = String(event.user ?? event.bot_id ?? '')
-      await handlers.onMessage({
-        chat: { key, kind: direct ? 'direct' : 'group', title },
-        sender: { id: senderId, name: senderId },
-        text, images, files, mentioned,
-        fromBot: event.bot_id !== undefined,
-        messageId: String(event.ts ?? ''),
-      })
+      // A third-party app posting with a person's `xoxp-` token sends both `user` and `bot_id`;
+      // the app is the sender, so its `B…` id wins and stays in its own pairing namespace.
+      const botId = String(event.bot_id ?? '').trim()
+      const senderId = botId !== '' ? botId : String(event.user ?? '').trim()
+      try {
+        await handlers.onMessage({
+          chat: { key, kind: direct ? 'direct' : 'group', title },
+          sender: { id: senderId, name: senderId },
+          text, images, files, mentioned,
+          fromBot,
+          messageId: String(event.ts ?? ''),
+        })
+      } catch (error) {
+        // The core keeps a redelivery for a message it could not land; the dedupe slot must not
+        // swallow that retry.
+        abandon()
+        throw error
+      }
     }
 
     const onInteractive = async (payload) => {
@@ -443,6 +469,9 @@ export default {
         // the bounded terminate() fallback like every other teardown here.
         if (packet.type === 'disconnect') { closeOrTerminate(next, 4000, 'disconnect'); return }
         if (packet.type === 'events_api' && packet.payload?.type === 'event_callback') {
+          // `authorizations` is who the event is visible to, not who we are: retry `auth.test`
+          // instead of reading an identity out of the envelope.
+          noteIdentityUnknown()
           void enqueueInbound(() => onEvent(packet.payload.event ?? {}, packet.payload.event_id)).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
         } else if (packet.type === 'interactive') {
           void enqueueInbound(() => onInteractive(packet.payload ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack action failed: %s', error?.message ?? error))
@@ -467,12 +496,41 @@ export default {
       helloTimer.unref?.()
     }
 
-    handlers.onStatus({ state: 'connecting' })
-    void (async () => {
+    // Our own identity comes from `auth.test` only. An envelope's `authorizations` names the
+    // installing user the event is visible to — an app is installed by a person — so it is a
+    // visibility fact, never our identity, and must never be read back into `selfId`.
+    let identityTimer
+    let identityAttempt = 0
+    let identityRetryAt = 0
+    const refreshIdentity = async () => {
+      if (stopped || (selfId !== '' && selfBotId !== '')) return
       try {
         const me = await api('auth.test', {})
         selfId = String(me?.user_id ?? '')
-      } catch { /* the socket still tells us what it is */ }
+        selfBotId = String(me?.bot_id ?? '')
+        identityAttempt = 0
+      } catch {
+        // Until it answers, a bot mention stays fail-closed: it cannot be told apart from our
+        // own echo.
+        identityAttempt += 1
+        const wait = Math.min(60_000, 2_000 * 2 ** Math.min(identityAttempt - 1, 5))
+        identityRetryAt = Date.now() + wait
+        clearTimeout(identityTimer)
+        identityTimer = setTimeout(() => { void refreshIdentity() }, wait)
+        identityTimer.unref?.()
+      }
+    }
+    const noteIdentityUnknown = () => {
+      // One retry at a time, no more often than every 30s: envelopes arrive in bursts.
+      if (stopped || (selfId !== '' && selfBotId !== '')) return
+      if (Date.now() < identityRetryAt) return
+      identityRetryAt = Date.now() + 30_000
+      void refreshIdentity()
+    }
+
+    handlers.onStatus({ state: 'connecting' })
+    void (async () => {
+      await refreshIdentity()
       if (!stopped) await open()
     })()
 
@@ -635,6 +693,7 @@ export default {
         generation += 1
         channelTitles.clear()
         clearTimeout(reconnectTimer)
+        clearTimeout(identityTimer)
         clearTimeout(helloTimer)
         helloTimer = undefined
         const previous = socket

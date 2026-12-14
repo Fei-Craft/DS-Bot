@@ -781,7 +781,13 @@ export function install(rt) {
   // `rt.coordDb` (`works`/`calls`, never in public views or Session logs) so post-restart
   // returns still route back to the exact paired & bound origin chat, while mixed or
   // non-IM turns stay strictly inside the app.
-  const paired = (conn, senderId) => (conn.paired ?? []).some(entry => entry.id === senderId)
+  // An empty id must never match: a stale `{id:''}` entry would otherwise admit every message
+  // that carries no sender id at all.
+  const paired = (conn, senderId) => {
+    const id = String(senderId ?? '').trim()
+    if (id === '') return false
+    return (conn.paired ?? []).some(entry => String(entry?.id ?? '').trim() === id)
+  }
   // Session id → the chat its running turn came from.
   const origins = new Map()
   const mixed = new Set()
@@ -4067,7 +4073,8 @@ export function install(rt) {
     async 'im-unpair'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
-      conn.paired = (conn.paired ?? []).filter(entry => entry.id !== String(body.senderId ?? ''))
+      const unpairId = String(body.senderId ?? '').trim()
+      conn.paired = (conn.paired ?? []).filter(entry => String(entry?.id ?? '').trim() !== unpairId)
       await rt.save()
       return true
     },

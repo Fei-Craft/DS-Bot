@@ -186,6 +186,144 @@ test('a bot mention without a user id records the bot id as the sender (#3928)',
   assert.equal(messages[0].sender.id, 'B6', 'the bot id stands in for the missing user id')
   assert.equal(messages[0].fromBot, true)
 })
+test('an app posting with a person token is paired by its bot id, not the person (#3928)', async (t) => {
+  // A third-party app with a person's `xoxp-` token sends both `user` and `bot_id`. The app is
+  // the sender: recording the person's id would let an unpaired app ride a paired human.
+  const fake = await fakeSlack()
+  const messages = []
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C6', user: 'U9', text: '<@U81> delegated', bot_id: 'B7', ts: '40.0' }))
+  await until(() => messages.length === 1)
+  assert.equal(messages[0].sender.id, 'B7', 'the app is the sender, not the person behind its token')
+  assert.equal(messages[0].fromBot, true)
+})
+
+test('our own app is never inbound, and an unknown identity drops bot mentions (#3928)', async (t) => {
+  const fake = await fakeSlack()
+  fake.replies['auth.test'] = { result: { ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' } }
+  const messages = []
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  // A webhook of our own app has no `user`, only our `bot_id`.
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C7', text: '<@U81> own echo', bot_id: 'B0', ts: '41.0' }))
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C7', user: 'U10', text: '<@U81> another app', bot_id: 'B8', ts: '42.0' }))
+  await until(() => messages.length === 1)
+  assert.equal(messages[0].sender.id, 'B8', 'only the other app is inbound')
+})
+
+test('a bot mention is dropped while our own identity is unknown (#3928)', async (t) => {
+  const fake = await fakeSlack()
+  fake.replies['auth.test'] = { error: 'invalid_auth' }
+  const messages = []
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C8', text: '<@U81> maybe our echo', bot_id: 'B9', ts: '43.0' }))
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C8', user: 'U11', text: '<@U81> a person', ts: '44.0' }))
+  await until(() => messages.length === 1)
+  assert.equal(messages[0].sender.id, 'U11', 'only the person is inbound while the identity is unknown')
+})
+
+test('a slow bot ping-pong is capped by the long window (#3928)', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const fake = await fakeSlack()
+  const messages = []
+  const warnings = []
+  const handle = slack.connect(
+    FIELDS,
+    { ...env(fake), log: { warn: (...args) => warnings.push(args.join(' ')) } },
+    { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} },
+  )
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  // 30s apart: the burst window never holds three, so only the long window can stop the loop.
+  for (let i = 0; i < 6; i += 1) {
+    fake.push(ws, envelope({ type: 'app_mention', channel: 'C9', user: 'U12', text: `<@U81> pong ${i}`, bot_id: 'B10', ts: `5${i}.0` }))
+    await until(() => messages.length + warnings.length >= i + 1)
+    t.mock.timers.tick(30_000)
+  }
+  assert.equal(messages.length, 5, 'the sixth mention inside ten minutes is dropped')
+  assert.ok(warnings.some(line => line.includes('loop guard')), 'the drop is reported ' + JSON.stringify(warnings))
+})
+
+test('a redelivery after a failed hand-off is processed again (#3928)', async (t) => {
+  const fake = await fakeSlack()
+  let attempts = 0
+  const handle = slack.connect(FIELDS, env(fake), {
+    onMessage: async () => {
+      attempts += 1
+      if (attempts === 1) throw new Error('the core could not land it')
+    },
+    onAction: () => {},
+    onStatus: () => {},
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  const event = { type: 'app_mention', channel: 'C10', user: 'U13', text: '<@U81> retry me', ts: '60.0' }
+  fake.push(ws, envelope(event, 'Ev-retry'))
+  await until(() => attempts === 1)
+  fake.push(ws, envelope(event, 'Ev-retry'))
+  await until(() => attempts === 2)
+  assert.equal(attempts, 2, 'the failed attempt did not consume the dedupe slot')
+})
+test('an envelope authorizations user is the installer, not our identity (#3928)', async (t) => {
+  // Slack puts the installing person in `authorizations`; reading it as `selfId` would drop that
+  // person's mentions and let an unknown bot through the fail-closed gate.
+  const fake = await fakeSlack()
+  fake.replies['auth.test'] = { error: 'invalid_auth' }
+  const messages = []
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  const withAuth = (payload, eventId) => {
+    const packet = envelope(payload, eventId)
+    packet.payload.authorizations = [{ user_id: 'U11', is_bot: false }]
+    return packet
+  }
+  fake.push(ws, withAuth({ type: 'app_mention', channel: 'C11', user: 'U11', text: '<@U81> installer', ts: '70.0' }, 'Ev-auth-a'))
+  fake.push(ws, withAuth({ type: 'app_mention', channel: 'C11', text: '<@U81> unknown app', bot_id: 'B9', ts: '71.0' }, 'Ev-auth-b'))
+  await until(() => messages.length >= 1)
+  await new Promise(done => setTimeout(done, 100))
+  assert.equal(
+    messages.length,
+    1,
+    'the installer is a person and the unknown bot stays dropped ' + JSON.stringify(messages.map(msg => msg.sender.id)),
+  )
+  assert.equal(messages[0].sender.id, 'U11')
+})
+
+test('identity recovers by retrying auth.test (#3928)', async (t) => {
+  const fake = await fakeSlack()
+  let calls = 0
+  fake.replies['auth.test'] = () => {
+    calls += 1
+    return calls === 1
+      ? { error: 'invalid_auth' }
+      : { result: { ok: true, user_id: 'U81', user: 'fakebot', bot_id: 'B0' } }
+  }
+  const messages = []
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: async msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.method === 'apps.connections.open'))
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C12', text: '<@U81> while unknown', bot_id: 'B9', ts: '80.0' }))
+  await new Promise(done => setTimeout(done, 200))
+  assert.equal(messages.length, 0, 'an unknown identity keeps bot mentions fail-closed')
+  await until(() => calls >= 2)
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C12', text: '<@U81> our own echo', bot_id: 'B0', ts: '81.0' }))
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C12', user: 'U12', text: '<@U81> another app', bot_id: 'B8', ts: '82.0' }))
+  await until(() => messages.length === 1)
+  assert.equal(messages[0].sender.id, 'B8', 'our own echo stays out once the identity is known')
+})
 test('stop and card commands pass through direct messages and mentioned group messages alike', async (t) => {
   const fake = await fakeSlack()
   const messages = []
