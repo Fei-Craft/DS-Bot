@@ -1817,6 +1817,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         this.stopTurn(live, 'another request took this session')
         live.autoRefused = []
         live.textAfterAutoRefusal = false
+        live.readOnlyContinued = false
       }
       if (claimedLive !== undefined) {
         claimedLive.activeStreams = Math.max(0, claimedLive.activeStreams - 1)
@@ -3503,7 +3504,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     const at = handed === undefined ? -1 : messages.findIndex(message => message.id === handed)
     const delta = at === -1 ? [] : messages.slice(at + 1)
     // The cursor is resolved on the full history, but the delta has to match what actually goes to
-    // the CLI: a DSH-only context message is never sent, so it cannot make a request a steer (#3924).
+    // the CLI. `steers()` already ignores these messages (they are not `source.kind === 'user'`);
+    // what the filter changes is the empty-delta short-circuit in `stream()`: a request whose only
+    // new input is a DSH-only context message has nothing to hand over, so it must not wait for the
+    // slot (#3924).
     return { handed, at, delta: keep === undefined ? delta : delta.filter(keep) }
   }
 
@@ -3669,6 +3673,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (signal?.aborted) {
           releaseGate()
+          // The holder this takeover ended will not dispatch the queue itself, so hand the queue on
+          // here: a request cancelled inside the wait window must not leave every later reader
+          // parked on a stopped slot (#3924).
+          if (live.readerHolder?.stopped === true) nextHolder()
           return cancelledSlot()
         }
         const slot = makeSlot(releaseGate)

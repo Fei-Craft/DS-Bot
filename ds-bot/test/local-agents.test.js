@@ -622,6 +622,29 @@ test('a preempted slot never dispatches the queue on release (#3924)', async () 
   next.release()
 })
 
+// A takeover cancelled inside the wait window must hand the queue on: the holder it ended will not
+// dispatch it, so every later reader would park on a stopped slot (#3924).
+test('a takeover cancelled while waiting does not park the queue on a stopped slot (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = { spec: { kind: 'acp', name: 'Fake ACP' } }
+  const first = await adapter.acquireReader(live)
+  let granted = false
+  const waiting = adapter.acquireReader(live).then((slot) => { granted = true; return slot })
+  await flushPump()
+  const controller = new AbortController()
+  const takeover = adapter.acquireReader(live, { interrupt: true, signal: controller.signal })
+  await flushPump()
+  assert.equal(live.readerHolder, first, 'the takeover is waiting for the old reader')
+  controller.abort()
+  first.release()
+  const cancelled = await takeover
+  assert.equal(cancelled.cancelled, true, 'the cancelled takeover takes no slot')
+  assert.equal(granted, false, 'the cancelled takeover hands the queue on rather than taking it')
+  const next = await Promise.race([waiting, delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'an ordinary request still gets the slot')
+  next.release()
+})
+
 // The orphan-turn cleanup only belongs to the request that still owns the slot; another request
 // may have taken the session over in the meantime (#3924).
 test('a superseded preemptor does not stop the turn another request owns (#3924)', async (t) => {
