@@ -1664,6 +1664,14 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       if (ops.length > 0) {
         rt.contextRuntime?.clearWindowCache?.()
         rt.contextRuntime?.clearLearnedCeiling?.(provider)
+        // An endpoint or protocol change makes the sync baseline of the old route
+        // worthless: what a different endpoint serves must never merge into this list.
+        if (apiChanged || Object.hasOwn(cleaned, 'baseURL')) rt.modelSyncInvalidate?.(provider)
+        // A model list saved by hand decides what automatic refresh may never bring
+        // back, same as the refresh page's own save.
+        else if (patch.models !== undefined && patch.models !== null) {
+          rt.modelSyncRecordManual?.(provider, cleaned.models?.map(model => model.id) ?? [])
+        }
       }
     }
     return providerDetail(provider)
@@ -1728,6 +1736,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     }))
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
     await settings.mutate(PI_AI, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
+    // A hand-picked model list decides what automatic refresh may never bring back:
+    // the ids it drops go on the route's exclusion record, the ones it keeps come off.
+    rt.modelSyncRecordManual?.(provider, models.map(model => model.id))
     rt.dropCatalog()
     rt.contextRuntime?.clearWindowCache?.()
     rt.contextRuntime?.clearLearnedCeiling?.(provider)
@@ -1752,6 +1763,8 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       const info = await credentials.describe(ref)
       if (info.configured && info.writable) await credentials.unset(ref)
     }
+    // The route is gone; a provider later added under the same id starts a fresh baseline.
+    rt.modelSyncInvalidate?.(provider)
     rt.dropCatalog()
     rt.contextRuntime?.clearWindowCache?.()
     rt.contextRuntime?.clearLearnedCeiling?.(provider)

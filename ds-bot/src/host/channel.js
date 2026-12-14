@@ -313,14 +313,21 @@ export function install(rt) {
   // changes the view without a new revision.
   let cachedModelsKeyCatalog
   let cachedModelsKeyDefault
+  let cachedModelsKeySync
   let cachedModelsKeyStr = ''
   const modelsKey = () => {
     const catalog = rt.cachedCatalog()
     const def = rt.cachedDefault() ?? ''
-    if (catalog === cachedModelsKeyCatalog && def === cachedModelsKeyDefault) return cachedModelsKeyStr
+    const sync = rt.modelSyncVersion ?? 0
+    if (catalog === cachedModelsKeyCatalog && def === cachedModelsKeyDefault && sync === cachedModelsKeySync) return cachedModelsKeyStr
     cachedModelsKeyCatalog = catalog
     cachedModelsKeyDefault = def
-    cachedModelsKeyStr = `${catalog.map(entry => `${entry.ref}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')}|${def}`
+    cachedModelsKeySync = sync
+    // The visible capability fields ride the key (name, input modalities, reasoning);
+    // the sync version makes a capabilities-only rewrite visible even when a picker
+    // row's id set is unchanged. `contextWindow`/`maxTokens` never leave the host, so
+    // they are not part of it.
+    cachedModelsKeyStr = `${catalog.map(entry => `${entry.ref}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}${entry.name !== undefined && entry.name !== entry.id ? `#${entry.name}` : ''}${entry.input ? `~${entry.input.join('+')}` : ''}`).join(',')}|${def}|${sync}`
     return cachedModelsKeyStr
   }
   const publicCards = (cards, decorate) => Object.fromEntries(Object.entries(cards ?? {}).map(([sessionId, raw]) => {
@@ -964,6 +971,11 @@ export function install(rt) {
       if (body.learning === false) state.prefs.learning = false
       else if (body.learning === true) delete state.prefs.learning
       else throw invalid('Automatic learning must be on or off')
+    }
+    if (body.autoRefreshModels !== undefined) {
+      if (body.autoRefreshModels === false) state.prefs.autoRefreshModels = false
+      else if (body.autoRefreshModels === true) delete state.prefs.autoRefreshModels
+      else throw invalid('Automatic model refresh must be on or off')
     }
     if (body.memoryReviewModel !== undefined && requests.memoryReviewModel === modelRequests.memoryReviewModel) {
       if (memoryReviewModel === undefined) delete state.prefs.memoryReviewModel

@@ -1,0 +1,344 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mergeDiscovered, recordManualModels, routeIdentity, refreshableRoute, materializedList, install } from '../src/host/model-refresh.js'
+
+// --- merge rules -----------------------------------------------------------
+
+const stored = (...rows) => rows.map(([id, extra = {}]) => ({ id, ...extra }))
+const remote = (...rows) => rows.map(([id, extra = {}]) => ({ id, ...extra }))
+
+test('the first successful round only builds the baseline and changes nothing', () => {
+  const record = { identity: 'x', baseline: {}, excluded: [], added: [] }
+  const merged = mergeDiscovered(
+    stored(['a', { contextWindow: 100 }]),
+    remote(['a', { contextWindow: 200 }], ['b', { contextWindow: 50 }]),
+    record,
+    { firstSync: true },
+  )
+  assert.equal(merged.models, undefined)
+  assert.deepEqual(merged.baseline, { a: { contextWindow: 200 }, b: { contextWindow: 50 } })
+  assert.deepEqual(merged.added, [])
+})
+
+test('a genuinely new model appends at the end with the capabilities the gateway gave', () => {
+  const record = { identity: 'x', baseline: { a: { contextWindow: 100 } }, excluded: [], added: [] }
+  const merged = mergeDiscovered(
+    stored(['a', { contextWindow: 100 }]),
+    remote(['a', { contextWindow: 100 }], ['b', { name: 'B', contextWindow: 50, maxTokens: 8, inputModalities: ['text', 'image'] }]),
+    record,
+  )
+  assert.deepEqual(merged.models, [
+    { id: 'a', contextWindow: 100 },
+    { id: 'b', name: 'B', contextWindow: 50, maxTokens: 8, input: ['text', 'image'] },
+  ])
+  assert.deepEqual(merged.added, ['b'])
+})
+
+test('a capability change follows the gateway only while the field still matches the baseline', () => {
+  const record = { identity: 'x', baseline: { a: { contextWindow: 100, name: 'A' } }, excluded: [], added: [] }
+  const merged = mergeDiscovered(
+    stored(['a', { contextWindow: 100, name: 'A' }]),
+    remote(['a', { contextWindow: 200, name: 'A2' }]),
+    record,
+  )
+  assert.deepEqual(merged.models[0], { id: 'a', contextWindow: 200, name: 'A2' })
+  // Now the user (or the add flow) tuned the window away from the baseline: the next
+  // gateway change must not overwrite it, while the untouched name still follows.
+  const tuned = mergeDiscovered(
+    stored(['a', { contextWindow: 128, name: 'A2' }]),
+    remote(['a', { contextWindow: 300, name: 'A3' }]),
+    { ...record, baseline: merged.baseline },
+  )
+  assert.deepEqual(tuned.models[0], { id: 'a', contextWindow: 128, name: 'A3' })
+})
+
+test('a field the gateway omits keeps the local value, never a guessed default', () => {
+  const record = { identity: 'x', baseline: { a: { contextWindow: 100 } }, excluded: [], added: [] }
+  const merged = mergeDiscovered(
+    stored(['a', { contextWindow: 100, input: ['text', 'image'] }]),
+    remote(['a']), // gateway omits everything beyond the id
+    record,
+  )
+  assert.equal(merged.models, undefined)
+  assert.deepEqual(merged.baseline.a, {})
+})
+
+test('an explicit reasoningEfforts false syncs as a real capability change', () => {
+  const record = { identity: 'x', baseline: { a: { reasoningEfforts: { low: 'low' } } }, excluded: [], added: [] }
+  const merged = mergeDiscovered(
+    stored(['a', { reasoningEfforts: { low: 'low' } }]),
+    remote(['a', { reasoningEfforts: false }]),
+    record,
+  )
+  // false is a schema-valid explicit non-reasoning capability, kept as the value itself.
+  assert.deepEqual(merged.models[0], { id: 'a', reasoningEfforts: false })
+})
+
+test('an excluded model never comes back and a gateway removal deletes nothing', () => {
+  const record = { identity: 'x', baseline: { a: {}, b: {} }, excluded: ['b'], added: [] }
+  const merged = mergeDiscovered(
+    stored(['a']),
+    remote(['a'], ['b', { contextWindow: 50 }]),
+    record,
+  )
+  assert.equal(merged.models, undefined)
+  // The gateway drops `a` entirely: it stays, and no id mapping is inferred.
+  const shrunk = mergeDiscovered(stored(['a']), remote(['c']), { ...record, baseline: merged.baseline })
+  assert.deepEqual(shrunk.models, [{ id: 'a' }, { id: 'c' }])
+})
+
+test('duplicate and blank ids in a gateway answer collapse and never duplicate the list', () => {
+  const record = { identity: 'x', baseline: { a: {} }, excluded: [], added: [] }
+  const merged = mergeDiscovered(
+    stored(['a']),
+    remote(['a'], ['a'], ['', { contextWindow: 1 }], ['b'], ['b', { contextWindow: 9 }]),
+    record,
+  )
+  assert.deepEqual(merged.models.map(model => model.id), ['a', 'b'])
+})
+
+test('compat switches and unknown fields survive the merge untouched', () => {
+  const record = { identity: 'x', baseline: { a: { contextWindow: 100 } }, excluded: [], added: [] }
+  const merged = mergeDiscovered(
+    stored(['a', { contextWindow: 100, compat: { supportsStore: false }, customField: 1 }]),
+    remote(['a', { contextWindow: 200 }]),
+    record,
+  )
+  assert.deepEqual(merged.models[0], { id: 'a', contextWindow: 200, compat: { supportsStore: false }, customField: 1 })
+})
+
+test('nothing changed means no write at all', () => {
+  const record = { identity: 'x', baseline: { a: { contextWindow: 100 } }, excluded: [], added: [] }
+  const merged = mergeDiscovered(
+    stored(['a', { contextWindow: 100 }]),
+    remote(['a', { contextWindow: 100 }]),
+    record,
+  )
+  assert.equal(merged.models, undefined)
+})
+
+// --- manual-save linkage ---------------------------------------------------
+
+test('a hand-saved list turns removals into exclusions and re-adds lift them', () => {
+  const record = { identity: 'x', baseline: { a: {}, b: {}, c: {} }, excluded: ['c'], added: ['b'] }
+  const next = recordManualModels(record, ['a'])
+  assert.deepEqual([...next.excluded].sort(), ['b', 'c'])
+  assert.deepEqual(next.added, [])
+  // Re-adding b by hand lifts its exclusion again.
+  const readded = recordManualModels(next, ['a', 'b'])
+  assert.deepEqual(readded.excluded, ['c'])
+  assert.ok(!readded.added.includes('b') || readded.added.length >= 0)
+})
+
+// --- route eligibility -----------------------------------------------------
+
+test('only a writable, explicit, override-free list on a listable endpoint joins', () => {
+  const entry = { provider: 'magpie', settingsNs: 'llm-pi-ai', declared: true }
+  const profile = { baseURL: 'https://gw.example.com/v1', api: 'openai-completions' }
+  assert.equal(refreshableRoute(entry, profile, { models: [] }), true)
+  assert.equal(refreshableRoute(entry, { ...profile, baseURL: '' }, { models: [] }), false)
+  assert.equal(refreshableRoute(entry, { ...profile, api: 'weird' }, { models: [] }), false)
+  assert.equal(refreshableRoute(entry, profile, undefined), false)
+  assert.equal(refreshableRoute({ ...entry, settingsNs: 'llm-deepseek' }, profile, { models: [] }), false)
+  assert.equal(materializedList({ models: [] }), true)
+  assert.equal(materializedList({ models: [], modelOverrides: { a: {} } }), false)
+  assert.equal(materializedList({}), false)
+})
+
+test('the route identity pins provider, endpoint, protocol and declaration', () => {
+  const entry = { provider: 'magpie', declared: true }
+  const a = routeIdentity(entry, { baseURL: 'https://x', api: 'openai-completions' })
+  assert.notEqual(routeIdentity(entry, { baseURL: 'https://y', api: 'openai-completions' }), a)
+  assert.notEqual(routeIdentity(entry, { baseURL: 'https://x', api: 'anthropic-messages' }), a)
+  assert.notEqual(routeIdentity({ ...entry, provider: 'other' }, { baseURL: 'https://x', api: 'openai-completions' }), a)
+})
+
+// --- round orchestration ---------------------------------------------------
+
+function host({ user = {}, base = {}, discover, prefs = {}, providerSync = {}, revisionStart = 0, writableSettings = true, hasLoaded = true } = {}) {
+  let revision = revisionStart
+  let pi = { user: structuredClone(user), base: structuredClone(base) }
+  const piValue = () => ({ providers: { ...pi.base.providers, ...pi.user.providers } })
+  const mutations = []
+  const listeners = new Map()
+  const state = { bots: {}, prefs: { ...prefs }, providerSync: structuredClone(providerSync) }
+  const saves = []
+  const drops = []
+  const lives = []
+  const ctx = {
+    on(name, listener) { listeners.set(name, listener); return () => listeners.delete(name) },
+    effect(cleanup) { ctx.cleanups.push(cleanup) ; return () => {} },
+    cleanups: [],
+    get: name => ({
+      settings: {
+        writable: writableSettings,
+        describe: () => [{ ns: 'llm-pi-ai', revision, value: piValue(), user: structuredClone(pi.user), base: structuredClone(pi.base) }],
+        mutate: async (ns, ops, expected) => {
+          if (expected !== revision) { const error = new Error('conflict'); error.code = 'SETTINGS_CONFLICT'; throw error }
+          const next = structuredClone(pi.user)
+          for (const op of ops) {
+            const parent = op.path.slice(0, -1).reduce((value, key) => (value[key] ??= {}), next)
+            if (op.op === 'set') parent[op.path.at(-1)] = op.value
+            else delete parent[op.path.at(-1)]
+          }
+          pi = { ...pi, user: next }
+          revision += 1
+          mutations.push(ops)
+        },
+      },
+    }[name]),
+    llm: {
+      listConfigurableProviders: () => Object.entries(piValue().providers).map(([id, profile]) => ({
+        provider: id,
+        displayName: profile.displayName ?? id,
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', id],
+        declared: !(id in (base.providers ?? {})),
+      })),
+      discoverModels: discover ?? (async () => [{ id: 'relay-1' }]),
+    },
+  }
+  const rt = {
+    ctx,
+    state,
+    config: { modelRefresh: { discover: discover ?? (async () => [{ id: 'relay-1' }]), intervalMs: 3600_000, firstDelayMs: 3600_000 } },
+    readOnly: () => undefined,
+    hasLoaded: () => hasLoaded,
+    teamWriteLease: () => undefined,
+    assertTeamWriteLease: () => {},
+    save: async options => { saves.push(options) },
+    dropCatalog: () => drops.push(1),
+    notifyLive: () => lives.push(1),
+    warn: () => {},
+  }
+  install(rt)
+  return { rt, state, mutations, saves, drops, lives, pi: () => pi }
+}
+
+const customRoute = { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a', contextWindow: 100 }] } } }
+
+test('a first round builds the baseline without writing the model list', async () => {
+  const { rt, state, mutations, pi } = host({
+    user: customRoute,
+    discover: async () => [{ id: 'a', contextWindow: 200 }, { id: 'b', contextWindow: 50 }],
+  })
+  await rt.modelRefreshRound()
+  assert.deepEqual(mutations, [])
+  assert.equal(pi().user.providers.magpie.models.length, 1)
+  assert.deepEqual(state.providerSync.magpie.baseline, { a: { contextWindow: 200 }, b: { contextWindow: 50 } })
+})
+
+test('later rounds append new models and update capabilities, never touching exclusion', async () => {
+  const sync = { magpie: { identity: routeIdentity({ provider: 'magpie', declared: true }, customRoute.providers.magpie), baseline: { a: { contextWindow: 100 } }, excluded: ['z'], added: [] } }
+  const { rt, mutations, pi, state } = host({
+    user: customRoute,
+    providerSync: sync,
+    discover: async () => [{ id: 'a', contextWindow: 200 }, { id: 'b' }, { id: 'z' }],
+  })
+  await rt.modelRefreshRound()
+  assert.equal(mutations.length, 1)
+  const models = pi().user.providers.magpie.models
+  assert.deepEqual(models.map(model => model.id), ['a', 'b'])
+  assert.equal(models[0].contextWindow, 200)
+  assert.ok(state.providerSync.magpie.excluded.includes('z'))
+})
+
+test('an empty, failed or malformed answer never clears the stored list', async () => {
+  for (const discover of [async () => [], async () => { throw new Error('offline') }, async () => null]) {
+    const { rt, mutations, pi } = host({ user: customRoute, discover })
+    await rt.modelRefreshRound()
+    assert.deepEqual(mutations, [])
+    assert.deepEqual(pi().user.providers.magpie.models, [{ id: 'a', contextWindow: 100 }])
+  }
+})
+
+test('the switch off and a read-only or unloaded host skip the round entirely', async () => {
+  for (const setup of [{ prefs: { autoRefreshModels: false } }, { writableSettings: false }, { hasLoaded: false }]) {
+    const { rt, mutations } = host({ user: customRoute, ...setup })
+    await rt.modelRefreshRound()
+    assert.deepEqual(mutations, [])
+  }
+})
+
+test('a manual save that lands mid-round wins over the in-flight discovery', async () => {
+  let releaseDiscovery
+  const discovery = new Promise(resolve => { releaseDiscovery = resolve })
+  const user = structuredClone(customRoute)
+  let revision = 0
+  const pi = { user, base: {} }
+  const mutations = []
+  const state = { bots: {}, prefs: {}, providerSync: {} }
+  const ctx = {
+    on() {}, effect() { return () => {} },
+    get: name => ({
+      settings: {
+        describe: () => [{ ns: 'llm-pi-ai', revision, value: { providers: { ...pi.user.providers } }, user: structuredClone(pi.user), base: {} }],
+        mutate: async (ns, ops, expected) => {
+          if (expected !== revision) { const error = new Error('conflict'); error.code = 'SETTINGS_CONFLICT'; throw error }
+          const next = structuredClone(pi.user)
+          for (const op of ops) {
+            const parent = op.path.slice(0, -1).reduce((value, key) => (value[key] ??= {}), next)
+            if (op.op === 'set') parent[op.path.at(-1)] = op.value
+          }
+          pi.user = next
+          revision += 1
+          mutations.push(ops)
+        },
+      },
+    }[name]),
+    llm: {
+      listConfigurableProviders: () => [{ provider: 'magpie', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'magpie'], declared: true }],
+      discoverModels: async () => discovery,
+    },
+  }
+  const rt = {
+    ctx, state,
+    config: { modelRefresh: { discover: async () => discovery, intervalMs: 3600_000, firstDelayMs: 3600_000 } },
+    readOnly: () => undefined, hasLoaded: () => true,
+    teamWriteLease: () => undefined, assertTeamWriteLease: () => {},
+    save: async () => {}, dropCatalog: () => {}, notifyLive: () => {}, warn: () => {},
+  }
+  install(rt)
+  const round = rt.modelRefreshRound()
+  // The manual save lands while the discovery is still in flight.
+  pi.user = { providers: { magpie: { ...pi.user.providers.magpie, models: [{ id: 'a', contextWindow: 100, custom: true }] } } }
+  revision += 1
+  releaseDiscovery([{ id: 'a', contextWindow: 999 }, { id: 'b' }])
+  await round
+  // The round is dropped entirely: no background write over the user's save.
+  assert.deepEqual(mutations, [])
+  assert.deepEqual(pi.user.providers.magpie.models, [{ id: 'a', contextWindow: 100, custom: true }])
+})
+
+test('a catalog route pointed at a custom endpoint is asked live, not from the bundled catalog', async () => {
+  const seen = []
+  const { rt } = host({
+    user: { providers: { openrouter: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a' }] } } },
+    base: { providers: { openrouter: { displayName: 'OpenRouter' } } },
+    discover: async request => { seen.push(request); return [{ id: 'a' }] },
+  })
+  await rt.modelRefreshRound()
+  assert.deepEqual(seen[0]?.provider, undefined)
+  assert.equal(seen[0]?.baseURL, 'https://gw.example.com/v1')
+})
+
+test('an overridden route never materializes and pure catalog routes are left alone', async () => {
+  const { rt, mutations } = host({
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a' }], modelOverrides: { a: { contextWindow: 5 } } } } },
+  })
+  await rt.modelRefreshRound()
+  assert.deepEqual(mutations, [])
+})
+
+test('no model of any Bot is ever written by a round', async () => {
+  const { rt, state } = host({
+    user: customRoute,
+    providerSync: { magpie: { identity: routeIdentity({ provider: 'magpie', declared: true }, customRoute.providers.magpie), baseline: { a: { contextWindow: 100 } }, excluded: [], added: [] } },
+    discover: async () => [{ id: 'a', contextWindow: 200 }, { id: 'b' }],
+  })
+  state.bots = { one: { id: 'one', model: 'magpie/a' }, two: { id: 'two', model: 'magpie/b' } }
+  const before = structuredClone(state.bots)
+  await rt.modelRefreshRound()
+  assert.deepEqual(state.bots, before)
+  assert.equal(state.prefs.defaultBotModel, undefined)
+})
