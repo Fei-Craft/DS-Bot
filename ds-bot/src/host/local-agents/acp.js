@@ -60,7 +60,7 @@ const REPORTED_TOOL_CALLS_MAX = 1_000
 const modeRefused = (name, preset) => Object.assign(new Error(`${name} did not switch to a ${preset} mode, so the turn did not start. Pick a permission preset for this Session.`), { code: 'LOCAL_AGENT_MODE' })
 
 export class AcpEngine {
-  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, onListedUpdate, catalog } = {}) {
+  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, onListedUpdate, catalog, refusedSessions } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
@@ -82,6 +82,9 @@ export class AcpEngine {
     this.closingUnloads = new WeakMap()
     this.inFlightCloses = new WeakMap()
     this.wedgedUnloads = new WeakMap()
+    // CLI session ids a `session/prompt` refusal proved unusable: they must never be
+    // loaded, claimed, or reused again, even on a CLI without `session/close`.
+    this.refusedSessions = refusedSessions ?? new Set()
     this.caps = {}
     // What the CLI listed: its modes, config options and model variants. None of it
     // is per-process state — every worker of a cwdPerProcess engine runs the same
@@ -274,6 +277,30 @@ export class AcpEngine {
     return this.wedgedUnloads.get(peer)?.has(cliSessionId) === true
   }
 
+  // Tombstone a session id the CLI itself refused a prompt for: neither a later
+  // resume nor a retained MCP claim may resurrect it, so the binding dies even on
+  // a CLI without `session/close`. In-memory references and any retained bridge
+  // drop here; the peer's own cleanup still runs through the ordinary close path.
+  retireRefusedSession(session) {
+    const acpSessionId = session?.acpSessionId
+    if (typeof acpSessionId !== 'string' || acpSessionId === '') return
+    this.refusedSessions.add(acpSessionId)
+    session.dead = true
+    if (session.dshSessionId !== undefined) {
+      this.sessions.delete(session.dshSessionId)
+      const worker = this.workerOf(session, session.dshSessionId)
+      if (worker !== undefined && worker !== this) worker.sessions.delete(session.dshSessionId)
+    }
+    this.commands.delete(acpSessionId)
+    this.sessionEfforts.delete(acpSessionId)
+    if (session._peer !== undefined) this.retireRetainedForSession(session._peer, acpSessionId)
+    else this.retireRetainedForSession(undefined, acpSessionId)
+  }
+
+  isRefusedSession(cliSessionId) {
+    return typeof cliSessionId === 'string' && cliSessionId !== '' && this.refusedSessions.has(cliSessionId)
+  }
+
   maybeRetireRecoveryWorker(worker, dshSessionId) {
     if (!this.recoveryWorkers.has(worker)) return undefined
     if (worker.inFlight > 0 || worker.sessions.size > 0 || worker.retainedMcps.size > 0 || worker.recoveryWorkers.size > 0 || worker.keepWarm) return undefined
@@ -462,9 +489,10 @@ export class AcpEngine {
   }
 
   retireRetainedForSession(peer, cliSessionId, generation) {
-    if (peer === undefined || typeof cliSessionId !== 'string' || cliSessionId === '') return
+    if (typeof cliSessionId !== 'string' || cliSessionId === '') return
     for (const [key, entry] of this.retainedMcps) {
-      if (entry.peer !== peer || entry.cliSessionId !== cliSessionId) continue
+      if (peer !== undefined && entry.peer !== peer) continue
+      if (entry.cliSessionId !== cliSessionId) continue
       if (generation !== undefined && entry.generation !== undefined && entry.generation > generation) continue
       this.retainedMcps.delete(key)
       entry.mcp?.close()
@@ -478,7 +506,9 @@ export class AcpEngine {
       {
         findExecutable: this.findExecutable,
         defaultEfforts: new Map(this.defaultEfforts),
-        ...(isolatedEfforts ? {} : { sessionEfforts: this.sessionEfforts }),
+        // Tombstoned session ids are family-wide: a refusal recorded on one worker
+        // must keep every sibling from resurrecting that CLI session.
+        ...(isolatedEfforts ? {} : { sessionEfforts: this.sessionEfforts, refusedSessions: this.refusedSessions }),
         cancelAckTimeoutMs: this.cancelAckTimeoutMs,
         closeTimeoutMs: this.closeTimeoutMs,
         unloadWaitTimeoutMs: this.unloadWaitTimeoutMs,
@@ -1059,6 +1089,16 @@ export class AcpEngine {
 
   // Resumes an ACP session across the same MCP transport fallback ladder as newSession.
   async loadSession(peer, { cwd, mcp, resumeId, resumeOnly = false, checkPinned }) {
+    // Defense in depth: a tombstoned id must never reach the wire, even when the
+    // open() guard was bypassed by a direct maintenance path.
+    if (this.isRefusedSession(resumeId)) {
+      if (resumeOnly) throw Object.assign(new Error('the saved local agent session could not be resumed'), { code: 'LOCAL_AGENT_SESSION_LOST' })
+      const fresh = await this.newSession(peer, { cwd, mcp })
+      const mcpAttachedFresh = fresh !== null && typeof fresh === 'object' && replyMcpAttached.has(fresh)
+        ? replyMcpAttached.get(fresh)
+        : (mcp !== undefined && this.caps.mcpMode !== 'none')
+      return { reply: fresh, loaded: false, mcpAttached: mcpAttachedFresh }
+    }
     const modes = this.mcpModes(mcp)
     let index = 0
     let busyRetries = 0
@@ -1127,6 +1167,14 @@ export class AcpEngine {
     let session
     try {
       if (resumeId !== undefined) {
+        // A tombstoned session id never loads again: not through the shared peer,
+        // not through a recovery worker. Resume the conversation as a fresh
+        // session instead, so the conversation itself survives while the refused
+        // CLI binding dies.
+        if (this.isRefusedSession(resumeId)) {
+          if (resumeOnly) throw Object.assign(new Error('the saved local agent session could not be resumed'), { code: 'LOCAL_AGENT_SESSION_LOST' })
+          return this.open(dshSessionId, { ...openArgs, resumeId: undefined })
+        }
         if (this.isUnloadWedged(peer, resumeId)) {
           if (expectedPeer !== undefined || expectedRetainedEntry !== undefined) {
             throw Object.assign(new Error(`${this.engine.name} expected peer unload timed out`), { code: 'LOCAL_AGENT_PEER_MISMATCH' })
@@ -1579,6 +1627,17 @@ export class AcpEngine {
                 ...(error?.status === undefined ? {} : { status: error.status }),
               })
             : error
+          // A JSON-RPC rejection of `session/prompt` answers the request before the
+          // agent ran anything, so the prompt must not be replayed blindly; but a
+          // refusal that proves the CLI considers this session dead or wedged (an
+          // active turn it never releases, or an unknown session id) makes the ACP
+          // session unusable for every later prompt. Retire the binding on top of
+          // the plain error so the adapter drops the saved acpSessionId instead of
+          // retrying onto the same refused session forever.
+          if (sessionRefusalRetiresSession(error)) {
+            enriched.sessionRefused = true
+            this.retireRefusedSession(session)
+          }
           session.push({ type: 'error', error: enriched })
         }
       },
@@ -1756,6 +1815,9 @@ export class AcpEngine {
 
   async claimRetainedMcp(dshSessionId, { cwd, cliSessionId, signal, canClaim, onClaimed } = {}) {
     if (this.engine.sessionPerProcess) return undefined
+    // A tombstoned CLI session can never be claimed: even its retained MCP bridge
+    // belongs to a binding the CLI itself refused.
+    if (this.isRefusedSession(cliSessionId)) return undefined
     const key = String(dshSessionId)
     if (this.engine.cwdPerProcess) {
       const target = this.workers.get(cwd ? resolve(cwd) : '')
@@ -1859,6 +1921,7 @@ export class AcpEngine {
 
   retainedMcpEntry(dshSessionId, { cwd, cliSessionId } = {}) {
     if (this.engine.sessionPerProcess) return undefined
+    if (this.isRefusedSession(cliSessionId)) return undefined
     const key = String(dshSessionId)
     if (this.engine.cwdPerProcess) {
       const worker = this.workers.get(cwd ? resolve(cwd) : '')
@@ -1872,6 +1935,7 @@ export class AcpEngine {
     const entry = this.retainedMcps.get(key)
     if (entry === undefined || entry.closing !== undefined || entry.unloadPromise !== undefined || this.hasPendingUnload(entry.peer, entry.cliSessionId)) return undefined
     if (typeof entry.cliSessionId !== 'string' || entry.cliSessionId === '') return undefined
+    if (this.isRefusedSession(entry.cliSessionId)) return undefined
     if (cliSessionId !== undefined && entry.cliSessionId !== cliSessionId) return undefined
     if (entry.peer === this.peer
       && this.peer?.closeError === undefined
@@ -2547,6 +2611,19 @@ export class AcpEngine {
       await temp.close({ forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS }).catch(() => {})
     }
   }
+}
+
+// A `session/prompt` JSON-RPC rejection that proves the CLI considers the session
+// itself unusable — either it never heard of this session id, or it believes a turn
+// is still active on it and will never accept another prompt. Other refusals
+// (timeouts, rate limits, auth failures) keep their ordinary classification and
+// leave the session binding alone.
+function sessionRefusalRetiresSession(error) {
+  if (typeof error?.code !== 'number') return false
+  const text = String(error?.message ?? '')
+  if (/already has an active turn|active turn in progress|turn already (?:active|in progress|running)/i.test(text)) return true
+  if (/unknown session|no such session|session (?:not found|unknown|does not exist)/i.test(text)) return true
+  return false
 }
 
 function acpPrompt(blocks) {

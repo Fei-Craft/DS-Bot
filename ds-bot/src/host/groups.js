@@ -5166,12 +5166,14 @@ export function install(rt) {
   // work and its waiter have already settled, so do not reuse their exchange.
   const retryingRoomSessions = new Set()
 
-  const isRoomMemberActive = (roomId, botId) => {
-    const room = rt.roomOf(roomId)
-    if (room === undefined || !room.members.includes(botId)) return false
-    const memberSid = room.sessions?.[botId]
-    if (memberSid !== undefined && retryingRoomSessions.has(memberSid)) return true
-    if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return true
+  // Coordination barriers that belong to the room as a whole, not to any one
+  // member: posts being handed to the room Session, queued user input, an opening
+  // round, delegation settlement, or the room Session's own turn. A bare
+  // `/new-part` rotating the whole group must respect them — rotating mid-round
+  // would tear down coordination state — but they say nothing about whether one
+  // member's own session may rotate, so targeted `/new-part @Bot` does not read
+  // them as member activity.
+  const roomLevelBusy = (room) => {
     if ((pendingRoomPosts.get(room.id) ?? 0) > 0) return true
     if (finalizing.has(room.id)) return true
     if ((rt.roomInbox?.get(room.id)?.length ?? 0) > 0 || (laterPosts.get(room.id)?.length ?? 0) > 0) return true
@@ -5189,10 +5191,33 @@ export function install(rt) {
       }
     }
     if ([...rt.roomProgress.values()].some(round => round.roomId === room.id && round.starting === true)) return true
+    return false
+  }
+  rt.isRoomBusy = (roomId) => {
+    const room = rt.roomOf(roomId)
+    return room !== undefined && roomLevelBusy(room)
+  }
+
+  // Member-own activity: the member's own turn, queue, approvals, background work,
+  // in-flight delivery, open delegation work, or unread results it must still read.
+  // Returns undefined when the member is not in the room at all.
+  const roomMemberOwnActivity = (room, botId) => {
+    if (room === undefined || !room.members.includes(botId)) return undefined
+    const memberSid = room.sessions?.[botId]
+    if (memberSid !== undefined && retryingRoomSessions.has(memberSid)) return true
+    if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return true
     if (activeInRoom(room, botId)) return true
     for (const waiter of rt.roomWaiters.values()) {
       if (waiter.roomId === room.id && waiter.botId === botId) return true
     }
+    return false
+  }
+
+  const isRoomMemberActive = (roomId, botId) => {
+    const room = rt.roomOf(roomId)
+    if (room === undefined || !room.members.includes(botId)) return false
+    if (roomLevelBusy(room)) return true
+    if (roomMemberOwnActivity(room, botId) === true) return true
     const handle = existingDb()
     if (handle === null) {
       if (rt.hasExistingCoordDb?.() === true || rt.coordDbError?.() != null) {
@@ -5217,6 +5242,36 @@ export function install(rt) {
     return false
   }
   rt.isRoomMemberActive = isRoomMemberActive
+
+  // Targeted `/new-part @Bot` reads only what belongs to the member itself. Room-level
+  // coordination barriers stay with the bare all-member rotation: a single idle member
+  // rotating cannot tear down round state, because its own slots, delegations and
+  // unread results are exactly what this check still guards. The coordination DB
+  // keeps failing closed, exactly like the combined check.
+  const isRoomMemberSelfActive = (roomId, botId) => {
+    const room = rt.roomOf(roomId)
+    if (room === undefined || !room.members.includes(botId)) return false
+    if (roomMemberOwnActivity(room, botId) === true) return true
+    const handle = existingDb()
+    if (handle === null) {
+      if (rt.hasExistingCoordDb?.() === true || rt.coordDbError?.() != null) {
+        rt.warn('ds-bot: coordination database unavailable while checking member activity for %s in %s', botId, room.id)
+        return true
+      }
+    } else {
+      try {
+        const works = handle.listWorks({ botId, kind: 'room_work', roomId: room.id, activeOnly: true, limit: null })
+        if (works.some(work => isDelegationWork(work) && !isHeldRoomStatus(work.status))) {
+          return true
+        }
+      } catch (error) {
+        rt.warn('ds-bot: could not check member activity for %s in %s: %s', botId, room.id, error)
+        return true
+      }
+    }
+    return false
+  }
+  rt.isRoomMemberSelfActive = isRoomMemberSelfActive
 
   async function retryRoomMember(room, member, sessionId) {
     const canRetry = () => rt.roomOf(room.id) === room && !rt.deletingRooms?.has(room.id)

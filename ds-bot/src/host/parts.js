@@ -4316,7 +4316,7 @@ export function install(rt) {
     if (idle && !isAgentIdle(agent)) return false
     if (idle && (!hard || manualClean)) {
       const liveSignals = activeWorkSignals(agent)
-      const roomActive = manualClean && place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, place.botId) === true
+      const roomActive = manualClean && place.roomId !== undefined && rt.isRoomMemberSelfActive?.(place.roomId, place.botId) === true
       if (liveSignals.hasLiveActivity || roomActive) {
         ctx.logger.info('ds-bot: deferring idle part switch for %s while live activity is active (%s)', agent.id, [...liveSignals.reasons, ...(roomActive ? ['room-active'] : [])].join(', '))
         return false
@@ -7322,7 +7322,7 @@ export function install(rt) {
       && ((agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0)
     if (manualClean && (
       activeWorkSignals(agent).hasLiveActivity
-      || (place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, bot.id) === true)
+      || (place.roomId !== undefined && rt.isRoomMemberSelfActive?.(place.roomId, bot.id) === true)
       || hasQueuedGroupInput
     )) {
       throw new Error('Wait for the current turn to finish before starting a new part')
@@ -7447,6 +7447,15 @@ export function install(rt) {
 
     const memberGone = (botId) => rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id) === true || !room.members.includes(botId) || rt.botOf(botId) === undefined
 
+    // Bare rotations guard room-level coordination as before. A single targeted
+    // member rotation reads only the member's own activity; room-level barriers
+    // belong to the group as a whole and do not freeze one idle member. Both fail
+    // closed on the coordination DB.
+    const singleTarget = explicit && targets.length === 1
+    const memberBusy = singleTarget
+      ? (botId) => rt.isRoomMemberSelfActive?.(room.id, botId) === true
+      : (botId) => rt.isRoomMemberActive?.(room.id, botId) === true
+
     for (const botId of targets) {
       const botName = rt.botOf(botId)?.name ?? targetNames.get(botId) ?? botId
       if (memberGone(botId)) {
@@ -7475,7 +7484,7 @@ export function install(rt) {
           skipped.push({ botId, name: bot.name, reason: 'switching' })
           continue
         }
-        if (rt.isRoomMemberActive?.(room.id, botId) === true) {
+        if (memberBusy(botId)) {
           skipped.push({ botId, name: bot.name, reason: 'busy' })
           continue
         }
@@ -7489,7 +7498,7 @@ export function install(rt) {
           if (needsAdvance || !hadSeen || !hadFloor) {
             const anchorSeq = roomSeq
             const outcome = await persistGroupNewPartMutation({
-              isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== undefined || rt.isRoomMemberActive?.(room.id, botId) === true,
+              isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== undefined || memberBusy(botId),
               snapshot: () => {
                 const hadSeenObj = Object.hasOwn(room, 'seen')
                 const prevSeenObj = room.seen
@@ -7528,7 +7537,7 @@ export function install(rt) {
               },
             })
             if (!outcome.committed) {
-              if (!memberGone(botId) && (rt.isRoomMemberActive?.(room.id, botId) === true || room.sessions?.[botId] !== undefined)) {
+              if (!memberGone(botId) && (memberBusy(botId) || room.sessions?.[botId] !== undefined)) {
                 skipped.push({ botId, name: bot.name, reason: 'busy' })
               } else {
                 skipped.push({ botId, name: bot.name, reason: 'failed' })
@@ -7558,7 +7567,7 @@ export function install(rt) {
             skipped.push({ botId, name: bot.name, reason: 'switching' })
             continue
           }
-          if (rt.isRoomMemberActive?.(room.id, botId) === true) {
+          if (memberBusy(botId)) {
             skipped.push({ botId, name: bot.name, reason: 'busy' })
             continue
           }
@@ -7574,7 +7583,7 @@ export function install(rt) {
             ...(isCorrupt ? { corrupt: true } : { missing: true }),
           }
           const outcome = await persistGroupNewPartMutation({
-            isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || rt.isRoomMemberActive?.(room.id, botId) === true,
+            isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || memberBusy(botId),
             snapshot: () => {
               const hadSessionsObj = Object.hasOwn(room, 'sessions')
               const prevSessionsObj = room.sessions
@@ -7686,7 +7695,7 @@ export function install(rt) {
               ? 'failed'
               : switches.has(targetSid)
                 ? 'switching'
-                : rt.isRoomMemberActive?.(room.id, botId) === true
+                : memberBusy(botId)
                   ? 'busy'
                   : 'failed'
             skipped.push({ botId, name: bot.name, reason })
@@ -7732,7 +7741,7 @@ export function install(rt) {
           continue
         }
         const hasQueuedInput = (agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0
-        if (!isAgentIdle(agent) || rt.isRoomMemberActive?.(room.id, botId) === true || activeWorkSignals(agent).hasLiveActivity || hasQueuedInput) {
+        if (!isAgentIdle(agent) || memberBusy(botId) || activeWorkSignals(agent).hasLiveActivity || hasQueuedInput) {
           skipped.push({ botId, name: bot.name, reason: 'busy' })
           continue
         }
@@ -7740,7 +7749,7 @@ export function install(rt) {
         if (moved !== true) {
           const reason = switches.has(targetSid)
             ? 'switching'
-            : (!isAgentIdle(agent) || rt.isRoomMemberActive?.(room.id, botId) === true || activeWorkSignals(agent).hasLiveActivity)
+            : (!isAgentIdle(agent) || memberBusy(botId) || activeWorkSignals(agent).hasLiveActivity)
                 ? 'busy'
                 : 'failed'
           skipped.push({ botId, name: bot.name, reason })
