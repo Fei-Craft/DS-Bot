@@ -97,8 +97,15 @@ export const chatRoom = {
     document.documentElement?.style?.setProperty('--bt-left-inset', `${Math.max(0, Math.round(width))}px`)
   },
   setColumnLeft(column, width) {
-    if (width === null) columnLeftBases.delete(column)
-    else columnLeftBases.set(column, width)
+    if (width === null) {
+      // Releasing a temporary inline margin takes the property away, so the shared
+      // rule shows through; a frozen inline value would shadow every later change.
+      columnLeftBases.delete(column)
+      column.style.removeProperty('margin-left')
+      column.style.removeProperty('--bt-chat-left')
+      return
+    }
+    columnLeftBases.set(column, width)
     writeMargin('left', width, column.style)
   },
   /** While on, a margin change lands at once instead of gliding. */
