@@ -1,7 +1,7 @@
 @import '@xterm/xterm/css/xterm.css';
 /* The frame around the Bot views. The views bring their own stylesheets (main.js); these
    rules give the frame the sizes the views have in DSH. Colors come from the --bt-* variables. */
-html,body,#root{height:100%;margin:0;overflow:hidden;overflow:clip}
+html,body,#root{height:100%;margin:0;overflow:hidden;overflow:clip;overscroll-behavior:none}
 body{--bt-reply-font-default:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;color-scheme:light;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font,-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif);-webkit-font-smoothing:antialiased}
 body[data-ds-dark-theme]{color-scheme:dark}
 ::-webkit-scrollbar{width:12px;height:12px}
@@ -62,7 +62,7 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-head .bt-head{flex:1 1 auto;width:100%}
 .dsb-chat{position:relative;display:flex;flex-direction:column;flex:1 1 0%;min-width:0;min-height:0;overflow:hidden;overflow:clip}
 /* A thin gutter kept for the scrollbar, so the column does not move when one appears. */
-.dsb-scroll{flex:1 1 0%;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;margin-right:2px;padding:76px 11px 16px 16px;--bt-composer-inset:0px}
+.dsb-scroll{flex:1 1 0%;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable;margin-right:2px;padding:76px 11px 16px 16px;--bt-composer-inset:0px}
 /* Virtualized transcripts anchor scroll position explicitly in SessionTranscript;
    disabling native Scroll Anchoring prevents double-compensation jumps and 30Hz oscillation. */
 .dsb-scroll[data-bt-virtual]{overflow-anchor:none}

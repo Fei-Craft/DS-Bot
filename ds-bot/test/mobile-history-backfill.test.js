@@ -877,3 +877,44 @@ test('image and file-download skip permanently unreadable parts when scanning mu
     { code: 'EACCES' },
   )
 })
+
+test('earlierPage skips a zero-seq live earlier part without calling sessionController.page with negative throughSeq', async (t) => {
+  const { rt, ctx, history, cleanup } = startUnit()
+  t.after(cleanup)
+  await rt.bootstrap()
+
+  const chief = Object.keys(rt.state.bots)[0]
+  const part0 = 's-ear-0'
+  const part1 = 's-ear-1'
+  const part2 = 's-ear-2'
+  rt.state.bots[chief].segments = [
+    { sessionId: part0, startedAt: 1, endedAt: 10 },
+    { sessionId: part1, startedAt: 11, endedAt: 20 },
+  ]
+  rt.state.bots[chief].sessionId = part2
+  rt.chatOwners.set(part2, chief)
+  rt.pastOwners.set(part0, { botId: chief })
+  rt.pastOwners.set(part1, { botId: chief })
+  history[part0] = [userEvent(1, 'Earliest survived message', 100)]
+  history[part1] = []
+
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    if (sessionId === part1) return { agent: { session: { id: part1, seq: 0 }, followup: () => {} } }
+    return origResolve(sessionId)
+  }
+  const origPage = ctx.sessionController.page
+  const seenThrough = []
+  ctx.sessionController.page = async (req, signal) => {
+    seenThrough.push({ id: req.address.sessionId, throughSeq: req.throughSeq })
+    if (req.throughSeq !== undefined && req.throughSeq < 0) {
+      throw new Error('negative throughSeq must not be sent to sessionController.page')
+    }
+    return origPage(req, signal)
+  }
+
+  const page = await rt.earlierPage(part2)
+  assert.equal(seenThrough.some(entry => entry.id === part1), false, 'zero-seq part1 must short-circuit without paging')
+  assert.deepEqual(page.items.map(i => i.text), ['Earliest survived message'])
+  assert.equal(page.cursor, null)
+})

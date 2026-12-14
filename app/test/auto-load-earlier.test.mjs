@@ -21,7 +21,7 @@ const stubs = {
     export const Elapsed = () => null
     export const workPhrase = () => ''
     export const ToolCell = props => ({ type: 'tool-cell', props: { ...props, children: [] } })
-    export const isBotTool = name => ['show_view', 'ask_user', 'request_secret', 'message_bot', 'computer_handoff'].includes(name)
+    export const isBotTool = name => ['show_view', 'ask_user', 'request_secret', 'message_bot', 'computer_handoff', 'read_group_chat', 'bot_remember'].includes(name)
   `,
   'widget-cell.js': `
     export const WidgetCell = () => null
@@ -60,6 +60,7 @@ const { outputFiles } = await build({
         prependRoomItems,
         shouldAutoFillEarlier,
       } from './ui/src/chat-transcript.js'
+      export { EMPTY_AUTO_FILL_PAGE_SIZE } from './ui/src/session-chat.js'
     `,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
     loader: 'js',
@@ -243,7 +244,7 @@ const sandbox = {
   fetch: (...args) => sse.fetch(...args),
 }
 runInNewContext(outputFiles[0].text, sandbox)
-const { Chat, MAX_AUTO_FILL_PAGES, clearScrollPositionCache, mergeLatestPage, prependRoomItems, shouldAutoFillEarlier } = moduleObj.exports
+const { Chat, EMPTY_AUTO_FILL_PAGE_SIZE, MAX_AUTO_FILL_PAGES, clearScrollPositionCache, mergeLatestPage, prependRoomItems, shouldAutoFillEarlier } = moduleObj.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
 const expand = (node, path = 'root') => {
@@ -1080,5 +1081,244 @@ test('Uncached room and Bot DM show delayed initial Loading… status while open
   } finally {
     dmInst.unmount()
     sse.reset()
+  }
+})
+
+test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past long running tool tails and ignores settled-only running Bot tools', async () => {
+  sse.reset()
+  defaultField = makeField()
+  const pageCalls = []
+  const fullRecords = [
+    { type: 'event', event: { seq: 1, time: 10, type: 'turn/start', data: { turn: 1 } } },
+    { type: 'event', event: { seq: 2, time: 20, type: 'user/message', data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'Run full diagnosis' }] } } },
+  ]
+  // 500 invisible bash tool events (250 tool calls) plus a running `read_group_chat` (renders CellEmpty until settled).
+  let seq = 3
+  for (let i = 0; i < 250; i += 1) {
+    const callId = `bash-${i}`
+    fullRecords.push({ type: 'event', event: { seq: seq++, time: 30 + i, type: 'tool/call', data: { turn: 1, step: i + 1, callId, name: 'bash', arguments: { command: `echo ${i}` } } } })
+    fullRecords.push({ type: 'event', event: { seq: seq++, time: 30 + i, type: 'tool/result', data: { turn: 1, step: i + 1, callId, message: { source: { callId }, content: [{ type: 'text', text: 'ok' }] } } } })
+  }
+  fullRecords.push({ type: 'event', event: { seq: seq++, time: 999, type: 'tool/call', data: { turn: 1, step: 251, callId: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } } } })
+
+  sandbox.__testCall = async (endpoint, body) => {
+    assert.equal(endpoint, 'session-page')
+    pageCalls.push(plain(body))
+    const older = fullRecords.filter(r => r.event.seq < body.beforeSeq)
+    const slice = older.slice(-body.maxMessages)
+    return { records: slice, hasMore: slice.length < older.length }
+  }
+
+  const bot = { id: 'b-long', name: 'Chief', color: 'blue', sessionId: 'b-long', parts: [] }
+  const roster = {
+    ready: true,
+    prefs: { showThinking: false },
+    bots: [bot],
+    byId: { 'b-long': bot },
+    rooms: [],
+    roomsById: {},
+    questions: {},
+    exchangeTurns: {},
+  }
+  const team = {
+    actions: { canReferenceChat: () => false, speech: () => undefined },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map()),
+    },
+  }
+  const inst = mount({ sessionId: 'b-long', team })
+  try {
+    inst.render()
+    await tick()
+    const opening = fullRecords.slice(-40)
+    sse.get('b-long').push('frame', {
+      type: 'snapshot',
+      header: { id: 'b-long' },
+      cursor: opening.at(-1).event.seq,
+      hasMore: true,
+      records: opening,
+    })
+    let tree
+    for (let i = 0; i < 6; i += 1) {
+      await tick()
+      tree = inst.render()
+    }
+    assert.ok(pageCalls.length >= 2 && pageCalls.length <= 4, `expected 2..4 large empty auto-fill fetches, got ${pageCalls.length}`)
+    assert.ok(pageCalls.every(c => c.maxMessages === EMPTY_AUTO_FILL_PAGE_SIZE), 'empty DM auto-fill requests EMPTY_AUTO_FILL_PAGE_SIZE records per page')
+    const renderedText = JSON.stringify(tree)
+    assert.ok(renderedText.includes('Run full diagnosis'), 'recovered opening user message past 500+ invisible tool events and running read_group_chat')
+  } finally {
+    inst.unmount()
+    sse.reset()
+  }
+})
+
+test('DM part-start row while hasMore is true does not suppress empty-transcript auto-fill', async () => {
+  sse.reset()
+  defaultField = makeField()
+  const pageCalls = []
+  sandbox.__testCall = async (endpoint, body) => {
+    assert.equal(endpoint, 'session-page')
+    pageCalls.push(plain(body))
+    return {
+      records: [
+        { type: 'event', event: { seq: 1, time: 10, type: 'turn/start', data: { turn: 1 } } },
+        { type: 'event', event: { seq: 2, time: 20, type: 'user/message', data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'Recovered before handoff' }] } } },
+      ],
+      hasMore: false,
+    }
+  }
+  const bot = { id: 'b-hs', name: 'Chief', color: 'blue', sessionId: 'b-hs', parts: ['b-hs-old'] }
+  const roster = {
+    ready: true,
+    prefs: { showThinking: false },
+    bots: [bot],
+    byId: { 'b-hs': bot },
+    rooms: [],
+    roomsById: {},
+    questions: {},
+    exchangeTurns: {},
+  }
+  const team = {
+    actions: { earlier: async () => ({ items: [], cursor: null }), canReferenceChat: () => false, speech: () => undefined },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map()),
+    },
+  }
+  const inst = mount({ sessionId: 'b-hs', team })
+  try {
+    inst.render()
+    await tick()
+    sse.get('b-hs').push('frame', {
+      type: 'snapshot',
+      header: { id: 'b-hs' },
+      cursor: 3,
+      hasMore: true,
+      records: [
+        { type: 'event', event: { seq: 3, time: 30, type: 'user/message', data: { turn: 2, source: { kind: 'bot', handoff: true }, content: [{ type: 'text', text: '' }] } } },
+      ],
+    })
+    await tick()
+    inst.render()
+    await tick()
+    const tree = inst.render()
+    assert.equal(pageCalls.length, 1, 'auto-fill ran despite part-start row while hasMore was true')
+    assert.ok(JSON.stringify(tree).includes('Recovered before handoff'))
+  } finally {
+    inst.unmount()
+    sse.reset()
+  }
+})
+
+test('group chat resets auto-fill budget after full-refresh empty-tail wipe and does not burn budget during background refresh storm', async () => {
+  defaultField = makeField()
+  const calls = []
+  let seq = 500
+  let phase = 'exhaust'
+  let releaseRefresh = null
+  sandbox.__testCall = async (_endpoint, body) => {
+    calls.push(plain(body))
+    if (phase === 'exhaust') {
+      seq -= 10
+      if (!body.cursor) {
+        return {
+          roomId: 'r1',
+          tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 500, roomSeq: 1, openCounts: {} },
+          items: [],
+          cursor: { part: 0, beforeSeq: 490 },
+        }
+      }
+      return {
+        roomId: 'r1',
+        items: calls.length === 1 + MAX_AUTO_FILL_PAGES ? [{ id: '400', sessionId: 'r1', kind: 'user', text: 'Pre-refresh history', time: 400 }] : [],
+        cursor: { part: 0, beforeSeq: seq },
+      }
+    }
+    if (phase === 'storm-refresh') {
+      await new Promise((resolve) => { releaseRefresh = resolve })
+      return {
+        roomId: 'r1',
+        tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 1500, roomSeq: 2, openCounts: {} },
+        items: [],
+        cursor: { part: 0, beforeSeq: 1020 },
+      }
+    }
+    if (body.cursor?.beforeSeq === 1020) {
+      return {
+        roomId: 'r1',
+        items: [{ id: '1010', sessionId: 'r1', kind: 'user', text: 'Recovered after budget exhaustion', time: 1010 }],
+        cursor: null,
+      }
+    }
+    return { roomId: 'r1', items: [], cursor: null }
+  }
+  const { team, emit } = makeRoomTeam()
+  const inst = mount({ sessionId: 'r1', team })
+  try {
+    // 1. Exhaust all MAX_AUTO_FILL_PAGES auto-fills on initial open.
+    for (let i = 0; i < MAX_AUTO_FILL_PAGES + 2; i += 1) {
+      inst.render()
+      await tick()
+    }
+    let tree = inst.render()
+    assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Pre-refresh history'])
+
+    // 2. Start a background full refresh (`refresh === true`) that returns an intra-part empty scan wipe.
+    //    While it is in flight (`refreshing === true`), auto-fill must NOT speculatively fire or burn budget.
+    phase = 'storm-refresh'
+    const callsBeforeRefresh = calls.length
+    emit('hello', { resumed: false })
+    inst.render()
+    assert.equal(calls.filter(c => c.cursor?.beforeSeq === seq).length, 0, 'no speculative auto-fill while background refresh is in flight')
+
+    // 3. Once the full refresh finishes with a wiped window (`items: [], cursor: 1020`), windowEpoch advances,
+    //    resetting autoLoadRef so auto-fill immediately recovers history despite prior exhaustion.
+    phase = 'recover'
+    releaseRefresh?.()
+    await tick()
+    inst.render()
+    await tick()
+    tree = inst.render()
+    assert.ok(calls.length > callsBeforeRefresh + 1, 'auto-fill fired immediately after full-refresh wipe')
+    assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Recovered after budget exhaustion'])
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('group chat surfaces Retry control if a full refresh fails while the transcript is empty', async () => {
+  defaultField = makeField()
+  let attempt = 0
+  sandbox.__testCall = async () => {
+    attempt += 1
+    if (attempt === 1) {
+      return {
+        roomId: 'r1',
+        tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 0, roomSeq: 0, openCounts: {} },
+        items: [],
+        cursor: null,
+      }
+    }
+    throw new Error('timeout')
+  }
+  const { team, emit } = makeRoomTeam()
+  const inst = mount({ sessionId: 'r1', team })
+  try {
+    inst.render()
+    await tick()
+    inst.render()
+    emit('hello', { resumed: false })
+    await tick()
+    const tree = inst.render()
+    const retryBtn = all(tree, n => n.type === 'button' && n.props?.className === 'bt-soft')[0]
+    assert.ok(retryBtn, 'failed refresh on an empty room view surfaces a Retry button instead of silent blank')
+  } finally {
+    inst.unmount()
   }
 })

@@ -62,6 +62,7 @@ import { GenericToolCard, ToolCallCard } from './tool-card.js'
 export { computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes }
 
 const PAGE_SIZE = 40
+export const EMPTY_AUTO_FILL_PAGE_SIZE = 200
 const MAX_SESSION_LOG_CACHE = 6
 const MAX_CACHED_SESSION_EVENTS = 250
 const MAX_SESSION_LOG_CACHE_BYTES = 16 * 1024 * 1024
@@ -888,10 +889,13 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
     }
   }, [enabled, readOnly, sessionId, readOnlyUpdatedAt])
 
-  const loadEarlier = useCallback(async (scroller) => {
+  const loadEarlier = useCallback(async (scroller, options) => {
     if (!enabled || !sessionId || pagingRef.current) return
     const beforeSeq = pageBefore(logRef.current)
     if (beforeSeq === undefined) return
+    const requestedMax = Number.isInteger(options?.maxMessages) && options.maxMessages > 0
+      ? options.maxMessages
+      : PAGE_SIZE
     const myGen = genRef.current
     pagingRef.current = true
     setState(current => ({ ...current, paging: true, pageFailed: false }))
@@ -901,7 +905,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         ...(parent ? { parent } : {}),
         ...(mode ? { mode } : {}),
         beforeSeq,
-        maxMessages: PAGE_SIZE,
+        maxMessages: requestedMax,
       })
       if (genRef.current !== myGen) return
       flushFramesRef.current?.()
@@ -1466,6 +1470,22 @@ const AssistantRow = memo(function AssistantRow({
         : null) : null)
 })
 
+// Bot-level tools whose `ToolCell` draws `CellEmpty` until their `tool-result` settles.
+const SETTLED_ONLY_BOT_TOOLS = new Set([
+  'create_bot',
+  'update_bot',
+  'create_group',
+  'update_group',
+  'delete_group',
+  'post_to_group',
+  'ask_user_question',
+  'read_group_chat',
+  'bot_remember',
+  'remember',
+  'bot_forget',
+  'forget',
+])
+
 // Returns true if the tool call tree (root or any nested PTC sub-call) contains a
 // Bot-level tool rendered by DS Bot's `ToolCell`.
 function hasBotToolInTree(block) {
@@ -1478,6 +1498,27 @@ function hasBotToolInTree(block) {
     seen.add(cur)
     const name = cur.name || cur.call?.name || ''
     if (name !== '' && isBotTool(name)) return true
+    if (Array.isArray(cur.subCalls)) {
+      for (const child of cur.subCalls) stack.push(child)
+    }
+  }
+  return false
+}
+
+// Returns true if the tool call tree contains a Bot-level tool expected to render
+// non-empty UI (excluding settled-only Bot tools while still running).
+function hasVisibleBotToolInTree(block) {
+  if (!block || typeof isBotTool !== 'function') return false
+  const seen = new Set()
+  const stack = [block]
+  while (stack.length > 0) {
+    const cur = stack.pop()
+    if (!cur || seen.has(cur)) continue
+    seen.add(cur)
+    const name = cur.name || cur.call?.name || ''
+    if (name !== '' && isBotTool(name)) {
+      if (!SETTLED_ONLY_BOT_TOOLS.has(name) || cur.kind === 'tool-result') return true
+    }
     if (Array.isArray(cur.subCalls)) {
       for (const child of cur.subCalls) stack.push(child)
     }
@@ -1896,8 +1937,8 @@ const VIRTUAL_ROW_GAP_PX = 6
 function estimateCommittedRowHeight(row, { classic, showThinking }) {
   if (!row) return 0
   if ((row.kind === 'compaction' || row.kind === 'context') && !classic) return 0
-  if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) {
-    return row.block?.kind === 'tool-result' ? 0 : 8
+  if (row.kind === 'tool' && !classic && !hasVisibleBotToolInTree(row.block)) {
+    return 0
   }
   switch (row.kind) {
     case 'user': {
@@ -1918,7 +1959,7 @@ function estimateCommittedRowHeight(row, { classic, showThinking }) {
     case 'deliverables': return 72
     case 'event': return 40
     case 'part-start': return 44
-    case 'turn-tail': return 28
+    case 'turn-tail': return 0
     default: return 54
   }
 }
@@ -2039,7 +2080,7 @@ export function computeAnchorDrift(anchor, scroller) {
 function isVisibleSessionRow(row, { classic, showThinking }) {
   if (!row || row.kind === 'part-start' || row.kind === 'turn-tail') return false
   if (!classic && (row.kind === 'compaction' || row.kind === 'context')) return false
-  if (!classic && row.kind === 'tool' && !hasBotToolInTree(row.block)) return false
+  if (!classic && row.kind === 'tool' && !hasVisibleBotToolInTree(row.block)) return false
   if (row.kind === 'assistant') {
     return row.texts.length > 0
       || (row.images?.length ?? 0) > 0
@@ -2635,15 +2676,6 @@ export function SessionTranscript({
   // Once mounted for this session, keep EarlierParts mounted so scrolling back down does not discard it.
   // When virtualizing a session whose opening committed row is `part-start`, hoist it into this
   // same persistent top slot so sliding `virtualLayout.start > 0` never unmounts loaded pages.
-  const canShowTopEarlier = log?.header !== null && !hasMore && canLoadEarlierParts
-    && (hoistLeadingPartStart || (!hasPartStart && (bot?.parts?.length ?? 0) > 0))
-  const atVirtualStart = !canVirtualize || (virtualActive && virtualLayout.start === 0)
-  if (!deferHead && atVirtualStart && canShowTopEarlier) {
-    earlierPartsMountedRef.current = sessionId
-  }
-  const showTopEarlierParts = !deferHead
-    && (atVirtualStart || earlierPartsMountedRef.current === sessionId)
-    && canShowTopEarlier
   const visibleRowCount = useMemo(() => {
     let count = 0
     for (const list of [rowParts.committed, rowParts.live, rowParts.pendingInbox]) {
@@ -2651,8 +2683,17 @@ export function SessionTranscript({
     }
     return count
   }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking])
+  const canShowTopEarlier = log?.header !== null && !hasMore && canLoadEarlierParts
+    && (hoistLeadingPartStart || (!hasPartStart && (bot?.parts?.length ?? 0) > 0))
+  const atVirtualStart = !canVirtualize || (virtualActive && virtualLayout.start === 0) || visibleRowCount === 0
+  if (!deferHead && atVirtualStart && canShowTopEarlier) {
+    earlierPartsMountedRef.current = sessionId
+  }
+  const showTopEarlierParts = !deferHead
+    && (atVirtualStart || earlierPartsMountedRef.current === sessionId)
+    && canShowTopEarlier
   if (typeof onDeferState === 'function') {
-    onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount, visibleRowCount, showTopEarlierParts || hasPartStart)
+    onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount, visibleRowCount, showTopEarlierParts || (!hasMore && inlineEarlierRowKey !== null))
   }
   const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
     () => scanRowMeta(rowParts.committed, rowParts.committed.length, classic, showThinking),

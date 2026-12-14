@@ -63,6 +63,7 @@ function buildTurnRecords({
   withLeadingContextBeforeHandoff = false,
   includeVisibleBotTool = false,
   pauseBeforeFirstEmptyTool = false,
+  omitLongTurnUser = false,
 }) {
   const records = []
   let seq = 0
@@ -91,7 +92,9 @@ function buildTurnRecords({
   }
   const longTurn = turn++
   push('turn/start', { turn: longTurn })
-  push('user/message', { turn: longTurn, source: { kind: 'user' }, content: [{ type: 'text', text: 'Run the batch paragraph alignment pass now.' }] })
+  if (!omitLongTurnUser) {
+    push('user/message', { turn: longTurn, source: { kind: 'user' }, content: [{ type: 'text', text: 'Run the batch paragraph alignment pass now.' }] })
+  }
   for (let j = 0; j < toolCount; j += 1) {
     const callId = `c-${j}`
     const stepDt = pauseBeforeFirstEmptyTool && j === 0 ? 35 * 60_000 : 5000
@@ -179,41 +182,81 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       import { Transcript } from ${JSON.stringify(`${uiSrcDir}/chat-transcript.js`)}
       import ${JSON.stringify(`${uiSrcDir}/composer.css`)}
       import ${JSON.stringify(`${uiSrcDir}/app.css`)}
+      import ${JSON.stringify(`${uiSrcDir}/sidebar-slots.css`)}
       import ${JSON.stringify(`${uiSrcDir}/composer-classic.css`)}
       import ${JSON.stringify(`${uiSrcDir}/message-parity.css`)}
       import 'virtual:ds-bot-eager.css'
 
       const root = createRoot(document.getElementById('root'))
       const scrollerRef = { current: null }
-      const feed = { on: () => () => {} }
+      const feedListeners = new Set()
+      const feed = {
+        on: (fn) => {
+          feedListeners.add(fn)
+          return () => feedListeners.delete(fn)
+        },
+      }
+      window.emitFeed = (event, data) => {
+        for (const fn of [...feedListeners]) fn(event, data)
+      }
       let currentRoster = null
       let currentEarlier = []
+      let currentSessionStatus = new Map()
       window.__earlierCalls = 0
+      window.__sessionPageRequests = []
+      window.__roomChatRequests = []
 
       const hooks = {
         useRoster: pick => pick(currentRoster),
         useUi: pick => pick({ messageJump: null, reactions: {}, visits: {} }),
-        useSessionStatus: pick => pick(new Map()),
+        useSessionStatus: pick => pick(currentSessionStatus),
       }
 
       window.fetch = async (url, init) => {
         const parsed = new URL(url, location.href)
         if (parsed.pathname.endsWith('/api/bot')) {
-          let payload = null
-          try { payload = init?.body ? JSON.parse(String(init.body)) : null } catch { payload = null }
-          if (payload?.endpoint === 'session-page') {
+          let body = null
+          try { body = init?.body ? JSON.parse(String(init.body)) : null } catch { body = null }
+          const payload = body?.payload ?? null
+          if (body?.endpoint === 'session-page') {
             window.__sessionPageCalls = (window.__sessionPageCalls || 0) + 1
+            window.__sessionPageRequests.push(payload)
             if (window.__gateSessionPage) {
               window.__sessionPagePending = true
               await new Promise((resolve) => { window.__releaseSessionPage = resolve })
               window.__sessionPagePending = false
             }
-            const nextPage = Array.isArray(window.__sessionPages) ? window.__sessionPages.shift() : null
+            let nextPage = null
+            if (Array.isArray(window.__fullRecords)) {
+              const beforeSeq = payload?.beforeSeq ?? Infinity
+              const maxMessages = payload?.maxMessages ?? 40
+              const older = window.__fullRecords.filter(r => r.event.seq < beforeSeq)
+              const start = Math.max(0, older.length - maxMessages)
+              nextPage = { records: older.slice(start), hasMore: start > 0 }
+            } else {
+              nextPage = Array.isArray(window.__sessionPages) ? window.__sessionPages.shift() : null
+            }
             window.__sessionPageDone = (window.__sessionPageDone || 0) + 1
             return new Response(JSON.stringify({
               ok: true,
               value: nextPage ?? { records: [], hasMore: false },
             }), { headers: { 'Content-Type': 'application/json' } })
+          }
+          if (body?.endpoint === 'room-chat') {
+            window.__roomChatRequests.push(payload)
+            if (window.__gateRoomChat) {
+              window.__roomChatPending = true
+              await new Promise((resolve) => { window.__releaseRoomChat = resolve })
+              window.__roomChatPending = false
+            }
+            let value = { items: [], cursor: null }
+            if (payload?.cursor) {
+              const key = payload.cursor.part + ':' + (payload.cursor.beforeSeq ?? 'start')
+              value = window.__roomEarlierByCursor?.[key] ?? { items: [], cursor: null }
+            } else if (Array.isArray(window.__roomPages) && window.__roomPages.length > 0) {
+              value = window.__roomPages.shift()
+            }
+            return new Response(JSON.stringify({ ok: true, value }), { headers: { 'Content-Type': 'application/json' } })
           }
           return new Response(JSON.stringify({ ok: true, value: { items: [] } }), { headers: { 'Content-Type': 'application/json' } })
         }
@@ -233,8 +276,20 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
         }), { headers: { 'Content-Type': 'text/event-stream' } })
       }
 
-      window.mountChat = ({ sessionId, records, hasMore = false, sessionPages = [], gateSessionPage = false, botParts = [], earlierPages = [] }) => {
+      window.mountChat = ({
+        sessionId,
+        records,
+        fullRecords = null,
+        hasMore = false,
+        sessionPages = [],
+        gateSessionPage = false,
+        botParts = [],
+        earlierPages = [],
+        running = false,
+        runningLabel = '',
+      }) => {
         currentEarlier = earlierPages
+        currentSessionStatus = running ? new Map([[sessionId, { running: true }]]) : new Map()
         window.__earlierCalls = 0
         window.__sessionPageCalls = 0
         window.__sessionPageDone = 0
@@ -242,6 +297,8 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
         window.__releaseSessionPage = null
         window.__gateSessionPage = gateSessionPage
         window.__sessionPages = Array.isArray(sessionPages) ? sessionPages.slice() : []
+        window.__sessionPageRequests = []
+        window.__fullRecords = Array.isArray(fullRecords) ? fullRecords : null
         window.__pendingHasMore = hasMore
         const bot = { id: sessionId, sessionId, name: 'TestBot', parts: botParts, avatar: { shape: 'whale', color: '#4d6bfe' } }
         const helper = { id: 'helper-bot', sessionId: 'helper-bot', name: 'HelperBot', parts: [], avatar: { shape: 'whale', color: '#f59e0b' } }
@@ -275,27 +332,103 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
         root.render(
           h('div', { className: 'dsb-frame', style: { gridTemplateColumns: '1fr' } },
             h('main', { className: 'dsb-main' },
-              h('div', { className: 'dsb-head' },
-                h('div', { className: 'bt-head' }, h('button', { className: 'bt-pill' }, 'TestBot'))),
-              h('div', { className: 'dsb-chat' },
-                h(Transcript, {
-                  sessionId,
-                  activeSessionId: sessionId,
-                  viewedSessionId: sessionId,
-                  isRoom: false,
-                  isAgent: false,
-                  isClassic: false,
-                  bot,
-                  roster: currentRoster,
-                  actions,
-                  scrollerRef,
-                  hooks,
-                  feed,
-                  pending: [],
-                  transcriptPending: [],
-                  name: 'TestBot',
-                }),
-                h('div', { className: 'dsb-composer-root', style: { height: '64px' } }, 'composer'))))
+              h('div', { className: 'dsb-conversation-seat' },
+                h('div', { className: 'dsb-head' },
+                  h('div', { className: 'bt-head' }, h('button', { type: 'button', className: 'bt-pill' }, 'TestBot'))),
+                h('div', { className: 'dsb-chat' },
+                  h(Transcript, {
+                    sessionId,
+                    activeSessionId: sessionId,
+                    viewedSessionId: sessionId,
+                    isRoom: false,
+                    isAgent: false,
+                    isClassic: false,
+                    bot,
+                    roster: currentRoster,
+                    actions,
+                    scrollerRef,
+                    hooks,
+                    feed,
+                    pending: [],
+                    transcriptPending: [],
+                    name: 'TestBot',
+                    tail: runningLabel ? h('div', { className: 'bt-activity', 'data-test-running': '' }, runningLabel) : null,
+                  }),
+                  h('div', { className: 'dsb-composer-root', style: { height: '64px' } },
+                    h('textarea', { className: 'dsb-input', placeholder: 'Message TestBot' }))))))
+        )
+      }
+
+      window.mountRoom = ({
+        roomId,
+        roomName = '全栈开发群',
+        roomPages = [],
+        roomEarlierByCursor = {},
+        gateRoomChat = false,
+        transcriptPending = [],
+      }) => {
+        currentEarlier = []
+        currentSessionStatus = new Map()
+        window.__roomChatRequests = []
+        window.__roomPages = Array.isArray(roomPages) ? roomPages.slice() : []
+        window.__roomEarlierByCursor = roomEarlierByCursor
+        window.__gateRoomChat = gateRoomChat
+        window.__roomChatPending = false
+        window.__releaseRoomChat = null
+        const memberA = { id: 'bot-a', sessionId: 'bot-a', name: 'Builder', parts: [], avatar: { shape: 'whale', color: '#4d6bfe' } }
+        const memberB = { id: 'bot-b', sessionId: 'bot-b', name: 'Reviewer', parts: [], avatar: { shape: 'whale', color: '#10b981' } }
+        const room = { id: roomId, sessionId: roomId, name: roomName, members: ['bot-a', 'bot-b'] }
+        currentRoster = {
+          bots: [memberA, memberB],
+          byId: { 'bot-a': memberA, 'bot-b': memberB },
+          rooms: [room],
+          roomsById: { [roomId]: room },
+          prefs: { showThinking: false },
+          exchangeTurns: {},
+          closedCards: {},
+          questions: {},
+        }
+        const actions = {
+          openFile: () => {},
+          revealFolder: () => {},
+          openSession: () => {},
+          openExchange: () => {},
+          openGroupSearch: () => {},
+          noteLive: () => {},
+          noteTurnFacts: () => {},
+          noteTurnTime: () => {},
+          noteReplyArrival: () => {},
+          noteEarlierMounted: () => {},
+        }
+        root.render(
+          h('div', { className: 'dsb-frame', style: { gridTemplateColumns: '1fr' } },
+            h('main', { className: 'dsb-main' },
+              h('div', { className: 'dsb-conversation-seat' },
+                h('div', { className: 'dsb-head' },
+                  h('div', { className: 'bt-head' },
+                    h('button', { type: 'button', className: 'bt-pill' },
+                      h('span', { className: 'bt-pill-name' }, roomName)),
+                    h('button', { type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': 'Search' }, 'S'))),
+                h('div', { className: 'dsb-chat' },
+                  h(Transcript, {
+                    sessionId: roomId,
+                    activeSessionId: roomId,
+                    viewedSessionId: roomId,
+                    isRoom: true,
+                    isAgent: false,
+                    isClassic: false,
+                    room,
+                    roster: currentRoster,
+                    actions,
+                    scrollerRef,
+                    hooks,
+                    feed,
+                    pending: transcriptPending,
+                    transcriptPending,
+                    name: roomName,
+                  }),
+                  h('div', { className: 'dsb-composer-root', style: { height: '64px' } },
+                    h('textarea', { className: 'dsb-input', placeholder: '给 全栈开发群 发消息' }))))))
         )
       }
 
@@ -326,6 +459,12 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
           el => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0,
         ).length
         const earlier = flow?.querySelector(':scope > .bt-earlier')
+        const pill = document.querySelector('.bt-pill')
+        const searchBtn = document.querySelector('.bt-head-search')
+        const composerRoot = document.querySelector('.dsb-composer-root')
+        const seat = document.querySelector('.dsb-conversation-seat')
+        const runningEl = flow?.querySelector('[data-test-running]')
+        const earlierTop = scroller.querySelector('.bt-earlier-top')
         return {
           scrollTop: Math.round(scroller.scrollTop),
           scrollHeight: Math.round(scroller.scrollHeight),
@@ -339,6 +478,23 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
           earlierHeight: earlier ? Math.round(earlier.getBoundingClientRect().height) : 0,
           earlierBubbleCount: earlier ? earlier.querySelectorAll('.bt-bubble').length : 0,
           earlierCalls: window.__earlierCalls,
+          earlierTopText: earlierTop ? (earlierTop.textContent || '').trim() : '',
+          runningTop: runningEl ? Math.round(runningEl.getBoundingClientRect().top - sRect.top) : null,
+          pillRect: pill ? { top: Math.round(pill.getBoundingClientRect().top), bottom: Math.round(pill.getBoundingClientRect().bottom), h: Math.round(pill.getBoundingClientRect().height) } : null,
+          searchRect: searchBtn ? { top: Math.round(searchBtn.getBoundingClientRect().top), bottom: Math.round(searchBtn.getBoundingClientRect().bottom) } : null,
+          composerRect: composerRoot ? { top: Math.round(composerRoot.getBoundingClientRect().top), bottom: Math.round(composerRoot.getBoundingClientRect().bottom) } : null,
+          seatOverflowY: seat ? getComputedStyle(seat).overflowY : null,
+          htmlOverscroll: getComputedStyle(document.documentElement).overscrollBehavior,
+          scrollerOverscroll: getComputedStyle(scroller).overscrollBehavior,
+          outerScrollTops: {
+            window: Math.round(window.scrollY),
+            doc: Math.round(document.scrollingElement?.scrollTop ?? 0),
+            root: Math.round(document.getElementById('root')?.scrollTop ?? 0),
+            frame: Math.round(document.querySelector('.dsb-frame')?.scrollTop ?? 0),
+            main: Math.round(document.querySelector('.dsb-main')?.scrollTop ?? 0),
+            seat: Math.round(seat?.scrollTop ?? 0),
+            chat: Math.round(document.querySelector('.dsb-chat')?.scrollTop ?? 0),
+          },
           bubbles,
         }
       }
@@ -621,6 +777,165 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
         Math.abs(afterPrepend.match.top - beforePrepend.anchor.top) <= 40,
         `anchored bubble should stay near viewport y=${beforePrepend.anchor.top}px after prepend (got ${afterPrepend.match.top}px)`,
       )
+    })
+
+    await t.test('rolled-over virtualized DM with only invisible/running tool rows mounts EarlierParts on frame 1 above running indicator', async () => {
+      const rolledOverRecords = buildTurnRecords({
+        olderTurns: 0,
+        toolCount: 65,
+        toolName: 'read_group_chat',
+        includeFinal: false,
+        withLeadingHandoff: true,
+        omitLongTurnUser: true,
+      })
+      await page.goto('http://vscroll.local/')
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-rolled-empty-running',
+        records: rolledOverRecords,
+        hasMore: false,
+        botParts: ['old-part-1'],
+        earlierPages,
+        running: true,
+        runningLabel: '在做了… · 6m 49s',
+      })
+      await page.waitForFunction(() => (window.inspect()?.earlierBubbleCount ?? 0) > 0, { timeout: 10_000 })
+      await waitStableLayout()
+      if (errors.length > 0) throw errors[0]
+
+      const snap = await page.evaluate(() => window.inspect())
+      assert.equal(snap.zeroFlexVrows, 0, 'invisible tool vrows must collapse to display:none without flex gaps')
+      assert.ok(snap.earlierCalls >= 1, 'EarlierParts must fetch immediately on frame 1 without manual scrolling')
+      assert.ok(snap.earlierBubbleCount > 0 && snap.earlierHeight > 1000, `EarlierParts must render prior-part history (count=${snap.earlierBubbleCount}, h=${snap.earlierHeight})`)
+      assert.ok(snap.runningTop !== null && snap.runningTop > snap.clientHeight - 140, `running indicator must sit at bottom below loaded history, not pinned alone at top (runningTop=${snap.runningTop}, vh=${snap.clientHeight})`)
+      const visibleAboveRunning = snap.bubbles.filter(b => b.bot > 0 && b.top < snap.runningTop)
+      assert.ok(visibleAboveRunning.length >= 2, `earlier bubbles must fill the viewport above running indicator (got ${visibleAboveRunning.length})`)
+    })
+
+    await t.test('long-running DM with >500 invisible tool events auto-fills via EMPTY_AUTO_FILL_PAGE_SIZE and shows history above running row', async () => {
+      const fullRecords = buildTurnRecords({
+        olderTurns: 4,
+        toolCount: 190,
+        toolName: 'bash',
+        includeFinal: false,
+      })
+      // Initial snapshot mirrors the host's last-40 event tail (all invisible tool events).
+      const tailSnapshot = fullRecords.slice(-40)
+      await page.goto('http://vscroll.local/')
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-deep-running-turn',
+        records: tailSnapshot,
+        fullRecords,
+        hasMore: true,
+        running: true,
+        runningLabel: '在做了… · 6m 49s',
+      })
+      await page.waitForFunction(() => {
+        const s = window.inspect()
+        return Boolean(s && s.bubbles.some(b => b.txt.includes('Run the batch paragraph')))
+      }, { timeout: 10_000 })
+      await waitStableLayout()
+      if (errors.length > 0) throw errors[0]
+
+      const { snap, reqs } = await page.evaluate(() => ({ snap: window.inspect(), reqs: window.__sessionPageRequests }))
+      assert.equal(snap.zeroFlexVrows, 0)
+      assert.ok(reqs.length >= 1 && reqs.length <= 4, `expected <=4 enlarged empty auto-fill fetches across 570 invisible events (got ${reqs.length})`)
+      assert.ok(reqs.every(r => r?.maxMessages === 200), `empty auto-fill must pass maxMessages=200 (got ${JSON.stringify(reqs.map(r => r?.maxMessages))})`)
+      const promptBubble = snap.bubbles.find(b => b.txt.includes('Run the batch paragraph'))
+      assert.ok(promptBubble && promptBubble.bot > 0 && promptBubble.top < snap.clientHeight, `recovered user prompt must be visible in viewport (top=${promptBubble?.top}, bot=${promptBubble?.bot})`)
+      assert.ok(snap.runningTop !== null && snap.runningTop > promptBubble.top, `running row must sit below recovered prompt (prompt=${promptBubble.top}, running=${snap.runningTop})`)
+    })
+
+    await t.test('group chat shows delayed Loading shimmer, recovers after empty-tail full refresh, and locks floating pill unclipped', async () => {
+      const now = Date.now()
+      const roomHistory = Array.from({ length: 18 }, (_, i) => ({
+        id: `m-${i + 1}`,
+        kind: i % 3 === 0 ? 'user' : 'bot',
+        botId: i % 3 === 1 ? 'bot-a' : 'bot-b',
+        name: i % 3 === 1 ? 'Builder' : 'Reviewer',
+        color: i % 3 === 1 ? '#4d6bfe' : '#10b981',
+        text: i % 3 === 0 ? `群聊需求 #${i + 1}` : `群成员回复 #${i + 1}：${'这是一段完整的群聊上下文讨论内容。'.repeat(4)}`,
+        time: now - (20 - i) * 60_000,
+      }))
+      const recoveredHistory = Array.from({ length: 12 }, (_, i) => ({
+        id: `rec-${i + 1}`,
+        kind: i % 2 === 0 ? 'user' : 'bot',
+        botId: 'bot-a',
+        name: 'Builder',
+        color: '#4d6bfe',
+        text: i % 2 === 0 ? `恢复后用户消息 #${i + 1}` : `恢复后群聊回复 #${i + 1}：${'历史消息在空页刷新后应自动补拉回来。'.repeat(4)}`,
+        time: now - (40 - i) * 60_000,
+      }))
+
+      await page.goto('http://vscroll.local/')
+      await page.evaluate(p => window.mountRoom(p), {
+        roomId: 'room-fullstack',
+        roomName: '全栈开发群',
+        gateRoomChat: true,
+        transcriptPending: [{ id: 'p-1', text: '继续', time: now }],
+        roomPages: [
+          { items: roomHistory, cursor: null, tip: { sessionId: 'room-part-1', seq: 100 } },
+          // Next full refresh returns empty intra-part scan checkpoint (`beforeSeq: 1200`),
+          // simulating a 9-bot tool storm that fills the newest 8 host scan pages.
+          { items: [], cursor: { part: 0, beforeSeq: 1200 }, tip: { sessionId: 'room-part-1', seq: 1500 } },
+        ],
+        roomEarlierByCursor: {
+          '0:1200': { items: recoveredHistory, cursor: null },
+        },
+      })
+
+      // Delayed Loading… shimmer must appear above pending `继续` while initial room-chat is in flight.
+      await page.waitForFunction(() => {
+        const s = window.inspect()
+        return Boolean(s && s.earlierTopText.length > 0)
+      }, { timeout: 5000 })
+      const loadingSnap = await page.evaluate(() => window.inspect())
+      assert.ok(loadingSnap.bubbles.some(b => b.txt.includes('继续')), 'optimistic pending 继续 bubble must remain visible during loading')
+
+      // Release initial page -> history renders above `继续`.
+      await page.evaluate(() => {
+        window.__gateRoomChat = false
+        window.__releaseRoomChat?.()
+      })
+      await page.waitForFunction(() => (window.inspect()?.bubbles.length ?? 0) >= 10, { timeout: 10_000 })
+      await waitStableLayout()
+
+      // Trigger a room event whose response falls back to a full scan returning an empty tail + resumable cursor,
+      // and assert automatic backfill recovers history via windowEpoch reset.
+      await page.evaluate(() => window.emitFeed('room', { roomId: 'room-fullstack' }))
+      await page.waitForFunction(() => {
+        const s = window.inspect()
+        return Boolean(s && s.bubbles.some(b => b.txt.includes('恢复后群聊回复')))
+      }, { timeout: 10_000 })
+      await waitStableLayout()
+
+      // Stress header/layout containment: focus composer, attempt scrollIntoView and outer scroll mutations.
+      await page.evaluate(() => {
+        const input = document.querySelector('.dsb-composer-root textarea')
+        input?.focus()
+        input?.scrollIntoView({ block: 'end' })
+        window.scrollTo(0, 40)
+        for (const sel of ['#root', '.dsb-frame', '.dsb-main', '.dsb-conversation-seat', '.dsb-chat']) {
+          const el = document.querySelector(sel)
+          if (el) el.scrollTop = 40
+        }
+      })
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await waitFrames(4)
+      await page.mouse.wheel(0, 240)
+      await waitStableLayout()
+      if (errors.length > 0) throw errors[0]
+
+      const finalSnap = await page.evaluate(() => window.inspect())
+      assert.ok(finalSnap.bubbles.some(b => b.txt.includes('恢复后群聊回复')), 'room history must recover automatically after empty-tail full refresh')
+      assert.ok(finalSnap.pillRect && finalSnap.pillRect.top >= 14 && finalSnap.pillRect.top <= 18, `floating pill must stay unclipped near top=16px (got ${JSON.stringify(finalSnap.pillRect)})`)
+      assert.ok(finalSnap.pillRect.h >= 34, `floating pill height must remain intact (got ${finalSnap.pillRect.h})`)
+      assert.ok(finalSnap.searchRect && finalSnap.searchRect.top >= 12, `group search button must stay unclipped inside header (got ${JSON.stringify(finalSnap.searchRect)})`)
+      assert.ok(finalSnap.composerRect && finalSnap.composerRect.bottom === 800, `composer must remain pinned at viewport bottom (got ${JSON.stringify(finalSnap.composerRect)})`)
+      assert.deepEqual(finalSnap.outerScrollTops, { window: 0, doc: 0, root: 0, frame: 0, main: 0, seat: 0, chat: 0 }, 'no outer ancestor container may scroll and clip the floating header')
+      assert.ok(finalSnap.seatOverflowY === 'clip' || finalSnap.seatOverflowY === 'hidden', `conversation seat must clip overflow (got ${finalSnap.seatOverflowY})`)
+      assert.equal(finalSnap.htmlOverscroll, 'none', 'root document must set overscroll-behavior:none')
+      assert.equal(finalSnap.scrollerOverscroll, 'contain', '.dsb-scroll must contain overscroll chaining')
     })
 
     assert.equal(errors.length, 0, `unexpected page errors: ${errors.map(e => e.message).join('; ')}`)

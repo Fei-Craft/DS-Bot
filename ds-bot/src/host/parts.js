@@ -6613,7 +6613,7 @@ export function install(rt) {
     const throughSeq = liveThroughSeq !== undefined && boundThroughSeq !== undefined
       ? Math.min(liveThroughSeq, boundThroughSeq)
       : (boundThroughSeq ?? liveThroughSeq)
-    if (boundThroughSeq !== undefined && boundThroughSeq < 0) {
+    if (throughSeq !== undefined && throughSeq < 0) {
       return { items: [], cursor: index > 0 ? { part: index - 1 } : null }
     }
     const page = await ctx.sessionController.page({
