@@ -869,8 +869,11 @@ describe('watchUpdates', () => {
 })
 
 describe('update channels and anti-rollback', () => {
-  test('isEligibleUpdate enforces monotonic channel progression and prevents same-core rollback', () => {
-    // Stable channel ignores prereleases and accepts newer stable releases.
+  test('isEligibleUpdate enforces monotonic channel progression and allows same-core stable promotion', () => {
+    // Stable channel never installs prereleases and accepts newer stable releases.
+    assert.equal(isEligibleUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'stable'), false)
+    assert.equal(isEligibleUpdate('0.4.11-alpha.1', '0.4.10', 'stable'), false)
+    assert.equal(isEligibleUpdate('0.4.10-alpha.6', '0.4.10', 'stable'), false)
     assert.equal(isEligibleUpdate('0.4.7-alpha.1', '0.4.6', 'stable'), false)
     assert.equal(isEligibleUpdate('0.4.7', '0.4.6', 'stable'), true)
     // Stable user opting into alpha receives newer alpha immediately.
@@ -878,12 +881,27 @@ describe('update channels and anti-rollback', () => {
     // Alpha user advances monotonically across alphas.
     assert.equal(isEligibleUpdate('0.4.7-alpha.2', '0.4.7-alpha.1', 'alpha'), true)
     assert.equal(isEligibleUpdate('0.4.8-alpha.1', '0.4.7-alpha.3', 'alpha'), true)
-    // Alpha user on 0.4.7-alpha.3 does NOT roll back to a same-core promoted stable 0.4.7.
-    assert.equal(isEligibleUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), false)
-    assert.equal(isEligibleUpdate('0.4.7', '0.4.7-alpha.3', 'stable'), false)
-    // Switching back from 0.4.7-alpha.3 to stable lands cleanly on 0.4.8+.
+    // Standard SemVer: 0.4.10-alpha.5 < 0.4.10, so the same-core stable promotion is an
+    // upgrade on both channels (not a same-core rollback).
+    assert.equal(isEligibleUpdate('0.4.10', '0.4.10-alpha.5', 'stable'), true)
+    assert.equal(isEligibleUpdate('0.4.10', '0.4.10-alpha.5', 'alpha'), true)
+    assert.equal(isEligibleUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), true)
+    assert.equal(isEligibleUpdate('0.4.7', '0.4.7-alpha.3', 'stable'), true)
+    // Higher-core stable and higher prerelease crossings stay eligible.
+    assert.equal(isEligibleUpdate('0.4.11', '0.4.10-alpha.5', 'stable'), true)
+    assert.equal(isEligibleUpdate('0.4.11', '0.4.10-alpha.5', 'alpha'), true)
+    assert.equal(isEligibleUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'alpha'), true)
+    assert.equal(isEligibleUpdate('0.4.11-alpha.1', '0.4.10-alpha.5', 'alpha'), true)
+    assert.equal(isEligibleUpdate('0.4.11-alpha.1', '0.4.10', 'alpha'), true)
     assert.equal(isEligibleUpdate('0.4.8', '0.4.7-alpha.3', 'stable'), true)
     assert.equal(isEligibleUpdate('0.4.8', '0.4.7-alpha.3', 'alpha'), true)
+    // Strict anti-downgrade on both channels: lower core, older prerelease, same version.
+    assert.equal(isEligibleUpdate('0.4.9', '0.4.10-alpha.5', 'stable'), false)
+    assert.equal(isEligibleUpdate('0.4.9', '0.4.10-alpha.5', 'alpha'), false)
+    assert.equal(isEligibleUpdate('0.4.10-alpha.6', '0.4.10', 'alpha'), false)
+    assert.equal(isEligibleUpdate('0.4.10-alpha.4', '0.4.10-alpha.5', 'alpha'), false)
+    assert.equal(isEligibleUpdate('0.4.10', '0.4.10', 'stable'), false)
+    assert.equal(isEligibleUpdate('0.4.10', '0.4.10', 'alpha'), false)
   })
 
   test('watchReleases switches channels dynamically and ignores stale responses', async (t) => {
@@ -914,7 +932,7 @@ describe('update channels and anti-rollback', () => {
     assert.equal(updates.state().phase, 'current')
   })
 
-  test('watchUpdates syncs electron-updater channel/allowPrerelease, disables allowDowngrade, and blocks same-core rollback', async (t) => {
+  test('watchUpdates syncs electron-updater channel/allowPrerelease, disables allowDowngrade, and allows same-core stable promotion', async (t) => {
     const updater = new FakeUpdater()
     updater.currentVersion = '0.4.7-alpha.3'
     let _channel = 'latest'
@@ -940,15 +958,17 @@ describe('update channels and anti-rollback', () => {
     assert.equal(updater.allowPrerelease, true)
     assert.equal(updater.channel, 'alpha')
     assert.equal(updater.allowDowngrade, false)
-    assert.equal(await updater.isUpdateAvailable({ version: '0.4.7' }), false, 'same-core stable must be blocked on alpha')
+    assert.equal(await updater.isUpdateAvailable({ version: '0.4.7' }), true, 'same-core stable promotion is eligible on alpha (SemVer 0.4.7-alpha.3 < 0.4.7)')
     assert.equal(await updater.isUpdateAvailable({ version: '0.4.8-alpha.1' }), true)
+    assert.equal(await updater.isUpdateAvailable({ version: '0.4.6' }), false, 'lower-core stable stays blocked as a downgrade')
 
     updates.setChannel('stable')
     assert.equal(updater.allowPrerelease, false)
     assert.equal(updater.channel, 'latest')
     assert.equal(updater.allowDowngrade, false, 'allowDowngrade must remain false after channel switch')
-    assert.equal(await updater.isUpdateAvailable({ version: '0.4.7' }), false, 'same-core stable must be blocked when returning from alpha')
+    assert.equal(await updater.isUpdateAvailable({ version: '0.4.7' }), true, 'same-core stable promotion is eligible when returning from alpha')
     assert.equal(await updater.isUpdateAvailable({ version: '0.4.8' }), true, 'next-core stable is eligible')
+    assert.equal(await updater.isUpdateAvailable({ version: '0.4.8-alpha.1' }), false, 'prereleases stay blocked on stable')
   })
 
   test('switching from alpha to stable disarms already-downloaded alpha (quit + explicit install) and cancels in-flight manual download', async (t) => {

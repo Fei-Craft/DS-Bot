@@ -72,6 +72,7 @@ function ensureFreshDist() {
       join(appDir, 'ui/index.html'),
       join(appDir, 'ui/src'),
       join(repoDir, 'ds-bot/src/client'),
+      join(repoDir, 'ds-bot/src/deep-view'),
       join(repoDir, 'ds-bot/src/shared'),
     ]
     stale = inputs.some(input => existsSync(input) && newestMtimeMs(input) > builtAt)
@@ -96,6 +97,9 @@ test('desktop first-load eager bundle excludes non-English locales, xterm, and o
     /^assets\/(?:zh|zh-tw|ja|ko|es|fr|de)-/,
     /^assets\/vendor-xterm-/,
     /^assets\/vendor-deep-view-/,
+    /^assets\/vendor-xyflow-/,
+    /^assets\/vendor-mafs-/,
+    /^assets\/vendor-maplibre-/,
     /^assets\/workspace-terminal-/,
     /^assets\/settings-/,
     /^assets\/usage-page-/,

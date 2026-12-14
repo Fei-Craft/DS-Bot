@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { headOf, textOf } from './text.js'
-import { sameConversation } from './threads.js'
+import { parseLogicalAddress, roomMemberAddress, sameConversation } from './threads.js'
 import { visibleCharCount } from '../shared/text-count.js'
 
 export function install(rt) {
@@ -63,7 +63,6 @@ export function install(rt) {
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
-    if (role === 'event') return note ?? ''
     if (audience === 'user') return `[Work from ${fromName} · the user sees your reply here]`
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
@@ -280,6 +279,54 @@ export function install(rt) {
   const wasFailureRequestDelivered = (fromId, toId, requestId, targetSessionId, parentWork) =>
     deliveredFailuresOf(fromId, toId, requestId, targetSessionId, parentWork).length > 0
 
+  const ownerBotOfTaskOrApiAddress = (canonicalAddress, parsed) => {
+    if (parsed.kind === 'task' && state?.bots && typeof state.bots === 'object') {
+      const stripped = parsed.taskId.startsWith('task:') ? parsed.taskId.slice('task:'.length) : parsed.taskId
+      for (const bot of Object.values(state.bots)) {
+        if (!bot || typeof bot !== 'object') continue
+        const matched = (bot.tasks ?? []).some(item =>
+          item?.id === parsed.taskId || item?.id === stripped || item?.workId === parsed.taskId || item?.workId === stripped)
+        if (matched && typeof bot.id === 'string' && bot.id !== '') return bot.id
+      }
+    }
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (coordDb && !coordDb.isClosed?.()) {
+      const work = parsed.kind === 'api'
+        ? (coordDb.getWorkByApiRunId?.(parsed.apiRunId) ?? coordDb.getWorkByLogicalAddress?.(canonicalAddress))
+        : (coordDb.getWorkByLogicalAddress?.(canonicalAddress)
+          ?? coordDb.getWork?.(parsed.taskId)
+          ?? coordDb.getWork?.(canonicalAddress))
+      if (typeof work?.botId === 'string' && work.botId !== '') return work.botId
+    }
+    return undefined
+  }
+
+  const resolveExplicitLogicalAddress = (address, toId) => {
+    const isFgAlias = address.startsWith('fg:') && address.length > 3
+    const canonicalAddress = isFgAlias ? `foreground:${address.slice(3)}` : address
+    const parsed = parseLogicalAddress(canonicalAddress)
+    // Cross-Bot ownership guard: any logical address naming or owned by a different Bot
+    // MUST fail closed instead of delivering into Bot A's session while accounting under Bot B.
+    if (parsed?.botId !== undefined && parsed.botId !== toId) return undefined
+    if (parsed?.kind === 'task' || parsed?.kind === 'api') {
+      const ownerBotId = ownerBotOfTaskOrApiAddress(canonicalAddress, parsed)
+      if (ownerBotId !== undefined && ownerBotId !== toId) return undefined
+    }
+
+    const resolved = rt.resolveLogicalSession?.(address)
+      ?? (isFgAlias ? rt.resolveLogicalSession?.(canonicalAddress) : undefined)
+    if (typeof resolved === 'string' && resolved !== '') return resolved
+
+    // Minimal-mock fallback only when `rt.resolveLogicalSession` is absent AND the address
+    // explicitly targets `toId`'s own foreground chat. Non-foreground addresses (`room:*`,
+    // `task:*`, `api:*`, etc.) NEVER fall back to `rt.chatOf(toId)`.
+    if (typeof rt.resolveLogicalSession !== 'function' && parsed?.kind === 'foreground' && parsed.botId === toId && rt.botOf(toId) !== undefined) {
+      const chatId = rt.chatOf(toId)
+      return typeof chatId === 'string' && chatId !== '' ? chatId : undefined
+    }
+    return undefined
+  }
+
   async function deliver({
     fromId,
     fromName: senderName,
@@ -332,11 +379,49 @@ export function install(rt) {
     ledgerDispatchSeqs,
     roomMessageIdentities,
     shouldEnqueue,
-    eventMeta,
   }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
+    const explicitSessionId = typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined
+    const hasExplicitLogicalAddress = logicalAddress !== undefined
+    const explicitLogicalAddress = typeof logicalAddress === 'string' && logicalAddress.trim() !== ''
+      ? logicalAddress.trim()
+      : undefined
+    if (explicitSessionId === undefined && hasExplicitLogicalAddress && explicitLogicalAddress === undefined) {
+      // Explicit empty/whitespace/non-string logicalAddress is unresolvable, not omitted:
+      // fail closed instead of silently falling back to foreground DM.
+      rt.warn?.(
+        'ds-bot: refusing delivery %s to %s (%s): invalid empty logicalAddress',
+        exchangeId,
+        toId,
+        role ?? 'message',
+      )
+      return undefined
+    }
+    const effectiveLogicalAddress = explicitSessionId === undefined
+      ? (explicitLogicalAddress ?? (role === 'room' ? (roomMemberAddress(roomId, toId) ?? 'room:<missing>') : undefined))
+      : explicitLogicalAddress
+    let targetSessionId
+    if (explicitSessionId !== undefined) {
+      targetSessionId = explicitSessionId
+    } else if (effectiveLogicalAddress !== undefined) {
+      targetSessionId = resolveExplicitLogicalAddress(effectiveLogicalAddress, toId)
+      if (targetSessionId === undefined) {
+        // HARD INVARIANT (threads.js): an inactive/missing task or room logical address
+        // NEVER falls back to a Bot's foreground DM.
+        rt.warn?.(
+          'ds-bot: refusing delivery %s to %s (%s): logical address %s has no live session',
+          exchangeId,
+          toId,
+          role ?? 'message',
+          effectiveLogicalAddress,
+        )
+        return undefined
+      }
+    } else {
+      targetSessionId = rt.chatOf(toId)
+    }
     const fromName = senderName ?? from?.name ?? 'You'
     const room = rt.roomOf(roomId)
     const asker = work === undefined ? undefined : rt.botOf(rt.resolveWork?.(work)?.work?.from ?? state.works?.[work]?.from)?.name
@@ -386,22 +471,7 @@ export function install(rt) {
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
       ...(validLedgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs: validLedgerDispatchSeqs } : {}),
       ...(validRoomMessageIdentities.length > 0 ? { roomMessageIdentities: validRoomMessageIdentities } : {}),
-      ...(role === 'event' && eventMeta && typeof eventMeta === 'object' ? {
-        ...(typeof eventMeta.eventId === 'string' ? { eventId: eventMeta.eventId } : {}),
-        ...(typeof eventMeta.sourceKind === 'string' ? { sourceKind: eventMeta.sourceKind } : {}),
-        ...(typeof eventMeta.sourceId === 'string' ? { sourceId: eventMeta.sourceId } : {}),
-        ...(typeof eventMeta.sourceName === 'string' ? { sourceName: eventMeta.sourceName } : {}),
-        ...(typeof eventMeta.threadKey === 'string' ? { threadKey: eventMeta.threadKey } : {}),
-        ...(typeof eventMeta.entityKey === 'string' ? { entityKey: eventMeta.entityKey } : {}),
-        ...(typeof eventMeta.eventType === 'string' ? { eventType: eventMeta.eventType } : {}),
-        ...(typeof eventMeta.trust === 'string' ? { trust: eventMeta.trust } : {}),
-        ...(typeof eventMeta.summary === 'string' ? { summary: eventMeta.summary } : {}),
-        ...(typeof eventMeta.subId === 'string' ? { subId: eventMeta.subId } : {}),
-        ...(typeof eventMeta.mandate === 'string' ? { mandate: eventMeta.mandate } : {}),
-        ...(eventMeta.speculative === true ? { speculative: true } : {}),
-      } : {}),
     }
-    const targetSessionId = sessionId ?? (logicalAddress ? rt.resolveLogicalSession?.(logicalAddress) : undefined) ?? rt.chatOf(toId)
     const bookPeer = fromId !== undefined && from !== undefined
       ? fromId
       : (pairFrom !== undefined && rt.botOf(pairFrom) !== undefined ? pairFrom : undefined)
@@ -415,8 +485,7 @@ export function install(rt) {
           ...(typeof work === 'string' && work !== '' ? { work } : {}),
         }
       : undefined
-    const header = headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })
-    const renderedText = header === '' ? text : `${header}\n${text}`
+    const renderedText = `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}`
     const message = createUserMessage({
       content: [
         { type: 'text', text: renderedText },
@@ -448,7 +517,7 @@ export function install(rt) {
 
       if (wake === false) {
         if (typeof rt.dispatchNote === 'function') {
-          const noteRes = await rt.dispatchNote(logicalAddress ?? targetSessionId, message, {
+          const noteRes = await rt.dispatchNote(effectiveLogicalAddress ?? targetSessionId, message, {
             idempotencyKey: idemKey,
             dedupKey: idemKey,
             sessionId: targetSessionId,

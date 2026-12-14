@@ -24,6 +24,7 @@ import {
 } from '../src/frames.ts'
 import { deviceIdFor } from '../src/keys.ts'
 import { closeSocketWithHardDeadline } from '../src/socket-close.ts'
+import { createUpgradeRejector, type UpgradeRejector } from '../src/upgrade-reject.ts'
 import type { AccountAuthenticator } from './auth.ts'
 import { DeviceStore, LinkError } from './store.ts'
 
@@ -90,6 +91,8 @@ export interface GatewayOptions {
   trustProxy?: boolean
   /** Forget devices not seen for this long. */
   deviceTtlMs?: number
+  /** Grace period before a rejected upgrade socket is destroyed when the peer never finishes the close handshake (default 1000 ms). */
+  upgradeRejectTimeoutMs?: number
 }
 
 const HEARTBEAT_MS = 25_000
@@ -127,6 +130,8 @@ export class Gateway {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_RELAY_FRAME_BYTES, perMessageDeflate: false })
   private readonly heartbeat: ReturnType<typeof setInterval>
   private readonly options: GatewayOptions
+  private readonly upgradeRejector: UpgradeRejector
+  private closed = false
   private readonly sockets = new Map<string, number>()
   private readonly registrations = new Map<string, { start: number; count: number }>()
   private readonly traffic = new Map<string, { start: number; bytes: number }>()
@@ -136,22 +141,30 @@ export class Gateway {
 
   constructor(options: GatewayOptions) {
     this.options = options
+    this.upgradeRejector = createUpgradeRejector(options.upgradeRejectTimeoutMs)
     this.heartbeat = setInterval(() => this.beat(), HEARTBEAT_TICK_MS)
     this.heartbeat.unref()
     this.prune()
   }
 
   handleUpgrade(req: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer): void {
+    if (socket.destroyed || socket.closed) return
+    if (this.closed) {
+      socket.on('error', () => {})
+      try { socket.destroy() } catch {}
+      return
+    }
     const address = this.addressOf(req)
     const open = this.sockets.get(address) ?? 0
     if (this.wss.clients.size >= (this.options.maxSockets ?? 1024) || !sameOrigin(req)) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      this.upgradeRejector.reject(socket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
     if (open >= (this.options.maxSocketsPerAddress ?? 256)) {
-      socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
+      this.upgradeRejector.reject(socket, 'HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
       return
     }
+    if (socket.destroyed || socket.closed) return
     this.sockets.set(address, open + 1)
     // Count the TCP socket, not the WebSocket: a failed upgrade closes the socket without one.
     socket.once('close', () => this.release(address))
@@ -159,10 +172,12 @@ export class Gateway {
   }
 
   close(): void {
+    this.closed = true
     clearInterval(this.heartbeat)
     for (const peer of this.peers.values()) {
       if (peer.idleTimer !== undefined) clearTimeout(peer.idleTimer)
     }
+    this.upgradeRejector.destroyAll()
     for (const ws of this.wss.clients) ws.terminate()
     this.wss.close()
   }

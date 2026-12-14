@@ -1439,14 +1439,32 @@ test('disposal does not deadlock on pluginManager.installBundle HMR reconciliati
   rmSync(home, { recursive: true, force: true, maxRetries: 5 })
 })
 
-test('plugin update channel supports alpha dist-tag and guards against same-core rollback', async () => {
+test('plugin update channel supports alpha dist-tag and allows same-core stable promotion', async () => {
   assert.equal(defaultUpdateChannel('0.4.10'), 'stable')
   assert.equal(defaultUpdateChannel('0.4.10-alpha.1'), 'alpha')
+  // Stable channel never installs prereleases.
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10', 'stable'), false)
   assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'stable'), false)
   assert.equal(isEligiblePluginUpdate('0.4.7-alpha.1', '0.4.6', 'alpha'), true)
-  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), false)
-  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'stable'), false)
+  // Standard SemVer: 0.4.10-alpha.5 < 0.4.10, so same-core stable promotion is an upgrade.
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10-alpha.5', 'stable'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.7', '0.4.7-alpha.3', 'stable'), true)
   assert.equal(isEligiblePluginUpdate('0.4.8', '0.4.7-alpha.3', 'stable'), true)
+  // Alpha channel advances monotonically; both channels reject downgrades.
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11', '0.4.10-alpha.5', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.11-alpha.1', '0.4.10', 'alpha'), true)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.6', '0.4.10', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10-alpha.4', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.9', '0.4.10-alpha.5', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.9', '0.4.10-alpha.5', 'alpha'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10', 'stable'), false)
+  assert.equal(isEligiblePluginUpdate('0.4.10', '0.4.10', 'alpha'), false)
 
   const { rt, fetched } = start({
     source: `${PKG.name}@^${PKG.version}`,
