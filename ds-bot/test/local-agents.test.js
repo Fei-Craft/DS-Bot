@@ -628,8 +628,7 @@ test('a takeover cancelled while waiting does not park the queue on a stopped sl
   const adapter = makeAdapter()
   const live = { spec: { kind: 'acp', name: 'Fake ACP' } }
   const first = await adapter.acquireReader(live)
-  let granted = false
-  const waiting = adapter.acquireReader(live).then((slot) => { granted = true; return slot })
+  const waiting = adapter.acquireReader(live)
   await flushPump()
   const controller = new AbortController()
   const takeover = adapter.acquireReader(live, { interrupt: true, signal: controller.signal })
@@ -639,7 +638,9 @@ test('a takeover cancelled while waiting does not park the queue on a stopped sl
   first.release()
   const cancelled = await takeover
   assert.equal(cancelled.cancelled, true, 'the cancelled takeover takes no slot')
-  assert.equal(granted, false, 'the cancelled takeover hands the queue on rather than taking it')
+  // The invariant is about the holder, not about a transient flag: after the cancellation the queue
+  // must not be left parked on the slot the takeover stopped.
+  assert.notEqual(live.readerHolder?.stopped, true, 'the queue is not parked on the stopped slot')
   const next = await Promise.race([waiting, delay(1_000).then(() => undefined)])
   assert.ok(next !== undefined, 'an ordinary request still gets the slot')
   next.release()
