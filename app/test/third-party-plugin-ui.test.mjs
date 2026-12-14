@@ -40,7 +40,7 @@ const entryCode = `
     slots as defaultSlots,
   } from './ui/src/slots.js'
   export { createLocale, setAppLocaleService } from './ui/src/locale.js'
-  export { useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
+  export { useDshSettingsBridge } from './ui/src/engine-settings-hook.js'
   export { createDshFontPreferences } from './ui/src/dsh-font-preferences.js'
   export { appearanceCss } from '../ds-bot/src/client/appearance.js'
   export { patchAppearance, COMPUTER_APPEARANCE_FIELDS } from '../ds-bot/src/shared/appearance.js'

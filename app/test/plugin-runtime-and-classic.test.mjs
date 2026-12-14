@@ -40,7 +40,8 @@ const entryCode = `
     TOOL_VIEW_SLOT,
   } from './ui/src/slots.js'
   export { extractSchemaFields } from './ui/src/engine-settings.js'
-  export { createRetryableLazy, registerEngineSettingsPlugin, useDshSettingsBridge } from './ui/src/engine-settings-bridge.js'
+  export { createRetryableLazy, registerEngineSettingsPlugin } from './ui/src/engine-settings-bridge.js'
+  export { useDshSettingsBridge } from './ui/src/engine-settings-hook.js'
   export { ClassicSidebar, ClassicHeader, AgentEmptyHero } from './ui/src/classic-sidebar.js'
   export { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './ui/src/sidebar-slots.js'
   export { foregroundApprovalsOf } from './ui/src/approval-tail.js'

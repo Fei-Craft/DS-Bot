@@ -10,14 +10,14 @@ const LazySettingsDialog = createRetryableLazy(
   createChunkLoader(
     () => Promise.all([
       import('../../../ds-bot/src/client/settings.js'),
-      import('./engine-settings-bridge.js'),
+      import('./engine-settings-hook.js'),
     ]).then(([settingsMod, bridgeMod]) => ({
       SettingsDialogWithDsh({ dsh, dshOptions, ...rest }) {
         const bridged = bridgeMod.useDshSettingsBridge(dshOptions?.slots, dshOptions)
         return h(settingsMod.SettingsDialog, { ...rest, dsh: dsh ?? bridged })
       },
     })),
-    /\/(?:settings|engine-settings-bridge)(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+    /\/(?:settings|engine-settings-hook)(?:-[^/?#]+)?\.js(?:$|[?#])/i,
   ),
   mod => mod.SettingsDialogWithDsh,
 )

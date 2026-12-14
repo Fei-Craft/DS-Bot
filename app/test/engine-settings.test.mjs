@@ -40,8 +40,8 @@ const entryCode = `
     SETTINGS_SECTION_ICON_SLOT,
     OpenDocumentAction,
     registerEngineSettingsPlugin,
-    useDshSettingsBridge,
   } from './ui/src/engine-settings-bridge.js'
+  export { useDshSettingsBridge } from './ui/src/engine-settings-hook.js'
   export { createPluginRuntime } from './ui/src/plugin-runtime.js'
   export { createSlotRegistry, SETTINGS_SECTION_SLOT } from './ui/src/slots.js'
   export { ExtensionDetail, ExtensionSettings } from '../ds-bot/src/client/extension-detail.js'
