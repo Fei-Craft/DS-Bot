@@ -45,6 +45,7 @@ function createReactRuntime() {
   const instances = new Map()
   let activeKey = null
   let hookIndex = 0
+  let notificationCount = 0
   const subscriptions = new Map()
 
   const sameDeps = (a, b) => {
@@ -113,7 +114,7 @@ function createReactRuntime() {
         const prev = subscriptions.get(key)
         if (!prev || prev.subscribe !== subscribe) {
           try { prev?.unsub?.() } catch {}
-          const unsub = subscribe(() => {})
+          const unsub = subscribe(() => { notificationCount += 1 })
           subscriptions.set(key, { subscribe, unsub })
         }
       }
@@ -203,7 +204,7 @@ function createReactRuntime() {
     subscriptions.clear()
   }
 
-  return { react, renderNode, cleanup }
+  return { react, renderNode, cleanup, getNotificationCount: () => notificationCount }
 }
 
 function findAll(node, predicate, out = []) {
@@ -488,6 +489,7 @@ function loadPluginSandbox({
   localeService: customLocaleService,
   rawEntriesOfSlot = false,
   ctxOverrides = {},
+  ctxGetters = {},
   matchMedia,
 } = {}) {
   const runtime = createReactRuntime()
@@ -540,21 +542,25 @@ function loadPluginSandbox({
   })
 
   const disposers = []
+  const eventListeners = new Map()
+  const injectFibers = new Set()
   const emptySource = (snap) => ({ getSnapshot: () => snap, subscribe: () => () => {} })
-  const localeService = customLocaleService ?? {
-    getSnapshot: () => ({ locale: 'en', revision: 0 }),
-    subscribe: () => () => {},
-    bind(ns) {
-      return (key, params) => {
-        const dict = localeMap[ns]
-        const raw = dict?.[key] ?? `${ns}:${key}`
-        if (!params) return raw
-        return raw.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ''))
-      }
-    },
-  }
-  const baseServices = {
-    locale: localeService,
+  const localeService = customLocaleService === null
+    ? undefined
+    : customLocaleService ?? {
+      getSnapshot: () => ({ locale: 'en', revision: 0 }),
+      subscribe: () => () => {},
+      bind(ns) {
+        return (key, params) => {
+          const dict = localeMap[ns]
+          const raw = dict?.[key] ?? `${ns}:${key}`
+          if (!params) return raw
+          return raw.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ''))
+        }
+      },
+    }
+  const services = {
+    ...(localeService !== undefined ? { locale: localeService } : {}),
     sessions: {
       list: emptySource({ byId: {} }),
       open() {},
@@ -586,21 +592,101 @@ function loadPluginSandbox({
     },
     ...ctxOverrides,
   }
+  const readService = (name) => (typeof ctxGetters[name] === 'function' ? ctxGetters[name]() : services[name])
+  const teardownFiber = (fiber) => {
+    if (!fiber.active) return
+    fiber.active = false
+    while (fiber.cleanups.length > 0) {
+      const fn = fiber.cleanups.pop()
+      try { fn() } catch {}
+    }
+  }
+  const reconcileFiber = (fiber) => {
+    if (fiber.disposed) {
+      teardownFiber(fiber)
+      return
+    }
+    const ready = fiber.deps.every(dep => readService(dep) !== undefined)
+    if (ready && !fiber.active) {
+      fiber.active = true
+      const scope = {
+        slots,
+        on: (event, fn) => ctx.on(event, fn),
+        get: name => readService(name),
+        inject: (deps, cb) => ctx.inject(deps, cb),
+        effect(fn) {
+          const dispose = fn()
+          if (typeof dispose === 'function') fiber.cleanups.push(dispose)
+          return { dispose: () => { dispose?.() } }
+        },
+      }
+      for (const dep of fiber.deps) {
+        Object.defineProperty(scope, dep, {
+          enumerable: true,
+          configurable: true,
+          get: () => readService(dep),
+        })
+      }
+      fiber.cb(scope)
+    } else if (!ready && fiber.active) {
+      teardownFiber(fiber)
+    }
+  }
   const ctx = {
     slots,
-    on: () => () => {},
+    on(event, fn) {
+      if (!eventListeners.has(event)) eventListeners.set(event, new Set())
+      eventListeners.get(event).add(fn)
+      return () => { eventListeners.get(event)?.delete(fn) }
+    },
     effect(fn) {
       const dispose = fn()
       if (typeof dispose === 'function') disposers.push(dispose)
       return { dispose: () => { dispose?.() } }
     },
-    inject() {
-      return { dispose() {} }
+    inject(deps, cb) {
+      const normalized = Array.isArray(deps) ? deps.slice() : Object.keys(deps ?? {})
+      const fiber = { deps: normalized, cb, active: false, cleanups: [], disposed: false }
+      injectFibers.add(fiber)
+      reconcileFiber(fiber)
+      return {
+        dispose() {
+          if (fiber.disposed) return
+          fiber.disposed = true
+          injectFibers.delete(fiber)
+          teardownFiber(fiber)
+        },
+      }
     },
     get(name) {
-      return baseServices[name]
+      return readService(name)
     },
-    ...baseServices,
+    ...services,
+  }
+  for (const name of Object.keys(ctxGetters)) {
+    Object.defineProperty(ctx, name, {
+      enumerable: true,
+      configurable: true,
+      get: () => readService(name),
+    })
+  }
+
+  const provideService = (name, value) => {
+    services[name] = value
+    ctx[name] = value
+    for (const fiber of Array.from(injectFibers)) {
+      if (fiber.deps.includes(name)) reconcileFiber(fiber)
+    }
+  }
+  const withdrawService = (name) => {
+    delete services[name]
+    delete ctx[name]
+    for (const fiber of Array.from(injectFibers)) {
+      if (fiber.deps.includes(name)) reconcileFiber(fiber)
+    }
+  }
+  const emit = (event, ...args) => {
+    for (const fn of Array.from(eventListeners.get(event) ?? [])) fn(...args)
   }
 
   mod.exports.apply(ctx)
@@ -610,6 +696,12 @@ function loadPluginSandbox({
       const fn = disposers.pop()
       try { fn() } catch {}
     }
+    for (const fiber of Array.from(injectFibers)) {
+      fiber.disposed = true
+      teardownFiber(fiber)
+    }
+    injectFibers.clear()
+    eventListeners.clear()
     runtime.cleanup()
   }
 
@@ -617,10 +709,14 @@ function loadPluginSandbox({
     exports: mod.exports,
     react: runtime.react,
     renderNode: runtime.renderNode,
+    getNotificationCount: runtime.getNotificationCount,
     primitives,
     slots,
     ctx,
     Element: FakeElement,
+    provideService,
+    withdrawService,
+    emit,
     disposeAll,
   }
 }
@@ -1747,6 +1843,14 @@ test('P1-7: exposes session/global standard props safely from host ctx and follo
     faceOf: key => (key === 'inbox' ? mkSource({ pending: 3 }) : undefined),
   }
   const sessionObservable = { ...mkSource(sessionSnap), projections }
+  const sessionBinding = { sessionId: 'sess-std', session: sessionObservable }
+  const bindingSourceCalls = []
+  const inputActions = { submit: () => 'submitted' }
+  const uiSessionBindingSource = mkSource({
+    props: { inputActions },
+    hooks: { input: mkSource({ draft: 'hello draft' }) },
+    keyedHooks: { customBinding: key => mkSource(`bound:${key}`) },
+  })
   const remoteAccess = {
     source: (kind, id, action) => mkSource(`${kind}:${id}:${action}`),
   }
@@ -1760,7 +1864,7 @@ test('P1-7: exposes session/global standard props safely from host ctx and follo
         open() {},
         refresh: async () => {},
         refreshProjections() {},
-        binding: id => (id === 'sess-std' ? { sessionId: id, session: sessionObservable } : undefined),
+        binding: id => (id === 'sess-std' ? sessionBinding : undefined),
         retainInfo: id => mkSource({ retainedBy: { mainView: id === 'sess-std' ? 1 : 0 } }),
       },
       uiConversation: {
@@ -1773,6 +1877,12 @@ test('P1-7: exposes session/global standard props safely from host ctx and follo
       uiSession: {
         active: mkSource('sess-std'),
         sessionStatus: mkSource(statusSnap),
+        bindingSource(ref) {
+          bindingSourceCalls.push(ref)
+          assert.equal(ref.sessionId, 'sess-std')
+          assert.equal(ref.binding, sessionBinding)
+          return uiSessionBindingSource
+        },
       },
       workspaces: {
         list: mkSource(workspacesSnap),
@@ -1782,7 +1892,7 @@ test('P1-7: exposes session/global standard props safely from host ctx and follo
   })
   const h = env.react.createElement
   try {
-    // 1) Standard props kit receives all session & global hooks from ctx.
+    // 1) Standard props kit receives all session & global hooks from ctx + uiSession.bindingSource.
     let capturedStd = null
     env.slots.register({
       name: MARKDOWN_FENCE_SLOT,
@@ -1800,12 +1910,17 @@ test('P1-7: exposes session/global standard props safely from host ctx and follo
         retainMain: props.useSessionRetainInfo(r => r.retainedBy.mainView),
         accessEdit: props.useAccess('edit'),
         sessionAccessRead: props.useSessionAccess('sess-std', 'read'),
+        inputDraft: props.useInput(s => s.draft),
+        inputSubmit: props.inputActions.submit(),
+        customBindingVal: props.useCustomBinding('alpha'),
+        hasUseContextMenu: typeof props.useContextMenu === 'function',
       }
       return h('div', { 'data-std-ok': '1' })
     })
 
     const stdTree = env.renderNode(h(env.exports.MarkdownText, { text: '```std-card\n{}\n```', sessionId: 'sess-std' }))
     assert.equal(findAll(stdTree, n => n.props?.['data-std-ok'] === '1').length, 1)
+    assert.equal(bindingSourceCalls.length, 1, 'uiSession.bindingSource must be queried for active session binding')
     assert.deepEqual(capturedStd, {
       sessionId: 'sess-std',
       running: true,
@@ -1817,6 +1932,10 @@ test('P1-7: exposes session/global standard props safely from host ctx and follo
       retainMain: 1,
       accessEdit: 'session:sess-std:edit',
       sessionAccessRead: 'session:sess-std:read',
+      inputDraft: 'hello draft',
+      inputSubmit: 'submitted',
+      customBindingVal: 'bound:alpha',
+      hasUseContextMenu: true,
     })
 
     // 2) Exact DSH prop merge precedence: standardProps < storeProps < localeProps < injectProps < ownerProps, children last.
@@ -1989,6 +2108,710 @@ test('P2: tapTools excludes [data-slot="conversation.chat.markdown.fence"], Thin
     } finally {
       offFresh()
     }
+  } finally {
+    env.disposeAll()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// R2 Dual-Review Falsifiable Tests (P1 & P2-1 .. P2-6)
+// ---------------------------------------------------------------------------
+
+function makeRemoteAccessController(initialGrants = {}) {
+  const grants = new Map(Object.entries(initialGrants))
+  const watchers = new Map() // action -> Set<{ cb, disposeEffect }>
+  let whenAccessCalls = 0
+  let activeWatcherCount = 0
+
+  const setGrant = (action, allowed) => {
+    const prev = Boolean(grants.get(action))
+    const next = Boolean(allowed)
+    grants.set(action, next)
+    if (prev === next) return
+    for (const rec of Array.from(watchers.get(action) ?? [])) {
+      if (next) {
+        rec.disposeEffect = rec.cb()
+      } else {
+        const d = rec.disposeEffect
+        rec.disposeEffect = undefined
+        d?.()
+      }
+    }
+  }
+
+  const service = {
+    source(kind, id, action) {
+      return {
+        getSnapshot: () => `${kind}:${id}:${action}`,
+        subscribe: () => () => {},
+      }
+    },
+    whenAccess(action, cb) {
+      whenAccessCalls += 1
+      activeWatcherCount += 1
+      if (!watchers.has(action)) watchers.set(action, new Set())
+      const rec = { cb, disposeEffect: undefined }
+      watchers.get(action).add(rec)
+      if (grants.get(action) === true) {
+        rec.disposeEffect = cb()
+      }
+      let stopped = false
+      return () => {
+        if (stopped) return
+        stopped = true
+        activeWatcherCount -= 1
+        watchers.get(action)?.delete(rec)
+        const d = rec.disposeEffect
+        rec.disposeEffect = undefined
+        d?.()
+      }
+    },
+  }
+
+  return {
+    service,
+    setGrant,
+    get whenAccessCalls() { return whenAccessCalls },
+    get activeWatcherCount() { return activeWatcherCount },
+  }
+}
+
+test('R2-P1: exposes GlobalStandardProps useRemoteAccess (live whenAccess tracking + cleanup) and useContextMenu (trigger bindings + fallback)', () => {
+  const remoteCtrl = makeRemoteAccessController({ 'workspace/create': true, 'session/delete': false })
+  const openCalls = []
+  const contextMenus = {
+    open(target, point) {
+      assert.equal(this, contextMenus, 'contextMenus.open must preserve this binding')
+      openCalls.push({ target, point })
+    },
+  }
+
+  const env = loadPluginSandbox({
+    withDelegate: true,
+    ctxOverrides: {
+      remoteAccess: remoteCtrl.service,
+      contextMenus,
+    },
+  })
+  const h = env.react.createElement
+  try {
+    const snapshots = []
+    const menuHooks = []
+    const menuBindings = []
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'global-props',
+      id: 'global-props-layer',
+    }, (props) => {
+      assert.equal(typeof props.useRemoteAccess, 'function', 'useRemoteAccess must be provided')
+      assert.equal(typeof props.useContextMenu, 'function', 'useContextMenu must be provided')
+      const canCreate = props.useRemoteAccess('workspace/create')
+      const canDelete = props.useRemoteAccess('session/delete')
+      const bindings = props.useContextMenu()
+      menuHooks.push(props.useContextMenu)
+      menuBindings.push(bindings)
+      snapshots.push({ canCreate, canDelete })
+      return h('div', { 'data-global-props': `${canCreate}:${canDelete}` })
+    })
+
+    const md = '```global-props\n{}\n```'
+    const t1 = env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-g1' }))
+    assert.equal(findAll(t1, n => n.props?.['data-global-props'] === 'true:false').length, 1)
+    assert.equal(remoteCtrl.whenAccessCalls, 2)
+    assert.equal(remoteCtrl.activeWatcherCount, 2)
+
+    // Flip both authorizations -> reactive subscribers wake up and re-render reflects new grants.
+    const beforeNotify = env.getNotificationCount()
+    remoteCtrl.setGrant('workspace/create', false)
+    remoteCtrl.setGrant('session/delete', true)
+    assert.ok(env.getNotificationCount() > beforeNotify, 'authorization flips must notify useSyncExternalStore subscribers')
+
+    const t2 = env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-g1' }))
+    assert.equal(findAll(t2, n => n.props?.['data-global-props'] === 'false:true').length, 1)
+    assert.equal(remoteCtrl.whenAccessCalls, 2, 'whenAccess must stay cached per action with zero churn')
+
+    // Re-grant workspace/create -> flips back to true.
+    remoteCtrl.setGrant('workspace/create', true)
+    const t3 = env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-g1' }))
+    assert.equal(findAll(t3, n => n.props?.['data-global-props'] === 'true:true').length, 1)
+
+    assert.equal(snapshots.length, 3)
+    assert.equal(snapshots[0].canCreate, true)
+    assert.equal(snapshots[0].canDelete, false)
+    assert.equal(snapshots[1].canCreate, false)
+    assert.equal(snapshots[1].canDelete, true)
+    assert.equal(snapshots[2].canCreate, true)
+    assert.equal(snapshots[2].canDelete, true)
+
+    // useContextMenu stability + trigger binding contract (matching dsh-client-ui-context-menu/trigger.ts).
+    assert.equal(menuHooks[0], menuHooks[1], 'useContextMenu hook identity must be stable across renders')
+    assert.equal(menuBindings[0], menuBindings[1], 'useContextMenu() bindings object identity must be stable')
+    const { getTriggerProps } = menuBindings[0]
+    assert.equal(typeof getTriggerProps, 'function')
+
+    const passthrough = { tabIndex: -1 }
+    assert.equal(getTriggerProps(undefined, passthrough), passthrough, 'undefined target returns existing handlers untouched')
+
+    const target = { kind: 'url', value: { sessionId: 'sess-g1', url: 'https://example.com' } }
+    let existingCalled = 0
+    let focusedOpts = null
+    let prevented = false
+    let stopped = false
+    const triggerProps = getTriggerProps(target, {
+      onContextMenu() { existingCalled += 1 },
+    })
+    assert.equal(triggerProps.tabIndex, 0)
+    triggerProps.onContextMenu({
+      clientX: 120,
+      clientY: 240,
+      defaultPrevented: false,
+      preventDefault() { prevented = true },
+      stopPropagation() { stopped = true },
+      currentTarget: {
+        focus(opts) { focusedOpts = opts },
+        getBoundingClientRect: () => ({ left: 10, bottom: 20 }),
+      },
+    })
+    assert.equal(existingCalled, 1)
+    assert.equal(prevented, true)
+    assert.equal(stopped, true)
+    assert.equal(focusedOpts?.preventScroll, true)
+    assert.equal(openCalls.length, 1)
+    assert.equal(openCalls[0].target, target)
+    assert.equal(openCalls[0].point.x, 120)
+    assert.equal(openCalls[0].point.y, 240)
+
+    // Existing handler calling preventDefault() suppresses contextMenus.open.
+    const canceledProps = getTriggerProps(target, {
+      onContextMenu(e) { e.defaultPrevented = true },
+    })
+    canceledProps.onContextMenu({
+      clientX: 50,
+      clientY: 60,
+      defaultPrevented: false,
+      preventDefault() {},
+      stopPropagation() {},
+      currentTarget: { focus() {}, getBoundingClientRect: () => ({ left: 0, bottom: 0 }) },
+    })
+    assert.equal(openCalls.length, 1, 'preventDefault in existing handler must cancel menu open')
+
+    // Keyboard Shift+F10 with deferred target factory uses trigger bounding rect bottom-left.
+    const lazyTarget = { kind: 'file', value: { sessionId: 'sess-g1', path: '/a.md' } }
+    const keyProps = getTriggerProps(() => lazyTarget)
+    keyProps.onKeyDown({
+      key: 'F10',
+      shiftKey: true,
+      repeat: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      defaultPrevented: false,
+      nativeEvent: { isComposing: false },
+      preventDefault() {},
+      stopPropagation() {},
+      currentTarget: { focus() {}, getBoundingClientRect: () => ({ left: 32, bottom: 88 }) },
+    })
+    assert.equal(openCalls.length, 2)
+    assert.equal(openCalls[1].target, lazyTarget)
+    assert.equal(openCalls[1].point.x, 32)
+    assert.equal(openCalls[1].point.y, 88)
+
+    // Host dispose tears down all whenAccess watchers and deactivates retained contextMenu handlers.
+    env.disposeAll()
+    assert.equal(remoteCtrl.activeWatcherCount, 0, 'host dispose must stop all whenAccess watchers')
+    triggerProps.onContextMenu({
+      clientX: 1,
+      clientY: 2,
+      defaultPrevented: false,
+      preventDefault() {},
+      stopPropagation() {},
+      currentTarget: { focus() {}, getBoundingClientRect: () => ({ left: 0, bottom: 0 }) },
+    })
+    assert.equal(openCalls.length, 2, 'disposed host must not invoke contextMenus.open')
+  } finally {
+    env.disposeAll()
+  }
+
+  // Fallback when contextMenus service is absent from ctx: safe no-op getTriggerProps.
+  const noMenuEnv = loadPluginSandbox({ withDelegate: true })
+  try {
+    let fallbackBindings = null
+    noMenuEnv.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'nomenu-card',
+      id: 'nomenu-layer',
+    }, ({ useContextMenu }) => {
+      fallbackBindings = useContextMenu()
+      return noMenuEnv.react.createElement('div', { 'data-nomenu-ok': '1' })
+    })
+    const tree = noMenuEnv.renderNode(noMenuEnv.react.createElement(noMenuEnv.exports.MarkdownText, { text: '```nomenu-card\n{}\n```' }))
+    assert.equal(findAll(tree, n => n.props?.['data-nomenu-ok'] === '1').length, 1)
+    const handlers = { tabIndex: 2 }
+    assert.equal(fallbackBindings.getTriggerProps({ kind: 'url', value: { url: 'https://x' } }, handlers), handlers)
+  } finally {
+    noMenuEnv.disposeAll()
+  }
+})
+
+test('R2-P2-1: Cordis traceable Proxy returning fresh wrapper per ctx.get() preserves hook & resolver identity and this binding', () => {
+  const CORDIS_ORIGINAL = Symbol.for('cordis.original')
+  const wrapCordisProxy = (target, createdProxies) => {
+    const proxy = new Proxy(target, {
+      get(t, prop, receiver) {
+        if (prop === CORDIS_ORIGINAL) return t
+        const val = Reflect.get(t, prop, receiver)
+        if (typeof val === 'function') {
+          return function proxyBoundMethod(...args) {
+            assert.equal(this, proxy, `method ${String(prop)} must be invoked on the Cordis proxy receiver`)
+            return val.apply(proxy, args)
+          }
+        }
+        return val
+      },
+    })
+    createdProxies.add(proxy)
+    return proxy
+  }
+
+  const remoteCtrl = makeRemoteAccessController({ 'global/op': true })
+  const sourceCache = new Map()
+  let sourceSubscribeCalls = 0
+  const stableSource = (key) => {
+    if (!sourceCache.has(key)) {
+      sourceCache.set(key, {
+        getSnapshot: () => key,
+        subscribe() {
+          sourceSubscribeCalls += 1
+          return () => {}
+        },
+      })
+    }
+    return sourceCache.get(key)
+  }
+  const rawRemoteAccess = {
+    source(kind, id, action) { return stableSource(`${kind}:${id}:${action}`) },
+    whenAccess(action, cb) { return remoteCtrl.service.whenAccess(action, cb) },
+  }
+  const rawResources = {
+    source(addr) { return stableSource(`res:${addr}`) },
+  }
+  const rawContextMenus = {
+    openCalls: [],
+    open(target, point) { this.openCalls.push({ target, point }) },
+  }
+  const sessionsList = { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} }
+  const rawSessions = {
+    list: sessionsList,
+    open() {},
+    refresh: async () => {},
+    refreshProjections() {},
+    binding: () => undefined,
+    retainInfo(id) { return stableSource(`retain:${id}`) },
+  }
+
+  const remoteProxies = new Set()
+  const sessionProxies = new Set()
+  const resourceProxies = new Set()
+  const menuProxies = new Set()
+
+  const env = loadPluginSandbox({
+    withDelegate: true,
+    ctxGetters: {
+      remoteAccess: () => wrapCordisProxy(rawRemoteAccess, remoteProxies),
+      sessions: () => wrapCordisProxy(rawSessions, sessionProxies),
+      resources: () => wrapCordisProxy(rawResources, resourceProxies),
+      contextMenus: () => wrapCordisProxy(rawContextMenus, menuProxies),
+    },
+  })
+  const h = env.react.createElement
+  try {
+    const seen = []
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'proxy-card',
+      id: 'proxy-layer',
+    }, (props) => {
+      seen.push({
+        useRemoteAccess: props.useRemoteAccess,
+        useSessionAccess: props.useSessionAccess,
+        useWorkspaceAccess: props.useWorkspaceAccess,
+        useAccess: props.useAccess,
+        useSessionRetainInfo: props.useSessionRetainInfo,
+        useResource: props.useResource,
+        useContextMenu: props.useContextMenu,
+        globalVal: props.useRemoteAccess('global/op'),
+        sessAccessVal: props.useSessionAccess('sess-p', 'read'),
+        wsAccessVal: props.useWorkspaceAccess('ws-p', 'write'),
+        accessVal: props.useAccess('run'),
+        retainVal: props.useSessionRetainInfo('sess-p'),
+        resVal: props.useResource('res://item'),
+      })
+      return h('div', { 'data-proxy-ok': '1' })
+    })
+
+    const md = '```proxy-card\n{}\n```'
+    env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-p' }))
+    env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-p' }))
+    env.renderNode(h(env.exports.MarkdownText, { text: md, sessionId: 'sess-p' }))
+
+    assert.ok(remoteProxies.size >= 3, 'ctx.get("remoteAccess") returned a fresh Cordis proxy per call')
+    assert.equal(seen.length, 3)
+    for (const key of [
+      'useRemoteAccess',
+      'useSessionAccess',
+      'useWorkspaceAccess',
+      'useAccess',
+      'useSessionRetainInfo',
+      'useResource',
+      'useContextMenu',
+    ]) {
+      assert.equal(seen[1][key], seen[0][key], `${key} must stay identity-stable across fresh Cordis proxies`)
+      assert.equal(seen[2][key], seen[0][key], `${key} must stay identity-stable on 3rd render`)
+    }
+    assert.equal(seen[0].globalVal, true)
+    assert.equal(seen[0].sessAccessVal, 'session:sess-p:read')
+    assert.equal(seen[0].wsAccessVal, 'workspace:ws-p:write')
+    assert.equal(seen[0].accessVal, 'session:sess-p:run')
+    assert.equal(seen[0].retainVal, 'retain:sess-p')
+    assert.equal(seen[0].resVal, 'res:res://item')
+    assert.equal(remoteCtrl.whenAccessCalls, 1, 'whenAccess must be called once across repeated renders')
+    assert.equal(sourceSubscribeCalls, 5, 'each of the 5 keyed sources must subscribe exactly once')
+
+    // Triggering contextMenu through the Cordis proxy must pass active() even when ctx.get('contextMenus')
+    // returns a fresh Proxy on every call, and invoke contextMenus.open with the proxy receiver.
+    const menuTarget = { kind: 'url', value: { sessionId: 'sess-p', url: 'https://proxy.example' } }
+    const triggerProps = seen[0].useContextMenu().getTriggerProps(menuTarget)
+    triggerProps.onContextMenu({
+      clientX: 40,
+      clientY: 80,
+      defaultPrevented: false,
+      preventDefault() {},
+      stopPropagation() {},
+      currentTarget: { focus() {}, getBoundingClientRect: () => ({ left: 0, bottom: 0 }) },
+    })
+    assert.equal(rawContextMenus.openCalls.length, 1, 'active() must recognize fresh Cordis proxy via serviceIdentity')
+    assert.equal(rawContextMenus.openCalls[0].target, menuTarget)
+    assert.ok(menuProxies.size >= 4, 'ctx.get("contextMenus") returned fresh Cordis proxies across renders and active() check')
+  } finally {
+    env.disposeAll()
+  }
+})
+
+test('R2-P2-2: useAbsentObservable and useAbsentKeyedObservable return undefined without invoking selector(undefined)', () => {
+  const env = loadPluginSandbox({ withDelegate: true })
+  const h = env.react.createElement
+  try {
+    let selectorCalls = 0
+    let observedOpt = 'sentinel'
+    let observedKeyed = 'sentinel'
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'absent-card',
+      id: 'absent-layer',
+      inject: () => ({
+        hooks: { opt: undefined },
+        keyedHooks: { optKeyed: undefined },
+      }),
+    }, ({ useOpt, useOptKeyed }) => {
+      observedOpt = useOpt((s) => {
+        selectorCalls += 1
+        return s.running
+      })
+      observedKeyed = useOptKeyed('any-key', (s) => {
+        selectorCalls += 1
+        return s.running
+      })
+      return h('div', { 'data-absent-ok': `${String(observedOpt)}:${String(observedKeyed)}` })
+    })
+
+    const tree = env.renderNode(h(env.exports.MarkdownText, { text: '```absent-card\n{}\n```' }))
+    assert.equal(findAll(tree, n => n.props?.['data-absent-ok'] === 'undefined:undefined').length, 1, 'component must render cleanly without crashing into fallback')
+    assert.equal(observedOpt, undefined)
+    assert.equal(observedKeyed, undefined)
+    assert.equal(selectorCalls, 0, 'selector must never be invoked on an absent observable hook')
+  } finally {
+    env.disposeAll()
+  }
+})
+
+test('R2-P2-4: resolveInjectProps validates cached.actions === actions after storeInstances LRU eviction', () => {
+  const env = loadPluginSandbox({ withDelegate: true })
+  const h = env.react.createElement
+  try {
+    const sharedHandle = makeStoreHandle(0)
+    const injectLog = []
+    let lastCardA = null
+
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'evict-a',
+      id: 'evict-a-layer',
+      store: sharedHandle,
+      inject: (sid, actions) => {
+        injectLog.push({ sid, actions })
+        return {
+          capturedActions: actions,
+          bumpViaInject: () => actions.inc(1),
+        }
+      },
+    }, ({ useStore, actions, capturedActions, bumpViaInject }) => {
+      const count = useStore(s => s.count)
+      lastCardA = { count, actions, capturedActions, bumpViaInject }
+      return h('div', { 'data-evict-a': String(count) })
+    })
+
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'evict-b',
+      id: 'evict-b-layer',
+      store: sharedHandle,
+    }, ({ useStore }) => h('div', { 'data-evict-b': String(useStore(s => s.count)) }))
+
+    // 1) Render evict-a on sess-0 -> populates both storeInstances(sess-0) and injectCache(evict-a, sess-0).
+    env.renderNode(h(env.exports.MarkdownText, { text: '```evict-a\n{}\n```', sessionId: 'sess-0' }))
+    const first = lastCardA
+    assert.equal(first.capturedActions, first.actions)
+    assert.equal(injectLog.length, 1)
+    first.bumpViaInject()
+    env.renderNode(h(env.exports.MarkdownText, { text: '```evict-a\n{}\n```', sessionId: 'sess-0' }))
+    assert.equal(lastCardA.count, 1)
+    assert.equal(injectLog.length, 1, 'inject stays cached while store actions remain identical')
+
+    // 2) Render evict-b across 130 distinct sessions -> evicts sess-0 from sharedHandle's 128-entry LRU
+    //    WITHOUT touching evict-a's injectCache (which still holds sess-0)!
+    for (let i = 1; i <= 130; i += 1) {
+      env.renderNode(h(env.exports.MarkdownText, { text: '```evict-b\n{}\n```', sessionId: `sess-other-${i}` }))
+    }
+
+    // 3) Re-render evict-a on sess-0 -> fresh store instance with NEW actions -> inject MUST recompute!
+    env.renderNode(h(env.exports.MarkdownText, { text: '```evict-a\n{}\n```', sessionId: 'sess-0' }))
+    assert.notEqual(lastCardA.actions, first.actions, 'sess-0 store instance was evicted and recreated')
+    assert.equal(injectLog.length, 2, 'resolveInjectProps must re-run inject when cached.actions !== actions')
+    assert.equal(lastCardA.capturedActions, lastCardA.actions, 'inject must receive the fresh live store actions')
+    lastCardA.bumpViaInject()
+    env.renderNode(h(env.exports.MarkdownText, { text: '```evict-a\n{}\n```', sessionId: 'sess-0' }))
+    assert.equal(lastCardA.count, 1, 'freshly injected bumpViaInject must mutate the new live store instance')
+  } finally {
+    env.disposeAll()
+  }
+})
+
+test('R2-P2-5: storeInstances releases handles on unregister (HMR), preserves multi-holder handles until last unregisters, and drops sessions on archive/unmount', () => {
+  const scopeCleanups = new Map()
+  const makeScopeCtx = (sid) => ({
+    effect(fn) {
+      const cleanup = fn()
+      scopeCleanups.set(sid, cleanup)
+      return () => { cleanup?.() }
+    },
+  })
+  const scopedBindings = new Map([
+    ['sess-scoped', { sessionId: 'sess-scoped', ctx: makeScopeCtx('sess-scoped') }],
+  ])
+
+  const env = loadPluginSandbox({
+    withDelegate: true,
+    ctxOverrides: {
+      sessions: {
+        list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} },
+        open() {},
+        refresh: async () => {},
+        refreshProjections() {},
+        binding: id => scopedBindings.get(id),
+      },
+    },
+  })
+  const h = env.react.createElement
+  try {
+    // 1) Single-entry unregister -> re-register same sharedHandle gets a fresh store instance (HMR).
+    const hmrHandle = makeStoreHandle(10)
+    let hmrActions = null
+    const off1 = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'hmr-card',
+      id: 'hmr-1',
+      store: hmrHandle,
+    }, ({ useStore, actions }) => {
+      hmrActions = actions
+      return h('div', { 'data-hmr': String(useStore(s => s.count)) })
+    })
+
+    const mdHmr = '```hmr-card\n{}\n```'
+    env.renderNode(h(env.exports.MarkdownText, { text: mdHmr, sessionId: 'sess-1' }))
+    hmrActions.inc(5)
+    const mutated = env.renderNode(h(env.exports.MarkdownText, { text: mdHmr, sessionId: 'sess-1' }))
+    assert.equal(findAll(mutated, n => n.props?.['data-hmr'] === '15').length, 1)
+    assert.equal(hmrHandle.createCalls, 1)
+
+    off1()
+    const off2 = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'hmr-card',
+      id: 'hmr-1',
+      store: hmrHandle,
+    }, ({ useStore }) => h('div', { 'data-hmr': String(useStore(s => s.count)) }))
+
+    const freshAfterHmr = env.renderNode(h(env.exports.MarkdownText, { text: mdHmr, sessionId: 'sess-1' }))
+    assert.equal(hmrHandle.createCalls, 2, 'unregister -> re-register must create a fresh store instance')
+    assert.equal(findAll(freshAfterHmr, n => n.props?.['data-hmr'] === '10').length, 1)
+    off2()
+
+    // 2) Multi-holder shared handle stays alive until LAST registered holder unregisters.
+    const multiHandle = makeStoreHandle(10)
+    let multiActions = null
+    const offM1 = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'multi-a',
+      id: 'm1',
+      store: multiHandle,
+    }, ({ useStore, actions }) => {
+      multiActions = actions
+      return h('div', { 'data-m1': String(useStore(s => s.count)) })
+    })
+    const offM2 = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'multi-b',
+      id: 'm2',
+      store: multiHandle,
+    }, ({ useStore }) => h('div', { 'data-m2': String(useStore(s => s.count)) }))
+
+    env.renderNode(h(env.exports.MarkdownText, { text: '```multi-a\n{}\n```', sessionId: 'sess-m' }))
+    multiActions.inc(7)
+    offM1() // m2 is STILL registered -> shared handle must NOT be pruned yet!
+    const m2Tree = env.renderNode(h(env.exports.MarkdownText, { text: '```multi-b\n{}\n```', sessionId: 'sess-m' }))
+    assert.equal(multiHandle.createCalls, 1, 'remaining sibling holder must keep shared handle alive')
+    assert.equal(findAll(m2Tree, n => n.props?.['data-m2'] === '17').length, 1)
+
+    offM2() // Last holder unregistered -> handle pruned!
+    const offM3 = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'multi-b',
+      id: 'm3',
+      store: multiHandle,
+    }, ({ useStore }) => h('div', { 'data-m3': String(useStore(s => s.count)) }))
+    const m3Tree = env.renderNode(h(env.exports.MarkdownText, { text: '```multi-b\n{}\n```', sessionId: 'sess-m' }))
+    assert.equal(multiHandle.createCalls, 2, 'pruned handle must create fresh instance once re-registered')
+    assert.equal(findAll(m3Tree, n => n.props?.['data-m3'] === '10').length, 1)
+    offM3()
+
+    // 3) workspace/session-archived releases only the archived session's store & inject state.
+    const archHandle = makeStoreHandle(10)
+    const archActions = {}
+    let archInjectCalls = 0
+    const offArch = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'arch-card',
+      id: 'arch-1',
+      store: archHandle,
+      inject: (sid, actions) => {
+        archInjectCalls += 1
+        return { injectActions: actions, injectSid: sid }
+      },
+    }, ({ useStore, actions, injectActions, sessionId }) => {
+      assert.equal(injectActions, actions)
+      archActions[sessionId] = actions
+      return h('div', { 'data-arch': `${sessionId}:${useStore(s => s.count)}` })
+    })
+
+    const mdArch = '```arch-card\n{}\n```'
+    env.renderNode(h(env.exports.MarkdownText, { text: mdArch, sessionId: 'sess-keep' }))
+    env.renderNode(h(env.exports.MarkdownText, { text: mdArch, sessionId: 'sess-gone' }))
+    archActions['sess-keep'].inc(10)
+    archActions['sess-gone'].inc(20)
+    assert.equal(archHandle.createCalls, 2)
+    assert.equal(archInjectCalls, 2)
+
+    env.emit('workspace/session-archived', { sessionId: 'sess-gone' })
+
+    const keepTree = env.renderNode(h(env.exports.MarkdownText, { text: mdArch, sessionId: 'sess-keep' }))
+    assert.equal(findAll(keepTree, n => n.props?.['data-arch'] === 'sess-keep:20').length, 1, 'non-archived session keeps its store')
+
+    const goneTree = env.renderNode(h(env.exports.MarkdownText, { text: mdArch, sessionId: 'sess-gone' }))
+    assert.equal(archHandle.createCalls, 3, 'archived session must get a fresh store instance if opened again')
+    assert.equal(archInjectCalls, 3, 'archived session inject cache must also refresh')
+    assert.equal(findAll(goneTree, n => n.props?.['data-arch'] === 'sess-gone:10').length, 1)
+    offArch()
+
+    // 4) binding.ctx session unmount releases that session's store automatically.
+    const scopedHandle = makeStoreHandle(10)
+    let scopedActions = null
+    const offScoped = env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'scoped-card',
+      id: 'scoped-1',
+      store: scopedHandle,
+    }, ({ useStore, actions }) => {
+      scopedActions = actions
+      return h('div', { 'data-scoped': String(useStore(s => s.count)) })
+    })
+    const mdScoped = '```scoped-card\n{}\n```'
+    env.renderNode(h(env.exports.MarkdownText, { text: mdScoped, sessionId: 'sess-scoped' }))
+    scopedActions.inc(32)
+    const beforeUnmount = env.renderNode(h(env.exports.MarkdownText, { text: mdScoped, sessionId: 'sess-scoped' }))
+    assert.equal(findAll(beforeUnmount, n => n.props?.['data-scoped'] === '42').length, 1)
+    assert.equal(typeof scopeCleanups.get('sess-scoped'), 'function', 'binding.ctx.effect must be registered')
+
+    // Simulate DSH session unmount firing binding.ctx cleanup.
+    scopeCleanups.get('sess-scoped')()
+    const afterUnmount = env.renderNode(h(env.exports.MarkdownText, { text: mdScoped, sessionId: 'sess-scoped' }))
+    assert.equal(scopedHandle.createCalls, 2, 'binding.ctx disposal must release session store instances')
+    assert.equal(findAll(afterUnmount, n => n.props?.['data-scoped'] === '10').length, 1)
+    offScoped()
+  } finally {
+    env.disposeAll()
+  }
+})
+
+test('R2-P2-6: ctx.inject(["locale"], cb) wakes up when locale arrives late and tears down cleanly when withdrawn', () => {
+  const env = loadPluginSandbox({ withDelegate: true, localeService: null })
+  const h = env.react.createElement
+  try {
+    env.slots.register({
+      name: MARKDOWN_FENCE_SLOT,
+      key: 'late-i18n',
+      id: 'late-i18n-layer',
+      locale: 'widgets',
+    }, ({ t }) => h('div', { 'data-i18n-text': t('title', { n: 3 }) }))
+
+    const md = '```late-i18n\n{}\n```'
+    // 1) Initial render with NO locale service -> fallbackTranslate returns raw key.
+    const beforeLocale = env.renderNode(h(env.exports.MarkdownText, { text: md }))
+    assert.equal(findAll(beforeLocale, n => n.props?.['data-i18n-text'] === 'title').length, 1)
+
+    // 2) Late arrival of locale service -> ctx.inject(['locale']) wakes up & notifies host subscribers.
+    let activeLocaleSubCount = 0
+    const lateLocale = {
+      getSnapshot: () => ({ active: 'en', revision: 1 }),
+      subscribe() {
+        activeLocaleSubCount += 1
+        return () => { activeLocaleSubCount -= 1 }
+      },
+      bind: ns => (key, params) => {
+        if (ns === 'widgets' && key === 'title') return `Widget #${params?.n ?? ''}`
+        return key
+      },
+    }
+    const notifyBeforeProvide = env.getNotificationCount()
+    env.provideService('locale', lateLocale)
+    assert.ok(env.getNotificationCount() > notifyBeforeProvide, 'late locale arrival must wake up ctx.inject(["locale"]) and notify fence outlets')
+
+    const afterProvide = env.renderNode(h(env.exports.MarkdownText, { text: md }))
+    assert.equal(findAll(afterProvide, n => n.props?.['data-i18n-text'] === 'Widget #3').length, 1)
+    assert.ok(activeLocaleSubCount >= 1, 'outlet must subscribe to late-arriving locale service')
+
+    // 3) Locale withdrawal -> scope.effect cleanup runs & notifies host subscribers; outlet falls back cleanly.
+    const notifyBeforeWithdraw = env.getNotificationCount()
+    env.withdrawService('locale')
+    assert.ok(env.getNotificationCount() > notifyBeforeWithdraw, 'locale withdrawal must trigger scope.effect cleanup and notify fence outlets')
+
+    const afterWithdraw = env.renderNode(h(env.exports.MarkdownText, { text: md }))
+    assert.equal(findAll(afterWithdraw, n => n.props?.['data-i18n-text'] === 'title').length, 1)
+
+    // 4) Dispose host -> locale watch fiber is disposed so subsequent provides do not notify.
+    env.disposeAll()
+    const notifyAfterDispose = env.getNotificationCount()
+    env.provideService('locale', lateLocale)
+    assert.equal(env.getNotificationCount(), notifyAfterDispose, 'disposed host must not wake up on subsequent locale provide')
   } finally {
     env.disposeAll()
   }

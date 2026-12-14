@@ -30,6 +30,7 @@ const DEFAULT_CODE_LABELS = Object.freeze({
 })
 const DEFAULT_SCOPE_KEY = Symbol('default-scope')
 const NO_DEFAULT_KEY = Symbol('no-default-key')
+const CORDIS_ORIGINAL = Symbol.for('cordis.original')
 const MAX_SCOPED_CACHE = 128
 
 const HAS_COMPONENT = (() => {
@@ -64,6 +65,26 @@ const ABSENT_SOURCE = Object.freeze({
   subscribe: noopSubscribe,
   getSnapshot: noopSnapshot,
 })
+const FALLBACK_CONTEXT_MENU_BINDINGS = Object.freeze({
+  getTriggerProps: (_target, handlers = {}) => handlers,
+})
+const useFallbackContextMenu = () => FALLBACK_CONTEXT_MENU_BINDINGS
+
+function serviceIdentity(service) {
+  let current = service
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (!current || (typeof current !== 'object' && typeof current !== 'function')) return current
+    let next
+    try {
+      next = current[CORDIS_ORIGINAL]
+    } catch {
+      return current
+    }
+    if (!next || next === current || (typeof next !== 'object' && typeof next !== 'function')) return current
+    current = next
+  }
+  return current
+}
 
 const hostStack = []
 let activeHost = null
@@ -94,12 +115,6 @@ const keyedObservableHookCache = new WeakMap()
 const localeSubscriptionCache = new WeakMap()
 const localeSeatCache = new WeakMap()
 
-// Per-service stable resolver caches for standard props hooks.
-const projectionResolverCache = new WeakMap()
-const retainInfoResolverCache = new WeakMap()
-const remoteAccessResolverCache = new WeakMap()
-const resourceResolverCache = new WeakMap()
-
 // Monotonic per-entry identity keys for ErrorBoundary remounting (matches DSH entryKeyOf).
 let nextEntryKey = 0
 const entryKeys = new WeakMap()
@@ -122,12 +137,16 @@ function lruMapGet(map, key) {
   return value
 }
 
-function lruMapSet(map, key, value, max = MAX_SCOPED_CACHE) {
+function lruMapSet(map, key, value, max = MAX_SCOPED_CACHE, onEvict = undefined) {
   if (map.has(key)) map.delete(key)
   map.set(key, value)
   while (map.size > max) {
-    const oldest = map.keys().next().value
-    map.delete(oldest)
+    const oldestKey = map.keys().next().value
+    const oldestVal = map.get(oldestKey)
+    map.delete(oldestKey)
+    if (typeof onEvict === 'function') {
+      try { onEvict(oldestVal, oldestKey) } catch { /* ignore eviction cleanup failures */ }
+    }
   }
 }
 
@@ -143,10 +162,26 @@ function subscribeHost(listener) {
 
 function clearHostCaches(host) {
   if (!host) return
-  host.factoryHandles = new WeakMap()
-  host.storeInstances = new WeakMap()
-  host.injectCache = new WeakMap()
-  host.accessResolvers = new WeakMap()
+  if (host.remoteAccessEntries) {
+    for (const entry of Array.from(host.remoteAccessEntries)) {
+      try { entry.dispose() } catch { /* ignore remoteAccess disposal failures */ }
+    }
+    host.remoteAccessEntries.clear()
+  }
+  if (host.storeScopeOwners) {
+    for (const owner of Array.from(host.storeScopeOwners.values())) {
+      try { owner.dispose?.() } catch { /* ignore session scope disposal failures */ }
+    }
+    host.storeScopeOwners.clear()
+  }
+  host.factoryHandles?.clear?.()
+  host.storeInstances?.clear?.()
+  host.injectCache?.clear?.()
+  host.remoteAccessCache = new WeakMap()
+  host.retainInfoResolvers = new WeakMap()
+  host.resourceResolvers = new WeakMap()
+  host.projectionResolvers = new WeakMap()
+  host.contextMenuHooks = new WeakMap()
 }
 
 function topLiveHost() {
@@ -176,8 +211,12 @@ function syncActiveHost() {
   }
   try { prevSlotUnsub?.() } catch { /* ignore slot unsubscribe failures */ }
   if (next && next.slots) {
+    pruneHostStores(next)
     const onSlotChange = () => {
-      if (activeHost === next && !next.disposed) notifyHostListeners()
+      if (activeHost === next && !next.disposed) {
+        pruneHostStores(next)
+        notifyHostListeners()
+      }
     }
     try {
       const unsub = typeof next.slots.subscribe === 'function'
@@ -222,6 +261,99 @@ function readRawSlotEntries(slots) {
   }
 }
 
+function readRegisteredSlotEntries(slots) {
+  if (!slots) return EMPTY_ENTRIES
+  try {
+    const list = typeof slots.entries === 'function'
+      ? slots.entries(MARKDOWN_FENCE_SLOT)
+      : readRawSlotEntries(slots)
+    return Array.isArray(list) ? list : EMPTY_ENTRIES
+  } catch {
+    return EMPTY_ENTRIES
+  }
+}
+
+function rawStoreOfEntry(entry) {
+  return entry?.store ?? entryOptions(entry)?.store
+}
+
+function pruneHostStores(host) {
+  if (!host || host.disposed || !host.slots) return
+  if (
+    host.factoryHandles.size === 0
+    && host.storeInstances.size === 0
+    && host.injectCache.size === 0
+  ) {
+    return
+  }
+  const registeredList = readRegisteredSlotEntries(host.slots)
+  const registered = new Set(registeredList)
+
+  for (const entry of Array.from(host.factoryHandles.keys())) {
+    if (!registered.has(entry)) host.factoryHandles.delete(entry)
+  }
+  for (const entry of Array.from(host.injectCache.keys())) {
+    if (!registered.has(entry)) host.injectCache.delete(entry)
+  }
+  for (const [handle, record] of Array.from(host.storeInstances.entries())) {
+    for (const holder of Array.from(record.holders)) {
+      if (!registered.has(holder)) record.holders.delete(holder)
+    }
+    if (record.holders.size === 0) {
+      host.storeInstances.delete(handle)
+    } else {
+      for (let i = 0; i < registeredList.length; i += 1) {
+        const candidate = registeredList[i]
+        if (rawStoreOfEntry(candidate) === handle) record.holders.add(candidate)
+      }
+    }
+  }
+}
+
+function releaseHostSession(host, sessionId) {
+  if (!host || typeof sessionId !== 'string' || sessionId === '') return
+  for (const record of host.storeInstances.values()) {
+    record.perScope.delete(sessionId)
+  }
+  for (const perSession of host.injectCache.values()) {
+    perSession.delete(sessionId)
+  }
+  for (const remoteEntry of host.remoteAccessEntries) {
+    remoteEntry.releaseSession(sessionId)
+  }
+}
+
+function bindHostSessionScope(host, sessionId, binding) {
+  if (!host || host.disposed || typeof sessionId !== 'string' || sessionId === '') return
+  const scopeCtx = binding?.ctx
+  if (!scopeCtx || typeof scopeCtx.effect !== 'function') return
+  const existing = host.storeScopeOwners.get(sessionId)
+  if (existing?.ctx === scopeCtx) return
+  if (existing) {
+    host.storeScopeOwners.delete(sessionId)
+    try { existing.dispose?.() } catch { /* ignore previous session scope disposal failures */ }
+    releaseHostSession(host, sessionId)
+  }
+  const owner = { ctx: scopeCtx, dispose: null }
+  host.storeScopeOwners.set(sessionId, owner)
+  try {
+    const effectHandle = scopeCtx.effect(() => () => {
+      if (host.storeScopeOwners.get(sessionId) !== owner) return
+      host.storeScopeOwners.delete(sessionId)
+      if (!host.disposed) releaseHostSession(host, sessionId)
+    }, `ds-bot: markdown fence store scope ${sessionId}`)
+    owner.dispose = typeof effectHandle === 'function'
+      ? effectHandle
+      : typeof effectHandle?.dispose === 'function'
+        ? () => { effectHandle.dispose() }
+        : null
+  } catch {
+    if (host.storeScopeOwners.get(sessionId) === owner) {
+      host.storeScopeOwners.delete(sessionId)
+    }
+  }
+}
+
 function getFenceStateSnapshot() {
   const host = activeHost
   if (!host || host.disposed || !host.slots) return INACTIVE_STATE
@@ -246,6 +378,9 @@ function getFenceStateSnapshot() {
     return stateCache.state
   }
   const entries = raw.length === 0 ? EMPTY_ENTRIES : raw
+  if (stateCache.host === host && stateCache.entries !== entries) {
+    pruneHostStores(host)
+  }
   const nextState = Object.freeze({ active: true, entries, host })
   stateCache = {
     host,
@@ -307,10 +442,16 @@ export function installPluginFenceHost({ ctx, slots, getLocale, sessionStatus, r
       : () => safeGetService(ctx, 'locale'),
     sessionStatus: sessionStatus ?? null,
     reportError: typeof reportError === 'function' ? reportError : undefined,
-    factoryHandles: new WeakMap(),
-    storeInstances: new WeakMap(),
-    injectCache: new WeakMap(),
-    accessResolvers: new WeakMap(),
+    factoryHandles: new Map(),
+    storeInstances: new Map(),
+    injectCache: new Map(),
+    storeScopeOwners: new Map(),
+    remoteAccessCache: new WeakMap(),
+    remoteAccessEntries: new Set(),
+    retainInfoResolvers: new WeakMap(),
+    resourceResolvers: new WeakMap(),
+    projectionResolvers: new WeakMap(),
+    contextMenuHooks: new WeakMap(),
     disposed: false,
   }
   hostStack.push(host)
@@ -333,6 +474,19 @@ export function installPluginFenceHost({ ctx, slots, getLocale, sessionStatus, r
       }
     })()
     : null
+  const unsubArchived = typeof ctx?.on === 'function'
+    ? (() => {
+      try {
+        const off = ctx.on('workspace/session-archived', ({ sessionId } = {}) => {
+          if (host.disposed) return
+          releaseHostSession(host, sessionId)
+        })
+        return typeof off === 'function' ? off : null
+      } catch {
+        return null
+      }
+    })()
+    : null
   const unsubFold = registerUiFenceLanguagesSource({
     subscribe: subscribeHost,
     getSnapshot: getRegisteredUiFenceLanguages,
@@ -343,6 +497,7 @@ export function installPluginFenceHost({ ctx, slots, getLocale, sessionStatus, r
     if (host.disposed) return
     host.disposed = true
     clearHostCaches(host)
+    try { unsubArchived?.() } catch { /* ignore session-archived disposal failures */ }
     try { unsubLocaleWatch?.() } catch { /* ignore locale watch disposal failures */ }
     const idx = hostStack.lastIndexOf(host)
     if (idx !== -1) hostStack.splice(idx, 1)
@@ -429,74 +584,65 @@ function isObservableSource(value) {
 // never sees a freshly bound function reference and method-based sources keep `this`.
 function getObservableAdapter(source) {
   if (!isObservableSource(source)) return ABSENT_SOURCE
-  let adapter = observableAdapterCache.get(source)
+  const identity = serviceIdentity(source)
+  let adapter = observableAdapterCache.get(identity)
   if (!adapter) {
     adapter = {
       subscribe: listener => source.subscribe(listener),
       getSnapshot: () => source.getSnapshot(),
     }
-    observableAdapterCache.set(source, adapter)
+    observableAdapterCache.set(identity, adapter)
   }
   return adapter
 }
 
 function useObservableSelection(source, selector, equal) {
   const adapter = getObservableAdapter(source)
-  const sourceRef = useStableRef(source)
-  sourceRef.current = source
-  const adapterRef = useStableRef(adapter)
-  adapterRef.current = adapter
-  const selectorRef = useStableRef(selector)
-  selectorRef.current = selector
-  const equalRef = useStableRef(equal)
-  equalRef.current = equal
   const lastRef = useStableRef({
     has: false,
-    source: undefined,
+    adapter: undefined,
     snap: undefined,
     selector: undefined,
     value: undefined,
   })
 
   const getSelected = useStableCallback(() => {
-    const currentSource = sourceRef.current
-    const snap = adapterRef.current.getSnapshot()
-    const sel = selectorRef.current
+    const snap = adapter.getSnapshot()
     const prev = lastRef.current
     if (
       prev.has
-      && Object.is(prev.source, currentSource)
+      && Object.is(prev.adapter, adapter)
       && Object.is(prev.snap, snap)
-      && Object.is(prev.selector, sel)
+      && Object.is(prev.selector, selector)
     ) {
       return prev.value
     }
-    const next = typeof sel === 'function' ? sel(snap) : snap
-    const eq = equalRef.current
-    if (prev.has && (typeof eq === 'function' ? eq(prev.value, next) : Object.is(prev.value, next))) {
-      lastRef.current = { has: true, source: currentSource, snap, selector: sel, value: prev.value }
+    const next = typeof selector === 'function' ? selector(snap) : snap
+    if (prev.has && (typeof equal === 'function' ? equal(prev.value, next) : Object.is(prev.value, next))) {
+      lastRef.current = { has: true, adapter, snap, selector, value: prev.value }
       return prev.value
     }
-    lastRef.current = { has: true, source: currentSource, snap, selector: sel, value: next }
+    lastRef.current = { has: true, adapter, snap, selector, value: next }
     return next
-  }, [])
+  }, [adapter, selector, equal])
 
   return useExternalStore(adapter.subscribe, getSelected, getSelected)
 }
 
-function useAbsentObservable(selector, equal) {
-  return useObservableSelection(ABSENT_SOURCE, selector, equal)
+function useAbsentObservable() {
+  return useObservableSelection(ABSENT_SOURCE, noopSnapshot, undefined)
 }
 
 function bindObservableHook(source) {
   if (typeof source === 'function' && !isObservableSource(source)) return source
   if (!isObservableSource(source)) return useAbsentObservable
-  let hook = observableHookCache.get(source)
+  const identity = serviceIdentity(source)
+  let hook = observableHookCache.get(identity)
   if (!hook) {
     hook = function useBoundObservable(selector, equal) {
       return useObservableSelection(source, selector, equal)
     }
-    observableHookCache.set(source, hook)
+    observableHookCache.set(identity, hook)
   }
   return hook
 }
@@ -528,9 +674,8 @@ function parseKeyedHookCall(defaultKey, keyOrSelector, second, equal) {
   }
 }
 
-function useAbsentKeyedObservable(keyOrSelector, second, equal) {
-  const call = parseKeyedHookCall(undefined, keyOrSelector, second, equal)
-  return useObservableSelection(ABSENT_SOURCE, call.selector, call.equal)
+function useAbsentKeyedObservable() {
+  return useObservableSelection(ABSENT_SOURCE, noopSnapshot, undefined)
 }
 
 function bindKeyedObservableHook(resolver, defaultKey) {
@@ -585,7 +730,7 @@ function bindInjectFace(face) {
 //    (or `handle.create()` when keyless), shared across entries sharing the same handle and isolated
 //    across sessions. All caches live on `host` and are cleared when the host disposes.
 function resolveStoreHandle(host, entry) {
-  const rawStore = entry?.store ?? entryOptions(entry)?.store
+  const rawStore = rawStoreOfEntry(entry)
   if (!rawStore) return null
   if (typeof rawStore === 'function') {
     let handle = host.factoryHandles.get(entry)
@@ -601,14 +746,22 @@ function resolveStoreHandle(host, entry) {
 function resolveStoreProps(host, entry, sessionId) {
   const handle = resolveStoreHandle(host, entry)
   if (!handle || (typeof handle !== 'object' && typeof handle !== 'function')) return null
-  let perScope = host.storeInstances.get(handle)
-  if (!perScope) {
-    perScope = new Map()
-    host.storeInstances.set(handle, perScope)
+  let record = host.storeInstances.get(handle)
+  if (!record) {
+    const holders = new Set([entry])
+    const registeredList = readRegisteredSlotEntries(host.slots)
+    for (let i = 0; i < registeredList.length; i += 1) {
+      const candidate = registeredList[i]
+      if (rawStoreOfEntry(candidate) === handle) holders.add(candidate)
+    }
+    record = { perScope: new Map(), holders }
+    host.storeInstances.set(handle, record)
+  } else {
+    record.holders.add(entry)
   }
   const hasSession = typeof sessionId === 'string' && sessionId !== ''
   const scopeKey = hasSession ? sessionId : DEFAULT_SCOPE_KEY
-  const cached = lruMapGet(perScope, scopeKey)
+  const cached = lruMapGet(record.perScope, scopeKey)
   if (cached !== undefined) return cached
   const instance = typeof handle.create === 'function'
     ? (hasSession ? handle.create(sessionId) : handle.create())
@@ -620,7 +773,7 @@ function resolveStoreProps(host, entry, sessionId) {
   if (instance && typeof instance.actions === 'object' && instance.actions !== null) {
     props.actions = instance.actions
   }
-  lruMapSet(perScope, scopeKey, props)
+  lruMapSet(record.perScope, scopeKey, props)
   return props
 }
 
@@ -635,12 +788,12 @@ function resolveInjectProps(host, entry, sessionId, actions) {
   const hasSession = typeof sessionId === 'string' && sessionId !== ''
   const cacheKey = hasSession ? sessionId : DEFAULT_SCOPE_KEY
   const cached = lruMapGet(perSession, cacheKey)
-  if (cached !== undefined) return cached
+  if (cached !== undefined && cached.actions === actions) return cached.bound
   const face = typeof inject === 'function'
     ? (actions !== undefined ? inject(sessionId, actions) : inject(sessionId))
     : inject
   const bound = bindInjectFace(face)
-  lruMapSet(perSession, cacheKey, bound)
+  lruMapSet(perSession, cacheKey, { actions, bound })
   return bound
 }
 
@@ -655,7 +808,8 @@ function readHostLocale(host) {
 
 function getLocaleSubscription(service) {
   if (!service || (typeof service !== 'object' && typeof service !== 'function')) return undefined
-  let cached = localeSubscriptionCache.get(service)
+  const identity = serviceIdentity(service)
+  let cached = localeSubscriptionCache.get(identity)
   if (!cached) {
     cached = {
       subscribe: typeof service.subscribe === 'function'
@@ -670,7 +824,7 @@ function getLocaleSubscription(service) {
         }
         : zeroRevision,
     }
-    localeSubscriptionCache.set(service, cached)
+    localeSubscriptionCache.set(identity, cached)
   }
   return cached
 }
@@ -694,10 +848,11 @@ function resolveLocaleProp(entry, service, revision) {
   const ns = entry?.locale ?? entryOptions(entry)?.locale
   if (typeof ns !== 'string' || ns === '') return null
   if (service && typeof service.bind === 'function') {
-    let perNs = localeSeatCache.get(service)
+    const identity = serviceIdentity(service)
+    let perNs = localeSeatCache.get(identity)
     if (!perNs) {
       perNs = new Map()
-      localeSeatCache.set(service, perNs)
+      localeSeatCache.set(identity, perNs)
     }
     const cached = perNs.get(ns)
     if (cached && cached.revision === revision) return cached.props
@@ -751,55 +906,199 @@ function safeReadMember(ctx, serviceName, propName) {
   }
 }
 
-function getProjectionResolver(projections) {
-  let fn = projectionResolverCache.get(projections)
+function createContextMenuBindings(open, active) {
+  return {
+    getTriggerProps(target, handlers = {}) {
+      if (target === undefined) return handlers
+      const show = (event, x, y) => {
+        if (event?.defaultPrevented || !active()) return
+        const captured = typeof target === 'function' ? target() : target
+        event?.preventDefault?.()
+        event?.stopPropagation?.()
+        event?.currentTarget?.focus?.({ preventScroll: true })
+        open(captured, { x, y })
+      }
+      return {
+        ...handlers,
+        tabIndex: handlers.tabIndex ?? 0,
+        onContextMenu(event) {
+          handlers.onContextMenu?.(event)
+          const rect = event?.clientX === 0 && event?.clientY === 0
+            ? event?.currentTarget?.getBoundingClientRect?.()
+            : undefined
+          show(event, rect?.left ?? event?.clientX ?? 0, rect?.bottom ?? event?.clientY ?? 0)
+        },
+        onKeyDown(event) {
+          handlers.onKeyDown?.(event)
+          if (
+            event?.defaultPrevented
+            || event?.repeat
+            || event?.nativeEvent?.isComposing
+            || event?.ctrlKey
+            || event?.altKey
+            || event?.metaKey
+            || !(event?.key === 'ContextMenu' || (event?.key === 'F10' && event?.shiftKey))
+          ) return
+          const rect = event?.currentTarget?.getBoundingClientRect?.()
+          show(event, rect?.left ?? 0, rect?.bottom ?? 0)
+        },
+      }
+    },
+  }
+}
+
+function getContextMenuHook(host, contextMenus) {
+  const identity = serviceIdentity(contextMenus)
+  let hook = host.contextMenuHooks.get(identity)
+  if (!hook) {
+    const bindings = createContextMenuBindings(
+      (target, point) => { contextMenus.open(target, point) },
+      () => !host.disposed && serviceIdentity(safeGetService(host.ctx, 'contextMenus')) === identity,
+    )
+    hook = function useContextMenu() {
+      return bindings
+    }
+    host.contextMenuHooks.set(identity, hook)
+  }
+  return hook
+}
+
+function createWhenAccessSource(host, remoteAccess, action) {
+  let allowed = false
+  let active = false
+  let stopWatch = null
+  const listeners = new Set()
+
+  const emit = () => {
+    if (host.disposed) return
+    for (const listener of Array.from(listeners)) listener()
+  }
+
+  const start = () => {
+    if (active || host.disposed) return
+    active = true
+    try {
+      const stop = remoteAccess.whenAccess(action, () => {
+        if (!allowed) {
+          allowed = true
+          emit()
+        }
+        return () => {
+          if (allowed) {
+            allowed = false
+            emit()
+          }
+        }
+      })
+      if (active && !host.disposed) {
+        stopWatch = typeof stop === 'function' ? stop : null
+      } else {
+        try { stop?.() } catch { /* ignore late whenAccess disposal failures */ }
+      }
+    } catch {
+      active = false
+      stopWatch = null
+      allowed = false
+    }
+  }
+
+  const dispose = () => {
+    const stop = stopWatch
+    stopWatch = null
+    active = false
+    allowed = false
+    listeners.clear()
+    try { stop?.() } catch { /* ignore whenAccess disposal failures */ }
+  }
+
+  const source = {
+    getSnapshot() {
+      if (!active && !host.disposed) start()
+      return allowed
+    },
+    subscribe(listener) {
+      if (!active && !host.disposed) start()
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+
+  return { source, dispose }
+}
+
+function getProjectionResolver(host, projections) {
+  const identity = serviceIdentity(projections)
+  let fn = host.projectionResolvers.get(identity)
   if (!fn) {
     fn = key => projections.faceOf(key)
-    projectionResolverCache.set(projections, fn)
+    host.projectionResolvers.set(identity, fn)
   }
   return fn
 }
 
-function getRetainInfoResolver(sessions) {
-  let fn = retainInfoResolverCache.get(sessions)
+function getRetainInfoResolver(host, sessions) {
+  const identity = serviceIdentity(sessions)
+  let fn = host.retainInfoResolvers.get(identity)
   if (!fn) {
     fn = key => sessions.retainInfo(key)
-    retainInfoResolverCache.set(sessions, fn)
+    host.retainInfoResolvers.set(identity, fn)
   }
   return fn
 }
 
-function getRemoteAccessResolvers(remoteAccess) {
-  let entry = remoteAccessResolverCache.get(remoteAccess)
+function getRemoteAccessEntry(host, remoteAccess) {
+  const identity = serviceIdentity(remoteAccess)
+  let entry = host.remoteAccessCache.get(identity)
   if (!entry) {
+    const globalSources = new Map()
+    const sessionResolvers = new Map()
+    const resolveGlobal = (action) => {
+      if (action === undefined) return undefined
+      if (typeof remoteAccess.global === 'function') {
+        const direct = remoteAccess.global(action)
+        if (isObservableSource(direct)) return direct
+      }
+      if (typeof remoteAccess.whenAccess !== 'function') return undefined
+      let record = lruMapGet(globalSources, action)
+      if (!record) {
+        record = createWhenAccessSource(host, remoteAccess, action)
+        lruMapSet(globalSources, action, record, MAX_SCOPED_CACHE, evicted => evicted.dispose())
+      }
+      return record.source
+    }
     entry = {
+      remoteAccess: resolveGlobal,
       sessionAccess: (sid, action) => (action === undefined ? undefined : remoteAccess.source('session', sid, action)),
       workspaceAccess: (wid, action) => (action === undefined ? undefined : remoteAccess.source('workspace', wid, action)),
+      forSession(sessionId) {
+        let fn = lruMapGet(sessionResolvers, sessionId)
+        if (!fn) {
+          fn = action => remoteAccess.source('session', sessionId, action)
+          lruMapSet(sessionResolvers, sessionId, fn)
+        }
+        return fn
+      },
+      releaseSession(sessionId) {
+        sessionResolvers.delete(sessionId)
+      },
+      dispose() {
+        for (const record of globalSources.values()) record.dispose()
+        globalSources.clear()
+        sessionResolvers.clear()
+      },
     }
-    remoteAccessResolverCache.set(remoteAccess, entry)
+    host.remoteAccessCache.set(identity, entry)
+    host.remoteAccessEntries.add(entry)
   }
   return entry
 }
 
-function getSessionAccessResolver(host, remoteAccess, sessionId) {
-  let perSession = host.accessResolvers.get(remoteAccess)
-  if (!perSession) {
-    perSession = new Map()
-    host.accessResolvers.set(remoteAccess, perSession)
-  }
-  let fn = lruMapGet(perSession, sessionId)
-  if (!fn) {
-    fn = action => remoteAccess.source('session', sessionId, action)
-    lruMapSet(perSession, sessionId, fn)
-  }
-  return fn
-}
-
-function getResourceResolver(resources) {
-  let fn = resourceResolverCache.get(resources)
+function getResourceResolver(host, resources) {
+  const identity = serviceIdentity(resources)
+  let fn = host.resourceResolvers.get(identity)
   if (!fn) {
     fn = address => resources.source(address)
-    resourceResolverCache.set(resources, fn)
+    host.resourceResolvers.set(identity, fn)
   }
   return fn
 }
@@ -830,8 +1129,9 @@ function resolveChatSource(ctx, binding, sessionId, uiConversation) {
 // Synthesize DSH's `scope: 'session'` + global standard props kit safely from host `ctx`
 // services when present (`sessionId`, `useSession`, `useChat`, `useConversation`,
 // `useProjection`, `useSessions`, `useSessionStatus`, `useSessionRetainInfo`,
-// `useWorkspaces`, `usePanelInfo`, `useAccess`, `useSessionAccess`, `useWorkspaceAccess`,
-// `useResource`), plus any live contributions materialized by `ctx.uiSession.bindingSource`.
+// `useWorkspaces`, `usePanelInfo`, `useAccess`, `useRemoteAccess`, `useSessionAccess`,
+// `useWorkspaceAccess`, `useResource`, `useContextMenu`), plus any live contributions
+// materialized by `ctx.uiSession.bindingSource`.
 function resolveStandardProps(host, sessionId) {
   const props = {}
   const hasSession = typeof sessionId === 'string' && sessionId !== ''
@@ -855,7 +1155,7 @@ function resolveStandardProps(host, sessionId) {
 
   const retainInfoFn = safeReadMember(ctx, 'sessions', 'retainInfo')
   if (typeof retainInfoFn === 'function' && sessions) {
-    props.useSessionRetainInfo = bindKeyedObservableHook(getRetainInfoResolver(sessions), hasSession ? sessionId : undefined)
+    props.useSessionRetainInfo = bindKeyedObservableHook(getRetainInfoResolver(host, sessions), hasSession ? sessionId : undefined)
   }
 
   const workspacesService = safeGetService(ctx, 'workspaces')
@@ -871,16 +1171,30 @@ function resolveStandardProps(host, sessionId) {
   }
 
   const remoteAccess = safeGetService(ctx, 'remoteAccess')
-  if (typeof remoteAccess?.source === 'function') {
-    const accessResolvers = getRemoteAccessResolvers(remoteAccess)
-    props.useSessionAccess = bindKeyedObservableHook(accessResolvers.sessionAccess, hasSession ? sessionId : undefined)
-    props.useWorkspaceAccess = bindKeyedObservableHook(accessResolvers.workspaceAccess)
+  if (remoteAccess) {
+    const hasSource = typeof remoteAccess.source === 'function'
+    const hasGlobal = typeof remoteAccess.whenAccess === 'function' || typeof remoteAccess.global === 'function'
+    if (hasSource || hasGlobal) {
+      const accessEntry = getRemoteAccessEntry(host, remoteAccess)
+      if (hasGlobal) {
+        props.useRemoteAccess = bindKeyedObservableHook(accessEntry.remoteAccess)
+      }
+      if (hasSource) {
+        props.useSessionAccess = bindKeyedObservableHook(accessEntry.sessionAccess, hasSession ? sessionId : undefined)
+        props.useWorkspaceAccess = bindKeyedObservableHook(accessEntry.workspaceAccess)
+      }
+    }
   }
 
   const resources = safeGetService(ctx, 'resources')
   if (typeof resources?.source === 'function') {
-    props.useResource = bindKeyedObservableHook(getResourceResolver(resources))
+    props.useResource = bindKeyedObservableHook(getResourceResolver(host, resources))
   }
+
+  const contextMenus = safeGetService(ctx, 'contextMenus')
+  props.useContextMenu = typeof contextMenus?.open === 'function'
+    ? getContextMenuHook(host, contextMenus)
+    : useFallbackContextMenu
 
   if (!hasSession) return Object.keys(props).length > 0 ? props : null
 
@@ -889,33 +1203,40 @@ function resolveStandardProps(host, sessionId) {
   if (typeof sessions?.binding === 'function') {
     try { binding = sessions.binding(sessionId) } catch { binding = undefined }
   }
+  if (binding) {
+    bindHostSessionScope(host, sessionId, binding)
+  }
 
   // Prefer DSH's live UiSession bindingSource when active so all `uiSession.provide(...)`
   // contributions (e.g. useChat, useConversation, useInput, useTrajectory, useAccess) flow through.
   if (binding) {
     try {
-      const bindingSourceFn = safeReadMember(ctx, 'uiSession', 'bindingSource')
-      if (typeof bindingSourceFn === 'function') {
-        const uiSession = safeGetService(ctx, 'uiSession')
-        const source = bindingSourceFn.call(uiSession, { sessionId, binding })
-        const scopeBinding = source?.getSnapshot?.()
-        if (scopeBinding && typeof scopeBinding === 'object') {
-          if (scopeBinding.props && typeof scopeBinding.props === 'object') {
-            for (const [key, value] of Object.entries(scopeBinding.props)) {
-              if (value !== undefined) props[key] = value
-            }
+      const dottedBindingSource = hasContextProperty(ctx, 'uiSession.bindingSource')
+        ? safeGetService(ctx, 'uiSession.bindingSource')
+        : undefined
+      const uiSession = safeGetService(ctx, 'uiSession')
+      const source = typeof dottedBindingSource === 'function'
+        ? dottedBindingSource({ sessionId, binding })
+        : (!hasContextProperty(ctx, 'uiSession.bindingSource') && typeof uiSession?.bindingSource === 'function')
+          ? uiSession.bindingSource({ sessionId, binding })
+          : undefined
+      const scopeBinding = source?.getSnapshot?.()
+      if (scopeBinding && typeof scopeBinding === 'object') {
+        if (scopeBinding.props && typeof scopeBinding.props === 'object') {
+          for (const [key, value] of Object.entries(scopeBinding.props)) {
+            if (value !== undefined) props[key] = value
           }
-          if (scopeBinding.hooks && typeof scopeBinding.hooks === 'object') {
-            for (const [name, src] of Object.entries(scopeBinding.hooks)) {
-              const propName = standardHookPropName(name)
-              if (propName && isObservableSource(src)) props[propName] = bindObservableHook(src)
-            }
+        }
+        if (scopeBinding.hooks && typeof scopeBinding.hooks === 'object') {
+          for (const [name, src] of Object.entries(scopeBinding.hooks)) {
+            const propName = standardHookPropName(name)
+            if (propName && isObservableSource(src)) props[propName] = bindObservableHook(src)
           }
-          if (scopeBinding.keyedHooks && typeof scopeBinding.keyedHooks === 'object') {
-            for (const [name, resolver] of Object.entries(scopeBinding.keyedHooks)) {
-              const propName = standardHookPropName(name)
-              if (propName && typeof resolver === 'function') props[propName] = bindKeyedObservableHook(resolver)
-            }
+        }
+        if (scopeBinding.keyedHooks && typeof scopeBinding.keyedHooks === 'object') {
+          for (const [name, resolver] of Object.entries(scopeBinding.keyedHooks)) {
+            const propName = standardHookPropName(name)
+            if (propName && typeof resolver === 'function') props[propName] = bindKeyedObservableHook(resolver)
           }
         }
       }
@@ -935,7 +1256,7 @@ function resolveStandardProps(host, sessionId) {
   if (props.useProjection === undefined) {
     const projections = binding?.session?.projections
     if (typeof projections?.faceOf === 'function') {
-      props.useProjection = bindKeyedObservableHook(getProjectionResolver(projections))
+      props.useProjection = bindKeyedObservableHook(getProjectionResolver(host, projections))
     }
   }
 
@@ -951,7 +1272,8 @@ function resolveStandardProps(host, sessionId) {
   }
 
   if (props.useAccess === undefined && typeof remoteAccess?.source === 'function') {
-    props.useAccess = bindKeyedObservableHook(getSessionAccessResolver(host, remoteAccess, sessionId))
+    const accessEntry = getRemoteAccessEntry(host, remoteAccess)
+    props.useAccess = bindKeyedObservableHook(accessEntry.forSession(sessionId))
   }
 
   return props
