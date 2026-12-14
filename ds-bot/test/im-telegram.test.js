@@ -160,6 +160,71 @@ test('Telegram removes only standalone addressing mentions and preserves emails 
   assert.ok(messages.every(msg => msg.mentioned))
 })
 
+test('Telegram carries replies, captions and selected excerpts without downloading quoted media', async (t) => {
+  const api = await fakeApi()
+  const messages = []
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), {
+    onMessage: msg => messages.push(msg), onAction: () => {}, onStatus: () => {},
+  })
+  t.after(async () => { handle.stop(); await api.close() })
+  const send = (id, extra) => api.updates.push({ update_id: id, message: {
+    message_id: id, chat: { id: -8, type: 'supergroup' }, from: { id: 9 }, text: 'make it shorter', ...extra,
+  } })
+  send(1, {
+    reply_to_message: { from: { is_bot: true, username: 'fakebot' }, text: 'First draft\nSecond paragraph' },
+    quote: { text: 'Second paragraph' },
+  })
+  send(2, {
+    text: '@fakebot explain',
+    reply_to_message: { sender_chat: { title: 'Crew' }, caption: 'The caption', photo: [{ file_id: 'quoted' }] },
+  })
+  send(3, { quote: { text: 'The selection without a full message' } })
+  await until(() => messages.length === 3)
+  assert.equal(messages[0].text, 'make it shorter')
+  assert.equal(messages[0].mentioned, true)
+  assert.deepEqual(messages.map(msg => msg.quote?.text), [
+    '@fakebot\nSelected excerpt: Second paragraph\nFirst draft\nSecond paragraph',
+    'Crew\nThe caption',
+    'Selected excerpt: The selection without a full message',
+  ])
+  assert.equal(messages[2].mentioned, false)
+  assert.equal(api.calls.some(call => call.method === 'getFile'), false)
+})
+
+test('Telegram uploads files as multipart documents or photos with document fallback', async (t) => {
+  const api = await fakeApi()
+  const calls = []
+  const handle = telegram.connect({ token: 'TOKEN' }, {
+    ...env(api.api),
+    fetch: async (url, init) => {
+      if (!(init.body instanceof FormData)) return fetch(url, init)
+      const method = url.split('/').at(-1)
+      calls.push({ method, form: init.body })
+      if (method === 'sendPhoto' && init.body.get('photo').name === 'tall.png') {
+        return Response.json({ ok: false, error_code: 400, description: 'PHOTO_INVALID_DIMENSIONS' })
+      }
+      return Response.json({ ok: true, result: { message_id: calls.length } })
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(async () => { handle.stop(); await api.close() })
+  const chat = { key: '-8' }
+  const data = Buffer.from([0x00, 0x80, 0xff])
+  assert.deepEqual(await handle.sendFile(chat, { data, name: 'report.pdf', mediaType: 'application/pdf' }), { messageId: 1 })
+  await handle.sendFile(chat, { data, name: 'plot.png', mediaType: 'image/png' })
+  await handle.sendFile(chat, { data, name: 'tall.png', mediaType: 'image/png' })
+  await handle.sendFile(chat, { data: Buffer.alloc(10 * 1024 * 1024 + 1), name: 'big.png', mediaType: 'image/png' })
+  await assert.rejects(handle.sendFile(chat, { data: Buffer.alloc(telegram.fileMaxBytes + 1) }), /50 MB upload limit/)
+  assert.deepEqual(calls.map(call => call.method), ['sendDocument', 'sendPhoto', 'sendPhoto', 'sendDocument', 'sendDocument'])
+  const document = calls[0].form.get('document')
+  assert.equal(calls[0].form.get('chat_id'), '-8')
+  assert.equal(document.name, 'report.pdf')
+  assert.equal(document.type, 'application/pdf')
+  assert.deepEqual(Buffer.from(await document.arrayBuffer()), data)
+  assert.equal(calls[1].form.get('photo').name, 'plot.png')
+  assert.equal(calls[3].form.get('document').name, 'tall.png')
+  assert.equal(calls[4].form.get('document').name, 'big.png')
+})
+
 test('a multiline Telegram group mention answers a token form without losing field lines', async (t) => {
   const api = await fakeApi()
   const home = mkdtempSync(join(tmpdir(), 'dsb-tg-form-'))

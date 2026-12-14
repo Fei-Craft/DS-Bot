@@ -1,5 +1,6 @@
 // Telegram Bot API adapter: getUpdates long polling in, sendMessage out. Parts of the
 // protocol mapping follow dsh-im (MIT, © 2026 xmanrui — see NOTICE).
+import { inlineUntrusted } from '../../../shared/quoted-text-fence.js'
 import { chunkTelegram, hasVisibleTelegramText, telegramGraphemes, telegramGraphemeEnds, telegramHtmlText, telegramPrefixEnd, toPlain, unescapeTelegramHtml } from '../format.js'
 import { discardBody, FILE_LIMIT, IMAGE_LIMIT, readCappedBytes } from './media.js'
 import { retryDelay, retryWait } from './retry.js'
@@ -9,6 +10,9 @@ const TEXT_LIMIT = 4096
 const POLL_TIMEOUT = 50
 // Cloud Bot API `getFile` rejects files larger than 20 MiB.
 const TELEGRAM_MAX_FILE_BYTES = 20 * 1024 * 1024
+const TELEGRAM_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+const TELEGRAM_MAX_PHOTO_BYTES = 10 * 1024 * 1024
+const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const UPDATES = ['message', 'callback_query']
 
 const reason = (error) => {
@@ -21,8 +25,24 @@ const nameOf = (from) => {
   return from?.username ? `@${from.username}` : (name || String(from?.id ?? ''))
 }
 
+const quoteOf = (message) => {
+  const reply = message.reply_to_message
+  const full = typeof reply?.text === 'string' ? reply.text.trim()
+    : typeof reply?.caption === 'string' ? reply.caption.trim() : ''
+  const selected = typeof message.quote?.text === 'string' ? message.quote.text.trim() : ''
+  if (!reply && selected === '') return undefined
+  if (full === '' && selected === '') return { text: '' }
+  const sender = inlineUntrusted(reply?.sender_chat?.title || nameOf(reply?.from), 100)
+  return { text: [
+    sender,
+    selected !== '' && full !== selected ? `Selected excerpt: ${selected}` : '',
+    full,
+  ].filter(Boolean).join('\n') }
+}
+
 export default {
   id: 'telegram',
+  fileMaxBytes: TELEGRAM_MAX_UPLOAD_BYTES,
 
   async check(fields, env) {
     const token = String(fields.token ?? '').trim()
@@ -217,6 +237,7 @@ export default {
           files,
           mentioned,
           messageId: message.message_id,
+          quote: quoteOf(message),
         })
         return
       }
@@ -363,55 +384,68 @@ export default {
       return { messageId }
     }
 
-    const sendImage = async (chat, image) => {
-      const bytes = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
-      if (bytes.byteLength === 0) throw Object.assign(new Error('Empty image'), { permanent: true })
-      const upload = async (method, field) => {
-        const form = new FormData()
-        form.append('chat_id', String(chat.key))
-        form.append(field, new Blob([bytes], { type: image.mediaType || 'image/png' }), image.name || 'image.png')
-        const abort = new AbortController()
-        inFlight.add(abort)
-        if (stopped) abort.abort(stoppedError())
-        const timer = setTimeout(() => abort.abort(new Error('timeout')), 30_000)
-        try {
-          const response = await env.fetch(`${base}/${method}`, { method: 'POST', body: form, signal: abort.signal })
-          const body = await response.json().catch(() => ({}))
-          if (!body.ok) {
-            const error = new Error(String(body.description ?? `Telegram answered ${response.status}`))
-            error.status = body.error_code ?? response.status
-            if (body.parameters?.retry_after !== undefined) error.retryAfter = Number(body.parameters.retry_after)
-            error.permanent = error.status >= 400 && error.status < 500 && error.status !== 429
-            throw error
-          }
-          return { messageId: body.result?.message_id }
-        } catch (error) {
-          if (stopped) throw stoppedError()
-          if (abort.signal.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') {
-            throw Object.assign(new Error('Telegram did not answer in time'), { unknown: true })
-          }
-          throw error
-        } finally {
-          clearTimeout(timer)
-          inFlight.delete(abort)
-        }
-      }
-      if (image.mediaType === 'image/gif') return upload('sendAnimation', 'animation')
+    const upload = async (chat, { data, mediaType, name }, method, field) => {
+      const form = new FormData()
+      form.append('chat_id', String(chat.key))
+      form.append(field, new Blob([data], { type: mediaType }), name)
+      const abort = new AbortController()
+      inFlight.add(abort)
+      if (stopped) abort.abort(stoppedError())
+      const timer = setTimeout(() => abort.abort(new Error('timeout')), 30_000)
       try {
-        return await upload('sendPhoto', 'photo')
+        const response = await env.fetch(`${base}/${method}`, { method: 'POST', body: form, signal: abort.signal })
+        const body = await response.json().catch(() => ({}))
+        if (!body.ok) {
+          const error = new Error(String(body.description ?? `Telegram answered ${response.status}`))
+          error.status = body.error_code ?? response.status
+          if (body.parameters?.retry_after !== undefined) error.retryAfter = Number(body.parameters.retry_after)
+          error.permanent = error.status >= 400 && error.status < 500 && error.status !== 429
+          throw error
+        }
+        return { messageId: body.result?.message_id }
+      } catch (error) {
+        if (stopped) throw stoppedError()
+        if (abort.signal.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+          throw Object.assign(new Error('Telegram did not answer in time'), { unknown: true })
+        }
+        throw error
+      } finally {
+        clearTimeout(timer)
+        inFlight.delete(abort)
+      }
+    }
+    const sendPhoto = async (chat, image) => {
+      try {
+        return await upload(chat, image, 'sendPhoto', 'photo')
       } catch (error) {
         // Tall screenshots or WebP files can exceed sendPhoto's dimension/format limits;
         // fall back to sendDocument so the user still gets the original image intact.
         if (/PHOTO_INVALID_DIMENSIONS|IMAGE_PROCESS_FAILED|PHOTO_SAVE_FILE_INVALID/i.test(String(error?.message ?? ''))) {
-          return upload('sendDocument', 'document')
+          return upload(chat, image, 'sendDocument', 'document')
         }
         throw error
       }
+    }
+    const sendImage = async (chat, image) => {
+      const data = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
+      if (data.byteLength === 0) throw Object.assign(new Error('Empty image'), { permanent: true })
+      const media = { data, mediaType: image.mediaType || 'image/png', name: image.name || 'image.png' }
+      if (media.mediaType === 'image/gif') return upload(chat, media, 'sendAnimation', 'animation')
+      return sendPhoto(chat, media)
+    }
+    const sendFile = async (chat, file) => {
+      const data = file?.data
+      if (!data?.byteLength) throw Object.assign(new Error('Empty file'), { permanent: true })
+      if (data.byteLength > TELEGRAM_MAX_UPLOAD_BYTES) throw Object.assign(new Error('File exceeds Telegram Bot API 50 MB upload limit'), { permanent: true })
+      const media = { data, mediaType: file.mediaType || 'application/octet-stream', name: file.name || 'file' }
+      if (PHOTO_TYPES.has(media.mediaType) && data.byteLength <= TELEGRAM_MAX_PHOTO_BYTES) return sendPhoto(chat, media)
+      return upload(chat, media, 'sendDocument', 'document')
     }
 
     return {
       send,
       sendImage,
+      sendFile,
       edit: async (chat, messageId, { text, buttons, sentLength }) => {
         const markup = { reply_markup: { inline_keyboard: (buttons ?? []).map(button => [{ text: button.label, callback_data: button.data }]) } }
         const pair = editedPair(text, sentLength)
