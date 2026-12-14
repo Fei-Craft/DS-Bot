@@ -2976,6 +2976,31 @@ export function install(rt) {
   const isSilentRelay = message => isSilentSource(message?.source)
   const isAgentIdle = agent => agent.status === 'idle' && rt.live?.get(agent.id)?.turn === undefined
 
+  // A stop call is asynchronous cancellation, not a settled turn. Wait for the
+  // exact target session to become idle before rotating, with a bounded
+  // confirmation window so a wedged turn fails closed instead of tearing state.
+  async function waitForSessionIdle(sessionId, { timeoutMs = 5_000 } = {}) {
+    if (sessionId === undefined) return true
+    const waitDeadline = Date.now() + timeoutMs
+    while (Date.now() < waitDeadline) {
+      try {
+        const checkAgent = await rt.resolveAgent(sessionId)
+        if (isAgentIdle(checkAgent)) return true
+        if (typeof checkAgent.whenIdle === 'function') {
+          await Promise.race([
+            Promise.resolve(checkAgent.whenIdle()).catch(() => {}),
+            new Promise(resolve => setTimeout(resolve, 100)),
+          ])
+        } else {
+          await new Promise(resolve => setTimeout(resolve, 50))
+        }
+      } catch {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+    }
+    return false
+  }
+
   // Collects per-message transfer identities already pending in the target inbox,
   // claimed into an in-flight turn, or admitted into the target session log so
   // retrying a failed forward flush never duplicates an already-claimed prompt.
@@ -4310,7 +4335,7 @@ export function install(rt) {
     autoSwitchChains.delete(id)
   }
 
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, targeted = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
     if (idle && !isAgentIdle(agent)) return false
@@ -4327,7 +4352,7 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, targeted, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -4809,12 +4834,16 @@ export function install(rt) {
           && (rt.roomOf(effectiveRoom.id) !== effectiveRoom || rt.deletingRooms?.has(effectiveRoom.id) === true || !effectiveRoom.members.includes(bot.id)))
       // A mid-switch race check: a group round that started opening while the fresh
       // part was being created must abort the switch, because rotating now would tear
-      // down round state. Queued posts or the room Session's own turn are not a race
-      // for a targeted member rotation — the member's own slots, delegations, and
-      // unread results are already guarded by `isRoomMemberSelfActive` upstream, and
-      // any new own-turn is caught by `current !== agent.id`.
-      const manualRoomBusy = job.manualClean === true && room !== undefined && bot !== undefined
-        && [...rt.roomProgress.values()].some(round => round.roomId === room.id && round.starting === true)
+      // down round state. The member's own activity is guarded too — a targeted
+      // rotation reads only its own slots and delegations, while any other rotation
+      // keeps the full member-activity barrier — so a slot or delegation claimed
+      // mid-creation never lands in a torn part.
+      const manualRoomBusy = job.manualClean === true && room !== undefined && bot !== undefined && (
+        [...rt.roomProgress.values()].some(round => round.roomId === room.id && round.starting === true)
+        || (job.targeted === true
+          ? rt.isRoomMemberSelfActive?.(room.id, bot.id) === true
+          : rt.isRoomMemberActive?.(room.id, bot.id) === true)
+      )
       return gone || current !== agent.id || manualRoomBusy
     }
     const archiveUnusedFresh = async () => {
@@ -7331,31 +7360,7 @@ export function install(rt) {
         const stopped = await rt.stopChat?.(bot.id).catch(() => false)
         if (stopped !== true) throw Object.assign(new Error('The chat could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
       }
-      // A stop call is asynchronous cancellation, not a settled turn. Wait for the
-      // exact target session to become idle before rotating, with a bounded
-      // confirmation window so a wedged turn fails closed instead of tearing state.
-      const waitDeadline = Date.now() + 5_000
-      let confirmedIdle = false
-      while (Date.now() < waitDeadline) {
-        try {
-          const checkAgent = await rt.resolveAgent(targetId)
-          if (isAgentIdle(checkAgent)) {
-            confirmedIdle = true
-            break
-          }
-          if (typeof checkAgent.whenIdle === 'function') {
-            await Promise.race([
-              Promise.resolve(checkAgent.whenIdle()).catch(() => {}),
-              new Promise(resolve => setTimeout(resolve, 100)),
-            ])
-          } else {
-            await new Promise(resolve => setTimeout(resolve, 50))
-          }
-        } catch {
-          await new Promise(resolve => setTimeout(resolve, 50))
-        }
-      }
-      if (!confirmedIdle) {
+      if (!await waitForSessionIdle(targetId)) {
         throw Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
       }
       if (place.roomId !== undefined) {
@@ -7546,44 +7551,34 @@ export function install(rt) {
           skipped.push({ botId, name: bot.name, reason: 'switching' })
           continue
         }
-        if (memberBusy(botId)) {
-          if (!force) {
-            skipped.push({ botId, name: bot.name, reason: 'busy' })
-            continue
+        // Force path: a busy member is stopped once, then the exact session must
+        // confirm idle within a bounded window. The trigger is wider than the busy
+        // check alone — a member whose own coordination flags are clear can still be
+        // mid-turn or carry live jobs/approvals, and skipping the stop would misreport
+        // that as stop-unconfirmed.
+        let forceStopAgent
+        if (force && targetSid !== undefined) {
+          try {
+            forceStopAgent = await rt.resolveAgent(targetSid)
+          } catch {
+            forceStopAgent = undefined
           }
-          // Force path: stop the member's own work first, then wait for the exact
-          // session to become idle with a bounded confirmation window.
+        }
+        const needsForceStop = force && (
+          memberBusy(botId)
+          || (forceStopAgent !== undefined && (!isAgentIdle(forceStopAgent) || activeWorkSignals(forceStopAgent).hasLiveActivity))
+        )
+        if (memberBusy(botId) && !force) {
+          skipped.push({ botId, name: bot.name, reason: 'busy' })
+          continue
+        }
+        if (needsForceStop) {
           const stopped = await rt.stopMemberWork?.(room.id, botId).catch(() => false)
           if (stopped !== true) {
             skipped.push({ botId, name: bot.name, reason: 'stop-failed' })
             continue
           }
-          let confirmedIdle = false
-          if (targetSid !== undefined) {
-            const waitDeadline = Date.now() + 5_000
-            while (Date.now() < waitDeadline) {
-              try {
-                const checkAgent = await rt.resolveAgent(targetSid)
-                if (isAgentIdle(checkAgent)) {
-                  confirmedIdle = true
-                  break
-                }
-                if (typeof checkAgent.whenIdle === 'function') {
-                  await Promise.race([
-                    Promise.resolve(checkAgent.whenIdle()).catch(() => {}),
-                    new Promise(resolve => setTimeout(resolve, 100)),
-                  ])
-                } else {
-                  await new Promise(resolve => setTimeout(resolve, 50))
-                }
-              } catch {
-                await new Promise(resolve => setTimeout(resolve, 50))
-              }
-            }
-          } else {
-            confirmedIdle = true
-          }
-          if (!confirmedIdle) {
+          if (!await waitForSessionIdle(targetSid)) {
             skipped.push({ botId, name: bot.name, reason: 'stop-unconfirmed' })
             continue
           }
@@ -7854,7 +7849,7 @@ export function install(rt) {
           skipped.push({ botId, name: bot.name, reason: force ? 'stop-unconfirmed' : 'busy' })
           continue
         }
-        const moved = await startSwitch(agent, { hard: true, idle: true, manualClean: true, bare: true, resume: false })
+        const moved = await startSwitch(agent, { hard: true, idle: true, manualClean: true, bare: true, resume: false, targeted: singleTarget })
         if (moved !== true) {
           const reason = switches.has(targetSid)
             ? 'switching'
