@@ -61,23 +61,31 @@ async function withPanel(t) {
     }
   })
   new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : harness.React))
-  // A plugin Side App stands in for the view: it is the only renderer that receives
+  // Plugin Side Apps stand in for the view: they are the only renderers that receive
   // the panel's actions directly, which is what hands text to the conversation.
   let handed = null
-  mod.exports.registerSideApp({
-    id: 'probe', label: 'Probe', width: { min: 280, initial: 320 },
-    render: props => { handed = props.actions; return { type: 'div', props: { className: 'probe' }, children: [] } },
-  })
+  const probe = { id: 'probe', label: 'Probe', width: { min: 280, initial: 320 } }
+  const wide = { id: 'wide', label: 'Wide', width: { min: 400, initial: 400 } }
+  for (const spec of [probe, wide]) {
+    mod.exports.registerSideApp({
+      ...spec,
+      render: props => { handed = { ...props.actions, view: spec.id }; return { type: 'div', props: { className: spec.id }, children: [] } },
+    })
+  }
   const roster = {
     bots: [{ id: 'b1', name: 'Scout' }], rooms: [],
     byId: { b1: { id: 'b1', name: 'Scout', parts: [] } }, roomsById: {},
     mainBotIds: ['b1'], exchangeTurns: {}, models: [], sideChats: {}, browser: false,
   }
   const calls = []
-  const actions = { closeOverlay() {}, closePanel() {}, setPanelView() {}, browserShow: () => Promise.resolve(), draftInsert: (...args) => calls.push(args) }
-  const draw = (mode, overlay = false, attachRefs) => harness.render(harness.React.createElement(mod.exports.BotPanel, {
-    pane: { id: 'b1', view: 'probe', renaming: false, tab: null, side: null },
-    leaving: false, room: 1000, overlay, mode, roster, actions,
+  const closed = []
+  const actions = {
+    closeOverlay: () => closed.push('closed'), closePanel() {}, setPanelView() {}, browserShow: () => Promise.resolve(),
+    draftInsert: (...args) => calls.push(args),
+  }
+  const draw = (mode, overlay = false, attachRefs, { room = 1000, view = 'probe' } = {}) => harness.render(harness.React.createElement(mod.exports.BotPanel, {
+    pane: { id: 'b1', view, renaming: false, tab: null, side: null },
+    leaving: false, room, overlay, mode, roster, actions,
     useSessions: sel => sel({ ids: [], byId: {}, projectionsBySession: {} }),
     useSessionStatus: sel => sel(new Map()),
     useActivity: sel => sel({}),
@@ -87,7 +95,7 @@ async function withPanel(t) {
     useBrowserHolds: sel => sel({}),
     useComputer: sel => sel({}),
   }), attachRefs)
-  return { draw, left, center, written, calls, handed: () => handed }
+  return { draw, left, center, written, calls, closed, handed: () => handed }
 }
 
 const panelOf = tree => findAll(tree, node => node.props?.className === 'bt-panel')[0]
@@ -127,6 +135,42 @@ test('a full screen covers the conversation and hands it back the same way', asy
   handed().draftInsert('session-1', 'text')
   const panel = panelOf(draw('fullscreen'))
   assert.equal(panel.props['data-mode'], 'sidebar')
+  assert.equal(left.inert, false)
+  assert.equal(center.inert, false)
+})
+
+test('Add to chat in a window too narrow for the panel puts the panel away', async (t) => {
+  const { draw, left, center, written, calls, closed, handed } = await withPanel(t)
+  // A 390px window with an App that needs 400px beside a 420px chat: the sidebar can
+  // never stand in, so the panel has to leave instead of drawing over the chat.
+  let tree = draw('workbench', true, undefined, { room: 390, view: 'wide' })
+  assert.equal(panelOf(tree).props['data-overlay'], true)
+  assert.equal(left.inert, true)
+  assert.equal(center.inert, true)
+
+  handed().draftInsert('session-1', 'add this to the chat')
+  assert.deepEqual(calls.at(-1), ['session-1', 'add this to the chat'], 'the text reaches the chat unchanged')
+  assert.deepEqual(closed, ['closed'], 'the panel leaves the chat the whole window')
+  tree = draw('workbench', true, undefined, { room: 390, view: 'wide' })
+  assert.equal(left.inert, false, 'the column is reachable while the panel leaves')
+  assert.equal(center.inert, false, 'the conversation is reachable while the panel leaves')
+  assert.equal(panelOf(tree).props['data-overlay'], true, 'it never stands in as a sidebar that cannot fit')
+  assert.deepEqual(written, [], 'the saved layout is untouched')
+})
+
+test('Add to chat stands the panel in the sidebar once the room holds both', async (t) => {
+  const { draw, left, center, closed, handed } = await withPanel(t)
+  // 768px wide minus a 280px column: 488px of room, short of 400 + 420.
+  draw('workbench', true, undefined, { room: 488, view: 'wide' })
+  handed().draftInsert('session-1', 'text')
+  assert.deepEqual(closed, ['closed'], 'too little room: the panel leaves')
+  // With the column gone the room holds the App's minimum and the chat's: it stays.
+  let tree = draw('workbench', true, undefined, { room: 820, view: 'wide' })
+  handed().draftInsert('session-1', 'text')
+  tree = draw('workbench', true, undefined, { room: 820, view: 'wide' })
+  assert.equal(closed.length, 1, 'enough room: the panel stays')
+  assert.equal(panelOf(tree).props['data-mode'], 'sidebar')
+  assert.equal(panelOf(tree).props['data-overlay'], undefined)
   assert.equal(left.inert, false)
   assert.equal(center.inert, false)
 })
