@@ -154,10 +154,10 @@ test('computerAppAnswer refreshes team state and approval island stays mutually 
 })
 
 // A card from an earlier part reopens only after the host proves it again for that part.
-function sideAppBench(call, initialUi = {}) {
+function sideAppBench(call, initialUi = {}, options = {}) {
   const roster = createSource({ byId: { bot1: { id: 'bot1' }, bot2: { id: 'bot2' } }, roomsById: {}, sideChats: {} })
   const ui = createSource({ details: null, view: 'details', fileTabs: {}, fileTab: null, panelYield: false, ...initialUi })
-  const actions = teamActions({ call, after: promise => promise, partFor: id => id, roster, ui, panelFolded: () => false })
+  const actions = teamActions({ call, after: promise => promise, partFor: id => id, roster, ui, panelFolded: () => false, ...options })
   return { actions, ui }
 }
 const card = { v: 1, app: 'reader', sessionId: 'old-part', workspaceTag: 'tag', displayPath: 'docs/a.md' }
@@ -242,6 +242,72 @@ test('a document does not inherit another conversation’s details tab', async (
   assert.equal(ui.getSnapshot().details, 'bot1')
   assert.equal(ui.getSnapshot().view, 'details')
   assert.equal(ui.getSnapshot().tab, null)
+})
+
+test('switching away from a temporary document does not open the next conversation panel', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}))
+  const reader = await actions.openSideApp('bot1', card)
+  actions.followPanel('bot2')
+  assert.equal(ui.getSnapshot().details, null)
+  actions.followPanel('bot1')
+  actions.activateSideApp('bot1', reader.key)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().details, null)
+})
+
+test('matching document keys in two conversations retain independent origins', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}))
+  const a = await actions.openSideApp('bot1', card)
+  const b = await actions.openSideApp('bot2', { ...card, sessionId: 'bot2-part' }, { auto: true })
+  assert.equal(a.key, b.key)
+  actions.followPanel('bot2')
+  assert.equal(ui.getSnapshot().details, 'bot2')
+  actions.closeSideAppTab('bot2', b.key)
+  assert.equal(ui.getSnapshot().details, null)
+  actions.activateSideApp('bot1', a.key)
+  actions.closeSideAppTab('bot1', a.key)
+  assert.equal(ui.getSnapshot().details, null)
+})
+
+test('a document opened in another conversation does not inherit a temporary panel', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}))
+  const a = await actions.openSideApp('bot1', card)
+  const b = await actions.openSideApp('bot2', { ...card, sessionId: 'bot2-part' })
+  actions.closeSideAppTab('bot2', b.key)
+  assert.equal(ui.getSnapshot().details, null)
+  actions.activateSideApp('bot1', a.key)
+  actions.closeSideAppTab('bot1', a.key)
+  assert.equal(ui.getSnapshot().details, null)
+})
+
+test('a temporary document keeps its origin when reactivated after an explicit details visit', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}))
+  const reader = await actions.openSideApp('bot1', card)
+  actions.showDetails('bot1')
+  actions.activateSideApp('bot1', reader.key)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().details, null)
+})
+
+test('closing the final document never restores an emptied browser', async () => {
+  let open = true
+  const { actions, ui } = sideAppBench(async () => ({}), { details: 'bot1', view: 'browser' }, {
+    hasOpenBrowserTabs: id => id === 'bot1' && open,
+  })
+  const reader = await actions.openSideApp('bot1', card)
+  open = false
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().view, 'details')
+  assert.equal(ui.getSnapshot().details, 'bot1')
+})
+
+test('closing the final document still restores a browser with tabs', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}), { details: 'bot1', view: 'browser' }, {
+    hasOpenBrowserTabs: id => id === 'bot1',
+  })
+  const reader = await actions.openSideApp('bot1', card)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().view, 'browser')
 })
 
 test('draftInsert targets the current part through partFor', () => {

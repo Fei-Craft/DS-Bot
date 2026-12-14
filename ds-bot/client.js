@@ -39238,12 +39238,19 @@ function sectionFoldWrites() {
     }
   };
 }
-function teamActions({ call: call2, after, partFor, roster, ui, live: live2, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
+function teamActions({ call: call2, after, partFor, roster, ui, live: live2, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted, hasOpenBrowserTabs }) {
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
+  const documentOrigin = (state, subject) => Object.hasOwn(state.filePanelOrigins ?? {}, subject) ? state.filePanelOrigins[subject] : void 0;
+  const withoutDocumentOrigin = (state, subject) => {
+    if (!documentOrigin(state, subject)) return state.filePanelOrigins;
+    const origins = { ...state.filePanelOrigins };
+    delete origins[subject];
+    return origins;
+  };
   const closedPanel = (state) => ({
     ...state,
     details: null,
@@ -39253,19 +39260,19 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     tab: null,
     side: null,
     task: null,
-    fileTab: null,
-    filePanelReturn: null
+    fileTab: null
   });
   const showFileTab = (state, snap, sessionId, tab) => {
     const subject = subjectOf(snap, sessionId);
     const sameSubject = Boolean(state.details) && subjectOf(snap, state.details) === subject;
-    const inFileView = isFileApp(state.view);
-    const restoreView = sameSubject && !inFileView;
-    const filePanelReturn = sameSubject && inFileView && state.filePanelReturn?.subject === subject ? state.filePanelReturn : {
-      subject,
-      view: restoreView ? state.view : state.details ? "details" : null,
+    const restoreView = sameSubject && !isFileApp(state.view);
+    const fromTemporaryPanel = !sameSubject && isFileApp(state.view) && documentOrigin(state, subjectOf(snap, state.details))?.view === null;
+    const origin = documentOrigin(state, subject) ?? {
+      view: restoreView ? state.view : state.details && !fromTemporaryPanel ? "details" : null,
       tab: restoreView ? state.tab : null,
-      panelYield: state.panelYield
+      side: restoreView ? state.side : null,
+      task: restoreView ? state.task : null,
+      panelYield: fromTemporaryPanel ? false : state.panelYield
     };
     return {
       details: sessionId,
@@ -39274,8 +39281,15 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       renaming: false,
       tab: null,
       panelYield: yieldTo(state, tab.app),
-      filePanelReturn
+      filePanelOrigins: { ...state.filePanelOrigins, [subject]: origin }
     };
+  };
+  const isRestorableView = (state, snap, origin) => {
+    if (origin.view === "browser") return hasOpenBrowserTabs?.(state.details) === true;
+    if (origin.view === "workspace") return (state.rightPanel?.tabs?.length ?? 0) > 0;
+    if (origin.view === "side") return (snap.sideChats?.[snap.byId?.[state.details]?.id] ?? []).some((chat) => chat?.id === origin.side);
+    if (origin.view === "task") return Boolean(origin.task && state.task === origin.task);
+    return origin.view === "details" || getSideApp(origin.view)?.source === "plugin";
   };
   const openSideChat = (sessionId, chatId) => {
     ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side") }));
@@ -39430,8 +39444,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
           if (hasWorkspace) return { ...state, details: id, view: "workspace", task: null, renaming: false, tab: null, side: null };
           if (state.rightPanel !== void 0) return { ...state, details: null, view: "details", task: null, renaming: false, tab: null, side: null };
         }
-        if (subjectOf(snap, state.details) === subjectOf(snap, id)) return { ...state, details: id };
-        const view = state.view === "workspace" ? state.rightPanel !== void 0 && !hasWorkspace ? "details" : "workspace" : state.view === "browser" && snap.byId[id] === void 0 ? "details" : state.view === "side" && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some((chat) => chat?.id === state.side) ? "details" : state.view === "task" ? "details" : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some((tab) => tab.key === state.fileTab) ? "details" : !hasSubject && getSideApp(state.view)?.teamOnly === true ? "details" : state.view;
+        const previousSubject = subjectOf(snap, state.details);
+        const subject = subjectOf(snap, id);
+        if (previousSubject === subject) return { ...state, details: id };
+        if (isFileApp(state.view)) {
+          const matching = state.fileTabs?.[subject]?.find((tab) => tab.key === state.fileTab);
+          const temporary = documentOrigin(state, previousSubject)?.view === null;
+          if (matching) return { ...state, ...showFileTab(state, snap, id, matching), task: null };
+          if (temporary) return hasWorkspace ? { ...state, details: id, view: "workspace", task: null, renaming: false, tab: null, side: null, fileTab: null } : { ...closedPanel(state), panelYield: false };
+        }
+        const view = state.view === "workspace" ? state.rightPanel !== void 0 && !hasWorkspace ? "details" : "workspace" : state.view === "browser" && snap.byId[id] === void 0 ? "details" : state.view === "side" && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some((chat) => chat?.id === state.side) ? "details" : state.view === "task" ? "details" : isFileApp(state.view) ? "details" : !hasSubject && getSideApp(state.view)?.teamOnly === true ? "details" : state.view;
         return { ...state, details: id, view, task: null, renaming: false, tab: null };
       });
     },
@@ -39499,18 +39521,21 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         dropSession(key, closing.sessionId);
         const rest = closeFileTab(own, key);
         const next = { ...state, fileTabs: { ...state.fileTabs, [subject]: rest } };
-        if (!active) return next;
         const remaining = rest.at(-1);
+        if (remaining === void 0) next.filePanelOrigins = withoutDocumentOrigin(state, subject);
+        if (!active) return next;
         if (remaining !== void 0) return { ...next, ...showFileTab(state, snap, state.details, remaining) };
-        const previous = state.filePanelReturn?.subject === subject ? state.filePanelReturn : void 0;
+        const previous = documentOrigin(state, subject);
         if (previous?.view === null) return { ...closedPanel(next), panelYield: false };
+        const view = previous && isRestorableView(state, snap, previous) ? previous.view : "details";
         return {
           ...next,
-          view: previous?.view ?? "details",
-          tab: previous?.tab ?? null,
+          view,
+          tab: view === "details" ? previous?.tab ?? null : null,
+          side: view === "side" ? previous.side : null,
+          task: view === "task" ? previous.task : null,
           panelYield: previous?.panelYield ?? state.panelYield,
-          fileTab: null,
-          filePanelReturn: null
+          fileTab: null
         };
       });
     },
@@ -39571,7 +39596,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       return after(call2("side-close", { chatId }));
     },
     closePanel: () => {
-      ui.set((state) => state.details || state.rightPanel ? closedPanel(state) : state);
+      ui.set((state) => state.details || state.rightPanel ? { ...closedPanel(state), filePanelOrigins: withoutDocumentOrigin(state, subjectOf(roster.getSnapshot(), state.details)) } : state);
     },
     quote: (sessionId, text) => ui.set((state) => ({ ...state, quote: { sessionId, text, token: Date.now() } })),
     // A long paste becomes a card; its text stays here until it goes back into the box.
@@ -40508,6 +40533,10 @@ function createBrowserController({
     browserHolds,
     browserPages,
     browserTabs,
+    hasOpenTabs: (id) => {
+      const owner = ownerOf(id)?.ownerId;
+      return Boolean(owner && roster.getSnapshot().browser !== false && (browserTabs.getSnapshot()[owner]?.ids?.length ?? 0) > 0);
+    },
     actions,
     start
   };
@@ -40741,7 +40770,8 @@ function assembleTeamActions({
     panelFolded,
     questionDrafts,
     foldWrites,
-    earlierMounted
+    earlierMounted,
+    hasOpenBrowserTabs: browserCtrl.hasOpenTabs
   });
   const storeActions = createStoreActions({ store, clearPanelYieldOnToggle });
   const actions = {};

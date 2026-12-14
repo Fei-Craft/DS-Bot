@@ -1,6 +1,7 @@
 // Layered Cmd/Ctrl+W (close active overlay/tab/panel) and Cmd/Ctrl+R (refresh active panel/browser)
 // dispatcher shared by window keydown listeners and Electron's macOS File/View menu IPC.
 import { isImeComposing } from '../../../ds-bot/src/client/enter-key.js'
+import { isFileApp } from '../../../ds-bot/src/client/side-apps.js'
 
 const CLASSIC_BROWSER_OWNER = 'classic'
 
@@ -50,7 +51,7 @@ function closeTopUiModal(uiSnap, actions) {
 
 /**
  * Closes the topmost active inner surface (lightbox, modal, drawer, terminal sub-tab,
- * workspace tab, side chat, Bot browser tab, or right panel) before falling back to window close.
+ * workspace tab, side chat, Bot browser tab, document tab, or right panel) before falling back to window close.
  * Returns `true` when an inner surface was closed (or shortcut recording suppressed close),
  * and `false` when nothing closable is open so macOS can close/hide the window as usual.
  */
@@ -87,6 +88,10 @@ export function closeActiveSurface({
     if (uiSnap.view === 'side') {
       if (uiSnap.side) void actions?.closeSideChat?.(uiSnap.side)
       else actions?.closePanel?.()
+      return true
+    }
+    if (isFileApp(uiSnap.view) && uiSnap.fileTab) {
+      actions?.closeSideAppTab?.(uiSnap.details, uiSnap.fileTab)
       return true
     }
     if (uiSnap.view === 'browser') {
