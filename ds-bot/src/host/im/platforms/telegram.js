@@ -25,19 +25,19 @@ const nameOf = (from) => {
   return from?.username ? `@${from.username}` : (name || String(from?.id ?? ''))
 }
 
-const quoteOf = (message) => {
-  const reply = message.reply_to_message
+const quoteOf = (message, reply, kind) => {
   const full = typeof reply?.text === 'string' ? reply.text.trim()
     : typeof reply?.caption === 'string' ? reply.caption.trim() : ''
   const selected = typeof message.quote?.text === 'string' ? message.quote.text.trim() : ''
   if (!reply && selected === '') return undefined
   if (full === '' && selected === '') return { text: '' }
   const sender = inlineUntrusted(reply?.sender_chat?.title || nameOf(reply?.from), 100)
-  return { text: [
+  const text = [
     sender,
     selected !== '' && full !== selected ? `Selected excerpt: ${selected}` : '',
     full,
-  ].filter(Boolean).join('\n') }
+  ].filter(Boolean).join('\n')
+  return { text: kind === 'group' ? text.replaceAll('@', '＠') : text }
 }
 
 export default {
@@ -216,10 +216,11 @@ export default {
         const from = (message.from !== null && typeof message.from === 'object') ? message.from : {}
         const raw = String(message.text ?? message.caption ?? '')
         const entities = Array.isArray(message.entities) ? message.entities : []
+        const reply = message.reply_to_message?.forum_topic_created === undefined ? message.reply_to_message : undefined
         const mentioned = kind === 'group' && (
           (selfName !== '' && raw.includes(selfName))
           || entities.some(entity => entity?.type === 'mention' && raw.slice(entity.offset, entity.offset + entity.length) === selfName)
-          || message.reply_to_message?.from?.is_bot === true && selfName !== '' && message.reply_to_message?.from?.username === selfName.slice(1)
+          || reply?.from?.is_bot === true && selfName !== '' && reply.from.username === selfName.slice(1)
           || /^\/\w+@/.test(raw) && raw.toLowerCase().includes(selfName.toLowerCase())
         )
         // The host drops a group message that does not address the Bot, so its
@@ -237,7 +238,7 @@ export default {
           files,
           mentioned,
           messageId: message.message_id,
-          quote: quoteOf(message),
+          quote: quoteOf(message, reply, kind),
         })
         return
       }
@@ -391,7 +392,8 @@ export default {
       const abort = new AbortController()
       inFlight.add(abort)
       if (stopped) abort.abort(stoppedError())
-      const timer = setTimeout(() => abort.abort(new Error('timeout')), 30_000)
+      const timeout = data.byteLength > TELEGRAM_MAX_PHOTO_BYTES ? 120_000 : 30_000
+      const timer = setTimeout(() => abort.abort(new Error('timeout')), timeout)
       try {
         const response = await env.fetch(`${base}/${method}`, { method: 'POST', body: form, signal: abort.signal })
         const body = await response.json().catch(() => ({}))

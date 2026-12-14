@@ -171,24 +171,55 @@ test('Telegram carries replies, captions and selected excerpts without downloadi
     message_id: id, chat: { id: -8, type: 'supergroup' }, from: { id: 9 }, text: 'make it shorter', ...extra,
   } })
   send(1, {
-    reply_to_message: { from: { is_bot: true, username: 'fakebot' }, text: 'First draft\nSecond paragraph' },
-    quote: { text: 'Second paragraph' },
+    reply_to_message: { from: { is_bot: true, username: 'fakebot' }, text: '@all First draft\nSecond paragraph @Writer' },
+    quote: { text: 'Second paragraph @Writer' },
   })
   send(2, {
     text: '@fakebot explain',
     reply_to_message: { sender_chat: { title: 'Crew' }, caption: 'The caption', photo: [{ file_id: 'quoted' }] },
   })
   send(3, { quote: { text: 'The selection without a full message' } })
-  await until(() => messages.length === 3)
+  send(4, {
+    chat: { id: -8, type: 'supergroup', is_forum: true },
+    is_topic_message: true,
+    reply_to_message: { from: { is_bot: true, username: 'fakebot' }, forum_topic_created: { name: 'Reports' } },
+  })
+  send(5, { reply_to_message: { photo: [{ file_id: 'quoted' }] } })
+  await until(() => messages.length === 5)
   assert.equal(messages[0].text, 'make it shorter')
   assert.equal(messages[0].mentioned, true)
   assert.deepEqual(messages.map(msg => msg.quote?.text), [
-    '@fakebot\nSelected excerpt: Second paragraph\nFirst draft\nSecond paragraph',
+    '＠fakebot\nSelected excerpt: Second paragraph ＠Writer\n＠all First draft\nSecond paragraph ＠Writer',
     'Crew\nThe caption',
     'Selected excerpt: The selection without a full message',
+    undefined,
+    '',
   ])
   assert.equal(messages[2].mentioned, false)
+  assert.equal(messages[3].mentioned, false)
   assert.equal(api.calls.some(call => call.method === 'getFile'), false)
+})
+
+test('Telegram allows large uploads more than 30 seconds before marking the result unknown', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const signals = []
+  const handle = telegram.connect({ token: 'TOKEN' }, {
+    ...env('https://api.telegram.org'),
+    fetch: (_url, { body, signal }) => new Promise((_, reject) => {
+      if (body instanceof FormData) signals.push(signal)
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }),
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => handle.stop())
+  const chat = { key: '-8' }
+  const small = assert.rejects(handle.sendFile(chat, { data: Buffer.from('report') }), { unknown: true })
+  const large = assert.rejects(handle.sendFile(chat, { data: Buffer.alloc(10 * 1024 * 1024 + 1) }), { unknown: true })
+  assert.equal(signals.length, 2)
+  t.mock.timers.tick(30_000)
+  await small
+  assert.equal(signals[1].aborted, false)
+  t.mock.timers.tick(90_000)
+  await large
 })
 
 test('Telegram uploads files as multipart documents or photos with document fallback', async (t) => {

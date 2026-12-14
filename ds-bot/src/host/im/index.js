@@ -1540,8 +1540,9 @@ export function install(rt) {
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
-    const imageLinks = extractLocalMarkdownImages(body)
-    const filesPossible = typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined
+    const presentedOnly = conn.platform === 'telegram'
+    const imageLinks = presentedOnly ? [] : extractLocalMarkdownImages(body)
+    const filesPossible = !presentedOnly && (typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined)
     const fileLinks = filesPossible ? extractLocalMarkdownFiles(body) : []
     const maybeImages = typeof rt.mobileEndpoint === 'function'
       && (typeof runner?.handle?.sendImage === 'function' || runner?.handle === undefined)
@@ -4773,7 +4774,6 @@ export function install(rt) {
     if (!hasText && files.length === 0) return
     const roomSessionId = room.sessionId ?? room.id
     const origin = originOf(roomSessionId)
-    if (!hasText && origin?.conn.platform !== 'telegram') return
     let rawImText
     if (pendingRoomImText !== null && pendingRoomImText.roomId === room.id && pendingRoomImText.botId === line.botId) {
       rawImText = pendingRoomImText.text
@@ -4783,6 +4783,7 @@ export function install(rt) {
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
+    if (!hasText && origin.conn.platform !== 'telegram') return
     const body = rawImText !== undefined
       ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
       : line.text

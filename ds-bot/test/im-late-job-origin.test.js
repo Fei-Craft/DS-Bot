@@ -71,6 +71,11 @@ const fakeAdapter = ({ buttons = true, quote = false, fileMaxBytes } = {}) => {
           sent.push({ chat, messageId, file })
           sends.emit('send', sent.at(-1))
           return { messageId }
+        }, sendImage: async (chat, image) => {
+          const messageId = String(++nextMessage)
+          sent.push({ chat, messageId, image })
+          sends.emit('send', sent.at(-1))
+          return { messageId }
         } }),
         edit: async (chat, messageId, body) => { edited.push({ chat, messageId, ...body }) },
         typing: async (chat) => { typed.push(chat) },
@@ -199,9 +204,13 @@ test('Telegram sends presented files only to the originating chat and feeds quot
   mkdirSync(home)
   mkdirSync(workspace)
   const report = join(workspace, 'report#final.raw')
+  const pdf = join(workspace, 'report.pdf')
+  const plot = join(workspace, 'plot.png')
   const oversized = join(workspace, 'oversized.pdf')
   const privateFile = join(home, 'private.txt')
   writeFileSync(report, 'report bytes')
+  writeFileSync(pdf, 'pdf bytes')
+  writeFileSync(plot, 'plot bytes')
   writeFileSync(oversized, '')
   truncateSync(oversized, 50 * 1024 * 1024 + 1)
   writeFileSync(privateFile, 'never share')
@@ -223,12 +232,19 @@ test('Telegram sends presented files only to the originating chat and feeds quot
   assert.match(s.prompts.at(-1).content[0].text, /> @fakebot\n> Original draft\n\nmake it shorter$/)
   s.imTurn()
   const afterFiles = s.fake.waitForSend(job => job.text === 'Done')
-  present(report, report, oversized, privateFile)
+  present(report, report, oversized, privateFile, pdf, plot)
+  reply(s, `Done: [Report](<${pdf}>) ![Plot](<${plot}>)`)
   reply(s, 'Done')
   await afterFiles
   assert.deepEqual(s.fake.sent.filter(job => job.file !== undefined).map(({ chat, file }) => [
     chat.key, file.name, file.data.toString(),
-  ]), [['dm-u1', 'report#final.raw', 'report bytes']])
+  ]), [
+    ['dm-u1', 'report#final.raw', 'report bytes'],
+    ['dm-u1', 'report.pdf', 'pdf bytes'],
+    ['dm-u1', 'plot.png', 'plot bytes'],
+  ])
+  assert.ok(s.fake.sent.some(job => job.text === `Done: [Report](<${pdf}>) ![Plot](<${plot}>)`))
+  assert.ok(s.fake.sent.every(job => job.image === undefined))
   assert.ok(s.fake.sent.some(job => job.chat.key === 'dm-u1' && job.text?.includes(oversized)))
   assert.ok(s.fake.sent.some(job => job.text === '[File unavailable: private.txt]'))
   assert.ok(s.fake.sent.every(job => !job.text?.includes(privateFile)))
@@ -238,6 +254,14 @@ test('Telegram sends presented files only to the originating chat and feeds quot
   const groupFile = s.fake.waitForSend(job => job.chat.key === 'g1' && job.file !== undefined)
   s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: '', presented: [{ path: report }] })
   assert.equal((await groupFile).file.data.toString(), 'report bytes')
+
+  const warnings = []
+  s.rt.warn = (...args) => warnings.push(args)
+  s.emitEvent('r1', 'user/message', { source: { kind: 'user', rpcId: 'im:telegram:unknown' } })
+  s.rt.logRoom(s.rt.roomOf('r1'), { who: 'Writer', botId: 'b', text: '', presented: [{ path: pdf }] })
+  await s.flush()
+  assert.equal(s.fake.sent.filter(job => job.chat.key === 'g1' && job.file !== undefined).length, 1)
+  assert.equal(warnings.filter(([format]) => format.startsWith('ds-bot: IM reply withheld:')).length, 1)
 })
 
 const endTurn = (s, turn, sessionId = 'a') => s.emitEvent(sessionId, 'turn/end', { turn, reason: { kind: 'completed' } })
