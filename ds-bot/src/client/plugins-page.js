@@ -58,7 +58,9 @@ function isHiddenEngineBundle(plugin, { ownWindow = false } = {}) {
     plugin.installed
     && plugin.consentRequired
     && !plugin.killed
-    && plugin.status !== 'unverifiable',
+    && plugin.status !== 'killed'
+    && plugin.status !== 'unverifiable'
+    && plugin.status !== 'invalid-manifest',
   )
   return isBlockedEngineBundle(pkg, {
     desktop: ownWindow,
@@ -262,7 +264,7 @@ function PluginAction({ plugin, managerAvailable, busyId, readOnly, onActivateSl
   // security failure: neither is a toggleable preference, so there is no control — the
   // name-row badge already says why, and a dead switch would promise control that the
   // gate has deliberately withdrawn.
-  if (plugin.killed || plugin.status === 'unverifiable') return null
+  if (plugin.killed || plugin.status === 'killed' || plugin.status === 'unverifiable' || plugin.status === 'invalid-manifest') return null
   // Changed code, capabilities, execution tier, entry, or placement invalidates the
   // stored approval; an explicit Approve is the only path that re-consents, bound
   // server-side to the plugin exactly as it is now.
@@ -798,19 +800,11 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
   const handleToggle = (id, enabled) => {
     void exec(id, actions.pluginsToggle(id, enabled)).catch(() => { void load(false, { keepError: true }) })
   }
-  const handleConsent = (id) => {
-    void exec(id, actions.pluginsConsent(id)).then((res) => {
-      if (!aliveRef.current || subview?.plugin !== id) return
-      const nextView = res?.view ?? (res?.plugins ? res : null)
-      if (!nextView) return
-      const nextPlugin = nextView.plugins?.find(p => p.id === id)
-      if (!nextPlugin || isHiddenEngineBundle(nextPlugin, { ownWindow })) setSubview(null)
-    }, () => {})
-  }
+  const handleConsent = (id) => { void exec(id, actions.pluginsConsent(id)).catch(() => {}) }
   const handleUpdate = (id) => { void exec(id, actions.pluginsUpdate(id)).catch(() => {}) }
   const handleRemove = (id) => {
     void exec(id, actions.pluginsRemove(id)).then(() => {
-      if (aliveRef.current && subview?.plugin === id) setSubview(null)
+      if (aliveRef.current) setSubview(cur => (cur?.plugin === id ? null : cur))
     }, () => {})
   }
   const handleBotToggle = (id, botId, enabled) => { void exec(id, actions.pluginsBotToggle(id, botId, enabled)).catch(() => {}) }
@@ -828,6 +822,14 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
     () => (view?.plugins ?? []).filter(p => !isHiddenEngineBundle(p, { ownWindow })),
     [view, ownWindow],
   )
+  // Keep detail subview coherent with the visible catalog across consent approval,
+  // cross-window sync, manual refresh, removal, or kill-list revocation so a hidden
+  // plugin never leaves a stale subview that snaps back open on a later re-drift.
+  useEffect(() => {
+    if (view && subview?.plugin && !plugins.some(p => p.id === subview.plugin)) {
+      setSubview(null)
+    }
+  }, [view, subview, plugins])
   const bots = roster?.bots ?? []
   const browserSlot = view?.slots?.browser
   const activeBrowserPlugin = plugins.find(p => p.id === browserSlot?.active)

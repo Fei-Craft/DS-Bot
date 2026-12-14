@@ -94070,7 +94070,7 @@ function isHiddenEngineBundle(plugin, { ownWindow = false } = {}) {
   const pkg = String(plugin.packageName ?? (String(plugin.id ?? "").startsWith("dsh:") ? String(plugin.id).slice(4) : "")).trim();
   if (!pkg) return false;
   const needsConsent = Boolean(
-    plugin.installed && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable"
+    plugin.installed && plugin.consentRequired && !plugin.killed && plugin.status !== "killed" && plugin.status !== "unverifiable" && plugin.status !== "invalid-manifest"
   );
   return isBlockedEngineBundle(pkg, {
     desktop: ownWindow,
@@ -94279,7 +94279,7 @@ function PluginAction({ plugin, managerAvailable, busyId, readOnly, onActivateSl
   const isBusy = busyId === plugin.id;
   const disabled = readOnly || busyId !== null;
   const isSlot = Boolean(plugin.slot);
-  if (plugin.killed || plugin.status === "unverifiable") return null;
+  if (plugin.killed || plugin.status === "killed" || plugin.status === "unverifiable" || plugin.status === "invalid-manifest") return null;
   if (plugin.consentRequired) {
     return (0, import_react91.createElement)("button", {
       type: "button",
@@ -94901,13 +94901,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
     });
   };
   const handleConsent = (id) => {
-    void exec(id, actions.pluginsConsent(id)).then((res) => {
-      if (!aliveRef.current || subview?.plugin !== id) return;
-      const nextView = res?.view ?? (res?.plugins ? res : null);
-      if (!nextView) return;
-      const nextPlugin = nextView.plugins?.find((p) => p.id === id);
-      if (!nextPlugin || isHiddenEngineBundle(nextPlugin, { ownWindow })) setSubview(null);
-    }, () => {
+    void exec(id, actions.pluginsConsent(id)).catch(() => {
     });
   };
   const handleUpdate = (id) => {
@@ -94916,7 +94910,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
   };
   const handleRemove = (id) => {
     void exec(id, actions.pluginsRemove(id)).then(() => {
-      if (aliveRef.current && subview?.plugin === id) setSubview(null);
+      if (aliveRef.current) setSubview((cur) => cur?.plugin === id ? null : cur);
     }, () => {
     });
   };
@@ -94939,6 +94933,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
     () => (view?.plugins ?? []).filter((p) => !isHiddenEngineBundle(p, { ownWindow })),
     [view, ownWindow]
   );
+  (0, import_react91.useEffect)(() => {
+    if (view && subview?.plugin && !plugins.some((p) => p.id === subview.plugin)) {
+      setSubview(null);
+    }
+  }, [view, subview, plugins]);
   const bots = roster?.bots ?? [];
   const browserSlot = view?.slots?.browser;
   const activeBrowserPlugin = plugins.find((p) => p.id === browserSlot?.active);

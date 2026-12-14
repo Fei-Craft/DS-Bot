@@ -5,7 +5,6 @@
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { isBlockedEngineBundle } from '../../shared/engine-bundles.js'
 import { own } from '../store.js'
 import { encodeUrlComponent } from '../secrets.js'
 import {
@@ -1984,8 +1983,10 @@ function oversizedConsentMessage(hashError) {
                 const why = status === 'consent-required' && oversizedUnconsented
                   ? `Plugin files exceed the content hash limit (${oversizedError?.message ?? oversizedError}).`
                   : error
+                // Resolvable consent-required bundles are always surfaced in Settings → Plugins
+                // (including hidden/policy engine bundles), so point every recoverable drift there.
                 const recovery = status === 'consent-required' && isBundleResolvable(current)
-                  && !current.error && !current.readOnlyReason && !isBlockedEngineBundle(bundle.name, { consentRequired: true })
+                  && !current.error && !current.readOnlyReason
                   ? (oversizedUnconsented ? ' Approve it in Settings → Plugins to re-enable.' : ' Approve it again in Settings → Plugins to re-enable.')
                   : ''
                 const restart = res.application === 'restart-required' ? ' Restart the host to apply the disable.' : ''
@@ -2038,6 +2039,7 @@ function oversizedConsentMessage(hashError) {
             const res = await pm.setBundleEnabled(bundle.name, true)
             if (res?.application === 'applied' || res?.application === 'restart-required' || res?.application === 'overridden') {
               enforcementDisabled.delete(bundle.name)
+              enforcementWarned.delete(bundle.name)
               clearBlockedStatusForKeys(keysToClear)
             }
             await refreshBundles()
@@ -3396,6 +3398,7 @@ function oversizedConsentMessage(hashError) {
       delete store.offFor[targetId]
       delete store.snapshots[targetId]
       delete store.consent[targetId]
+      if (removedPkg) enforcementWarned.delete(removedPkg)
       if (custom) delete store.custom[targetId]
 
       if (removedPkg && prefixes.length > 0 && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
@@ -3508,6 +3511,7 @@ function oversizedConsentMessage(hashError) {
           if (!kill) {
             const store = pluginStore()
             store.consent[targetId] = { fingerprint: consentFingerprint(inputs), grantedAt: new Date().toISOString() }
+            enforcementWarned.delete(bundle.name)
             lastSyncSignature = fingerprint(store)
             await rt.save()
             if (typeof pm.setBundleEnabled === 'function') {
@@ -3718,6 +3722,7 @@ function oversizedConsentMessage(hashError) {
         ? targetId.slice('provider:'.length)
         : null)
     const consentKey = directNativeId ?? targetId
+    const previousConsent = new Map([[consentKey, store.consent[consentKey]]])
     store.consent[consentKey] = {
       fingerprint: fp,
       grantedAt,
@@ -3741,6 +3746,9 @@ function oversizedConsentMessage(hashError) {
           { allowOversized: true },
         )
         if (nativeInputs && nativeInputs.kind === 'provider' && !nativeInputs.hashError && !killHitForInputs(nativeBacking.id, nativeInputs)) {
+          if (!previousConsent.has(nativeBacking.id)) {
+            previousConsent.set(nativeBacking.id, store.consent[nativeBacking.id])
+          }
           store.consent[nativeBacking.id] = {
             fingerprint: consentFingerprint(nativeInputs),
             grantedAt,
@@ -3768,6 +3776,7 @@ function oversizedConsentMessage(hashError) {
     if (inputs.packageName && !shouldEnableBundle) {
       enforcementDisabled.delete(inputs.packageName)
     }
+    let enableFailure = null
     if (inputs.packageName && shouldEnableBundle) {
       const pm = pluginManager()
       const bundle = cachedBundles.get(inputs.packageName)
@@ -3781,11 +3790,27 @@ function oversizedConsentMessage(hashError) {
           } else if (res?.application === 'restart-required') {
             enforcementDisabled.delete(bundle.name)
             pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+          } else if (res?.application === 'failed' || res?.application === 'cancelled') {
+            enableFailure = res.error?.diagnostic || res.error?.code || `Could not re-enable approved plugin "${bundle.name}".`
+            rt.warn?.('ds-bot: re-enabling approved plugin %s failed: %s', bundle.name, enableFailure)
           }
         } catch (error) {
+          enableFailure = redactError(rt, error) || `Could not re-enable approved plugin "${bundle.name}".`
           rt.warn?.('ds-bot: re-enabling approved plugin %s failed: %s', bundle.name, error?.message ?? error)
         }
       }
+    }
+    if (enableFailure) {
+      // Do not silently persist consent for a bundle that failed to re-enable:
+      // hidden/policy bundles would otherwise vanish while still disabled.
+      for (const [k, prev] of previousConsent) {
+        if (prev === undefined) delete store.consent[k]
+        else store.consent[k] = prev
+      }
+      lastSyncSignature = fingerprint(store)
+      await rt.save()
+      await reconcileAll()
+      throw Object.assign(new Error(enableFailure), { code: 'bot/refused' })
     }
     await reconcileAll()
     return { granted: true, fingerprint: fp, view: await buildPluginsView() }

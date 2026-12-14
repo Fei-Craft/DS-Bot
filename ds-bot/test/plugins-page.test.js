@@ -133,11 +133,15 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const Section = ({ title, children }) => React.createElement('section', null, React.createElement('h3', null, title), ...(children ?? []))
   const Row = ({ label, hint, children }) => React.createElement('div', null, React.createElement('span', null, label), hint ? React.createElement('span', null, hint) : null, ...(children ?? []))
 
-  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, initialFilter, viewCache, ...(ownWindow === undefined ? {} : { ownWindow }) }))
+  let currentRoster = roster
+  const draw = () => render(React.createElement(PluginsPage, { roster: currentRoster, actions, Section, Row, initialFilter, viewCache, ...(ownWindow === undefined ? {} : { ownWindow }) }))
+  const setProps = (next = {}) => {
+    if ('roster' in next) currentRoster = next.roster
+  }
   const unmount = () => {
     for (const effect of effects.values()) effect.cleanup?.()
   }
-  return { draw, unmount, calls, copied }
+  return { draw, setProps, unmount, calls, copied }
 }
 
 function findAll(node, pred, out = []) {
@@ -1011,6 +1015,40 @@ test('PluginsPage surfaces consent-required hidden/banned engine bundles with Ap
         sourceId: 'installed',
         packageName: '@deepseek-ai/dsh-headless',
       },
+      {
+        id: 'dsh:@deepseek-ai/dsh-sdk-minimal',
+        name: 'Status Killed Malformed',
+        description: 'Defense in depth when status is killed despite killed=false',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: false,
+        active: false,
+        status: 'killed',
+        consentRequired: true,
+        killed: false,
+        error: 'Plugin disabled by the kill list',
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-sdk-minimal',
+      },
+      {
+        id: 'dsh:@deepseek-ai/dsh-sdk-app',
+        name: 'Invalid Manifest Hidden',
+        description: 'Defense in depth when manifest is invalid',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: false,
+        active: false,
+        status: 'invalid-manifest',
+        consentRequired: true,
+        killed: false,
+        error: 'Invalid plugin manifest',
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-sdk-app',
+      },
     ],
   })
 
@@ -1045,9 +1083,11 @@ test('PluginsPage surfaces consent-required hidden/banned engine bundles with Ap
     assert.match(text, /Subagent Lab/, `ownWindow=${ownWindow}: OFFICIAL_SUBAGENT_BUNDLE_RE must surface when consentRequired`)
     assert.match(text, /Inspector Profile/, `ownWindow=${ownWindow}: DESKTOP_UNSUPPORTED bundle must surface when consentRequired even with null error`)
 
-    // Killed, unverifiable, and uninstalled hidden bundles stay hidden and never expose Approve.
+    // Killed, unverifiable, invalid-manifest, and uninstalled hidden bundles stay hidden and never expose Approve.
     assert.doesNotMatch(text, /Killed Subagent Claude/, `ownWindow=${ownWindow}: killed banned bundle stays hidden`)
     assert.doesNotMatch(text, /Killed With Stale Consent Flag/, `ownWindow=${ownWindow}: killed overrides consentRequired`)
+    assert.doesNotMatch(text, /Status Killed Malformed/, `ownWindow=${ownWindow}: status=killed overrides consentRequired even if killed=false`)
+    assert.doesNotMatch(text, /Invalid Manifest Hidden/, `ownWindow=${ownWindow}: status=invalid-manifest overrides consentRequired`)
     assert.doesNotMatch(text, /Unverifiable Worktree/, `ownWindow=${ownWindow}: unverifiable overrides consentRequired`)
     assert.doesNotMatch(text, /Uninstalled Agent Team/, `ownWindow=${ownWindow}: uninstalled bundle never leaks into Discover`)
     assert.doesNotMatch(text, /Uninstalled Headless/, `ownWindow=${ownWindow}: non-consent-required hidden bundle stays hidden`)
@@ -1104,6 +1144,138 @@ test('PluginsPage surfaces consent-required hidden/banned engine bundles with Ap
     assert.equal(findAll(reDriftedTile, n => n.type === 'button' && textOf(n) === 'Approve').length, 1)
     mount.unmount()
   }
+})
+
+test('PluginsPage subview invariant avoids stale-closure clobber during in-flight consent and clears hidden details on external refresh (#3818)', async () => {
+  const driftError = 'This plugin changed since it was approved.'
+  const codexId = 'dsh:@deepseek-ai/dsh-subagent-codex'
+  const otherId = 'dsh:my-other-plugin'
+  let codexApproved = false
+  let resolveConsent = null
+  const mkView = () => ({
+    ...SAMPLE_VIEW,
+    plugins: [
+      ...SAMPLE_VIEW.plugins,
+      {
+        id: codexId,
+        name: 'Subagent Codex',
+        description: 'Banned subagent bundle',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: codexApproved,
+        active: codexApproved,
+        status: codexApproved ? 'ready' : 'consent-required',
+        consentRequired: !codexApproved,
+        killed: false,
+        error: codexApproved ? null : driftError,
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-subagent-codex',
+      },
+      {
+        id: otherId,
+        name: 'Other Regular Plugin',
+        description: 'Normal installed plugin',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: true,
+        active: true,
+        status: 'ready',
+        consentRequired: false,
+        killed: false,
+        error: null,
+        sourceId: 'installed',
+        packageName: 'my-other-plugin',
+      },
+    ],
+  })
+
+  // Case 1: User starts Approve inside Subagent Codex detail, clicks Back while consent is
+  // in flight, and opens Other Regular Plugin detail. Resolving consent must NOT close the new detail.
+  const mount1 = mountPluginsPage({
+    view: mkView(),
+    actions: {
+      pluginsConsent(id) {
+        assert.equal(id, codexId)
+        return new Promise((resolve) => {
+          resolveConsent = () => {
+            codexApproved = true
+            resolve({ view: mkView() })
+          }
+        })
+      },
+    },
+  })
+  mount1.draw()
+  await flush()
+  let tree = mount1.draw()
+  const codexTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Subagent Codex'))[0]
+  findAll(codexTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  tree = mount1.draw()
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Approve')[0].props.onClick()
+  tree = mount1.draw()
+  // Navigate Back while consent is still in flight and open another plugin's detail view.
+  findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0].props.onClick()
+  tree = mount1.draw()
+  const otherTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Other Regular Plugin'))[0]
+  assert.ok(otherTile)
+  findAll(otherTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  tree = mount1.draw()
+  assert.match(textOf(tree), /Other Regular Plugin/)
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back').length, 1)
+
+  // Now the earlier consent request finishes and hides Subagent Codex; Other Regular Plugin detail stays open.
+  resolveConsent()
+  await flush()
+  tree = mount1.draw()
+  assert.match(textOf(tree), /Other Regular Plugin/, 'in-flight consent completion must not clobber a newly opened detail subview')
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back').length, 1)
+  mount1.unmount()
+
+  // Case 2: User stays in Subagent Codex detail while another window approves it (delivered via
+  // pluginsCatalogRefresh / sync), then later it drifts again — page must stay on main catalog,
+  // never snapping back into a stale detail subview.
+  codexApproved = false
+  let rosterRev = 1
+  const mount2 = mountPluginsPage({
+    view: mkView(),
+    roster: { bots: [], plugins: { rev: rosterRev } },
+    actions: {
+      pluginsList() { return Promise.resolve(mkView()) },
+      pluginsCatalogRefresh() { return Promise.resolve(mkView()) },
+    },
+  })
+  mount2.draw()
+  await flush()
+  tree = mount2.draw()
+  const codexTile2 = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Subagent Codex'))[0]
+  findAll(codexTile2, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  tree = mount2.draw()
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back').length, 1)
+
+  // Another window approves Subagent Codex; roster sync triggers silent pluginsList reload.
+  codexApproved = true
+  rosterRev += 1
+  mount2.setProps({ roster: { bots: [], plugins: { rev: rosterRev } } })
+  mount2.draw()
+  await flush()
+  tree = mount2.draw()
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back').length, 0, 'falls back to main catalog once detail plugin hides')
+
+  // Later, Subagent Codex drifts again; stale subview was cleared by effect so main catalog stays active.
+  codexApproved = false
+  rosterRev += 1
+  mount2.setProps({ roster: { bots: [], plugins: { rev: rosterRev } } })
+  mount2.draw()
+  await flush()
+  tree = mount2.draw()
+  assert.equal(findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back').length, 0, 'must not ghost-jump back into stale detail subview on re-drift')
+  assert.match(textOf(tree), /Browser control/)
+  assert.match(textOf(tree), /Subagent Codex/)
+  mount2.unmount()
 })
 
 test('isBlockedEngineBundle exempts consentRequired while keeping default/enabled hiding intact (#3818)', () => {

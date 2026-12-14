@@ -1291,6 +1291,76 @@ test('a killed blocked engine bundle warns without pointing to Settings and refu
   assert.equal(bundle.enabled, false)
 })
 
+test('cold-start persisted drift for a hidden installation bundle surfaces consent-required, reports restart-required, and rolls back on enable failure (#3818)', async (t) => {
+  const bundle = {
+    name: '@deepseek-ai/dsh-experimental-terminal-bundle',
+    version: '1.0.0',
+    availability: 'installation',
+    installed: false,
+    enabled: true,
+  }
+  let mode = 'applied'
+  const services = { pluginManager: {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      assert.equal(name, bundle.name)
+      if (enabled && mode === 'failed') {
+        return { changed: false, application: 'failed', error: { code: 'profile-locked', diagnostic: 'Profile is locked by another process.' } }
+      }
+      if (enabled && mode === 'restart-required') {
+        bundle.enabled = true
+        return { changed: true, application: 'restart-required', restartReason: 'no-hmr' }
+      }
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied' }
+    },
+  } }
+
+  // First session establishes baseline consent while enabled.
+  const first = startRuntime({ services })
+  t.after(first.stop)
+  await first.call('plugins-retry', {})
+  const persistedState = structuredClone(first.rt.state)
+  assert.ok(persistedState.plugins.consent[`dsh:${bundle.name}`])
+  await first.stop()
+
+  // Cold restart after host upgrade: bundle was disabled by drift and now has version 2.0.0.
+  bundle.enabled = false
+  bundle.version = '2.0.0'
+  const restarted = startRuntime({ services, state: persistedState })
+  t.after(restarted.stop)
+
+  const coldView = await restarted.call('plugins-list', {})
+  assert.equal(coldView.ok, true)
+  const coldItem = coldView.value.plugins.find(p => p.id === `dsh:${bundle.name}`)
+  assert.ok(coldItem, 'cold-start drifted hidden installation bundle is present')
+  assert.equal(coldItem.installed, true)
+  assert.equal(coldItem.enabled, false)
+  assert.equal(coldItem.status, 'consent-required')
+  assert.equal(coldItem.consentRequired, true)
+
+  // If setBundleEnabled fails during approval, consent rolls back and the bundle stays consent-required
+  // instead of silently disappearing while disabled.
+  mode = 'failed'
+  const failedApprove = await restarted.call('plugins-consent', { id: `dsh:${bundle.name}` })
+  assert.equal(failedApprove.ok, false)
+  assert.match(failedApprove.error.message, /Profile is locked/)
+  const afterFailView = await restarted.call('plugins-list', {})
+  const afterFailItem = afterFailView.value.plugins.find(p => p.id === `dsh:${bundle.name}`)
+  assert.equal(afterFailItem.consentRequired, true, 'bundle remains recoverable after failed re-enable')
+  assert.equal(afterFailItem.enabled, false)
+
+  // Retrying approval when host requires restart succeeds, clears consentRequired, and sets pendingRestart.
+  mode = 'restart-required'
+  const restartApprove = await restarted.call('plugins-consent', { id: `dsh:${bundle.name}` })
+  assert.equal(restartApprove.ok, true)
+  assert.equal(restartApprove.value.granted, true)
+  const restartItem = restartApprove.value.view.plugins.find(p => p.id === `dsh:${bundle.name}`)
+  assert.equal(restartItem.status, 'restart-required')
+  assert.equal(restartItem.consentRequired, false)
+  assert.equal(restarted.rt.plugins.summaryView().pendingRestart, true)
+})
+
 test('first plugins-list reconciles a disabled profile bundle with persisted drift', async (t) => {
   const bundle = { name: 'cold-profile', version: '1.0.0', availability: 'profile', installed: true, enabled: true }
   const services = { pluginManager: {
