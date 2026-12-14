@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import {
@@ -2733,6 +2734,21 @@ export function install(rt) {
   const matchesConnectorPrefix = (name, prefixes) =>
     typeof name === 'string' && prefixes.some(prefix => prefix && name.startsWith(prefix))
   const isConnectorDeniedTool = (botId, name) => matchesConnectorPrefix(name, connectorPrefixesFor(botId))
+  if (typeof ctx.tools.setHosts === 'function') {
+    const denied = (scope, name) => {
+      const id = scope?.session?.id ?? scope?.id
+      return id !== undefined && rt.isBotSession(id) && isConnectorDeniedTool(rt.selfOf(id), name)
+    }
+    ctx.tools.setHosts(new class extends NativeToolRegistry {
+      get(name, scope) {
+        return denied(scope, name) ? undefined : super.get(name, scope)
+      }
+
+      getAll(scope) {
+        return super.getAll(scope).filter(tool => !denied(scope, tool.name))
+      }
+    }())
+  }
 
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
@@ -3394,9 +3410,7 @@ export function install(rt) {
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
     const scopedTools = scoped.get(id)?.added
     const hasBridgedTool = name => bridged?.has(name) && !hidden.has(name) && scopedTools?.has(name) === true
-    const connectorPrefixes = connectorPrefixesFor(rt.selfOf(id))
     const dropTool = tool => hidden.has(tool?.name)
-      || (typeof tool?.name === 'string' && matchesConnectorPrefix(tool.name, connectorPrefixes))
     const dropSection = (section) => {
       const name = section?.name
       if (HIDDEN_SECTIONS.has(name)) return true

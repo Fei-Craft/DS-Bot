@@ -32,7 +32,8 @@ function requireMessageId(body) {
 }
 
 function serializeFeedbackError(err) {
-  const code = typeof err?.code === 'string' && err.code !== '' ? err.code : 'INTERNAL'
+  const code = err?.code === 'session/not-found' ? 'session-not-found'
+    : typeof err?.code === 'string' && err.code !== '' ? err.code : 'INTERNAL'
   const out = { code }
   if (typeof err?.message === 'string' && err.message !== '') out.message = err.message
   if (err && Object.hasOwn(err, 'current')) out.current = err.current
@@ -41,6 +42,15 @@ function serializeFeedbackError(err) {
   if (typeof err?.sessionId === 'string') out.sessionId = err.sessionId
   if (typeof err?.messageId === 'string') out.messageId = err.messageId
   return out
+}
+
+async function feedbackResult(fn) {
+  try {
+    return await fn()
+  } catch (error) {
+    if (error?.code !== 'session/not-found') throw error
+    return { ok: false, error }
+  }
 }
 
 export function isTeamSession(rt, sessionId) {
@@ -81,10 +91,10 @@ export function install(rt) {
         if (typeof service?.list !== 'function') {
           return { available: false, items: [] }
         }
-        const res = await service.list({ sessionId })
+        const res = await feedbackResult(() => service.list({ sessionId }))
         if (!res?.ok) {
           // A newly opened blank classic session has no persisted log yet, but the service is available.
-          if (res?.error?.code === 'session-not-found') {
+          if (res?.error?.code === 'session-not-found' || res?.error?.code === 'session/not-found') {
             return { available: true, items: [] }
           }
           throw refused(res?.error?.message ?? 'Could not load message feedback')
@@ -113,7 +123,7 @@ export function install(rt) {
           if (!VALID_CATEGORIES.has(body.category)) throw invalid('Unknown feedback category')
           req.category = body.category
         }
-        const res = await service.put(req)
+        const res = await feedbackResult(() => service.put(req))
         if (res?.ok) return { ok: true, item: res.value }
         return { ok: false, error: serializeFeedbackError(res?.error) }
       }
@@ -127,7 +137,7 @@ export function install(rt) {
         const messageId = requireMessageId(body)
         const ifVersion = typeof body.ifVersion === 'string' && body.ifVersion !== '' ? body.ifVersion : ''
         if (ifVersion === '') throw invalid('A feedback version is required')
-        const res = await service.delete({ sessionId, messageId, ifVersion })
+        const res = await feedbackResult(() => service.delete({ sessionId, messageId, ifVersion }))
         if (res?.ok) return { ok: true, absent: true }
         return { ok: false, error: serializeFeedbackError(res?.error) }
       }

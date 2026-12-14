@@ -61,7 +61,7 @@ const GEMINI_MALFORMED = new Set([
 function failureCode(failure) {
   const code = failure?.code
   if (typeof code !== 'string' || code === '') return code
-  if (code === 'PI_AI_ERROR' && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
+  if ((code === 'PI_AI_ERROR' || code === 'SERVER') && GEMINI_MALFORMED.has(failure?.message)) return 'MALFORMED_RESPONSE'
   if (code === 'PI_AI_ERROR' && isOverloadFailure(failure)) return 'SERVER'
   return normalizeFailureCode(failure)
 }

@@ -84,6 +84,7 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
   let targetTurn = wantedTurn
   let currentTurn
   let currentTurnStartSeq
+  let stepStarted = false
   let currentAssistantTexts = []
   let currentToolCalls = 0
   let openTools = new Map()
@@ -196,6 +197,7 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
     if (event.type === 'turn/start') {
       currentTurn = event.data?.turn
       currentTurnStartSeq = event.seq
+      stepStarted = false
       currentAssistantTexts = []
       currentToolCalls = 0
       openTools = new Map()
@@ -207,6 +209,7 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
       continue
     }
 
+    if (event.type === 'step/start') stepStarted = true
     if (event.type === 'user/message') {
       const src = event.data?.source
       if (wantedKey !== undefined && matchesIdempotency(src, wantedKey)) {
@@ -241,7 +244,13 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
 
     if (event.type === 'turn/end') {
       if (targetTurn !== undefined && currentTurn === targetTurn) {
-        finalizeBoundTurn(event.data?.reason, event.seq)
+        if (wantedKey !== undefined && !stepStarted && !consumed && event.data?.reason?.kind === 'interrupted') {
+          // DSH restores an unopened claim to the inbox when the Agent opens.
+          state = 'queued'
+          boundTurnSummary = undefined
+        } else {
+          finalizeBoundTurn(event.data?.reason, event.seq)
+        }
       }
       currentTurn = undefined
     }
@@ -784,15 +793,9 @@ export function install(rt) {
   const dshCapabilities = (agent) => {
     const ctrlCaps = ctx.sessionController?.capabilities
     const agentCaps = agent?.capabilities
-    const query = ctx.get?.('sessionQuery')
     return Object.freeze({
       zeroWakeNote: Boolean(ctrlCaps?.zeroWakeNote || agentCaps?.zeroWakeNote || typeof agent?.appendNote === 'function'),
-      idempotency: Boolean(
-        ctrlCaps?.idempotency
-        || agentCaps?.idempotency
-        || typeof ctx.sessionController?.deliveryStatus === 'function'
-        || typeof query?.queryDeliveryStatus === 'function',
-      ),
+      idempotency: Boolean(ctrlCaps?.idempotency || agentCaps?.idempotency),
       beforePrompt: Boolean(ctrlCaps?.beforePrompt),
       beforeSend: Boolean(ctrlCaps?.beforeSend || agentCaps?.beforeSend),
       yieldTurn: Boolean(ctrlCaps?.yieldTurn || agentCaps?.yieldTurn),

@@ -31861,7 +31861,8 @@ function createQuestionDrafts({ storage = globalThis.localStorage, storageKey = 
     const results = [];
     for (const [key, entry] of active) {
       if (entry.kind !== "blocking") continue;
-      const interaction = sessionStatus.get(entry.sessionId)?.pendingInteraction;
+      const snapshot = sessionStatus.get(entry.sessionId);
+      const interaction = snapshot?.pendingInteraction ?? (snapshot?.kind ? snapshot : void 0);
       if (interaction?.kind === "question" && blockingQuestionId(interaction) === entry.id) {
         entry.missing = false;
         continue;
@@ -123695,7 +123696,10 @@ ${rules.join("\n")}` : rules.join("\n");
     const offRoster = roster.subscribe(() => {
       questionDrafts.reconcileRoster(roster.getSnapshot());
     });
-    const offStatus = sessionStatus.source.subscribe(() => {
+    const pending = readServiceMember(ctx, "uiSession", "pendingInteractions");
+    const offStatus = pending ? pending.subscribe(() => {
+      questionDrafts.reconcileBlocking(pending.getSnapshot(), roster.getSnapshot());
+    }) : sessionStatus.source.subscribe(() => {
       questionDrafts.reconcileBlocking(sessionStatus.source.getSnapshot(), roster.getSnapshot());
     });
     return () => {

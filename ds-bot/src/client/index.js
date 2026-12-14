@@ -984,7 +984,10 @@ export function apply(ctx) {
   // question disappears externally (never on explicit submit, skip, scroll, or switch).
   ctx.effect(() => {
     const offRoster = roster.subscribe(() => { questionDrafts.reconcileRoster(roster.getSnapshot()) })
-    const offStatus = sessionStatus.source.subscribe(() => { questionDrafts.reconcileBlocking(sessionStatus.source.getSnapshot(), roster.getSnapshot()) })
+    const pending = readServiceMember(ctx, 'uiSession', 'pendingInteractions')
+    const offStatus = pending
+      ? pending.subscribe(() => { questionDrafts.reconcileBlocking(pending.getSnapshot(), roster.getSnapshot()) })
+      : sessionStatus.source.subscribe(() => { questionDrafts.reconcileBlocking(sessionStatus.source.getSnapshot(), roster.getSnapshot()) })
     return () => { offRoster(); offStatus() }
   }, 'ds-bot: rescue interrupted question drafts')
   ctx.effect(() => noticeApprovals({
