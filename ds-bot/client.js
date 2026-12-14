@@ -83018,6 +83018,9 @@ function BotReturn({ wide, useSurface, useRoster, actions }) {
 }
 var RETURN_CSS = `
 .bt-return{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-return-fill);color:inherit;font:inherit;font-size:14px;line-height:20px;cursor:pointer;transition:background-color .12s ease}
+/* DSH's footer slot is display:contents. Wrap its flex parent only while the wide return button is present. */
+:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
+[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
 .bt-return:hover{background:var(--bt-return-fill-hover)}
 .bt-return:active{transform:scale(.96)}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
