@@ -429,6 +429,41 @@ test('a queued request superseded by a newer turn ends silently instead of repla
   await Promise.allSettled([first])
 })
 
+// The third condition of that check: a replacement with no handed message is a brand-new CLI
+// session, which is exactly the case that has to replay instead of ending silently.
+test('a waiter woken on a fresh live replays instead of being superseded (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const firstController = new AbortController()
+  t.after(() => firstController.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')], { signal: firstController.signal })))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parkedController = new AbortController()
+  t.after(() => parkedController.abort())
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-late', 'the clock moved on'),
+  ], { signal: parkedController.signal }))).catch(error => error)
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the request waits for the slot')
+  // The live that replaces it is a fresh CLI session: nothing has been handed in it yet.
+  const fresh = {
+    handed: undefined, queue: [], pending: new Map(), pendingContext: [], state: 'running',
+    activeStreams: 0, spec: { kind: 'acp', name: 'Fake ACP' }, readerHolder: undefined, readerQueue: undefined,
+    dead: false,
+  }
+  adapter.liveFor = async () => fresh
+  adapter.ensureMcp = async () => undefined
+  adapter.openEngineSession = async () => { throw new Error('the request reached the engine open') }
+  live.dead = true
+  live.readerHolder.release()
+  const outcome = await parked
+  assert.match(String(outcome?.message ?? ''), /reached the engine open/, 'a fresh live replays; it is not a superseded snapshot')
+  firstController.abort()
+  await Promise.allSettled([first])
+})
+
 // The live a request queued against can be replaced while it waits. The replacement decides again
 // whether the request carries a user turn, instead of preempting on the dead session's state.
 test('a request that outlives its live re-decides the steer on the replacement (#3924)', async (t) => {
@@ -503,6 +538,23 @@ test('two takeovers in one tick never read the queue at once (#3924)', async (t)
   assert.equal(peak, 1, 'only one drain reads the session at a time')
   await adapter.closeLive(live)
   await Promise.allSettled([first, second, third])
+})
+
+// A takeover that fails after it took the gate must hand the gate back, or every later takeover on
+// that session waits behind a gate nobody will ever release.
+test('a takeover that fails while holding the gate releases it (#3924)', async () => {
+  const adapter = makeAdapter()
+  const broken = {
+    stop() { throw new Error('the old reader is broken') },
+    release() {}, exited: Promise.resolve(), stopSignal: new Promise(() => {}),
+    cancelled: false, stopped: false,
+  }
+  const live = { readerHolder: broken, readerQueue: [], spec: { kind: 'acp', name: 'Fake ACP' } }
+  await assert.rejects(() => adapter.acquireReader(live, { interrupt: true }), /the old reader is broken/)
+  live.readerHolder = undefined
+  const next = await Promise.race([adapter.acquireReader(live, { interrupt: true }), delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'the gate is free after the failed takeover')
+  next.release()
 })
 
 // A takeover that is cancelled before it sends anything must not leave the turn it interrupted

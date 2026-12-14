@@ -3514,7 +3514,19 @@ export class LocalAgentAdapter extends LlmAdapter {
     let done
     const mine = new Promise((resolve) => { done = resolve })
     live.readerGate = prior === undefined ? mine : prior.then(() => mine)
-    if (prior !== undefined) await prior
+    if (prior !== undefined) {
+      // Bounded like the reader takeover below: a preemptor that died holding the gate must not
+      // park every later takeover on this session forever. Proceeding is the safer recovery —
+      // failing a real turn because another request broke is worse than a rare overlap, which
+      // the holder-stop wait below still serializes.
+      const released = await Promise.race([
+        prior.then(() => true),
+        new Promise((resolve) => { const timer = setTimeout(() => resolve(false), READER_TAKEOVER_WAIT_MS); timer.unref?.() }),
+      ])
+      if (!released) {
+        this.deps.rt?.warn?.('local-agents: a %s takeover held the reader gate for %dms; taking it anyway', live.spec?.name ?? 'local agent', READER_TAKEOVER_WAIT_MS)
+      }
+    }
     return done
   }
 
@@ -3595,28 +3607,35 @@ export class LocalAgentAdapter extends LlmAdapter {
       // One takeover at a time: the gate stays held until this request has entered sendInput/drain,
       // so a second preemptor cannot install itself inside that window (#3924).
       const releaseGate = await this.takeReaderGate(live)
-      const previous = live.readerHolder
-      if (previous === undefined) {
-        const slot = makeSlot()
-        releaseGate()
+      try {
+        const previous = live.readerHolder
+        if (previous === undefined) {
+          const slot = makeSlot()
+          releaseGate()
+          live.readerHolder = slot
+          return slot
+        }
+        // One drain owns the queue at a time. Ending the holder is not enough: until it has left
+        // `live.next()` the two readers keep alternating on the same queue, which is #3924 all
+        // over again. Bounded, so a drain stuck on a dead CLI cannot park every later request.
+        previous.stop()
+        const left = await Promise.race([
+          previous.exited.then(() => true),
+          new Promise((resolve) => { const timer = setTimeout(() => resolve(false), READER_TAKEOVER_WAIT_MS); timer.unref?.() }),
+        ])
+        if (!left) {
+          this.deps.rt?.warn?.('local-agents: a %s reader did not leave the queue within %dms; taking the slot anyway', live.spec?.name ?? 'local agent', READER_TAKEOVER_WAIT_MS)
+        }
+        const slot = makeSlot(releaseGate)
+        slot.preempted = true
         live.readerHolder = slot
         return slot
+      } catch (error) {
+        // A takeover that never installed a slot must not keep the gate: every later takeover on
+        // this session would wait behind it (#3924).
+        releaseGate()
+        throw error
       }
-      // One drain owns the queue at a time. Ending the holder is not enough: until it has left
-      // `live.next()` the two readers keep alternating on the same queue, which is #3924 all
-      // over again. Bounded, so a drain stuck on a dead CLI cannot park every later request.
-      previous.stop()
-      const left = await Promise.race([
-        previous.exited.then(() => true),
-        new Promise((resolve) => { const timer = setTimeout(() => resolve(false), READER_TAKEOVER_WAIT_MS); timer.unref?.() }),
-      ])
-      if (!left) {
-        this.deps.rt?.warn?.('local-agents: a %s reader did not leave the queue within %dms; taking the slot anyway', live.spec?.name ?? 'local agent', READER_TAKEOVER_WAIT_MS)
-      }
-      const slot = makeSlot(releaseGate)
-      slot.preempted = true
-      live.readerHolder = slot
-      return slot
     }
     if (live.readerHolder === undefined) {
       const slot = makeSlot()
