@@ -54,7 +54,17 @@ function isHiddenEngineBundle(plugin, { ownWindow = false } = {}) {
   if (plugin.sourceId === 'installed' && !plugin.installed && !plugin.error && !plugin.enabled) return true
   const pkg = String(plugin.packageName ?? (String(plugin.id ?? '').startsWith('dsh:') ? String(plugin.id).slice(4) : '')).trim()
   if (!pkg) return false
-  return isBlockedEngineBundle(pkg, { desktop: ownWindow, enabled: Boolean(plugin.enabled || plugin.active || plugin.error) })
+  const needsConsent = Boolean(
+    plugin.installed
+    && plugin.consentRequired
+    && !plugin.killed
+    && plugin.status !== 'unverifiable',
+  )
+  return isBlockedEngineBundle(pkg, {
+    desktop: ownWindow,
+    enabled: Boolean(plugin.enabled || plugin.active || plugin.error),
+    consentRequired: needsConsent,
+  })
 }
 
 function safeExternalUrl(raw) {
@@ -788,7 +798,15 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
   const handleToggle = (id, enabled) => {
     void exec(id, actions.pluginsToggle(id, enabled)).catch(() => { void load(false, { keepError: true }) })
   }
-  const handleConsent = (id) => { void exec(id, actions.pluginsConsent(id)).catch(() => {}) }
+  const handleConsent = (id) => {
+    void exec(id, actions.pluginsConsent(id)).then((res) => {
+      if (!aliveRef.current || subview?.plugin !== id) return
+      const nextView = res?.view ?? (res?.plugins ? res : null)
+      if (!nextView) return
+      const nextPlugin = nextView.plugins?.find(p => p.id === id)
+      if (!nextPlugin || isHiddenEngineBundle(nextPlugin, { ownWindow })) setSubview(null)
+    }, () => {})
+  }
   const handleUpdate = (id) => { void exec(id, actions.pluginsUpdate(id)).catch(() => {}) }
   const handleRemove = (id) => {
     void exec(id, actions.pluginsRemove(id)).then(() => {
@@ -816,7 +834,7 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
   const hasPendingRestart = Boolean(
     browserSlot?.status === 'restart-required'
     || roster?.plugins?.pendingRestart
-    || plugins.some(p => p.status === 'restart-required'),
+    || (view?.plugins ?? []).some(p => p.status === 'restart-required'),
   )
   const catalogErrors = (view?.catalog?.errors ?? []).filter(e => e.sourceId !== 'official' || !view?.catalog?.offline)
 

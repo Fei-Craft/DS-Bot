@@ -1985,7 +1985,7 @@ function oversizedConsentMessage(hashError) {
                   ? `Plugin files exceed the content hash limit (${oversizedError?.message ?? oversizedError}).`
                   : error
                 const recovery = status === 'consent-required' && isBundleResolvable(current)
-                  && !current.error && !current.readOnlyReason && !isBlockedEngineBundle(bundle.name)
+                  && !current.error && !current.readOnlyReason && !isBlockedEngineBundle(bundle.name, { consentRequired: true })
                   ? (oversizedUnconsented ? ' Approve it in Settings → Plugins to re-enable.' : ' Approve it again in Settings → Plugins to re-enable.')
                   : ''
                 const restart = res.application === 'restart-required' ? ' Restart the host to apply the disable.' : ''
@@ -3753,6 +3753,7 @@ function oversizedConsentMessage(hashError) {
     lastSyncSignature = fingerprint(store)
     await rt.save()
     clearBlockedStatusForKeys(clearedKeys)
+    if (inputs.packageName) enforcementWarned.delete(inputs.packageName)
     // Approval re-enables what enforcement disabled for general plugins or the currently
     // desired slot target. For an INACTIVE slot plugin (e.g. a switched-out browser
     // plugin approved before clicking Use), approval verifies and stores the placement

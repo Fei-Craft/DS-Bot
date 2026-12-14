@@ -94016,10 +94016,11 @@ var DESKTOP_UNSUPPORTED_UI_BUNDLES = /* @__PURE__ */ new Set([
   "@deepseek-ai/dsh-deepseek-chat-import"
 ]);
 var OFFICIAL_SUBAGENT_BUNDLE_RE = /^@deepseek-ai\/dsh-(?:experimental-)?subagent(?:$|-)/i;
-function isBlockedEngineBundle(name, { desktop = false, enabled = false } = {}) {
+function isBlockedEngineBundle(name, { desktop = false, enabled = false, consentRequired = false } = {}) {
   if (typeof name !== "string") return false;
   const clean = name.trim();
   if (clean === "") return false;
+  if (consentRequired) return false;
   if (HIDDEN_ENGINE_BUNDLES.has(clean) || BANNED_ENGINE_BUNDLES.has(clean) || OFFICIAL_SUBAGENT_BUNDLE_RE.test(clean)) {
     return true;
   }
@@ -94068,7 +94069,14 @@ function isHiddenEngineBundle(plugin, { ownWindow = false } = {}) {
   if (plugin.sourceId === "installed" && !plugin.installed && !plugin.error && !plugin.enabled) return true;
   const pkg = String(plugin.packageName ?? (String(plugin.id ?? "").startsWith("dsh:") ? String(plugin.id).slice(4) : "")).trim();
   if (!pkg) return false;
-  return isBlockedEngineBundle(pkg, { desktop: ownWindow, enabled: Boolean(plugin.enabled || plugin.active || plugin.error) });
+  const needsConsent = Boolean(
+    plugin.installed && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable"
+  );
+  return isBlockedEngineBundle(pkg, {
+    desktop: ownWindow,
+    enabled: Boolean(plugin.enabled || plugin.active || plugin.error),
+    consentRequired: needsConsent
+  });
 }
 function safeExternalUrl(raw) {
   if (typeof raw !== "string") return null;
@@ -94893,7 +94901,13 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
     });
   };
   const handleConsent = (id) => {
-    void exec(id, actions.pluginsConsent(id)).catch(() => {
+    void exec(id, actions.pluginsConsent(id)).then((res) => {
+      if (!aliveRef.current || subview?.plugin !== id) return;
+      const nextView = res?.view ?? (res?.plugins ? res : null);
+      if (!nextView) return;
+      const nextPlugin = nextView.plugins?.find((p) => p.id === id);
+      if (!nextPlugin || isHiddenEngineBundle(nextPlugin, { ownWindow })) setSubview(null);
+    }, () => {
     });
   };
   const handleUpdate = (id) => {
@@ -94929,7 +94943,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, initialFil
   const browserSlot = view?.slots?.browser;
   const activeBrowserPlugin = plugins.find((p) => p.id === browserSlot?.active);
   const hasPendingRestart = Boolean(
-    browserSlot?.status === "restart-required" || roster?.plugins?.pendingRestart || plugins.some((p) => p.status === "restart-required")
+    browserSlot?.status === "restart-required" || roster?.plugins?.pendingRestart || (view?.plugins ?? []).some((p) => p.status === "restart-required")
   );
   const catalogErrors = (view?.catalog?.errors ?? []).filter((e) => e.sourceId !== "official" || !view?.catalog?.offline);
   const availableCategories = (0, import_react91.useMemo)(() => {

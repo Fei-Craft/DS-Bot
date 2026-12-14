@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { isBlockedEngineBundle } from '../src/shared/engine-bundles.js'
 
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 
@@ -844,4 +845,280 @@ test('PluginsPage shares the unified engine blocklist, uses ownWindow prop, and 
   assert.doesNotMatch(desktopText, /Developer tools/, 'desktop hides disabled desktop-unsupported bundles')
   assert.match(desktopText, /Live share/, 'desktop keeps already-enabled desktop-unsupported bundles visible so users can disable them')
   assert.match(desktopText, /Auto review/, 'desktop keeps host-backed engine bundles')
+})
+
+test('PluginsPage surfaces consent-required hidden/banned engine bundles with Approve and keeps killed/uninstalled/unverifiable ones hidden (#3818)', async () => {
+  const driftError = 'This plugin changed since it was approved (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.'
+  const mkConsentView = ({ approvedIds = new Set(), restartIds = new Set() } = {}) => ({
+    ...SAMPLE_VIEW,
+    plugins: [
+      ...SAMPLE_VIEW.plugins,
+      {
+        id: 'dsh:@deepseek-ai/dsh-experimental-terminal-bundle',
+        name: 'Experimental Terminal',
+        description: 'Hidden engine bundle',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: approvedIds.has('dsh:@deepseek-ai/dsh-experimental-terminal-bundle'),
+        active: approvedIds.has('dsh:@deepseek-ai/dsh-experimental-terminal-bundle'),
+        status: restartIds.has('dsh:@deepseek-ai/dsh-experimental-terminal-bundle')
+          ? 'restart-required'
+          : (approvedIds.has('dsh:@deepseek-ai/dsh-experimental-terminal-bundle') ? 'ready' : 'consent-required'),
+        consentRequired: !approvedIds.has('dsh:@deepseek-ai/dsh-experimental-terminal-bundle'),
+        killed: false,
+        error: approvedIds.has('dsh:@deepseek-ai/dsh-experimental-terminal-bundle') ? null : driftError,
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-experimental-terminal-bundle',
+      },
+      {
+        id: 'dsh:@deepseek-ai/dsh-subagent-codex',
+        name: 'Subagent Codex',
+        description: 'Banned subagent bundle',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: approvedIds.has('dsh:@deepseek-ai/dsh-subagent-codex'),
+        active: approvedIds.has('dsh:@deepseek-ai/dsh-subagent-codex'),
+        status: restartIds.has('dsh:@deepseek-ai/dsh-subagent-codex')
+          ? 'restart-required'
+          : (approvedIds.has('dsh:@deepseek-ai/dsh-subagent-codex') ? 'ready' : 'consent-required'),
+        consentRequired: !approvedIds.has('dsh:@deepseek-ai/dsh-subagent-codex'),
+        killed: false,
+        error: approvedIds.has('dsh:@deepseek-ai/dsh-subagent-codex') ? null : driftError,
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-subagent-codex',
+      },
+      {
+        id: 'dsh:@deepseek-ai/dsh-experimental-subagent-lab',
+        name: 'Subagent Lab',
+        description: 'Regex-matched official subagent bundle',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: false,
+        active: false,
+        status: 'consent-required',
+        consentRequired: true,
+        killed: false,
+        error: driftError,
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-experimental-subagent-lab',
+      },
+      {
+        id: 'dsh:@deepseek-ai/dsh-experimental-inspector-profile',
+        name: 'Inspector Profile',
+        description: 'Desktop-unsupported bundle with null error but consentRequired',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: false,
+        active: false,
+        status: 'consent-required',
+        consentRequired: true,
+        killed: false,
+        error: null,
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-experimental-inspector-profile',
+      },
+      // Security & clean-list boundaries: none of the following may appear or offer Approve.
+      {
+        id: 'dsh:@deepseek-ai/dsh-subagent-claude-code',
+        name: 'Killed Subagent Claude',
+        description: 'Revoked by kill list',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: false,
+        active: false,
+        status: 'killed',
+        consentRequired: false,
+        killed: true,
+        error: 'Plugin disabled by the kill list: compromised',
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-subagent-claude-code',
+      },
+      {
+        id: 'dsh:@deepseek-ai/dsh-experimental-ralph-bundle',
+        name: 'Killed With Stale Consent Flag',
+        description: 'Killed must win even if consentRequired is also true',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: false,
+        active: false,
+        status: 'killed',
+        consentRequired: true,
+        killed: true,
+        error: 'Plugin disabled by the kill list',
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-experimental-ralph-bundle',
+      },
+      {
+        id: 'dsh:@deepseek-ai/dsh-experimental-tool-worktree',
+        name: 'Unverifiable Worktree',
+        description: 'Symlink escape cannot be approved',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: true,
+        enabled: false,
+        active: false,
+        status: 'unverifiable',
+        consentRequired: true,
+        killed: false,
+        error: 'Plugin files cannot be verified (symlink escape).',
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-experimental-tool-worktree',
+      },
+      {
+        id: 'dsh:@deepseek-ai/dsh-experimental-agent-team-profile',
+        name: 'Uninstalled Agent Team',
+        description: 'Must not leak into Discover even with consentRequired',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: false,
+        enabled: false,
+        active: false,
+        status: 'consent-required',
+        consentRequired: true,
+        killed: false,
+        error: driftError,
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-experimental-agent-team-profile',
+      },
+      {
+        id: 'dsh:@deepseek-ai/dsh-headless',
+        name: 'Uninstalled Headless',
+        description: 'Clean hidden bundle',
+        category: 'other',
+        slot: null,
+        kind: 'dsh',
+        installed: false,
+        enabled: false,
+        active: false,
+        status: 'inactive',
+        consentRequired: false,
+        killed: false,
+        error: null,
+        sourceId: 'installed',
+        packageName: '@deepseek-ai/dsh-headless',
+      },
+    ],
+  })
+
+  // Verify both plugin mode (ownWindow: false) and standalone desktop mode (ownWindow: true).
+  for (const ownWindow of [false, true]) {
+    const approvedIds = new Set()
+    const restartIds = new Set()
+    const consentCalls = []
+    const mount = mountPluginsPage({
+      view: mkConsentView({ approvedIds, restartIds }),
+      ownWindow,
+      actions: {
+        pluginsCatalogRefresh() {
+          return Promise.resolve(mkConsentView({ approvedIds, restartIds }))
+        },
+        pluginsConsent(id) {
+          consentCalls.push(id)
+          approvedIds.add(id)
+          if (id === 'dsh:@deepseek-ai/dsh-subagent-codex') restartIds.add(id)
+          return Promise.resolve({ view: mkConsentView({ approvedIds, restartIds }) })
+        },
+      },
+    })
+    mount.draw()
+    await flush()
+    let tree = mount.draw()
+    const text = textOf(tree)
+
+    // Consent-required installed bundles across HIDDEN / BANNED / SUBAGENT_RE / DESKTOP_UNSUPPORTED are visible.
+    assert.match(text, /Experimental Terminal/, `ownWindow=${ownWindow}: HIDDEN bundle must surface when consentRequired`)
+    assert.match(text, /Subagent Codex/, `ownWindow=${ownWindow}: BANNED bundle must surface when consentRequired`)
+    assert.match(text, /Subagent Lab/, `ownWindow=${ownWindow}: OFFICIAL_SUBAGENT_BUNDLE_RE must surface when consentRequired`)
+    assert.match(text, /Inspector Profile/, `ownWindow=${ownWindow}: DESKTOP_UNSUPPORTED bundle must surface when consentRequired even with null error`)
+
+    // Killed, unverifiable, and uninstalled hidden bundles stay hidden and never expose Approve.
+    assert.doesNotMatch(text, /Killed Subagent Claude/, `ownWindow=${ownWindow}: killed banned bundle stays hidden`)
+    assert.doesNotMatch(text, /Killed With Stale Consent Flag/, `ownWindow=${ownWindow}: killed overrides consentRequired`)
+    assert.doesNotMatch(text, /Unverifiable Worktree/, `ownWindow=${ownWindow}: unverifiable overrides consentRequired`)
+    assert.doesNotMatch(text, /Uninstalled Agent Team/, `ownWindow=${ownWindow}: uninstalled bundle never leaks into Discover`)
+    assert.doesNotMatch(text, /Uninstalled Headless/, `ownWindow=${ownWindow}: non-consent-required hidden bundle stays hidden`)
+
+    // Search by package name finds consent-required hidden/banned bundles.
+    const searchInput = findAll(tree, n => n.type === 'input' && n.props?.type === 'search')[0]
+    searchInput.props.onChange({ target: { value: 'dsh-experimental-terminal-bundle' } })
+    tree = mount.draw()
+    assert.match(textOf(tree), /Experimental Terminal/)
+    assert.doesNotMatch(textOf(tree), /Subagent Codex/)
+    searchInput.props.onChange({ target: { value: '' } })
+    tree = mount.draw()
+
+    // Tile for HIDDEN bundle renders Approval needed + Approve button (no Switch), and clicking Approve calls pluginsConsent.
+    const termTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Experimental Terminal'))[0]
+    assert.ok(termTile)
+    assert.equal(findAll(termTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Approval needed').length, 1)
+    assert.equal(findAll(termTile, n => n.type === 'button' && n.props?.role === 'switch').length, 0)
+    findAll(termTile, n => n.type === 'button' && textOf(n) === 'Approve')[0].props.onClick()
+    await flush()
+    tree = mount.draw()
+    assert.deepEqual(consentCalls, ['dsh:@deepseek-ai/dsh-experimental-terminal-bundle'])
+    assert.doesNotMatch(textOf(tree), /Experimental Terminal/, 'approved hidden bundle returns to hidden once consentRequired clears')
+
+    // Opening Detail view for BANNED bundle shows banner + Approve CTA; approving with restart-required
+    // closes detail cleanly and immediately displays the restart banner.
+    const codexTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Subagent Codex'))[0]
+    assert.ok(codexTile)
+    findAll(codexTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+    tree = mount.draw()
+    assert.match(textOf(tree), /Subagent Codex/)
+    assert.match(textOf(tree), /@deepseek-ai\/dsh-subagent-codex/)
+    const detailApprove = findAll(tree, n => n.type === 'button' && textOf(n) === 'Approve')
+    assert.equal(detailApprove.length, 1)
+    detailApprove[0].props.onClick()
+    await flush()
+    tree = mount.draw()
+    assert.deepEqual(consentCalls, ['dsh:@deepseek-ai/dsh-experimental-terminal-bundle', 'dsh:@deepseek-ai/dsh-subagent-codex'])
+    assert.doesNotMatch(textOf(tree), /Subagent Codex/, 'approved banned bundle returns to hidden and exits detail subview')
+    assert.match(textOf(tree), /Restart DS Bot to finish applying plugin changes/, 'restart-required banner still appears after approving a hidden bundle')
+
+    // If the bundle drifts again on a subsequent refresh, it resurfaces in the main list with Approve
+    // rather than snapping back into a stale detail subview.
+    approvedIds.delete('dsh:@deepseek-ai/dsh-subagent-codex')
+    restartIds.delete('dsh:@deepseek-ai/dsh-subagent-codex')
+    const refreshBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-refresh')[0]
+    assert.ok(refreshBtn)
+    refreshBtn.props.onClick()
+    await flush()
+    tree = mount.draw()
+    assert.match(textOf(tree), /Browser control/, 'stays on main catalog instead of stale detail subview')
+    const reDriftedTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Subagent Codex'))[0]
+    assert.ok(reDriftedTile, 're-drifted banned bundle resurfaces in Installed plugins')
+    assert.equal(findAll(reDriftedTile, n => n.type === 'button' && textOf(n) === 'Approve').length, 1)
+    mount.unmount()
+  }
+})
+
+test('isBlockedEngineBundle exempts consentRequired while keeping default/enabled hiding intact (#3818)', () => {
+  for (const pkg of [
+    '@deepseek-ai/dsh-experimental-terminal-bundle',
+    '@deepseek-ai/dsh-experimental-tool-worktree',
+    '@deepseek-ai/dsh-subagent-codex',
+    '@deepseek-ai/dsh-subagent-claude-code',
+    '@deepseek-ai/dsh-experimental-subagent-lab',
+  ]) {
+    assert.equal(isBlockedEngineBundle(pkg), true)
+    assert.equal(isBlockedEngineBundle(pkg, { desktop: true, enabled: true }), true)
+    assert.equal(isBlockedEngineBundle(pkg, { desktop: false, enabled: false, consentRequired: true }), false)
+    assert.equal(isBlockedEngineBundle(pkg, { desktop: true, enabled: false, consentRequired: true }), false)
+  }
+  assert.equal(isBlockedEngineBundle('@deepseek-ai/dsh-experimental-inspector-profile', { desktop: true, enabled: false }), true)
+  assert.equal(isBlockedEngineBundle('@deepseek-ai/dsh-experimental-inspector-profile', { desktop: true, enabled: false, consentRequired: true }), false)
 })

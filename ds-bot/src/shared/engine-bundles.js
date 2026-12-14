@@ -44,12 +44,16 @@ const OFFICIAL_SUBAGENT_BUNDLE_RE = /^@deepseek-ai\/dsh-(?:experimental-)?subage
  * Returns whether a DSH bundle package name should be hidden from the plugin list.
  * Pass `{ desktop: true, enabled }` in the standalone desktop app: disabled desktop-unsupported
  * bundles are hidden from discovery/optional lists, while already-enabled ones stay visible
- * so users can disable or remove them. Internal and banned bundles stay hidden unconditionally.
+ * so users can disable or remove them. Pass `{ consentRequired: true }` when DS Bot's consent
+ * gate has disabled an installed bundle pending explicit user approval: policy/internal hidden
+ * lists must not trap a consent-blocked bundle out of sight (security kill-list / unverifiable
+ * blocks are never `consentRequired`).
  */
-export function isBlockedEngineBundle(name, { desktop = false, enabled = false } = {}) {
+export function isBlockedEngineBundle(name, { desktop = false, enabled = false, consentRequired = false } = {}) {
   if (typeof name !== 'string') return false
   const clean = name.trim()
   if (clean === '') return false
+  if (consentRequired) return false
   if (HIDDEN_ENGINE_BUNDLES.has(clean) || BANNED_ENGINE_BUNDLES.has(clean) || OFFICIAL_SUBAGENT_BUNDLE_RE.test(clean)) {
     return true
   }

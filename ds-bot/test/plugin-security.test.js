@@ -1153,10 +1153,101 @@ test('a failed enforcement disable does not let reconciliation undo a subsequent
   assert.deepEqual(toggles, [[bundle.name, false]])
 })
 
-test('a blocked engine bundle warns about consent drift without pointing to Settings', async (t) => {
+test('blocked engine bundles point consent-drift warnings to Settings, recover via plugins-consent, and survive later reconciles (#3818)', async (t) => {
+  const bundles = [
+    {
+      name: '@deepseek-ai/dsh-subagent-codex', version: '1.0.0',
+      availability: 'profile', installed: true, enabled: true, removable: true,
+    },
+    {
+      name: '@deepseek-ai/dsh-experimental-terminal-bundle', version: '1.0.0',
+      availability: 'installation', installed: false, enabled: true,
+    },
+  ]
+  const toggles = []
+  const { call, stop, rt } = startRuntime({
+    services: { pluginManager: {
+      async listBundles() { return bundles.map(b => ({ ...b })) },
+      async setBundleEnabled(name, enabled) {
+        toggles.push([name, enabled])
+        const target = bundles.find(b => b.name === name)
+        assert.ok(target)
+        target.enabled = enabled
+        return { changed: true, application: 'applied' }
+      },
+    } },
+  })
+  t.after(stop)
+  const warnings = []
+  rt.warn = (message, ...args) => warnings.push([message, ...args].join(' '))
+
+  // Baseline consent recorded while enabled.
+  await call('plugins-retry', {})
+  for (const b of bundles) {
+    assert.ok(rt.state.plugins.consent[`dsh:${b.name}`], `${b.name} baseline consent recorded`)
+  }
+
+  // Host update drifts both a BANNED profile bundle and a HIDDEN installation bundle.
+  for (const b of bundles) b.version = '2.0.0'
+  await call('plugins-retry', {})
+  for (const b of bundles) {
+    assert.equal(b.enabled, false, `${b.name} disabled on consent drift`)
+    assert.match(
+      warnings.join('\n'),
+      new RegExp(`disabled plugin bundle .*${b.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*changed since it was approved.*Approve it again in Settings → Plugins to re-enable\\.`),
+    )
+  }
+
+  // Both appear in plugins-list as installed + consentRequired (and not killed).
+  const driftedView = await call('plugins-list', {})
+  assert.equal(driftedView.ok, true)
+  for (const b of bundles) {
+    const item = driftedView.value.plugins.find(p => p.id === `dsh:${b.name}`)
+    assert.ok(item, `${b.name} present in plugins-list`)
+    assert.equal(item.installed, true)
+    assert.equal(item.enabled, false)
+    assert.equal(item.status, 'consent-required')
+    assert.equal(item.consentRequired, true)
+    assert.equal(item.killed, false)
+  }
+
+  // Plain toggle without explicit consent is still refused (consent gate stays intact).
+  const plainToggle = await call('plugins-toggle', { id: 'dsh:@deepseek-ai/dsh-subagent-codex', enabled: true })
+  assert.equal(plainToggle.ok, false)
+  assert.equal(bundles[0].enabled, false)
+
+  // Explicit approval via plugins-consent re-enables both and survives subsequent reconciles.
+  for (const b of bundles) {
+    const approved = await call('plugins-consent', { id: `dsh:${b.name}` })
+    assert.equal(approved.ok, true, `${b.name} plugins-consent succeeds`)
+    assert.equal(approved.value.granted, true)
+    const item = approved.value.view.plugins.find(p => p.id === `dsh:${b.name}`)
+    assert.equal(item.enabled, true)
+    assert.equal(item.status, 'ready')
+    assert.equal(item.consentRequired, false)
+  }
+
+  // Reconcile again: neither bundle is disabled again (deadlock broken).
+  const afterReconcile = await call('plugins-retry', {})
+  assert.equal(afterReconcile.ok, true)
+  for (const b of bundles) {
+    assert.equal(b.enabled, true, `${b.name} stays enabled after subsequent reconcile`)
+  }
+
+  // A subsequent drift in the same session disables again, re-emits the Settings warning, and re-enters consentRequired.
+  warnings.length = 0
+  bundles[0].version = '3.0.0'
+  await call('plugins-retry', {})
+  assert.equal(bundles[0].enabled, false)
+  assert.match(warnings.join('\n'), /disabled plugin bundle .*dsh-subagent-codex.*Approve it again in Settings → Plugins to re-enable\./)
+  const reDrifted = await call('plugins-list', {})
+  assert.equal(reDrifted.value.plugins.find(p => p.id === 'dsh:@deepseek-ai/dsh-subagent-codex').consentRequired, true)
+})
+
+test('a killed blocked engine bundle warns without pointing to Settings and refuses plugins-consent (#3818)', async (t) => {
   const bundle = {
     name: '@deepseek-ai/dsh-subagent-codex', version: '1.0.0',
-    availability: 'installation', installed: false, enabled: true,
+    availability: 'profile', installed: true, enabled: true, removable: true,
   }
   const { call, stop, rt } = startRuntime({
     services: { pluginManager: {
@@ -1164,19 +1255,40 @@ test('a blocked engine bundle warns about consent drift without pointing to Sett
       async setBundleEnabled(name, enabled) {
         assert.equal(name, bundle.name)
         bundle.enabled = enabled
-        return { application: 'applied' }
+        return { changed: true, application: 'applied' }
       },
     } },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: `dsh:${bundle.name}`, reason: 'security revocation' }],
+        },
+      }),
+    },
   })
   t.after(stop)
   const warnings = []
   rt.warn = (message, ...args) => warnings.push([message, ...args].join(' '))
-  await call('plugins-retry', {})
-  bundle.version = '2.0.0'
+
+  await call('plugins-list', { refresh: true })
   await call('plugins-retry', {})
   assert.equal(bundle.enabled, false)
-  assert.match(warnings.join('\n'), /disabled plugin bundle .*dsh-subagent-codex.*changed since it was approved/)
+  assert.match(warnings.join('\n'), /disabled plugin bundle .*dsh-subagent-codex.*kill list.*security revocation/)
   assert.doesNotMatch(warnings.join('\n'), /Settings → Plugins/)
+
+  const listed = await call('plugins-list', {})
+  const item = listed.value.plugins.find(p => p.id === `dsh:${bundle.name}`)
+  assert.equal(item.killed, true)
+  assert.equal(item.consentRequired, false)
+
+  const refused = await call('plugins-consent', { id: `dsh:${bundle.name}` })
+  assert.equal(refused.ok, false)
+  assert.match(refused.error.message, /security revocation/i)
+  assert.equal(bundle.enabled, false)
 })
 
 test('first plugins-list reconciles a disabled profile bundle with persisted drift', async (t) => {
