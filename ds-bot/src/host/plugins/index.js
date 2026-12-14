@@ -169,6 +169,21 @@ function isBundleAvailable(bundle) {
     && (bundle.installed || bundle.enabled))
 }
 
+// DSH bundles shipped inside the running host installation (`installAnchor`
+// dependencies) belong to the host's own trust root: DSH always resolves them
+// from the installation before the profile, never attaches a profile `source`
+// spec, and marks them non-removable. They rotate in lockstep with DSH upgrades
+// rather than being third-party/registry code, so consent fingerprinting does
+// not apply to them (while kill-list revocations still do).
+function isInstallationShippedBundle(bundle) {
+  return Boolean(
+    bundle
+    && bundle.availability === 'installation'
+    && !bundle.source
+    && bundle.removable !== true,
+  )
+}
+
 function isSystemBundle(bundle, catalogEntries) {
   if (!bundle?.name) return true
   if (SYSTEM_BUNDLES.has(bundle.name)) return true
@@ -207,7 +222,7 @@ export function install(rt) {
   // The probe is deferred to the first stdio MCP config resolution, which awaits it.
   const pluginStore = () => {
     if (!state.plugins || typeof state.plugins !== 'object' || Array.isArray(state.plugins)) {
-      state.plugins = { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} }
+      state.plugins = { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownNatives: {}, consent: {} }
     }
     state.plugins.slots ??= {}
     state.plugins.enabled ??= {}
@@ -216,6 +231,9 @@ export function install(rt) {
     state.plugins.snapshots ??= {}
     if (!Array.isArray(state.plugins.sources)) state.plugins.sources = []
     state.plugins.knownPrefixes ??= {}
+    if (!state.plugins.knownNatives || typeof state.plugins.knownNatives !== 'object' || Array.isArray(state.plugins.knownNatives)) {
+      state.plugins.knownNatives = {}
+    }
     state.plugins.consent ??= {}
     return state.plugins
   }
@@ -268,6 +286,20 @@ export function install(rt) {
   const builtinPlugins = new Map()
   /** @type {Map<string, any>} */
   const nativePlugins = new Map()
+  // Native provider descriptors observed per DSH package and version during this session
+  // (`packageName -> Map<versionKey, Map<nativeId, { slot }>>`, where `versionKey` is the
+  // observed bundle version or `'*'` before bundle listing). Retained across hot-reload
+  // disable and synced into `store.knownNatives` per version so restart, reinstall, and
+  // version downgrade never lose provider-only revocations or consent baselines while
+  // upgraded versions never inherit retired providers from older versions.
+  /** @type {Map<string, Map<string, Map<string, { slot: string | null }>>>} */
+  const knownPackageNatives = new Map()
+  // Authoritative bundle version under which each currently registered native provider
+  // was observed (`null` if registered before `cachedBundles` populated). Prevents a
+  // still-live provider from an older version (e.g. `restart-required` update) from
+  // being stamped into a newly installed version's bucket.
+  /** @type {Map<string, string | null>} */
+  const liveNativeObservedVersion = new Map()
   /** @type {Map<string, (rt: any, plugin: any, host: any) => object>} */
   const slotContextFactories = new Map()
   /** @type {Map<string, string>} */
@@ -286,6 +318,7 @@ export function install(rt) {
   let stopped = false
   let lastSyncSignature = null
   let reconcileQueue = Promise.resolve()
+  let pendingKnownNativesSave = null
 
   // Only read `pluginManager` through `ctx.get(...)`: real Cordis throws when accessing
   // an uninjected service property directly on `ctx`.
@@ -315,15 +348,22 @@ export function install(rt) {
       cachedBundles = next
       // Prune knownPrefixes for packages that are gone after restart OR are now cleanly re-enabled.
       const store = pluginStore()
-      let pruned = false
+      let storeMutated = false
       for (const pkg of Object.keys(store.knownPrefixes)) {
         const bundle = next.get(pkg)
         if ((!bundle || bundle.enabled === true) && !pendingRestartPackages.has(pkg)) {
           delete store.knownPrefixes[pkg]
-          pruned = true
+          storeMutated = true
         }
       }
-      if (pruned && !isReadOnly()) void rt.save().catch(() => {})
+      if (syncKnownNativesToStore()) storeMutated = true
+      if (storeMutated && !isReadOnly()) {
+        lastSyncSignature = fingerprint(store)
+        const savePromise = rt.save().catch(() => {}).finally(() => {
+          if (pendingKnownNativesSave === savePromise) pendingKnownNativesSave = null
+        })
+        pendingKnownNativesSave = savePromise
+      }
     } catch (error) {
       rt.warn?.('ds-bot: failed to list DSH bundles: %s', error?.message ?? error)
     }
@@ -408,10 +448,19 @@ export function install(rt) {
       : CONTENT_HASH_LIMITS.maxBytes,
   }
 
-  async function contentHashForPackage(packageName, spec, { allowOversized = false } = {}) {
+  async function contentHashForPackage(packageName, spec, { allowOversized = false, requireInstalledDir = false } = {}) {
     const installedDir = await installedBundleDirOf(packageName)
-    const dir = installedDir ?? localPluginDirOf(spec)
-    if (!dir) return { contentHash: null, hashError: null, oversized: false }
+    const dir = requireInstalledDir ? installedDir : (installedDir ?? localPluginDirOf(spec))
+    if (!dir) {
+      if (requireInstalledDir) {
+        return {
+          contentHash: null,
+          hashError: new Error(`Installed bundle directory for ${packageName ?? spec ?? 'bundle'} could not be resolved for content-hash verification.`),
+          oversized: false,
+        }
+      }
+      return { contentHash: null, hashError: null, oversized: false }
+    }
     try {
       const limits = allowOversized ? { maxFiles: Infinity, maxBytes: Infinity } : contentHashLimits
       const { hash, files, bytes } = await hashPluginTree(dir, limits)
@@ -819,29 +868,80 @@ export function install(rt) {
       : id
   )
 
-  function consentRecordsForTarget(store, targetId) {
-    const records = []
-    const direct = own(store.consent, targetId)
-    if (direct) records.push(direct)
-    const canonical = canonicalSlotTarget(targetId)
-    if (canonical && canonical !== targetId) {
-      const canonRec = own(store.consent, canonical)
-      if (canonRec) records.push(canonRec)
+  function consentCandidatesForTarget(store, targetId, { packageName = null, slot = undefined, activationKind = null, descriptorId = null, descriptorSlot = undefined, entryKind = null } = {}) {
+    const candidates = []
+    const seen = new Set()
+    const isLiteralNonDshId = (id) => {
+      if (!id || nativePlugins.has(id)) return false
+      const known = findKnownEntry(id)
+      return Boolean(known && known.kind !== 'dsh')
     }
-    return records
+    const pushKey = (key, recordSlot) => {
+      if (!key || seen.has(key)) return
+      seen.add(key)
+      const rec = own(store.consent, key)
+      if (rec) candidates.push({ record: rec, slot: recordSlot })
+    }
+    const pushNativeAndAlias = (nativeId, recordSlot) => {
+      if (!nativeId) return
+      pushKey(nativeId, recordSlot)
+      const alias = `provider:${nativeId}`
+      if (!nativePlugins.has(alias) && !isLiteralNonDshId(alias)) {
+        pushKey(alias, recordSlot)
+      }
+    }
+    const targetSlot = slot === undefined ? undefined : (slot ?? null)
+    const expectedSlot = slot ?? null
+    pushKey(targetId, targetSlot)
+    const canonical = canonicalSlotTarget(targetId)
+    if (canonical && canonical !== targetId) pushKey(canonical, targetSlot)
+    if (typeof targetId === 'string' && targetId.startsWith('provider:') && !nativePlugins.has(targetId) && !isLiteralNonDshId(targetId)) {
+      const stripped = targetId.slice('provider:'.length)
+      if (stripped) pushKey(stripped, targetSlot)
+    } else if (typeof targetId === 'string' && !targetId.startsWith('provider:') && !targetId.startsWith('dsh:') && (activationKind === 'provider' || nativePlugins.has(targetId))) {
+      pushNativeAndAlias(targetId, targetSlot)
+    }
+    if (descriptorId && descriptorId !== targetId) {
+      const descSlot = descriptorSlot === undefined ? null : (descriptorSlot ?? null)
+      if (slot === undefined || expectedSlot === null || descSlot === expectedSlot) {
+        pushNativeAndAlias(descriptorId, descSlot)
+      }
+    }
+    const isDirectNativeTarget = Boolean(
+      descriptorId && (targetId === descriptorId || targetId === `provider:${descriptorId}`),
+    )
+    const isDshTarget = activationKind === 'dsh'
+      || (packageName && targetId === `dsh:${packageName}`)
+      || (entryKind === 'dsh' && !isDirectNativeTarget)
+    if (candidates.length === 0 && packageName && isDshTarget) {
+      const remembered = knownNativeMetaMapForPackage(packageName, { includeAllVersions: true })
+      for (const [nativeId, meta] of remembered.entries()) {
+        const metaSlot = meta?.slot ?? null
+        if (slot !== undefined && expectedSlot !== null && metaSlot !== expectedSlot) continue
+        pushNativeAndAlias(nativeId, metaSlot)
+      }
+    }
+    return candidates
   }
 
-  function evaluateTargetConsent(records, fp) {
-    if (records.length === 0) return evaluateConsent(undefined, fp)
-    if (records.length === 1) return evaluateConsent(records[0], fp)
-    const sorted = [...records].sort((a, b) => String(b.grantedAt ?? '').localeCompare(String(a.grantedAt ?? '')))
-    const freshestTs = sorted[0].grantedAt ?? ''
-    const freshest = sorted.filter(r => (r.grantedAt ?? '') === freshestTs)
-    for (const rec of freshest) {
-      const res = evaluateConsent(rec, fp)
+  function evaluateTargetConsentInputs(candidates, inputs, baseFp = null) {
+    const fp = baseFp ?? consentFingerprint(inputs)
+    if (candidates.length === 0) return evaluateConsent(undefined, fp)
+    const fpForSlot = (candidateSlot) => {
+      if (candidateSlot === undefined || candidateSlot === (inputs.slot ?? null)) return fp
+      return consentFingerprint({ ...inputs, slot: candidateSlot })
+    }
+    if (candidates.length === 1) {
+      return evaluateConsent(candidates[0].record, fpForSlot(candidates[0].slot))
+    }
+    const sorted = [...candidates].sort((a, b) => String(b.record.grantedAt ?? '').localeCompare(String(a.record.grantedAt ?? '')))
+    const freshestTs = sorted[0].record.grantedAt ?? ''
+    const freshest = sorted.filter(c => (c.record.grantedAt ?? '') === freshestTs)
+    for (const c of freshest) {
+      const res = evaluateConsent(c.record, fpForSlot(c.slot))
       if (res.state === 'granted') return res
     }
-    return evaluateConsent(freshest[0], fp)
+    return evaluateConsent(freshest[0].record, fpForSlot(freshest[0].slot))
   }
 
   // Resolve the slot currently assigned to `targetId` in persisted state, if any.
@@ -887,8 +987,25 @@ export function install(rt) {
       const backing = descriptor.packageName
         ? (resolveDshBundleForEntry({ kind: 'dsh', install: { packageName: descriptor.packageName } }) ?? cachedBundles.get(descriptor.packageName) ?? bundle ?? null)
         : null
+      const installationShipped = isInstallationShippedBundle(backing)
+      let hashAllowOversized = allowOversized
+      if (installationShipped) {
+        await killListStore.load()
+        hashAllowOversized = hasHashKillRuleForTarget(targetId, {
+          nativeId: descriptor.id,
+          packageName: descriptor.packageName ?? null,
+          version: backing?.version ?? descriptor.version ?? null,
+        })
+      }
       const spec = backing?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized } = await contentHashForPackage(descriptor.packageName ?? null, spec, { allowOversized })
+      const { contentHash, hashError, oversized } = await contentHashForPackage(
+        descriptor.packageName ?? null,
+        spec,
+        {
+          allowOversized: hashAllowOversized,
+          requireInstalledDir: installationShipped && hashAllowOversized,
+        },
+      )
       return {
         kind: 'provider',
         execution: tier.execution,
@@ -898,6 +1015,7 @@ export function install(rt) {
         contentHash,
         hashError,
         oversized,
+        installationShipped,
         slot: assignedSlot ?? descriptor.slot ?? entry?.slot ?? null,
         replaces: descriptor.replaces ?? [],
         packageName: descriptor.packageName ?? null,
@@ -910,25 +1028,49 @@ export function install(rt) {
       const tier = normalizeExecutionWithImplied(entry, ['entry', 'process', 'worker'])
       if (!tier) return { kind: 'invalid', error: `Plugin declares execution tier "${entry?.execution ?? 'data'}" but a DSH package always runs trusted worker code.` }
       const packageName = bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh:/, '')
+      const effectiveBundle = bundle
+        ?? (entry ? resolveDshBundleForEntry(entry) : null)
+        ?? cachedBundles.get(packageName)
+        ?? null
+      const installationShipped = isInstallationShippedBundle(effectiveBundle)
+      const nativeId = findNativeForPackage(packageName)?.id ?? null
       // The exact installed version is executable truth for registry/git installs; the
       // installed tree hash binds the bytes underneath it. Hashing happens only at the
       // activation boundary (never per view render) and stays inside its caps unless
-      // the user has explicitly opted into hashing an oversized tree via approval.
-      const spec = bundle?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized } = await contentHashForPackage(packageName, spec, { allowOversized })
+      // the user has explicitly opted into hashing an oversized tree via approval (or an
+      // installation-shipped bundle is targeted by a hash-based kill-list rule).
+      let hashAllowOversized = allowOversized
+      if (installationShipped) {
+        await killListStore.load()
+        hashAllowOversized = hasHashKillRuleForTarget(targetId, {
+          nativeId,
+          packageName,
+          version: effectiveBundle?.version ?? null,
+        })
+      }
+      const spec = effectiveBundle?.source ?? entry?.install?.spec ?? null
+      const { contentHash, hashError, oversized } = await contentHashForPackage(
+        packageName,
+        spec,
+        {
+          allowOversized: hashAllowOversized,
+          requireInstalledDir: installationShipped && hashAllowOversized,
+        },
+      )
       return {
         kind: 'dsh',
         execution: tier.execution,
         capabilities: tier.capabilities,
         entry: packageName,
-        version: bundle?.version ?? null,
+        version: effectiveBundle?.version ?? null,
         contentHash,
         hashError,
         oversized,
+        installationShipped,
         slot: assignedSlot ?? entry?.slot ?? null,
         replaces: entry?.replaces ?? [],
         packageName,
-        nativeId: findNativeForPackage(packageName)?.id ?? null,
+        nativeId,
       }
     }
     if (activationKind === 'mcp' && entry) {
@@ -1009,7 +1151,7 @@ export function install(rt) {
   // and the underlying `dsh:<package>` id so a kill can name any spelling.
   // Expand kill-list ids using registered native descriptors and explicit package
   // ownership rather than inferring package membership from `dsh:` string prefixes.
-  function expandKillIds(seedIds, { packageName = null } = {}) {
+  function expandKillIds(seedIds, { packageName = null, version = null } = {}) {
     const out = []
     const add = (id) => {
       if (typeof id === 'string' && id && !out.includes(id)) out.push(id)
@@ -1022,7 +1164,7 @@ export function install(rt) {
     const addPackage = (pkg) => {
       if (typeof pkg !== 'string' || !pkg) return
       add(`dsh:${pkg}`)
-      for (const nativeId of nativeIdsForPackage(pkg)) addNativeAndAlias(nativeId)
+      for (const nativeId of knownNativeIdsForPackage(pkg, { version })) addNativeAndAlias(nativeId)
       for (const key of consentKeysForBundle(pkg, peekCatalog().entries)) add(key)
     }
     for (const id of seedIds) {
@@ -1039,11 +1181,21 @@ export function install(rt) {
     return out
   }
 
+  function hasHashKillRuleForTarget(targetId, { nativeId = null, packageName = null, version = null } = {}) {
+    const ids = new Set(
+      expandKillIds([targetId, nativeId], { packageName, version }).map(id => id.toLowerCase()),
+    )
+    if (ids.size === 0) return false
+    return killListStore.listEntries().some(
+      entry => ids.has(entry.id) && Array.isArray(entry.contentHashes) && entry.contentHashes.length > 0,
+    )
+  }
+
   function killHitForInputs(targetId, inputs) {
     if (!inputs || inputs.kind === 'builtin') return null
     const ids = expandKillIds(
       [targetId, inputs.nativeId ?? null],
-      { packageName: inputs.packageName ?? null },
+      { packageName: inputs.packageName ?? null, version: inputs.version ?? null },
     )
     for (const id of ids) {
       const hit = killListStore.evaluate({ id, version: inputs.version ?? null, contentHash: inputs.contentHash ?? null })
@@ -1067,7 +1219,7 @@ export function install(rt) {
     const snapshot = await catalogManager.load({ sources: pluginStore().sources }).catch(() => null)
     if (snapshot) await applyCatalogKillLists(snapshot)
     else await applyCatalogKillLists(peekCatalog())
-    for (const id of expandKillIds(ids, { packageName })) {
+    for (const id of expandKillIds(ids, { packageName, version })) {
       const hit = killListStore.evaluate({ id, version, contentHash })
       if (hit) {
         // A newly discovered revocation must also stop any already-running plugin
@@ -1100,12 +1252,45 @@ export function install(rt) {
   // trees, tampered installs) still breaks the fast path and demands re-approval. Runs
   // per reconcile, not per view render; hashing stays inside the default caps unless
   // this target already holds an explicit oversized approval.
+  function specPackageName(targetId, spec) {
+    if (spec?.activationKind === 'provider') return spec.descriptor?.packageName ?? null
+    if (spec?.activationKind === 'dsh') {
+      return spec.bundle?.name ?? spec.entry?.install?.packageName ?? spec.entry?.packageName ?? (targetId.startsWith('dsh:') ? targetId.slice('dsh:'.length) : null)
+    }
+    return targetId.startsWith('dsh:') ? targetId.slice('dsh:'.length) : null
+  }
+
+  function specSlotOf(targetId, spec) {
+    return spec?.slot ?? spec?.descriptor?.slot ?? spec?.entry?.slot ?? slotOfTarget(targetId) ?? null
+  }
+
   async function liveFingerprintOfMount(targetId) {
     const spec = securitySpecForTarget(targetId)
     if (!spec || spec.activationKind === 'builtin') return null
-    const allowOversized = consentRecordsForTarget(pluginStore(), targetId).some(r => Boolean(r?.allowOversized))
+    const allowOversized = consentCandidatesForTarget(pluginStore(), targetId, {
+      packageName: specPackageName(targetId, spec),
+      slot: specSlotOf(targetId, spec),
+      activationKind: spec.activationKind ?? null,
+      descriptorId: spec.descriptor?.id ?? null,
+      descriptorSlot: spec.descriptor?.slot ?? null,
+      entryKind: spec.entry?.kind ?? null,
+    }).some(c => Boolean(c.record?.allowOversized))
     const inputs = await targetSecurityInputs(targetId, spec, { allowOversized })
     if (!inputs || inputs.kind === 'builtin') return null
+    if (inputs.installationShipped) {
+      // Installation-shipped mounts bypass consent drift, but a newly applied hash-only
+      // kill rule must still re-hash oversized/unverifiable trees and unmount live mounts.
+      await killListStore.load()
+      const kill = killHitForInputs(targetId, inputs)
+      const unverifiable = !kill && Boolean(inputs.hashError) && hasHashKillRuleForTarget(targetId, inputs)
+      return {
+        inputs,
+        fingerprint: null,
+        hashError: unverifiable ? inputs.hashError : null,
+        kill: kill ?? null,
+        installationShipped: true,
+      }
+    }
     return { inputs, fingerprint: inputs.hashError ? null : consentFingerprint(inputs), hashError: inputs.hashError ?? null }
   }
 
@@ -1129,8 +1314,15 @@ function oversizedConsentMessage(hashError) {
   // Returns null for clear-or-exempt activations, otherwise `{ blocked?, inputs, fingerprint?, consentState? }`.
   async function activationSecurityCheck(targetId, spec) {
     const store = pluginStore()
-    const consentRecords = consentRecordsForTarget(store, targetId)
-    const allowOversized = consentRecords.some(r => Boolean(r?.allowOversized))
+    const consentCandidates = consentCandidatesForTarget(store, targetId, {
+      packageName: specPackageName(targetId, spec),
+      slot: specSlotOf(targetId, spec),
+      activationKind: spec?.activationKind ?? null,
+      descriptorId: spec?.descriptor?.id ?? null,
+      descriptorSlot: spec?.descriptor?.slot ?? null,
+      entryKind: spec?.entry?.kind ?? null,
+    })
+    const allowOversized = consentCandidates.some(c => Boolean(c.record?.allowOversized))
     const inputs = await targetSecurityInputs(targetId, spec, { allowOversized })
     if (!inputs || inputs.kind === 'builtin') return null
     if (inputs.kind === 'invalid') {
@@ -1141,6 +1333,36 @@ function oversizedConsentMessage(hashError) {
         },
         inputs,
       }
+    }
+    if (inputs.installationShipped) {
+      // Installation-shipped DSH bundles are part of the host installation trust root:
+      // kill-list revocations still block activation (including unbounded hashing when a
+      // hash-based kill rule targets this bundle, failing closed if the tree cannot be
+      // hashed), while consent fingerprinting and baseline writes do not apply.
+      await killListStore.load()
+      const kill = killHitForInputs(targetId, inputs)
+      if (kill) {
+        return {
+          blocked: {
+            status: 'killed',
+            error: kill.reason
+              ? `Plugin disabled by the kill list: ${kill.reason}`
+              : 'Plugin disabled by the kill list.',
+          },
+          inputs,
+          kill,
+        }
+      }
+      if (inputs.hashError && hasHashKillRuleForTarget(targetId, inputs)) {
+        return {
+          blocked: {
+            status: 'unverifiable',
+            error: unverifiableMessage(inputs.hashError),
+          },
+          inputs,
+        }
+      }
+      return { inputs, fingerprint: null, consentState: 'exempt' }
     }
     const oversized = isOversizedHashError(inputs.hashError)
     if (inputs.hashError && !oversized) {
@@ -1184,7 +1406,7 @@ function oversizedConsentMessage(hashError) {
       }
     }
     const fp = consentFingerprint(inputs)
-    const consent = evaluateTargetConsent(consentRecords, fp)
+    const consent = evaluateTargetConsentInputs(consentCandidates, inputs, fp)
     if (consent.state === 'required') {
       return {
         blocked: {
@@ -1331,6 +1553,199 @@ function oversizedConsentMessage(hashError) {
     return ids
   }
 
+  const knownVersionKey = (version) => (typeof version === 'string' && version.trim() ? version.trim() : '*')
+
+  function readPersistedNativeBuckets(packageName) {
+    if (!packageName) return null
+    const rec = own(pluginStore().knownNatives, packageName)
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null
+    const out = new Map()
+    const addBucket = (verKey, providersObj) => {
+      if (!providersObj || typeof providersObj !== 'object' || Array.isArray(providersObj)) return
+      let bucket = out.get(verKey)
+      if (!bucket) {
+        bucket = new Map()
+        out.set(verKey, bucket)
+      }
+      for (const [id, meta] of Object.entries(providersObj)) {
+        if (typeof id === 'string' && id) {
+          bucket.set(id, { slot: typeof meta?.slot === 'string' && meta.slot ? meta.slot : null })
+        }
+      }
+    }
+    if (rec.byVersion && typeof rec.byVersion === 'object' && !Array.isArray(rec.byVersion)) {
+      for (const [verKey, providersObj] of Object.entries(rec.byVersion)) {
+        if (typeof verKey === 'string' && verKey) addBucket(verKey, providersObj)
+      }
+    } else if (rec.providers && typeof rec.providers === 'object' && !Array.isArray(rec.providers)) {
+      // Backward compatibility with legacy single-version persisted shape.
+      addBucket(knownVersionKey(rec.version), rec.providers)
+    }
+    return out
+  }
+
+  function knownNativeMetaMapForPackage(packageName, { version = null, includeAllVersions = false } = {}) {
+    const out = new Map()
+    if (!packageName) return out
+    const installedVersion = cachedBundles.get(packageName)?.version ?? null
+    const requestedVersion = typeof version === 'string' && version.trim() ? version.trim() : null
+    const effectiveVersion = includeAllVersions ? null : (requestedVersion ?? installedVersion)
+    const persisted = readPersistedNativeBuckets(packageName)
+    const recorded = knownPackageNatives.get(packageName)
+    const mergeBucket = (bucket) => {
+      if (!bucket) return
+      for (const [id, meta] of bucket.entries()) {
+        out.set(id, { slot: meta?.slot ?? null })
+      }
+    }
+    if (effectiveVersion) {
+      const hasExactPersisted = Boolean(persisted?.has(effectiveVersion))
+      const hasExactRecorded = Boolean(recorded?.has(effectiveVersion))
+      if (hasExactPersisted) mergeBucket(persisted.get(effectiveVersion))
+      if (hasExactRecorded) mergeBucket(recorded.get(effectiveVersion))
+      // Fall back to pre-listing `'*'` bucket only when no concrete bucket exists for this
+      // version yet (e.g. a native provider registered before `refreshBundles()` ran).
+      if (!hasExactPersisted && !hasExactRecorded) {
+        mergeBucket(persisted?.get('*'))
+        mergeBucket(recorded?.get('*'))
+      }
+    } else {
+      if (persisted) {
+        for (const bucket of persisted.values()) mergeBucket(bucket)
+      }
+      if (recorded) {
+        for (const bucket of recorded.values()) mergeBucket(bucket)
+      }
+    }
+    // Include currently live descriptors only when they belong to the version being evaluated.
+    for (const desc of nativePlugins.values()) {
+      if (desc.packageName !== packageName) continue
+      const observedVer = liveNativeObservedVersion.get(desc.id) ?? null
+      if (effectiveVersion && observedVer && observedVer !== effectiveVersion) continue
+      if (requestedVersion && !observedVer && installedVersion && requestedVersion !== installedVersion) continue
+      out.set(desc.id, { slot: desc.slot ?? null })
+    }
+    return out
+  }
+
+  function knownNativeIdsForPackage(packageName, opts = {}) {
+    return [...knownNativeMetaMapForPackage(packageName, opts).keys()]
+  }
+
+  function findKnownPackageForNativeId(targetId, { exactOnly = false } = {}) {
+    if (typeof targetId !== 'string' || !targetId) return null
+    const allPkgs = new Set([...knownPackageNatives.keys(), ...Object.keys(pluginStore().knownNatives)])
+    const matchExact = (needle) => {
+      for (const pkg of allPkgs) {
+        if (knownNativeMetaMapForPackage(pkg).has(needle)) return pkg
+      }
+      return null
+    }
+    const exactHit = matchExact(targetId)
+    if (exactHit || exactOnly) return exactHit
+    if (targetId.startsWith('provider:') && !nativePlugins.has(targetId)) {
+      const canonical = targetId.slice('provider:'.length)
+      if (canonical) return matchExact(canonical)
+    }
+    return null
+  }
+
+  function syncKnownNativesToStore(packageNames = null) {
+    const store = pluginStore()
+    const livePkgs = []
+    for (const desc of nativePlugins.values()) {
+      if (desc.packageName) livePkgs.push(desc.packageName)
+    }
+    const pkgs = packageNames
+      ? (Array.isArray(packageNames) ? packageNames : [packageNames])
+      : [...new Set([...knownPackageNatives.keys(), ...Object.keys(store.knownNatives), ...livePkgs])]
+    let dirty = false
+    for (const pkg of pkgs) {
+      if (typeof pkg !== 'string' || !pkg) continue
+      const bundleNow = cachedBundles.get(pkg) ?? null
+      const installedVersion = bundleNow?.version ?? null
+      let inMem = knownPackageNatives.get(pkg)
+      // Authoritatively record live native providers under the installed bundle version only
+      // when they were registered for this version (or pre-listing `null`) and the package
+      // is not pending restart / disabled — never stamping old-version providers onto an
+      // upgraded version during a `restart-required` update.
+      if (installedVersion && !pendingRestartPackages.has(pkg) && bundleNow?.enabled !== false) {
+        for (const desc of nativePlugins.values()) {
+          if (desc.packageName !== pkg) continue
+          const observedVer = liveNativeObservedVersion.get(desc.id) ?? null
+          if (observedVer && observedVer !== installedVersion) continue
+          if (observedVer === null) liveNativeObservedVersion.set(desc.id, installedVersion)
+          if (!inMem) {
+            inMem = new Map()
+            knownPackageNatives.set(pkg, inMem)
+          }
+          let verBucket = inMem.get(installedVersion)
+          if (!verBucket) {
+            verBucket = new Map()
+            inMem.set(installedVersion, verBucket)
+          }
+          verBucket.set(desc.id, { slot: desc.slot ?? null })
+          const starBucket = inMem.get('*')
+          if (starBucket) {
+            starBucket.delete(desc.id)
+            if (starBucket.size === 0) inMem.delete('*')
+          }
+        }
+      }
+      const persistedBuckets = readPersistedNativeBuckets(pkg) ?? new Map()
+      const nextByVersion = {}
+      const allVersions = new Set([...persistedBuckets.keys(), ...(inMem ? inMem.keys() : [])])
+      if (allVersions.size === 0) continue
+      for (const verKey of allVersions) {
+        const merged = {}
+        const pBucket = persistedBuckets.get(verKey)
+        if (pBucket) {
+          for (const [id, meta] of pBucket.entries()) merged[id] = { slot: meta?.slot ?? null }
+        }
+        const mBucket = inMem?.get(verKey)
+        if (mBucket) {
+          for (const [id, meta] of mBucket.entries()) merged[id] = { slot: meta?.slot ?? null }
+        }
+        // Drop migrated live ids from persisted `'*'` once promoted to a concrete version.
+        if (verKey === '*' && installedVersion && nextByVersion[installedVersion]) {
+          for (const id of Object.keys(merged)) {
+            if (own(nextByVersion[installedVersion], id)) delete merged[id]
+          }
+          if (Object.keys(merged).length === 0) continue
+        }
+        nextByVersion[verKey] = merged
+      }
+      if (installedVersion && own(nextByVersion, '*') && own(nextByVersion, installedVersion)) {
+        for (const id of Object.keys(nextByVersion['*'])) {
+          if (own(nextByVersion[installedVersion], id)) delete nextByVersion['*'][id]
+        }
+        if (Object.keys(nextByVersion['*']).length === 0) delete nextByVersion['*']
+      }
+      const nextRecord = { byVersion: nextByVersion }
+      const prevRaw = own(store.knownNatives, pkg)
+      if (JSON.stringify(prevRaw ?? null) !== JSON.stringify(nextRecord)) {
+        store.knownNatives[pkg] = nextRecord
+        dirty = true
+      }
+    }
+    if (dirty) lastSyncSignature = fingerprint(store)
+    return dirty
+  }
+
+  async function flushKnownNativesBeforeDisable(packageName) {
+    const dirty = syncKnownNativesToStore(packageName)
+    if (isReadOnly()) return
+    try {
+      if (dirty) {
+        await rt.save()
+      } else if (pendingKnownNativesSave) {
+        await pendingKnownNativesSave
+      }
+    } catch (saveError) {
+      rt.warn?.('ds-bot: could not persist known native providers for %s before disabling: %s', packageName, saveError?.message ?? saveError)
+    }
+  }
+
   // Resolve what implementation a slot target currently maps to so fast-path reuse only
   // succeeds when the active mount still matches the exact live implementation.
   // The executable-truth version a native provider activation carries: its backing
@@ -1437,8 +1852,9 @@ function oversizedConsentMessage(hashError) {
       // a recomputed fingerprint that no longer matches what was mounted falls through
       // to the full remount path, where the consent gate re-evaluates and blocks.
       const live = await liveFingerprintOfMount(targetId)
-      const drifted = Boolean(live && (live.hashError
-        || (live.fingerprint ?? null) !== (current.securityFingerprint ?? null)))
+      const drifted = Boolean(live && (live.kill
+        || live.hashError
+        || (!live.installationShipped && (live.fingerprint ?? null) !== (current.securityFingerprint ?? null))))
       if (!drifted) {
         rt.reapplyToolMasks?.()
         return
@@ -1743,8 +2159,9 @@ function oversizedConsentMessage(hashError) {
           // remount path where the consent gate re-evaluates instead of silently
           // running unconsented bytes.
           const live = await liveFingerprintOfMount(id)
-          const drifted = Boolean(live && (live.hashError
-            || (live.fingerprint ?? null) !== (existing.securityFingerprint ?? null)))
+          const drifted = Boolean(live && (live.kill
+            || live.hashError
+            || (!live.installationShipped && (live.fingerprint ?? null) !== (existing.securityFingerprint ?? null))))
           if (!drifted) continue
         }
         if (existing) await unmountKey(mountKey)
@@ -1884,7 +2301,8 @@ function oversizedConsentMessage(hashError) {
     const store = pluginStore()
     for (const bundle of cachedBundles.values()) {
       if (!bundle?.name || isSystemBundle(bundle, catalogEntries)) continue
-      if (!isBundleAvailable(bundle)) continue
+      const installationShipped = isInstallationShippedBundle(bundle)
+      if (!isBundleAvailable(bundle) && !(installationShipped && enforcementDisabled.has(bundle.name))) continue
       const keys = consentKeysForBundle(bundle.name, catalogEntries)
       // Resolve each key first and drop any key whose activation target points at a
       // different installed bundle (e.g. a catalog entry whose primary package and
@@ -1908,7 +2326,13 @@ function oversizedConsentMessage(hashError) {
       // If any consent key resolving to THIS bundle already holds an explicit oversized
       // approval, hash the full tree so we verify every file/symlink, enforce hash-only
       // kill-list rules, and detect byte drift anywhere in the tree.
-      const allowOversized = matchedKeys.some(key => Boolean(own(store.consent, key)?.allowOversized))
+      const allowOversized = !installationShipped && resolvedSpecs.some(({ key, spec }) => consentCandidatesForTarget(store, key, {
+        packageName: bundle.name,
+        slot: specSlotOf(key, spec),
+        activationKind: spec.activationKind ?? null,
+        descriptorId: spec.descriptor?.id ?? null,
+        entryKind: spec.entry?.kind ?? null,
+      }).some(c => Boolean(c.record?.allowOversized)))
       // Each consent key is evaluated with the inputs ITS activation path computes —
       // slot and replaces differ per entry, and the fingerprint must match what the
       // gate recorded under that key. Hash cost is bounded: keys of one package share
@@ -1919,7 +2343,7 @@ function oversizedConsentMessage(hashError) {
           const inputs = await targetSecurityInputs(key, spec, { allowOversized })
           if (!inputs || inputs.kind === 'builtin' || inputs.kind === 'invalid') continue
           if (inputs.packageName && inputs.packageName !== bundle.name) continue
-          evaluations.push({ key, inputs })
+          evaluations.push({ key, inputs, spec })
         } catch { /* an unresolvable target contributes no consent coverage */ }
       }
       if (evaluations.length === 0) continue
@@ -1927,21 +2351,33 @@ function oversizedConsentMessage(hashError) {
       const oversizedError = unverifiableError
         ? null
         : (evaluations.map(e => e.inputs.hashError).find(err => isOversizedHashError(err)) ?? null)
-      const evaluated = evaluations.map(({ key, inputs }) => ({
+      const evaluated = evaluations.map(({ key, inputs, spec }) => ({
         key,
         inputs,
-        fingerprint: (unverifiableError || oversizedError) ? null : consentFingerprint(inputs),
-        kill: unverifiableError ? null : killHitForInputs(key, inputs),
+        spec,
+        fingerprint: (installationShipped || unverifiableError || oversizedError) ? null : consentFingerprint(inputs),
+        kill: (!installationShipped && unverifiableError) ? null : killHitForInputs(key, inputs),
       }))
       const killHit = evaluated.map(e => e.kill).find(Boolean) ?? null
-      const states = evaluated.map(({ key, fingerprint: fp }) => ({
-        key,
-        state: fp ? evaluateConsent(own(store.consent, key), fp).state : 'baseline',
-        fingerprint: fp,
-      }))
+      const states = installationShipped
+        ? []
+        : evaluated.map(({ key, inputs, spec, fingerprint: fp }) => ({
+            key,
+            state: fp ? evaluateTargetConsentInputs(consentCandidatesForTarget(store, key, {
+              packageName: bundle.name,
+              slot: inputs?.slot ?? null,
+              activationKind: inputs?.kind ?? null,
+              descriptorId: spec?.descriptor?.id ?? null,
+              entryKind: spec?.entry?.kind ?? null,
+            }), inputs, fp).state : 'baseline',
+            fingerprint: fp,
+          }))
       const consented = states.some(s => s.state === 'granted')
-      const unverifiable = Boolean(unverifiableError)
-      const oversizedUnconsented = Boolean(oversizedError) && !consented
+      const killHashUnverifiable = installationShipped
+        && Boolean(unverifiableError)
+        && evaluated.some(({ key, inputs }) => hasHashKillRuleForTarget(key, inputs))
+      const unverifiable = (!installationShipped && Boolean(unverifiableError)) || (!killHit && killHashUnverifiable)
+      const oversizedUnconsented = !installationShipped && Boolean(oversizedError) && !consented
       const invalid = unverifiable || Boolean(killHit) || oversizedUnconsented || (!consented && states.some(s => s.state === 'required'))
 
       if (invalid) {
@@ -1958,6 +2394,10 @@ function oversizedConsentMessage(hashError) {
                   : 'its content changed since it was approved'
             rt.warn?.('ds-bot: disabling plugin bundle %s in the profile: %s. It will not run at the next startup; approve it again in Settings → Plugins to re-enable.', bundle.name, why)
           }
+          // Persist observed native provider identities before disabling the bundle so
+          // a restart or reinstall still maps provider-only revocations back to this package.
+          // State write failures must never block emergency revocation in the DSH profile.
+          await flushKnownNativesBeforeDisable(bundle.name)
           try {
             const res = await pm.setBundleEnabled(bundle.name, false)
             if (res?.application === 'failed' || res?.application === 'cancelled') {
@@ -1983,33 +2423,59 @@ function oversizedConsentMessage(hashError) {
         continue
       }
 
-      // Bytes are consented (or never consented yet). Clear any prior blocked security
-      // status across non-native keys and consented native keys for this bundle; for
-      // unconsented native keys, clear stale `killed`/`unverifiable` (e.g. after a
-      // lifted revocation) while leaving `consent-required` untouched.
-      const keysToClear = matchedKeys.filter(k => !nativePlugins.has(k) || states.some(s => s.key === k && s.state === 'granted'))
+      // Bytes are consented (or never consented yet, or installation-shipped). Clear any
+      // prior blocked security status across non-native keys and consented/exempt keys for
+      // this bundle; for unconsented native keys, clear stale `killed`/`unverifiable`
+      // (e.g. after a lifted revocation) while leaving `consent-required` untouched.
+      const rememberedNatives = knownNativeMetaMapForPackage(bundle.name, { version: bundle.version ?? null })
+      const rememberedNativeIds = [...rememberedNatives.keys()]
+      const keysToClear = [
+        ...matchedKeys.filter(k => installationShipped || !nativePlugins.has(k) || states.some(s => s.key === k && s.state === 'granted')),
+        ...(installationShipped ? rememberedNativeIds : []),
+      ]
       clearBlockedStatusForKeys(keysToClear)
-      for (const k of matchedKeys) {
-        if (!nativePlugins.has(k) || keysToClear.includes(k)) continue
+      for (const k of [...matchedKeys, ...rememberedNativeIds]) {
+        if ((!nativePlugins.has(k) && !rememberedNatives.has(k)) || keysToClear.includes(k)) continue
         const cur = runtimeStatus.get(`plugin:${k}`)
         if (cur && (cur.status === 'killed' || cur.status === 'unverifiable')) {
           runtimeStatus.delete(`plugin:${k}`)
         }
       }
-      const bareKey = `dsh:${bundle.name}`
-      const bareState = states.find(s => s.key === bareKey)
-      if (bareState?.fingerprint && bareState.state === 'baseline' && !states.some(s => s.state === 'granted' || s.state === 'required')) {
-        recordConsentBaseline(bareKey, bareState.fingerprint, 'baseline')
+      if (!installationShipped) {
+        const bareKey = `dsh:${bundle.name}`
+        const bareState = states.find(s => s.key === bareKey)
+        if (bareState?.fingerprint && bareState.state === 'baseline' && !states.some(s => s.state === 'granted' || s.state === 'required')) {
+          recordConsentBaseline(bareKey, bareState.fingerprint, 'baseline')
+        }
       }
       // Auto-re-enable only what enforcement itself disabled this session, once its
-      // bytes are covered by a valid approval again — and never for a slot-bound bundle
+      // bytes are covered by a valid approval again (or its kill-list revocation was
+      // lifted for an installation-shipped bundle) — and never for a slot-bound bundle
       // the user has since switched away from.
-      if (consented && enforcementDisabled.has(bundle.name) && bundle.enabled === false) {
-        const slotBoundKeys = evaluated
-          .filter(({ key, inputs }) => Boolean(inputs?.slot || findKnownEntry(key, catalogEntries)?.slot || nativePlugins.get(key)?.slot || slotOfTarget(key)))
-          .map(({ key }) => key)
+      if ((consented || installationShipped) && enforcementDisabled.has(bundle.name) && bundle.enabled === false) {
+        const rememberedSlotKeys = [...rememberedNatives.entries()]
+          .filter(([, meta]) => Boolean(meta.slot))
+          .map(([id]) => id)
+        const slotBoundKeys = [
+          ...new Set([
+            ...evaluated
+              .filter(({ key, inputs }) => Boolean(inputs?.slot || findKnownEntry(key, catalogEntries)?.slot || nativePlugins.get(key)?.slot || slotOfTarget(key)))
+              .map(({ key }) => key),
+            ...rememberedSlotKeys,
+          ]),
+        ]
+        const slotMatchesRememberedKey = (key) => {
+          if (slotOfTarget(key) !== null) return true
+          const meta = rememberedNatives.get(key)
+          if (!meta?.slot) return false
+          const alias = `provider:${key}`
+          if (nativePlugins.has(alias) || findKnownEntry(alias, catalogEntries)) return false
+          const exactAliasPkg = findKnownPackageForNativeId(alias, { exactOnly: true })
+          if (exactAliasPkg && exactAliasPkg !== bundle.name) return false
+          return own(store.slots, meta.slot) === alias
+        }
         const slotAllowsAutoEnable = slotBoundKeys.length === 0
-          || slotBoundKeys.some(k => slotOfTarget(k) !== null)
+          || slotBoundKeys.some(slotMatchesRememberedKey)
           || states.some(s => s.state === 'granted' && !slotBoundKeys.includes(s.key))
         if (!slotAllowsAutoEnable) {
           enforcementDisabled.delete(bundle.name)
@@ -2045,12 +2511,16 @@ function oversizedConsentMessage(hashError) {
 
   function packageForTarget(targetId, catalogEntries = peekCatalog().entries) {
     if (!targetId || builtinPlugins.has(targetId)) return null
-    const nativeDesc = nativePlugins.get(targetId)
-      ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
-    if (nativeDesc?.packageName) return nativeDesc.packageName
     const entry = findKnownEntry(targetId, catalogEntries)
       ?? RETIRED_CATALOG_SLOT_BUNDLES.find(e => e.id === targetId)
       ?? null
+    const isLiteralNonDshEntry = Boolean(entry && entry.kind !== 'dsh' && !nativePlugins.has(targetId))
+    const nativeDesc = isLiteralNonDshEntry
+      ? null
+      : (nativePlugins.get(targetId)
+        ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null))
+    if (nativeDesc?.packageName) return nativeDesc.packageName
+    if (isLiteralNonDshEntry) return null
     if (entry?.kind === 'dsh') {
       const bundle = resolveDshBundleForEntry(entry)
       return bundle?.name ?? entry.install?.packageName ?? entry.packageName ?? null
@@ -2059,7 +2529,7 @@ function oversizedConsentMessage(hashError) {
       const rawPkg = targetId.slice('dsh:'.length)
       return cachedBundles.get(rawPkg)?.name ?? rawPkg
     }
-    return null
+    return findKnownPackageForNativeId(targetId)
   }
 
   function isPackageNeededByActiveUse(pkgName, { excludeSlot = null, catalogEntries = peekCatalog().entries } = {}) {
@@ -2122,7 +2592,7 @@ function oversizedConsentMessage(hashError) {
         inactiveSlotWarned.add(pkgName)
         rt.warn?.('ds-bot: disabled inactive slot plugin bundle %s in the profile.', pkgName)
       }
-      let mutatedStore = false
+      let mutatedStore = syncKnownNativesToStore(pkgName)
       // If a bundle-backed native slot provider had no catalog/custom/snapshot/retired record,
       // persist a snapshot under `dsh:<pkgName>` so Browser Plugins keeps its picker entry
       // and Use action both immediately after live disable and across restarts.
@@ -2916,17 +3386,23 @@ function oversizedConsentMessage(hashError) {
       const previousMount = activeMounts.get(`slot:${cleanSlot}`)
       const catalogEntry = findKnownEntry(id)
       if (catalogEntry && !findCustomEntry(id)) savePluginSnapshot(store, catalogEntry)
-      const nativeDescriptor = nativePlugins.get(id)
-        ?? (id.startsWith('provider:') ? nativePlugins.get(id.slice('provider:'.length)) : null)
+      const isLiteralNonDshEntry = Boolean(catalogEntry && catalogEntry.kind !== 'dsh' && !nativePlugins.has(id))
+      const nativeDescriptor = isLiteralNonDshEntry
+        ? null
+        : (nativePlugins.get(id)
+          ?? (id.startsWith('provider:') ? nativePlugins.get(id.slice('provider:'.length)) : null))
+      const knownNativePkg = isLiteralNonDshEntry
+        ? null
+        : (nativeDescriptor?.packageName ?? findKnownPackageForNativeId(id))
       let nextDshPkg = null
       let pmResult = null
-      if ((id.startsWith('dsh:') || catalogEntry?.kind === 'dsh' || nativeDescriptor?.packageName) && pluginManager()) {
+      if ((id.startsWith('dsh:') || catalogEntry?.kind === 'dsh' || knownNativePkg) && pluginManager()) {
         const bundle = catalogEntry
           ? resolveDshBundleForEntry(catalogEntry)
-          : (nativeDescriptor?.packageName
-            ? cachedBundles.get(nativeDescriptor.packageName)
+          : (knownNativePkg
+            ? cachedBundles.get(knownNativePkg)
             : cachedBundles.get(id.slice('dsh:'.length)))
-        nextDshPkg = bundle?.name ?? catalogEntry?.install?.packageName ?? catalogEntry?.packageName ?? nativeDescriptor?.packageName ?? id.slice('dsh:'.length)
+        nextDshPkg = bundle?.name ?? catalogEntry?.install?.packageName ?? catalogEntry?.packageName ?? knownNativePkg ?? id.slice('dsh:'.length)
         if (bundle && !bundle.enabled && typeof pluginManager().setBundleEnabled === 'function') {
           // The full activation gate rules before enablement starts the bundle's code:
           // the kill list first, then consent. A drifted or unverifiable bundle must
@@ -3283,6 +3759,9 @@ function oversizedConsentMessage(hashError) {
         }
         if (gate) recordConsentBaseline(targetId, gate.fingerprint, gate.consentState)
       }
+      if (!enabled) {
+        await flushKnownNativesBeforeDisable(pkgName)
+      }
       const res = await pm.setBundleEnabled(pkgName, Boolean(enabled))
       if (res?.application === 'failed' || res?.application === 'cancelled') {
         throw Object.assign(new Error(res.error?.diagnostic || res.error?.code || 'Could not update plugin state.'), { code: 'bot/refused' })
@@ -3341,6 +3820,11 @@ function oversizedConsentMessage(hashError) {
           if (removalResult?.application === 'failed' || removalResult?.application === 'cancelled') {
             throw Object.assign(new Error(removalResult.error?.diagnostic || removalResult.error?.code || 'Could not remove plugin.'), { code: 'bot/refused' })
           }
+          // Retain knownPackageNatives / store.knownNatives across uninstall so a same-session
+          // or post-restart reinstall of the same package still enforces provider-only revocations
+          // before enabling its code; only clear the session enforcement-disabled marker.
+          syncKnownNativesToStore(pkgName)
+          enforcementDisabled.delete(pkgName)
           if (removalResult?.application === 'restart-required') {
             pendingRestartPackages.set(pkgName, { action: 'remove', reason: removalResult.restartReason ?? 'no-hmr' })
           }
@@ -3424,6 +3908,7 @@ function oversizedConsentMessage(hashError) {
     // the disable itself is a profile mutation whose HMR deactivation is DSH's — a
     // bundle already mid-execution inside this process is not preempted retroactively.
     const wasEnabled = bundle.enabled === true
+    await flushKnownNativesBeforeDisable(bundle.name)
     if (wasEnabled && typeof pm.setBundleEnabled === 'function') {
       const pre = await pm.setBundleEnabled(bundle.name, false)
       if (pre?.application === 'failed' || pre?.application === 'cancelled') {
@@ -3443,12 +3928,20 @@ function oversizedConsentMessage(hashError) {
         try {
           await refreshBundles()
           const restored = cachedBundles.get(bundle.name)
-          const allowOversized = Boolean(own(pluginStore().consent, targetId)?.allowOversized)
-          const inputs = await targetSecurityInputs(targetId, { activationKind: 'dsh', entry, bundle: restored ?? bundle }, { allowOversized })
+          const restoreSpec = { activationKind: 'dsh', entry, bundle: restored ?? bundle }
+          const restoreCandidates = consentCandidatesForTarget(pluginStore(), targetId, {
+            packageName: bundle.name,
+            slot: specSlotOf(targetId, restoreSpec),
+            activationKind: 'dsh',
+            descriptorId: null,
+            entryKind: entry?.kind ?? null,
+          })
+          const allowOversized = restoreCandidates.some(c => Boolean(c.record?.allowOversized))
+          const inputs = await targetSecurityInputs(targetId, restoreSpec, { allowOversized })
           await killListStore.load()
           const killed = inputs && inputs.kind === 'dsh' && !inputs.hashError ? killHitForInputs(targetId, inputs) : null
           const fp = inputs && inputs.kind === 'dsh' && !inputs.hashError ? consentFingerprint(inputs) : null
-          const consentState = fp ? evaluateConsent(own(pluginStore().consent, targetId), fp).state : null
+          const consentState = fp ? evaluateTargetConsentInputs(restoreCandidates, inputs, fp).state : null
           if (fp && !killed && consentState === 'granted') await pm.setBundleEnabled(bundle.name, true)
         } catch (reenableError) {
           rt.warn?.('ds-bot: could not re-enable restored plugin %s: %s', bundle.name, reenableError?.message ?? reenableError)
@@ -3661,6 +4154,30 @@ function oversizedConsentMessage(hashError) {
     if (inputs.kind === 'invalid') {
       throw Object.assign(new Error(inputs.error ?? 'Plugin manifest declares an impossible execution tier.'), { code: 'bot/refused' })
     }
+    if (inputs.installationShipped) {
+      const kill = killHitForInputs(targetId, inputs)
+      if (kill) {
+        if (killListGeneration > lastReconciledKillGen && !stopped && !isReadOnly()) {
+          await reconcileAll()
+        }
+        throw Object.assign(
+          new Error(kill.reason ? `Plugin disabled by the kill list: ${kill.reason}` : 'Plugin disabled by the kill list.'),
+          { code: 'bot/refused' },
+        )
+      }
+      if (inputs.hashError && hasHashKillRuleForTarget(targetId, inputs)) {
+        throw Object.assign(
+          new Error(unverifiableMessage(inputs.hashError, { action: 'approve' })),
+          { code: 'bot/refused' },
+        )
+      }
+      clearBlockedStatusForKeys([
+        targetId,
+        ...(inputs.packageName ? consentKeysForBundle(inputs.packageName, peekCatalog().entries) : []),
+      ])
+      await reconcileAll()
+      return { granted: true, fingerprint: null, view: await buildPluginsView() }
+    }
     if (inputs.hashError) {
       // Consent can never be recorded for escaping symlinks or unreadable trees:
       // approving would bind a fingerprint over an unsafe or unreadable directory.
@@ -3806,6 +4323,32 @@ function oversizedConsentMessage(hashError) {
   function registerNativePlugin(spec) {
     const desc = defineBotPlugin(spec)
     nativePlugins.set(desc.id, desc)
+    if (desc.packageName) {
+      // Key by authoritative installed bundle version only (never self-reported `desc.version`);
+      // pre-listing registrations use `'*'` and are promoted by `syncKnownNativesToStore`.
+      // While a package is pending restart (no-HMR update where old code is still loaded
+      // against a newly installed bundle version), do not stamp dynamic registrations into
+      // the new version bucket or wildcard store.
+      const bundleNow = cachedBundles.get(desc.packageName) ?? null
+      if (pendingRestartPackages.has(desc.packageName)) {
+        liveNativeObservedVersion.set(desc.id, '__pending_restart__')
+      } else {
+        const observedVer = bundleNow?.enabled === false ? null : (bundleNow?.version ?? null)
+        liveNativeObservedVersion.set(desc.id, observedVer)
+        const verKey = knownVersionKey(observedVer)
+        let pkgVersions = knownPackageNatives.get(desc.packageName)
+        if (!pkgVersions) {
+          pkgVersions = new Map()
+          knownPackageNatives.set(desc.packageName, pkgVersions)
+        }
+        let verBucket = pkgVersions.get(verKey)
+        if (!verBucket) {
+          verBucket = new Map()
+          pkgVersions.set(verKey, verBucket)
+        }
+        verBucket.set(desc.id, { slot: desc.slot ?? null })
+      }
+    }
     if (!isReadOnly()) {
       if (desc.slot) {
         const desired = desiredSlotTarget(desc.slot)
@@ -3823,6 +4366,7 @@ function oversizedConsentMessage(hashError) {
     const desc = nativePlugins.get(id)
     if (!desc) return false
     nativePlugins.delete(id)
+    liveNativeObservedVersion.delete(id)
     if (desc.slot) {
       void reconcileSlot(desc.slot)
     } else {
