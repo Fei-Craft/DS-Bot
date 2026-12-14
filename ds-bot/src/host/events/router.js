@@ -1824,7 +1824,10 @@ export function createEventRouter(rt, eventLedger, {
     const privateBotIds = Object.values(rt.state?.bots ?? {})
       .filter(b => b?.private === true && b.id)
       .map(b => b.id)
-    const orphans = eventLedger.findOrphanedEvents?.({ privateBotIds, nowMs }) ?? []
+    const orphans = eventLedger.findOrphanedEventsAsync
+      ? await eventLedger.findOrphanedEventsAsync({ privateBotIds, nowMs })
+      : (eventLedger.findOrphanedEvents?.({ privateBotIds, nowMs }) ?? [])
+    if (!isTokenValid(activeToken)) return { recovered, pruned }
     for (const ev of orphans) {
       if (!isTokenValid(activeToken)) break
       if (pendingDeliveries.some(p => p.eventId === ev.id)) continue

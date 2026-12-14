@@ -260,6 +260,40 @@ export function createEventLedger(rt) {
     return false
   }
 
+  async function findOrphanedEventsAsync({ privateBotIds = [], nowMs = Date.now(), limit = 200 } = {}) {
+    if (typeof rt.ledger?.openAsync !== 'function') {
+      return findOrphanedEvents({ privateBotIds, nowMs, limit })
+    }
+    const books = [...booksToScan({ nowMs })]
+    for (const bid of privateBotIds) {
+      if (bid) books.push(...booksToScan({ privateBotId: bid, nowMs }))
+    }
+    const seenBooks = new Set()
+    const eventsById = new Map()
+    const decidedEventIds = new Set()
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      const entry = await rt.ledger.openAsync(book)
+      for (const rec of entry?.records ?? []) {
+        if (!rec || typeof rec !== 'object') continue
+        if (rec.recordKind === 'event' && rec.id) {
+          eventsById.set(rec.id, rec)
+        } else if (rec.recordKind === 'decision' && rec.eventId) {
+          decidedEventIds.add(rec.eventId)
+        }
+      }
+    }
+    const orphans = []
+    for (const ev of eventsById.values()) {
+      if (ev.dryRun === true || ev.auditOnly === true || ev.eventType === 'events.probe_paused') continue
+      if (decidedEventIds.has(ev.id)) continue
+      orphans.push(ev)
+    }
+    orphans.sort((a, b) => (a.createdAt ?? a.time ?? 0) - (b.createdAt ?? b.time ?? 0))
+    return orphans.slice(0, limit)
+  }
+
   function findOrphanedEvents({ privateBotIds = [], nowMs = Date.now(), limit = 200 } = {}) {
     const books = [...booksToScan({ nowMs })]
     for (const bid of privateBotIds) {
@@ -392,6 +426,7 @@ export function createEventLedger(rt) {
     hasTerminalDecision,
     eventHasAnyDecision,
     findOrphanedEvents,
+    findOrphanedEventsAsync,
     resetCaches,
     listEvents,
     readEvent,
