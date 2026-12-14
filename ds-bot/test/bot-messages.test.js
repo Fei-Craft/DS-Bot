@@ -441,6 +441,19 @@ test('stop_bot belongs to a Main Bot', async (t) => {
   await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'a'), { message: 'Writer is not running right now, so there is nothing to stop. Use delegate_work to assign work.' })
 })
 
+test('delete_bot removes a Bot and takes it out of every group, Main Bot only', async (t) => {
+  const { rt, tool, stop } = await start(team({ group: true }))
+  t.after(stop)
+
+  assert.match(await tool('delete_bot', { bot: 'Writer' }, 'b'), /^Only a Main Bot can delete Bots\./)
+  assert.match(await tool('delete_bot', { bot: 'Nobody' }, 'a'), /^No Bot named Nobody\. Team: Chief, Writer$/)
+  assert.match(await tool('delete_bot', { bot: 'Chief' }, 'a'), /^Could not delete the Bot: A Main Bot cannot be deleted/)
+  const out = await tool('delete_bot', { bot: 'Writer' }, 'a')
+  assert.match(out, /^Deleted Writer\. Its open work was stopped and its memory and history are archived\.$/)
+  assert.equal(rt.findBot('Writer'), undefined)
+  assert.equal(rt.state.rooms.r1.members.includes('b'), false)
+})
+
 function turnsHost() {
   let listener
   const delivered = []
