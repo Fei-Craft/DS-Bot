@@ -1781,6 +1781,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const quotaEpoch = typeof this.deps.quotaEpochOf === 'function' ? this.deps.quotaEpochOf(effectiveRoute) : undefined
     let claimedLive
     let live
+    let releaseReader
     let yieldedFromDrain = false
     const consumedPending = new Map()
     const releaseClaim = () => {
@@ -1788,6 +1789,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         claimedLive.activeStreams = Math.max(0, claimedLive.activeStreams - 1)
         claimedLive = undefined
       }
+      // The reader slot goes with the claim: every retry path releases the claim before it
+      // re-enters stream(), and that call has to be able to take the slot again.
+      releaseReader?.()
+      releaseReader = undefined
     }
     try {
     live = await this.liveFor(effectiveOptions, undefined, {
@@ -1797,6 +1802,16 @@ export class LocalAgentAdapter extends LlmAdapter {
         claimedLive = target
       },
     })
+    // Take the session's reader slot before this request's prompt is sent: a second ordinary
+    // request queued here cannot start a turn underneath the drain that owns the queue.
+    releaseReader = await this.acquireReader(live, {
+      interrupt: (effectiveOptions.messages ?? []).some(message => message.role === 'user' && message.source?.kind === 'user'),
+      signal: options.signal,
+    })
+    if (options.signal?.aborted) {
+      releaseClaim()
+      return
+    }
     const hadWarmEngineSession = live.engineSession !== undefined
 
     // What the request carries past the last handed message. When the marker is
@@ -3367,6 +3382,64 @@ export class LocalAgentAdapter extends LlmAdapter {
     return { event, drop: () => { const at = live.waiters.indexOf(resolver); if (at !== -1) live.waiters.splice(at, 1) } }
   }
 
+  // One reader per live session. The CLI has a single event queue (`live.events`/`live.waiters`),
+  // so two drains would each take part of one turn's output and the turn's text would be split
+  // between two messages (#3924). A second ordinary request waits in an explicit FIFO here,
+  // before its prompt is sent; it is never dropped. A request that carries a user message is a
+  // turn of its own — or a mid-turn steer — so it takes the slot at once and keeps interrupting.
+  // An explicit queue, not a promise chain: a chain built from each waiter's own release promise
+  // can leave two waiters waiting on each other.
+  async acquireReader(live, { interrupt = false, signal } = {}) {
+    const queue = live.readerQueue ?? (live.readerQueue = [])
+    const nextHolder = () => {
+      for (;;) {
+        const next = queue.shift()
+        if (next === undefined) {
+          live.readerHolder = undefined
+          return
+        }
+        if (next.gone) continue
+        next.gone = true
+        live.readerHolder = next.release
+        next.grant()
+        return
+      }
+    }
+    const makeSlot = () => {
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        // A slot a steer took over hands nothing on: the steer's own release does.
+        if (live.readerHolder === release) nextHolder()
+      }
+      return release
+    }
+    // A request already cancelled never takes the slot and never waits.
+    if (signal?.aborted) return () => {}
+    if (interrupt || live.readerHolder === undefined) {
+      const release = makeSlot()
+      live.readerHolder = release
+      return release
+    }
+    return await new Promise((resolve) => {
+      const entry = { gone: false, release: makeSlot(), grant: undefined }
+      const onAbort = () => {
+        if (entry.gone) return
+        entry.gone = true
+        const at = queue.indexOf(entry)
+        if (at !== -1) queue.splice(at, 1)
+        // The request is gone: its caller gets a slot nobody holds, so it can bail out.
+        resolve(() => {})
+      }
+      entry.grant = () => {
+        signal?.removeEventListener?.('abort', onAbort)
+        resolve(entry.release)
+      }
+      signal?.addEventListener?.('abort', onAbort, { once: true })
+      queue.push(entry)
+    })
+  }
   // Reads a request's events to its end. Text is the answer; a tool call the CLI
   // tries is refused and a permission it asks for denied. A compaction ends when the
   // CLI says it condensed, which may come after the prompt itself ended.

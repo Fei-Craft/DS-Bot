@@ -156,6 +156,97 @@ async function collect(stream) {
 
 const options = (sessionId, messages, extra = {}) => ({ provider: 'local-acp-fake', model: 'default', sessionId, messages, tools: [{ name: 'message_bot' }], signal: AbortSignal.timeout(60_000), ...extra })
 
+// The CLI has one event queue per live session, so two concurrent streams must not both read it:
+// the second waits for the running turn to end instead of stealing its chunks (#3924).
+test('two concurrent streams on one session do not split the turn (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  const controller = new AbortController()
+  t.after(() => { controller.abort() })
+  const seen = { first: '', second: '' }
+  const run = async (key, messages) => {
+    try {
+      for await (const chunk of adapter.stream(options('s1', messages, { signal: controller.signal }))) {
+        if (chunk.type === 'text-delta') seen[key] += chunk.text
+      }
+    } catch { /* the test aborts the turns */ }
+  }
+  const first = run('first', [user('m-first', 'hang one')])
+  for (let attempt = 0; attempt < 400 && adapter.live.get('s1')?.waiters.length !== 1; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(adapter.live.get('s1')?.waiters.length, 1, 'the first turn is reading the queue')
+  // The host's own progress/summary request carries no user message, so it queues.
+  const second = run('second', [system('s-b', 'summarise the running turn')])
+  await flushPump()
+  const live = adapter.live.get('s1')
+  for (const text of ['alpha-1', 'alpha-2', 'alpha-3', 'alpha-4']) {
+    live.push({ type: 'text', text })
+    await flushPump()
+  }
+  assert.equal(seen.second, '', `the queued stream must not read the running turn's events (saw ${seen.second})`)
+  assert.equal(seen.first, 'alpha-1alpha-2alpha-3alpha-4')
+  controller.abort()
+  await Promise.allSettled([first, second])
+})
+// The other half of #3924: the slot must not turn a steer into a queued request. A request that
+// carries a user message takes the slot at once; an ordinary one waits for the running reader.
+test('the reader slot queues ordinary requests but lets a user turn through (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = { readerTail: undefined }
+  const releaseFirst = await adapter.acquireReader(live)
+  let ordinary = 'waiting'
+  const queued = adapter.acquireReader(live).then(() => { ordinary = 'granted' })
+  await flushPump()
+  assert.equal(ordinary, 'waiting', 'an ordinary request waits for the running reader')
+  let interrupting = 'waiting'
+  let releaseSteer
+  const immediate = adapter.acquireReader(live, { interrupt: true }).then((release) => { releaseSteer = release; interrupting = 'granted' })
+  await flushPump()
+  assert.equal(interrupting, 'granted', 'a request carrying a user message takes the slot at once')
+  // The queued request must not slip in under the steer: it waits for the new holder.
+  assert.equal(ordinary, 'waiting', 'the queued request keeps waiting behind the steer')
+  releaseFirst()
+  await flushPump()
+  assert.equal(ordinary, 'waiting', 'the released older holder does not hand the slot to the queue')
+  await immediate
+  releaseSteer()
+  await queued
+  assert.equal(ordinary, 'granted', 'the queued request proceeds once the slot is free again')
+})
+// The slot must be a queue, not a promise chain: two requests arriving in the same tick both have
+// to get through, one after the other (#3924).
+test('two requests in the same tick both get the reader slot (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = {}
+  const releaseFirst = await adapter.acquireReader(live)
+  const order = []
+  const first = adapter.acquireReader(live).then((release) => { order.push('first'); return release })
+  const second = adapter.acquireReader(live).then((release) => { order.push('second'); return release })
+  releaseFirst()
+  const gotFirst = await Promise.race([first, delay(1_000).then(() => undefined)])
+  assert.ok(gotFirst !== undefined, 'the first waiter is granted')
+  gotFirst()
+  const gotSecond = await Promise.race([second, delay(1_000).then(() => undefined)])
+  assert.ok(gotSecond !== undefined, 'the second waiter follows instead of waiting forever')
+  gotSecond()
+  assert.deepEqual(order, ['first', 'second'])
+})
+
+test('a cancelled request leaves the reader queue (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = {}
+  const releaseFirst = await adapter.acquireReader(live)
+  const controller = new AbortController()
+  const cancelled = adapter.acquireReader(live, { signal: controller.signal })
+  const later = adapter.acquireReader(live)
+  controller.abort()
+  const gone = await Promise.race([cancelled, delay(1_000).then(() => undefined)])
+  assert.ok(gone !== undefined, 'a cancelled request stops waiting at once')
+  releaseFirst()
+  const next = await Promise.race([later, delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'the cancelled request does not hold the slot')
+  next()
+})
 test('session-title and compaction stay deterministic, no CLI is started', async () => {
   const adapter = makeAdapter()
   const title = await collect(adapter.stream(options('s1', [user('m1', 'Please review the auth changes')], { purpose: 'session-title' })))
