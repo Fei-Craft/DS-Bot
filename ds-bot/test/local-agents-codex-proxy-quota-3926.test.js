@@ -312,3 +312,33 @@ test('#3926 a live ChatGPT rate-limit push does not cool a proxy route', async t
   assert.equal(second.failure, undefined, `a live push must not cool the proxy route: ${second.failure?.code}`)
   assert.equal(host.turnCount(), 2)
 })
+
+test('#3926 every settings view hides a stale ChatGPT meter once the route is a proxy', async t => {
+  const resetsAt = Math.floor(Date.now() / 1000) + 3 * 60 * 60
+  const host = await setupHost(t, {
+    // Starts as the official route and earns both a reading and a cooldown.
+    turns: [{ error: 'HTTP 429 Too Many Requests: Usage limit exceeded; resets in 20m' }],
+    limits: { usedPercent: 100, windowDurationMins: 300, resetsAt },
+  })
+  await host.rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true }).catch(() => undefined)
+  await runTurn(host.llm, { sessionId: 's-views', text: 'first' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  // Point the same CODEX_HOME at a proxy, before any turn runs.
+  writeFileSync(join(host.codexHome, 'config.toml'), PROXY_CONFIG)
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  const detected = await host.rt.localAgentsEndpoint('local-agents', {})
+  const entry = detected.detected.find(item => item.route === 'local-codex-cli')
+  assert.ok(entry !== undefined, 'the route is still listed')
+  assert.equal(entry.quota, null, 'the settings page draws no ChatGPT meter for a proxy route')
+  assert.equal(entry.cooldown, null, 'and shows no cooldown')
+
+  const cached = await host.rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: ['local-codex-cli'] })
+  assert.equal(cached.quotas['local-codex-cli'], null, 'a cached quota lookup stays empty too')
+
+  const refreshed = await host.rt.localAgentsEndpoint('local-agent-refresh', {})
+  const refreshedEntry = refreshed.detected.find(item => item.route === 'local-codex-cli')
+  assert.equal(refreshedEntry?.quota, null, 'a refresh does not bring the stale meter back')
+  assert.equal(refreshedEntry?.cooldown, null)
+})

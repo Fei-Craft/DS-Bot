@@ -420,7 +420,9 @@ export function install(rt, {
     }
   }
   const peekQuotaFor = route => (isCustomProxyCodexRoute(route) ? null : quotaProbes.peek(route))
-  const cooldownStatusFor = route => quotaFailover.statusOf(route, { quotaView: peekQuotaFor(route) })
+  const cooldownStatusFor = route => (isCustomProxyCodexRoute(route)
+    ? null
+    : quotaFailover.statusOf(route, { quotaView: peekQuotaFor(route) }))
 
   const onQuotaUpdate = (route, payload) => {
     if (disposed || typeof route !== 'string' || route === '') return
@@ -465,7 +467,7 @@ export function install(rt, {
         candidates,
         hasRouteGate: candidate => adapter.hasRouteGate(candidate),
         signInState: signInStateOf,
-        peekQuota: candidate => (isCustomProxyCodexRoute(candidate) ? null : quotaProbes.peek(candidate)),
+        peekQuota: candidate => peekQuotaFor(candidate),
       })
     },
     onQuotaExhausted: (route, { error } = {}) => {
@@ -473,7 +475,7 @@ export function install(rt, {
       // The route's own provider reported it; that is the caller's answer to carry, not a
       // reason to cool a route whose quota we cannot read.
       if (isCustomProxyCodexRoute(route)) return
-      quotaFailover.markExhausted(route, { error, quotaView: quotaProbes.peek(route) })
+      quotaFailover.markExhausted(route, { error, quotaView: peekQuotaFor(route) })
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
     },
@@ -509,7 +511,7 @@ export function install(rt, {
       const candidates = sameEngineCandidates(requestedRoute)
       let earliestResetAt = null
       for (const candidate of candidates) {
-        const active = quotaFailover.cooldownOf(candidate, { quotaView: quotaProbes.peek(candidate) })
+        const active = quotaFailover.cooldownOf(candidate, { quotaView: peekQuotaFor(candidate) })
         if (active?.cooldownUntil !== undefined && active.cooldownUntil !== null) {
           if (earliestResetAt === null || active.cooldownUntil < earliestResetAt) earliestResetAt = active.cooldownUntil
         }
@@ -823,7 +825,7 @@ export function install(rt, {
   // The Settings page's endpoints.
 
   const detected = () => [...found.values()].filter(entry => registeredRoutes.has(entry.route)).map(entry => {
-    const quota = quotaProbes.peek(entry.route)
+    const quota = peekQuotaFor(entry.route)
     return {
       route: entry.route, name: entry.name, path: entry.path, version: entry.version ?? null, signIn: entry.signIn,
       signedIn: entry.signedIn ?? null, supportsProfiles: supportsProfiles(entry.route),
@@ -841,7 +843,7 @@ export function install(rt, {
     const spec = engineSpecOf(route, [], store().profiles, { home: rt.home })
     const pState = profileProbes.get(route)
     const available = Boolean(baseFound && registeredRoutes.has(route))
-    const quota = quotaProbes.peek(route)
+    const quota = peekQuotaFor(route)
     return {
       id: profile.id,
       baseRoute: profile.baseRoute,
@@ -857,7 +859,7 @@ export function install(rt, {
       signIn: signInFor(spec, baseFound?.path),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
       supportsQuota: available && supportsQuota(spec?.quota, baseFound?.version),
-      quota: isCustomProxyCodexRoute(route) ? null : quota,
+      quota,
       cooldown: cooldownStatusFor(route),
     }
   }
@@ -1010,14 +1012,14 @@ export function install(rt, {
         for (const agent of list.detected) {
           quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false })
           if (agent.signedIn === true) quotaFailover.clear(agent.route)
-          agent.quota = quotaProbes.peek(agent.route)
-          agent.cooldown = quotaFailover.statusOf(agent.route, { quotaView: agent.quota })
+          agent.quota = peekQuotaFor(agent.route)
+          agent.cooldown = cooldownStatusFor(agent.route)
         }
         for (const profile of list.profiles) {
           quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false })
           if (profile.signedIn === true) quotaFailover.clear(profile.route)
-          profile.quota = quotaProbes.peek(profile.route)
-          profile.cooldown = quotaFailover.statusOf(profile.route, { quotaView: profile.quota })
+          profile.quota = peekQuotaFor(profile.route)
+          profile.cooldown = cooldownStatusFor(profile.route)
         }
         return list
       }
@@ -1036,7 +1038,7 @@ export function install(rt, {
           const routes = Array.isArray(body?.routes)
             ? [...new Set(body.routes.filter(route => typeof route === 'string' && route !== ''))]
             : quotaEligibleRoutes()
-          return { quotas: Object.fromEntries(routes.map(route => [route, quotaProbes.peek(route)])) }
+          return { quotas: Object.fromEntries(routes.map(route => [route, peekQuotaFor(route)])) }
         }
         await scan()
         await Promise.all([probeVersions(), probeSignIns()])
