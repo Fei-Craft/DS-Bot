@@ -540,6 +540,121 @@ test('two takeovers in one tick never read the queue at once (#3924)', async (t)
   await Promise.allSettled([first, second, third])
 })
 
+// A skill catalog is DSH-only: the adapter filters it out of everything it sends to a CLI, so a
+// request that carries nothing else has nothing to hand over and must not hold the slot (#3924).
+test('a DSH-only context message does not keep a request waiting (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const catalog = { id: 'c-skill', role: 'user', content: [{ type: 'text', text: 'skill catalog' }], source: { kind: 'skill-catalog' } }
+  const idle = await Promise.race([
+    collect(adapter.stream(options('s1', [user('m-first', 'hang one'), catalog]))),
+    delay(1_000).then(() => 'waiting'),
+  ])
+  assert.notEqual(idle, 'waiting', 'nothing goes to the CLI, so the request does not queue')
+  assert.equal(idle.finish?.kind, 'stop')
+  assert.equal(live.readerQueue?.length ?? 0, 0, 'the DSH-only message parks no reader')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first])
+})
+
+// A replacement can die too. The request must follow every dead live instead of parking on the
+// first one (#3924).
+test('a request that keeps meeting dead lives reconnects until one is alive (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const firstController = new AbortController()
+  t.after(() => firstController.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')], { signal: firstController.signal })))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parkedController = new AbortController()
+  t.after(() => parkedController.abort())
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-late', 'the clock moved on'),
+  ], { signal: parkedController.signal }))).catch(error => error)
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the request waits for the slot')
+  const make = dead => ({
+    handed: undefined, queue: [], pending: new Map(), pendingContext: [], state: 'running',
+    activeStreams: 0, spec: { kind: 'acp', name: 'Fake ACP' }, readerHolder: undefined, readerQueue: undefined, dead,
+  })
+  const seen = []
+  adapter.liveFor = async () => {
+    const next = make(seen.length < 2)
+    seen.push(next)
+    return next
+  }
+  adapter.ensureMcp = async () => undefined
+  adapter.openEngineSession = async () => { throw new Error('the request reached the engine open') }
+  live.dead = true
+  live.readerHolder.release()
+  const outcome = await parked
+  assert.equal(seen.length, 3, 'the request followed both dead lives and the live one')
+  assert.match(String(outcome?.message ?? ''), /reached the engine open/, 'it proceeded on the live replacement')
+  firstController.abort()
+  await Promise.allSettled([first])
+})
+
+// A slot a takeover ended must not hand the queue to a waiter behind the preemptor's back: that
+// would run two drains on one queue (#3924).
+test('a preempted slot never dispatches the queue on release (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = {}
+  const first = await adapter.acquireReader(live)
+  let granted = false
+  const waiting = adapter.acquireReader(live).then((slot) => { granted = true; return slot })
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request waits')
+  const takeover = adapter.acquireReader(live, { interrupt: true })
+  await flushPump()
+  // The old drain leaves in its `finally` while the takeover is still waiting for it.
+  first.release()
+  await flushPump()
+  const held = await takeover
+  assert.equal(granted, false, 'the preempted slot does not dispatch the waiter')
+  held.release()
+  const next = await Promise.race([waiting, delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'the waiter proceeds once the takeover lets go')
+  next.release()
+})
+
+// The orphan-turn cleanup only belongs to the request that still owns the slot; another request
+// may have taken the session over in the meantime (#3924).
+test('a superseded preemptor does not stop the turn another request owns (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  assert.equal(live.state, 'running')
+  const acquire = adapter.acquireReader.bind(adapter)
+  adapter.acquireReader = async (target, opts = {}) => {
+    const granted = await acquire(target, opts)
+    if (opts.interrupt === true) {
+      // Another takeover installs itself right after this one, then this request is cancelled before
+      // it can send anything: the slot it holds is no longer the reader that owns the session.
+      target.readerHolder = { stopped: false, released: true, release() {}, stop() {} }
+      controller.abort()
+    }
+    return granted
+  }
+  const second = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    user('m-second', 'two'),
+  ], { signal: controller.signal }))).catch(() => undefined)
+  await Promise.allSettled([second])
+  await flushPump()
+  assert.equal(live.state, 'running', 'the turn belongs to the request that took the session over')
+  await adapter.closeLive(live)
+  await Promise.allSettled([first])
+})
+
 // A takeover that fails after it took the gate must hand the gate back, or every later takeover on
 // that session waits behind a gate nobody will ever release.
 test('a takeover that fails while holding the gate releases it (#3924)', async () => {

@@ -54,6 +54,8 @@ const ACTIVE_TOOL_CLOSE_MS = 60 * 60_000
 const CALL_BATCH_WINDOW_MS = 8
 // How long a taking-over reader waits for the current one to leave the queue before it goes on.
 const READER_TAKEOVER_WAIT_MS = 15_000
+// How many dead lives a request may follow before it gives up instead of parking on one.
+const READER_RECONNECT_ATTEMPTS = 3
 // A promise that never settles, for the races that only some callers take part in.
 const NEVER = new Promise(() => {})
 const MEMORY_CONTEXT_KINDS = new Set([OWN_MEMORY_SOURCE, GROUP_MEMORY_SOURCE, MEMORY_UPDATE_SOURCE, MEMORY_RECALL_SOURCE])
@@ -1807,6 +1809,15 @@ export class LocalAgentAdapter extends LlmAdapter {
     let yieldedFromDrain = false
     const consumedPending = new Map()
     const releaseClaim = () => {
+      // The turn this request interrupted belongs to whoever holds the slot now. Clean it up only
+      // while we still own the slot, and before it is handed on: a request that already took the
+      // session over owns that turn (#3924).
+      if (slot?.preempted === true && slot.sent !== true && live !== undefined && live.dead !== true
+        && live.readerHolder === slot) {
+        this.stopTurn(live, 'another request took this session')
+        live.autoRefused = []
+        live.textAfterAutoRefusal = false
+      }
       if (claimedLive !== undefined) {
         claimedLive.activeStreams = Math.max(0, claimedLive.activeStreams - 1)
         claimedLive = undefined
@@ -1828,7 +1839,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // request, so scanning all of it calls every later tool continuation, approval step and
     // bot-triggered turn a steer, and those then bypass the reader slot entirely (#3924).
     const preMessages = effectiveOptions.messages ?? []
-    const pre = this.deltaOf(live, preMessages)
+    let pre = this.deltaOf(live, preMessages, keepCliMessage)
     let steerInput = this.steers(live, pre)
     // A re-send of exactly what was already handed has nothing to wait for: holding the reader slot
     // would block the request that does have work until this one times out (#3924). Only an empty
@@ -1848,8 +1859,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       return
     }
     // Waiting for the slot can outlive this live: a reconnect, a quota switch or closeSession may
-    // have replaced it meanwhile. Take the slot on the instance that is live now.
-    if (live.dead) {
+    // have replaced it meanwhile. Take the slot on the instance that is live now — and keep going if
+    // the replacement died too, so the request never parks on a dead instance (#3924).
+    for (let attempt = 0; live.dead; attempt += 1) {
+      if (attempt >= READER_RECONNECT_ATTEMPTS) {
+        throw new LlmError('the local agent session kept dying while this request waited', 'LOCAL_AGENT_EXIT')
+      }
       releaseClaim()
       live = await this.liveFor(effectiveOptions, undefined, {
         checkTools: true,
@@ -1859,8 +1874,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         },
       })
       // The live this request queued against is gone: the replacement decides again whether this
-      // is a steer, instead of taking over on the dead session's state (#3924).
-      steerInput = this.steers(live, this.deltaOf(live, preMessages))
+      // is a steer, and the cursor basis moves with it (#3924).
+      pre = this.deltaOf(live, preMessages, keepCliMessage)
+      steerInput = this.steers(live, pre)
       slot = await this.acquireReader(live, { interrupt: steerInput, signal: options.signal })
       releaseReader = () => slot.release()
       if (slot.cancelled || options.signal?.aborted) {
@@ -1871,7 +1887,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // A waiter can be woken after a newer turn already handed messages past its own snapshot: the
     // conversation moved on while it queued. Replaying its history would re-send old turns and move
     // the handed cursor back, so that turn supersedes it — it ends silently, not as an abort (#3924).
-    const afterWait = this.deltaOf(live, preMessages)
+    const afterWait = this.deltaOf(live, preMessages, keepCliMessage)
     if (pre.at !== -1 && afterWait.handed !== undefined && afterWait.at === -1) {
       releaseClaim()
       yield { type: 'finish', reason: { kind: 'stop' } }
@@ -2390,11 +2406,6 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       throw error
     } finally {
-      // A preemptor that gave up before sending anything leaves the turn it interrupted with no
-      // reader at all: stop it here, or the CLI keeps running a turn nobody will ever read (#3924).
-      if (slot?.preempted === true && slot.sent !== true && live !== undefined && live.dead !== true) {
-        this.stopTurn(live, 'another request took this session')
-      }
       releaseClaim()
     }
   }
@@ -3486,11 +3497,14 @@ export class LocalAgentAdapter extends LlmAdapter {
   // What a request carries past the last message the CLI was handed, measured against one live.
   // DSH hands the whole history on every request, so the cursor — not the message count — decides
   // what is new (#3924).
-  deltaOf(live, messages) {
+  deltaOf(live, messages, keep) {
     const queued = live.queue.at(-1)?.delivery
     const handed = queued?.id ?? live.handed
     const at = handed === undefined ? -1 : messages.findIndex(message => message.id === handed)
-    return { handed, at, delta: at === -1 ? [] : messages.slice(at + 1) }
+    const delta = at === -1 ? [] : messages.slice(at + 1)
+    // The cursor is resolved on the full history, but the delta has to match what actually goes to
+    // the CLI: a DSH-only context message is never sent, so it cannot make a request a steer (#3924).
+    return { handed, at, delta: keep === undefined ? delta : delta.filter(keep) }
   }
 
   // A person steering, not the host settling a card: an approval answer and a tool result are the
@@ -3509,25 +3523,46 @@ export class LocalAgentAdapter extends LlmAdapter {
   // A per-live latch for takeovers, held from "stop the current reader" until the preemptor has
   // entered sendInput/drain. Without it two preemptors in one tick both stop the holder, both wait
   // and then both install themselves, leaving two drains on one queue (#3924).
-  async takeReaderGate(live) {
+  async takeReaderGate(live, signal) {
     const prior = live.readerGate
     let done
     const mine = new Promise((resolve) => { done = resolve })
-    live.readerGate = prior === undefined ? mine : prior.then(() => mine)
-    if (prior !== undefined) {
+    // Replace by reference: a later takeover waits for the gate that is current now, not for a
+    // chain of every takeover that ever timed out (#3924).
+    live.readerGate = mine
+    if (prior !== undefined && prior !== mine) {
       // Bounded like the reader takeover below: a preemptor that died holding the gate must not
       // park every later takeover on this session forever. Proceeding is the safer recovery —
       // failing a real turn because another request broke is worse than a rare overlap, which
       // the holder-stop wait below still serializes.
-      const released = await Promise.race([
-        prior.then(() => true),
-        new Promise((resolve) => { const timer = setTimeout(() => resolve(false), READER_TAKEOVER_WAIT_MS); timer.unref?.() }),
-      ])
-      if (!released) {
+      const released = await this.waitForTakeover(prior, signal)
+      if (!released && signal?.aborted !== true) {
         this.deps.rt?.warn?.('local-agents: a %s takeover held the reader gate for %dms; taking it anyway', live.spec?.name ?? 'local agent', READER_TAKEOVER_WAIT_MS)
       }
     }
     return done
+  }
+
+  // Bounded wait for another takeover step. The timer is always cleared and the wait ends early
+  // when the request is cancelled, so a dead preemptor cannot park the queue (#3924).
+  async waitForTakeover(promise, signal) {
+    let timer
+    let onAbort
+    try {
+      return await Promise.race([
+        promise.then(() => true),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), READER_TAKEOVER_WAIT_MS)
+          if (signal !== undefined) {
+            onAbort = () => resolve(false)
+            signal.addEventListener?.('abort', onAbort, { once: true })
+          }
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+      if (onAbort !== undefined) signal.removeEventListener?.('abort', onAbort)
+    }
   }
 
   // One reader per live session. The CLI has a single event queue (`live.events`/`live.waiters`),
@@ -3559,6 +3594,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         stopped: false,
         // This request interrupted a reader that was holding the slot.
         preempted: false,
+        // A takeover ended this slot: its release must not hand the queue on behind the preemptor.
+        takenOver: false,
         stopSignal,
         exited,
         // Frees the takeover gate: the request has entered sendInput/drain, or it gave up.
@@ -3581,7 +3618,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           released = true
           slot.takeoverDone()
           exitResolve()
-          if (live.readerHolder === slot) nextHolder()
+          // A slot a takeover ended must not dispatch the queue: the preemptor installs itself as
+          // the holder, and dispatching here would run two drains in the same microtask (#3924).
+          if (slot.takenOver !== true && live.readerHolder === slot) nextHolder()
         },
       }
       return slot
@@ -3606,7 +3645,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (interrupt) {
       // One takeover at a time: the gate stays held until this request has entered sendInput/drain,
       // so a second preemptor cannot install itself inside that window (#3924).
-      const releaseGate = await this.takeReaderGate(live)
+      const releaseGate = await this.takeReaderGate(live, signal)
+      if (signal?.aborted) {
+        releaseGate()
+        return cancelledSlot()
+      }
       try {
         const previous = live.readerHolder
         if (previous === undefined) {
@@ -3618,13 +3661,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         // One drain owns the queue at a time. Ending the holder is not enough: until it has left
         // `live.next()` the two readers keep alternating on the same queue, which is #3924 all
         // over again. Bounded, so a drain stuck on a dead CLI cannot park every later request.
+        previous.takenOver = true
         previous.stop()
-        const left = await Promise.race([
-          previous.exited.then(() => true),
-          new Promise((resolve) => { const timer = setTimeout(() => resolve(false), READER_TAKEOVER_WAIT_MS); timer.unref?.() }),
-        ])
-        if (!left) {
+        const left = await this.waitForTakeover(previous.exited, signal)
+        if (!left && signal?.aborted !== true) {
           this.deps.rt?.warn?.('local-agents: a %s reader did not leave the queue within %dms; taking the slot anyway', live.spec?.name ?? 'local agent', READER_TAKEOVER_WAIT_MS)
+        }
+        if (signal?.aborted) {
+          releaseGate()
+          return cancelledSlot()
         }
         const slot = makeSlot(releaseGate)
         slot.preempted = true
@@ -3632,8 +3677,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         return slot
       } catch (error) {
         // A takeover that never installed a slot must not keep the gate: every later takeover on
-        // this session would wait behind it (#3924).
+        // this session would wait behind it (#3924). If it already ended the holder, hand the queue
+        // on, or the stale stopped holder parks every later reader.
         releaseGate()
+        if (live.readerHolder?.stopped === true) nextHolder()
         throw error
       }
     }
