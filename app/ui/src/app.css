@@ -145,7 +145,7 @@ body[data-ds-dark-theme] .dsb-quote-pill{background:color-mix(in srgb,var(--bt-a
 .dsb-quote-note:hover{background:var(--bt-hover)}
 .dsb-quote-note:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-quote-note-input{flex:1 1 0;min-width:0;min-height:26px;max-height:120px;padding:3px 8px;border:0;border-radius:6px;background:none;font:inherit;font-size:13px;line-height:19px}
-.dsb-quote-note-input:focus{outline:none}
+.dsb-quote-row .dsb-quote-note-input:focus{outline:none}
 .dsb-quote-full{margin:2px 4px 2px 6px;padding:6px 10px;border-left:2px solid var(--bt-accent);border-radius:6px;background:color-mix(in srgb,var(--bt-accent) 7%,var(--bt-main));color:var(--bt-ink-2);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow-y:auto}
 .dsb-quote-x{position:relative;flex:none;margin-left:auto;width:22px;height:22px;padding:0;border:0;border-radius:6px;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-3);cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .dsb-quote-row .dsb-quote-x{margin-top:2px}
