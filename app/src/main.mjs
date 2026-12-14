@@ -1401,7 +1401,11 @@ function handleIpc() {
     assertWindow(event)
     return botViews.sync(String(botId))
   })
-  ipcMain.handle(IPC.browserViewPlace, (event, tabId, rect, visible) => { assertWindow(event); return botViews.place(String(tabId), rect, visible === true) })
+  ipcMain.handle(IPC.browserViewPlace, (event, tabId, rect, visible) => {
+    // The Side App window holds its own views; it says where in its own frame they go.
+    const host = fromSideWindow(event) ? 'side' : (assertWindow(event), 'main')
+    return botViews.place(String(tabId), rect, visible === true, host)
+  })
   ipcMain.handle(IPC.browserViewNavigate, (event, botId, tabId, url) => { assertWindow(event); return botViews.operate(String(botId), 'navigate', { tabId: String(tabId), url }) })
   ipcMain.handle(IPC.browserViewCommand, (event, botId, tabId, command) => { assertWindow(event); return botViews.operate(String(botId), 'command', { tabId: String(tabId), command }) })
   ipcMain.handle(IPC.browserViewFocus, (event, botId, tabId) => { assertWindow(event); return botViews.operate(String(botId), 'focus', { tabId: String(tabId) }) })
@@ -3017,9 +3021,13 @@ function sideAppWindow() {
     onClosed: (reason) => {
       for (const pending of sideAppActions.values()) { clearTimeout(pending.timer); pending.reject(new Error('DS Bot: the Side App window closed')) }
       sideAppActions.clear()
+      // The tabs it held are the team window's again; it shows them when its panel is next laid out.
+      botViews?.recall('side')
       deliverToMain(IPC.sideAppClosed, { reason })
     },
+    onAway: (away) => { botViews?.setWindowHidden(away, 'side') },
   })
+  botViews?.setSideWindow(() => sideApp.window())
   return sideApp
 }
 

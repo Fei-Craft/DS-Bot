@@ -10,7 +10,7 @@ const ORIGIN = 'http://127.0.0.1:43117'
 function mount({ argv = [`--ds-bot-side-app=${ORIGIN}`], location = { origin: ORIGIN, pathname: '/side-app.html' }, answers = {} } = {}) {
   const ipcRenderer = new EventEmitter()
   const invoked = []
-  ipcRenderer.invoke = async (channel, value) => { invoked.push([channel, value]); return answers[channel] ?? { channel, value } }
+  ipcRenderer.invoke = async (channel, ...args) => { invoked.push([channel, ...args]); return answers[channel] ?? { channel } }
   const exposed = {}
   runInNewContext(PRELOAD_SOURCE, {
     process: { argv: ['electron', ...argv] },
@@ -32,9 +32,9 @@ test('the Side App page gets a bridge of its own and no other window does', () =
   assert.equal(mount({ argv: [] }).api, undefined)
 })
 
-test('the bridge offers ready, snapshots, one action and close, and nothing else', () => {
+test('the bridge offers ready, snapshots, one action, a view placement and close, and nothing else', () => {
   const { api } = mount()
-  assert.deepEqual(Object.keys(api).sort(), ['act', 'close', 'onSnapshot', 'ready'])
+  assert.deepEqual(Object.keys(api).sort(), ['act', 'close', 'onSnapshot', 'placeView', 'ready'])
 })
 
 test('ready and close are one request each to the main process', async () => {
@@ -76,6 +76,29 @@ test('an action name or argument list outside the bridge is refused before it is
   }
   await assert.rejects(() => api.act('draftInsert', new Array(17).fill(0)), /Too many arguments/)
   await assert.rejects(() => api.act('draftInsert', 'text'), /Too many arguments/)
+  assert.deepEqual(invoked, [], 'nothing reached the main process')
+})
+
+test('a view placement goes to the main process with the tab and the rectangle', async () => {
+  const { api, invoked } = mount({ answers: { 'ds-bot:browser-view-place': true } })
+  const box = { left: 10, top: 20, width: 300, height: 200 }
+  assert.equal(await api.placeView('T1', box, true), true)
+  assert.equal(invoked.at(-1)[0], 'ds-bot:browser-view-place')
+  assert.equal(invoked.at(-1)[1], 'T1')
+  assert.deepEqual({ ...invoked.at(-1)[2] }, box)
+  assert.equal(invoked.at(-1)[3], true)
+  // Hiding it needs no rectangle.
+  assert.equal(await api.placeView('T1', null, false), true)
+  assert.equal(invoked.at(-1)[2], null)
+  assert.equal(invoked.at(-1)[3], false)
+})
+
+test('a placement without a tab or with a broken rectangle never reaches the main process', async () => {
+  const { api, invoked } = mount()
+  const good = { left: 0, top: 0, width: 1, height: 1 }
+  for (const [tabId, rect] of [['', good], [null, good], [42, good], ['T1', 'x'], ['T1', { left: 0, top: 0, width: 1 }], ['T1', { left: '0', top: 0, width: 1, height: 1 }]]) {
+    assert.equal(await api.placeView(tabId, rect, true), false)
+  }
   assert.deepEqual(invoked, [], 'nothing reached the main process')
 })
 

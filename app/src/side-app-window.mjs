@@ -20,9 +20,10 @@ export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
  *   preloadPath: string,
  *   title?: string,
  *   onClosed?: (reason: 'closed' | 'crash') => void,
+ *   onAway?: (away: boolean) => void,
  * }} deps
  */
-export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onClosed }) {
+export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onClosed, onAway }) {
   let win = null
   let bounds = null
   // Every window gets a number, so a late message from one that is gone can be refused.
@@ -106,6 +107,13 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     })
     created.once('ready-to-show', () => { if (!created.isDestroyed()) created.show() })
     created.once('closed', () => { if (win === created) drop('closed') })
+    // A window that is away keeps its pages silent: it says so, and says so again when
+    // it is back, whether the user or the main window put it away.
+    const away = (value) => { if (win === created && !created.isDestroyed()) onAway?.(value) }
+    created.on('hide', () => away(true))
+    created.on('minimize', () => away(true))
+    created.on('show', () => away(false))
+    created.on('restore', () => away(false))
     bounds = watchWindowBounds(created, { file: boundsFile, initial })
     created.loadURL(url)
     return { window: created, generation, reused: false }
@@ -121,6 +129,8 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
       return true
     },
     isOpen: () => win !== null && !win.isDestroyed(),
+    /** The window itself, for the Bot browser views that move into it. */
+    window: () => win,
     /** Whether these web contents are the Side App window's own, and no other page's. */
     owns: contents => win !== null && !win.isDestroyed() && win.webContents === contents,
     generation: () => generation,

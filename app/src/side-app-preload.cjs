@@ -11,6 +11,8 @@ const MAX_ARGS = 16
 const NAME = /^[a-zA-Z][a-zA-Z0-9]{0,63}$/u
 
 const isMessage = value => value !== null && typeof value === 'object' && Number.isSafeInteger(value.generation)
+const isRect = value => value === null || (value !== null && typeof value === 'object'
+  && ['left', 'top', 'width', 'height'].every(key => Number.isFinite(value[key])))
 
 if (host !== undefined && location.origin === host && location.pathname === PAGE) {
   const listeners = new Set()
@@ -42,5 +44,13 @@ if (host !== undefined && location.origin === host && location.pathname === PAGE
     },
     /** Asks for the window to close; the main window decides what the panel does next. */
     close: () => ipcRenderer.invoke('ds-bot:side-app-close', { generation }),
+    /**
+     * Says where a Bot browser tab's native view goes in this window, or `null` to hide
+     * it. The main process moves the view here; the page never touches it itself.
+     */
+    placeView: (tabId, rect, visible) => {
+      if (typeof tabId !== 'string' || tabId === '' || !isRect(rect)) return Promise.resolve(false)
+      return ipcRenderer.invoke('ds-bot:browser-view-place', tabId, rect, visible === true).then(placed => placed === true)
+    },
   })
 }
