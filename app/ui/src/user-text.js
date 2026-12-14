@@ -10,7 +10,7 @@ import { createElement as h, Fragment, useMemo, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { EyeIcon, HideIcon } from '../../../ds-bot/src/client/icons.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
-import { userTextParts } from '../../../ds-bot/src/client/user-message.js'
+import { keepMentionCaret, userTextParts } from '../../../ds-bot/src/client/user-message.js'
 import { detectSecrets, maskSecrets, projectSecretsToRange, projectSecretsToSlice } from '../../../ds-bot/src/shared/secret-mask.js'
 import { sliceMentionRefs } from '../../../ds-bot/src/shared/mentions.js'
 import { extractUserFileRefs, FileRefChip } from './file-references.js'
@@ -349,6 +349,7 @@ function renderSegments(segments, {
   revealedSecrets,
   onToggleSecret,
   onOpenBot,
+  onMentionBot,
   onOpenSession,
   onOpenSkill,
   onOpenFile,
@@ -387,7 +388,7 @@ function renderSegments(segments, {
       }, chipLabel)
     }
     if (seg.kind === 'mention') {
-      if (!interactive || typeof onOpenBot !== 'function') {
+      if (!interactive || (!onMentionBot && typeof onOpenBot !== 'function')) {
         return h('span', { key: `${keyPrefix}m:${index}`, className: 'bt-umention is-static' },
           h(BotMark, { bot: seg.bot, size: 16 }), seg.label)
       }
@@ -396,7 +397,8 @@ function renderSegments(segments, {
         type: 'button',
         className: 'bt-umention',
         title: `@${seg.bot.name}`,
-        onClick: () => onOpenBot(seg.bot.id),
+        onMouseDown: onMentionBot ? keepMentionCaret : undefined,
+        onClick: event => (onMentionBot ? onMentionBot(seg.bot, event) : onOpenBot(seg.bot.id)),
       }, h(BotMark, { bot: seg.bot, size: 16 }), seg.label)
     }
     if (seg.kind === 'file') {
@@ -469,6 +471,7 @@ export function UserMessageText({
   revealedSecrets = null,
   onToggleSecret,
   onOpenBot,
+  onMentionBot,
   onOpenSession,
   onOpenSkill,
   onOpenFile,
@@ -523,7 +526,7 @@ export function UserMessageText({
     })
   }, [raw, fullText, bots, canOpenFiles, time, mentionRefs, skillNames, parseQuotes])
 
-  const renderOpts = { interactive, revealedSecrets, onToggleSecret, onOpenBot, onOpenSession, onOpenSkill, onOpenFile, onRevealFolder }
+  const renderOpts = { interactive, revealedSecrets, onToggleSecret, onOpenBot, onMentionBot, onOpenSession, onOpenSkill, onOpenFile, onRevealFolder }
   if (blocks.length === 1 && blocks[0].kind === 'flat') {
     return renderSegments(blocks[0].segments, renderOpts)
   }

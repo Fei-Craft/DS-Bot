@@ -32396,6 +32396,7 @@ function createTeamStore({
     fileTabs: readFileTabs(storage),
     fileTab: null,
     draft: null,
+    mention: null,
     taskDeck: null,
     newChat: null,
     exchange: null,
@@ -39477,6 +39478,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // takes it once and clears it.
     draftInsert: (sessionId, text) => ui.set((state) => ({ ...state, draft: { sessionId: partFor(sessionId), text, token: Date.now() } })),
     clearDraftInsert: (token) => ui.set((state) => state.draft?.token === token ? { ...state, draft: null } : state),
+    mentionInsert: (sessionId, bot) => ui.set((state) => ({ ...state, mention: { sessionId: partFor(sessionId), bot } })),
+    clearMentionInsert: (mention) => ui.set((state) => state.mention === mention ? { ...state, mention: null } : state),
     openTaskDeck: (targetId, taskId = null) => {
       if (!targetId) return;
       ui.set((state) => ({ ...state, taskDeck: { targetId, taskId, token: Date.now() }, approvalOpen: null, goalOpen: null, goalCompose: null, menu: null, palette: null }));
@@ -43414,6 +43417,9 @@ button.bt-lead{border:0;background:none;padding:0;cursor:pointer}
 .bt-group-name{font-size:12px;line-height:16px;font-weight:500;margin-left:42px}
 .bt-group-name:has(>.bt-lead){display:flex;align-items:center;margin:0 0 2px;font-size:13px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-group-name>.bt-lead{margin:0 8px 0 0}
+.bt-group-mention{padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+.bt-group-mention:hover{text-decoration:underline}
+.bt-group-mention:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-group-time,.bt-group-took{margin-left:6px;font-size:11px;line-height:16px;font-weight:400;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-claim{margin-left:30px;font-size:11px;line-height:16px;color:var(--bt-ink-2)}
 body[data-bt-layout=flat] .bt-claim{margin-left:0}
@@ -77500,6 +77506,17 @@ function mentionableBots(roster, sessionId) {
   if (room2) return room2.members.map((id) => roster.byId[id]).filter(Boolean);
   return roster.byId[sessionId] ? roster.bots : [];
 }
+var openMentionChat = (event) => event?.metaKey || event?.ctrlKey;
+function activateMention(event, sessionId, bot, actions) {
+  if (!sessionId || !bot.name || !actions.mentionInsert || openMentionChat(event)) {
+    actions.openSession(bot.id);
+    return;
+  }
+  actions.mentionInsert(sessionId, bot);
+}
+function keepMentionCaret(event) {
+  if (event.button === 0 && !openMentionChat(event)) event.preventDefault();
+}
 function userTextParts(text, bots, referenceLabels = [], time, mentionRefs) {
   const parts = [];
   let cursor = 0;
@@ -77512,25 +77529,32 @@ function userTextParts(text, bots, referenceLabels = [], time, mentionRefs) {
   if (cursor < text.length) parts.push({ text: text.slice(cursor) });
   return parts;
 }
-function renderProjectedSegment(text, keyPrefix, bots, referenceLabels, skillNames, references, actions, time, mentionRefs) {
+function renderProjectedSegment(text, keyPrefix, bots, referenceLabels, skillNames, references, actions, mentionSessionId, time, mentionRefs) {
   return userTextParts(text, bots, referenceLabels, time, mentionRefs).map((part, index) => part.bot ? (0, import_react62.createElement)(
     "button",
-    { key: `${keyPrefix}:${index}`, type: "button", className: "bt-umention", title: `@${part.bot.name}`, onClick: () => actions.openSession(part.bot.id) },
+    {
+      key: `${keyPrefix}:${index}`,
+      type: "button",
+      className: "bt-umention",
+      title: `@${part.bot.name}`,
+      onMouseDown: mentionSessionId ? keepMentionCaret : void 0,
+      onClick: (event) => activateMention(event, mentionSessionId, part.bot, actions)
+    },
     (0, import_react62.createElement)(BotMark, { bot: part.bot, size: 16 }),
     part.label
   ) : (0, import_react62.createElement)(import_react62.Fragment, { key: `${keyPrefix}:${index}` }, import_dsh_client_ui_primitives.projectUserText(part.text, referenceLabels, skillNames, "skill", references)));
 }
-function UserText({ text, fullText, fullSecrets, revealedSecrets, onToggleSecret, bots, referenceLabels, skillNames, references, actions, time, mentionRefs }) {
+function UserText({ text, fullText, fullSecrets, revealedSecrets, onToggleSecret, bots, referenceLabels, skillNames, references, actions, mentionSessionId, time, mentionRefs }) {
   const secretSpans = fullSecrets && fullSecrets.length > 0 ? projectSecretsToSlice(fullText ?? text, text, fullSecrets) : [];
   if (secretSpans.length === 0) {
-    return renderProjectedSegment(text, "p", bots, referenceLabels, skillNames, references, actions, time, mentionRefs);
+    return renderProjectedSegment(text, "p", bots, referenceLabels, skillNames, references, actions, mentionSessionId, time, mentionRefs);
   }
   const nodes = [];
   let cursor = 0;
   for (let i = 0; i < secretSpans.length; i += 1) {
     const span = secretSpans[i];
     if (span.start > cursor) {
-      nodes.push(...renderProjectedSegment(text.slice(cursor, span.start), `t${i}`, bots, referenceLabels, skillNames, references, actions, time, sliceMentionRefs(mentionRefs, cursor, span.start)));
+      nodes.push(...renderProjectedSegment(text.slice(cursor, span.start), `t${i}`, bots, referenceLabels, skillNames, references, actions, mentionSessionId, time, sliceMentionRefs(mentionRefs, cursor, span.start)));
     }
     const isOpen = Boolean(revealedSecrets?.has(span.key));
     const label = isOpen ? t("Hide secret") : t("Reveal secret");
@@ -77557,15 +77581,22 @@ function UserText({ text, fullText, fullSecrets, revealedSecrets, onToggleSecret
     cursor = span.end;
   }
   if (cursor < text.length) {
-    nodes.push(...renderProjectedSegment(text.slice(cursor), "end", bots, referenceLabels, skillNames, references, actions, time, sliceMentionRefs(mentionRefs, cursor, text.length)));
+    nodes.push(...renderProjectedSegment(text.slice(cursor), "end", bots, referenceLabels, skillNames, references, actions, mentionSessionId, time, sliceMentionRefs(mentionRefs, cursor, text.length)));
   }
   return nodes;
 }
 function BotMention({ node, raw, interactive, sessionId, useRoster, actions }) {
   const bot = useRoster((roster) => mentionableBots(roster, sessionId).find((item) => item.id === node.data.botId));
+  const mentionSessionId = useRoster((roster) => roster.roomsById[sessionId] ? sessionId : void 0);
   if (!bot) return raw;
   const mark2 = (0, import_react62.createElement)(BotMark, { bot, size: 16 });
-  return interactive ? (0, import_react62.createElement)("button", { type: "button", className: "bt-umention", title: `@${bot.name}`, onClick: () => actions.openSession(bot.id) }, mark2, node.data.label) : (0, import_react62.createElement)("span", { className: "bt-umention", "data-static": "", title: `@${bot.name}` }, mark2, node.data.label);
+  return interactive ? (0, import_react62.createElement)("button", {
+    type: "button",
+    className: "bt-umention",
+    title: `@${bot.name}`,
+    onMouseDown: mentionSessionId ? keepMentionCaret : void 0,
+    onClick: (event) => activateMention(event, mentionSessionId, bot, actions)
+  }, mark2, node.data.label) : (0, import_react62.createElement)("span", { className: "bt-umention", "data-static": "", title: `@${bot.name}` }, mark2, node.data.label);
 }
 var MAX_EARLIER_IMAGES = 64;
 var earlierImageCache = /* @__PURE__ */ new Map();
@@ -77823,7 +77854,8 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     referenceLabels,
     skillNames: data.skillNames ?? [],
     references,
-    actions
+    actions,
+    mentionSessionId: roster.roomsById[sessionId] ? sessionId : void 0
   });
   return (0, import_react62.createElement)(
     import_react62.Fragment,
@@ -78016,14 +78048,14 @@ var sameMentionBots = (a, b2) => {
   }
   return true;
 };
-var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
-var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.mentionSessionId === b2.mentionSessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name;
+var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, mentionSessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event);
     if (target === null) return;
     event.preventDefault();
     event.stopPropagation();
-    actions.openSession(target);
+    activateMention(event, mentionSessionId, roster.bots?.find((bot) => bot.id === target) ?? { id: target }, actions);
   };
   const cleaned = (Array.isArray(texts2) ? texts2 : []).map((text, sourceIndex) => ({ text: stripToolCallTags(text), sourceIndex })).filter(({ text }) => text.trim() !== "");
   const useReadUi = useUi ?? useNullUi;
@@ -78039,7 +78071,15 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
   }, [firstLegacyKey, msgKey, legacyMsgKeys, actions]);
   return (0, import_react63.createElement)(
     "div",
-    { className: "bt-astack", "data-lead": lead ? "" : void 0, ...anchor ? messageAnchor(anchorSessionId ?? sessionId, turn, "response", messageId) : void 0, onClickCapture: onClick },
+    {
+      className: "bt-astack",
+      "data-lead": lead ? "" : void 0,
+      ...anchor ? messageAnchor(anchorSessionId ?? sessionId, turn, "response", messageId) : void 0,
+      onClickCapture: onClick,
+      onMouseDownCapture: mentionSessionId ? (event) => {
+        if (mentionTarget(event) !== null) keepMentionCaret(event);
+      } : void 0
+    },
     cleaned.map(({ text, sourceIndex }, index) => {
       const first = index === 0;
       const last = index === cleaned.length - 1;
@@ -78611,13 +78651,24 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
     scheduleGroupChains(flow);
     return () => scheduleGroupChains(flow);
   }, [safeBot.id]);
+  const mentionSessionId = room2 ? sessionId ?? room2.sessionId ?? room2.id : void 0;
+  const canMention = Boolean(mentionSessionId && safeBot.id && safeBot.name && actions.mentionInsert);
+  const onBotClick = (0, import_react63.useCallback)((event) => {
+    if (safeBot.id) activateMention(event, mentionSessionId, { id: safeBot.id, name: safeBot.name }, actions);
+  }, [safeBot.id, safeBot.name, mentionSessionId, actions]);
   const lead = (0, import_react63.useMemo)(
     () => (0, import_react63.createElement)(
       "button",
-      { type: "button", className: "bt-lead", "aria-label": t("Open {name}'s chat", { name: safeBot.name }), onClick: () => safeBot.id && actions.openSession(safeBot.id) },
+      {
+        type: "button",
+        className: "bt-lead",
+        "aria-label": canMention ? `@${safeBot.name}` : t("Open {name}'s chat", { name: safeBot.name }),
+        onMouseDown: canMention ? keepMentionCaret : void 0,
+        onClick: onBotClick
+      },
       (0, import_react63.createElement)(BotMark, { bot: safeBot, size: 22 })
     ),
-    [safeBot.id, safeBot.name, safeBot.color, safeBot.avatar?.shape, safeBot.avatar?.color, safeBot.avatar?.image, actions, locale]
+    [safeBot.id, safeBot.name, safeBot.color, safeBot.avatar?.shape, safeBot.avatar?.color, safeBot.avatar?.image, canMention, onBotClick, locale]
   );
   const flat = layoutOf(roster?.prefs) === "flat";
   const took = Number.isFinite(duration) && duration >= 1e3 ? elapsedLabel(duration) : void 0;
@@ -78634,7 +78685,7 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
       "span",
       { className: "bt-group-name", style: flat ? void 0 : { color: inkText(colorOf(safeBot)) } },
       flat ? lead : null,
-      safeBot.name,
+      canMention ? (0, import_react63.createElement)("button", { type: "button", className: "bt-group-mention", title: `@${safeBot.name}`, onMouseDown: keepMentionCaret, onClick: onBotClick }, safeBot.name) : safeBot.name,
       room2?.admin === safeBot.id ? (0, import_react63.createElement)("span", { className: "bt-group-role" }, t("Admin")) : null,
       Number.isFinite(time) ? (0, import_react63.createElement)("span", { className: "bt-group-time", title: clockLabel(time) }, messageClock(time)) : null,
       took ? (0, import_react63.createElement)("span", { className: "bt-group-took", title: t("Ran for {duration}", { duration: took }) }, took) : null
@@ -78642,7 +78693,7 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files = [], openFile,
     filesOnly ? flat ? fileCards : (0, import_react63.createElement)("div", { className: "bt-pfiles-row" }, lead, fileCards) : (0, import_react63.createElement)(
       import_react63.Fragment,
       null,
-      (0, import_react63.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
+      (0, import_react63.createElement)(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, mentionSessionId, anchorSessionId, anchor: anchorSessionId === void 0, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole: whole2, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === void 0 ? void 0 : [mentionRefs]), textInteractionSource: true }),
       fileCards
     ),
     changes === void 0 ? null : (0, import_react63.createElement)(ChangesCard, { changes, actions }),
@@ -78808,11 +78859,18 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       revealedSecrets,
       onToggleSecret: toggleSecret
     })
-  ) : secretSpans.length > 0 ? (0, import_react63.createElement)(MaskedUserInline, { text: shown, spans: secretSpans, revealed: revealedSecrets, onToggle: toggleSecret }) : (0, import_react63.createElement)("div", { onClick: (event) => {
+  ) : secretSpans.length > 0 ? (0, import_react63.createElement)(MaskedUserInline, { text: shown, spans: secretSpans, revealed: revealedSecrets, onToggle: toggleSecret }) : (0, import_react63.createElement)("div", { onMouseDownCapture: roster.roomsById?.[sessionId] ? (event) => {
+    if (mentionTarget(event) !== null) keepMentionCaret(event);
+  } : void 0, onClick: (event) => {
     const target = mentionTarget(event);
     if (target === null) return;
     event.preventDefault();
-    actions.openSession(target);
+    activateMention(
+      event,
+      roster.roomsById?.[sessionId] ? sessionId : void 0,
+      roster.bots?.find((bot) => bot.id === target) ?? { id: target },
+      actions
+    );
   } }, (0, import_react63.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: linkMentions(shown, roster.bots, void 0, row.time, shownMentionRefs), labels: mdLabels(), variant: "compact" })) : null;
   const area = foldArea(body, code, codeHead, actions);
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
@@ -110376,6 +110434,31 @@ function turnDetector({ loud = 0.12, quiet: quiet2 = 0.06, quietMs = 1200 } = {}
   };
 }
 
+// src/client/group-mention.js
+init_mentions();
+function draftBeforeCaret(box, start) {
+  if (typeof box.value === "string") return box.value.slice(0, start ?? box.value.length);
+  const selection = box.ownerDocument.getSelection();
+  if (!selection?.rangeCount) return null;
+  const range = selection.getRangeAt(0).cloneRange();
+  if (!box.contains(range.startContainer)) return null;
+  let line = range.startContainer;
+  while (line.parentNode && line.parentNode !== box) line = line.parentNode;
+  if (line === box) return "";
+  range.setEnd(range.startContainer, range.startOffset);
+  range.setStartBefore(line);
+  return range.toString();
+}
+function insertComposerMention(box, inputActions, bot, bots) {
+  const at3 = inputActions.captureInsertion();
+  const retained = draftBeforeCaret(box, at3?.start);
+  box.focus({ preventScroll: true });
+  const before = retained ?? draftBeforeCaret(box, at3?.start) ?? "";
+  const mention = mentionSpans(before, bots).at(-1);
+  const duplicate = mention?.bot?.id === bot.id && before.slice(mention.end).trim() === "";
+  if (!duplicate) inputActions.insertText(`${before && !/\s$/.test(before) ? " " : ""}@${bot.name} `, at3);
+}
+
 // src/client/composer.js
 var import_react117 = require("react");
 var import_react_dom22 = require("react-dom");
@@ -110745,6 +110828,15 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
 
 `);
   }, [draft?.token]);
+  const mention = useUi((state) => state.mention?.sessionId === sessionId ? state.mention : null);
+  const mentionBots = useRoster((state) => mention ? state.bots : null);
+  (0, import_react117.useLayoutEffect)(() => {
+    if (!mention) return;
+    actions.clearMentionInsert(mention);
+    if (!inputActions || disabled) return;
+    const box = composerRoot.current?.closest("[data-bt-composer]")?.querySelector("[data-bt-composer-input]");
+    if (box) insertComposerMention(box, inputActions, mention.bot, mentionBots);
+  }, [mention, actions, disabled, inputActions, mentionBots]);
   if (sessionId === void 0) return null;
   const pluginMic = typeof actions.hasPluginMic === "function" ? actions.hasPluginMic() : actions.speech() !== void 0;
   return (0, import_react117.createElement)(

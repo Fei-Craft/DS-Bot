@@ -254,6 +254,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // takes it once and clears it.
     draftInsert: (sessionId, text) => ui.set(state => ({ ...state, draft: { sessionId: partFor(sessionId), text, token: Date.now() } })),
     clearDraftInsert: token => ui.set(state => (state.draft?.token === token ? { ...state, draft: null } : state)),
+    mentionInsert: (sessionId, bot) => ui.set(state => ({ ...state, mention: { sessionId: partFor(sessionId), bot } })),
+    clearMentionInsert: mention => ui.set(state => (state.mention === mention ? { ...state, mention: null } : state)),
     openTaskDeck: (targetId, taskId = null) => {
       if (!targetId) return
       ui.set(state => ({ ...state, taskDeck: { targetId, taskId, token: Date.now() }, approvalOpen: null, goalOpen: null, goalCompose: null, menu: null, palette: null }))

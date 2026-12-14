@@ -9,7 +9,7 @@ import { useRosterPick } from '../../../ds-bot/src/client/memo.js'
 import { findMessageRow, highlightMessage, messageJumpStep } from '../../../ds-bot/src/client/message-jump.js'
 import { noteScrollTop, reducedMotion } from '../../../ds-bot/src/client/motion.js'
 import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
-import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { activateMention, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
 import { isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
@@ -1477,9 +1477,10 @@ export const Transcript = memo(function Transcript({
     revealedSecrets,
     onToggleSecret,
     onOpenBot: actions?.openSession,
+    onMentionBot: (bot, event) => activateMention(event, activeSessionId, bot, actions),
     onOpenFile: openRoomFile,
     onRevealFolder: revealRoomFolder,
-  }), [roomMentionBots, actions, openRoomFile, revealRoomFolder])
+  }), [roomMentionBots, activeSessionId, actions, openRoomFile, revealRoomFolder])
 
   const subagentProjection = dmChat.log?.projections?.values?.subagentCatalog
   const rootSubagentCatalog = useMemo(() => {

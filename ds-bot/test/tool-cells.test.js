@@ -56,9 +56,13 @@ class ClipboardItem {
   constructor(items) { this.getType = type => Promise.resolve(items[type]) }
 }
 const module = { exports: {} }
+class MentionAnchor {
+  closest(selector) { return selector === 'a[href^="https://bots.local/"]' ? this : null }
+  getAttribute() { return 'https://bots.local/chief' }
+}
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  document: { hidden: false }, TextEncoder, MutationObserver: FakeObserver,
+  document: { hidden: false }, TextEncoder, MutationObserver: FakeObserver, Element: MentionAnchor,
   navigator: { clipboard }, ClipboardItem, Blob,
   setTimeout: (fn) => { const timer = { fn }; timers.add(timer); return timer },
   clearTimeout: timer => timers.delete(timer),
@@ -281,6 +285,28 @@ const show = (root, options) => {
   return out
 }
 const shown = (root, options) => text(show(root, options))
+
+test('group sender name, avatar and message mentions insert; modified and direct-chat clicks open the Bot', () => {
+  const mentions = []
+  const opened = []
+  const actions = { mentionInsert: (sessionId, { id, name }) => mentions.push([sessionId, id, name]), openSession: id => opened.push(id) }
+  const out = expand(ChatRows({
+    items: [{ kind: 'post', botId: writer.id, texts: ['@Chief review this'], seq: 1 }],
+    sessionId: room.id, roster: team(), actions,
+  }))
+  effects = []
+  find(out, entry => entry.props?.className === 'bt-group-mention').props.onClick({})
+  find(out, entry => entry.props?.className === 'bt-lead').props.onClick({})
+  const click = { target: new MentionAnchor(), preventDefault() {}, stopPropagation() {} }
+  const bubble = find(out, entry => entry.props?.className === 'bt-astack')
+  bubble.props.onClickCapture(click)
+  bubble.props.onClickCapture({ ...click, metaKey: true })
+  bubble.props.onClickCapture({ ...click, ctrlKey: true })
+  const dm = Bubbles({ texts: ['@Chief review this'], roster: team(), actions, sessionId: writer.id })
+  dm.props.onClickCapture(click)
+  assert.deepEqual(mentions, [[room.id, writer.id, writer.name], [room.id, writer.id, writer.name], [room.id, chief.id, chief.name]])
+  assert.deepEqual(opened, [chief.id, chief.id, chief.id])
+})
 
 // One finished call of every kind ToolCell draws, and what it shows.
 const BRANCHES = [

@@ -16,6 +16,7 @@ import {
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { insertComposerMention } from './group-mention.js'
 
 // -------------------------------------------------------------------------
 // Composer: dictation mic and the voice-chat button. The shell's send
@@ -384,6 +385,15 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     actions.clearDraftInsert(draft.token)
     insertIntoComposer(`${draft.text}\n\n`)
   }, [draft?.token])
+  const mention = useUi(state => (state.mention?.sessionId === sessionId ? state.mention : null))
+  const mentionBots = useRoster(state => (mention ? state.bots : null))
+  useLayoutEffect(() => {
+    if (!mention) return
+    actions.clearMentionInsert(mention)
+    if (!inputActions || disabled) return
+    const box = composerRoot.current?.closest('[data-bt-composer]')?.querySelector('[data-bt-composer-input]')
+    if (box) insertComposerMention(box, inputActions, mention.bot, mentionBots)
+  }, [mention, actions, disabled, inputActions, mentionBots])
   if (sessionId === undefined) return null
   // With DSH Web's Voice Input UI plugin on, its own microphone sits in this composer.
   // DS Bot's own desktop window provides no separate DSH UI mic, so it keeps this button
