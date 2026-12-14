@@ -1,0 +1,144 @@
+// The one Side App window: a second BrowserWindow that shows only the Side App panel
+// while the main window keeps owning the panel's state. This module owns the window's
+// life alone — creation and reuse, where it sits and how big it is, what it may
+// navigate to, and when it leaves. What it shows comes from the main window through
+// the bridge in side-app-preload.cjs; nothing here reads or writes panel state.
+import { readWindowBounds, resolveRestoredBounds, watchWindowBounds } from './window-bounds.mjs'
+
+export const SIDE_APP_BOUNDS_FILE = 'side-app-window-bounds.json'
+export const SIDE_APP_PAGE = 'side-app.html'
+export const SIDE_APP_WINDOW_SIZE = Object.freeze({ width: 720, height: 680 })
+export const SIDE_APP_WINDOW_MIN = Object.freeze({ width: 420, height: 360 })
+export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
+
+/**
+ * @param {{
+ *   BrowserWindow: Function,
+ *   screen: { getAllDisplays(): any[], getPrimaryDisplay(): any },
+ *   boundsFile: string,
+ *   getOrigin: () => string | undefined,
+ *   preloadPath: string,
+ *   title?: string,
+ *   onClosed?: (reason: 'closed' | 'crash') => void,
+ * }} deps
+ */
+export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onClosed }) {
+  let win = null
+  let bounds = null
+  // Every window gets a number, so a late message from one that is gone can be refused.
+  let generation = 0
+  let hiddenWithMain = false
+
+  const pageUrl = () => {
+    const origin = getOrigin()
+    return typeof origin === 'string' && origin !== '' ? `${origin}/${SIDE_APP_PAGE}` : undefined
+  }
+
+  const pageOnly = (url) => {
+    const target = pageUrl()
+    if (target === undefined) return false
+    const base = target.split(/[?#]/u)[0]
+    return url === target || url.split(/[?#]/u)[0] === base
+  }
+
+  const drop = (reason) => {
+    bounds?.dispose()
+    bounds = null
+    win = null
+    hiddenWithMain = false
+    onClosed?.(reason)
+  }
+
+  const defaultBounds = () => {
+    const area = screen.getPrimaryDisplay()?.workArea
+    const width = Math.min(SIDE_APP_WINDOW_SIZE.width, area?.width ?? SIDE_APP_WINDOW_SIZE.width)
+    const height = Math.min(SIDE_APP_WINDOW_SIZE.height, area?.height ?? SIDE_APP_WINDOW_SIZE.height)
+    return {
+      x: Math.round((area?.x ?? 0) + ((area?.width ?? width) - width) / 2),
+      y: Math.round((area?.y ?? 0) + ((area?.height ?? height) - height) / 2),
+      width,
+      height,
+    }
+  }
+
+  const open = () => {
+    const url = pageUrl()
+    if (url === undefined) return undefined
+    if (win !== null && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore()
+      if (!win.isVisible()) win.show()
+      win.focus()
+      return { window: win, generation, reused: true }
+    }
+    generation += 1
+    const saved = resolveRestoredBounds(readWindowBounds(boundsFile), screen.getAllDisplays(), {
+      minWidth: SIDE_APP_WINDOW_MIN.width, minHeight: SIDE_APP_WINDOW_MIN.height, primary: screen.getPrimaryDisplay(),
+    })
+    const initial = saved ?? defaultBounds()
+    const created = new BrowserWindow({
+      ...initial,
+      minWidth: SIDE_APP_WINDOW_MIN.width,
+      minHeight: SIDE_APP_WINDOW_MIN.height,
+      title,
+      show: false,
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: preloadPath,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webviewTag: false,
+        spellcheck: false,
+        additionalArguments: [`--ds-bot-side-app=${getOrigin()}`],
+      },
+    })
+    win = created
+    const contents = created.webContents
+    // The window shows one page of the app's own origin and nothing else: no other top
+    // level page, no second window from the page.
+    contents.on('will-navigate', (event, next) => { if (!pageOnly(next)) event.preventDefault() })
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('render-process-gone', () => {
+      const gone = win
+      win = null
+      drop('crash')
+      if (gone !== null && !gone.isDestroyed()) gone.destroy()
+    })
+    created.once('ready-to-show', () => { if (!created.isDestroyed()) created.show() })
+    created.once('closed', () => { if (win === created) drop('closed') })
+    bounds = watchWindowBounds(created, { file: boundsFile, initial })
+    created.loadURL(url)
+    return { window: created, generation, reused: false }
+  }
+
+  return {
+    /** Opens the window or brings the one that is already there to the front. */
+    open,
+    /** Sends to the page, with the window's number so a stale page can tell. */
+    send(channel, payload) {
+      if (win === null || win.isDestroyed()) return false
+      win.webContents.send(channel, { generation, payload })
+      return true
+    },
+    isOpen: () => win !== null && !win.isDestroyed(),
+    generation: () => generation,
+    /** The Side App window follows the main window into the tray and back out. */
+    follow(mainVisible) {
+      if (win === null || win.isDestroyed()) return
+      if (!mainVisible) { hiddenWithMain = true; win.hide() }
+      else if (hiddenWithMain) { hiddenWithMain = false; win.show() }
+    },
+    /** Closes the window; the main window decides what the panel does next. */
+    close() {
+      if (win === null || win.isDestroyed()) return
+      bounds?.flush()
+      const leaving = win
+      win = null
+      bounds?.dispose()
+      bounds = null
+      hiddenWithMain = false
+      leaving.destroy()
+      onClosed?.('closed')
+    },
+  }
+}
