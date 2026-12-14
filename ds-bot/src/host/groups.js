@@ -2001,28 +2001,40 @@ export function install(rt) {
     }
     return { persistedSeqs: seqList, unpersistedSeqs: [] }
   }
-  // A room session archive can be far larger than the fast read allows: the read is aborted,
-  // the receipt stays unknown, and the next attempt aborts the same way, so the dispatch is
-  // deferred forever (#3856). The first read stays short so a small archive answers at once;
-  // only a read that ran out of time earns one longer attempt.
+  // A room session archive can be far larger than the fast read allows: the read is aborted, the
+  // receipt stays unknown, and every attempt aborts the same way, so the dispatch is deferred
+  // forever (#3856). The bound comes from the archive's own size rather than from a retry: a big
+  // archive gets one long read, a small one keeps the bound it has today, and a read that never
+  // returns still costs its bound once. A retry made that last path several times slower, which
+  // is the opposite of what this is for.
   const MEMBER_RECEIPT_READ_TIMEOUT_MS = 2_000
-  // Well past the 5-12s a large archive takes to unpack: a retry bound at the top of that range
-  // would abort again on the same archive and only make every attempt more expensive.
-  const MEMBER_RECEIPT_READ_RETRY_TIMEOUT_MS = 30_000
+  // Well past the 5-12s a large archive takes to unpack.
+  const MEMBER_RECEIPT_LARGE_READ_TIMEOUT_MS = 30_000
+  // Above this an archive is one of the big ones that cannot unpack inside the fast bound.
+  const MEMBER_RECEIPT_LARGE_ARCHIVE_BYTES = 2 * 1024 * 1024
   // A test shortens these to drive the real abort path; production never sets them.
-  const memberReceiptReadTimeouts = () => {
-    const override = rt.memberReceiptReadTimeouts?.()
+  const memberReceiptReadBounds = () => {
+    const override = rt.memberReceiptReadBounds?.()
     const pick = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback)
     return {
       first: pick(override?.first, MEMBER_RECEIPT_READ_TIMEOUT_MS),
-      retry: pick(override?.retry, MEMBER_RECEIPT_READ_RETRY_TIMEOUT_MS),
+      large: pick(override?.large, MEMBER_RECEIPT_LARGE_READ_TIMEOUT_MS),
+      largeBytes: pick(override?.largeBytes, MEMBER_RECEIPT_LARGE_ARCHIVE_BYTES),
     }
   }
-  // The signal is ours alone, so an aborted one is the structured sign that the read ran out
-  // of time, whatever shape the error came back in. `code` is the field DSH asks callers to
-  // route on, and it also covers an abort raised inside the read before our own signal fires.
-  const timedOutMemberReceiptRead = (error, signal) => signal?.aborted === true
-    || error?.code === 'SESSION_QUERY_ABORTED'
+  // The stored size decides the bound. A backend that cannot report one, or a session that is not
+  // stored yet, keeps the fast bound: that is exactly what this path did before.
+  const archiveSizeBytes = async (sessionId, bound) => {
+    const persistence = ctx.get?.('sessionPersistence')
+    if (typeof persistence?.stat !== 'function') return undefined
+    try {
+      const snapshot = await persistence.stat(sessionId, { signal: AbortSignal.timeout(bound) })
+      const size = snapshot?.sizeBytes
+      return typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : undefined
+    } catch {
+      return undefined
+    }
+  }
   const readMemberSessionReceiptState = async (sessionId, cache) => {
     if (typeof sessionId !== 'string' || sessionId === '') return { status: 'not_found', sessionId }
     if (cache?.has(sessionId)) return cache.get(sessionId)
@@ -2040,22 +2052,19 @@ export function install(rt) {
         liveInbox: liveAgent?.inbox,
       }
     } else if (typeof rt.readSessionEvidence === 'function') {
+      const { first, large, largeBytes } = memberReceiptReadBounds()
+      const size = await archiveSizeBytes(sessionId, first)
+      const bound = size !== undefined && size >= largeBytes ? large : first
       const readEvidence = async (timeoutMs) => {
         const signal = AbortSignal.timeout(timeoutMs)
         try {
           const evidence = await rt.readSessionEvidence(sessionId, signal, { preferPersisted: true })
-          return { evidence, error: evidence?.status === 'error' ? evidence.error : undefined, signal }
+          return { evidence, error: evidence?.status === 'error' ? evidence.error : undefined }
         } catch (error) {
-          return { evidence: undefined, error, signal }
+          return { evidence: undefined, error }
         }
       }
-      const { first, retry } = memberReceiptReadTimeouts()
-      let read = await readEvidence(first)
-      // A missing session or a real error keeps its answer: only a read that ran out of
-      // time is worth repeating with a longer bound.
-      if (read.error !== undefined && timedOutMemberReceiptRead(read.error, read.signal)) {
-        read = await readEvidence(retry)
-      }
+      const read = await readEvidence(bound)
       const evidence = read.evidence
       if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
         entry = {
