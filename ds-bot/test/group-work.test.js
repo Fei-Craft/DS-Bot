@@ -5213,6 +5213,178 @@ test('a batch that takes over from an emptied one keeps its finished work', asyn
   await waitRound(first)
 })
 
+test('#3998: a failed delegate gives its group caller one result-only turn, not a retry', async (t) => {
+  const host = await start(t)
+  rt.roomOf('r1').goal = { status: 'complete', id: 'previous', title: 'Finished goal', stages: [] }
+  const round = host.round('c1', host.say('@Chief check the draft'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  await host.tool('delegate_work', { to: 'Writer', goal: 'Review the draft' }, 'ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  const child = activeCallWorks('r1')[0]
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'MODEL_ERR', message: 'Model unavailable' } } })
+  await settle(() => host.agentOf('ga').calls.length > 1 || round() !== undefined)
+  assert.equal(host.agentOf('ga').calls.length, 2)
+  const wake = host.begin('ga')
+  assert.match(wakeNote(wake), /failed/)
+  assert.equal(wake.source.resultRef, child.workId)
+  assert.ok(text(wake).includes(child.workId))
+  assert.match(text(wake), /Writer.*MODEL_ERR/)
+  assert.doesNotMatch(text(wake), /finished the work you asked for/)
+  await assert.rejects(host.tool('delegate_work', { to: 'Writer', goal: 'Review the draft' }, 'ga'), /this is a result/i)
+  host.finish('ga', '@Writer could not review this time.')
+  await waitRound(round)
+  assert.equal(rt.coordDb.getWork(child.workId).status, 'failed')
+  assert.equal(rt.coordDb.getWork(child.parentWorkId).status, 'failed')
+  assert.deepEqual(rt.coordDb.listInbox(child.parentWorkId, { unreadOnly: true }), [])
+  assert.equal(host.agentOf('gb').calls.length, 1)
+  assert.equal(host.agentOf('a').calls.length, 0)
+  assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
+test('#3998: late failures wait for all delegates, then wake only their caller once', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const opened = rt.openRoomCall(room, 'a', [rt.botOf('b'), rt.botOf('c')])
+  const [writer, tester] = opened.children.map(child => child.work.workId)
+  const fail = (session, workId, code) => rt.lateRoomFailure(session, { roomId: 'r1', workId }, { code, message: 'Model unavailable' })
+  await fail('gb', writer, 'API_ERROR')
+  assert.equal(host.agentOf('r1').calls.length, 0)
+  await fail('gc', tester, 'MODEL_ERR')
+  await fail('gc', tester, 'MODEL_ERR')
+  assert.equal(host.agentOf('r1').calls.length, 1)
+  const post = host.takePost()
+  assert.equal(post.source.askedBy, 'a')
+  assert.notEqual(post.source.done, true)
+  assert.doesNotMatch(JSON.stringify(post.source.wakeSnapshot), /Model unavailable/)
+  // The receipt must be self-contained even when the caller has already read the notices.
+  rt.logRoom(room, { who: 'Tester', botId: 'c', text: 'Unrelated update' })
+  room.seen.a = room.seq
+  const round = host.round('c9', post)
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  const wake = host.begin('ga')
+  assert.ok([writer, tester].includes(wake.source.resultRef))
+  assert.match(text(wake), /Writer.*API_ERROR/)
+  assert.match(text(wake), /Tester.*MODEL_ERR/)
+  for (const workId of [writer, tester]) assert.ok(text(wake).includes(workId))
+  host.finish('ga', '[PASS]')
+  await waitRound(round)
+  assert.equal(host.agentOf('gb').calls.length, 0)
+  assert.equal(host.agentOf('gc').calls.length, 0)
+  assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
+for (const status of ['active', 'paused']) test(`#3998: no extra failure callback for a group with goal status ${status}`, async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  room.goal = { status, id: 'current', title: 'Current goal', stages: [], idle: true }
+  const opened = rt.openRoomCall(room, 'a', [rt.botOf('b')])
+  await rt.lateRoomFailure('gb', { roomId: 'r1', workId: opened.children[0].work.workId }, { code: 'API_ERROR', message: 'Model unavailable' })
+  assert.equal(host.agentOf('r1').calls.length, 0)
+  assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
+for (const id of ['a', 'b']) test(`#3998: no group failure relay from a private delegation (${id})`, async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  rt.botOf(id).private = true
+  const opened = rt.openRoomCall(room, 'a', [rt.botOf('b')])
+  await rt.lateRoomFailure('gb', { roomId: 'r1', workId: opened.children[0].work.workId }, { code: 'API_ERROR', message: 'Model unavailable' })
+  assert.equal(host.agentOf('r1').calls.length, 0)
+  assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
+test('#3998: an intentional stop mixed with a failure is not an all-failed batch', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const opened = rt.openRoomCall(room, 'a', [rt.botOf('b'), rt.botOf('c')])
+  await rt.reconcileStoppedRoomTask('r1', 'c')
+  await rt.lateRoomFailure('gb', { roomId: 'r1', workId: opened.children[0].work.workId }, { code: 'API_ERROR', message: 'Model unavailable' })
+  assert.equal(host.agentOf('r1').calls.length, 0)
+  assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
+test('#3998: a nested delivery failure cannot turn into a model failure on unwind', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const writer = rt.openRoomCall(room, 'a', [rt.botOf('b')]).children[0].work
+  const tester = rt.openRoomCall(room, 'b', [rt.botOf('c')], { parentWorkId: writer.workId }).children[0].work
+  rt.coordDb.parkWaiting(writer.workId)
+  await rt.lateRoomFailure('gc', { roomId: 'r1', workId: tester.workId }, { code: 'SESSION', message: 'Failed before dispatch' })
+  assert.equal(host.agentOf('r1').calls.length, 0)
+  assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
+for (const state of ['delivered', 'cancelled']) test(`#3998: a nested failure cannot resume an already ${state} request`, async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const writer = rt.openRoomCall(room, 'a', [rt.botOf('b')]).children[0].work
+  const tester = rt.openRoomCall(room, 'b', [rt.botOf('c')], { parentWorkId: writer.workId }).children[0].work
+  rt.coordDb.parkWaiting(writer.workId)
+  await rt.lateRoomFailure('gc', { roomId: 'r1', workId: tester.workId }, { code: 'MODEL_ERR', message: 'Model unavailable' })
+  const post = host.takePost()
+  if (state === 'cancelled') {
+    rt.coordDb.stopWork(writer.workId, { reason: 'cancelled' })
+  } else {
+    // Redelivery can also race with admission, before the first prompt is acknowledged.
+    const agent = host.agentOf('gb')
+    const deliver = agent.followup
+    let redelivery
+    agent.followup = message => {
+      agent.followup = deliver
+      deliver(message)
+      redelivery = rt.postToRoom(room, rt.botOf('c'), '', post.source)
+    }
+    const first = host.round('first', post)
+    await settle(() => redelivery !== undefined)
+    await redelivery
+    assert.match(text(host.begin('gb')), /Tester.*MODEL_ERR/)
+    host.finish('gb', 'Unable to get response.')
+    await settle(() => host.agentOf('ga').calls.length === 1 || host.agentOf('gb').calls.length > 1)
+    assert.equal(host.agentOf('gb').calls.length, 1)
+    host.begin('ga')
+    host.finish('ga', '[PASS]')
+    await waitRound(first)
+  }
+  const count = host.agentOf('gb').calls.length
+  const replay = host.round('replay', post)
+  await settle(() => replay() !== undefined || host.agentOf('gb').calls.length > count)
+  assert.equal(host.agentOf('gb').calls.length, count)
+  await waitRound(replay)
+})
+
+test('#3998: a fast nested failure resumes its immediate caller before the upstream summary', async (t) => {
+  const host = await start(t)
+  const round = host.round('c1', host.say('@Chief coordinate a review'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  await host.tool('delegate_work', { to: 'Writer', goal: 'Review the draft' }, 'ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  await host.tool('delegate_work', { to: 'Tester', goal: 'Fact check' }, 'gb')
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  const tester = activeCallWorks('r1').find(work => work.botId === 'c')
+  host.emit('gc', 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'MODEL_ERR', message: 'Model unavailable' } } })
+  await settle(() => rt.coordDb.getWork(tester.workId).status === 'failed')
+  assert.equal(host.agentOf('gb').calls.length, 1)
+  host.finish('gb', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length > 1 || round() !== undefined)
+  assert.equal(host.agentOf('ga').calls.length, 1)
+  assert.match(text(host.begin('gb')), /Tester.*MODEL_ERR/)
+  host.finish('gb', 'Fact check failed, draft unverified.')
+  await settle(() => host.agentOf('ga').calls.length === 2)
+  assert.match(text(host.begin('ga')), /draft unverified/)
+  host.finish('ga', '[PASS]')
+  await waitRound(round)
+  assert.equal(host.agentOf('gb').calls.length, 2)
+  assert.equal(host.agentOf('gc').calls.length, 1)
+  assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
 test('a batch whose last member fails wakes the caller with the results of the others', async (t) => {
   const { host } = await batchInBackground(t)
   host.emit('gb', 'tool/result', { callId: 'k1' })
