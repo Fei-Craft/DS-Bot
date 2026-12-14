@@ -1,0 +1,285 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { createRuntime } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
+
+// The full plugin host: a temp team file, the real store/channel/models modules, and a
+// fake settings section for one custom gateway. A refresh round must only move that
+// section's model list; every Bot, its effort, the default models and `modelOverrides`
+// stay byte-identical, and the changed list must reach an open window through the
+// ordinary state pull (modelsKey).
+
+const customModels = [{ id: 'a', contextWindow: 100 }]
+
+function teamState() {
+  return {
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    prefs: { defaultBotModel: 'magpie/a', approvalModel: 'magpie/a' },
+    bots: {
+      b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', instructions: '', createdAt: 1, model: 'magpie/a', effort: 'high', appliedModel: 'magpie/a' },
+      b2: { id: 'b2', sessionId: 'b2', name: 'Coder', role: 'Engineer', instructions: '', createdAt: 2, model: 'magpie/a' },
+      b3: { id: 'b3', sessionId: 'b3', name: 'Blank', role: 'Helper', instructions: '', createdAt: 3 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }
+}
+
+function fakeSettings({ user, base = {}, onMutate = undefined }) {
+  let revision = 0
+  let pi = { user: structuredClone(user), base: structuredClone(base) }
+  const mutations = []
+  const settings = {
+    writable: true,
+    mutations,
+    revision: () => revision,
+    value: () => pi,
+    describe: () => [
+      { ns: 'llm-pi-ai', revision, value: { providers: { ...pi.base.providers, ...pi.user.providers } }, user: structuredClone(pi.user), base: structuredClone(pi.base) },
+      { ns: 'llm-deepseek', revision: 0, value: {}, user: {}, base: {} },
+    ],
+    mutate: async (ns, ops, expected) => {
+      if (onMutate !== undefined) onMutate(ns, ops, expected)
+      if (expected !== revision) throw Object.assign(new Error('settings conflict'), { code: 'SETTINGS_CONFLICT' })
+      const next = structuredClone(pi.user)
+      for (const op of ops) {
+        const parent = op.path.slice(0, -1).reduce((value, key) => (value[key] ??= {}), next)
+        if (op.op === 'set') parent[op.path.at(-1)] = op.value
+        else delete parent[op.path.at(-1)]
+      }
+      pi = { ...pi, user: next }
+      revision += 1
+      mutations.push({ ns, ops })
+    },
+  }
+  return settings
+}
+
+const fakeCredentials = {
+  async describe(ref) { return { configured: false, writable: true, ref } },
+  async set() {},
+  async unset() {},
+  async resolve() { return undefined },
+}
+
+async function startHost(t, { user, base = {}, discover, state = teamState(), settingsExtra = undefined } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-model-refresh-host-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  const root = new Context()
+  t.after(async () => {
+    await root.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+  const settings = fakeSettings({ user, base, onMutate: settingsExtra })
+  root.provide('settings', settings)
+  root.provide('credentials', fakeCredentials)
+  const fake = fakeContext()
+  root.provide('events', fake.events)
+  root.provide('tools', fake.tools)
+  root.provide('systemPrompt', fake.systemPrompt)
+  root.provide('connection', fake.connection)
+  const discovered = []
+  root.provide('llm', {
+    listProviders: () => [{ id: 'magpie', name: 'Magpie' }, { id: 'deepseek-official', name: 'DeepSeek' }],
+    listModels: async provider => {
+      if (provider === 'deepseek-official') return [{ id: 'deepseek-flash', name: 'DeepSeek Flash' }]
+      return (settings.value().user.providers.magpie?.models ?? []).map(model => ({ ...model, inputModalities: model.input }))
+    },
+    listConfigurableProviders: () => [
+      { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek', settingsPath: [] },
+      { provider: 'magpie', displayName: 'Magpie', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'magpie'], declared: true },
+    ],
+    discoverModels: async (ns, request) => {
+      discovered.push({ ns, request })
+      return discover(request)
+    },
+    resolveModelInfo: async () => ({}),
+  })
+  root.provide('workspaceRegistry', { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} })
+  root.provide('sessionController', {
+    create: async () => ({ sessionId: 's1' }),
+    resolveAgent: async id => ({ agent: { session: { id, seq: 1 }, followup() {}, status: 'idle' } }),
+    selectModel: async () => {},
+    prompt: async () => {},
+    page: async () => ({ records: [], hasMore: false }),
+  })
+  root.provide('sessionTitle', { rename: async () => {} })
+  root.provide('sessions', { flush: async () => {} })
+  let rt
+  await root.plugin((sub) => { rt = createRuntime(sub, { home, modelRefresh: { firstDelayMs: 60 * 60 * 1000, intervalMs: 60 * 60 * 1000 } }) })
+  // Settle the host first: the providers module backfills route compat on load, which
+  // is not a refresh write. The tests below watch only what a round does.
+  const boot = await rt.channelCall('state', {})
+  assert.equal(boot.ok, true, JSON.stringify(boot))
+  await new Promise(resolve => setImmediate(resolve))
+  discovered.length = 0
+  settings.mutations.length = 0
+  return { root, rt, home, settings, discovered }
+}
+
+// Records every assignment on the live Bot objects, so a write that is undone before the
+// round returns is caught too. Each Bot object and the map holding them are proxied; the
+// test proves the trap fires before trusting an empty log.
+function watchBots(bots) {
+  const writes = []
+  const wrap = (target, path) => new Proxy(target, {
+    set(object, key, value) { writes.push([...path, String(key)]); object[key] = value; return true },
+    deleteProperty(object, key) { writes.push([...path, String(key), 'delete']); delete object[key]; return true },
+  })
+  const map = {}
+  for (const [id, bot] of Object.entries(bots)) map[id] = wrap(bot, ['bots', id])
+  return { writes, map: wrap(map, ['bots']) }
+}
+
+const rows = (...models) => models.map(model => (typeof model === 'string' ? { id: model } : model))
+
+test('a refresh moves only the gateway model list; every Bot, default and override stays identical', async t => {
+  const overrides = { providers: { magpie: { modelOverrides: { a: { contextWindow: 777 } } } } }
+  const { rt, settings } = await startHost(t, {
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: customModels, ...overrides.providers.magpie } } },
+    discover: async () => rows('a'),
+  })
+  // modelOverrides makes the route ineligible, so no round may touch it at all.
+  const before = JSON.stringify(settings.value().user)
+  await rt.modelRefreshRound()
+  assert.equal(JSON.stringify(settings.value().user), before)
+  assert.deepEqual(settings.mutations, [])
+})
+
+// The fields a refresh must never touch. `appliedModel` is the catalog's own runtime
+// resolution of a Bot's model (models.js maintains it), not a configured model, so it is
+// deliberately not part of the protected snapshot.
+const protectedBots = bots => Object.values(bots)
+  .map(bot => ({ id: bot.id, model: bot.model, effort: bot.effort }))
+  .sort((left, right) => String(left.id).localeCompare(String(right.id)))
+const protectedPrefs = prefs => ({ defaultBotModel: prefs.defaultBotModel, approvalModel: prefs.approvalModel })
+
+test('the round writes only providers.<id>.models and the state pull carries the change to windows', async t => {
+  const { rt, settings, home, discovered } = await startHost(t, {
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: customModels } } },
+    discover: async () => rows({ id: 'a', contextWindow: 100 }),
+  })
+  const first = await rt.channelCall('state', {})
+  assert.equal(first.ok, true, JSON.stringify(first))
+  assert.deepEqual(first.value.models.map(entry => entry.ref), ['magpie/a', 'deepseek-official/deepseek-flash'])
+  const known = { since: first.value.revision, models: first.value.modelsKey }
+  const botsBefore = protectedBots(rt.state.bots)
+  const prefsBefore = protectedPrefs(rt.state.prefs)
+  const watched = watchBots(rt.state.bots)
+  rt.state.bots = watched.map
+  // Self-check the watcher: a same-value write must be seen before an empty log is trusted.
+  const probe = rt.state.bots.b1.model
+  rt.state.bots.b1.model = probe
+  assert.deepEqual(watched.writes, [['bots', 'b1', 'model']], 'the Bot write watcher is live')
+  watched.writes.length = 0
+
+  // Round 1 only builds the baseline; round 2 changes a capability and appends a model.
+  await rt.modelRefreshRound()
+  assert.deepEqual(settings.mutations, [])
+  rt.config.modelRefresh.discover = async () => rows({ id: 'a', contextWindow: 200 }, { id: 'b', contextWindow: 50000 })
+  await rt.modelRefreshRound()
+
+  assert.equal(settings.mutations.length, 1)
+  assert.equal(settings.mutations[0].ns, 'llm-pi-ai')
+  assert.deepEqual(settings.mutations[0].ops, [{ op: 'set', path: ['providers', 'magpie', 'models'], value: [{ id: 'a', contextWindow: 200 }, { id: 'b', contextWindow: 50000 }] }])
+  assert.equal(rt.modelSyncVersion, 1, 'a successful write marks the models key')
+
+  // Nothing outside the model list changed — including no transient Bot write.
+  assert.deepEqual(watched.writes, [])
+  assert.deepEqual(protectedBots(rt.state.bots), botsBefore)
+  assert.deepEqual(protectedPrefs(rt.state.prefs), prefsBefore)
+  assert.equal(rt.state.prefs.defaultBotModel, 'magpie/a')
+  assert.equal(rt.state.bots.b1.model, 'magpie/a')
+  assert.equal(rt.state.bots.b1.effort, 'high')
+
+  // An open window that knew the old revision and key gets the new list, not "unchanged".
+  const next = await rt.channelCall('state', known)
+  assert.equal(next.ok, true)
+  assert.equal(next.value.unchanged, undefined, 'a changed modelsKey must not answer unchanged')
+  assert.notEqual(next.value.modelsKey, known.models)
+  assert.ok(next.value.models.some(entry => entry.ref === 'magpie/b'), 'the appended model reaches the state view')
+  assert.deepEqual(protectedBots(next.value.bots), botsBefore, 'the same state pull leaves the Bots identical')
+
+  // The sync record is persisted in the team file, and no Bot field is in it.
+  const saved = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(saved.providerSync.magpie.baseline.b.contextWindow, 50000)
+  assert.deepEqual(protectedBots(saved.bots), botsBefore)
+  assert.equal(discovered.length, 1, 'the fake llm discovery was used through the module')
+})
+
+test('the switch writes the preference, gates the round, and a late answer is dropped', async t => {
+  const { rt, settings, discovered } = await startHost(t, {
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: customModels } } },
+    discover: async () => rows('a'),
+  })
+  const off = await rt.channelCall('set-prefs', { autoRefreshModels: false })
+  assert.equal(off.ok, true, JSON.stringify(off))
+  assert.equal(rt.state.prefs.autoRefreshModels, false)
+  assert.equal(rt.modelRefreshEnabled(), false)
+  const before = settings.mutations.length
+  await rt.modelRefreshRound()
+  assert.equal(settings.mutations.length, before)
+  assert.equal(discovered.length, 0, 'a disabled round never asks the gateway')
+
+  const on = await rt.channelCall('set-prefs', { autoRefreshModels: true })
+  assert.equal(on.ok, true, JSON.stringify(on))
+  assert.equal('autoRefreshModels' in rt.state.prefs, false, 'on is the default and is not stored')
+  await rt.modelRefreshRound()
+  assert.equal(discovered.length, 1)
+
+  const bad = await rt.channelCall('set-prefs', { autoRefreshModels: 'sometimes' })
+  assert.equal(bad.ok, false)
+})
+
+test('an in-flight round is dropped when the user turns the switch off', async t => {
+  const pending = Promise.withResolvers()
+  const { rt, settings } = await startHost(t, {
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: customModels } } },
+    discover: async () => pending.promise,
+  })
+  const round = rt.modelRefreshRound()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settings.mutations.length, 0)
+  rt.state.prefs.autoRefreshModels = false
+  pending.resolve(rows({ id: 'a', contextWindow: 999 }, 'b'))
+  await round
+  assert.equal(settings.mutations.length, 0, 'the late answer was dropped')
+  assert.deepEqual(settings.value().user.providers.magpie.models, customModels)
+})
+
+test('a read-only host never refreshes, even with the preference on', async t => {
+  const { rt, settings, discovered } = await startHost(t, {
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: customModels } } },
+    discover: async () => rows('a'),
+  })
+  rt.readOnly = () => 'This team is open in another window'
+  await rt.modelRefreshRound()
+  assert.equal(discovered.length, 0)
+  assert.equal(settings.mutations.length, 0)
+})
+
+test('the real providers module keeps the sync record honest on hand saves and endpoint changes', async t => {
+  const { rt } = await startHost(t, {
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a' }, { id: 'b' }] } } },
+    discover: async () => rows('a', 'b', 'c'),
+  })
+  await rt.modelRefreshRound()
+  assert.deepEqual(Object.keys(rt.state.providerSync.magpie.baseline).sort(), ['a', 'b', 'c'])
+
+  // A hand-picked list drops b and c: the record remembers them as removed by hand.
+  await rt.saveProviderModels({ provider: 'magpie', models: [{ id: 'a' }] })
+  assert.deepEqual([...rt.state.providerSync.magpie.excluded].sort(), ['b', 'c'])
+  assert.deepEqual(rt.state.providerSync.magpie.added, [])
+
+  // Retargeting the route invalidates the whole record: the new endpoint starts clean.
+  await rt.saveProvider({ provider: 'magpie', patch: { baseURL: 'https://other.example.com/v1' } })
+  assert.equal(rt.state.providerSync.magpie, undefined)
+})
