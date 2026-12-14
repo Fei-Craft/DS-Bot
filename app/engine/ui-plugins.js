@@ -1011,15 +1011,14 @@ export function createUiPluginsResource({ getSnapshot, authorizeRequest, grantCo
       return new Response(null, { status: 405, headers: { ...SECURITY_HEADERS, allow: 'GET, HEAD' } })
     }
 
+    if (url.searchParams.has('token')) {
+      return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
+    }
     if (peer !== undefined) {
       if (peer.principal?.kind !== 'owner') {
         return new Response('forbidden', { status: 403, headers: SECURITY_HEADERS })
       }
     } else {
-      // Never accept launch-token redirects on API endpoints; require an admitted owner request.
-      if (url.searchParams.has('token')) {
-        return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
-      }
       const refusal = authorizeRequest(request, peer)
       if (refusal !== undefined) return refusal
     }

@@ -4,7 +4,7 @@
 
 **Website: [dsbot.app](https://dsbot.app)** · English | [中文](README.zh.md) · [Docs](docs/README.md) · [Vision](docs/vision.md) · [Known issues](docs/known-issues.md) · [Contributing](CONTRIBUTING.md)
 
-![version](https://img.shields.io/badge/version-v0.4.12-blue) ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-4D6BFE) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
+![version](https://img.shields.io/badge/version-v0.4.12-blue) ![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.2-4D6BFE) ![license](https://img.shields.io/badge/license-Apache_2.0-green)
 
 DS Bot is an open-source project built on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), available as a standalone desktop app or as a DSH plugin. It turns DSH into a team of long-lived bots that you create, talk to and work with.
 
@@ -34,11 +34,11 @@ If your OS warns about an unsigned app: on Windows select **More info** → **Ru
 First install DSH and configure at least one model in it. DS Bot uses the models from DSH.
 
 - **DSH Desktop**: In the sidebar, select **Plugins** → **Add plugin**, enter `ds-bot` (in mainland China, set **Registry** to **Mainland China mirror**), then select **Install** and **Enable now**.
-- **DSH Web** (needs Node.js `22.19` or later, and pnpm):
+- **DSH Web** (needs Node.js 24.22.3+ or 26.13.1+, and pnpm):
 
 ```sh
-npx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add ds-bot
-npx @deepseek-ai/dsh@0.2.2-rc.5 web
+npx @deepseek-ai/dsh@0.3.0-rc.2 plugin --profile web add ds-bot
+npx @deepseek-ai/dsh@0.3.0-rc.2 web
 ```
 
 **Docker (NAS, Linux server)**

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createTestSession } from './test-session.js'
 import { apply } from '../index.js'
 import { addressOf } from '../src/host/session-follow.js'
 import { encryptSecrets } from '../src/host/secrets-crypto.js'
@@ -260,7 +260,7 @@ test('group activity never shares private archive, memory or tool exception text
 })
 
 test('Classic trace pages a fixed journal, reconstructs old and new request surfaces, and excludes Bot chats', async (t) => {
-  const session = Session.create('classic-a')
+  const session = await createTestSession(t, 'classic-a')
   const add = (type, data, intent) => session.append(type, data, intent)
   const header = model => ({ config: { provider: 'mock', model } })
   const position = (turn, step = 1) => ({ turn, step })
@@ -316,7 +316,7 @@ test('Classic trace pages a fixed journal, reconstructs old and new request surf
 })
 
 test('Classic trace reads one observation per request for a journal over 25,000 events', async (t) => {
-  const session = Session.create('classic-a')
+  const session = await createTestSession(t, 'classic-a')
   const position = { turn: 1, step: 1 }
   const first = session.append('step/start', position)
   const system = createSystemMessage('first system')
@@ -363,7 +363,7 @@ test('Classic trace reads one observation per request for a journal over 25,000 
 })
 
 test('Classic trace accepts exactly 32 MiB of journal JSON across batches and refuses one byte more', async (t) => {
-  const session = Session.create('classic-a')
+  const session = await createTestSession(t, 'classic-a')
   const position = { turn: 1, step: 1 }
   session.append('step/start', position)
   const system = createSystemMessage('system at the replay limit')

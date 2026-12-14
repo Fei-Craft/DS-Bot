@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test as nodeTest } from 'node:test'
+import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolBatchExecutionError, defineTool } from '@deepseek-ai/dsh-tools'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -10,46 +10,20 @@ import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
 import { fakeContext } from './fake-ctx.js'
 
-const missingExecutors = ['@deepseek-ai/dsh-tool-executor-native', '@deepseek-ai/schemastery'].filter(name => {
-  try {
-    import.meta.resolve(name)
-    return false
-  } catch (error) {
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
-    return true
-  }
-})
-const skip = missingExecutors.length > 0 && `code-mode requires DSH >= 0.2.2-rc.1; host lacks ${missingExecutors.join(', ')}`
-const test = (name, fn) => nodeTest(name, { skip }, fn)
-const { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } = skip ? {} : await import('@deepseek-ai/dsh-agent-loop-testkit')
-const [{ NativeToolExecutor }, { renderToolsSdk }, { CodeModeExecutor, Config, capResultText, renderCompactSdk }, codeMode] = skip
-  ? [{}, {}, {}, {}]
-  : await Promise.all([
-    import('@deepseek-ai/dsh-tool-executor-native'),
-    import('@deepseek-ai/dsh-tool-executor-ptc').catch(() => ({ renderToolsSdk: undefined })),
-    import('../src/host/code-mode.js'),
-    import('../code-mode.js'),
-  ])
+import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import * as codeMode from '../code-mode.js'
+import { renderToolsSdk } from '@deepseek-ai/dsh-tool-registry-ptc'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { Config, capResultText, renderCompactSdk } from '../src/host/code-mode.js'
+import { createTestSession } from './test-session.js'
 
-nodeTest('the main plugin loads without the optional code-mode entry', async () => {
+test('the main plugin loads without the optional code-mode entry', async () => {
   const plugin = await import('../plugin.js')
   assert.equal(typeof plugin.apply, 'function')
+  assert.equal(typeof codeMode.apply, 'function')
 })
 
-nodeTest('the code-mode entry loads or reports its minimum host and missing packages', async () => {
-  if (!skip) {
-    assert.equal(typeof codeMode.apply, 'function')
-    return
-  }
-  await assert.rejects(import('../code-mode.js'), error => {
-    assert.match(error.message, /code-mode requires DSH >= 0\.2\.2-rc\.1/)
-    for (const name of missingExecutors) assert.ok(error.message.includes(name))
-    assert.notEqual(error.code, 'ERR_MODULE_NOT_FOUND')
-    return true
-  })
-  const plugin = await import('../plugin.js')
-  await assert.rejects(plugin.apply({}, { codeMode: { enabled: true } }), /code-mode requires DSH >= 0\.2\.2-rc\.1/)
-})
+const currentCodeMode = (ctx, scope) => ctx.tools.get('run_code', scope)
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/code-mode-tools.json', import.meta.url)))
 const definitions = fixture.map(tool => ({ ...tool, output: { schema: tool.output, render: () => [] } }))
@@ -59,17 +33,19 @@ async function boot(t, config, dependencies) {
   t.after(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx, dependencies)
   await provideWorkingDirectoryFixture(ctx)
-  const executor = new CodeModeExecutor(ctx, config)
-  t.after(() => executor.dispose())
   const events = []
   const agent = { ctx, session: { id: 'code-mode-test', header: { cwd: process.cwd() }, append(type, data) { const event = { seq: events.length, type, data }; events.push(event); return event } } }
+  const scope = createScope(ctx, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+  if (config !== undefined) await scope.ctx.plugin(codeMode, config)
   const register = (name, execute = async () => 'ok', options = {}) => ctx.tools.register(defineTool({
     name, description: name, parameters: {},
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     execute,
   }), options)
-  const run = (calls, options = {}) => executor.execute({ calls, agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal, ...options })
-  return { ctx, executor, events, agent, register, run }
+  const run = (calls, options = {}) => ctx.tools.execute({ calls, agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal, ...options })
+  return { ctx, events, agent, register, run }
 }
 
 const call = (name, args = {}, id = name) => ({ type: 'tool-call', id, name, arguments: JSON.stringify(args) })
@@ -103,7 +79,7 @@ test('code mode starts cleanly without ctx.ptcRuntime and registers the Bot team
 
 test('the Bot switch scopes code-mode to owned Bot Agents and restores native execution on removal or unload', async t => {
   const { ctx, agent, register } = await boot(t)
-  const fallback = ctx.tools.selectExecutor(agent)
+  const fallback = undefined
   const owned = new Set([agent.session.id])
   const botScope = createScope(ctx, agent)
   agent.ctx = botScope.ctx
@@ -129,17 +105,17 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   await fiber
   assert.doesNotThrow(() => rt.scopeCodeMode(undefined))
   rt.scopeCodeMode(outsider)
-  assert.equal(ctx.tools.selectExecutor(outsider), fallback)
-  assert.equal(ctx.tools.selectExecutor(agent), fallback)
+  assert.equal(currentCodeMode(ctx, outsider), fallback)
+  assert.equal(currentCodeMode(ctx, agent), fallback)
   // Relay-only group room sessions stay on the ordinary native executor.
   rt.scopeCodeMode(groupRoom)
-  assert.equal(ctx.tools.selectExecutor(groupRoom), fallback)
+  assert.equal(currentCodeMode(ctx, groupRoom), fallback)
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
-  const executor = ctx.tools.selectExecutor(agent)
+  assert.ok(currentCodeMode(ctx, agent) !== undefined)
+  const executor = currentCodeMode(ctx, agent)
   rt.scopeCodeMode(agent)
-  assert.equal(ctx.tools.selectExecutor(agent), executor)
-  assert.equal(ctx.tools.selectExecutor(undefined), fallback)
+  assert.equal(currentCodeMode(ctx, agent), executor)
+  assert.equal(currentCodeMode(ctx, undefined), fallback)
   const prompt = await ctx.systemPrompt.assemble({ scope: agent })
   assert.deepEqual(prompt.tools.map(tool => tool.name).sort(), ['read', 'run_code', 'wait_for_script'])
   owned.add('missing-scope')
@@ -148,19 +124,19 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   // Losing Bot ownership restores native execution on the same live Session.
   owned.clear()
   await rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(ctx, agent) === undefined)
   const nativePrompt = await ctx.systemPrompt.assemble({ scope: agent })
   assert.deepEqual(nativePrompt.tools.map(tool => tool.name), ['read'])
   assert.equal(nativePrompt.sections.some(section => section.name === 'tools:code-mode'), false)
   const afterRemove = await ctx.tools.execute({ calls: [call('read')], agent, signal: new AbortController().signal })
   assert.equal(content(afterRemove), 'ok')
-  // Re-acquiring Bot ownership re-mounts CodeModeExecutor on the same live Session.
+  // Re-acquiring Bot ownership re-mounts CodeModeRegistry on the same live Session.
   owned.add(agent.session.id)
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+  assert.ok(currentCodeMode(ctx, agent) !== undefined)
   // Unloading the plugin restores native execution on the same live Session.
   await fiber.dispose()
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(ctx, agent) === undefined)
   const afterUnload = await ctx.tools.execute({ calls: [call('read')], agent, signal: new AbortController().signal })
   assert.equal(content(afterUnload), 'ok')
   assert.equal(rt.scopeCodeMode, undefined)
@@ -168,9 +144,9 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   const reloaded = mount()
   await reloaded
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+  assert.ok(currentCodeMode(ctx, agent) !== undefined)
   await reloaded.dispose()
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(ctx, agent) === undefined)
 })
 
 test('replacement Agents before disposal and delayed old agent/disposed events preserve the newer scope', async t => {
@@ -196,14 +172,14 @@ test('replacement Agents before disposal and delayed old agent/disposed events p
   await fiber
   t.after(() => fiber.dispose())
   rt.scopeCodeMode(oldAgent)
-  assert.ok(ctx.tools.selectExecutor(oldAgent) instanceof CodeModeExecutor)
+  assert.ok(currentCodeMode(ctx, oldAgent) !== undefined)
   // A newer Agent for the same Session replaces the old scope without throwing.
   assert.doesNotThrow(() => rt.scopeCodeMode(newAgent))
-  const newExec = ctx.tools.selectExecutor(newAgent)
-  assert.ok(newExec instanceof CodeModeExecutor)
+  const newExec = currentCodeMode(ctx, newAgent)
+  assert.ok(newExec !== undefined)
   // Delayed disposal of the old Agent must not tear down the newer Agent's scope.
   ctx.emit('agent/disposed', { agent: oldAgent })
-  assert.equal(ctx.tools.selectExecutor(newAgent), newExec)
+  assert.equal(currentCodeMode(ctx, newAgent), newExec)
   // Disposing the current Agent cleans up its scope without error.
   ctx.emit('agent/disposed', { agent: newAgent })
 })
@@ -292,7 +268,7 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   await fiber
   t.after(() => fiber.dispose())
   rt.scopeCodeMode(agent)
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+  assert.ok(currentCodeMode(ctx, agent) !== undefined)
   // Fire-and-forget release (as in sync / hideBotUnusedTools) must not produce an unhandled rejection.
   owned.clear()
   void rt.scopeCodeMode(agent)
@@ -300,7 +276,7 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   assert.equal(disposeCalled, true)
   assert.equal(unhandled.length, 0)
   assert.ok(warnings.some(msg => msg.includes('dispose boom')))
-  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(ctx, agent) === undefined)
 })
 
 test('plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and restores native execution on unload', async t => {
@@ -343,12 +319,12 @@ test('plugin.js mounts code-mode directly on Bot Agents without ptcRuntime and r
     method: 'POST', body: JSON.stringify({ endpoint: 'state', payload: {} }),
   }))).json()
   assert.equal((await checkTeam()).ok, true)
-  // CodeModeExecutor mounts immediately on Bot Agents without needing ctx.ptcRuntime.
-  for (let i = 0; i < 50 && !(root.tools.selectExecutor(botAgent) instanceof CodeModeExecutor); i++) await new Promise(resolve => setTimeout(resolve, 20))
-  assert.ok(root.tools.selectExecutor(botAgent) instanceof CodeModeExecutor)
+  // CodeModeRegistry mounts immediately on Bot Agents without needing ctx.ptcRuntime.
+  for (let i = 0; i < 50 && !(currentCodeMode(root, botAgent) !== undefined); i++) await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(currentCodeMode(root, botAgent) !== undefined)
   // Disposing the Bot plugin restores native execution cleanly on the live Agent.
   await botFiber.dispose()
-  assert.ok(root.tools.selectExecutor(botAgent) instanceof NativeToolExecutor)
+  assert.ok(currentCodeMode(root, botAgent) === undefined)
   const res = await root.tools.execute({ calls: [call('read')], agent: botAgent, signal: new AbortController().signal })
   assert.equal(content(res), 'ok')
 })
@@ -398,15 +374,16 @@ test('hideBotUnusedTools isolates scopeCodeMode errors without aborting team too
 })
 
 test('hybrid describes native tools plus run_code and wait_for_script; code-only describes only run_code and wait_for_script', async t => {
-  const hybrid = await boot(t)
+  const hybrid = await boot(t, {})
+  for (const { name } of definitions) hybrid.register(name)
   assert.deepEqual(
-    hybrid.executor.describe(definitions).schemas.map(tool => tool.name),
+    hybrid.ctx.tools.getAll(hybrid.agent).map(tool => tool.name),
     [...fixture.map(tool => tool.name), 'run_code', 'wait_for_script'],
   )
   const only = await boot(t, { mode: 'code-only' })
-  assert.deepEqual(only.executor.describe(definitions).schemas.map(tool => tool.name), ['run_code', 'wait_for_script'])
-  assert.deepEqual(only.executor.describe([]).schemas.map(tool => tool.name), ['run_code', 'wait_for_script'])
-  assert.ok(!hybrid.executor.sections.some(section => section.name === 'tools:ptc-only'))
+  assert.deepEqual(only.ctx.tools.getAll(only.agent).map(tool => tool.name), ['run_code', 'wait_for_script'])
+  assert.deepEqual(only.ctx.tools.getAll(only.agent).map(tool => tool.name), ['run_code', 'wait_for_script'])
+  assert.ok(!(await hybrid.ctx.systemPrompt.assemble({ scope: hybrid.agent })).sections.some(section => section.name === 'tools:ptc-only'))
   const defaults = Config({})
   assert.equal(defaults.mode, 'hybrid')
   assert.equal(defaults.sharedTextBudget, 65536)
@@ -419,28 +396,21 @@ test('hybrid describes native tools plus run_code and wait_for_script; code-only
 })
 
 test('hybrid preserves hidden registered names for toolOrder without exposing their schemas', async t => {
-  const { ctx, agent, register } = await boot(t, {}, { systemPrompt: { toolOrder: ['restricted', 'inactive', 'run_code', '<unlisted-tools>'] } })
+  const { ctx, agent, register } = await boot(t, undefined, { systemPrompt: { toolOrder: ['restricted', 'inactive', 'run_code', '<unlisted-tools>'] } })
   register('read')
   register('restricted')
   register('inactive', undefined, { when: () => false })
   const scope = createScope(ctx, agent)
   t.after(() => scope.dispose())
   await scope.ctx.plugin(codeMode, { mode: 'hybrid' })
-  await scope.ctx.plugin({ inject: ['tools'], apply(ctx) { ctx.tools.restrict({ deny: ['restricted'] }) } })
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  t.after(() => toolSet.dispose())
-  const assembled = await ctx.systemPrompt.assemble({ scope: agent, toolSet })
+  await scope.ctx.plugin({ inject: ['tools'], apply(ctx) { ctx.tools.restrict({ deny: ['restricted', 'inactive'] }) } })
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  const assembled = await ctx.systemPrompt.assemble({ scope: agent, toolStep })
   assert.deepEqual(assembled.tools.map(tool => tool.name), ['run_code', 'read', 'wait_for_script'])
 })
 
-test('hybrid unions explicit knownNames from native executor with run_code and wait_for_script', async t => {
-  const { executor } = await boot(t)
-  executor.native.describe = () => ({ schemas: [], knownNames: ['hidden', 'shared'] })
-  assert.deepEqual(executor.describe([]).knownNames, ['hidden', 'shared', 'run_code', 'wait_for_script'])
-})
-
 test('an unselected hybrid executor does not make run_code a known native tool', async t => {
-  const { ctx, agent } = await boot(t, {}, { systemPrompt: { toolOrder: ['run_code', '<unlisted-tools>'] } })
+  const { ctx, agent } = await boot(t, undefined, { systemPrompt: { toolOrder: ['run_code', '<unlisted-tools>'] } })
   await assert.rejects(ctx.systemPrompt.assemble({ scope: agent }), /toolOrder lists unregistered tool "run_code"/)
 })
 
@@ -531,7 +501,7 @@ test('cap keeps a Unicode head and tail, reports the exact omission and respects
 })
 
 test('hybrid native calls and nested program calls use the real policy pipeline and durable logs', async t => {
-  const { ctx, register, run, events } = await boot(t)
+  const { ctx, register, run, events } = await boot(t, {})
   const seen = []
   register('read', async () => 'hello')
   ctx.on('tools/pre-execute', async (exec, next) => { seen.push([exec.name, Boolean(exec.parent)]); return next() })
@@ -546,14 +516,14 @@ test('hybrid native calls and nested program calls use the real policy pipeline 
 })
 
 test('program bindings exclude native-only tools, respect step admission and observe cancellation', async t => {
-  const { ctx, agent, register, run } = await boot(t)
+  const { ctx, agent, register, run } = await boot(t, {})
   let calls = 0
   register('message_bot', async () => { calls++; return 'sent' })
-  register('read', async () => { calls++; return 'read' }, { when: () => false })
-  const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
-  t.after(() => toolSet.dispose())
+  register('read', async () => { calls++; return 'read' })
+  await agent.ctx.plugin({ inject: ['tools'], apply(child) { child.tools.restrict({ deny: ['read'] }) } })
+  const toolStep = ToolStep.capture(ctx.tools, agent)
   assert.match(content(await run([program('return await tools.message_bot({})')])), /top-level tool/)
-  assert.match(content(await run([program('return await tools.read({})')], { toolSet })), /Unknown tool binding/)
+  assert.match(content(await run([program('return await tools.read({})')], { toolStep })), /Unknown tool binding/)
   const cancelled = await run([call('message_bot'), program('return await tools.message_bot({})')], { signal: AbortSignal.abort() })
   assert.ok(cancelled.results.every(item => item.result.isError))
   assert.equal(calls, 0)
@@ -608,7 +578,7 @@ test('pre-dispatch denials and post-policy replacements are capped without bypas
 })
 
 test('execute enforces RangeError, wraps scheduler failures in ToolBatchExecutionError, and leaves no dangling tool/call', async t => {
-  const { executor, events, run } = await boot(t)
+  const { agent, events, run, register } = await boot(t, {})
   // Invalid maxParallelToolCalls throws bare RangeError before any tool/call is logged.
   await assert.rejects(run([program('return 1')], { maxParallelToolCalls: 0 }), error => error instanceof RangeError)
   await assert.rejects(run([], { maxParallelToolCalls: -1 }), error => error instanceof RangeError)
@@ -616,14 +586,13 @@ test('execute enforces RangeError, wraps scheduler failures in ToolBatchExecutio
 
   // Unexpected pipeline scheduler failure is wrapped in ToolBatchExecutionError with original cause.
   const rootCause = new Error('scheduler exploded')
-  const origPrepare = executor.pipeline.prepare.bind(executor.pipeline)
-  executor.pipeline.prepare = async () => { throw rootCause }
+  register('read')
+  agent.session.append = () => { throw rootCause }
   await assert.rejects(run([program('return 1')]), error => {
     assert.ok(error instanceof ToolBatchExecutionError)
     assert.equal(error.cause, rootCause)
     return true
   })
-  executor.pipeline.prepare = origPrepare
 })
 
 test('capResultText clamps tiny budgets, cleans nested descriptions, and code-only filters hidden tools', async t => {
@@ -721,12 +690,14 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
     output: { schema: { type: 'string' }, render: (_a, value) => [{ type: 'text', text: value }] },
     execute: async args => `content:${args.file_path}`,
   }))
-  const executor = new CodeModeExecutor(ctx, { mode: 'hybrid' })
-  t.after(() => executor.dispose())
-  const session = ctx.sessions.create('a', { meta: { cwd: teamDir } })
-  const agent = { id: 'a', ctx, session }
+  const session = await createTestSession(t, 'a', { meta: { cwd: teamDir } })
+  const agent = { id: 'a', session }
+  const scope = createScope(ctx, agent)
+  t.after(() => scope.dispose())
+  agent.ctx = scope.ctx
+  await scope.ctx.plugin(codeMode, { mode: 'hybrid' })
   // 1. Isolated QuickJS-ng WASM sandbox calls nested tool cleanly.
-  const ok = await executor.execute({
+  const ok = await ctx.tools.execute({
     calls: [program("const text = await tools.read({ file_path: 'open.txt' }); return text.toUpperCase()")],
     agent,
     log: { turn: 1, step: 1 },
@@ -736,7 +707,7 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
   assert.match(content(ok), /^CONTENT:OPEN\.TXT\n\[Script completed/)
 
   // 2. Direct node:fs read of a private Bot's file inside run_code is blocked by privacy.js before execution.
-  const blockedDirect = await executor.execute({
+  const blockedDirect = await ctx.tools.execute({
     calls: [program(`const fs = await import('node:fs'); return fs.readFileSync(${JSON.stringify(join(diaryDir, 'secret.txt'))}, 'utf8')`)],
     agent,
     log: { turn: 1, step: 2 },
@@ -747,7 +718,7 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
   assert.ok(!content(blockedDirect).includes('top-secret-diary-entry'))
 
   // 3. Nested tools.read of a private Bot's file via obfuscated path is still blocked by privacy.js on nested dispatch.
-  const blockedNested = await executor.execute({
+  const blockedNested = await ctx.tools.execute({
     calls: [program(`const p = [${JSON.stringify(diaryDir.slice(0, -3))}, ${JSON.stringify(diaryDir.slice(-3))}, '/secret.txt'].join(''); return await tools.read({ file_path: p })`)],
     agent,
     log: { turn: 1, step: 3 },

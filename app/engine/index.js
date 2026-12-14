@@ -136,7 +136,9 @@ function sanitizePathname(decodedPath) {
  * the Host launch token is traded for the session cookie; static assets are
  * strictly confined inside `distDir` (including `realpath` checks outside asar).
  */
-export function createUiResource({ distDir, authorizeIndex, uiPluginsResource = null }) {
+export function createUiResource({
+  distDir, authorizeIndex = () => new Response(null, { status: 401, headers: SECURITY_HEADERS }), uiPluginsResource = null,
+}) {
   const distRoot = resolve(distDir)
   const distRootPrefix = withSep(distRoot)
   const distIndex = join(distRoot, 'index.html')
@@ -299,21 +301,6 @@ export function apply(ctx, config) {
   ctx.plugin(shouldUseNativeDirectoryPicker() ? NativeDirectoryPicker : BrowseDirectoryPicker)
 
   const distDir = resolveDistDir(config)
-  const authorizeIndex = (request) => {
-    let status = 401
-    let headers = new Headers()
-    let body
-    const allowed = ctx.connection.authorizeIndex(request, {
-      writeHead(nextStatus, nextHeaders) {
-        status = nextStatus
-        headers = new Headers(nextHeaders)
-      },
-      end(text) {
-        body = text
-      },
-    })
-    return allowed ? undefined : new Response(body, { status, headers })
-  }
   let cachedUiSnapshot = null
   let appBootPromise = null
   const loadAppBoot = () => {
@@ -425,6 +412,12 @@ export function apply(ctx, config) {
       'dsbot-engine: ui plugins consent route',
     )
   }
-  const resource = createUiResource({ distDir, authorizeIndex, uiPluginsResource })
-  ctx.effect(() => ctx.webServer.registerFallback({ resource }), 'dsbot-engine: ui dist fallback')
+  const resource = createUiResource({ distDir, uiPluginsResource })
+  const auth = ({ url }) => {
+    let path
+    try { path = decodeURIComponent(url.pathname).toLowerCase() } catch { return 'anonymous' }
+    return path === '/' || path === '/index.html' || ['.html', '.htm'].includes(extname(path))
+      ? 'required' : 'anonymous'
+  }
+  ctx.effect(() => ctx.webServer.registerFallback({ resource, auth }), 'dsbot-engine: ui dist fallback')
 }

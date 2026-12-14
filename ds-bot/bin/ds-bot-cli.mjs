@@ -167,7 +167,7 @@ function offlineRepairGuidance(error, args, positional) {
   const paths = positional.map(path => isAbsolute(path) ? path : `${cwd}/${path}`)
   if (paths.some(path => /[\p{Cc}\p{Cf}]/u.test(path))) return guidance
 
-  const dsh = '0.2.2-rc.5'
+  const dsh = '0.3.0-rc.2'
   const packages = ['ds-bot', '@deepseek-ai/cordis@4.1.0', ...[
     '@deepseek-ai/dsh-error', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-session', catalog,
   ].map(name => `${name}@${dsh}`)]

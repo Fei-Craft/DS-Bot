@@ -84,7 +84,7 @@ export function extractSlotRegistrations(text, filePath = 'input.tsx') {
   try {
     ast = acorn.parse(js, { ecmaVersion: 'latest', sourceType: 'module' })
   } catch {
-    const transformed = transformSync(text, { loader, legalComments: 'none' }).code
+    const transformed = transformSync(text, { loader, legalComments: 'none', target: 'es2022' }).code
     ast = acorn.parse(transformed, { ecmaVersion: 'latest', sourceType: 'module' })
   }
   const results = []

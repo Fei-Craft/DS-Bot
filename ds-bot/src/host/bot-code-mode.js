@@ -129,27 +129,19 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (entry === undefined) return
     fallbacks.delete(key)
     if (!dispose) return
-    try {
-      if (scopeCtx.tools.selectExecutor(key) === entry.executor) {
-        return entry.dispose()
-      }
-    } catch { /* executor already unavailable or replaced */ }
-    // Even if another executor replaced ours, still dispose our own fallback fiber.
-    try {
-      const done = entry.fiber?.dispose?.()
-      return done !== null && done !== undefined && typeof done.then === 'function' ? Promise.resolve(done).catch(() => {}) : undefined
-    } catch { /* ignore fallback disposal error */ }
+    return entry.dispose()
+
   }
 
-  // DSH's tools.setExecutor() leaves a disposed scope fail-closed (record.executor = undefined)
+  // DSH's tools.setRoot() leaves a disposed scope fail-closed (record.registry = undefined)
   // rather than falling back to the root executor. Re-mount a native executor on the Agent's own
   // context so live Sessions keep working after losing Bot ownership, turning off codeMode, or unload.
   const restoreNative = async (id, agent, key) => {
     if (agent === undefined || key === undefined || disposedAgents.has(agent) || releasedAgents.has(agent)) return
-    if (typeof plugin.createFallbackExecutor !== 'function' || typeof agent.ctx?.plugin !== 'function') return
+    if (typeof plugin.createFallbackRegistry !== 'function' || typeof agent.ctx?.plugin !== 'function') return
     if (agent.ctx.fiber?.disposed === true) return
     try {
-      scopeCtx.tools.selectExecutor(key)
+      scopeCtx.tools.getAll(key)
       return
     } catch { /* expected: scope is currently unavailable and needs a native fallback */ }
     try {
@@ -162,14 +154,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
             void fiber?.dispose?.().catch?.(() => {})
             return
           }
-          const executor = plugin.createFallbackExecutor(child)
-          const disposeExecutor = child.tools.setExecutor(executor)
+          const registry = plugin.createFallbackRegistry()
+          const disposeExecutor = child.tools.setRoot(registry)
           fallbackKeys.set(id, { agent, key })
           fallbacks.set(key, {
-            executor,
-            fiber,
             dispose: () => {
-              // Dispose the tools.setExecutor() effect synchronously so a same-tick re-scope succeeds.
+              // Dispose the tools.setRoot() effect synchronously so a same-tick re-scope succeeds.
               disposeExecutor?.()
               try {
                 const done = fiber?.dispose?.()
@@ -408,7 +398,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     releasedAgents.delete(targetAgent)
     if (disposedAgents.has(targetAgent) || rt.isBotSession?.(id)) return
     // Idempotent even across plugin hot-reloads: `restoreNative` returns immediately when
-    // `tools.selectExecutor(key)` already resolves, and remounts a native fallback when
+    // `tools.getAll(key)` already resolves, and remounts a native fallback when
     // an earlier code-mode scope teardown left the live Agent's executor slot fail-closed.
     const key = targetAgent.ctx === undefined ? undefined : scopeOf(targetAgent.ctx)
     if (key !== undefined) await restoreNative(id, targetAgent, key)
