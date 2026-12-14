@@ -3391,7 +3391,16 @@ var init_zh = __esm({
       "Context usage: {pct}%": "上下文占用：{pct}%",
       "Context usage": "上下文占用",
       "Context": "上下文",
-      "Free": "剩余"
+      "Free": "剩余",
+      "Side App layout": "侧边应用布局",
+      "Where the Side App opens. A Bot or group chat can set its own.": "侧边应用在哪里打开。每个 Bot 或群聊可以单独设置。",
+      "Drawer": "抽屉",
+      "Workbench": "工作台",
+      "Full screen": "全屏",
+      "Separate window": "独立小窗",
+      "Follow global": "跟随全局",
+      "Following global: {mode}": "跟随全局：{mode}",
+      "A separate window opens in a later update. The panel stays docked for now.": "独立小窗将在后续版本提供，目前面板仍停靠在侧边。"
     };
     HOST_ERRORS = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "这些外观设置只能在电脑上修改：$1"],
@@ -7999,7 +8008,16 @@ var init_ja = __esm({
       "Task": "タスク",
       "Title": "タイトル",
       "Owner": "担当",
-      "Plugin": "プラグイン"
+      "Plugin": "プラグイン",
+      "Side App layout": "サイドアプリの配置",
+      "Where the Side App opens. A Bot or group chat can set its own.": "サイドアプリをどこで開くか。Bot やグループごとに設定できます。",
+      "Drawer": "ドロワー",
+      "Workbench": "ワークベンチ",
+      "Full screen": "全画面",
+      "Separate window": "独立ウィンドウ",
+      "Follow global": "全体設定に従う",
+      "Following global: {mode}": "全体設定に従う：{mode}",
+      "A separate window opens in a later update. The panel stays docked for now.": "独立ウィンドウは今後の更新で対応します。いまはパネルを横に置いたままです。"
     };
     HOST_ERRORS_JA = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],
@@ -12614,7 +12632,16 @@ var init_ko = __esm({
       "Task": "작업",
       "Title": "제목",
       "Owner": "담당자",
-      "Plugin": "플러그인"
+      "Plugin": "플러그인",
+      "Side App layout": "사이드 앱 배치",
+      "Where the Side App opens. A Bot or group chat can set its own.": "사이드 앱을 어디에서 열지 정합니다. Bot이나 그룹 대화마다 따로 설정할 수 있습니다.",
+      "Drawer": "서랍",
+      "Workbench": "워크벤치",
+      "Full screen": "전체 화면",
+      "Separate window": "독립 창",
+      "Follow global": "전체 설정 따르기",
+      "Following global: {mode}": "전체 설정 따름: {mode}",
+      "A separate window opens in a later update. The panel stays docked for now.": "독립 창은 이후 업데이트에서 제공됩니다. 지금은 패널이 옆에 그대로 놓입니다."
     };
     HOST_ERRORS_KO = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],
@@ -17230,7 +17257,16 @@ var init_es = __esm({
       "Task": "Tarea",
       "Title": "Título",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Side App layout": "Disposición de la aplicación lateral",
+      "Where the Side App opens. A Bot or group chat can set its own.": "Dónde se abre la aplicación lateral. Cada Bot o chat de grupo puede elegir la suya.",
+      "Drawer": "Cajón",
+      "Workbench": "Mesa de trabajo",
+      "Full screen": "Pantalla completa",
+      "Separate window": "Ventana independiente",
+      "Follow global": "Seguir la opción global",
+      "Following global: {mode}": "Sigue la opción global: {mode}",
+      "A separate window opens in a later update. The panel stays docked for now.": "La ventana independiente llegará en una actualización posterior. Por ahora el panel sigue acoplado."
     };
     HOST_ERRORS_ES = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],
@@ -21802,7 +21838,16 @@ var init_fr = __esm({
       "Task": "Tâche",
       "Title": "Titre",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Side App layout": "Disposition de l'application latérale",
+      "Where the Side App opens. A Bot or group chat can set its own.": "Où s'ouvre l'application latérale. Chaque Bot ou discussion de groupe peut choisir la sienne.",
+      "Drawer": "Tiroir",
+      "Workbench": "Atelier",
+      "Full screen": "Plein écran",
+      "Separate window": "Fenêtre séparée",
+      "Follow global": "Suivre le réglage global",
+      "Following global: {mode}": "Suit le réglage global : {mode}",
+      "A separate window opens in a later update. The panel stays docked for now.": "La fenêtre séparée arrivera dans une mise à jour ultérieure. Pour l'instant, le panneau reste accolé."
     };
     HOST_ERRORS_FR = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],
@@ -26417,7 +26462,16 @@ var init_de = __esm({
       "Task": "Aufgabe",
       "Title": "Titel",
       "Owner": "Zuständig",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Side App layout": "Anordnung der Seiten-App",
+      "Where the Side App opens. A Bot or group chat can set its own.": "Wo die Seiten-App geöffnet wird. Jeder Bot oder Gruppenchat kann eine eigene Wahl treffen.",
+      "Drawer": "Schublade",
+      "Workbench": "Arbeitsbereich",
+      "Full screen": "Vollbild",
+      "Separate window": "Eigenes Fenster",
+      "Follow global": "Globaler Einstellung folgen",
+      "Following global: {mode}": "Folgt der globalen Einstellung: {mode}",
+      "A separate window opens in a later update. The panel stays docked for now.": "Das eigene Fenster kommt in einem späteren Update. Bis dahin bleibt das Panel angedockt."
     };
     HOST_ERRORS_DE = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Diese Darstellungseinstellungen können nur auf diesem Computer geändert werden: $1"],
@@ -29652,6 +29706,8 @@ var STORAGE = Object.freeze({
   agentSessions: "ds-bot:agent-sessions",
   agentForks: "ds-bot:pending-agent-forks",
   browserWidth: "ds-bot:browser-width",
+  drawerWidth: "ds-bot:drawer-width",
+  workbenchChat: "ds-bot:workbench-chat",
   sideApps: "ds-bot:side-apps",
   browserImportSource: "ds-bot:browser-import-source",
   sidebar: "ds-bot:sidebar",
@@ -29834,6 +29890,10 @@ function widthRangeOf(view, room2) {
   return [min, Math.max(min, max === null ? fits : Math.min(max, fits))];
 }
 var clampWidth = (width, [low, high]) => Math.round(Math.max(low, Math.min(width, high)));
+function coverRangeOf(view, room2) {
+  const { min, max } = (getSideApp(view) ?? registry.get("details")).width;
+  return [min, Math.max(min, max === null ? room2 : Math.min(max, room2))];
+}
 var fileTabKey = (app, workspaceTag, displayPath) => `${app}\0${workspaceTag}\0${displayPath}`;
 var MODES = ["preview", "source", "diff"];
 var modeOf = (value) => MODES.includes(value) ? value : "preview";
@@ -29920,6 +29980,49 @@ function restoreTabs(value) {
   return tabs;
 }
 
+// src/shared/side-app-layout.js
+var SIDE_APP_LAYOUTS = Object.freeze(["sidebar", "drawer", "workbench", "fullscreen", "window"]);
+var VALID = new Set(SIDE_APP_LAYOUTS);
+function isSideAppLayout(value) {
+  return VALID.has(value);
+}
+function validSideAppLayout(value) {
+  return VALID.has(value) ? value : void 0;
+}
+function resolveSideAppLayout(override, global) {
+  return validSideAppLayout(override) ?? validSideAppLayout(global) ?? "sidebar";
+}
+
+// src/client/side-app-mode.js
+var SIDE_APP_MODES = SIDE_APP_LAYOUTS;
+var DEFAULT_SIDE_APP_MODE = "sidebar";
+var IN_WINDOW_MODES = ["sidebar", "drawer", "workbench", "fullscreen"];
+var PHONE_WIDTH = 768;
+var WORKBENCH_CHAT = { min: 420, initial: 440, max: 640 };
+var modeValue = (value) => validSideAppLayout(value) ?? null;
+var modeOf2 = (value) => resolveSideAppLayout(value, void 0);
+var drawnMode = (mode) => IN_WINDOW_MODES.includes(mode) ? mode : "sidebar";
+function sideAppModeOf(prefs, subject) {
+  return resolveSideAppLayout(subject?.sideAppLayout, prefs?.sideAppLayout);
+}
+var clamp = (value, low, high) => Math.round(Math.max(low, Math.min(value, high)));
+function readGeometry(key, fallback, [low, high], storage = globalThis.localStorage) {
+  try {
+    const value = Number(storage.getItem(key));
+    return Number.isFinite(value) && value > 0 ? clamp(value, low, high) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function writeGeometry(key, value, storage = globalThis.localStorage) {
+  try {
+    storage.setItem(key, String(Math.round(value)));
+  } catch {
+  }
+}
+var DRAWER_WIDTH_KEY = STORAGE.drawerWidth;
+var WORKBENCH_CHAT_KEY = STORAGE.workbenchChat;
+
 // src/client/frame-layout.js
 var MIN_CHAT = 420;
 var RAIL_WIDTH = 88;
@@ -29954,6 +30057,23 @@ function frameLayout({ viewport, sidebarWidth, pref, drawer = false, panel = nul
     } else panelState = "folded";
   }
   return { left, panel: panelState, column: occupied, room: Math.max(0, viewport - occupied) };
+}
+function sideAppFrame(input) {
+  const { viewport, panel = null, mode = DEFAULT_SIDE_APP_MODE, chatWidth = WORKBENCH_CHAT.initial } = input;
+  const drawn = drawnMode(mode);
+  if (panel === null || drawn === "sidebar") return frameLayout(input);
+  const base = frameLayout({ ...input, panel: null });
+  if (drawn === "fullscreen") return { ...base, panel: "fullscreen" };
+  const need = panelMinWidthOf(panel.view);
+  const narrow = viewport <= PHONE_WIDTH;
+  if (drawn === "drawer") return { ...base, panel: !narrow && base.room >= need ? "drawer" : "overlay" };
+  const chat = Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, Math.round(chatWidth)));
+  const fits = (occupied) => occupied + need + chat <= viewport;
+  if (!narrow && fits(base.column)) return { ...base, panel: "workbench", chat };
+  if (!narrow && base.left === "open" && fits(RAIL_WIDTH)) {
+    return { ...base, left: "rail", column: RAIL_WIDTH, room: Math.max(0, viewport - RAIL_WIDTH), panel: "workbench", chat };
+  }
+  return { ...base, panel: "overlay" };
 }
 function dragColumn(x, viewport) {
   if (x < RAIL_SNAP) return { left: "rail", width: RAIL_WIDTH };
@@ -32336,7 +32456,8 @@ var CACHED_PREF_KEYS = [
   "defaultBotModel",
   "defaultBotPreset",
   "enterToSend",
-  "runningEnter"
+  "runningEnter",
+  "sideAppLayout"
 ];
 function readSavedPrefs(storage = globalThis.localStorage) {
   try {
@@ -33740,7 +33861,7 @@ var Avatar = class {
   // Looks somewhere for a while: eyes go first, the head follows.
   look(gx, gy, hold = 1.2) {
     if (this.calm) return;
-    this.saccade = { gx: clamp(gx, -1, 1), gy: clamp(gy, -1, 1), until: this.time + hold, next: this.time + hold + 2 };
+    this.saccade = { gx: clamp2(gx, -1, 1), gy: clamp2(gy, -1, 1), until: this.time + hold, next: this.time + hold + 2 };
     this.retarget();
   }
   // Follows a point: {x, y} from the mark's middle in mark radii, or null to stop.
@@ -33858,7 +33979,7 @@ var Avatar = class {
       }
       if (s.t >= SWAP_CLOSE + 0.16) this.face.swap = null;
     }
-    const closed = clamp(out.lid + swapLid, 0, 1);
+    const closed = clamp2(out.lid + swapLid, 0, 1);
     Object.assign(this.frame, out, {
       face: this.shownFace(),
       closed: [closed, closed],
@@ -34024,8 +34145,8 @@ var Avatar = class {
     const target = Object.fromEntries(CHANNELS.map((name) => [name, pose[name] ?? 0]));
     const g = this.gazeTarget;
     if (g) {
-      const fx = clamp(g.x / 2.5, -1, 1);
-      const fy = clamp(g.y / 2.5, -1, 1);
+      const fx = clamp2(g.x / 2.5, -1, 1);
+      const fy = clamp2(g.y / 2.5, -1, 1);
       target.gx = fx;
       target.gy = fy * 0.85;
       target.x += fx * 1.4;
@@ -34097,7 +34218,7 @@ var Avatar = class {
     return fresh;
   }
 };
-var clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+var clamp2 = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
 var ease = (t2) => t2 * t2 * (3 - 2 * t2);
 
 // src/client/avatar/steps.js
@@ -35194,7 +35315,7 @@ function shapesOf(rig, frame3, scratch = {}) {
   const R = rotation(view.yaw + frame3.yaw, view.pitch + frame3.pitch, view.roll + frame3.roll, scratch.R);
   scratch.R = R;
   const dir = [R[6], R[7], R[8]];
-  const sy = 1 - clamp2(frame3.sq, -0.4, 0.4);
+  const sy = 1 - clamp3(frame3.sq, -0.4, 0.4);
   const sx = 1 / sy;
   const s = 1 + frame3.scale;
   const ox = 50 + frame3.x;
@@ -35307,7 +35428,7 @@ function normalAt(sdf, p) {
   const l = Math.hypot(g[0], g[1], g[2]) || 1;
   return [g[0] / l, g[1] / l, g[2] / l];
 }
-var clamp2 = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+var clamp3 = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
 function smoothLoop(ctx, pts) {
   const n = pts.length / 2;
   if (n < 3) return;
@@ -39243,9 +39364,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
-  const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
+  const yieldTo = (state, view, id) => state.panelYield === true || panelFolded?.(view, id ?? state.details) === true;
   const openSideChat = (sessionId, chatId) => {
-    ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side") }));
+    ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side", sessionId) }));
   };
   const clearShortcutsPatch = (state) => state.shortcuts ? { shortcuts: false } : {};
   const openSettings = (page = "general", id = null) => {
@@ -39321,7 +39442,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       return {
         ...state,
         fileTabs: { ...state.fileTabs, [subject]: result.tabs },
-        ...keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app) }
+        ...keep ? {} : { details: state.details && subjectOf(snap, state.details) === subject ? state.details : sessionId, view: tab.app, fileTab: tab.key, renaming: false, tab: null, panelYield: yieldTo(state, tab.app, sessionId) }
       };
     });
     if (replacedSessionId !== null) dropSession(tab.key, replacedSessionId);
@@ -39377,8 +39498,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         const snap = roster.getSnapshot();
         const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id);
         const details = force || !sameSubject || state.view !== "details" ? id : null;
-        if (details === null && panelFolded?.("details") === true) return { ...state, renaming: false, tab: null, details: id, view: "details", panelYield: true };
-        return { ...state, renaming: false, tab: null, details, view: "details", ...details !== null ? { panelYield: yieldTo(state, "details") } : {}, ...details === null && state.rightPanel !== void 0 ? { rightPanel: null } : {} };
+        if (details === null && panelFolded?.("details", id) === true) return { ...state, renaming: false, tab: null, details: id, view: "details", panelYield: true };
+        return { ...state, renaming: false, tab: null, details, view: "details", ...details !== null ? { panelYield: yieldTo(state, "details", id) } : {}, ...details === null && state.rightPanel !== void 0 ? { rightPanel: null } : {} };
       });
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -39403,11 +39524,11 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       });
     },
     showDetails: (id, tab = null) => {
-      ui.set((state) => ({ ...state, inbox: false, details: id, view: "details", renaming: false, tab, panelYield: yieldTo(state, "details") }));
+      ui.set((state) => ({ ...state, inbox: false, details: id, view: "details", renaming: false, tab, panelYield: yieldTo(state, "details", id) }));
     },
     // Opening the conversation would move focus to its composer and blur the name field.
     renameBot: (id) => {
-      ui.set((state) => ({ ...state, details: id, view: "details", renaming: true, tab: null, panelYield: yieldTo(state, "details") }));
+      ui.set((state) => ({ ...state, details: id, view: "details", renaming: true, tab: null, panelYield: yieldTo(state, "details", id) }));
     },
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
@@ -39440,7 +39561,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     endAgentRename: () => ui.set((state) => state.renameAgent ? { ...state, renameAgent: null } : state),
     setPanelView: (view) => {
       if (!isSideApp(view) && view !== "workspace") return;
-      ui.set((state) => state.details && state.view !== view ? { ...state, view, ...view === "details" ? { tab: null } : {}, panelYield: yieldTo(state, view) } : state);
+      ui.set((state) => state.details && state.view !== view ? { ...state, view, ...view === "details" ? { tab: null } : {}, panelYield: yieldTo(state, view, state.details) } : state);
     },
     // The Canvas and Reader tabs of a subject. A descriptor from a card,
     // a tool result or an unconsumed open names the file; the host proves it again on
@@ -39451,7 +39572,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         const subject = subjectOf(roster.getSnapshot(), sessionId);
         const found = (state.fileTabs?.[subject] ?? []).find((tab) => tab.key === key);
         if (!found) return state;
-        return { ...state, details: sessionId, view: found.app, fileTab: key, renaming: false, tab: null, panelYield: yieldTo(state, found.app) };
+        return { ...state, details: sessionId, view: found.app, fileTab: key, renaming: false, tab: null, panelYield: yieldTo(state, found.app, sessionId) };
       });
     },
     closeSideAppTab: (sessionId, key) => {
@@ -39490,7 +39611,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     openTask: (sessionId, botId, taskId) => {
       if (!sessionId || !botId || !taskId) return;
-      ui.set((state) => ({ ...state, details: sessionId, view: "task", task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, "details") }));
+      ui.set((state) => ({ ...state, details: sessionId, view: "task", task: { botId, taskId }, renaming: false, tab: null, panelYield: yieldTo(state, "details", sessionId) }));
     },
     closeTask: () => {
       ui.set((state) => state.details && state.view === "task" ? { ...state, view: "details", task: null, tab: null } : { ...state, task: null });
@@ -39682,6 +39803,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: (image) => call2("background-add", { image }),
     setChatBackground: (body) => after(call2("set-chat-background", body)),
+    // A Bot's or group chat's own Side App layout; `layout: null` follows the team again.
+    setChatSideAppLayout: (body) => after(call2("set-chat-side-app-layout", body)),
     setMain: (id, main = true, options = {}) => after(call2("set-main", { id, main, ...options })),
     updateRoom: (id, patch) => after(call2("update-room", { id, ...patch })),
     roomTodoCheck: (roomId, id, done) => after(call2("room-todo", { roomId, id, done })),
@@ -42441,7 +42564,7 @@ var viewBottom = () => window.visualViewport ? window.visualViewport.height + wi
 function useViewport(enabled = true) {
   const [tick, setTick] = (0, import_react2.useState)(0);
   (0, import_react2.useEffect)(() => {
-    const viewport = window.visualViewport;
+    const viewport = typeof window === "undefined" ? void 0 : window.visualViewport;
     if (!enabled || !viewport) return void 0;
     const bump = () => setTick((value) => value + 1);
     viewport.addEventListener("resize", bump);
@@ -43547,6 +43670,13 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-time{display:block;text-align:center;font-size:12px;line-height:16px;color:var(--bt-ink-2);padding:6px 0}
 
 .bt-panel{position:fixed;top:var(--bt-chrome-top,0px);right:0;bottom:0;width:var(--bt-panel-w,320px);pointer-events:auto;z-index:40;background:var(--bt-main);border-left:.5px solid var(--bt-line-2);display:flex;flex-direction:column;color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box;animation:bt-pane-in .3s cubic-bezier(.2,0,0,1);transition:width ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+/* The Side App's other placements: the workbench puts the panel between the left column
+   and the conversation, and a full screen takes the whole window. */
+.bt-panel[data-mode=workbench]{left:var(--bt-left-inset,0px);right:var(--bt-workbench-chat,440px);width:auto;transition:left ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
+.bt-panel[data-mode=workbench][data-overlay]{left:0;right:0;width:100vw}
+.bt-panel[data-mode=fullscreen]{left:0;right:0;width:auto;border-left:0}
+.bt-panel-grip[data-edge=right]{left:auto;right:-5px}
+.bt-panel-grip[data-edge=right]:hover,.bt-panel[data-dragging] .bt-panel-grip[data-edge=right]{background:linear-gradient(to left,transparent 4px,var(--bt-line-2) 4px,var(--bt-line-2) 6px,transparent 6px)}
 .bt-panel[data-leaving]{transform:translateX(100%);transition:transform .3s cubic-bezier(.2,0,0,1);pointer-events:none}
 .bt-panel[data-instant]{transition:none}
 @keyframes bt-pane-in{from{transform:translateX(100%)}}
@@ -48669,14 +48799,14 @@ var LAYER_CSS = `:root{--bt-z-pane:${LAYER.PANE};--bt-z-float:${LAYER.FLOAT};--b
 // src/client/ui/slider.js
 var import_react12 = require("react");
 init_i18n();
-function clamp3(value, min, max) {
+function clamp4(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 function snapContinuous(ratio, min, max, step) {
   const raw = min + ratio * (max - min);
   const snapped = step > 0 ? Math.round((raw - min) / step) * step + min : raw;
   const decimals = String(step).includes(".") ? String(step).split(".")[1].length : 0;
-  return clamp3(Number(snapped.toFixed(decimals)), min, max);
+  return clamp4(Number(snapped.toFixed(decimals)), min, max);
 }
 function useRestingValue(value, onCommit, delay) {
   const [shown, setShown] = (0, import_react12.useState)(value);
@@ -48745,20 +48875,20 @@ function Slider({
     delay
   );
   const count = isStepped ? stops.length : 0;
-  const safeIndex = isStepped ? clamp3(
+  const safeIndex = isStepped ? clamp4(
     controlledIndex !== null && controlledIndex !== void 0 ? controlledIndex : Math.max(0, stops.findIndex((stop) => (stop.value ?? null) === (value ?? null))),
     0,
     Math.max(0, count - 1)
   ) : 0;
   const activeStop = isStepped ? stops[safeIndex] : null;
-  const restRatio = isStepped ? count <= 1 ? 1 : safeIndex / (count - 1) : max > min ? clamp3((shownContinuous - min) / (max - min), 0, 1) : 0;
+  const restRatio = isStepped ? count <= 1 ? 1 : safeIndex / (count - 1) : max > min ? clamp4((shownContinuous - min) / (max - min), 0, 1) : 0;
   const ratio = dragRatio ?? restRatio;
   const ratioAt = (clientX) => {
     const rect = track.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return restRatio;
     const inset = isStepped ? 11 : 8;
     const span = Math.max(1, rect.width - inset * 2);
-    return clamp3((clientX - rect.left - inset) / span, 0, 1);
+    return clamp4((clientX - rect.left - inset) / span, 0, 1);
   };
   const updateFromRatio = (r, isDragMove = false) => {
     if (isStepped) {
@@ -48820,7 +48950,7 @@ function Slider({
     }
     const bigStep = step * 5;
     const delta = event.key === "ArrowLeft" || event.key === "ArrowDown" ? -step : event.key === "ArrowRight" || event.key === "ArrowUp" ? step : event.key === "PageDown" ? -bigStep : event.key === "PageUp" ? bigStep : 0;
-    const next = event.key === "Home" ? min : event.key === "End" ? max : clamp3(Number((shownContinuous + delta).toFixed(4)), min, max);
+    const next = event.key === "Home" ? min : event.key === "End" ? max : clamp4(Number((shownContinuous + delta).toFixed(4)), min, max);
     onChange?.(next);
     pickContinuous(next, false);
   };
@@ -49545,12 +49675,15 @@ var roomRule = () => {
   room.rule = style.sheet.cssRules[0];
   return room.rule;
 };
+var workbenchLeft = null;
+var withWorkbench = (side2, width) => side2 !== "left" || workbenchLeft === null ? width : Math.round((width ?? 0) + workbenchLeft);
 var writeMargin = (side2, width, style) => {
-  if (width === null) style.removeProperty(`margin-${side2}`);
-  else style.setProperty(`margin-${side2}`, `${width}px`, "important");
+  const value = withWorkbench(side2, width);
+  if (value === null) style.removeProperty(`margin-${side2}`);
+  else style.setProperty(`margin-${side2}`, `${value}px`, "important");
   if (side2 === "left") {
-    if (width === null) style.removeProperty("--bt-chat-left");
-    else style.setProperty("--bt-chat-left", `${width}px`);
+    if (value === null) style.removeProperty("--bt-chat-left");
+    else style.setProperty("--bt-chat-left", `${value}px`);
   }
 };
 var margin = (side2, width, style) => {
@@ -49567,6 +49700,14 @@ var chatRoom = {
   /** The margin our own left column takes while the shell sidebar is collapsed. */
   setLeft(width) {
     margin("left", width, roomRule().style);
+  },
+  /** The width the workbench's panel adds to the left margin; null when it sits elsewhere. */
+  setWorkbenchLeft(width) {
+    workbenchLeft = Number.isFinite(width) && width > 0 ? Math.round(width) : null;
+  },
+  /** What the workbench adds, for a reader of the composed left margin. */
+  workbenchLeft() {
+    return workbenchLeft;
   },
   /** The width full-width host rows must leave clear for our docked left column. */
   setLeftInset(width) {
@@ -71306,7 +71447,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
   const attached = new Set(bot.capabilities ?? []);
   const catalog = new Set(bot.packs ?? []);
   const savedMode = (name) => attached.has(name) ? "always" : catalog.has(name) ? "catalog" : "off";
-  const modeOf2 = (name) => pending.current.get(name)?.desired ?? savedMode(name);
+  const modeOf3 = (name) => pending.current.get(name)?.desired ?? savedMode(name);
   const statuses = roster.capabilityStatuses?.[bot.id] ?? {};
   if (items.length === 0) return null;
   return (0, import_react48.createElement)(
@@ -71315,8 +71456,8 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
     (0, import_react48.createElement)("div", { className: "bt-set-row" }, (0, import_react48.createElement)("span", { className: "bt-set-hint bt-capability-hint" }, t("In catalog: the Bot loads this only when it needs it."))),
     items.map((item) => {
       const saved = savedMode(item.name);
-      const mode = modeOf2(item.name);
-      const sources = mode !== "always" ? items.filter((pack) => pack.kind === "pack" && pack.items?.includes(item.name) && (modeOf2(pack.name) === "always" || mode === "off" && modeOf2(pack.name) === "catalog")) : [];
+      const mode = modeOf3(item.name);
+      const sources = mode !== "always" ? items.filter((pack) => pack.kind === "pack" && pack.items?.includes(item.name) && (modeOf3(pack.name) === "always" || mode === "off" && modeOf3(pack.name) === "catalog")) : [];
       const needsApproval = (mode !== "off" || sources.length > 0) && item.kind === "mcp" && item.transport === "stdio" && !item.approved;
       const hint = mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
       const catalogOnly = item.builtin || item.kind === "pack" && item.items?.some((name) => builtinNames.has(name));
@@ -71333,7 +71474,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
             "span",
             { key: pack.name, className: "bt-set-hint bt-capability-hint" },
             mode === "off" ? `${t("Off")} · ` : null,
-            modeOf2(pack.name) === "always" ? t("Always on via {name}", { name: pack.name }) : t("In catalog via {name}", { name: pack.name })
+            modeOf3(pack.name) === "always" ? t("Always on via {name}", { name: pack.name }) : t("In catalog via {name}", { name: pack.name })
           )),
           needsApproval ? (0, import_react48.createElement)("span", { className: "bt-set-hint bt-capability-hint" }, t("Needs approval"), " · ", t("Allow it in Shared capabilities.")) : null,
           hint ? (0, import_react48.createElement)("span", { className: "bt-set-hint" }, hint) : null
@@ -72336,6 +72477,10 @@ var EFFECTS = [["off", "None"], ["reduced", "Reduced"], ["full", "Full"]];
 var MOTIONS = [["quiet", "Quiet"], ["normal", "Normal"], ["lively", "Lively"]];
 var MODES3 = [["light", "Light mode"], ["dark", "Dark mode"], ["system", "System"]];
 var DENSITY_LABELS = { compact: "Compact", standard: "Standard", roomy: "Roomy" };
+var SIDE_APP_LABELS = { sidebar: "Sidebar", drawer: "Drawer", workbench: "Workbench", fullscreen: "Full screen", window: "Separate window" };
+var FOLLOW_GLOBAL = "follow-global";
+var sideAppOptions = () => SIDE_APP_MODES.map((id) => ({ value: id, label: t(SIDE_APP_LABELS[id]) }));
+var sideAppHint = (mode) => mode === "window" ? t("A separate window opens in a later update. The panel stays docked for now.") : t("Where the Side App opens. A Bot or group chat can set its own.");
 var KINDS2 = [["none", "None"], ["color", "Color"], ["gradient", "Gradient"], ["image", "Picture"]];
 var FITS2 = [["cover", "Fill"], ["contain", "Fit"], ["tile", "Tile"]];
 var UI_FONT_PRESETS = ["PingFang SC", "SF Pro Text", "Inter", "Noto Sans SC", "HarmonyOS Sans SC", "Segoe UI", "Microsoft YaHei", "Helvetica Neue", "LXGW WenKai"];
@@ -73194,6 +73339,21 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     ),
     (0, import_react51.createElement)(
       Section2,
+      { key: "side-app-layout" },
+      (0, import_react51.createElement)(
+        Row4,
+        { label: t("Side App layout"), hint: sideAppHint(modeOf2(prefs.sideAppLayout)), settingId: "side-app-layout" },
+        (0, import_react51.createElement)(SelectMenu, {
+          label: t("Side App layout"),
+          value: modeOf2(prefs.sideAppLayout),
+          disabled: readOnly,
+          options: sideAppOptions(),
+          onChange: (layout) => run2(actions.setPrefs({ sideAppLayout: layout }))
+        })
+      )
+    ),
+    (0, import_react51.createElement)(
+      Section2,
       { key: "background", title: t("Window background"), settingId: "window-background" },
       (0, import_react51.createElement)(BackgroundEditor, { value: appearance.background, disabled: readOnly, save: (background) => set({ background }), actions, run: run2, Row: Row4, Choice: Choice3 }),
       ownWindow ? (0, import_react51.createElement)(
@@ -73257,6 +73417,28 @@ function ChatBackgroundSection({ owner, ownerKind, actions, run: run2, Section: 
     Section2,
     { title: t("Chat background") },
     (0, import_react51.createElement)(BackgroundEditor, { value: readAppearance({ background: owner.background }).background, disabled, save, actions, run: run2, Row: Row4, Choice: Choice3 })
+  );
+}
+function SideAppLayoutSection({ owner, ownerKind, actions, run: run2, Section: Section2, Row: Row4 = PlainRow, prefs, disabled = false }) {
+  const own = modeValue(owner.sideAppLayout);
+  const global = modeOf2(prefs?.sideAppLayout);
+  const shown = own ?? global;
+  const save = (layout) => run2(actions.setChatSideAppLayout({ [ownerKind === "room" ? "roomId" : "botId"]: owner.id, layout }));
+  const hint = shown === "window" ? t("A separate window opens in a later update. The panel stays docked for now.") : own === null ? t("Following global: {mode}", { mode: t(SIDE_APP_LABELS[global]) }) : sideAppHint(own);
+  return (0, import_react51.createElement)(
+    Section2,
+    { title: t("Side App layout") },
+    (0, import_react51.createElement)(
+      Row4,
+      { label: t("Side App layout"), hint },
+      (0, import_react51.createElement)(SelectMenu, {
+        label: t("Side App layout"),
+        value: own ?? FOLLOW_GLOBAL,
+        disabled,
+        options: [{ value: FOLLOW_GLOBAL, label: t("Follow global") }, ...sideAppOptions()],
+        onChange: (value) => save(value === FOLLOW_GLOBAL ? null : value)
+      })
+    )
   );
 }
 function DeriveColors({ colors, teamAccent, mode, save, disabled = false }) {
@@ -73854,6 +74036,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     ),
     // The Main Bot tile is always first and always shown, like in the context menu.
     (0, import_react54.createElement)(ChatBackgroundSection, { owner: bot, ownerKind: "bot", actions, run: run2, Section: SettingCard, disabled: readOnly }),
+    (0, import_react54.createElement)(SideAppLayoutSection, { owner: bot, ownerKind: "bot", actions, run: run2, Section: SettingCard, prefs: roster.prefs, disabled: readOnly }),
     isTile ? null : (0, import_react54.createElement)(
       SettingCard,
       { title: t("Sidebar") },
@@ -81952,7 +82135,7 @@ function TeamSidebar(props) {
     const panel = document.querySelector?.(".bt-leftcol");
     const column = document.querySelector?.("[data-bt-center]");
     if (!panel || !column) return;
-    const current2 = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0;
+    const current2 = (parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0) - (chatRoom.workbenchLeft() ?? 0);
     const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current2);
     if (next - current2 < 0.5) return;
     if (state) state.finalMargin = next;
@@ -83763,7 +83946,7 @@ function stepsForTour(mode, { hasProviders = true } = {}) {
 var PAD = 6;
 var EDGE = 16;
 var GAP2 = 14;
-function clamp4(value, min, max) {
+function clamp5(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 function sameSpot(a, b2) {
@@ -83840,16 +84023,16 @@ function placeCard(spot, cardW, cardH) {
   const maxLeft = Math.max(EDGE, dialogW - cardW - EDGE);
   const maxTop = Math.max(EDGE, dialogH - cardH - EDGE);
   if (left < 220 && right + GAP2 + cardW <= dialogW - EDGE) {
-    return { left: Math.round(right + GAP2), top: Math.round(clamp4(top, EDGE, maxTop)) };
+    return { left: Math.round(right + GAP2), top: Math.round(clamp5(top, EDGE, maxTop)) };
   }
   if (bottom + GAP2 + cardH <= dialogH - EDGE) {
-    return { left: Math.round(clamp4(left, EDGE, maxLeft)), top: Math.round(bottom + GAP2) };
+    return { left: Math.round(clamp5(left, EDGE, maxLeft)), top: Math.round(bottom + GAP2) };
   }
   if (top - GAP2 - cardH >= EDGE) {
-    return { left: Math.round(clamp4(left, EDGE, maxLeft)), top: Math.round(top - GAP2 - cardH) };
+    return { left: Math.round(clamp5(left, EDGE, maxLeft)), top: Math.round(top - GAP2 - cardH) };
   }
   if (left - GAP2 - cardW >= EDGE) {
-    return { left: Math.round(left - GAP2 - cardW), top: Math.round(clamp4(top, EDGE, maxTop)) };
+    return { left: Math.round(left - GAP2 - cardW), top: Math.round(clamp5(top, EDGE, maxTop)) };
   }
   return { left: Math.round(maxLeft), top: Math.round(maxTop) };
 }
@@ -89606,6 +89789,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
       ))
     ),
     (0, import_react83.createElement)(ChatBackgroundSection, { owner: room2, ownerKind: "room", actions, run: run2, Section: SettingCard, disabled: readOnly }),
+    (0, import_react83.createElement)(SideAppLayoutSection, { owner: room2, ownerKind: "room", actions, run: run2, Section: SettingCard, prefs: roster.prefs, disabled: readOnly }),
     (0, import_react83.createElement)(
       SettingCard,
       { title: t("Sidebar") },
@@ -119651,7 +119835,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     )
   );
 }
-function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
+function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sidebar", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
   (0, import_react138.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const bot = roster.byId[pane.id];
   const roomSubject = roster.roomsById?.[pane.id];
@@ -119693,12 +119877,19 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   const [landed, setLanded] = (0, import_react138.useState)(false);
   const [settling, setSettling] = (0, import_react138.useState)(false);
   const [width, setWidth] = (0, import_react138.useState)(savedWidth);
+  const [drawerWidth, setDrawerWidth] = (0, import_react138.useState)(() => readGeometry(DRAWER_WIDTH_KEY, null, [240, 4096]));
+  const [chatWidth, setChatWidth] = (0, import_react138.useState)(() => readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max]));
   const [dragging, setDragging] = (0, import_react138.useState)(false);
   const [resizing, setResizing] = (0, import_react138.useState)(false);
   const instant = dragging || resizing;
   const [reading, setReading] = (0, import_react138.useState)(false);
+  const [revealed, setRevealed] = (0, import_react138.useState)(false);
+  (0, import_react138.useEffect)(() => {
+    setRevealed(false);
+  }, [mode, pane.id]);
+  const placement = revealed && mode === "fullscreen" ? "sidebar" : mode;
   const defaultWidth = defaultWidthOf(view);
-  const panelWidth = fitWidth(width ?? defaultWidth, widthRange(view, room2));
+  const panelWidth = placement === "drawer" ? fitWidth(drawerWidth ?? defaultWidth, coverRangeOf(view, room2)) : fitWidth(width ?? defaultWidth, widthRange(view, room2));
   (0, import_react138.useLayoutEffect)(() => {
     if (width !== null) return;
     if (view !== "details" && view !== "side") setWidth(defaultWidthOf(view));
@@ -119716,9 +119907,43 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
     const switched = settling && shownView.current !== view;
     shownView.current = view;
     if (switched) chatRoom.hold(true);
-    chatRoom.setRight(leaving || overlay ? null : panelWidth);
+    chatRoom.setRight(leaving || overlay || placement !== "sidebar" ? null : panelWidth);
     if (switched) chatRoom.hold(false);
-  }, [view, panelWidth, leaving, overlay]);
+  }, [view, panelWidth, leaving, overlay, placement]);
+  (0, import_react138.useLayoutEffect)(() => {
+    const node = root.current;
+    if (placement !== "workbench" || leaving || overlay || !node) {
+      chatRoom.setWorkbenchLeft(null);
+      return void 0;
+    }
+    const sync2 = () => chatRoom.setWorkbenchLeft(node.getBoundingClientRect().width);
+    sync2();
+    const observer2 = typeof ResizeObserver === "function" ? new ResizeObserver(sync2) : null;
+    observer2?.observe(node);
+    return () => {
+      observer2?.disconnect();
+      chatRoom.setWorkbenchLeft(null);
+    };
+  }, [placement, leaving, overlay, pane.id]);
+  (0, import_react138.useEffect)(() => {
+    if (placement !== "fullscreen" || leaving || typeof document === "undefined") return void 0;
+    const held = [...document.querySelectorAll(".bt-leftcol, [data-bt-center]")];
+    for (const element of held) acquireInert(element);
+    return () => {
+      for (const element of held) releaseInert(element);
+    };
+  }, [placement, leaving, pane.id]);
+  (0, import_react138.useEffect)(() => {
+    if (placement !== "drawer" || leaving || typeof document === "undefined") return void 0;
+    const onDown = (event) => {
+      const target = event.target;
+      if (!(target instanceof Element) || root.current?.contains(target)) return;
+      if (target.closest('[data-panel-opener], [role="dialog"], [role="listbox"], [role="menu"], .bt-menu, .bt-settings')) return;
+      actions.closeOverlay?.();
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [placement, leaving, actions]);
   const dragCleanup = (0, import_react138.useRef)(null);
   useEscape(() => actions.closeOverlay(), !leaving, { priority: ESCAPE_PRIORITY.PANEL });
   const opener2 = (0, import_react138.useRef)(null);
@@ -119733,6 +119958,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   (0, import_react138.useEffect)(() => () => {
     dragCleanup.current?.();
     chatRoom.setRight(null);
+    chatRoom.setWorkbenchLeft(null);
     chatRoom.hold(false);
   }, []);
   const mounted2 = (0, import_react138.useRef)(false);
@@ -119859,6 +120085,10 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
         return actions[name](...args);
       };
     }
+    if (actions.draftInsert) next.draftInsert = (...args) => {
+      setRevealed(true);
+      return actions.draftInsert(...args);
+    };
     return next;
   }, [actions]);
   (0, import_react138.useLayoutEffect)(() => {
@@ -119886,17 +120116,25 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
     const panel = root.current;
     const grip = event.currentTarget;
     grip.setPointerCapture?.(event.pointerId);
-    const range = widthRange(view, room2);
-    const from = { x: event.clientX, width: panelWidth };
-    let next = panelWidth;
+    const workbench = placement === "workbench";
+    const drawer = placement === "drawer";
+    const range = workbench ? [WORKBENCH_CHAT.min, Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, window.innerWidth - panel.getBoundingClientRect().left - panelMinWidthOf(view)))] : drawer ? coverRangeOf(view, room2) : widthRange(view, room2);
+    const from = { x: event.clientX, width: workbench ? chatWidth : panelWidth };
+    let next = from.width;
     setDragging(true);
     setSettling(false);
     chatRoom.hold(true);
-    const columns2 = chatRoom.columns();
+    const columns2 = workbench || drawer ? [] : chatRoom.columns();
     for (const column of columns2) column.style.setProperty("transition", "none", "important");
     const onMove = (move) => {
-      next = fitWidth(from.width + from.x - move.clientX, range);
+      next = workbench ? fitWidth(from.width + move.clientX - from.x, range) : fitWidth(from.width + from.x - move.clientX, range);
+      if (workbench) {
+        panel.style.setProperty("--bt-workbench-chat", `${next}px`);
+        chatRoom.setWorkbenchLeft(panel.getBoundingClientRect().width);
+        return;
+      }
       panel.style.width = `${next}px`;
+      if (drawer) return;
       if (columns2.length === 0) chatRoom.setRight(next);
       for (const column of columns2) column.style.setProperty("margin-right", `${next}px`, "important");
     };
@@ -119914,10 +120152,22 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
     const onEnd = (end) => {
       if (end.type === "pointerup") onMove(end);
       cleanup();
-      chatRoom.setRight(next);
-      panel?.style.setProperty("--bt-panel-w", `${next}px`);
+      if (!workbench) {
+        if (!drawer) chatRoom.setRight(next);
+        panel?.style.setProperty("--bt-panel-w", `${next}px`);
+      }
       setDragging(false);
       if (next === from.width) return;
+      if (workbench) {
+        setChatWidth(next);
+        writeGeometry(WORKBENCH_CHAT_KEY, next);
+        return;
+      }
+      if (drawer) {
+        setDrawerWidth(next);
+        writeGeometry(DRAWER_WIDTH_KEY, next);
+        return;
+      }
       setWidth(next);
       try {
         localStorage.setItem(WIDTH_KEY, String(next));
@@ -119933,7 +120183,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   const activeFileLabel = activeFileApp && typeof activeFileApp.label === "function" ? activeFileApp.label({ tab: fileTab }) : activeFileApp?.label ?? fileTab?.displayPath;
   const customAppLabel = customSideApp ? typeof customSideApp.label === "function" ? customSideApp.label({ subject: pane.id, roster }) : customSideApp.label ?? customSideApp.id : null;
   const viewLabel = view === "browser" ? bot ? t("{name}'s browser", { name: bot.name }) : t("Browser") : view === "side" ? t("Side chat") : fileTab ? activeFileLabel : customSideApp ? customAppLabel : view === "workspace" ? activeWsTab?.label || t("Workspace") : t("Conversation details");
-  const setMode = (mode) => actions.setSideAppMode(pane.id, fileTab.key, mode);
+  const setMode = (mode2) => actions.setSideAppMode(pane.id, fileTab.key, mode2);
   const openFile = (path2) => actions.openSideApp(pane.id, { v: 1, app: "reader", workspaceTag: fileTab.workspaceTag, displayPath: path2, sessionId: fileTab.sessionId });
   return (0, import_react138.createElement)(
     "aside",
@@ -119948,12 +120198,20 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       "data-instant": instant || void 0,
       "data-dragging": dragging || void 0,
       "data-overlay": overlay || void 0,
-      style: { "--bt-panel-w": `${panelWidth}px` },
+      "data-mode": placement,
+      style: { "--bt-panel-w": `${panelWidth}px`, "--bt-workbench-chat": `${chatWidth}px` },
       onAnimationEnd: (event) => {
         if (event.target === event.currentTarget) setLanded(true);
       }
     },
-    leaving || overlay ? null : (0, import_react138.createElement)("div", { className: "bt-panel-grip", role: "separator", "aria-orientation": "vertical", "aria-label": t("Resize panel"), onPointerDown: startResize }),
+    leaving || overlay || placement === "fullscreen" ? null : (0, import_react138.createElement)("div", {
+      className: "bt-panel-grip",
+      role: "separator",
+      "aria-orientation": "vertical",
+      "aria-label": t("Resize panel"),
+      "data-edge": placement === "workbench" ? "right" : void 0,
+      onPointerDown: startResize
+    }),
     // Over the whole window while dragging: the cursor stays a resize cursor and the
     // pages underneath (the chat, the guest) see no pointer.
     dragging ? (0, import_react_dom24.createPortal)((0, import_react138.createElement)("div", { className: "bt-drag-shield", "aria-hidden": true }), document.body) : null,
@@ -120545,12 +120803,15 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     if (current2) actions.followPanel?.(current2);
   }, [current2]);
   const open = ui.details ? { id: ui.details, view: ui.view ?? "details", renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab } : null;
-  const layout = frameLayout({
+  const mode = sideAppModeOf(roster.prefs, open ? roster.byId[open.id] ?? roster.roomsById[open.id] : void 0);
+  const layout = sideAppFrame({
     viewport: frameSnap.viewport,
     sidebarWidth: frameSnap.sidebarWidth,
     pref,
     drawer: ui.leftDrawer === true,
-    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null
+    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
+    mode,
+    chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max])
   });
   const shown = open !== null && layout.panel !== "folded" ? open : null;
   const [kept, setKept] = (0, import_react141.useState)(shown);
@@ -120700,7 +120961,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.fileTab ?? ""}:${workspace?.active ?? ""}`,
       onDismiss: () => actions.closePanel?.(),
       actions
-    }, (0, import_react_dom25.createPortal)((0, import_react141.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
+    }, (0, import_react_dom25.createPortal)((0, import_react141.createElement)(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === "overlay", mode: drawnMode(mode), roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
     ui.newChat ? (0, import_react141.createElement)(OverlayBoundary, {
       name: "new-chat",
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
@@ -122941,10 +123202,20 @@ function apply(ctx) {
     getOwnAppUpdates: () => globalThis.dsBotApp?.updates ?? null
   });
   ctx.effect(() => updateCtrl.start(), "ds-bot: update check");
-  const panelFolded = (view) => {
+  const panelFolded = (view, id) => {
     const state = ui.getSnapshot();
     const f = frame3.getSnapshot();
-    return frameLayout({ viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: sidebarPref.getSnapshot(), drawer: state.leftDrawer, panel: { view: view ?? state.view, yielded: state.panelYield === true } }).panel === "folded";
+    const team = roster.getSnapshot();
+    const subjectId = id ?? state.details;
+    const mode = sideAppModeOf(team.prefs, subjectId ? team.byId[subjectId] ?? team.roomsById[subjectId] : void 0);
+    return sideAppFrame({
+      viewport: f.viewport,
+      sidebarWidth: f.sidebarWidth,
+      pref: sidebarPref.getSnapshot(),
+      drawer: state.leftDrawer,
+      panel: { view: view ?? state.view, yielded: state.panelYield === true },
+      mode
+    }).panel === "folded";
   };
   const yieldBrowser = (state) => state.panelYield === true || panelFolded("browser");
   const browserBridge = (window.dshDesktop?.protocolVersion === 1 ? window.dshDesktop.browser : globalThis.dsBotApp?.browser) ?? null;
@@ -123756,8 +124027,19 @@ ${rules.join("\n")}` : rules.join("\n");
       const f = frame3.getSnapshot();
       const opened = s.details !== null && lastDetails === null;
       lastDetails = s.details;
-      const layout = frameLayout({ viewport: f.viewport, sidebarWidth: f.sidebarWidth, pref: sidebarPref.getSnapshot(), drawer: s.leftDrawer === true, panel: s.details === null ? null : { view: s.view, yielded: false } });
+      const team = roster.getSnapshot();
+      const mode = sideAppModeOf(team.prefs, s.details === null ? void 0 : team.byId[s.details] ?? team.roomsById[s.details]);
+      const layout = sideAppFrame({
+        viewport: f.viewport,
+        sidebarWidth: f.sidebarWidth,
+        pref: sidebarPref.getSnapshot(),
+        drawer: s.leftDrawer === true,
+        panel: s.details === null ? null : { view: s.view, yielded: false },
+        mode
+      });
       if (s.details === null) {
+        if (s.panelYield) actions.setPanelYield(false);
+      } else if (drawnMode(mode) !== "sidebar") {
         if (s.panelYield) actions.setPanelYield(false);
       } else if (!s.panelYield && opened && layout.panel === "folded") actions.setPanelYield(true);
       else if (s.panelYield && layout.panel === "shown") actions.setPanelYield(false);
