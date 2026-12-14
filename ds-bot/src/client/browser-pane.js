@@ -1169,11 +1169,15 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   const [resizing, setResizing] = useState(false)
   const instant = dragging || resizing
   const [reading, setReading] = useState(false)
-  // Text handed to the conversation from a full-screen panel brings the chat back: the
-  // panel stands in the sidebar until it is closed or its subject changes.
+  // A panel that covers the conversation (a full screen, or a drawer or workbench in a
+  // window too narrow to sit beside it) takes the chat out of reach. Text handed to the
+  // conversation brings it back: the panel then stands in the sidebar until it is
+  // closed or its subject changes. The saved layout is never touched by this.
   const [revealed, setRevealed] = useState(false)
   useEffect(() => { setRevealed(false) }, [mode, pane.id])
-  const placement = revealed && mode === 'fullscreen' ? 'sidebar' : mode
+  const covering = overlay || mode === 'fullscreen'
+  const placement = revealed && covering ? 'sidebar' : mode
+  const covers = !revealed && covering
 
   // One shared width across every tab in the unified panel so switching tabs stays steady.
   const defaultWidth = defaultWidthOf(view)
@@ -1195,7 +1199,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   if (last.view !== view || last.width !== panelWidth) {
     setLast({ view, width: panelWidth })
     // An overlay panel covers the window whatever its width variable says: nothing settles.
-    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !overlay)
+    if (last.view !== view) setSettling(last.width !== panelWidth && !instant && !covers)
   }
   // Such a switch gives the conversation its new width at once, so it reflows once
   // instead of every frame of the glide. Opening and closing glide it with the panel.
@@ -1204,31 +1208,31 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     const switched = settling && shownView.current !== view
     shownView.current = view
     if (switched) chatRoom.hold(true)
-    chatRoom.setRight(leaving || overlay || placement !== 'sidebar' ? null : panelWidth)
+    chatRoom.setRight(leaving || covers || placement !== 'sidebar' ? null : panelWidth)
     if (switched) chatRoom.hold(false)
-  }, [view, panelWidth, leaving, overlay, placement])
+  }, [view, panelWidth, leaving, covers, placement])
   // The workbench's panel takes its room from the conversation's left margin, so the
   // chat starts where the panel ends: follow the panel's own width.
   useLayoutEffect(() => {
     const node = root.current
-    if (placement !== 'workbench' || leaving || overlay || !node) { chatRoom.setWorkbenchLeft(null); return undefined }
+    if (placement !== 'workbench' || leaving || covers || !node) { chatRoom.setWorkbenchLeft(null); return undefined }
     const sync = () => chatRoom.setWorkbenchLeft(node.getBoundingClientRect().width)
     sync()
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null
     observer?.observe(node)
     return () => { observer?.disconnect(); chatRoom.setWorkbenchLeft(null) }
-  }, [placement, leaving, overlay, pane.id])
-  // A full-screen panel leaves the conversation and the column under it unreachable.
+  }, [placement, leaving, covers, pane.id])
+  // A covering panel leaves the conversation and the column under it unreachable.
   useEffect(() => {
-    if (placement !== 'fullscreen' || leaving || typeof document === 'undefined') return undefined
+    if (!covers || leaving || typeof document === 'undefined') return undefined
     const held = [...document.querySelectorAll('.bt-leftcol, [data-bt-center]')]
     for (const element of held) acquireInert(element)
     return () => { for (const element of held) releaseInert(element) }
-  }, [placement, leaving, pane.id])
+  }, [covers, leaving, pane.id])
   // A drawer covers the conversation without taking its room: a click anywhere else
   // puts it away, unless that click opens or works another layer.
   useEffect(() => {
-    if (placement !== 'drawer' || leaving || typeof document === 'undefined') return undefined
+    if (placement !== 'drawer' || leaving || covers || typeof document === 'undefined') return undefined
     const onDown = (event) => {
       const target = event.target
       if (!(target instanceof Element) || root.current?.contains(target)) return
@@ -1237,7 +1241,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     }
     document.addEventListener('pointerdown', onDown)
     return () => document.removeEventListener('pointerdown', onDown)
-  }, [placement, leaving, actions])
+  }, [placement, leaving, covers, actions])
   const dragCleanup = useRef(null)
   useEscape(() => actions.closeOverlay(), !leaving, { priority: ESCAPE_PRIORITY.PANEL })
   // Focus is not taken when the panel opens (the chat box keeps it). When the panel starts
@@ -1397,7 +1401,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   // A drag writes the width into the panel's and the column's own inline styles each
   // frame (each restyles one element) and renders once, on release.
   const startResize = (event) => {
-    if (event.button !== 0 || leaving || overlay) return
+    if (event.button !== 0 || leaving || covers) return
     event.preventDefault()
     const panel = root.current
     const grip = event.currentTarget
@@ -1416,8 +1420,10 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     const columns = workbench || drawer ? [] : chatRoom.columns()
     for (const column of columns) column.style.setProperty('transition', 'none', 'important')
     const onMove = (move) => {
+      // The workbench's divider sits between the panel and the conversation: moving it
+      // right hands the conversation less room, left more.
       next = workbench
-        ? fitWidth(from.width + move.clientX - from.x, range)
+        ? fitWidth(from.width - (move.clientX - from.x), range)
         : fitWidth(from.width + from.x - move.clientX, range)
       if (workbench) {
         panel.style.setProperty('--bt-workbench-chat', `${next}px`)
@@ -1480,11 +1486,11 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     ref: root, className: 'bt-panel', 'data-view': view,
     'aria-label': viewLabel,
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
-    'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, 'data-mode': placement,
+    'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': covers || undefined, 'data-mode': placement,
     style: { '--bt-panel-w': `${panelWidth}px`, '--bt-workbench-chat': `${chatWidth}px` },
     onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
   },
-    leaving || overlay || placement === 'fullscreen' ? null : h('div', {
+    leaving || covers || placement === 'fullscreen' ? null : h('div', {
       className: 'bt-panel-grip', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': t('Resize panel'),
       'data-edge': placement === 'workbench' ? 'right' : undefined, onPointerDown: startResize,
     }),
