@@ -53,7 +53,7 @@ import {
 import { createRoomReports } from './room-reports.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { redactDeep } from './secrets.js'
-import { ensureSessionInboxFlushed, markSessionInboxDirty } from './services.js'
+import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 import { escapeRegExp, excerpt, headOf, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { foregroundAddress, roomMemberAddress } from './threads.js'
 import { GROUP_REF, output } from './tools.js'
@@ -2001,7 +2001,61 @@ export function install(rt) {
     }
     return { persistedSeqs: seqList, unpersistedSeqs: [] }
   }
-  const readMemberSessionReceiptState = async (sessionId, cache) => {
+  // A room session archive can be far larger than the fast read allows: the read is aborted, the
+  // receipt stays unknown, and every attempt aborts the same way, so the dispatch is deferred
+  // forever (#3856). The bound comes from the archive's own size rather than from a retry: a big
+  // archive gets one long read, a small one keeps the bound it has today, and a read that never
+  // returns still costs its bound once. A retry made that last path several times slower, which
+  // is the opposite of what this is for.
+  const MEMBER_RECEIPT_READ_TIMEOUT_MS = 2_000
+  // Well past the 5-12s a large archive takes to unpack.
+  const MEMBER_RECEIPT_LARGE_READ_TIMEOUT_MS = 30_000
+  // Above this an archive is one of the big ones that cannot unpack inside the fast bound.
+  const MEMBER_RECEIPT_LARGE_ARCHIVE_BYTES = 2 * 1024 * 1024
+  // A test shortens these to drive the real abort path; production never sets them.
+  const memberReceiptReadBounds = () => {
+    const override = rt.memberReceiptReadBounds?.()
+    const pick = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback)
+    return {
+      first: pick(override?.first, MEMBER_RECEIPT_READ_TIMEOUT_MS),
+      large: pick(override?.large, MEMBER_RECEIPT_LARGE_READ_TIMEOUT_MS),
+      largeBytes: pick(override?.largeBytes, MEMBER_RECEIPT_LARGE_ARCHIVE_BYTES),
+    }
+  }
+  // A long archive read must not outlive the work that asked for it: an unload, or a room stop
+  // while it unpacks, otherwise keeps decompressing for the rest of the bound.
+  const disposeAbort = new AbortController()
+  const roomStopAborts = new Map()
+  const lifecycleSignalOf = (roomId) => {
+    const stopped = typeof roomId === 'string' && roomId !== '' ? roomStopAborts.get(roomId) : undefined
+    return stopped === undefined ? disposeAbort.signal : AbortSignal.any([disposeAbort.signal, stopped.signal])
+  }
+  const boundedSignal = (timeoutMs, lifecycleSignal) => (
+    lifecycleSignal === undefined ? AbortSignal.timeout(timeoutMs) : AbortSignal.any([lifecycleSignal, AbortSignal.timeout(timeoutMs)])
+  )
+  // The stored size decides the bound. A backend that cannot report one, or a session that is not
+  // stored yet, keeps the fast bound: that is exactly what this path did before.
+  const archiveSizeBytes = async (sessionId, lifecycleSignal) => {
+    const persistence = serviceOf(ctx, 'sessionPersistence')
+    if (typeof persistence?.stat !== 'function') return undefined
+    try {
+      const snapshot = await persistence.stat(sessionId, { signal: boundedSignal(memberReceiptReadBounds().first, lifecycleSignal) })
+      const size = snapshot?.sizeBytes
+      return typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : undefined
+    } catch {
+      return undefined
+    }
+  }
+  // One read of a session archive: pick the bound from its stored size, then read it once under a
+  // signal that also ends with the plugin or the room. Errors stay thrown, so every caller keeps
+  // its own failure handling.
+  const readEvidenceWithSizeBound = async (sessionId, lifecycleSignal) => {
+    const { first, large, largeBytes } = memberReceiptReadBounds()
+    const size = await archiveSizeBytes(sessionId, lifecycleSignal)
+    const bound = size !== undefined && size >= largeBytes ? large : first
+    return rt.readSessionEvidence(sessionId, boundedSignal(bound, lifecycleSignal), { preferPersisted: true })
+  }
+  const readMemberSessionReceiptState = async (sessionId, cache, roomId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return { status: 'not_found', sessionId }
     if (cache?.has(sessionId)) return cache.get(sessionId)
     const liveAgent = ctx.get?.('agents')?.get?.(sessionId)
@@ -2019,7 +2073,7 @@ export function install(rt) {
       }
     } else if (typeof rt.readSessionEvidence === 'function') {
       try {
-        const evidence = await rt.readSessionEvidence(sessionId, AbortSignal.timeout(2_000), { preferPersisted: true })
+        const evidence = await readEvidenceWithSizeBound(sessionId, lifecycleSignalOf(roomId))
         if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
           entry = {
             status: 'ok',
@@ -2051,7 +2105,7 @@ export function install(rt) {
     let hasUnknown = false
     let unknownError
     for (const sid of sids) {
-      const state = await readMemberSessionReceiptState(sid, cache)
+      const state = await readMemberSessionReceiptState(sid, cache, room?.id)
       if (state.status === 'ok') {
         const status = inspectRoomLedgerReceiptInEvents(state.events, room.id, seq, botId, {
           liveStatus: state.liveStatus,
@@ -8012,6 +8066,7 @@ export function install(rt) {
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
+    disposeAbort.abort()
     presented.clear()
     explicitCallsByExchange.clear()
     pendingResumedRoomWorks.clear()
@@ -10768,7 +10823,20 @@ export function install(rt) {
     await rt.load()
     const room = rt.roomOf(roomId)
     if (room === undefined) return false
+    // Registration and the work it protects share one `try`: a throw between them would otherwise
+    // leave the room marked as stopping with an aborted signal, cancelling every later read.
+    let stopGuard
+    let releaseColdBoundary = () => {}
+    try {
     stoppingRoomDepth.set(room.id, (stoppingRoomDepth.get(room.id) ?? 0) + 1)
+    // A recovery already unpacking this room's archives has nothing left to do for a stop: end
+    // its reads now instead of letting them finish the bound. The stop's own boundary read below
+    // takes its own signal, so it is not affected.
+    if (!roomStopAborts.has(room.id)) {
+      const stopAbort = new AbortController()
+      roomStopAborts.set(room.id, stopAbort)
+      stopAbort.abort()
+    }
     // Capture the exact pre-stop runtime boundary SYNCHRONOUSLY before any `await` (including
     // cold session evidence reads) so any message, agent, round, or member work confirmed after
     // stop entry is strictly outside this stop's cancellation and slot-abort scope.
@@ -10787,13 +10855,13 @@ export function install(rt) {
       && typeof roomSid === 'string'
       && roomSid !== ''
     const coldBoundaryGate = needsColdBoundary ? Promise.withResolvers() : undefined
-    const stopGuard = {
+    stopGuard = {
       postStopKeys: new Set(),
       restoring: false,
       coldBoundaryReady: coldBoundaryGate?.promise,
       preStepStripDone: new Set(),
     }
-    const releaseColdBoundary = () => {
+    releaseColdBoundary = () => {
       if (coldBoundaryGate !== undefined) {
         stopGuard.coldBoundaryReady = undefined
         coldBoundaryGate.resolve()
@@ -10805,7 +10873,6 @@ export function install(rt) {
       activeStopGuards.set(room.id, guards)
     }
     guards.add(stopGuard)
-    try {
     const failures = []
     const attempt = async (work) => {
       try {
@@ -11203,8 +11270,10 @@ export function install(rt) {
         if (currentGuards.size === 0) activeStopGuards.delete(room.id)
       }
       const next = (stoppingRoomDepth.get(room.id) ?? 1) - 1
-      if (next <= 0) stoppingRoomDepth.delete(room.id)
-      else stoppingRoomDepth.set(room.id, next)
+      if (next <= 0) {
+        stoppingRoomDepth.delete(room.id)
+        roomStopAborts.delete(room.id)
+      } else stoppingRoomDepth.set(room.id, next)
     }
   }
   rt.stopRoomWork = stopRoomWork
@@ -11479,7 +11548,7 @@ export function install(rt) {
         const roomSid = rt.sessionOfRoom(room)
         if (typeof roomSid === 'string' && roomSid !== '') {
           try {
-            const evidence = await rt.readSessionEvidence(roomSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+            const evidence = await readEvidenceWithSizeBound(roomSid, lifecycleSignalOf(room.id))
             if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
               pendingColdRoomReconstructions.delete(room.id)
               clearPendingRoomLedgerRetry(room.id)
@@ -11532,7 +11601,7 @@ export function install(rt) {
               pendingColdRoomReconstructions.delete(room.id)
             }
           } catch (error) {
-            if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+            if (disposed || isStoppingRoom(room.id) || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
               pendingColdRoomReconstructions.delete(room.id)
               clearPendingRoomLedgerRetry(room.id)
               return 0
@@ -11633,7 +11702,7 @@ export function install(rt) {
     } else if (typeof rt.readSessionEvidence === 'function') {
       if (typeof currentRoomSid === 'string' && currentRoomSid !== '') {
         try {
-          const evidence = await rt.readSessionEvidence(currentRoomSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+          const evidence = await readEvidenceWithSizeBound(currentRoomSid, lifecycleSignalOf(room.id))
           if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is not persisted', room.id)
@@ -11673,6 +11742,10 @@ export function install(rt) {
             return 0
           }
         } catch (error) {
+          if (disposed || isStoppingRoom(room.id)) {
+            clearPendingRoomLedgerRetry(room.id)
+            return 0
+          }
           rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence failed: %s', room.id, error?.message ?? error)
           schedulePendingRoomLedgerRetry(room.id)
           return 0
@@ -11716,7 +11789,7 @@ export function install(rt) {
         continue
       }
       try {
-        const evidence = await rt.readSessionEvidence(srcSid, AbortSignal.timeout(2_000), { preferPersisted: true })
+        const evidence = await readEvidenceWithSizeBound(srcSid, lifecycleSignalOf(room.id))
         if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
           clearPendingRoomLedgerRetry(room.id)
           return 0
@@ -11731,6 +11804,7 @@ export function install(rt) {
           recordSessionRefs(srcSid, undefined, false)
         }
       } catch {
+        if (disposed || isStoppingRoom(room.id)) return 0
         unreadableSessions.add(srcSid)
         recordSessionRefs(srcSid, undefined, false)
       }

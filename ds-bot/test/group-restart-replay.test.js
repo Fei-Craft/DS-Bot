@@ -20,7 +20,7 @@ async function waitFor(predicate, timeoutMs = 4000, label = 'condition') {
 
 const homeDisposers = new Map()
 
-function makeHarness(t, { home: existingHome } = {}) {
+function makeHarness(t, { home: existingHome, services } = {}) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-3719-'))
   let disposers = homeDisposers.get(home)
   if (!existingHome) {
@@ -28,7 +28,7 @@ function makeHarness(t, { home: existingHome } = {}) {
     homeDisposers.set(home, disposers)
   }
 
-  const ctx = fakeContext()
+  const ctx = fakeContext({ services: services ?? {} })
   const workspaces = new Map()
   const agents = new Map()
   const sessions = new Map()
@@ -3023,4 +3023,254 @@ test('restoring a previously deleted part session clears permanent hold on next 
     assert.ok(delivered[0].text.includes('Screenshot mentions @Writer inside image'), 'Admin still receives full OCR text')
     await ctx.dispose()
   }
+})
+
+
+
+
+// #3856: a room session archive bigger than the fast read allows aborted on every attempt, so the
+// member receipt stayed unknown and the dispatch deferred forever. The bound now comes from the
+// archive's stored size, so a big archive gets one long read while a small one keeps the short
+// bound it has today. There is no retry: a read that never returns must cost its bound once, or a
+// dispatch over several members multiplies the stall.
+//
+// DSH raises an aborted observation as `SessionQueryError` (`name` is the class name, the code is
+// `SESSION_QUERY_ABORTED`), never as `TimeoutError`.
+function sessionQueryAborted() {
+  return Object.assign(new Error('session observation was aborted'), { name: 'SessionQueryError', code: 'SESSION_QUERY_ABORTED' })
+}
+
+const waitForAbort = signal => new Promise((resolve) => {
+  if (signal.aborted) resolve()
+  else signal.addEventListener('abort', resolve, { once: true })
+})
+
+// A reader that needs `ms` and honours its own signal, so the bound decides the outcome.
+const slowRead = (ms, result) => async (call, signal) => {
+  const ended = await Promise.race([
+    delay(ms).then(() => 'done'),
+    waitForAbort(signal).then(() => 'aborted'),
+  ])
+  return ended === 'aborted' ? { status: 'error', error: sessionQueryAborted() } : result
+}
+
+// A room whose single user line is still waiting for its member receipt.
+function receiptRoom(rt, admin, suffix) {
+  const room = {
+    id: `r-${suffix}`,
+    name: `ReceiptRoom-${suffix}`,
+    sessionId: `room-${suffix}`,
+    admin: admin.id,
+    mode: 'admin',
+    members: [admin.id],
+    sessions: { [admin.id]: `m-b1-${suffix}` },
+    seen: {},
+    seq: 1,
+    log: [],
+  }
+  rt.state.rooms = { [room.id]: room }
+  rt.indexSessions?.()
+  rt.ledger.append(`group-${room.id}`, {
+    seq: 1, who: 'User', text: 'Question for a large archive', rpcId: `rpc-${suffix}`, messageId: `msg-${suffix}`, dispatch: 'pending', time: Date.now(),
+  })
+  return room
+}
+
+async function runReceiptRecovery(t, suffix, answer, { first = 10, large = 2000, largeBytes = 100, archiveBytes } = {}) {
+  const { ctx, rt, delivered } = makeHarness(t, {
+    services: {
+      sessionPersistence: {
+        // `undefined` is the backend that cannot report a size.
+        stat: async () => (archiveBytes === undefined ? undefined : { sizeBytes: archiveBytes }),
+      },
+    },
+  })
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+  const room = receiptRoom(rt, admin, suffix)
+  await rt.ledger.written(`group-${room.id}`)
+  const warnings = []
+  rt.warn = (...args) => warnings.push(args.join(' '))
+  // Shorter bounds so a case can wait for a real abort instead of seconds of wall clock.
+  rt.memberReceiptReadBounds = () => ({ first, large, largeBytes })
+  const memberSid = room.sessions[admin.id]
+  const reads = []
+  rt.readSessionEvidence = async (sid, signal) => {
+    if (sid !== memberSid) return { status: 'ok', persisted: true, events: [] }
+    const abortedAtStart = signal.aborted
+    const startedAt = Date.now()
+    const result = await answer(reads.length + 1, signal)
+    reads.push({ sid, ms: Date.now() - startedAt, atStart: abortedAtStart, aborted: signal.aborted })
+    return result
+  }
+  await rt.recoverPendingRoomLedgerDispatches(room.id)
+  // Reads started after the pass are a scheduled retry that the test's dispose cancels; only the
+  // ones inside the pass are this test's subject.
+  const during = reads.slice()
+  await delay(80)
+  await ctx.dispose()
+  return { calls: during.length, reads, during, deferred: warnings.some(line => line.includes('deferring room ledger dispatch')) }
+}
+
+test('a large archive is read once with the longer bound (#3856)', async (t) => {
+  // Needs 30ms: past the fast bound, inside the long one.
+  const { during, deferred } = await runReceiptRecovery(t, '40a', slowRead(30, { status: 'ok', persisted: true, events: [] }), {
+    first: 10, large: 2000, largeBytes: 100, archiveBytes: 200,
+  })
+  assert.equal(during.some(read => read.aborted), false, 'every read ran inside the longer bound ' + JSON.stringify(during))
+  assert.equal(deferred, false, 'the archive is readable inside the longer bound')
+})
+
+test('a small archive keeps the short bound (#3856)', async (t) => {
+  // The same 30ms read against a small archive is still aborted: today's behaviour is unchanged.
+  const { deferred } = await runReceiptRecovery(t, '40b', slowRead(30, { status: 'ok', persisted: true, events: [] }), {
+    first: 10, large: 2000, largeBytes: 100, archiveBytes: 50,
+  })
+  assert.equal(deferred, true, 'a small archive is not given the long bound')
+})
+
+test('a read that never returns costs its bound once, never twice (#3856)', async (t) => {
+  // The CI regression: the retry read the same dead archive a second time, so one member cost
+  // first + long and a dispatch over several members multiplied that.
+  const { during, deferred } = await runReceiptRecovery(t, '40c', async (call, signal) => {
+    await waitForAbort(signal)
+    return { status: 'error', error: sessionQueryAborted() }
+  }, { first: 10, large: 60, largeBytes: 100, archiveBytes: 200 })
+  assert.equal(during.length, 1, 'a stuck archive is read once, not retried')
+  assert.equal(deferred, true, 'it still fails closed')
+  assert.ok(during[0].ms < 60 * 2, `one bound (60ms), not two (saw ${during[0].ms}ms)`)
+})
+
+test('an archive with no reported size keeps the short bound (#3856)', async (t) => {
+  // A backend that cannot report a size must behave exactly like before this change.
+  const { calls, deferred } = await runReceiptRecovery(t, '40d', slowRead(30, { status: 'ok', persisted: true, events: [] }), {
+    first: 10, large: 2000, largeBytes: 100, archiveBytes: undefined,
+  })
+  assert.equal(calls, 1)
+  assert.equal(deferred, true, 'no size means the fast bound')
+})
+
+test('a read that fails is not retried (#3856)', async (t) => {
+  const { calls, deferred } = await runReceiptRecovery(t, '40e', () => ({ status: 'error', error: new Error('disk read failed') }), {
+    first: 10, large: 2000, largeBytes: 100, archiveBytes: 200,
+  })
+  assert.equal(calls, 1, 'a real error is not read twice')
+  assert.equal(deferred, true, 'it still fails closed')
+})
+
+test('the room archive itself gets the same size bound (#3856)', async (t) => {
+  // The cold recovery reads the room's own archive before it looks at members: that read needs the
+  // same bound, or a big room archive stops the pass before any member receipt is checked.
+  const { ctx, rt, delivered } = makeHarness(t)
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+  // A host that carries the service on the context, not in `ctx.get` — the shape the reviewer
+  // named. `serviceOf` finds it; reading `ctx.get` alone would silently fall back to the fast bound.
+  ctx.sessionPersistence = { stat: async () => ({ sizeBytes: 5 * 1024 * 1024 }) }
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+  const room = receiptRoom(rt, admin, '41a')
+  await rt.ledger.written(`group-${room.id}`)
+  rt.warn = () => {}
+  rt.memberReceiptReadBounds = () => ({ first: 10, large: 400, largeBytes: 100 })
+  const reads = []
+  rt.readSessionEvidence = async (sid, signal) => {
+    const startedAt = Date.now()
+    const ended = await Promise.race([delay(60).then(() => 'done'), waitForAbort(signal).then(() => 'aborted')])
+    reads.push({ sid, ms: Date.now() - startedAt, aborted: ended === 'aborted' })
+    return { status: 'ok', persisted: true, events: [] }
+  }
+  await rt.recoverPendingRoomLedgerDispatches(room.id)
+  await delay(80)
+  await ctx.dispose()
+  const roomReads = reads.filter(read => read.sid === room.sessionId)
+  assert.ok(roomReads.length >= 1, 'the room archive was read')
+  assert.equal(roomReads.some(read => read.aborted), false, 'the room archive got the long bound too')
+})
+
+test('a read in flight ends with the plugin, not with its bound (#3856)', async (t) => {
+  const { ctx, rt, delivered } = makeHarness(t, {
+    services: { sessionPersistence: { stat: async () => ({ sizeBytes: 200 }) } },
+  })
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+  const room = receiptRoom(rt, admin, '41b')
+  await rt.ledger.written(`group-${room.id}`)
+  rt.warn = () => {}
+  // A long bound: only the lifecycle signal can end this read quickly.
+  rt.memberReceiptReadBounds = () => ({ first: 10, large: 5_000, largeBytes: 100 })
+  let observed
+  rt.readSessionEvidence = async (sid, signal) => {
+    const startedAt = Date.now()
+    const abortedAtStart = signal.aborted
+    await waitForAbort(signal)
+    observed = { ms: Date.now() - startedAt, atStart: abortedAtStart, aborted: signal.aborted }
+    return { status: 'error', error: sessionQueryAborted() }
+  }
+  const running = rt.recoverPendingRoomLedgerDispatches(room.id)
+  await delay(50)
+  await ctx.dispose()
+  await running
+  assert.ok(observed !== undefined, 'the read was interrupted')
+  assert.equal(observed.atStart, false, 'the read began with a live signal, not an already-aborted one')
+  assert.ok(observed.ms < 1_000, `ended with the plugin, not the 5000ms bound (saw ${observed.ms}ms)`)
+})
+
+test('a throw before the stop work starts leaves the room readable (#3856)', async (t) => {
+  // Registering the stop and doing its work used to sit on either side of the `try`. A throw in
+  // between skipped the cleanup, so the room stayed marked as stopping with an aborted signal and
+  // every later evidence read was cancelled the moment it began.
+  const { ctx, rt, delivered } = makeHarness(t, {
+    services: { sessionPersistence: { stat: async () => ({ sizeBytes: 200 }) } },
+  })
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+  const room = receiptRoom(rt, admin, '41c')
+  await rt.ledger.written(`group-${room.id}`)
+  rt.warn = () => {}
+  rt.memberReceiptReadBounds = () => ({ first: 10, large: 2000, largeBytes: 100 })
+  // The stop snapshots its member scopes right after it registers: fail exactly there.
+  const members = room.members
+  let snapshotFailed = false
+  Object.defineProperty(room, 'members', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      if (!snapshotFailed) {
+        snapshotFailed = true
+        throw new Error('member scope snapshot failed')
+      }
+      return members
+    },
+  })
+  await assert.rejects(rt.stopRoomWork(room.id), /member scope snapshot failed/)
+  Object.defineProperty(room, 'members', { value: members, writable: true, configurable: true, enumerable: true })
+
+  // A registration that leaked its cleanup would hand this read an already-aborted signal.
+  const memberSid = room.sessions[admin.id]
+  const reads = []
+  rt.readSessionEvidence = async (sid, signal) => {
+    const startedAt = Date.now()
+    const abortedAtStart = signal.aborted
+    const ended = await Promise.race([delay(30).then(() => 'done'), waitForAbort(signal).then(() => 'aborted')])
+    reads.push({ sid, ms: Date.now() - startedAt, atStart: abortedAtStart, aborted: ended === 'aborted' })
+    return { status: 'ok', persisted: true, events: [] }
+  }
+  await rt.recoverPendingRoomLedgerDispatches(room.id)
+  await delay(80)
+  await ctx.dispose()
+  const memberReads = reads.filter(read => read.sid === memberSid)
+  assert.ok(memberReads.length >= 1, 'the recovery still reads the member archive')
+  assert.equal(memberReads.some(read => read.atStart), false, 'the failed stop left no aborted signal behind ' + JSON.stringify(memberReads))
+  assert.equal(memberReads.some(read => read.aborted), false, 'the member read ran to its result ' + JSON.stringify(memberReads))
 })
