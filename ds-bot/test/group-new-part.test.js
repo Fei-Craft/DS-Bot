@@ -514,12 +514,34 @@ test('force new-part requires exactly one target and refuses when room is busy',
   host.rt.roomProgress.delete('round-1')
 })
 
-test('targeted single-member group-new-part reads only member activity; bare rotation keeps room-level barriers', async (t) => {
-  // The semantic split is verified indirectly: bare rotations still skip every member
-  // when the room Session has queued input, while the implementation routes explicit
-  // single-member rotations through `isRoomMemberSelfActive` (which omits room-level
-  // barriers). A direct targeted test is not possible with in-memory fixture sessions
-  // because the host session-pool quarantines them as corrupt before the busy check.
+test('targeted single-member group-new-part rotates while room-level barriers are active', async (t) => {
+  // Direct proof: a room-level busy signal does not freeze a targeted idle member.
+  const host = openGroupHost(t)
+  // Bypass host session-file validation for this fixture-only test.
+  const origResolve = host.rt.resolveAgent
+  host.rt.resolveAgent = async (id) => {
+    const agent = host.agents.get(id)
+    if (agent === undefined) throw Object.assign(new Error(`session ${id} not found`), { code: 'session/not-found' })
+    return agent
+  }
+  host.agents.get('r1').inbox.nextTurn.push({
+    id: 'u-t1',
+    role: 'user',
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: '@Writer please check' }],
+  })
+  const targeted = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'] })
+  host.rt.resolveAgent = origResolve
+  assert.equal(targeted.ok, true)
+  assert.equal(targeted.value.skipped.length, 0)
+  assert.equal(targeted.value.switched.length, 1)
+  assert.equal(targeted.value.switched[0].botId, 'b2')
+  assert.match(targeted.value.switched[0].sessionId, /^fresh-/)
+  assert.equal(targeted.value.switched[0].previousSessionId, 'g-b2-1')
+  assert.equal(targeted.value.switched[0].recovered, undefined)
+})
+
+test('bare rotation keeps room-level barriers', async (t) => {
   const host = openGroupHost(t)
   host.agents.get('r1').inbox.nextTurn.push({
     id: 'u-t2',
@@ -531,6 +553,150 @@ test('targeted single-member group-new-part reads only member activity; bare rot
   assert.equal(bare.ok, true)
   assert.equal(bare.value.skipped.length, 3)
   assert.equal(bare.value.skipped.every(item => item.reason === 'busy'), true)
+})
+
+function mockResolveInMemory(host) {
+  const orig = host.rt.resolveAgent
+  host.rt.resolveAgent = async (id) => {
+    const agent = host.agents.get(id)
+    if (agent === undefined) throw Object.assign(new Error(`session ${id} not found`), { code: 'session/not-found' })
+    return agent
+  }
+  return () => { host.rt.resolveAgent = orig }
+}
+
+test('force stops a busy member, rotates, and keeps the recoverable queue out of the barrier set', async (t) => {
+  const host = openGroupHost(t)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+
+  // b2 is busy: a live turn on its member session.
+  host.rt.live.set('g-b2-1', { turn: 7, since: Date.now() })
+  // The member also holds queued input; force must not treat the recoverable queue as a barrier.
+  host.agents.get('g-b2-1').inbox.nextStep.push({
+    id: 'held-1',
+    role: 'user',
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'queued follow-up' }],
+  })
+
+  // Non-force rotation skips the busy member.
+  const plain = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'] })
+  assert.equal(plain.ok, true)
+  assert.deepEqual(plain.value.switched, [])
+  assert.deepEqual(plain.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'busy' }])
+
+  // stopMemberWork cancels the live turn asynchronously; emulate the cancellation
+  // settling the turn before the idle-confirmation poll observes it.
+  const origStop = host.rt.stopMemberWork
+  let stopCalls = 0
+  host.rt.stopMemberWork = async (roomId, botId) => {
+    stopCalls += 1
+    assert.equal(roomId, 'r1')
+    assert.equal(botId, 'b2')
+    host.rt.live.delete('g-b2-1')
+    return true
+  }
+  t.after(() => { host.rt.stopMemberWork = origStop })
+
+  const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(forced.ok, true)
+  assert.equal(stopCalls, 1)
+  assert.deepEqual(forced.value.skipped, [])
+  assert.equal(forced.value.switched.length, 1)
+  assert.equal(forced.value.switched[0].botId, 'b2')
+  assert.match(forced.value.switched[0].sessionId, /^fresh-/)
+  assert.equal(forced.value.switched[0].previousSessionId, 'g-b2-1')
+
+  // The fresh current part holds no late arrivals from the cancelled turn: the held
+  // queue stays in the retired part's inbox and the member cursor anchors at the
+  // current room log head, so nothing the dead turn still settles can land in the
+  // fresh part.
+  const room = host.rt.roomOf('r1')
+  const freshId = forced.value.switched[0].sessionId
+  assert.equal(room.sessions.b2, freshId)
+  assert.equal(host.agents.get(freshId).inbox.nextStep.length, 0, 'fresh part must not inherit the retired inbox')
+  assert.equal(host.agents.get('g-b2-1').inbox.nextStep.length, 1, 'retired part keeps its recoverable queue')
+  assert.equal(room.seen.b2, room.seq, 'member cursor anchors at the room log head')
+  assert.equal(room.cleanFloor.b2, room.seq, 'manual cleanFloor anchors at the room log head')
+})
+
+test('force reports stop-unconfirmed when the turn never settles, and stop-failed when the stop call fails', async (t) => {
+  const host = openGroupHost(t)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+
+  host.rt.live.set('g-b2-1', { turn: 7, since: Date.now() })
+
+  // Stop call succeeds but the turn never settles: bounded wait expires -> stop-unconfirmed.
+  const origStop = host.rt.stopMemberWork
+  host.rt.stopMemberWork = async () => true
+  t.after(() => { host.rt.stopMemberWork = origStop })
+
+  const unconfirmed = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(unconfirmed.ok, true)
+  assert.deepEqual(unconfirmed.value.switched, [])
+  assert.deepEqual(unconfirmed.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-unconfirmed' }])
+  assert.equal(host.rt.roomOf('r1').sessions.b2, 'g-b2-1', 'session must not rotate when stop is unconfirmed')
+
+  // Stop call itself fails -> stop-failed.
+  host.rt.stopMemberWork = async () => false
+  const stopFailed = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(stopFailed.ok, true)
+  assert.deepEqual(stopFailed.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-failed' }])
+})
+
+test('DM new-part force stops a busy chat and rotates; unconfirmed stop is refused without rotating', async (t) => {
+  const host = openGroupHost(t)
+  const { rt } = host
+
+  // b2's private chat `dm-b2` is busy: a live turn is in flight. A plain manual
+  // new-part is refused while the turn runs.
+  rt.live.set('dm-b2', { turn: 3, since: Date.now() })
+  await assert.rejects(
+    rt.recoverNewPart('b2', 'dm-b2', { manual: true, force: false }),
+    /finish/,
+  )
+
+  // Force path: stopChat cancels the turn; emulate the cancellation settling it
+  // before the idle-confirmation poll observes the session.
+  const origStop = rt.stopChat
+  let stopCalls = 0
+  rt.stopChat = async (botId) => {
+    stopCalls += 1
+    assert.equal(botId, 'b2')
+    rt.live.delete('dm-b2')
+    return true
+  }
+  t.after(() => { rt.stopChat = origStop })
+
+  const moved = await rt.recoverNewPart('b2', 'dm-b2', { manual: true, force: true })
+  assert.equal(stopCalls, 1)
+  assert.match(moved.sessionId, /^fresh-/)
+  assert.equal(rt.botOf('b2').sessionId, moved.sessionId)
+  // The clean part is anchored: the segment records cleanPart for the manual force rotation.
+  const segments = rt.botOf('b2').segments ?? []
+  assert.equal(segments.at(-1)?.cleanPart, true)
+
+  // Unconfirmed stop: the turn never settles within the bounded window -> refused, no rotation.
+  const host2 = openGroupHost(t)
+  const rt2 = host2.rt
+  rt2.live.set('dm-b2', { turn: 3, since: Date.now() })
+  const origStop2 = rt2.stopChat
+  rt2.stopChat = async () => true
+  t.after(() => { rt2.stopChat = origStop2 })
+  await assert.rejects(
+    rt2.recoverNewPart('b2', 'dm-b2', { manual: true, force: true }),
+    /did not stop in time/,
+  )
+  assert.equal(rt2.botOf('b2').sessionId, 'dm-b2', 'unconfirmed stop must not rotate the chat')
+
+  // Stop failure surfaces as bot/stop-failed.
+  rt2.stopChat = async () => false
+  await assert.rejects(
+    rt2.recoverNewPart('b2', 'dm-b2', { manual: true, force: true }),
+    /could not be stopped/,
+  )
 })
 
 test('corrupt/missing group session recovery keeps team/vault ownership, blocks Classic restore, retries archive, and fails closed on SQLite open failure', async (t) => {
