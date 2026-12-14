@@ -121,6 +121,8 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
       return true
     },
     isOpen: () => win !== null && !win.isDestroyed(),
+    /** Whether these web contents are the Side App window's own, and no other page's. */
+    owns: contents => win !== null && !win.isDestroyed() && win.webContents === contents,
     generation: () => generation,
     /** The Side App window follows the main window into the tray and back out. */
     follow(mainVisible) {

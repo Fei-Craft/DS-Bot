@@ -198,6 +198,35 @@ if (startPage !== undefined) {
       ipcRenderer.on('ds-bot:system-language', handler)
       return () => { ipcRenderer.removeListener('ds-bot:system-language', handler) }
     },
+    // The Side App window. This window owns the team and what the panel shows: it opens
+    // that window, pushes the panel's state, runs the actions its page hands back, and
+    // learns when it is ready or gone.
+    sideApp: {
+      open: () => ipcRenderer.invoke('ds-bot:side-app-open'),
+      close: () => ipcRenderer.invoke('ds-bot:side-app-close'),
+      state: () => ipcRenderer.invoke('ds-bot:side-app-state'),
+      send: (snapshot) => { ipcRenderer.send('ds-bot:side-app-snapshot', snapshot) },
+      onReady: (run) => {
+        if (typeof run !== 'function') return () => {}
+        const handler = (_event, message) => { run(message) }
+        ipcRenderer.on('ds-bot:side-app-ready', handler)
+        return () => { ipcRenderer.removeListener('ds-bot:side-app-ready', handler) }
+      },
+      onAction: (run) => {
+        if (typeof run !== 'function') return () => {}
+        const handler = (_event, message) => { run(message) }
+        ipcRenderer.on('ds-bot:side-app-action', handler)
+        return () => { ipcRenderer.removeListener('ds-bot:side-app-action', handler) }
+      },
+      onClosed: (run) => {
+        if (typeof run !== 'function') return () => {}
+        const handler = (_event, message) => { run(message) }
+        ipcRenderer.on('ds-bot:side-app-closed', handler)
+        return () => { ipcRenderer.removeListener('ds-bot:side-app-closed', handler) }
+      },
+      // What the action returned, or why it failed; only what crosses the bridge is sent.
+      answer: (id, result) => ipcRenderer.invoke('ds-bot:side-app-action-result', { id, ...result }),
+    },
   })
   // Only plain numbers cross; the main process checks that they make a box inside the page.
   const placeOf = (value) => {
