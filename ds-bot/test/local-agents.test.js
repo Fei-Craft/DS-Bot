@@ -157,6 +157,10 @@ async function collect(stream) {
 const options = (sessionId, messages, extra = {}) => ({ provider: 'local-acp-fake', model: 'default', sessionId, messages, tools: [{ name: 'message_bot' }], signal: AbortSignal.timeout(60_000), ...extra })
 
 // One CLI session has one event queue, so only one request may read it at a time (#3924).
+// A context-only message wakes nothing on its own but still gives a request something to hand
+// over, so it is the shape that must wait for the slot rather than short-circuit (#3924).
+const contextOnly = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'time-context' } })
+
 const until = async (check, label) => {
   for (let attempt = 0; attempt < 400; attempt += 1) {
     if (check()) return
@@ -181,7 +185,7 @@ test('two concurrent streams on one session do not split the turn (#3924)', asyn
   await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
   // The host's own request carries the session history too; only input past the handed message is
   // new, and this one has none, so it must queue instead of reading beside the running turn.
-  const second = run('second', [user('m-first', 'hang one'), system('s-b', 'summarise the running turn')])
+  const second = run('second', [user('m-first', 'hang one'), contextOnly('c-b', 'the clock moved on')])
   await flushPump()
   const live = adapter.live.get('s1')
   assert.equal(live.readerQueue?.length ?? 0, 1, 'a request with no new user message waits for the slot')
@@ -204,7 +208,9 @@ test('a continuation carrying old user history is not a steer (#3924)', async (t
   await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
   const live = adapter.live.get('s1')
   assert.equal(live.handed, 'm-first', 'the running turn already handed its user message')
-  // Same history, plus a tool result: nothing new for a person to have said.
+  // Same history, plus a tool result answering a call the CLI is waiting on: nothing new for a
+  // person to have said, but the request does have something to hand over.
+  live.pending.set('call-1', { name: 'ask_user', resolve: () => {} })
   const second = adapter.stream(options('s1', [user('m-first', 'hang one'), toolResult('m-t', 'call-1', 'ok')]))
   const iterator = second[Symbol.asyncIterator]()
   const firstChunk = iterator.next()
@@ -220,10 +226,12 @@ test('a new user message takes over, and the old reader leaves the queue (#3924)
   const adapter = makeAdapter()
   t.after(() => adapter.dispose())
   const seen = { first: '', second: '' }
+  const finished = { first: undefined, second: undefined }
   const run = async (key, messages) => {
     try {
       for await (const chunk of adapter.stream(options('s1', messages))) {
         if (chunk.type === 'text-delta') seen[key] += chunk.text
+        if (chunk.type === 'finish') finished[key] = chunk.reason?.kind
       }
     } catch { /* closed below */ }
   }
@@ -239,6 +247,9 @@ test('a new user message takes over, and the old reader leaves the queue (#3924)
   await flushPump()
   assert.equal(seen.first, '', `the reader that lost the slot reads nothing more (saw ${seen.first})`)
   assert.equal(seen.second, 'bravo', 'the new reader gets the session')
+  // A reader that really was preempted still reports an abort: the fix is about requests that
+  // never sent anything, not about relabelling aborts as stops.
+  assert.equal(finished.first, 'aborted', 'the preempted reader ends as aborted')
   await adapter.closeLive(live)
   await Promise.allSettled([first, second])
 })
@@ -271,7 +282,7 @@ test('closing a session releases a parked reader (#3924)', async (t) => {
   const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
   await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
   const live = adapter.live.get('s1')
-  const parked = collect(adapter.stream(options('s1', [user('m-first', 'hang one'), system('s-b', 'outline')])))
+  const parked = collect(adapter.stream(options('s1', [user('m-first', 'hang one'), contextOnly('c-p', 'the clock moved on')])))
   await flushPump()
   assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request is parked')
   await adapter.closeLive(live)
@@ -288,7 +299,7 @@ test('closing a session releases parked readers even with a silent holder (#3924
   const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
   await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
   const live = adapter.live.get('s1')
-  const parked = collect(adapter.stream(options('s1', [user('m-first', 'hang one'), system('s-b', 'outline')])))
+  const parked = collect(adapter.stream(options('s1', [user('m-first', 'hang one'), contextOnly('c-p', 'the clock moved on')])))
   await flushPump()
   assert.equal(live.readerQueue?.length ?? 0, 1, 'the second request is parked')
   // A holder that never leaves: only the queue drain can free the parked request.

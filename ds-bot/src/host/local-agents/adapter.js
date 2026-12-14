@@ -1838,6 +1838,21 @@ export class LocalAgentAdapter extends LlmAdapter {
     const steerInput = preAt !== -1 && !approvalAnswer && preDelta.some(message => (
       message.role === 'user' && message.source?.kind === 'user' && !isContextOnlyMessage(message)
     ))
+    // A request that brings nothing new has nothing to send. It must not take the slot: a steer
+    // arriving right after it would preempt it and report an abort for work it never started.
+    const answersPendingCall = preDelta.some(message => (
+      message.role === 'tool'
+      && (live.pending.has(message.toolCallId) || live.orphanedPending?.has(message.toolCallId) === true)
+    ))
+    const nothingNew = preAt !== -1
+      && !steerInput
+      && !answersPendingCall
+      && !preDelta.some(message => message.role === 'user' || isContextOnlyMessage(message))
+    if (nothingNew) {
+      releaseClaim()
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     // Take the session's reader slot before this request's prompt is sent: a second ordinary
     // request queued here cannot start a turn underneath the drain that owns the queue.
     let slot = await this.acquireReader(live, { interrupt: steerInput, signal: options.signal })
