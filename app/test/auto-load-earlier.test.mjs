@@ -1435,6 +1435,29 @@ test('group chat preserves backfill progress across identical empty-tail refresh
         cursor: null,
       }
     }
+    if (mode === 'non-empty-to-same-cursor-empty') {
+      if (!body.cursor) {
+        return {
+          roomId: 'r1',
+          tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 180, roomSeq: 2, openCounts: {} },
+          items: [],
+          cursor: { part: 0, beforeSeq: 180 },
+        }
+      }
+      return {
+        roomId: 'r1',
+        items: [{ id: '170', sessionId: 'r1', kind: 'user', text: 'Real history after retracted ephemeral', time: 170 }],
+        cursor: null,
+      }
+    }
+    if (mode === 'non-empty-seed') {
+      return {
+        roomId: 'r1',
+        tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 180, roomSeq: 1, openCounts: {} },
+        items: [{ id: '180', sessionId: 'r1', kind: 'user', text: 'Ephemeral message', time: 180 }],
+        cursor: { part: 0, beforeSeq: 180 },
+      }
+    }
     if (mode === 'storm-yield') {
       if (!body.cursor) {
         if (!releaseFirstRefresh) {
@@ -1517,6 +1540,21 @@ test('group chat preserves backfill progress across identical empty-tail refresh
     assert.equal(calls.length, callsBeforeSameTailReconnect + 1, 'reconnect issued one full refresh')
     assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Already recovered message'], 'same empty-tail reconnect preserves already-recovered history')
 
+    // 3b. Non-empty tail with cursor 180 followed by same-cursor empty tail (e.g., retracted ephemeral message)
+    //     must NOT preserve the stale ephemeral message; it wipes, advances windowEpoch, and auto-fills real history.
+    mode = 'non-empty-seed'
+    emit('hello', { resumed: false })
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Ephemeral message'])
+    mode = 'non-empty-to-same-cursor-empty'
+    emit('hello', { resumed: false })
+    await tick()
+    inst.render()
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Real history after retracted ephemeral'], 'non-empty tail -> same-cursor empty tail clears stale ephemeral message and recovers history')
+
     // 4. New tail (200) arrives during a continuous event storm: another room event queues a reload while the first
     //    refresh is in flight. Verify auto-fill claims the request slot BEFORE the yielded timer fires, AND the
     //    queued room refresh runs immediately after auto-fill (clearing the pending timer).
@@ -1531,8 +1569,10 @@ test('group chat preserves backfill progress across identical empty-tail refresh
     inst.render()
     await tick()
     const stormCalls = calls.slice(stormStart)
+    assert.equal(stormCalls.length, 3, 'initial full refresh + auto-fill + queued room refresh all issued')
     assert.equal(stormCalls[1]?.cursor?.beforeSeq, 200, 'auto-fill claimed the request slot immediately after yielded refresh')
-    assert.equal(stormCalls[2]?.cursor, undefined, 'queued room refresh executed immediately after auto-fill settled')
+    assert.equal(stormCalls[2]?.cursor, undefined, 'third request is the queued room refresh (not another earlier page)')
+    assert.ok(stormCalls[2]?.after && typeof stormCalls[2].after === 'object', 'queued room refresh carried incremental after cursor')
     assert.equal(yieldTimerCount(), 0, 'pending yielded timer was cleared once queued refresh ran')
     tree = inst.render()
     assert.deepEqual(plain(all(tree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Recovered during room event storm'])
