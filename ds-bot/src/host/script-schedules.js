@@ -588,8 +588,44 @@ export function createScriptSchedules(rt) {
     const defs = admittedToolEntries(toolsSvc, agent)
     if (defs === undefined) return {}
     const hidden = sessionId === undefined ? undefined : rt.hiddenToolsFor?.(sessionId)
-    const hasPipeline = typeof toolsSvc.executable === 'function' && typeof ctx.waterfall === 'function'
-    const pipeline = hasPipeline ? new ToolExecutionPipeline(ctx) : null
+    // Any host whose tools service carries the shared pipeline's guard hook runs
+    // scheduled tool calls through that pipeline — never through a bare
+    // `def.execute()` fallback that skips `tools/pre-execute` policy, approval,
+    // and `checkGuards` (#3633: on 0.2.3 `executable` is gone, so keying the
+    // pipeline off it silently dropped every guard). The pipeline receives an
+    // explicit resolution source because 0.2.3 constructs require one: a call
+    // resolves only when the name was enumerated as a binding for this run AND
+    // the live registration lookup still resolves it — so shadowed, restricted,
+    // unregistered, or replaced tools fail closed as unknown. The lookup claims
+    // a nested parent on purpose: scheduled scripts are programs, and on 0.2.3
+    // program bindings resolve through the registrations (`registered`), never
+    // through the root's directly callable entries (`get`).
+    const canResolve = typeof toolsSvc?.executable === 'function' || typeof toolsSvc?.registered === 'function'
+    const resolveBinding = (name, scope) => lookupExecutableTool(toolsSvc, name, {
+      agent: scope ?? agent,
+      ...(typeof toolsSvc?.executable === 'function' ? {} : { parent: true }),
+    })
+    const defsByName = new Map()
+    for (const def of defs) {
+      if (def !== null && typeof def === 'object' && typeof def.name === 'string' && !defsByName.has(def.name)) {
+        defsByName.set(def.name, def)
+      }
+    }
+    const hasPipeline = typeof toolsSvc?.checkGuards === 'function' && typeof ctx.waterfall === 'function'
+    const pipelineSource = {
+      get(name, scope) {
+        if (!defsByName.has(name)) return undefined
+        return resolveBinding(name, scope)
+      },
+    }
+    let pipeline = null
+    if (hasPipeline) {
+      try {
+        pipeline = new ToolExecutionPipeline(ctx, pipelineSource)
+      } catch {
+        pipeline = null
+      }
+    }
     const rootCallId = `sc-run:${randomUUID()}`
     let callCount = 0
     const functions = Object.create(null)
@@ -599,7 +635,7 @@ export function createScriptSchedules(rt) {
       if (DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (isGroup && GROUP_DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (hidden?.has(def.name)) continue
-      if (typeof toolsSvc.executable === 'function' && !lookupExecutableTool(toolsSvc, def.name, { agent })) continue
+      if (canResolve && resolveBinding(def.name, agent) === undefined) continue
       const toolName = def.name
       functions[toolName] = async (rawArgs) => {
         if (signal.aborted) throw new Error(`Check timed out or aborted before calling ${toolName}`)

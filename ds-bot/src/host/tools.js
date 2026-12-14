@@ -3386,30 +3386,73 @@ export function install(rt) {
 
   const systemPrompt = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
   const assemblyToolSets = new WeakMap()
-  // DSH reads the assembly's tool set after prompt variables and before the
-  // presentation waterfall. Keep registered names intact for toolOrder.
+  const assemblyToolSteps = new WeakMap()
+  // DSH reads the assembly's tool admission after prompt variables and before the
+  // tool providers: 0.2.2 hands `context.toolSet` to the executor's describe(),
+  // 0.2.3 reads `context.toolStep.declarations`/`getAll(scope)` in the tools
+  // service's own provider. Filtering must therefore rewrite whichever admission
+  // object the host exposes. Keep registered names intact for toolOrder.
   systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
     const { agent, scope } = context
-    const previous = assemblyToolSets.get(context)
-    const toolSet = previous?.filtered === context.toolSet ? previous?.original : context.toolSet
-    if (previous !== undefined) {
+    const previousSet = assemblyToolSets.get(context)
+    const toolSet = previousSet?.filtered === context.toolSet ? previousSet?.original : context.toolSet
+    if (previousSet !== undefined) {
       context.toolSet = toolSet
       assemblyToolSets.delete(context)
+    }
+    const previousStep = assemblyToolSteps.get(context)
+    const toolStep = previousStep?.filtered === context.toolStep ? previousStep?.original : context.toolStep
+    if (previousStep !== undefined) {
+      context.toolStep = toolStep
+      assemblyToolSteps.delete(context)
     }
     const id = scope?.session?.id ?? agent?.session?.id ?? agent?.id
     if (scope === undefined || !rt.isBotSession(id)) return
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
     if (!prefixes.some(Boolean)) return
-    // `definitions()` was removed in DSH 0.2.3 (#3633): enumerate through the compat
-    // helper (`definitions(scope, toolSet)` identity on 0.2.2, `getAll(scope)` on
-    // 0.2.3, which already applies shadowing/restrictions). No enumeration means
-    // leave the assembly untouched rather than throw on a removed API.
-    if (admittedToolEntries(ctx.tools, scope) === undefined) return
+    if (toolStep !== undefined && toolStep !== null) {
+      // DSH 0.2.3 (#3633): declarations come from the captured step when its agent
+      // matches, else from the live root entries. Filtering either source leaves
+      // every other name byte-identical; a step from another agent is untouched
+      // because it is not what this scope would declare anyway.
+      let declared
+      try {
+        declared = toolStep.agent === scope || (agent !== undefined && toolStep.agent === agent)
+          ? [...(toolStep.declarations ?? [])]
+          : (typeof ctx.tools?.getAll === 'function' ? [...ctx.tools.getAll(scope)] : undefined)
+      } catch {
+        declared = undefined
+      }
+      if (!Array.isArray(declared)) return
+      const kept = declared.filter(definition => !matchesConnectorPrefix(definition?.name, prefixes))
+      const keptByName = new Map()
+      for (const definition of kept) {
+        if (definition !== null && typeof definition === 'object' && typeof definition.name === 'string') {
+          keptByName.set(definition.name, definition)
+        }
+      }
+      const filteredStep = {
+        agent: toolStep.agent,
+        declarations: Object.freeze(kept.slice()),
+        declares(definition) {
+          return keptByName.get(definition?.name) === definition
+        },
+      }
+      context.toolStep = filteredStep
+      assemblyToolSteps.set(context, { original: toolStep, filtered: filteredStep })
+      return
+    }
+    // DSH 0.2.2 path. `definitions()` was removed in DSH 0.2.3: enumerate through
+    // the compat helper — with an explicit `toolSet` its step view is the
+    // enumeration source on every host version, so a step-excluded tool can never
+    // be re-admitted through the wider registered set. No enumeration means leave
+    // the assembly untouched rather than throw on a removed API.
+    if (admittedToolEntries(ctx.tools, scope, toolSet) === undefined) return
     const filtered = {
       dispose() {},
       view(viewScope) {
         if (viewScope !== scope) return new Map()
-        const tools = admittedToolEntries(ctx.tools, scope)
+        const tools = admittedToolEntries(ctx.tools, scope, toolSet)
           ?? (typeof ctx.tools.definitions === 'function' ? [...ctx.tools.definitions(scope, toolSet)] : [])
         return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
       },

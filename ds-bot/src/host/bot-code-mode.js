@@ -6,6 +6,7 @@ import { ScriptRunManager } from './code-mode/manager.js'
 import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
+import { isToolSurfaceAvailable } from './dsh-tools-compat.js'
 
 // Track native fallback disposers across plugin reloads without mutating DSH services.
 const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
@@ -129,29 +130,35 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (entry === undefined) return
     fallbacks.delete(key)
     if (!dispose) return
+    // One scope accepts only one surface mount on either host version, so a
+    // successfully resolving surface cannot coexist with our live fallback
+    // effect: disposing ours is either the required unmount or an idempotent
+    // no-op on an already-unloaded selection.
     try {
-      if (scopeCtx.tools.selectExecutor(key) === entry.executor) {
+      if (isToolSurfaceAvailable(scopeCtx.tools, key)) {
         return entry.dispose()
       }
-    } catch { /* executor already unavailable or replaced */ }
-    // Even if another executor replaced ours, still dispose our own fallback fiber.
+    } catch { /* executor or root registry already unavailable or replaced */ }
+    // Even if another surface replaced ours, still dispose our own fallback fiber.
     try {
       const done = entry.fiber?.dispose?.()
       return done !== null && done !== undefined && typeof done.then === 'function' ? Promise.resolve(done).catch(() => {}) : undefined
     } catch { /* ignore fallback disposal error */ }
   }
 
-  // DSH's tools.setExecutor() leaves a disposed scope fail-closed (record.executor = undefined)
-  // rather than falling back to the root executor. Re-mount a native executor on the Agent's own
-  // context so live Sessions keep working after losing Bot ownership, turning off codeMode, or unload.
+  // DSH's tools.setExecutor() (0.2.2) and tools.setRoot() (0.2.3, #3633) both
+  // leave a disposed scope fail-closed rather than falling back to the deployment
+  // default. Re-mount a native surface on the Agent's own context so live Sessions
+  // keep working after losing Bot ownership, turning off codeMode, or unload.
   const restoreNative = async (id, agent, key) => {
     if (agent === undefined || key === undefined || disposedAgents.has(agent) || releasedAgents.has(agent)) return
-    if (typeof plugin.createFallbackExecutor !== 'function' || typeof agent.ctx?.plugin !== 'function') return
+    const canFallback = typeof plugin.createFallbackExecutor === 'function' || typeof plugin.createFallbackRegistry === 'function'
+    if (!canFallback || typeof agent.ctx?.plugin !== 'function') return
     if (agent.ctx.fiber?.disposed === true) return
-    try {
-      scopeCtx.tools.selectExecutor(key)
-      return
-    } catch { /* expected: scope is currently unavailable and needs a native fallback */ }
+    // The probe doubles as the availability check on both host versions:
+    // `selectExecutor` on 0.2.2, a throwing `getAll` on 0.2.3 — both fail-closed
+    // while the scope's selection is unloaded, both satisfied when anything live.
+    if (isToolSurfaceAvailable(scopeCtx.tools, key)) return
     try {
       let fiber
       fiber = agent.ctx.plugin({
@@ -162,15 +169,25 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
             void fiber?.dispose?.().catch?.(() => {})
             return
           }
-          const executor = plugin.createFallbackExecutor(child)
-          const disposeExecutor = child.tools.setExecutor(executor)
+          let disposeSurface
+          let mount
+          if (typeof child.tools?.setExecutor === 'function' && typeof plugin.createFallbackExecutor === 'function') {
+            mount = plugin.createFallbackExecutor(child)
+            disposeSurface = child.tools.setExecutor(mount)
+          } else if (typeof child.tools?.setRoot === 'function' && typeof plugin.createFallbackRegistry === 'function') {
+            mount = plugin.createFallbackRegistry(child)
+            disposeSurface = child.tools.setRoot(mount)
+          } else {
+            void fiber?.dispose?.().catch?.(() => {})
+            return
+          }
           fallbackKeys.set(id, { agent, key })
           fallbacks.set(key, {
-            executor,
+            executor: mount,
             fiber,
             dispose: () => {
-              // Dispose the tools.setExecutor() effect synchronously so a same-tick re-scope succeeds.
-              disposeExecutor?.()
+              // Dispose the surface effect synchronously so a same-tick re-scope succeeds.
+              disposeSurface?.()
               try {
                 const done = fiber?.dispose?.()
                 return done !== null && done !== undefined && typeof done.then === 'function' ? Promise.resolve(done).catch(() => {}) : undefined

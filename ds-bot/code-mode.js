@@ -29,5 +29,6 @@ export const {
   VALID_CODE_MODES,
   apply,
   createFallbackExecutor,
+  createFallbackRegistry,
   renderDeltaBindings,
 } = implementation

@@ -106,16 +106,19 @@ function setupHost(t, { ptcRuntime, tools = [], approvalDecision = 'allowed-once
   const ctx = fakeContext({ services })
   ctx.tools.definitions = () => tools
   ctx.waterfall = async (...args) => {
+    // Mirror cordis: the last argument is the terminal callback, everything
+    // between the event name and it is event payload (some events, such as
+    // `tools/post-execute`, carry two payloads — `(exec, result)`).
     const hasCarrier = typeof args[0] !== 'string'
     const event = hasCarrier ? args[1] : args[0]
-    const payload = hasCarrier ? args[2] : args[1]
-    const terminal = hasCarrier ? args[3] : args[2]
+    const payloads = hasCarrier ? args.slice(2, -1) : args.slice(1, -1)
+    const terminal = args[args.length - 1]
     const list = ctx.listeners.get(event) ?? []
     let idx = 0
     const next = async () => {
       if (idx >= list.length) return terminal()
       const fn = list[idx++]
-      return fn(payload, next)
+      return fn(...payloads, next)
     }
     return next()
   }
@@ -592,4 +595,69 @@ test('read-only host rejects script schedule writes', async (t) => {
   })
   assert.equal(res.ok, false)
   assert.equal(res.error.code, 'bot/read-only')
+})
+
+test('#3633 P1c DSH 0.2.3 (no tools.executable): scheduled script tool calls still run the pipeline guards, never a bare def.execute()', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  let probeCalls = 0
+  const probeDef = {
+    name: 'probe_status',
+    description: 'read-only probe',
+    parameters: {},
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
+    },
+    async execute() {
+      probeCalls += 1
+      return 'probe-ok'
+    },
+  }
+  const { ctx, call } = setupHost(t, { ptcRuntime, tools: [probeDef] })
+
+  // Shape the fake tools service like DSH 0.2.3-alpha.4: `definitions`/`executable`
+  // are gone; `getAll` enumerates root entries, `registered` resolves registrations,
+  // and `checkGuards` is the pipeline's guard hook. Before the fix `hasPipeline`
+  // keyed off `executable`, so this shape silently fell back to a bare
+  // `def.execute()` that skipped `tools/pre-execute`, approval, and every guard.
+  const guardCalls = []
+  let guardDeny = false
+  ctx.tools.definitions = undefined
+  ctx.tools.executable = undefined
+  ctx.tools.getAll = () => [probeDef]
+  ctx.tools.registered = (name) => (name === 'probe_status' ? probeDef : undefined)
+  // The real pipeline notifies `tools/result` observers through cordis events;
+  // fakeContext has no internal events service, so provide its minimal surface.
+  ctx.events = { dispatch: () => [] }
+  ctx.tools.checkGuards = (exec) => {
+    guardCalls.push(exec?.name)
+    return guardDeny ? { reason: 'Tool "probe_status" is disabled for this Bot: its connector is switched off in DS Bot settings.' } : undefined
+  }
+
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'm1',
+    title: 'Guarded probe',
+    script: 'const r = await tools.probe_status({}); return "probe=" + r;',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  const taskId = created.value.tasks[0].id
+
+  // 1. Guards pass: the binding executes through the pipeline and the script completes.
+  const open = await call('schedule-run', { id: taskId, dryRun: false })
+  assert.equal(open.ok, true, JSON.stringify(open))
+  assert.equal(open.value.result.outcome, 'triggered', JSON.stringify(open.value.result))
+  assert.match(open.value.result.prompt ?? '', /probe=probe-ok/)
+  assert.equal(probeCalls, 1, 'the probe executed exactly once')
+  assert.deepEqual(guardCalls, ['probe_status'], 'checkGuards ran for the scheduled call even without tools.executable')
+
+  // 2. Guards deny: the pipeline refuses before dispatch — the tool body never runs.
+  guardDeny = true
+  const denied = await call('schedule-run', { id: taskId, dryRun: false })
+  assert.equal(denied.ok, true, JSON.stringify(denied))
+  assert.equal(denied.value.result.outcome, 'error', JSON.stringify(denied.value.result))
+  assert.match(denied.value.result.error ?? '', /connector is switched off/)
+  assert.equal(probeCalls, 1, 'a denied guard must block dispatch, not just annotate it')
+  assert.equal(guardCalls.filter(name => name === 'probe_status').length, 2, 'the denial itself came through checkGuards')
 })

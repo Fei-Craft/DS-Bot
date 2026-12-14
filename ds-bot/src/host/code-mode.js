@@ -115,7 +115,7 @@ function shapeDispatchLog(ctx, payload) {
   }
 }
 
-function createProgramToolSet(ctx, input, { mode, filterTools }) {
+function createProgramToolSet(ctx, input, { mode, filterTools, bindingsOf }) {
   const tools = ctx.tools
   return {
     dispose() {},
@@ -123,14 +123,19 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
       if (scope !== input.agent) return new Map()
       let admitted = input.toolSet?.view(scope)
       if (admitted === undefined) {
-        // Fallback when `input.toolSet` is omitted, across DSH 0.2.2/0.2.3 (#3633):
-        // `admittedToolEntries` uses `definitions`+`executable` identity filtering on
-        // 0.2.2 and `getAll(scope)` on 0.2.3 (which already applies shadowing and
-        // restrictions; a PTC root serves only `run_code`, dropped below). No admitted
-        // set means fail closed with an empty Map, never a TypeError on removed APIs.
-        const entries = admittedToolEntries(tools, scope)
+        // Bindings enumeration across DSH 0.2.2/0.2.3 (#3633), in precedence order:
+        // 1. `bindingsOf` — the code-mode root registry's live registration source
+        //    on DSH 0.2.3, where `getAll(scope)` only serves the directly callable
+        //    root entries and never the folded program bindings.
+        // 2. `admittedToolEntries` — `definitions`+`executable` identity filtering on
+        //    0.2.2 and `getAll(scope)` on 0.2.3 (which already applies shadowing and
+        //    restrictions; a PTC root serves only `run_code`, dropped below). No
+        //    admitted set means fail closed with an empty Map, never a TypeError on
+        //    removed APIs.
+        let entries = typeof bindingsOf === 'function' ? bindingsOf(scope) : undefined
+        if (entries === undefined) entries = admittedToolEntries(tools, scope)
         if (entries === undefined) return new Map()
-        admitted = new Map(entries.map(tool => [tool.name, tool]))
+        admitted = new Map(entries.filter(tool => tool !== null && typeof tool === 'object').map(tool => [tool.name, tool]))
       }
       let entries = [...admitted].filter(([toolName]) => toolName !== 'run_code' && toolName !== 'wait_for_script')
       if (mode === 'hybrid' || mode === 'script') {
@@ -142,6 +147,239 @@ function createProgramToolSet(ctx, input, { mode, filterTools }) {
       }
       return new Map(entries)
     },
+  }
+}
+
+// Several different definitions offered under one name in one place, mirroring
+// `AmbiguousCandidate` of `@deepseek-ai/dsh-tools` — private there, so the
+// registry facade keeps its own structural copy.
+class AmbiguousToolCandidate {
+  constructor(definitions) {
+    this.definitions = definitions
+  }
+}
+
+function addToolCandidate(candidates, definition) {
+  const existing = candidates.get(definition.name)
+  if (existing === undefined || existing === definition) {
+    candidates.set(definition.name, definition)
+    return
+  }
+  const definitions = existing instanceof AmbiguousToolCandidate ? existing.definitions : [existing]
+  if (!definitions.includes(definition)) {
+    candidates.set(definition.name, new AmbiguousToolCandidate([...definitions, definition]))
+  }
+}
+
+function ambiguousToolError(name, candidate) {
+  const described = candidate.definitions
+    .map(definition => JSON.stringify(String(definition.description ?? '').split('\n', 1).join('').slice(0, 80)))
+    .join(', ')
+  return new Error(`tool "${name}" has several definitions in the scope that decides it (described as ${described}); register or include one definition per name`)
+}
+
+function collectRegistryCandidates(own, sources, scope) {
+  const candidates = new Map()
+  for (const tool of own.values()) addToolCandidate(candidates, tool)
+  for (const source of sources) {
+    for (const definition of source.getAll(scope) ?? []) {
+      if (definition !== null && typeof definition === 'object' && typeof definition.name === 'string') {
+        addToolCandidate(candidates, definition)
+      }
+    }
+  }
+  return candidates
+}
+
+function disposeRemoving(map, key, value, onRemove) {
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    onRemove(key, value)
+  }
+}
+
+function registerInto(registry, tool) {
+  const name = tool?.name
+  if (typeof name !== 'string' || name === '') throw new TypeError('tool registrations require a string name')
+  if (registry.own.has(name)) throw new Error(`tool "${name}" is already registered in ${registry.label}`)
+  registry.own.set(name, tool)
+  return disposeRemoving(registry.own, name, tool, (key, value) => {
+    if (registry.own.get(key) === value) registry.own.delete(key)
+  })
+}
+
+function includeInto(registry, source) {
+  if (source === null || typeof source !== 'object' || typeof source.getAll !== 'function') {
+    throw new TypeError('included tool sources must offer getAll()')
+  }
+  registry.sources.add(source)
+  return disposeRemoving(registry.sources, source, source, key => {
+    registry.sources.delete(key)
+  })
+}
+
+/**
+ * DSH 0.2.3 root registry facade for code-mode (#3633). Executors are gone in
+ * 0.2.3; `ctx.tools.execute()` runs entries of the scope's selected root, so
+ * this registry offers exactly what the 0.2.2 executor admitted:
+ * - `run_code`/`wait_for_script` are always entries (they shadow registrations
+ *   under those names, as the 0.2.2 executor's pipeline interception did).
+ * - hybrid: every visible registration is directly callable.
+ * - script: only TOP_LEVEL tools plus the program pair are directly callable.
+ *   On 0.2.2 non-strict script mode still executed non-top-level direct calls
+ *   through the service-wide `executable()` fallback without ever declaring
+ *   them; on 0.2.3 no such undeclared-but-resolvable path exists — entries are
+ *   declared or unresolvable — so those calls end as UNKNOWN_TOOL, matching
+ *   upstream's own `PtcToolRegistry` where bindings are never entries and a
+ *   direct call naming one fails as UNKNOWN_TOOL.
+ * - code-only: only the program pair.
+ * Definitions stay identity-stable per source definition so a model step's
+ * `ToolStep.declares` pinning keeps working across captures.
+ */
+export class CodeModeToolRegistry {
+  constructor(executor) {
+    this.executor = executor
+    this.label = 'the code-mode root registry'
+    this.own = new Map()
+    this.sources = new Set()
+    this.stepBindings = new WeakMap()
+  }
+
+  register(tool) {
+    const name = tool?.name
+    if (name === 'run_code' || name === 'wait_for_script') {
+      throw new Error(`tool name "${name}" is reserved for the code-mode program entry`)
+    }
+    return registerInto(this, tool)
+  }
+
+  include(source) {
+    return includeInto(this, source)
+  }
+
+  #candidates(scope) {
+    return collectRegistryCandidates(this.own, this.sources, scope)
+  }
+
+  #visible(candidates) {
+    let tools = [...candidates.values()].flatMap(candidate => (
+      candidate instanceof AmbiguousToolCandidate ? candidate.definitions : [candidate]
+    ))
+    if (typeof this.executor.filterTools === 'function') tools = this.executor.filterTools(tools)
+    if (typeof this.executor.filterConnectorTools === 'function') tools = this.executor.filterConnectorTools(tools)
+    return new Set(tools)
+  }
+
+  #isPair(candidate) {
+    return candidate === this.executor.runCodeTool || candidate === this.executor.waitForScriptTool
+  }
+
+  get(name, scope) {
+    if (name === 'run_code') return this.executor.runCodeTool
+    if (name === 'wait_for_script') return this.executor.waitForScriptTool
+    if (typeof name !== 'string' || name === '') return undefined
+    const candidates = this.#candidates(scope)
+    const candidate = candidates.get(name)
+    if (candidate === undefined) return undefined
+    if (candidate instanceof AmbiguousToolCandidate) throw ambiguousToolError(name, candidate)
+    if (this.#isPair(candidate)) return candidate
+    const mode = this.executor.config.mode
+    if (!this.#visible(candidates).has(candidate)) return undefined
+    if (!isDirectTool(candidate, mode, { foldMcpInHybrid: this.executor.config.foldMcpInHybrid })) return undefined
+    return candidate
+  }
+
+  getAll(scope) {
+    const candidates = this.#candidates(scope)
+    const visible = this.#visible(candidates)
+    const mode = this.executor.config.mode
+    const out = []
+    const append = (candidate) => {
+      if (candidate instanceof AmbiguousToolCandidate) {
+        for (const definition of candidate.definitions) append(definition)
+        return
+      }
+      if (!this.#isPair(candidate)) {
+        if (!visible.has(candidate)) return
+        if (!isDirectTool(candidate, mode, { foldMcpInHybrid: this.executor.config.foldMcpInHybrid })) return
+      }
+      out.push(candidate)
+    }
+    append(this.executor.runCodeTool)
+    append(this.executor.waitForScriptTool)
+    for (const candidate of candidates.values()) {
+      if (candidate instanceof AmbiguousToolCandidate) {
+        if (candidate.definitions.some(definition => this.#isPair(definition))) continue
+        append(candidate)
+        continue
+      }
+      if (this.#isPair(candidate)) continue
+      append(candidate)
+    }
+    return out
+  }
+
+  // Program bindings are the registrations themselves — never the direct-call
+  // entries — so scripts resolve and pin the exact objects the tools service
+  // hands out. With a model step the first query pins the step's bindings, so
+  // the step's SDK declarations and its program calls agree even when a
+  // registration changes mid-step; without a step the live bindings serve.
+  // Mirrors `PtcToolRegistry` of DSH 0.2.3 (`stepBindings` WeakMap pinning).
+  bindings(scope, toolStep) {
+    if (toolStep !== undefined && toolStep !== null && typeof toolStep === 'object') {
+      let pinned = this.stepBindings.get(toolStep)
+      if (pinned === undefined) {
+        pinned = this.#liveBindings(toolStep.agent ?? scope)
+        this.stepBindings.set(toolStep, pinned)
+      }
+      return pinned
+    }
+    return this.#liveBindings(scope)
+  }
+
+  #liveBindings(scope) {
+    const candidates = this.#candidates(scope)
+    const out = []
+    for (const candidate of candidates.values()) {
+      if (candidate instanceof AmbiguousToolCandidate) throw ambiguousToolError(candidate.definitions[0]?.name ?? '', candidate)
+      if (candidate === this.executor.runCodeTool || candidate === this.executor.waitForScriptTool) continue
+      out.push(candidate)
+    }
+    return out
+  }
+}
+
+// Minimal pass-through root registry for the DSH 0.2.3 native fallback: entries
+// are whatever `include()`d sources serve, mirroring `NativeToolRegistry` of
+// `@deepseek-ai/dsh-tools/pipeline` (not importable on every host version).
+export class PassthroughToolRegistry {
+  constructor(label = 'the ds-bot native fallback registry') {
+    this.label = label
+    this.own = new Map()
+    this.sources = new Set()
+  }
+
+  register(tool) {
+    return registerInto(this, tool)
+  }
+
+  include(source) {
+    return includeInto(this, source)
+  }
+
+  get(name, scope) {
+    const candidate = collectRegistryCandidates(this.own, this.sources, scope).get(name)
+    if (candidate === undefined) return undefined
+    if (candidate instanceof AmbiguousToolCandidate) throw ambiguousToolError(name, candidate)
+    return candidate
+  }
+
+  getAll(scope) {
+    return [...collectRegistryCandidates(this.own, this.sources, scope).values()].flatMap(candidate => (
+      candidate instanceof AmbiguousToolCandidate ? candidate.definitions : [candidate]
+    ))
   }
 }
 
@@ -193,41 +431,40 @@ export class CodeModeExecutor {
         // `executable()` was removed in DSH 0.2.3 (#3633): resolve through the same
         // compat lookup the vault shell tool uses, so a missing/removed API fails
         // closed (undefined) instead of throwing `is not a function` mid-dispatch.
-        // Nested PTC dispatch carries no step snapshot here: on 0.2.2 `executable`
-        // honors `programToolSet` admission directly; on 0.2.3 the private
-        // `registered(name, scope)` lookup (when exposed) is the admission check, so
-        // only claim a nested parent on a modern registry — a 0.2.2 host without
-        // `registered` must still resolve via `executable`, never fail closed.
+        // The admission snapshot rides the lookup's third parameter on both host
+        // versions (0.2.2 forwards `exec.toolSet`, 0.2.3 forwards `exec.toolStep`;
+        // `runNestedTool` fills both): on 0.2.2 `executable` honors it directly,
+        // on 0.2.3 `lookupExecutableTool` enforces the view itself because the
+        // private `registered(name, scope)` enumeration is admission-blind.
         const modern = typeof ctx.tools?.executable !== 'function'
         return lookupExecutableTool(ctx.tools, toolName, {
           agent: scope,
           toolSet,
+          toolStep: toolSet,
           ...(modern ? { parent: Symbol('code-mode') } : {}),
         })
       },
-      reject: (toolName, nested) => {
-        if (nested) {
+      reject: (execOrName, nested) => {
+        // DSH 0.2.2 calls reject(name, nested); DSH 0.2.3 calls reject(exec).
+        // Rejections must be Error instances for 0.2.3 while 0.2.2 reads only
+        // their `code`/`message` properties — one Error with `code` serves both.
+        const toolName = typeof execOrName === 'string' ? execOrName : execOrName?.name
+        const isNested = typeof execOrName === 'string' ? nested === true : execOrName?.parent !== undefined
+        if (typeof toolName !== 'string' || toolName === '') return undefined
+        const refusal = (code, message) => Object.assign(new Error(message), { code })
+        if (isNested) {
           if (toolName === 'run_code' || toolName === 'wait_for_script') {
-            return {
-              code: 'CODE_MODE_RECURSION',
-              message: `${toolName} cannot be called inside a running script.`,
-            }
+            return refusal('CODE_MODE_RECURSION', `${toolName} cannot be called inside a running script.`)
           }
           return undefined
         }
         if (toolName === 'run_code' || toolName === 'wait_for_script') return undefined
         if (this.config.mode === 'code-only') {
-          return {
-            code: 'UNKNOWN_TOOL',
-            message: `Tool "${toolName}" is not directly callable in code-only mode. Call it inside run_code via tools.${toolName}(args).`,
-          }
+          return refusal('UNKNOWN_TOOL', `Tool "${toolName}" is not directly callable in code-only mode. Call it inside run_code via tools.${toolName}(args).`)
         }
         if (this.config.mode === 'script' && this.config.strictScriptDirectCalls) {
           if (!TOP_LEVEL_ONLY_TOOLS.has(toolName)) {
-            return {
-              code: 'UNKNOWN_TOOL',
-              message: `Tool "${toolName}" is bound inside run_code in script mode. Call it via tools.${toolName}(args) inside run_code.`,
-            }
+            return refusal('UNKNOWN_TOOL', `Tool "${toolName}" is bound inside run_code in script mode. Call it via tools.${toolName}(args) inside run_code.`)
           }
         }
         return undefined
@@ -237,7 +474,22 @@ export class CodeModeExecutor {
     // Keep executor tool names known to systemPrompt tool-order sorting without leaking schemas to unselected scopes.
     if (typeof ctx.systemPrompt?.tools === 'function') {
       this._disposeToolOrder = ctx.systemPrompt.tools(({ scope }) => {
-        if (ctx.tools.selectExecutor(scope) !== this) return { schemas: [], knownNames: [] }
+        // DSH 0.2.3 removed `selectExecutor` (#3633): selection is proven instead
+        // by the scope's root registry resolving our exact program entry — identity
+        // holds only while this executor's facade is the selected root.
+        if (typeof ctx.tools?.selectExecutor === 'function') {
+          if (ctx.tools.selectExecutor(scope) !== this) return { schemas: [], knownNames: [] }
+        } else if (typeof ctx.tools?.get === 'function') {
+          let entry
+          try {
+            entry = ctx.tools.get('run_code', scope)
+          } catch {
+            entry = undefined
+          }
+          if (entry !== this.runCodeTool) return { schemas: [], knownNames: [] }
+        } else {
+          return { schemas: [], knownNames: [] }
+        }
         return { schemas: [], knownNames: ['run_code', 'wait_for_script'] }
       })
     }
@@ -305,6 +557,7 @@ export class CodeModeExecutor {
     return createProgramToolSet(this.ctx, input, {
       mode: mode ?? (hybrid ? 'hybrid' : 'code-only'),
       filterTools: this.filterTools,
+      bindingsOf: scope => this.rootRegistry?.bindings(scope),
     })
   }
 
@@ -442,6 +695,10 @@ export class CodeModeExecutor {
             arguments: toolArgs,
             ...(agent === undefined ? {} : { agent }),
             toolSet: programToolSet,
+            // DSH 0.2.3's pipeline forwards `exec.toolStep` (not `toolSet`) to the
+            // source lookup; the admission snapshot rides both slots so either
+            // host version resolves nested calls against the program admission.
+            toolStep: programToolSet,
             signal,
           }
           const prepared = await self.pipeline.prepare(nestedExec)
@@ -758,16 +1015,84 @@ export class CodeModeExecutor {
 }
 
 export const createFallbackExecutor = ctx => new NativeToolExecutor(ctx)
+export const createFallbackRegistry = () => new PassthroughToolRegistry()
+
+// Mount the SDK guidance section on a DSH 0.2.3 host, mirroring the section the
+// 0.2.2 `tools.setExecutor()` wiring renders from `executor.sections`. In 0.2.3
+// there is no `definitions(scope)` enumeration; the SDK documents the program
+// bindings (the scope's visible registrations, not just the step's direct
+// entries), matching what `run_code` actually binds.
+function mountRootSections(ctx, executor, registry) {
+  const disposers = []
+  for (const section of executor.sections ?? []) {
+    if (typeof ctx.systemPrompt?.section !== 'function') break
+    disposers.push(ctx.systemPrompt.section({
+      name: section.name,
+      order: section.order,
+      ...section.interpolate === undefined ? {} : { interpolate: section.interpolate },
+      text: (context) => {
+        // The section belongs to this executor only while its root facade is the
+        // scope's selected registry — identity of the resolved program entry is
+        // the exact 0.2.3 analogue of the 0.2.2 `selectExecutor(scope)` check.
+        if (typeof ctx.tools?.get === 'function') {
+          let entry
+          try {
+            entry = ctx.tools.get('run_code', context?.scope)
+          } catch {
+            entry = undefined
+          }
+          if (entry !== executor.runCodeTool) return ''
+        }
+        if (typeof section.text !== 'function') return typeof section.text === 'string' ? section.text : ''
+        let bindings
+        try {
+          // A model step pins its bindings on first render (upstream parity), so
+          // the SDK a step reads and the bindings its programs call cannot drift.
+          bindings = registry.bindings(context?.scope, context?.toolStep)
+        } catch {
+          return ''
+        }
+        return section.text(bindings)
+      },
+    }))
+  }
+  return () => {
+    for (const dispose of disposers.splice(0)) {
+      try {
+        dispose()
+      } catch { /* best effort: prompt sections also retire with the plugin fiber */ }
+    }
+  }
+}
 
 export function apply(ctx, config, options) {
   const executor = new CodeModeExecutor(ctx, config, options)
-  const disposeExecutor = ctx.tools.setExecutor(executor)
+  const disposers = []
+  if (typeof ctx.tools?.setExecutor === 'function') {
+    // DSH 0.2.2: the executor mount owns admission, section rendering, and batch execution.
+    disposers.push(ctx.tools.setExecutor(executor))
+  } else if (typeof ctx.tools?.setRoot === 'function') {
+    // DSH 0.2.3 (#3633): `setExecutor()` is gone. The root registry facade exposes
+    // exactly the entries the executor admitted on 0.2.2; `ctx.tools.execute()` then
+    // dispatches them through the host pipeline with approval and guards intact.
+    const registry = new CodeModeToolRegistry(executor)
+    executor.rootRegistry = registry
+    disposers.push(ctx.tools.setRoot(registry))
+    disposers.push(mountRootSections(ctx, executor, registry))
+  } else {
+    executor.dispose()
+    throw new Error('This DSH host offers neither tools.setExecutor (0.2.2) nor tools.setRoot (0.2.3); code-mode cannot mount.')
+  }
   let disposed = false
   const disposeAll = () => {
     if (disposed) return
     disposed = true
     executor.dispose()
-    disposeExecutor?.()
+    for (const dispose of disposers.splice(0).reverse()) {
+      try {
+        dispose()
+      } catch { /* best effort: the host effect system repeats disposal safely */ }
+    }
   }
   executor.disposeSync = disposeAll
   ctx.effect(() => disposeAll, 'ds-bot: code-mode executor')

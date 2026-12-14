@@ -10,7 +10,7 @@ import { install as installSteer } from '../src/host/steer.js'
 import { install as installSecrets } from '../src/host/secrets.js'
 import { install as installCoordDb } from '../src/host/coordination-db.js'
 import { install as installAdapter } from '../src/host/dsh-adapter.js'
-import { CodeModeExecutor } from '../src/host/code-mode.js'
+import { CodeModeExecutor, CodeModeToolRegistry, apply as applyCodeMode } from '../src/host/code-mode.js'
 import { knownFailure } from '../src/client/diagnostics.js'
 import { createAutoSearchProvider } from '../web-search.js'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -22,6 +22,47 @@ import { install as installExtraFolders } from '../src/host/extra-folders.js'
 import { install as installPrompt } from '../src/host/prompt.js'
 import { officeProvider } from '../src/host/office-skills.js'
 import { fakeContext } from './fake-ctx.js'
+
+// Minimal DSH 0.2.3-shaped tools service for mount contract tests: no
+// `setExecutor`/`definitions`/`schemas`/`executable` — only the root-registry
+// surface DSH 0.2.3-alpha.4 actually exposes. `setRoot` mirrors the host's own
+// behavior: the registry first receives `include()` of the scope-visible
+// registrations, probes `getAll()` once, and answers `get`/`getAll` from it.
+function fakeToolsService023(registrations = []) {
+  const service = {
+    root: undefined,
+    included: [],
+    unmounted: false,
+    register: () => () => {},
+    guard: () => () => {},
+    registered: (name, scope) => {
+      const all = service.registrations.getAll(scope)
+      return all.filter(definition => definition.name === name).at(-1)
+    },
+    get(name, scope) {
+      if (service.unmounted) throw new Error('TOOL_REGISTRY_UNAVAILABLE')
+      return service.root?.get(name, scope)
+    },
+    getAll(scope) {
+      if (service.unmounted) throw new Error('TOOL_REGISTRY_UNAVAILABLE')
+      return service.root?.getAll(scope) ?? []
+    },
+    setRoot(registry) {
+      service.root = registry
+      service.registrations = {
+        get: (name) => registrations.filter(definition => definition.name === name).at(-1),
+        getAll: () => registrations.slice(),
+      }
+      service.included = registry.include(service.registrations)
+      registry.getAll(undefined)
+      return () => {
+        service.unmounted = true
+      }
+    },
+    checkGuards: () => undefined,
+  }
+  return service
+}
 
 test('resolveExecutionDefinition uses exec.definition on 0.2.3 without falling back to live registry', async () => {
   const agent = { id: 'a1' }
@@ -624,4 +665,251 @@ test('INVALID_TOOL_ARGUMENTS aligns with MALFORMED_RESPONSE in diagnostics and d
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   assert.equal(followups.length, 2, 'INVALID_TOOL_ARGUMENTS should trigger a transient retry wakeup in dsh-adapter')
+})
+
+test('#3633 P1a code-mode apply() mounts through setRoot on DSH 0.2.3 and serves the 0.2.2 executor surface', async t => {
+  const bashDef = { name: 'bash', description: 'shell', parameters: {} }
+  const readDef = { name: 'read', description: 'read files', parameters: {} }
+  const mcpDef = { name: 'mcp__github__latest_ci', description: 'ci status', parameters: {} }
+  const registrations = [bashDef, readDef, mcpDef]
+  const toolsService = fakeToolsService023(registrations)
+  const sections = []
+  const ctx = fakeContext()
+  ctx.tools = toolsService
+  ctx.systemPrompt = {
+    getSectionOrder: () => 5000,
+    section(section) {
+      sections.push(section)
+      return () => {}
+    },
+  }
+  t.after(async () => { await ctx.dispose() })
+
+  // The mount must not throw on a host without setExecutor — before the fix it
+  // died right here with `ctx.tools.setExecutor is not a function` (#3633 P1).
+  const executor = applyCodeMode(ctx, { mode: 'hybrid' }, {})
+  t.after(() => executor.disposeSync?.())
+  assert.ok(executor.rootRegistry instanceof CodeModeToolRegistry, 'apply must expose the root facade for bindings')
+  assert.equal(toolsService.root, executor.rootRegistry, 'setRoot received the code-mode facade')
+
+  // The facade received the scope-visible registrations as an inclusion, exactly
+  // like DSH 0.2.3 hands them to PtcToolRegistry.
+  assert.equal(typeof toolsService.included, 'function', 'include() returned a disposer')
+
+  const agent = { id: 'scope-a', session: { id: 'scope-a' } }
+  // Entries: the program pair plus direct registrations; folded mcp tools are
+  // bindings-only in hybrid mode, exactly as the 0.2.2 executor's describe().
+  const entryNames = toolsService.getAll(agent).map(definition => definition.name)
+  assert.deepEqual(entryNames, ['run_code', 'wait_for_script', 'bash', 'read'])
+  // Identity stability: repeated lookups return the same objects so ToolStep pinning holds.
+  assert.equal(toolsService.get('bash', agent), bashDef)
+  assert.equal(toolsService.get('bash', agent), toolsService.get('bash', agent))
+  assert.equal(toolsService.get('run_code', agent), executor.runCodeTool)
+  assert.equal(toolsService.get('mcp__github__latest_ci', agent), undefined, 'folded mcp tool is not directly callable in hybrid')
+
+  // Bindings enumerate the registrations themselves (never the direct-call surface).
+  const bindings = executor.rootRegistry.bindings(agent)
+  assert.deepEqual(bindings.map(definition => definition.name), ['bash', 'read', 'mcp__github__latest_ci'])
+  assert.equal(bindings.includes(mcpDef), true)
+
+  // Upstream parity: a model step pins its bindings on first query, so its SDK
+  // declarations and program calls cannot drift apart mid-step.
+  const step = { agent }
+  const firstPin = executor.rootRegistry.bindings(agent, step)
+  registrations.push({ name: 'late_tool', description: 'added mid-step', parameters: {} })
+  const secondPin = executor.rootRegistry.bindings(agent, step)
+  assert.equal(secondPin, firstPin, 'the same step reuses its pinned bindings')
+  assert.equal(firstPin.some(definition => definition.name === 'late_tool'), false)
+  assert.equal(executor.rootRegistry.bindings(agent).some(definition => definition.name === 'late_tool'), true, 'step-less queries stay live')
+
+  // programToolSet without input.toolSet must enumerate through the facade bindings
+  // on 0.2.3 — a getAll()-based approximation would have dropped mcp bindings.
+  const set = executor.programToolSet({ agent }, { mode: 'hybrid' })
+  assert.deepEqual([...set.view(agent).keys()].sort(), ['bash', 'mcp__github__latest_ci', 'read'].sort())
+
+  // The SDK guidance section mounted and documents program bindings for the scope.
+  const sdk = sections.find(section => section.name === 'tools:code-mode')
+  assert.ok(sdk, 'tools:code-mode section must mount on 0.2.3')
+  const text = sdk.text({ scope: agent })
+  assert.match(text, /bash/)
+  assert.match(text, /mcp/)
+})
+
+test('#3633 P1a script mode resolves only TOP_LEVEL entries while bindings carry the raw definitions on DSH 0.2.3', async t => {
+  const readDef = {
+    name: 'read',
+    description: 'read files',
+    parameters: {},
+    execute: async () => 'file-contents',
+  }
+  const bashDef = {
+    name: 'bash',
+    description: 'shell',
+    parameters: {},
+    execute: async () => 'shell-out',
+  }
+  const showViewDef = {
+    name: 'show_view',
+    description: 'draw a view',
+    parameters: {},
+    execute: async () => 'view-shown',
+  }
+  const toolsService = fakeToolsService023([readDef, bashDef, showViewDef])
+  const ctx = fakeContext()
+  ctx.tools = toolsService
+  ctx.systemPrompt = { getSectionOrder: () => 5000, section: () => () => {} }
+  t.after(async () => { await ctx.dispose() })
+
+  const executor = applyCodeMode(ctx, { mode: 'script', strictScriptDirectCalls: true }, {})
+  t.after(() => executor.disposeSync?.())
+  const agent = { id: 'scope-s', session: { id: 'scope-s' } }
+
+  // Entries carry only the program pair plus TOP_LEVEL tools (show_view); the
+  // resolution of every other name is empty so a model-direct call fails as
+  // UNKNOWN_TOOL — matching both the 0.2.2 declared surface and upstream's
+  // PtcToolRegistry, where bindings are never entries.
+  const entryNames = toolsService.getAll(agent).map(definition => definition.name)
+  assert.deepEqual(entryNames, ['run_code', 'wait_for_script', 'show_view'])
+  assert.equal(toolsService.get('read', agent), undefined, 'non-top-level tools do not resolve directly in script mode')
+  assert.equal(toolsService.get('bash', agent), undefined, 'shell is a program binding in script mode, not an entry')
+  assert.equal(toolsService.get('show_view', agent), showViewDef, 'TOP_LEVEL tools resolve identity-stable')
+  assert.equal(toolsService.get('run_code', agent), executor.runCodeTool)
+
+  // Program bindings expose the raw definitions themselves, so scripts pin and
+  // execute the exact objects the tools service handed out.
+  const bindings = executor.rootRegistry.bindings(agent)
+  assert.equal(bindings.includes(readDef), true)
+  assert.equal(bindings.includes(bashDef), true)
+  const programView = executor.programToolSet({ agent }, { mode: 'script' })
+  assert.equal(programView.view(agent).get('read'), readDef, 'script bindings resolve the original definition')
+  assert.equal(programView.view(agent).get('bash'), bashDef)
+})
+
+test('#3633 P1b admittedToolEntries honors an explicit toolSet as the authoritative admission boundary', () => {
+  const agent = { id: 'g-adm' }
+  const bashDef = { name: 'bash' }
+  const readDef = { name: 'read' }
+  const plugDef = { name: 'plugx_alpha' }
+
+  // DSH 0.2.2 shape: the service offers every registration, but the step admission
+  // excludes `read` — the enumeration must not re-admit it through definitions().
+  const v022 = {
+    definitions: () => [bashDef, readDef, plugDef],
+    executable: () => bashDef,
+  }
+  const narrowedSet = { view: () => new Map([['bash', bashDef], ['plugx_alpha', plugDef]]) }
+  assert.deepEqual(
+    admittedToolEntries(v022, agent, narrowedSet).map(tool => tool.name),
+    ['bash', 'plugx_alpha'],
+    'the step view is the enumeration source even when wider definitions exist',
+  )
+  // Without an explicit toolSet the legacy host enumeration still applies.
+  assert.deepEqual(admittedToolEntries(v022, agent).map(tool => tool.name), ['bash'])
+
+  // DSH 0.2.3 shape: same boundary discipline — the step view wins over getAll().
+  const v023 = {
+    getAll: () => [bashDef, readDef, plugDef],
+    get: name => (name === 'bash' ? bashDef : undefined),
+  }
+  assert.deepEqual(
+    admittedToolEntries(v023, agent, narrowedSet).map(tool => tool.name),
+    ['bash', 'plugx_alpha'],
+  )
+  assert.deepEqual(
+    admittedToolEntries(v023, agent).map(tool => tool.name),
+    ['bash', 'read', 'plugx_alpha'],
+    'without a step the root entries enumerate normally',
+  )
+
+  // Fail-closed shapes: a missing or throwing view never falls back to the wider set.
+  assert.equal(admittedToolEntries(v022, agent, {}), undefined)
+  assert.equal(admittedToolEntries(v022, agent, { view: () => undefined }), undefined)
+  assert.equal(admittedToolEntries(v022, agent, { view: () => { throw new Error('UNAVAILABLE') } }), undefined)
+})
+
+test('#3633 P1b/P2 ds_bot_connector_scope preserves the step admission boundary on 0.2.2 and filters 0.2.3 toolStep declarations', async t => {
+  const { createRuntime } = await import('../index.js')
+  const { writeFileSync } = await import('node:fs')
+  const home = mkdtempSync(join(tmpdir(), 'dsb-023-connector-scope-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: { chief: { id: 'chief', sessionId: 'chief', name: 'Chief', capabilities: [], createdAt: 1 } },
+    rooms: {},
+    agents: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    revision: 1,
+  }))
+  const bashDef = { name: 'bash', description: 'shell', parameters: {} }
+  const readDef = { name: 'read', description: 'read files', parameters: {} }
+  const plugDef = { name: 'plugx_alpha', description: 'plugin tool', parameters: {} }
+  const variableProviders = new Map()
+  const ctx = fakeContext({ services: {} })
+  // Capture prompt-variable providers; fakeContext's systemPrompt only knows sections.
+  ctx.systemPrompt.variable = (name, provider) => {
+    variableProviders.set(name, provider)
+    return () => {}
+  }
+  ctx.sessionTitle = { rename: async () => {} }
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  await rt.load()
+  const provider = variableProviders.get('ds_bot_connector_scope')
+  assert.ok(provider, 'the connector-scope prompt variable must be registered')
+  rt.connectorOffFor = botId => (botId === 'chief' ? ['plugx_'] : [])
+  const scope = { session: { id: 'chief' } }
+
+  // 0.2.2 shape: the step admission excludes `read`; before the fix the hook
+  // dropped the explicit toolSet and re-admitted it through definitions().
+  ctx.tools.definitions = () => [bashDef, readDef, plugDef]
+  ctx.tools.executable = () => undefined
+  ctx.tools.getAll = undefined
+  delete ctx.tools.getAll
+  const narrowedView = new Map([['bash', bashDef], ['read', readDef], ['plugx_alpha', plugDef]])
+  narrowedView.delete('read')
+  const originalToolSet = { dispose() {}, view: () => narrowedView }
+  const context022 = { scope, agent: scope, toolSet: originalToolSet }
+  provider(context022)
+  assert.notEqual(context022.toolSet, originalToolSet, 'a filtered toolSet replaces the original')
+  const filteredNames = [...context022.toolSet.view(scope).keys()]
+  assert.deepEqual(filteredNames, ['bash'], 'step-excluded read stays excluded, connector tool filtered')
+  // A second provider pass over the same assembly context restores then refilters cleanly.
+  provider(context022)
+  assert.deepEqual([...context022.toolSet.view(scope).keys()], ['bash'])
+
+  // 0.2.3 shape: no definitions/executable; the assembly carries a toolStep whose
+  // declarations must lose connector tools while everything else stays byte-identical.
+  delete ctx.tools.definitions
+  delete ctx.tools.executable
+  ctx.tools.getAll = () => [bashDef, readDef, plugDef]
+  const originalStep = {
+    agent: scope,
+    declarations: Object.freeze([bashDef, plugDef]),
+    declares(definition) {
+      return (definition === bashDef || definition === plugDef)
+    },
+  }
+  const context023 = { scope, agent: scope, toolStep: originalStep }
+  provider(context023)
+  assert.notEqual(context023.toolStep, originalStep, 'a filtered toolStep replaces the original')
+  assert.deepEqual(context023.toolStep.declarations.map(definition => definition.name), ['bash'])
+  assert.equal(context023.toolStep.agent, scope, 'the filtered step keeps the host agent identity check working')
+  assert.equal(context023.toolStep.declares(bashDef), true)
+  assert.equal(context023.toolStep.declares(plugDef), false, 'the connector tool no longer declares')
+  assert.equal(context023.toolStep.declares(readDef), false)
+  // Re-entrant provider passes restore the original step before refiltering.
+  provider(context023)
+  assert.deepEqual(context023.toolStep.declarations.map(definition => definition.name), ['bash'])
+
+  // A Bot with no disabled connectors never rewrites the admission objects.
+  rt.connectorOffFor = () => []
+  const plainSet = { dispose() {}, view: () => new Map([['bash', bashDef]]) }
+  const plainContext = { scope, agent: scope, toolSet: plainSet }
+  provider(plainContext)
+  assert.equal(plainContext.toolSet, plainSet)
 })
