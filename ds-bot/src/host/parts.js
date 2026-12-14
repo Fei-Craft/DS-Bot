@@ -1887,6 +1887,18 @@ export function install(rt) {
         && surfaceMatchesPrefix()
         && isDeepStrictEqual(head, preCompactHit.head)
       if (!stillValid) {
+        if (preCompactHit.routeKey !== undefined && routeKeyOf(liveRouteAfterAwaits) !== preCompactHit.routeKey) {
+          // The session moved to another route while this compaction was being
+          // written. Refusing the cache is not enough: the fallback summary would
+          // still go out on the route captured at entry — the very route being left
+          // (often because it is out of quota or being switched away from). Abandon
+          // this compaction call entirely; condense() re-runs it from scratch, where
+          // writeCheckpoint re-reads the live route at entry and shapes the request
+          // for the route the session actually uses now.
+          const error = new Error('the session route changed while the compaction was being written')
+          error.code = 'compaction/route-changed'
+          throw error
+        }
         reusedPreCompact = false
         const prompt = tail.length === 0 ? CHECKPOINT_PROMPT : `${CHECKPOINT_PROMPT}\n\n${checkpointTailNote(tail)}`
         written = await summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal, prefixPreserved })

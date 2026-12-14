@@ -1871,6 +1871,7 @@ test('a route flip inside writeCheckpoint\'s async window after validation refus
     { seq: 2, tokens: 40_000 },
   ]
   let compactionCalls = 0
+  const compactionProviders = []
   const compaction = {
     async compactIfNeeded() { return null },
     async compactNow() { return { ok: true } },
@@ -1895,6 +1896,7 @@ test('a route flip inside writeCheckpoint\'s async window after validation refus
       stream(options) {
         if (options.purpose === 'steward') return makeStream({ text: JSON.stringify({ action: 'compact' }) })()
         compactionCalls += 1
+        compactionProviders.push(options.provider)
         const stream = makeStream({ text: compactionCalls === 1 ? '- STALE_ROUTE summary' : '- SYNC_AFTER_ROUTEFLIP summary' })()
         if (compactionCalls === 1 && precompactStreamDone !== undefined) {
           return (async function* () {
@@ -1928,7 +1930,12 @@ test('a route flip inside writeCheckpoint\'s async window after validation refus
 
   tokens = 96_000
   await preStep({ agent, step: 3, messages: [], signal: new AbortController().signal }, async () => 'ok')
-  assert.equal(compactionCalls, 2, 'a route flip inside the async window must degrade to a synchronous summary — the cached route-bound result is never committed')
+  assert.equal(compactionCalls, 2, 'a route flip inside the async window must abandon the compaction — the cached route-bound result is never committed')
+  assert.deepEqual(
+    compactionProviders,
+    ['deepseek', 'openai'],
+    'no summary request may go out on the abandoned route after the flip: the compaction restarts on the live route',
+  )
 })
 
 test('a route-changed event while a handoff slot is active revokes the slot even though its entry is already consumed', async (t) => {
