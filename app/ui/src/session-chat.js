@@ -1646,7 +1646,7 @@ function FastSlotFallback({ render }) {
 }
 
 function renderTranscriptRows({
-  rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
+  rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, skipLeadingPartStartKey = null, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
   sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
   resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
   resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
@@ -1675,6 +1675,10 @@ function renderTranscriptRows({
     if (row.kind === 'part-start') {
       prevTime = undefined
       prevWasUser = false
+      if (skipLeadingPartStartKey !== null && row.key === skipLeadingPartStartKey) {
+        usedStableEarlierKey = true
+        return []
+      }
       const earlierKey = !usedStableEarlierKey
         ? (usedStableEarlierKey = true, `earlier-parts:${bot?.id ?? sessionId}`)
         : row.key
@@ -1924,6 +1928,57 @@ function findOffsetIndex(offsets, target) {
   return lo
 }
 
+// Upper bound: first index whose offset strictly exceeds `target`, so a run of
+// zero-height rows sitting right at `target` never cuts off the visible row after them.
+export function findOffsetEndIndex(offsets, target) {
+  let lo = 0
+  let hi = offsets.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (offsets[mid] <= target) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+// Finds the leading `part-start` row in Bot DM committed rows (skipping leading
+// hidden `compaction`/`context` rows that render nothing in `!classic` mode).
+export function findLeadingPartStartIndex(rows, classic = false) {
+  if (classic || !Array.isArray(rows)) return -1
+  for (let i = 0; i < rows.length; i += 1) {
+    const kind = rows[i]?.kind
+    if (kind === 'compaction' || kind === 'context') continue
+    return kind === 'part-start' ? i : -1
+  }
+  return -1
+}
+
+// Measures the document-space top of the virtualized committed list inside `scroller`,
+// accounting only for known leading prefix siblings before `__vtop` / `[data-bt-vrow]`
+// (`EarlierParts` and the `history-reloaded` separator) so empty committed slices never
+// miscount trailing `pendingInbox`, `RequestTail`, or `[data-bt-running]` elements.
+export function computeVirtualListTop(scroller, flow) {
+  if (!scroller || !flow) return 0
+  const scrollerRect = typeof scroller.getBoundingClientRect === 'function' ? scroller.getBoundingClientRect() : null
+  if (!scrollerRect) return flow.offsetTop || 0
+  const scrollTop = scroller.scrollTop || 0
+  let lastPrefixBottom = null
+  for (let el = flow.firstElementChild; el; el = el.nextElementSibling) {
+    const isLeadingPrefix = el.classList?.contains('bt-earlier') || el.hasAttribute('data-bt-history-reloaded')
+    if (!isLeadingPrefix) break
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue
+    const rect = el.getBoundingClientRect()
+    if (rect.height > 0 || rect.width > 0) lastPrefixBottom = rect.bottom
+  }
+  if (lastPrefixBottom !== null) {
+    return Math.max(0, scrollTop + (lastPrefixBottom - scrollerRect.top) + VIRTUAL_ROW_GAP_PX)
+  }
+  const flowTop = typeof flow.getBoundingClientRect === 'function'
+    ? scrollTop + (flow.getBoundingClientRect().top - scrollerRect.top)
+    : (flow.offsetTop || 0)
+  return Math.max(0, flowTop)
+}
+
 function sameMentionBotList(a, b) {
   if (a === b) return true
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
@@ -2044,7 +2099,7 @@ export function SessionTranscript({
       rafId = 0
       const nextHeight = scroller.clientHeight || 0
       const nextTop = scroller.scrollTop || 0
-      const nextFlowTop = flow ? flow.offsetTop : 0
+      const nextFlowTop = computeVirtualListTop(scroller, flow)
       const bumpHeights = heightsDirtyRef.current
       heightsDirtyRef.current = false
       if (!following) anchorRef.current = captureViewportAnchor(scroller, flow)
@@ -2104,6 +2159,20 @@ export function SessionTranscript({
   }, [canVirtualize, scrollerRef, sessionId, following])
 
   const virtualActive = canVirtualize && activeMetrics.height > 0
+  const wasVirtualActiveRef = useRef(virtualActive)
+  const canLoadEarlierParts = typeof actions?.earlier === 'function'
+  const leadingPartStartIndex = useMemo(
+    () => findLeadingPartStartIndex(rowParts.committed, classic),
+    [rowParts.committed, classic],
+  )
+  // Hoist a leading Bot DM `part-start` row into the persistent top `EarlierParts` slot
+  // regardless of `virtualActive`, so toggling virtualization (e.g. crossing 48 rows or
+  // `messageJump` toggling `forceFullMount`) never unmounts loaded earlier pages.
+  const hoistLeadingPartStart = !classic
+    && log?.header !== null
+    && !hasMore
+    && canLoadEarlierParts
+    && leadingPartStartIndex >= 0
   useLayoutEffect(() => {
     const scroller = scrollerRef?.current
     if (!scroller || !virtualActive) return undefined
@@ -2120,6 +2189,7 @@ export function SessionTranscript({
     let acc = 0
     for (let i = 0; i < n; i += 1) {
       offsets[i] = acc
+      if (hoistLeadingPartStart && i === leadingPartStartIndex) continue
       const est = estimateCommittedRowHeight(rows[i], { classic, showThinking: showThinkForVirtual })
       const real = measured.get(rows[i].key)
       acc += real !== undefined ? real : est
@@ -2127,23 +2197,29 @@ export function SessionTranscript({
     offsets[n] = acc
     const vh = activeMetrics.height
     const maxStart = Math.max(0, n - VIRTUAL_MIN_ROWS)
+    const maxTop = Math.max(0, acc - vh - VIRTUAL_OVERSCAN_PX)
     let start = 0
     let end = n
     if (following) {
-      const targetTop = Math.max(0, acc - vh - VIRTUAL_OVERSCAN_PX)
-      start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, targetTop)))
+      start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, maxTop) - 1))
       end = n
     } else {
-      // On the first render after breaking follow (`true -> false`), `useEffect` has not yet
-      // flushed `viewportMetrics.scrollTop`; read the live scroller offset so we never flash top-of-log.
-      const effectiveTop = wasFollowingRef.current
-        ? (scrollerRef?.current?.scrollTop ?? Math.max(0, acc - vh))
+      // On the first render after breaking follow (`true -> false`) or re-entering
+      // virtualization (`false -> true`, e.g. after `messageJump` clears `forceFullMount`),
+      // `useEffect` has not yet flushed `viewportMetrics`; read live scrollTop and
+      // virtual-list offset so we never flash stale positions or overshoot the tail.
+      const needsLiveMetrics = wasFollowingRef.current || !wasVirtualActiveRef.current
+      const scroller = scrollerRef?.current
+      const liveFlow = needsLiveMetrics && scroller ? scroller.querySelector?.('[data-bt-flow]') : null
+      const effectiveTop = needsLiveMetrics
+        ? (scroller?.scrollTop ?? Math.max(0, acc - vh))
         : activeMetrics.scrollTop
-      const relScroll = Math.max(0, effectiveTop - activeMetrics.flowTop)
-      const top = Math.max(0, relScroll - VIRTUAL_OVERSCAN_PX)
+      const effectiveFlowTop = liveFlow ? computeVirtualListTop(scroller, liveFlow) : activeMetrics.flowTop
+      const relScroll = Math.max(0, effectiveTop - effectiveFlowTop)
+      const top = Math.min(maxTop, Math.max(0, relScroll - VIRTUAL_OVERSCAN_PX))
       const bottom = relScroll + vh + VIRTUAL_OVERSCAN_PX
       start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, top) - 1))
-      end = Math.min(n, Math.max(start + VIRTUAL_MIN_ROWS, findOffsetIndex(offsets, bottom) + 1))
+      end = Math.min(n, Math.max(start + VIRTUAL_MIN_ROWS, findOffsetEndIndex(offsets, bottom) + 1))
     }
     return {
       start,
@@ -2152,7 +2228,7 @@ export function SessionTranscript({
       bottomPx: Math.max(0, acc - offsets[end]),
       totalPx: acc,
     }
-  }, [virtualActive, rowParts.committed, classic, showThinkForVirtual, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick])
+  }, [virtualActive, rowParts.committed, hoistLeadingPartStart, leadingPartStartIndex, classic, showThinkForVirtual, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick])
 
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
   const [tailWindow, setTailWindow] = useState({ sessionId: null, count: TAIL_MOUNT_SIZE })
@@ -2190,10 +2266,25 @@ export function SessionTranscript({
   }, [virtualActive, scrollerRef])
   measureFlowRowsRef.current = measureMountedSlice
   useLayoutEffect(() => {
+    const syncMetricsNow = (wasFollowingRef.current && !following) || (!wasVirtualActiveRef.current && virtualActive)
     wasFollowingRef.current = following
+    wasVirtualActiveRef.current = virtualActive
     if (virtualActive) {
       const scroller = scrollerRef?.current
       const flow = scroller?.querySelector?.('[data-bt-flow]')
+      if (syncMetricsNow && scroller) {
+        const nextHeight = scroller.clientHeight || 0
+        const nextTop = scroller.scrollTop || 0
+        const nextFlowTop = computeVirtualListTop(scroller, flow)
+        setViewportMetrics((prev) => (
+          prev.sessionId === sessionId
+            && Math.abs(prev.scrollTop - nextTop) < 1
+            && Math.abs(prev.height - nextHeight) < 1
+            && Math.abs(prev.flowTop - nextFlowTop) < 1
+            ? prev
+            : { sessionId, scrollTop: nextTop, height: nextHeight, flowTop: nextFlowTop }
+        ))
+      }
       const prevTop = prevTopRef.current
       const topChanged = prevTop.sessionId === sessionId
         && (prevTop.start !== virtualLayout.start || Math.abs(prevTop.topPx - virtualLayout.topPx) > 0.5)
@@ -2336,7 +2427,6 @@ export function SessionTranscript({
   const selfId = bot?.id ?? sessionId
   const cwd = log?.header?.cwd
   const showThinking = thinkingShown(roster.prefs)
-  const canLoadEarlierParts = typeof actions?.earlier === 'function'
   const hasPartStart = useMemo(() => rowParts.committed.some(row => row.kind === 'part-start'), [rowParts.committed])
   const scopeTarget = (target, extra) => (typeof target === 'string'
     ? { path: target, sessionId, ...extra }
@@ -2453,10 +2543,16 @@ export function SessionTranscript({
   // Wait until the opening snapshot lands (`log.header !== null`) before mounting EarlierParts
   // so we never issue wasted RPCs while loading or duplicate a snapshot's `part-start`.
   // Once mounted for this session, keep EarlierParts mounted so scrolling back down does not discard it.
-  if ((!virtualActive || virtualLayout.start === 0) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0) {
+  // When virtualizing a session whose opening committed row is `part-start`, hoist it into this
+  // same persistent top slot so sliding `virtualLayout.start > 0` never unmounts loaded pages.
+  const canShowTopEarlier = log?.header !== null && !hasMore && canLoadEarlierParts
+    && (hoistLeadingPartStart || (!hasPartStart && (bot?.parts?.length ?? 0) > 0))
+  if (!deferHead && (!virtualActive || virtualLayout.start === 0) && canShowTopEarlier) {
     earlierPartsMountedRef.current = sessionId
   }
-  const showTopEarlierParts = !deferHead && (!virtualActive || virtualLayout.start === 0 || earlierPartsMountedRef.current === sessionId) && log?.header !== null && !hasMore && !hasPartStart && canLoadEarlierParts && (bot?.parts?.length ?? 0) > 0
+  const showTopEarlierParts = !deferHead
+    && (!virtualActive || virtualLayout.start === 0 || earlierPartsMountedRef.current === sessionId)
+    && canShowTopEarlier
   const visibleRowCount = useMemo(() => {
     let count = 0
     for (const list of [rowParts.committed, rowParts.live, rowParts.pendingInbox]) {
@@ -2591,6 +2687,7 @@ export function SessionTranscript({
   // commits keeps the same component instance instead of unmounting into another subtree.
   // The committed elements are memoized without `thinkingAt`, so stream chunks and
   // reasoning clocks never repaint finished history.
+  const skipLeadingPartStartKey = hoistLeadingPartStart ? rowParts.committed[leadingPartStartIndex].key : null
   const committedElements = useMemo(() => (classic ? renderClassicGroupedRows : renderTranscriptRows)({
     ...baseRowProps,
     thinkingAt: undefined,
@@ -2599,7 +2696,8 @@ export function SessionTranscript({
     initialPrevTime: slicePrevTime,
     initialPrevWasUser: slicePrevWasUser,
     wrapVirtualRow: virtualActive ? 'committed' : null,
-  }), [baseRowProps, virtualActive, committedTargetRows, sliceSpeakers, slicePrevTime, slicePrevWasUser])
+    skipLeadingPartStartKey,
+  }), [baseRowProps, virtualActive, skipLeadingPartStartKey, committedTargetRows, sliceSpeakers, slicePrevTime, slicePrevWasUser])
   const liveElements = classic
     ? (classicSplit.trailing.length === 0 && rowParts.live.length === 0
       ? []
@@ -2624,6 +2722,7 @@ export function SessionTranscript({
     ? [h('div', {
       key: '__vtop',
       className: 'dsb-vspacer',
+      'data-bt-vspacer': 'top',
       'aria-hidden': true,
       style: { height: `${topSpacerPx}px`, flexShrink: 0, overflowAnchor: 'none' },
     })]
@@ -2635,6 +2734,7 @@ export function SessionTranscript({
     ? [h('div', {
       key: '__vbot',
       className: 'dsb-vspacer',
+      'data-bt-vspacer': 'bottom',
       'aria-hidden': true,
       style: { height: `${bottomSpacerPx}px`, flexShrink: 0, overflowAnchor: 'none' },
     })]
