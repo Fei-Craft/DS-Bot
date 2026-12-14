@@ -89,13 +89,13 @@ function rawToolEntriesOf(ctx, agent, { preferDefinitions = false } = {}) {
   // caller only needs tool names (e.g. masking), prefer `definitions(agent)` on real hosts
   // where `schemas` is inherited from the prototype rather than an own mock/spy override, while
   // still preferring `getAll(agent)` on DSH >= 0.2.3 so PTC root selection stays authoritative.
-  const enumerate = preferDefinitions && typeof tools?.getAll !== 'function' && typeof tools?.definitions === 'function'
+  const enumerate = typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
+    : preferDefinitions && typeof tools?.definitions === 'function'
     && (typeof tools?.schemas !== 'function' || !Object.hasOwn(tools, 'schemas'))
     ? () => tools.definitions(agent)
     : typeof tools?.schemas === 'function' ? () => tools.schemas(agent)
-      : typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
-        : typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
-          : undefined
+      : typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
+        : undefined
   if (enumerate === undefined) return undefined
   let entries
   try {
@@ -3387,35 +3387,6 @@ export function install(rt) {
     return next()
   })
 
-  const systemPrompt = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
-  const assemblyToolSets = new WeakMap()
-  // DSH reads the assembly's tool set after prompt variables and before the
-  // presentation waterfall. Keep registered names intact for toolOrder.
-  systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
-    const { agent, scope } = context
-    const previous = assemblyToolSets.get(context)
-    const toolSet = previous?.filtered === context.toolSet ? previous?.original : context.toolSet
-    if (previous !== undefined) {
-      context.toolSet = toolSet
-      assemblyToolSets.delete(context)
-    }
-    const id = scope?.session?.id ?? agent?.session?.id ?? agent?.id
-    if (scope === undefined || !rt.isBotSession(id)) return
-    const prefixes = connectorPrefixesFor(rt.selfOf(id))
-    if (!prefixes.some(Boolean)) return
-    if (typeof ctx.tools.definitions !== 'function') return
-    const filtered = {
-      dispose() {},
-      view(viewScope) {
-        if (viewScope !== scope) return new Map()
-        const tools = ctx.tools.definitions(scope, toolSet)
-        return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
-      },
-    }
-    context.toolSet = filtered
-    assemblyToolSets.set(context, { original: toolSet, filtered })
-  })
-
   const filterAssembled = (agent, id, assembled) => {
     if (!rt.isBotSession(id) || assembled === undefined || assembled === null) return assembled
     const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
@@ -3423,7 +3394,9 @@ export function install(rt) {
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
     const scopedTools = scoped.get(id)?.added
     const hasBridgedTool = name => bridged?.has(name) && !hidden.has(name) && scopedTools?.has(name) === true
+    const connectorPrefixes = connectorPrefixesFor(rt.selfOf(id))
     const dropTool = tool => hidden.has(tool?.name)
+      || (typeof tool?.name === 'string' && matchesConnectorPrefix(tool.name, connectorPrefixes))
     const dropSection = (section) => {
       const name = section?.name
       if (HIDDEN_SECTIONS.has(name)) return true

@@ -6095,7 +6095,9 @@ export function install(rt) {
       const outcome = { overflow: false }
       if (await decide(agent, { midTurn: false }) === 'compact') {
         const condensed = await condense(agent, lines, { inTurn: false, outcome })
-        if (condensed !== false) {
+        const remaining = tokensOf(agent.session)
+        const madeRoom = remaining !== undefined && remaining < tokens && remaining < lines.hard
+        if (condensed !== false || (!outcome.overflow && madeRoom && !activeWorkSignals(agent).hasLiveActivity)) {
           roomRetry.delete(agent.id)
           return
         }

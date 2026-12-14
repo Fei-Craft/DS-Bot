@@ -176,7 +176,7 @@ async function startRealDsh(t) {
     processPath: p => p,
     resolve: async p => p,
   })
-  await root.plugin(SessionController, { nativeOpen: false })
+  await root.plugin(SessionController)
 
   unit = startUnit()
   const origResolveAgent = unit.ctx.sessionController.resolveAgent

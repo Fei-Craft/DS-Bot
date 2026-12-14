@@ -31,8 +31,17 @@ import { callServiceMethod, readServiceMember } from './host-service.js'
 // used). This shell replaces that row, so without the marker those entries silently
 // fall back (#1238). DS Bot's own CSS keys off `bt-settings-row` only.
 export const SETTINGS_ROW_CLASS = 'bt-settings-row bt-host-triggerRow'
+const GENERAL_ITEM_SLOTS = [
+  'settings.general.item',
+  'settings.general.group.display.item',
+  'settings.general.group.interaction.item',
+  'settings.general.group.notifications.item',
+  'settings.general.group.data.item',
+  'settings.general.group.updates.item',
+]
 export const SETTINGS_CHILDREN = {
   'settings.launcher': { kind: 'single', scope: 'root' },
+  'settings.notice': { kind: 'single', scope: 'root' },
   'settings.trigger': { kind: 'single', scope: 'root' },
   'settings.header': { kind: 'single', scope: 'root' },
   'settings.action': { kind: 'list', scope: 'root' },
@@ -40,7 +49,8 @@ export const SETTINGS_CHILDREN = {
   'settings.section': { kind: 'list', scope: 'root' },
   'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
   'settings.onboarding': { kind: 'list', scope: 'root' },
-  'settings.general.item': { kind: 'list', scope: 'root' },
+  'settings.general.group': { kind: 'list', scope: 'root' },
+  ...Object.fromEntries(GENERAL_ITEM_SLOTS.map(name => [name, { kind: 'list', scope: 'root' }])),
 }
 
 // DSH's preview notice keeps its acknowledgement in ui-settings-general's own settings,
@@ -252,6 +262,7 @@ export function SettingsShell(props) {
   const openSettings = () => actions?.openSettings?.('overview')
   return h(Fragment, null,
     h('div', { className: SETTINGS_ROW_CLASS, 'data-rail': wide ? undefined : '' },
+      wide ? renderSlot('settings.notice', { openSettings }) : null,
       renderSlot('settings.launcher', {
         wide, settingsOpen: open, openSettings, openOnboarding,
         ...(shortcut?.keys?.length ? { settingsShortcut: { keys: shortcut.keys, aria: shortcut.aria } } : {}),
@@ -562,7 +573,26 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
     subscribe: listener => readServiceMember(ctx, 'shortcuts', 'catalog')?.subscribe(listener) ?? (() => {}),
   }
   const sections = ledgerSource(slots, locale, 'settings.section', sectionRows)
-  const items = ledgerSource(slots, locale, 'settings.general.item', itemRows)
+  const itemSources = GENERAL_ITEM_SLOTS.map(name => ledgerSource(slots, locale, name, entries =>
+    itemRows(entries).map(row => ({ ...row, slot: name }))))
+  let itemSnapshots = []
+  let itemList = []
+  const items = {
+    getSnapshot() {
+      const snapshots = itemSources.map(source => source.getSnapshot())
+      if (snapshots.some((rows, i) => rows !== itemSnapshots[i])) {
+        itemSnapshots = snapshots
+        const named = new Map()
+        for (const row of snapshots.flat()) if (row.id !== '') named.set(row.id, row)
+        itemList = [...named.values()].sort(byOrder)
+      }
+      return itemList
+    },
+    subscribe(listener) {
+      const offs = itemSources.map(source => source.subscribe(listener))
+      return () => { for (const off of offs) off() }
+    },
+  }
   const steps = ledgerSource(slots, locale, 'settings.onboarding', stepRows)
   const seat = seatHold(held)
   const resolveActions = (incoming) => {
