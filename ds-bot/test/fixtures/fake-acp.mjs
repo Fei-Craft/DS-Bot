@@ -292,6 +292,14 @@ async function runPrompt(session, prompt, requestId) {
     }, 20)
     return
   }
+  if (text.includes('fail-http-400-after-output')) {
+    // A turn that produced streamed output and an open tool call, then failed with the
+    // provider's HTTP 400 (#3871). One write keeps the chunk ahead of the error.
+    update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial answer before the failure' } })
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 't-http-400', title: 'mcp dsbot message_bot', kind: 'other', status: 'in_progress', _meta: { serverName: 'dsbot' } })
+    send({ jsonrpc: '2.0', id: requestId, error: { code: -32603, message: 'transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.' } })
+    return
+  }
   if (text.includes('rpc-error-number')) { send({ jsonrpc: '2.0', id: requestId, error: { code: -32603, message: 'Internal error: approval was cancelled' } }); return }
   if (text.includes('rpc-error-empty')) { send({ jsonrpc: '2.0', id: requestId, error: { code: '', message: 'Internal error: empty code' } }); return }
   if (text.includes('rpc-error-object')) { send({ jsonrpc: '2.0', id: requestId, error: { code: -32603, message: { reason: 'stopped' } } }); return }

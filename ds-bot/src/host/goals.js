@@ -36,6 +36,16 @@ const allPassed = room => `Every stage of "${room.name}" has passed. Call group_
 
 export const TASK_LABEL = { pending: 'not started', working: 'working', reported: 'reported', done: 'done' }
 
+// A failed turn is not an idle room: waking the admin with a [Goal check] it cannot
+// answer just repeats the failure and burns the idle check budget. The failure is
+// remembered per room and goal, and the check is held back for a bounded, growing
+// pause so a transient failure still recovers without the user doing anything.
+const GOAL_FAILURE_HOLD_MS = 60_000
+const GOAL_FAILURE_HOLD_MAX_MS = 10 * 60_000
+// Two signals report one failed turn (the turn's own end and the round it closes),
+// seconds apart: they must count once. Separate failures land further apart.
+const GOAL_FAILURE_MERGE_MS = 5_000
+
 const goalId = () => `goal-${randomUUID().replace(/-/g, '').slice(0, 8)}`
 
 // The goal's own stamp on every change: a new revision the client polls, the
@@ -706,6 +716,41 @@ export function install(rt) {
     return { error: 'Nothing to do', code: 'bot/invalid' }
   }
 
+  // Failed turns of the admin, per room: the goal it belongs to, how many arrived in a
+  // row, and when the last one landed. Kept in memory: a restart only loses the pause.
+  /** @type {Map<string, {goalId:string, count:number, at:number}>} */
+  const goalFailures = new Map()
+
+  const adminFailedRound = (room, admin, round) => round.slots.some(slot => slot.id === admin.id && slot.status === 'failed')
+    || (Array.isArray(round.failed) && round.failed.includes(admin.name))
+
+  // Only the admin's own failure holds the check: a member that failed cannot answer
+  // the admin's goal check either way, and a member's failure must not silence the room.
+  const noteGoalTurnFailure = (roomId, { by } = {}) => {
+    const room = rt.roomOf(roomId)
+    const goal = room?.goal
+    if (room === undefined || goal === undefined || goal.status !== 'active') return
+    if (by !== undefined && by !== room.admin) return
+    const now = Date.now()
+    const prev = goalFailures.get(roomId)
+    const count = prev?.goalId !== goal.id ? 1
+      : now - prev.at < GOAL_FAILURE_MERGE_MS ? prev.count
+        : Math.min(prev.count + 1, 8)
+    goalFailures.set(roomId, { goalId: goal.id, count, at: now })
+  }
+
+  const clearGoalTurnFailures = (roomId) => { goalFailures.delete(roomId) }
+
+  // Held while a failed turn is recent, for a pause that doubles per repeated failure
+  // up to a ceiling, so a broken admin is not hammered and a transient one recovers.
+  const goalFailureHeld = (room) => {
+    const entry = goalFailures.get(room.id)
+    const goal = room.goal
+    if (entry === undefined || goal === undefined || entry.goalId !== goal.id) return false
+    const hold = Math.min(GOAL_FAILURE_HOLD_MS * 2 ** (entry.count - 1), GOAL_FAILURE_HOLD_MAX_MS)
+    return Date.now() - entry.at < hold
+  }
+
   // The idle driver: once a round ends with the goal active and nothing running,
   // wake the admin for a goal check. Progress — a user message or a member's work
   // (the admin's own tools do not count) — only resets the check count; the round
@@ -717,6 +762,15 @@ export function install(rt) {
     if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return
     // A round nobody spoke in — e.g. a stop notice or a stale check — never nudges.
     if (round.stoppedOnly === true || round.slots.length === 0) return
+    // A failed admin turn gets no check now, and the settlement that follows the same
+    // turn must not add one either: the goal waits out the pause instead.
+    if (adminFailedRound(room, admin, round)) {
+      noteGoalTurnFailure(room.id, { by: admin.id })
+      return
+    }
+    // A settlement carries no turn of its own, so it is no evidence of recovery.
+    if (round.settle !== true) clearGoalTurnFailures(room.id)
+    if (goalFailureHeld(room)) return
     if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
     if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
       goal.idle = true
@@ -761,7 +815,7 @@ export function install(rt) {
   // A settlement event is not evidence of progress: turn/end and subagent/end
   // also fire after an admin [PASS] or a failed turn. Keep the slot non-empty
   // to allow the check, but do not reset the idle check budget.
-  const SETTLE_ROUND = Object.freeze({ stoppedOnly: false, slots: Object.freeze([{ id: '', worked: false }]) })
+  const SETTLE_ROUND = Object.freeze({ settle: true, stoppedOnly: false, slots: Object.freeze([{ id: '', worked: false }]) })
 
   async function goalSettled(room) {
     if (room === undefined) return
@@ -832,6 +886,7 @@ export function install(rt) {
   // out of its idle wait and resets the count of fruitless wakes.
   const goalUserMessage = (roomId) => {
     goalParkDurability.delete(roomId)
+    clearGoalTurnFailures(roomId)
     const goal = rt.roomOf(roomId)?.goal
     const stage = goal?.stages?.[goal.current]
     const hasReworkStreak = (stage?.reworksSinceResume ?? 0) > 0

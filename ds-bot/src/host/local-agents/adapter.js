@@ -178,6 +178,9 @@ const EXIT_ORPHANED = Symbol('exit orphaned')
 const FAILOVER_ROUTE = Symbol('failover route')
 const FAILOVER_TRIED = Symbol('failover tried')
 const QUOTA_REPORTED = Symbol('quota reported')
+// One main.log line per failed turn, however many times the retryable paths inside
+// one stream() re-throw the same error (#3871).
+const FAILURE_LOGGED = Symbol('failure logged')
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
@@ -2227,7 +2230,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (switchOnResumeLost) {
           releaseClaim()
           await this.closeLive(live)
-          throw new LlmError(`${live.spec.name} no longer has this conversation`, 'LOCAL_AGENT_SESSION_LOST')
+          const lost = new LlmError(`${live.spec.name} no longer has this conversation`, 'LOCAL_AGENT_SESSION_LOST')
+          this.noteFailedTurn(live, lost, effectiveRoute, sessionId, options)
+          throw lost
         }
         if (options[RESUME_RETRIED] !== true) {
           releaseClaim()
@@ -2282,7 +2287,9 @@ export class LocalAgentAdapter extends LlmAdapter {
               error: llmError,
             })
             if (typeof enriched === 'string' && enriched !== '') {
-              throw new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })
+              const quotaError = new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })
+              this.noteFailedTurn(live, quotaError, effectiveRoute, sessionId, options)
+              throw quotaError
             }
           }
         } else if (yieldedFromDrain && typeof this.deps.resolveQuotaRoute === 'function') {
@@ -2302,10 +2309,28 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
         }
       }
+      this.noteFailedTurn(live, llmError, effectiveRoute, sessionId, options)
       throw error
     } finally {
       releaseClaim()
     }
+  }
+
+  // A failed local-agent turn leaves exactly one line in main.log: the route and engine
+  // that served it, the HTTP status it reported, the normalised code, and the local
+  // session id. Never the prompt, the request body or a credential (#3871). A turn the
+  // user stopped is not a failure, and the retryable paths inside one stream() re-throw
+  // the same error, so the marker keeps it to one line per real failure.
+  noteFailedTurn(live, error, route, sessionId, options) {
+    if (options?.signal?.aborted === true) return
+    if (error === null || typeof error !== 'object' || error[FAILURE_LOGGED] === true) return
+    error[FAILURE_LOGGED] = true
+    const code = typeof error.code === 'string' && error.code !== '' ? error.code : 'LOCAL_AGENT_ERROR'
+    if (code === 'ABORTED' || code === 'LOCAL_AGENT_STOPPED') return
+    const status = Number.isInteger(error.failure?.status) ? error.failure.status
+      : Number.isInteger(error.status) ? error.status : undefined
+    this.deps.rt?.warn?.('local-agents: turn failed on %s (%s): status %s, code %s, session %s',
+      route, live?.spec?.kind ?? 'local', status === undefined ? 'none' : status, code, String(sessionId))
   }
 
   markHanded(live, id, promptHash, prevPromptHash = live.promptHash) {
