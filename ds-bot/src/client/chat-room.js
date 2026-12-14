@@ -42,12 +42,18 @@ const roomRule = () => {
   return room.rule
 }
 
+// The workbench's panel sits between the left column and the conversation. Its width
+// adds to every left margin the column writes, however that margin is written.
+let workbenchLeft = null
+const withWorkbench = (side, width) => (side !== 'left' || workbenchLeft === null ? width : Math.round((width ?? 0) + workbenchLeft))
+
 const writeMargin = (side, width, style) => {
-  if (width === null) style.removeProperty(`margin-${side}`)
-  else style.setProperty(`margin-${side}`, `${width}px`, 'important')
+  const value = withWorkbench(side, width)
+  if (value === null) style.removeProperty(`margin-${side}`)
+  else style.setProperty(`margin-${side}`, `${value}px`, 'important')
   if (side === 'left') {
-    if (width === null) style.removeProperty('--bt-chat-left')
-    else style.setProperty('--bt-chat-left', `${width}px`)
+    if (value === null) style.removeProperty('--bt-chat-left')
+    else style.setProperty('--bt-chat-left', `${value}px`)
   }
 }
 
@@ -66,6 +72,10 @@ export const chatRoom = {
   setRight(width) { margin('right', width, roomRule().style) },
   /** The margin our own left column takes while the shell sidebar is collapsed. */
   setLeft(width) { margin('left', width, roomRule().style) },
+  /** The width the workbench's panel adds to the left margin; null when it sits elsewhere. */
+  setWorkbenchLeft(width) { workbenchLeft = Number.isFinite(width) && width > 0 ? Math.round(width) : null },
+  /** What the workbench adds, for a reader of the composed left margin. */
+  workbenchLeft() { return workbenchLeft },
   /** The width full-width host rows must leave clear for our docked left column. */
   setLeftInset(width) {
     if (typeof document === 'undefined') return

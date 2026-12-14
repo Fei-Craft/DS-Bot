@@ -18,7 +18,8 @@ export const viewBottom = () => (window.visualViewport ? window.visualViewport.h
 export function useViewport(enabled = true) {
   const [tick, setTick] = useState(0)
   useEffect(() => {
-    const viewport = window.visualViewport
+    // A host without a window (a server-side or test render) has no viewport to follow.
+    const viewport = typeof window === 'undefined' ? undefined : window.visualViewport
     if (!enabled || !viewport) return undefined
     const bump = () => setTick(value => value + 1)
     viewport.addEventListener('resize', bump)
