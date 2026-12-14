@@ -2,7 +2,7 @@
 // dispatch and its steering deliver to the fake ACP CLI, not stubs.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +10,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local'
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import * as Present from '@deepseek-ai/dsh-tool-present'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
@@ -231,9 +232,9 @@ test('user image saved in LocalAttachmentStore reaches the local agent through t
 
 // An ordinary DSH Session (no Bot) on a custom local-agent route: install()
 // alone must serve the CLI's permission prompt, as it does for a Bot (#2466).
-async function bootWithoutBot(t, { approval, preset, spec, catalogDefault, args = [] } = {}) {
+async function bootWithoutBot(t, { approval, preset, spec, catalogDefault, args = [], cwd } = {}) {
   const ctx = new Context()
-  await mountAgentLoopTestDependencies(ctx)
+  await mountAgentLoopTestDependencies(ctx, { workingDirectory: cwd !== undefined })
   t.after(() => ctx.fiber.dispose())
   if (approval !== undefined) ctx.provide('approval', approval)
   const presets = { preset, spec }
@@ -258,9 +259,35 @@ async function bootWithoutBot(t, { approval, preset, spec, catalogDefault, args 
   }
   installLocalAgents(rt, { probeSignIn: async () => ({ signedIn: true }), probeVersion: async () => '1.0.0' })
   await mountAgentLoopTestHarness(ctx)
-  const agent = await ctx.agentLoop.create(SessionId('plain'), { provider: 'local-acp-fake', model: 'default' })
+  const agent = await ctx.agentLoop.create(SessionId('plain'), { provider: 'local-acp-fake', model: 'default' }, { cwd })
   return { ctx, agent, presets }
 }
+
+test('the local-agent bridge calls scoped DSH present in the originating Session', async (t) => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-present-')))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  writeFileSync(join(cwd, 'report.md'), '# Report')
+  const { ctx, agent } = await bootWithoutBot(t, { cwd })
+  const plugin = ctx.plugin(Present, { maxFiles: 8 })
+  await plugin
+
+  send(agent, 'present-report')
+  await waitForIdle(ctx, agent)
+  const events = agent.session.snapshotEvents()
+  const call = events.find(event => event.type === 'tool/call' && event.data.name === 'present')
+  assert.ok(call, 'the MCP call reaches the native tool')
+  const deliveries = events.filter(event => event.type === 'deliverables/presented')
+  assert.equal(deliveries.length, 1)
+  assert.equal(deliveries[0].data.callId, call.data.callId)
+  assert.deepEqual(deliveries[0].data.files, [{ path: join(cwd, 'report.md') }])
+  assert.match(texts(agent), /Presented .*report\.md/)
+
+  await plugin.dispose()
+  send(agent, 'present-report again')
+  await waitForIdle(ctx, agent)
+  assert.match(texts(agent), /present unavailable/)
+  assert.equal(agent.session.snapshotEvents().filter(event => event.type === 'deliverables/presented').length, 1)
+})
 
 test('a Session with no Bot on a local route asks for the CLI permission prompt (#2466)', async (t) => {
   const requests = []

@@ -116,7 +116,7 @@ export const PREFIX_CHANNEL_ROUTES = Object.freeze([
     names: Object.freeze([
       'list', 'catalog-refresh', 'install', 'toggle', 'remove', 'update',
       'slot-set', 'bot-toggle', 'consent', 'custom-save', 'custom-remove',
-      'source-save', 'source-remove', 'retry', 'versions', 'detail',
+      'source-save', 'source-remove', 'retry', 'versions', 'detail', 'surface',
     ]),
   }),
   Object.freeze({
@@ -2177,6 +2177,7 @@ export function install(rt) {
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
           }
           if (endpoint.startsWith('plugins-')) {
+            if (remote && endpoint === 'plugins-surface') return fail('Plugin surface is controlled by the local window', 'bot/refused')
             return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))
           }
           return fail(`Unknown endpoint ${endpoint}`, 'bot/not-found')
@@ -2212,6 +2213,7 @@ export function install(rt) {
   }
   rt.takeOwnerComposerPrompt = forgetOwnerPrompt
   ctx.on('agent/inbox/discarded', ({ agent, message }) => {
+    if (rt.isMovingInboxMessage?.(message?.id)) return
     forgetOwnerPrompt(agent.id, message.source.rpcId)
   })
   ctx.on('agent/disposed', ({ agent }) => ownerPrompts.delete(agent.id))

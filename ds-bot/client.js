@@ -723,6 +723,7 @@ var init_zh = __esm({
       "Message {name}": "给 {name} 发消息",
       Message: "发消息",
       "Press Enter to steer queued messages": "按 Enter 插话发送排队的消息",
+      "Press Enter to send queued messages": "按 Enter 发送排队的消息",
       "Couldn’t steer the queued messages. Try again.": "插话发送失败，请重试。",
       "{n} queued messages": "{n} 条排队消息",
       "Sending…": "发送中…",
@@ -734,10 +735,12 @@ var init_zh = __esm({
       "Cancel editing": "取消编辑",
       "Delete queued message": "删除排队消息",
       "Steer queued message": "插话发送",
+      "Send queued message": "发送排队消息",
       "Only while a turn is running": "仅运行中可插话发送",
       "Couldn’t edit the queued message — it may have started already.": "编辑失败：这条消息可能已经开始发送。",
       "Couldn’t delete the queued message — it may have started already.": "删除失败：这条消息可能已经开始发送。",
       "Couldn’t steer the queued message. Try again.": "插话发送失败，请重试。",
+      "Couldn’t send the queued message. Try again.": "发送失败，请重试。",
       "View conversation details": "查看对话详情",
       "1 new message": "1 条新消息",
       "{count} new messages": "{count} 条新消息",
@@ -3384,6 +3387,7 @@ var init_zh = __esm({
       "Send now": "立即发送",
       "Queue for next turn": "加入下一轮排队",
       "Press {shortcut} to steer queued messages": "按 {shortcut} 插话发送排队消息",
+      "Press {shortcut} to send queued messages": "按 {shortcut} 发送排队消息",
       "Waiting to continue": "等待继续",
       "Pause goal": "暂停目标",
       "Resume goal": "恢复目标",
@@ -4989,6 +4993,7 @@ var init_ja = __esm({
       "Message {name}": "{name} にメッセージを送信",
       "Message": "メッセージ",
       "Press Enter to steer queued messages": "Enter キーで待機中のメッセージを割り込み送信",
+      "Press Enter to send queued messages": "Enter キーで待機中のメッセージを送信",
       "Couldn’t steer the queued messages. Try again.": "待機中のメッセージを割り込み送信できませんでした。再試行してください。",
       "{n} queued messages": "待機中のメッセージ {n} 件",
       "Sending…": "送信中…",
@@ -5000,10 +5005,12 @@ var init_ja = __esm({
       "Cancel editing": "編集をキャンセル",
       "Delete queued message": "待機中のメッセージを削除",
       "Steer queued message": "割り込み送信",
+      "Send queued message": "待機中のメッセージを送信",
       "Only while a turn is running": "ターンの実行中のみ割り込み送信できます",
       "Couldn’t edit the queued message — it may have started already.": "待機中のメッセージを編集できませんでした — すでに送信が開始されている可能性があります。",
       "Couldn’t delete the queued message — it may have started already.": "待機中のメッセージを削除できませんでした — すでに送信が開始されている可能性があります。",
       "Couldn’t steer the queued message. Try again.": "待機中のメッセージを割り込み送信できませんでした。再試行してください。",
+      "Couldn’t send the queued message. Try again.": "待機中のメッセージを送信できませんでした。再試行してください。",
       "View conversation details": "会話の詳細を表示",
       "1 new message": "新着メッセージ 1 件",
       "{count} new messages": "新着メッセージ {count} 件",
@@ -7921,6 +7928,7 @@ var init_ja = __esm({
       "Send now": "今すぐ送信",
       "Queue for next turn": "次のターンにキュー",
       "Press {shortcut} to steer queued messages": "{shortcut} でキュー中のメッセージを割り込み送信",
+      "Press {shortcut} to send queued messages": "{shortcut} でキュー中のメッセージを送信",
       "Waiting to continue": "続行待ち",
       "Pause goal": "目標を一時停止",
       "Resume goal": "目標を再開",
@@ -9567,6 +9575,7 @@ var init_ko = __esm({
       "Message {name}": "{name}에게 메시지 보내기",
       Message: "메시지 보내기",
       "Press Enter to steer queued messages": "Enter를 눌러 대기 중인 메시지 즉시 전송",
+      "Press Enter to send queued messages": "Enter를 눌러 대기 중인 메시지 전송",
       "Couldn’t steer the queued messages. Try again.": "대기 중인 메시지를 즉시 전송하지 못했습니다. 다시 시도하세요.",
       "{n} queued messages": "대기 중인 메시지 {n}개",
       "Sending…": "전송 중…",
@@ -9578,10 +9587,12 @@ var init_ko = __esm({
       "Cancel editing": "편집 취소",
       "Delete queued message": "대기 중인 메시지 삭제",
       "Steer queued message": "즉시 끼어들어 전송",
+      "Send queued message": "대기 중인 메시지 전송",
       "Only while a turn is running": "실행 중에만 끼어들어 전송 가능",
       "Couldn’t edit the queued message — it may have started already.": "편집 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.",
       "Couldn’t delete the queued message — it may have started already.": "삭제 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.",
       "Couldn’t steer the queued message. Try again.": "즉시 전송에 실패했습니다. 다시 시도하세요.",
+      "Couldn’t send the queued message. Try again.": "전송에 실패했습니다. 다시 시도하세요.",
       "View conversation details": "대화 상세 정보 보기",
       "1 new message": "새 메시지 1개",
       "{count} new messages": "새 메시지 {count}개",
@@ -12536,6 +12547,7 @@ var init_ko = __esm({
       "Send now": "지금 보내기",
       "Queue for next turn": "다음 턴 대기열에 추가",
       "Press {shortcut} to steer queued messages": "{shortcut}를 눌러 대기 중인 메시지 끼워 보내기",
+      "Press {shortcut} to send queued messages": "{shortcut}를 눌러 대기 중인 메시지 보내기",
       "Waiting to continue": "계속 대기 중",
       "Pause goal": "목표 일시 중지",
       "Resume goal": "목표 재개",
@@ -14183,6 +14195,7 @@ var init_es = __esm({
       "Message {name}": "Enviar mensaje a {name}",
       Message: "Mensaje",
       "Press Enter to steer queued messages": "Pulsa Enter para enviar ahora los mensajes en cola",
+      "Press Enter to send queued messages": "Pulsa Enter para enviar los mensajes en cola",
       "Couldn’t steer the queued messages. Try again.": "No se pudieron adelantar los mensajes en cola. Inténtalo de nuevo.",
       "{n} queued messages": "{n} mensajes en cola",
       "Sending…": "Enviando…",
@@ -14194,10 +14207,12 @@ var init_es = __esm({
       "Cancel editing": "Cancelar edición",
       "Delete queued message": "Eliminar mensaje en cola",
       "Steer queued message": "Enviar ahora",
+      "Send queued message": "Enviar mensaje en cola",
       "Only while a turn is running": "Solo mientras hay un turno en curso",
       "Couldn’t edit the queued message — it may have started already.": "No se pudo editar el mensaje en cola; puede que ya haya comenzado.",
       "Couldn’t delete the queued message — it may have started already.": "No se pudo eliminar el mensaje en cola; puede que ya haya comenzado.",
       "Couldn’t steer the queued message. Try again.": "No se pudo adelantar el mensaje en cola. Inténtalo de nuevo.",
+      "Couldn’t send the queued message. Try again.": "No se pudo enviar el mensaje en cola. Inténtalo de nuevo.",
       "View conversation details": "Ver detalles de la conversación",
       "1 new message": "1 mensaje nuevo",
       "{count} new messages": "{count} mensajes nuevos",
@@ -17152,6 +17167,7 @@ var init_es = __esm({
       "Send now": "Enviar ahora",
       "Queue for next turn": "Encolar para el siguiente turno",
       "Press {shortcut} to steer queued messages": "Pulsa {shortcut} para enviar ahora los mensajes en cola",
+      "Press {shortcut} to send queued messages": "Pulsa {shortcut} para enviar los mensajes en cola",
       "Waiting to continue": "Esperando para continuar",
       "Pause goal": "Pausar objetivo",
       "Resume goal": "Reanudar objetivo",
@@ -18792,6 +18808,7 @@ var init_fr = __esm({
       "Message {name}": "Message à {name}",
       "Message": "Message",
       "Press Enter to steer queued messages": "Appuyez sur Entrée pour envoyer immédiatement les messages en file d’attente",
+      "Press Enter to send queued messages": "Appuyez sur Entrée pour envoyer les messages en file d’attente",
       "Couldn’t steer the queued messages. Try again.": "Impossible d’envoyer immédiatement les messages en file d’attente. Réessayez.",
       "{n} queued messages": "{n} messages en file d’attente",
       "Sending…": "Envoi…",
@@ -18803,10 +18820,12 @@ var init_fr = __esm({
       "Cancel editing": "Annuler la modification",
       "Delete queued message": "Supprimer le message en file d’attente",
       "Steer queued message": "Envoyer maintenant",
+      "Send queued message": "Envoyer le message en file d’attente",
       "Only while a turn is running": "Uniquement lorsqu’un tour est en cours",
       "Couldn’t edit the queued message — it may have started already.": "Impossible de modifier ce message — son envoi a peut-être déjà commencé.",
       "Couldn’t delete the queued message — it may have started already.": "Impossible de supprimer ce message — son envoi a peut-être déjà commencé.",
       "Couldn’t steer the queued message. Try again.": "Impossible d’envoyer ce message immédiatement. Réessayez.",
+      "Couldn’t send the queued message. Try again.": "Impossible d’envoyer ce message. Réessayez.",
       "View conversation details": "Voir les détails de la discussion",
       "1 new message": "1 nouveau message",
       "{count} new messages": "{count} nouveaux messages",
@@ -21724,6 +21743,7 @@ var init_fr = __esm({
       "Send now": "Envoyer maintenant",
       "Queue for next turn": "Mettre en file pour le tour suivant",
       "Press {shortcut} to steer queued messages": "Appuyez sur {shortcut} pour envoyer les messages en file",
+      "Press {shortcut} to send queued messages": "Appuyez sur {shortcut} pour envoyer les messages en file d’attente",
       "Waiting to continue": "En attente de reprise",
       "Pause goal": "Mettre l’objectif en pause",
       "Resume goal": "Reprendre l’objectif",
@@ -23370,6 +23390,7 @@ var init_de = __esm({
       "Message {name}": "Nachricht an {name}",
       Message: "Nachricht senden",
       "Press Enter to steer queued messages": "Drücke Enter, um eingereihte Nachrichten sofort einzuschieben",
+      "Press Enter to send queued messages": "Drücke Enter, um eingereihte Nachrichten zu senden",
       "Couldn’t steer the queued messages. Try again.": "Eingereihte Nachrichten konnten nicht eingeschoben werden. Bitte erneut versuchen.",
       "{n} queued messages": "{n} eingereihte Nachrichten",
       "Sending…": "Wird gesendet…",
@@ -23381,10 +23402,12 @@ var init_de = __esm({
       "Cancel editing": "Bearbeitung abbrechen",
       "Delete queued message": "Eingereihte Nachricht löschen",
       "Steer queued message": "Sofort einschieben",
+      "Send queued message": "Eingereihte Nachricht senden",
       "Only while a turn is running": "Nur während eines laufenden Durchgangs möglich",
       "Couldn’t edit the queued message — it may have started already.": "Bearbeiten fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.",
       "Couldn’t delete the queued message — it may have started already.": "Löschen fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.",
       "Couldn’t steer the queued message. Try again.": "Nachricht konnte nicht eingeschoben werden. Bitte erneut versuchen.",
+      "Couldn’t send the queued message. Try again.": "Eingereihte Nachricht konnte nicht gesendet werden. Bitte erneut versuchen.",
       "View conversation details": "Chat-Details anzeigen",
       "1 new message": "1 neue Nachricht",
       "{count} new messages": "{count} neue Nachrichten",
@@ -26339,6 +26362,7 @@ var init_de = __esm({
       "Send now": "Jetzt senden",
       "Queue for next turn": "Für nächsten Zug einreihen",
       "Press {shortcut} to steer queued messages": "{shortcut} drücken, um eingereihte Nachrichten sofort zu senden",
+      "Press {shortcut} to send queued messages": "{shortcut} drücken, um eingereihte Nachrichten zu senden",
       "Waiting to continue": "Wartet auf Fortsetzung",
       "Pause goal": "Ziel pausieren",
       "Resume goal": "Ziel fortsetzen",
@@ -32243,6 +32267,30 @@ function noteLeft(seen, ids, now3) {
 // src/client/surface.js
 function groupsFor({ mode, plain = false }) {
   return { shell: mode === "bot", conversation: mode === "bot" && !plain };
+}
+function watchPluginSurface(surface, call2, reportError2) {
+  let mode;
+  let pending = Promise.resolve();
+  let stopped = false;
+  const sync2 = () => {
+    const next = surface.getSnapshot().mode;
+    if (mode === next) return;
+    mode = next;
+    pending = pending.then(async () => {
+      if (stopped || mode !== next) return;
+      try {
+        await call2("plugins-surface", { mode: next });
+      } catch (error) {
+        if (!stopped && error?.code !== "bot/read-only") reportError2(error);
+      }
+    });
+  };
+  sync2();
+  const off = surface.subscribe(sync2);
+  return () => {
+    stopped = true;
+    off();
+  };
 }
 var GROUPS = ["shell", "conversation"];
 function disposeAll(disposers, label) {
@@ -38687,6 +38735,17 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       previewing.delete(tabId);
     }
   }
+  const consumePending = (entry) => {
+    if (!entry.ready || !entry.pending) return;
+    if (views.get(entry.tabId) !== entry) {
+      entry.pending = void 0;
+      return;
+    }
+    const url = entry.pending;
+    entry.pending = void 0;
+    void entry.element.loadURL(url).catch(() => {
+    });
+  };
   const observe = (entry, extra) => {
     const { element } = entry;
     if (!entry.ready) return;
@@ -38705,7 +38764,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   async function create(tabId) {
     const botId = owner.get(tabId);
     const guest = await makeGuest({ bridge: bridge3, document: doc, botId, tabId });
-    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url;
+    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url || void 0;
     const reservation = guest.appView ? void 0 : await bridge3.acquire(`bot:${botId}`);
     if (disposed) {
       if (reservation) await bridge3.release(reservation.lease).catch(() => {
@@ -38736,12 +38795,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     element.addEventListener("dom-ready", () => {
       entry.ready = true;
       observe(entry);
-      if (entry.pending) {
-        const url = entry.pending;
-        entry.pending = void 0;
-        void element.loadURL(url).catch(() => {
-        });
-      }
+      consumePending(entry);
     }, { signal });
     for (const name of ["did-navigate", "did-navigate-in-page", "did-start-loading", "did-stop-loading", "page-title-updated"]) {
       element.addEventListener(name, () => observe(entry), { signal });
@@ -38918,6 +38972,12 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     entry.usedAt = Date.now();
     place(entry);
   }
+  const NAV_SETTLE_MS = 8e3;
+  const isAbortedNavError = (error) => {
+    if (!error || typeof error !== "object") return false;
+    if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
+    return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
+  };
   async function navigate(tabId, input) {
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
@@ -38926,11 +38986,42 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     }
     const entry = await open(tabId);
     if (entry === void 0) return false;
+    const seq = entry.navSeq = (entry.navSeq ?? 0) + 1;
     publish2(tabId, { url, loading: true, error: null });
     persist(owner.get(tabId));
-    if (!entry.ready) entry.pending = url;
-    else void entry.element.loadURL(url).catch(() => {
+    if (entry.appView) {
+      const nav = Promise.resolve().then(() => entry.element.loadURL(url)).then((result) => {
+        if (result === false) {
+          if (views.get(tabId) === entry && entry.navSeq === seq) {
+            publish2(tabId, { loading: false, error: "Could not open that page." });
+          }
+          return false;
+        }
+        return true;
+      }, (error) => {
+        if (isAbortedNavError(error)) return true;
+        const message = error instanceof Error && error.message ? error.message : String(error || "Could not open that page.");
+        if (views.get(tabId) === entry && entry.navSeq === seq) {
+          publish2(tabId, { loading: false, error: message });
+        }
+        return false;
+      });
+      let timer3;
+      try {
+        return await Promise.race([
+          nav,
+          new Promise((resolve2) => {
+            timer3 = setTimeout(() => resolve2(true), NAV_SETTLE_MS);
+            timer3.unref?.();
+          })
+        ]);
+      } finally {
+        clearTimeout(timer3);
+      }
+    }
+    if (entry.ready) void entry.element.loadURL(url).catch(() => {
     });
+    else entry.pending = url;
     return true;
   }
   async function forget(botId) {
@@ -39098,8 +39189,9 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
         try {
           if (wantOpen) {
             const opened = await browsers.openUrl?.(botId, url);
-            if (opened !== true) throw new Error("This Bot has no browser panel here.");
-            return { id, ok: true, opened: true };
+            if (opened === true || opened?.ok === true) return { id, ok: true, opened: true };
+            const message = typeof opened?.error === "string" && opened.error.trim() !== "" ? opened.error.trim() : "This Bot has no browser panel here.";
+            throw new Error(message);
           }
           const result = { id, ok: true, page: await browsers.read(botId) };
           browsers.noteRead(botId);
@@ -39148,13 +39240,17 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
       stopBackoff = void 0;
     }
   };
-  const offPages = browsers.pages.subscribe(() => {
+  const reReport = () => {
     if (JSON.stringify(browsers.openPages()) !== reported) poll?.abort();
+  };
+  const offPages = browsers.pages.subscribe(reReport);
+  const offTabs = browsers.tabs?.subscribe?.(reReport) ?? (() => {
   });
   void loop2();
   return () => {
     stopped = true;
     offPages();
+    offTabs();
     poll?.abort();
     stopBackoff?.();
   };
@@ -40345,25 +40441,7 @@ function createBrowserController({
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
       // `open_browser` (host) and a clicked local-preview link both land here: a fresh
       // tab for that Bot, in its own strip, and the right panel switches to the browser.
-      browserOpenUrl: (botId, url) => {
-        const inst = ensureBrowsers();
-        if (!inst || typeof botId !== "string" || botId === "") return false;
-        const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
-        if (!target) return false;
-        inst.ensureTabs(target.ownerId);
-        const tabId = inst.openTab(target.ownerId, url);
-        if (!tabId) return false;
-        ui.set((state) => ({
-          ...state,
-          inbox: false,
-          details: target.detailsId,
-          view: "browser",
-          renaming: false,
-          tab: null,
-          panelYield: yieldBrowser(state)
-        }));
-        return true;
-      },
+      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then((result) => result.ok),
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -40405,6 +40483,46 @@ function createBrowserController({
       } : null
     });
   }
+  async function openBrowserUrlResult(botId, url) {
+    const inst = ensureBrowsers();
+    if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
+    const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
+    if (!target) return { ok: false, error: "This Bot has no browser panel here." };
+    const resolved = browserAddress(url);
+    if (resolved === null || blockedAddress(resolved)) {
+      return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
+    }
+    inst.ensureTabs(target.ownerId);
+    const prevActive = inst.tabs.getSnapshot()[target.ownerId]?.active ?? null;
+    const tabId = inst.openTab(target.ownerId);
+    if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+    let opened = false;
+    let navError;
+    try {
+      opened = await inst.navigate(tabId, resolved) === true;
+      if (!opened) navError = inst.pages.getSnapshot()[tabId]?.error;
+    } catch (error) {
+      navError = error instanceof Error ? error.message : String(error);
+    }
+    if (!opened) {
+      await inst.closeTab(target.ownerId, tabId).catch(() => {
+      });
+      if (prevActive && inst.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
+        inst.activate(target.ownerId, prevActive);
+      }
+      return { ok: false, error: navError || "Could not open that page." };
+    }
+    ui.set((state) => ({
+      ...state,
+      inbox: false,
+      details: target.detailsId,
+      view: "browser",
+      renaming: false,
+      tab: null,
+      panelYield: yieldBrowser(state)
+    }));
+    return { ok: true };
+  }
   const start = () => {
     if (!hasBrowser) return () => {
     };
@@ -40418,7 +40536,7 @@ function createBrowserController({
       const snapshot = roster.getSnapshot();
       if (!snapshot.ready) return;
       const on2 = snapshot.browser === true;
-      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: (botId, url) => actions.browserOpenUrl(botId, url) }, post: call2 });
+      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: openBrowserUrlResult }, post: call2 });
       if (!on2 && stopReads) {
         stopReads();
         stopReads = null;
@@ -66676,7 +66794,11 @@ function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, h
       (0, import_react40.createElement)(SettledView, { title: shown.title, view: shown.view, closed, sessionId })
     );
   }
-  return (0, import_react40.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react40.createElement)(BlueprintCard, { title: shown.title, view: shown.view, sessionId }));
+  return (0, import_react40.createElement)(TranscriptView, { cellRef, title: shown.title, view: shown.view, sessionId });
+}
+function TranscriptView({ cellRef, title, view, sessionId }) {
+  if (view === null || typeof view !== "object" || Array.isArray(view)) return (0, import_react40.createElement)(CellEmpty);
+  return (0, import_react40.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react40.createElement)(BlueprintCard, { title, view, sessionId }));
 }
 function ClosedView({ title, view, closed, sessionId }) {
   return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { title, view, closed, sessionId }));
@@ -66741,7 +66863,7 @@ function AnsweredView({ node }) {
   if (view === null || typeof view !== "object" || view.view === void 0) return (0, import_react40.createElement)(CellEmpty);
   const answers = Array.isArray(payload.answers) ? payload.answers : [];
   const answer = answers.find((entry) => entry?.id === view.id) ?? answers[0] ?? null;
-  return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { id: view.id, title: view.title ?? "", view: view.view, answer }));
+  return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { id: view.id, title: view.title ?? "", view: view.view, answer, sessionId: data.sessionId }));
 }
 function AnsweredReply({ node }) {
   const data = node?.data ?? {};
@@ -79172,7 +79294,6 @@ var MemoBubbles = memo(Bubbles, void 0, "Bubbles");
 var MemoRelayEvent = memo(RelayEvent, void 0, "RelayEvent");
 var fallbackBotCache = /* @__PURE__ */ new WeakMap();
 var wholeLoaderCache = /* @__PURE__ */ new WeakMap();
-var viewArgsCache = /* @__PURE__ */ new WeakMap();
 function stableFallbackBot(row, id, name, color) {
   let cached = fallbackBotCache.get(row);
   if (!cached || cached.id !== id || cached.name !== name || cached.color !== color) {
@@ -79198,18 +79319,6 @@ function stableWhole(row, actions) {
       }
     };
     wholeLoaderCache.set(row, cached);
-  }
-  return cached.value;
-}
-function stableViewArgs(row) {
-  let cached = viewArgsCache.get(row);
-  if (!cached || cached.title !== row.title || cached.view !== row.view) {
-    cached = {
-      title: row.title,
-      view: row.view,
-      value: { text: (name) => name === "title" ? row.title : void 0, value: (name) => name === "view" ? row.view : void 0 }
-    };
-    viewArgsCache.set(row, cached);
   }
   return cached.value;
 }
@@ -79252,10 +79361,10 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return cardBoundary("answer", (0, import_react63.createElement)(AnsweredReply, { key, node: { data: row } }));
     // A question or view card closed without an answer on it.
     case "closed":
-      return cardBoundary("closed", row.view === void 0 ? (0, import_react63.createElement)("div", { key, className: "bt-q-inline" }, (0, import_react63.createElement)(SettledQuestion, { question: row.question, closed: row.closed })) : (0, import_react63.createElement)(ClosedView, { key, title: row.title, view: row.view, closed: row.closed }));
+      return cardBoundary("closed", row.view === void 0 ? (0, import_react63.createElement)("div", { key, className: "bt-q-inline" }, (0, import_react63.createElement)(SettledQuestion, { question: row.question, closed: row.closed })) : (0, import_react63.createElement)(ClosedView, { key, title: row.title, view: row.view, closed: row.closed, sessionId: row.sessionId ?? sessionId }));
     // A display-only view replays from the blueprint the host kept on the call.
     case "view":
-      return cardBoundary("view", (0, import_react63.createElement)(WidgetCell, { key, sessionId, callId: row.callId, args: stableViewArgs(row), done: true, isError: false, roster, actions }));
+      return cardBoundary("view", (0, import_react63.createElement)(TranscriptView, { key, title: row.title, view: row.view, sessionId: row.sessionId ?? sessionId }));
     case "bot": {
       const partSessionId = row.sessionId ?? sessionId;
       const reactionId = hasUi ? botReactionIdentity({
@@ -109545,8 +109654,8 @@ function findCleanHistoryAnchor(scope, ownHost) {
   }
   const scroller = scope.querySelector("[data-bt-scroll]");
   if (!scroller) return null;
-  const column = scroller.querySelector("[data-bt-column]");
-  if (!column || hasForeignEarlier(column)) return null;
+  const column = scroller.querySelector("[data-bt-column]") ?? scroller;
+  if (hasForeignEarlier(column)) return null;
   return { parent: column, before: column.firstChild };
 }
 function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMountedChange }) {
@@ -110825,9 +110934,11 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useRoster, actions }) {
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
+  const isRoom = Boolean(roster.roomsById?.[sessionId]);
+  const running = (useSession?.((s) => s.running) ?? true) === true;
   const [open, setOpen] = (0, import_react117.useState)(null);
   const [shown, leaving] = useLinger(open, 120);
   const button = (0, import_react117.useRef)(null);
@@ -110861,13 +110972,13 @@ function ComposerPlus({ sessionId, inputActions, useInput, useRoster, actions })
   (0, import_react117.useEffect)(() => {
     syncHostAncestors(button.current);
     const card = button.current?.closest("[data-bt-composer]");
-    if (!ready || card === null || card === void 0) return void 0;
-    const next = JSON.stringify(t("Press Enter to steer queued messages"));
+    if (!ready || !running && isRoom || card === null || card === void 0) return void 0;
+    const next = JSON.stringify(running ? t("Press Enter to steer queued messages") : t("Press Enter to send queued messages"));
     if (card.style.getPropertyValue("--bt-placeholder") !== next) card.style.setProperty("--bt-placeholder", next);
     return () => {
       if (card.style.getPropertyValue("--bt-placeholder") === next) card.style.removeProperty("--bt-placeholder");
     };
-  }, [ready, sessionId, target]);
+  }, [ready, running, isRoom, sessionId, target]);
   (0, import_react117.useEffect)(() => {
     let steering = false;
     const onKey = (event) => {
@@ -112286,7 +112397,7 @@ function presentedFileTarget(actionUrl) {
 // src/client/file-save.js
 var import_react121 = require("react");
 init_i18n();
-function SaveFileAction({ actionUrl, available = true, pending = false }) {
+function SaveFileAction({ actionUrl, pending = false }) {
   const [busy, setBusy] = (0, import_react121.useState)(false);
   const [error, setError] = (0, import_react121.useState)(null);
   const target = presentedFileTarget(actionUrl);
@@ -112314,7 +112425,7 @@ function SaveFileAction({ actionUrl, available = true, pending = false }) {
     { className: "bt-file-save" },
     (0, import_react121.createElement)(
       "button",
-      { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || pending || available !== true, onClick: save },
+      { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || pending, onClick: save },
       busy ? t("Saving…") : t("Save")
     ),
     error === null ? null : (0, import_react121.createElement)("span", { className: "bt-set-hint", role: "alert" }, error)
@@ -121728,6 +121839,7 @@ function QueueDockPresenter({
   queue: queue2,
   pendingQueue = EMPTY_QUEUE,
   running = false,
+  canSendIdle = true,
   queueMutable = true,
   updateQueue,
   loadImage: loadImage2,
@@ -121755,10 +121867,11 @@ function QueueDockPresenter({
     try {
       const result = await updateQueue(itemId, action);
       if (result && result.ok === false) {
-        if (result.error?.code !== "session/queue-item-not-found" && result.error?.code !== "session/steer-unavailable") {
+        const silent = result.error?.code === "session/queue-item-not-found" || action?.kind !== "send" && result.error?.code === "session/steer-unavailable";
+        if (!silent) {
           actions?.reportError?.(new Error(failure), "queue");
         }
-        return { settled: result.error?.code === "session/queue-item-not-found" || result.error?.code === "session/steer-unavailable", accepted: false };
+        return { settled: silent, accepted: false };
       }
       return { settled: true, accepted: result?.accepted !== false };
     } catch {
@@ -121834,9 +121947,18 @@ function QueueDockPresenter({
                 (0, import_react142.createElement)(RowButton, { label: t("Delete queued message"), disabled: busy !== null, onClick: () => {
                   void applyAction(row.id, { kind: "remove" }, t("Couldn’t delete the queued message — it may have started already."));
                 } }, (0, import_react142.createElement)(TrashIcon)),
-                (0, import_react142.createElement)(RowButton, { label: t("Steer queued message"), title: running ? void 0 : t("Only while a turn is running"), disabled: busy !== null || !running, onClick: () => {
-                  void applyAction(row.id, { kind: "steer" }, t("Couldn’t steer the queued message. Try again."));
-                } }, (0, import_react142.createElement)(ArrowUpIcon))
+                (0, import_react142.createElement)(RowButton, {
+                  label: running || !canSendIdle ? t("Steer queued message") : t("Send queued message"),
+                  title: running || canSendIdle ? void 0 : t("Only while a turn is running"),
+                  disabled: busy !== null || !running && !canSendIdle,
+                  onClick: () => {
+                    void applyAction(
+                      row.id,
+                      { kind: running ? "steer" : "send" },
+                      running ? t("Couldn’t steer the queued message. Try again.") : t("Couldn’t send the queued message. Try again.")
+                    );
+                  }
+                }, (0, import_react142.createElement)(ArrowUpIcon))
               )
             )
           );
@@ -121858,14 +121980,14 @@ function QueueDockPresenter({
             typeof onWithdraw === "function" && (0, import_react142.createElement)(RowButton, { label: t("Withdraw to input"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(WithdrawIcon)),
             (0, import_react142.createElement)(RowButton, { label: t("Edit queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(PencilIcon)),
             (0, import_react142.createElement)(RowButton, { label: t("Delete queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(TrashIcon)),
-            (0, import_react142.createElement)(RowButton, { label: t("Steer queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(ArrowUpIcon))
+            (0, import_react142.createElement)(RowButton, { label: running || !canSendIdle ? t("Steer queued message") : t("Send queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(ArrowUpIcon))
           )
         ))
       )
     )
   );
 }
-function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImage2, renderFactorySlot, actions }) {
+function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImage2, renderFactorySlot, actions, canSendIdle }) {
   const inbox = useProjection?.("inbox");
   const pendingSubmissions = useSession?.((s) => s.pendingSubmissions) ?? EMPTY_QUEUE;
   const queue2 = (0, import_react142.useMemo)(() => {
@@ -121878,18 +122000,23 @@ function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImag
     return pendingSubmissions.filter((submission) => submission.placement === "queued" && !admitted.has(submission.requestId));
   }, [pendingSubmissions, queue2]);
   const running = useSession?.((s) => s.running) === true;
+  const isSubagent = useSession?.((s) => s.subagent !== null && s.subagent !== void 0) === true;
   const queueMutable = useSession?.((s) => s.subagent === null || s.subagent === void 0 || s.subagent.address?.mode === "continuable") ?? true;
   if (queue2.length + pendingQueue.length === 0) return null;
   return (0, import_react142.createElement)(QueueDockPresenter, {
     queue: queue2,
     pendingQueue,
     running,
+    canSendIdle: canSendIdle ?? !isSubagent,
     queueMutable,
     updateQueue,
     loadImage: loadImage2,
     renderFactorySlot,
     actions
   });
+}
+function isTaskSession(bot, sessionId) {
+  return Boolean(bot?.tasks?.some((task) => task.sessionId === sessionId || task.parts?.includes(sessionId)));
 }
 function isPrivateQueue(roster, sessionId) {
   if (!roster.ready || !sessionId) return false;
@@ -121902,12 +122029,19 @@ function SessionQueueDock(props) {
   const { sessionId, useRoster, useSessionQueues, useSession, updateQueue, loadImage: loadImage2, renderFactorySlot, actions } = props;
   const parent = useSession((s) => s.subagent?.address?.parentSessionId);
   const privateQueue = useRoster((roster) => isPrivateQueue(roster, parent ?? sessionId));
+  const canSendIdle = useRoster((roster) => {
+    if (parent != null || !roster.ready || !sessionId) return false;
+    if (roster.agentOf?.[sessionId] !== void 0) return true;
+    const bot = roster.byId?.[sessionId];
+    if (bot === void 0 || isTaskSession(bot, sessionId)) return false;
+    return (bot.sessionId ?? bot.id) === sessionId;
+  });
   const queue2 = useSessionQueues((queues) => queues?.[sessionId]) ?? EMPTY_QUEUE;
   const running = useSession((s) => s.running) === true;
   const queueMutable = useSession((s) => s.subagent == null || s.subagent.address?.mode === "continuable");
-  if (privateQueue) return (0, import_react142.createElement)(QueueDock, props);
+  if (privateQueue) return (0, import_react142.createElement)(QueueDock, { ...props, canSendIdle });
   if (queue2.length === 0) return null;
-  return (0, import_react142.createElement)(QueueDockPresenter, { queue: queue2, running, queueMutable, updateQueue, loadImage: loadImage2, renderFactorySlot, actions });
+  return (0, import_react142.createElement)(QueueDockPresenter, { queue: queue2, running, canSendIdle: false, queueMutable, updateQueue, loadImage: loadImage2, renderFactorySlot, actions });
 }
 var QUEUE_CSS = `
 .bt-queue-dock{box-sizing:border-box;width:calc(100% - var(--bt-composer-side,0px) - var(--bt-composer-side,0px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));max-width:calc(var(--bt-composer-max-w,748px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));margin:0 auto calc(0px - var(--bt-composer-gap,8px) - 3px);padding:0 var(--bt-composer-dock-inset,0px);flex:none}
@@ -123325,9 +123459,24 @@ ${rules.join("\n")}` : rules.join("\n");
         }
         openChangesReview(changes);
       },
-      steerQueued: async (sessionId, { tryBotBatch, reportSteerError }) => {
+      steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions2 }) => {
         const session = ctx.sessions.binding(sessionId)?.session;
         if (session === void 0) return;
+        if (session.getSnapshot?.()?.running !== true) {
+          if (roster.getSnapshot().roomsById?.[sessionId] !== void 0) return;
+          const queued = session.projections?.faceOf?.("inbox")?.getSnapshot?.()?.["next-turn"] ?? [];
+          const ids = queued.filter((item) => item?.source?.kind === "user" && typeof item?.id === "string").map((item) => item.id);
+          if (ids.length === 0) return;
+          try {
+            const res = await call("session-queue-update", { sessionId, itemIds: ids, action: { kind: "send-all" } });
+            if (res?.accepted === false && res?.code !== "session/queue-item-not-found") {
+              teamActions2?.reportError?.(new Error(t("Couldn’t send the queued message. Try again.")), "queue");
+            }
+          } catch {
+            teamActions2?.reportError?.(new Error(t("Couldn’t send the queued message. Try again.")), "queue");
+          }
+          return;
+        }
         const steerBatch = roster.getSnapshot().byId?.[sessionId] !== void 0 ? tryBotBatch : void 0;
         if (await steerQueued(session, steerBatch) === "failed") reportSteerError();
       },
@@ -123587,7 +123736,18 @@ ${rules.join("\n")}` : rules.join("\n");
   const queueFace = (sessionId) => ({
     ...face(),
     hooks: { roster, sessionQueues },
-    updateQueue: async (itemId, action) => await ctx.sessions.binding(sessionId)?.session?.updateQueue(itemId, action) ?? { ok: false },
+    updateQueue: async (itemId, action) => {
+      if (action?.kind === "send") {
+        try {
+          const res = await call("session-queue-update", { sessionId, itemId, action });
+          if (res?.accepted === false) return { ok: false, error: { code: res.code ?? "session/queue-item-not-found" } };
+          return { ok: true, accepted: res?.accepted !== false };
+        } catch (error) {
+          return { ok: false, error };
+        }
+      }
+      return await ctx.sessions.binding(sessionId)?.session?.updateQueue(itemId, action) ?? { ok: false };
+    },
     loadImage: (attachment) => ctx.uiConversation.imageUrl(sessionId, attachment)
   });
   ctx.effect(() => {
@@ -124148,6 +124308,7 @@ ${rules.join("\n")}` : rules.join("\n");
     };
   }, "ds-bot: mouse navigation history");
   ctx.effect(() => {
+    const offPluginSurface = watchPluginSurface(surface, call, (error) => actions.reportError(error, "surface"));
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {
       onError: (_group, error) => actions.reportError(new Error(t("Bot mode could not be set up here: {error}", { error: error?.message ?? String(error) })), "surface")
     });
@@ -124188,6 +124349,7 @@ ${rules.join("\n")}` : rules.join("\n");
     if (surface.getSnapshot().mode === "bot") ensureBotHome();
     const unsub = surface.subscribe(reconcile);
     return () => {
+      offPluginSurface();
       unsub();
       clearTimeout(verifyTimer);
       groups.dispose();
