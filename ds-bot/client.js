@@ -119908,12 +119908,22 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
   const instant = dragging || resizing;
   const [reading, setReading] = (0, import_react138.useState)(false);
   const [revealed, setRevealed] = (0, import_react138.useState)(false);
+  const [dismissed, setDismissed] = (0, import_react138.useState)(false);
   (0, import_react138.useEffect)(() => {
     setRevealed(false);
+    setDismissed(false);
   }, [mode, pane.id]);
   const covering = overlay || mode === "fullscreen";
+  const revealable = room2 >= panelMinWidthOf(view) + SIDE_MIN_CHAT;
   const placement = revealed && covering ? "sidebar" : mode;
   const covers = !revealed && covering;
+  const blocking = covers && !dismissed;
+  (0, import_react138.useEffect)(() => {
+    if (!revealed || revealable) return;
+    setRevealed(false);
+    setDismissed(true);
+    actions.closeOverlay?.();
+  }, [revealed, revealable, actions]);
   const defaultWidth = defaultWidthOf(view);
   const panelWidth = placement === "drawer" ? fitWidth(drawerWidth ?? defaultWidth, coverRangeOf(view, room2)) : fitWidth(width ?? defaultWidth, widthRange(view, room2));
   (0, import_react138.useLayoutEffect)(() => {
@@ -119952,13 +119962,13 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
     };
   }, [placement, leaving, covers, pane.id]);
   (0, import_react138.useEffect)(() => {
-    if (!covers || leaving || typeof document === "undefined") return void 0;
+    if (!blocking || leaving || typeof document === "undefined") return void 0;
     const held = [...document.querySelectorAll(".bt-leftcol, [data-bt-center]")];
     for (const element of held) acquireInert(element);
     return () => {
       for (const element of held) releaseInert(element);
     };
-  }, [covers, leaving, pane.id]);
+  }, [blocking, leaving, pane.id]);
   (0, import_react138.useEffect)(() => {
     if (placement !== "drawer" || leaving || covers || typeof document === "undefined") return void 0;
     const onDown = (event) => {
@@ -120111,12 +120121,17 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
         return actions[name](...args);
       };
     }
-    if (actions.draftInsert) next.draftInsert = (...args) => {
-      setRevealed(true);
-      return actions.draftInsert(...args);
-    };
+    if (actions.draftInsert) {
+      next.draftInsert = (...args) => {
+        if (covering && !revealable) {
+          setDismissed(true);
+          actions.closeOverlay?.();
+        } else setRevealed(true);
+        return actions.draftInsert(...args);
+      };
+    }
     return next;
-  }, [actions]);
+  }, [actions, covering, revealable]);
   (0, import_react138.useLayoutEffect)(() => {
     const note = intent.current;
     intent.current = null;
