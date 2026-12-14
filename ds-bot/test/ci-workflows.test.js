@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import forkReviewLabels from '../../scripts/apply-fork-review-labels.cjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = join(__dirname, '..')
@@ -16,6 +17,7 @@ const harnessBase = process.env.DSH_HARNESS
   : join(PLUGIN_ROOT, 'dev', 'harness', 'package.json')
 const harnessRequire = createRequire(harnessBase)
 const { parse: parseYaml } = harnessRequire('yaml')
+const { resolveForkReview, applyForkReview } = forkReviewLabels
 
 function resolveBashExecutable() {
   if (process.platform !== 'win32') return 'bash'
@@ -187,6 +189,147 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
     rmSync(dir, { recursive: true, force: true })
   }
 }
+
+describe('Fork PR review relaying', () => {
+  function forkReviewFixture(verdict = 'approved') {
+    const sha = 'a'.repeat(40)
+    const context = {
+      repo: { owner: 'owner', repo: 'repo' },
+      payload: {
+        repository: { id: 11 },
+        workflow_run: {
+          id: 31, event: 'pull_request_review', path: '.github/workflows/pr-triage-labels.yml',
+          run_attempt: 1, conclusion: 'success', actor: { id: 21 }, created_at: '2026-12-14T05:32:37Z',
+          repository: { id: 11 }, head_repository: { id: 11 }, head_sha: sha, head_branch: 'review-branch',
+          pull_requests: [],
+        },
+      },
+    }
+    const pr = {
+      number: 1, state: 'open', head: { sha, ref: 'review-branch', repo: { id: 12 } },
+      base: { ref: 'dev', repo: { id: 11 } },
+    }
+    const review = {
+      id: 41, state: 'COMMENTED', user: { id: 21, type: 'User' }, author_association: 'COLLABORATOR',
+      commit_id: sha, submitted_at: '2026-12-14T05:32:35Z',
+      body: `Review: ${verdict}\nReviewer: Gemini App (Gemini) @ ${sha.slice(0, 8)}`,
+    }
+    const artifacts = [{ name: 'fork-pr-review-1-41', expired: false }]
+    const reviews = [review]
+    const comments = []
+    const timeline = []
+    const labels = new Set([verdict === 'approved' ? 'review/changes-requested' : 'review/approved', 'agent/devin'])
+    const writes = []
+    const github = {
+      paginate: (method, params) => method(params),
+      rest: {
+        actions: { listWorkflowRunArtifacts: async ({ run_id }) => {
+          assert.equal(run_id, 31)
+          return artifacts
+        } },
+        pulls: {
+          get: async ({ pull_number }) => ({ data: pull_number === 1 ? pr : null }),
+          getReview: async ({ pull_number, review_id }) => ({
+            data: pull_number === 1 && review_id === 41 ? review : null,
+          }),
+          listReviews: async () => reviews,
+        },
+        issues: {
+          listComments: async () => comments,
+          listEventsForTimeline: async () => timeline,
+          listLabelsOnIssue: async () => ({ data: [...labels].map((name) => ({ name })) }),
+          addLabels: async ({ labels: added }) => {
+            writes.push(...added)
+            added.forEach((name) => labels.add(name))
+          },
+          removeLabel: async ({ name }) => {
+            writes.push(name)
+            labels.delete(name)
+          },
+        },
+      },
+    }
+    return { context, github, core: { info: () => {} }, pr, review, artifacts, reviews, comments, timeline, labels, writes }
+  }
+
+  for (const verdict of ['approved', 'changes-requested']) {
+    it(`applies a trusted current-head ${verdict} marker from a fork review`, async () => {
+      const fixture = forkReviewFixture(verdict)
+      const receipt = await resolveForkReview(fixture)
+      assert.deepEqual(receipt, { pullNumber: 1, reviewId: 41 })
+      assert.deepEqual(fixture.writes, [])
+      await applyForkReview({ ...fixture, ...receipt })
+      assert.deepEqual([...fixture.labels].sort(), ['agent/devin', `review/${verdict}`, 'reviewed-by/other'])
+    })
+  }
+
+  for (const [name, change] of [
+    ['untrusted contributor', ({ review }) => { review.author_association = 'CONTRIBUTOR' }],
+    ['unaffiliated user', ({ review }) => { review.author_association = 'NONE' }],
+    ['bot with a trusted association', ({ review }) => { review.user.type = 'Bot' }],
+    ['different review author than run actor', ({ review }) => { review.user.id = 22 }],
+    ['stale review commit', ({ review }) => { review.commit_id = 'b'.repeat(40) }],
+    ['stale SHA in the marker', ({ review }) => { review.body = review.body.replace('aaaaaaa', 'bbbbbbb') }],
+    ['dismissed review', ({ review }) => { review.state = 'DISMISSED' }],
+    ['same-repository review', ({ pr }) => { pr.head.repo.id = pr.base.repo.id }],
+    ['run with a different matching-PR association', ({ context }) => { context.payload.workflow_run.pull_requests = [{ number: 2 }] }],
+    ['run detached from the review submission', ({ review }) => { review.submitted_at = '2026-12-14T05:00:00Z' }],
+    ['run from an unexpected workflow', ({ context }) => { context.payload.workflow_run.path = '.github/workflows/test.yml' }],
+    ['rerun of an old review workflow', ({ context }) => { context.payload.workflow_run.run_attempt = 2 }],
+    ['artifact with ambiguous identifiers', ({ artifacts }) => { artifacts.push({ name: 'fork-pr-review-2-42' }) }],
+    ['artifact with an unsafe identifier', ({ artifacts }) => { artifacts[0].name = 'fork-pr-review-9007199254740992-41' }],
+  ]) {
+    it(`rejects ${name} before routing the write job`, async () => {
+      const fixture = forkReviewFixture()
+      change(fixture)
+      assert.equal(await resolveForkReview(fixture), null)
+      assert.deepEqual(fixture.writes, [])
+    })
+  }
+
+  for (const [name, change] of [
+    ['new PR head SHA', ({ pr }) => { pr.head.sha = 'b'.repeat(40) }],
+    ['review dismissed while waiting for the write job', ({ review }) => { review.state = 'DISMISSED' }],
+    ['later review verdict', ({ reviews, review }) => {
+      reviews.push({ ...review, id: 42, body: review.body.replace('approved', 'changes-requested') })
+    }],
+    ['later regular PR comment verdict', ({ comments, review }) => {
+      comments.push({ ...review, created_at: review.submitted_at, body: review.body.replace('approved', 'changes-requested') })
+    }],
+    ['base retarget', ({ review, timeline }) => {
+      timeline.push({ event: 'base_ref_changed', created_at: review.submitted_at })
+    }],
+  ]) {
+    it(`does not write review labels after a ${name}`, async () => {
+      const fixture = forkReviewFixture()
+      const receipt = await resolveForkReview(fixture)
+      assert.ok(receipt)
+      change(fixture)
+      await applyForkReview({ ...fixture, ...receipt })
+      assert.deepEqual(fixture.writes, [])
+    })
+  }
+
+  it('keeps the fork producer read-only and checks out only the trusted workflow revision in the relay', () => {
+    const triage = loadWorkflow('pr-triage-labels.yml')
+    const producer = triage.jobs['queue-fork-review']
+    const relay = loadWorkflow('pr-fork-review-labels.yml')
+    assert.deepEqual(producer.permissions, {})
+    assert.deepEqual(producer.steps.filter((step) => step.uses).map((step) => step.uses), ['actions/upload-artifact@v4'])
+    assert.match(producer.if, /head\.repo\.id != github\.event\.pull_request\.base\.repo\.id/)
+    assert.match(triage.jobs['sync-labels'].if, /head\.repo\.id == github\.event\.pull_request\.base\.repo\.id/)
+    assert.deepEqual(relay.on, { workflow_run: { workflows: [triage.name], types: ['completed'] } })
+    assert.deepEqual(relay.permissions, {})
+    assert.deepEqual(relay.jobs.resolve.permissions, { actions: 'read', contents: 'read', 'pull-requests': 'read' })
+    assert.deepEqual(relay.jobs['apply-labels'].permissions, { contents: 'read', 'pull-requests': 'write' })
+    assert.equal(relay.jobs['apply-labels'].needs, 'resolve')
+    for (const job of Object.values(relay.jobs)) {
+      assert.deepEqual(job.steps.map((step) => step.uses), ['actions/checkout@v4', 'actions/github-script@v7'])
+      assert.equal(job.steps[0].with.ref, '${{ github.sha }}')
+      assert.equal(job.steps[0].with['persist-credentials'], false)
+    }
+  })
+})
 
 describe('CI workflow separation and path classification', () => {
   it('parses all workflow files and enforces cache isolation, sharding, macOS Intel gate, isolated PR merge guard, and release workflows', () => {
@@ -820,13 +963,16 @@ describe('CI workflow separation and path classification', () => {
     for (const file of [
       '.github/workflows/package.yml',
       '.github/workflows/full-package.yml',
+      '.github/workflows/pr-fork-review-labels.yml',
       '.github/workflows/pr-triage-labels.yml',
       '.github/workflows/pr-merge-guard.yml',
       '.github/workflows/release.yml',
       '.github/workflows/alpha-release.yml',
       '.github/workflows/cut-release.yml',
       'scripts/alpha-version.mjs',
+      'scripts/apply-fork-review-labels.cjs',
       'scripts/check-release-milestone.mjs',
+      'scripts/pr-review-labels.cjs',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)

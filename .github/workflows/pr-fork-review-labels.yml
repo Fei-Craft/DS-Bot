@@ -1,0 +1,76 @@
+name: Fork PR Review Labels
+
+on:
+  workflow_run:
+    workflows: [PR Triage Labels]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  resolve:
+    if: >-
+      github.event.workflow_run.event == 'pull_request_review' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      pull-number: ${{ steps.review.outputs.pull-number }}
+      review-id: ${{ steps.review.outputs.review-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/apply-fork-review-labels.cjs
+            scripts/pr-review-labels.cjs
+          sparse-checkout-cone-mode: false
+      - name: Verify fork review and resolve its PR
+        id: review
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { resolveForkReview } = require('./scripts/apply-fork-review-labels.cjs');
+            const review = await resolveForkReview({ github, context });
+            if (review) {
+              core.setOutput('pull-number', review.pullNumber);
+              core.setOutput('review-id', review.reviewId);
+            }
+
+  apply-labels:
+    needs: resolve
+    if: needs.resolve.outputs.pull-number != ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pr-triage-labels-${{ needs.resolve.outputs.pull-number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/apply-fork-review-labels.cjs
+            scripts/pr-review-labels.cjs
+          sparse-checkout-cone-mode: false
+      - name: Revalidate live review and sync labels
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ needs.resolve.outputs.pull-number }}
+          REVIEW_ID: ${{ needs.resolve.outputs.review-id }}
+        with:
+          script: |
+            const { applyForkReview } = require('./scripts/apply-fork-review-labels.cjs');
+            await applyForkReview({
+              github, context, core,
+              pullNumber: Number(process.env.PR_NUMBER),
+              reviewId: Number(process.env.REVIEW_ID),
+            });
