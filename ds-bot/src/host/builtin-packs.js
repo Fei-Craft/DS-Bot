@@ -14,13 +14,14 @@ export function install(rt) {
     const bot = rt.botOf?.(botId)
     const main = rt.isMain?.(botId) === true
     const hasRooms = Object.keys(rt.state?.rooms ?? {}).length > 0
+    const hasDeletableBots = Object.values(rt.state?.bots ?? {}).some(bot => bot.private !== true && rt.isMain?.(bot.id) !== true)
     const inRoom = botId !== undefined && (rt.roomsOf?.(botId)?.length ?? 0) > 0
     const isGroup = rt.groupOwners?.has(id) === true
     const isTask = rt.taskOwners?.has(id) === true
     const hasTaskRoom = isTask && rt.taskOwners?.get(id)?.roomId !== undefined
     const preserveTaskPrefix = isTask && rt.taskOwners?.get(id)?.preservePrefix === true
     const hasPacks = (bot?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true
-    return { main, hasRooms, inRoom, isGroup, isTask, hasTaskRoom, preserveTaskPrefix, hasPacks }
+    return { main, hasRooms, hasDeletableBots, inRoom, isGroup, isTask, hasTaskRoom, preserveTaskPrefix, hasPacks }
   }
   rt.toolScopeForTurn = id => scopeBySession.get(id) ?? computeScope(id)
   rt.isMainForTurn = id => rt.toolScopeForTurn(id).main
