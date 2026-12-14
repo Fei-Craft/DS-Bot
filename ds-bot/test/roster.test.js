@@ -3052,16 +3052,168 @@ test('concurrent updateBot writes on the same Bot serialize so an older slower w
   }
 
   const slowLow = rt.updateBot(writer.id, { effort: 'low' })
+  const slowLowReject = assert.rejects(slowLow, err => err?.code === 'bot/stale')
   await lowEntered
   const fastHigh = rt.updateBot(writer.id, { effort: 'high' })
   // Give fastHigh a chance to finish first when unserialized, then release slowLow.
   await new Promise(resolve => setTimeout(resolve, 25))
   releaseLow()
-  await Promise.all([slowLow, fastHigh])
+  await Promise.all([fastHigh, slowLowReject])
 
   const saved = (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
   assert.equal(saved.effort, 'high', 'newer write must win over older slower write on the same Bot')
   assert.equal(selected.at(-1)?.reasoningEffort, 'high', 'applied session effort must match the newer write')
+})
+
+test('concurrent updateBot rejects stale overlapping writes atomically without tearing, late permission overwrite, or blocking disjoint edits', async (t) => {
+  const reasoning = {
+    ...TOOL_REASONING,
+    'deepseek/other': { reasoning: { efforts: [{ id: 'medium', name: 'Medium' }] } },
+  }
+  const { ctx, call, stop, sent } = start(undefined, { models: ['deepseek-v4-flash', 'other'], reasoning })
+  t.after(stop)
+  const dir = tempAvatarDir(t)
+  const projA = join(dir, 'proj-a')
+  const projB = join(dir, 'proj-b')
+  mkdirSync(projA, { recursive: true })
+  mkdirSync(projB, { recursive: true })
+
+  // Install a mock permissionPresets service so staged prepareBotPermission / apply() runs live.
+  const sessionPerms = new Map()
+  const permSvc = {
+    catalog: () => ({
+      defaultPreset: 'workspace-write',
+      options: [
+        { value: 'read-only', name: 'Read only' },
+        { value: 'workspace-write', name: 'Workspace' },
+        { value: 'danger-full-access', name: 'Full access' },
+      ],
+    }),
+    resolve: name => ({ sandbox: name, approval: name === 'danger-full-access' ? 'never' : 'ask' }),
+    set: (session, preset) => { sessionPerms.set(session.id, preset) },
+  }
+  const prevGet = ctx.get
+  ctx.get = name => (name === 'permissionPresets' ? permSvc : prevGet(name))
+
+  const writer = (await call('create-bot', {
+    name: 'Writer',
+    role: 'Init',
+    model: 'deepseek/deepseek-v4-flash',
+    effort: 'low',
+    workDir: projA,
+  })).value
+  await until(() => sent.some(entry => entry.sessionId === writer.id))
+
+  // 1) Delayed rename on older multi-field patch { name, role, permission: danger-full-access }
+  //    vs newer { role: NEW, permission: read-only }: old write must reject atomically with bot/stale,
+  //    restore session title to live bot.name, and never overwrite read-only with Full access.
+  const origRename = ctx.sessionTitle.rename
+  const titleLog = []
+  let releaseOlden
+  const oldenGate = new Promise(resolve => { releaseOlden = resolve })
+  let oldenEnteredResolve
+  const oldenEntered = new Promise(resolve => { oldenEnteredResolve = resolve })
+  ctx.sessionTitle.rename = async (session, title) => {
+    titleLog.push(title)
+    if (title === 'Olden') {
+      oldenEnteredResolve()
+      await oldenGate
+    }
+    return origRename(session, title)
+  }
+  t.after(() => { ctx.sessionTitle.rename = origRename })
+
+  const slowOld = rt.updateBot(writer.id, { name: 'Olden', role: 'OLD', permission: 'danger-full-access' })
+  await oldenEntered
+  const fastNew = await rt.updateBot(writer.id, { role: 'NEW', permission: 'read-only' })
+  assert.equal(fastNew.role, 'NEW')
+  assert.equal(fastNew.permission, 'read-only')
+  releaseOlden()
+  await assert.rejects(slowOld, err => err?.code === 'bot/stale')
+
+  const afterPermRace = (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
+  assert.equal(afterPermRace.name, 'Writer')
+  assert.equal(afterPermRace.role, 'NEW')
+  assert.equal(afterPermRace.permission, 'read-only', 'late stale permission must never overwrite newer read-only')
+  assert.equal(sessionPerms.get(writer.id), 'read-only')
+  assert.equal(titleLog.at(-1), 'Writer', 'aborted rename side effect must be restored to live bot.name')
+
+  // 2) Coupled privacyFolders group: slow old { private: true, workDir: projA, extraDirs: [] }
+  //    vs fast new { extraDirs: [projB] } must reject stale write rather than leaving private:true + extraDirs.
+  const origCleanWorkDir = rt.cleanWorkDir
+  let releasePriv
+  const privGate = new Promise(resolve => { releasePriv = resolve })
+  let privEnteredResolve
+  const privEntered = new Promise(resolve => { privEnteredResolve = resolve })
+  let delayNextWorkDir = true
+  rt.cleanWorkDir = async (input) => {
+    if (delayNextWorkDir) {
+      delayNextWorkDir = false
+      privEnteredResolve()
+      await privGate
+    }
+    return origCleanWorkDir(input)
+  }
+  t.after(() => { rt.cleanWorkDir = origCleanWorkDir })
+
+  const slowPriv = rt.updateBot(writer.id, { private: true, workDir: projA, extraDirs: [] })
+  await privEntered
+  await rt.updateBot(writer.id, { extraDirs: [projB] })
+  releasePriv()
+  await assert.rejects(slowPriv, err => err?.code === 'bot/stale')
+  const afterPrivRace = (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
+  assert.equal(afterPrivRace.private, undefined, 'stale privacy write must not commit over newer extraDirs')
+  assert.deepEqual(afterPrivRace.extraDirs, [fs.realpathSync(projB)])
+
+  // 3) Coupled modelEffort group: slow old { model: 'deepseek/other', effort: 'medium' }
+  //    vs fast new { effort: 'high' } must reject stale write cleanly without model/effort mismatch.
+  const origResolveModel = rt.resolveModel
+  let releaseModel
+  const modelGate = new Promise(resolve => { releaseModel = resolve })
+  let modelEnteredResolve
+  const modelEntered = new Promise(resolve => { modelEnteredResolve = resolve })
+  rt.resolveModel = async (ref, scope) => {
+    if (ref === 'deepseek/other') {
+      modelEnteredResolve()
+      await modelGate
+    }
+    return origResolveModel(ref, scope)
+  }
+  t.after(() => { rt.resolveModel = origResolveModel })
+
+  const slowModel = rt.updateBot(writer.id, { model: 'deepseek/other', effort: 'medium' })
+  await modelEntered
+  await rt.updateBot(writer.id, { effort: 'high' })
+  releaseModel()
+  await assert.rejects(slowModel, err => err?.code === 'bot/stale')
+  const afterModelRace = (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
+  assert.equal(afterModelRace.model, 'deepseek/deepseek-v4-flash')
+  assert.equal(afterModelRace.effort, 'high')
+
+  // 4) Invalid color must NOT advance color write sequence or block an earlier valid color write,
+  //    and disjoint edits (instructions vs role) must both succeed without false bot/stale.
+  ctx.sessionTitle.rename = origRename
+  let releaseRenameColor
+  const renameColorGate = new Promise(resolve => { releaseRenameColor = resolve })
+  let renameColorEnteredResolve
+  const renameColorEntered = new Promise(resolve => { renameColorEnteredResolve = resolve })
+  ctx.sessionTitle.rename = async (session, title) => {
+    if (title === 'Writer2') {
+      renameColorEnteredResolve()
+      await renameColorGate
+    }
+    return origRename(session, title)
+  }
+  const slowColorAndInst = rt.updateBot(writer.id, { name: 'Writer2', color: 'violet', instructions: 'Keep terse' })
+  await renameColorEntered
+  await rt.updateBot(writer.id, { color: 'not-a-color', role: 'Editor' })
+  releaseRenameColor()
+  await slowColorAndInst
+  const afterDisjoint = (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
+  assert.equal(afterDisjoint.name, 'Writer2')
+  assert.equal(afterDisjoint.color, 'violet', 'invalid color no-op must not block valid concurrent color write')
+  assert.equal(afterDisjoint.instructions, 'Keep terse')
+  assert.equal(afterDisjoint.role, 'Editor', 'disjoint role edit must survive concurrent instructions/name/color edit')
 })
 
 test('update_bot guards against mixed blanket empty clears, omits no-op empty placeholders, and surfaces effort in list_bots and receipts', async (t) => {
@@ -3125,12 +3277,84 @@ test('update_bot guards against mixed blanket empty clears, omits no-op empty pl
   assert.equal((await current()).workDir, undefined)
 
   // When those clearable fields are already unset, no-op empty placeholders alongside instructions
-  // must not falsely report moving folders or clearing extra folders.
+  // must not falsely report moving folders or clearing extra folders, and blank name/color/model
+  // placeholders (including whitespace or blank extra_dirs entries) must preserve existing values.
   assert.equal(
-    await updateBot({ instructions: 'Stay concise', work_dir: '', extra_dirs: [], avatar: '', section: '' }),
+    await updateBot({
+      instructions: 'Stay concise',
+      name: '',
+      color: '   ',
+      model: '   ',
+      work_dir: '',
+      extra_dirs: [''],
+      avatar: '',
+      section: '',
+    }),
     'Updated Writer.',
   )
-  assert.equal((await current()).instructions, 'Stay concise')
+  const afterPlaceholders = await current()
+  assert.equal(afterPlaceholders.name, 'Writer')
+  assert.equal(afterPlaceholders.model, 'deepseek/deepseek-v4-flash')
+  assert.equal(afterPlaceholders.instructions, 'Stay concise')
+
+  // Standalone blank name/color/model and invalid color must fail explicitly with no fake receipt.
+  assert.match(await updateBot({ name: '' }), /^Could not update the Bot:.*name/i)
+  assert.match(await updateBot({ color: '' }), /^Could not update the Bot:.*color/i)
+  assert.match(await updateBot({ color: 'bogus-color' }), /^Could not update the Bot:.*color/i)
+  assert.match(await updateBot({ model: '   ' }), /^Could not update the Bot:.*model/i)
+  assert.equal((await current()).name, 'Writer')
+  assert.equal((await current()).model, 'deepseek/deepseek-v4-flash')
+})
+
+test('update_bot allows legitimate paired clears (model+effort:"" and work_dir+extra_dirs:[]) while still blocking blanket dumps', async (t) => {
+  const reasoning = {
+    ...TOOL_REASONING,
+    'deepseek/other': { reasoning: { efforts: [{ id: 'medium', name: 'Medium' }] } },
+  }
+  const { call, stop, sent } = start(undefined, { models: ['deepseek-v4-flash', 'other'], reasoning })
+  t.after(stop)
+  const chief = (await call('state', {})).value.mainBotId
+  const exec = { agent: { id: chief } }
+  const dir = tempAvatarDir(t)
+  const projA = join(dir, 'proj-a')
+  const projB = join(dir, 'proj-b')
+  const projC = join(rt.teamFolder(), 'proj-c')
+  mkdirSync(projA, { recursive: true })
+  mkdirSync(projB, { recursive: true })
+  mkdirSync(projC, { recursive: true })
+  t.after(() => rmSync(projC, { recursive: true, force: true }))
+
+  const writer = (await call('create-bot', {
+    name: 'Writer',
+    model: 'deepseek/deepseek-v4-flash',
+    effort: 'high',
+    workDir: projA,
+  })).value
+  await until(() => sent.some(entry => entry.sessionId === writer.id))
+  assert.equal((await call('update-bot', { id: writer.id, extraDirs: [projB] })).ok, true)
+
+  const updateBot = args => rt.teamTools.find(d => d.name === 'update_bot').execute({ bot: 'Writer', ...args }, exec)
+  const current = async () => (await call('state', {})).value.bots.find(bot => bot.id === writer.id)
+
+  // Blanket placeholder dump alongside model+effort:"" must still fail closed.
+  const dumpRefused = await updateBot({ model: 'deepseek/other', effort: '', work_dir: '', extra_dirs: [] })
+  assert.match(dumpRefused, /^Could not update the Bot:.*Nothing was changed\.$/)
+  assert.equal((await current()).model, 'deepseek/deepseek-v4-flash')
+  assert.equal((await current()).effort, 'high')
+  assert.equal((await current()).workDir, fs.realpathSync(projA))
+  assert.deepEqual((await current()).extraDirs, [fs.realpathSync(projB)])
+
+  // Legitimate paired clear: switch model while resetting thinking level to default.
+  const modelReply = await updateBot({ model: 'deepseek/other', effort: '' })
+  assert.match(modelReply, /Updated Writer\..*Thinking level returned to the model default\./)
+  assert.equal((await current()).model, 'deepseek/other')
+  assert.equal((await current()).effort, undefined)
+
+  // Legitimate paired clear: move working folder while clearing extra folders.
+  const moveReply = await updateBot({ work_dir: projC, extra_dirs: [] })
+  assert.match(moveReply, /Updated Writer\..*It now works in .*It has no extra folders now\./)
+  assert.equal((await current()).workDir, fs.realpathSync(projC))
+  assert.equal((await current()).extraDirs, undefined)
 })
 
 test('unchanged-revision live state polls carry updated permissions catalog when defaultPreset changes', async (t) => {

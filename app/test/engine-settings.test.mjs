@@ -33,6 +33,11 @@ const entryCode = `
     DefaultPermissionPresetItem,
   } from './ui/src/engine-settings.js'
   export {
+    engineCaches,
+    mergeEngineSettingsSnapshot,
+    useEngineSettingsState,
+  } from './ui/src/engine-settings/state.js'
+  export {
     publishDesktopAccountState,
     createDesktopAccountBridge,
   } from './ui/src/deepseek-account.js'
@@ -3068,4 +3073,119 @@ test('DefaultPermissionPresetItem keeps confirmed Full access across late initia
   assert.equal(serverPreset, 'danger-full-access')
   assert.equal(findAll(treeB, n => n.props?.className === 'dsb-engine-field-err').length, 0)
   assert.equal(findAll(treeB, n => n.type === 'button' && n.props?.['aria-label'] === 'Default permissions')[0]?.props?.['data-danger'], '')
+})
+
+test('useEngineSettingsState shared cache avoids cross-instance regression without starving sibling consumers and tracks writes per namespace', async () => {
+  const mkMultiSnap = ({ permPreset, permRev, webRev }) => ({
+    writable: true,
+    documentPath: '/tmp/config.yaml',
+    namespaces: [
+      {
+        ns: 'permission',
+        revision: permRev,
+        effective: { defaultPreset: permPreset },
+        base: { defaultPreset: 'workspace-write' },
+        user: permPreset !== 'workspace-write' ? { defaultPreset: permPreset } : {},
+        secrets: [],
+        schema: { type: 'object', dict: { defaultPreset: { type: 'string' } } },
+      },
+      {
+        ns: 'web',
+        revision: webRev,
+        effective: { enabled: true },
+        base: { enabled: false },
+        user: { enabled: true },
+        secrets: [],
+        schema: { type: 'object', dict: { enabled: { type: 'boolean' } } },
+      },
+    ],
+  })
+
+  // 1) Sibling A starts a slow load (rev 1) while Sibling B starts and finishes a newer load (rev 2).
+  //    When A's slow load resolves later: shared cache stays at rev 2, AND A syncs to rev 2 with loading=false.
+  let resolveSlowA
+  const slowA = new Promise((resolve) => { resolveSlowA = resolve })
+  let resolveSlowReset
+  const slowReset = new Promise((resolve) => { resolveSlowReset = resolve })
+  let listCalls = 0
+  const { mod } = loadMod(async (endpoint, payload) => {
+    if (endpoint === 'engine-settings-list') {
+      listCalls += 1
+      if (listCalls === 1) return slowA
+      if (listCalls === 2) return mkMultiSnap({ permPreset: 'danger-full-access', permRev: 2, webRev: 1 })
+      return slowReset
+    }
+    if (endpoint === 'engine-settings-mutate' && payload.ns === 'web') {
+      return {
+        ns: 'web',
+        revision: 2,
+        effective: { enabled: false },
+        base: { enabled: false },
+        user: {},
+        secrets: [],
+        schema: { type: 'object', dict: { enabled: { type: 'boolean' } } },
+      }
+    }
+    return {}
+  })
+
+  const statesA = []
+  const statesB = []
+  function ConsumerA() {
+    const st = mod.useEngineSettingsState({ active: true })
+    statesA.push(st)
+    return null
+  }
+  function ConsumerB() {
+    const st = mod.useEngineSettingsState({ active: true })
+    statesB.push(st)
+    return null
+  }
+
+  const hA = createHarness(ConsumerA, {})
+  const hB = createHarness(ConsumerB, {})
+  hA.render({})
+  hB.render({})
+  await new Promise(resolve => setTimeout(resolve, 15))
+  hA.render({})
+  hB.render({})
+
+  // B's newer load finished -> cache & both consumers should be at rev 2 (danger-full-access).
+  assert.equal(mod.engineCaches.settings?.namespaces?.find(n => n.ns === 'permission')?.revision, 2)
+  assert.equal(statesB.at(-1).loading, false)
+  assert.equal(statesB.at(-1).settingsData?.namespaces?.find(n => n.ns === 'permission')?.revision, 2)
+
+  // Now A's older slow load resolves with rev 1 (workspace-write).
+  resolveSlowA(mkMultiSnap({ permPreset: 'workspace-write', permRev: 1, webRev: 1 }))
+  await new Promise(resolve => setTimeout(resolve, 15))
+  hA.render({})
+  hB.render({})
+
+  assert.equal(
+    mod.engineCaches.settings?.namespaces?.find(n => n.ns === 'permission')?.revision,
+    2,
+    'older load from sibling A must never regress shared engineCaches.settings',
+  )
+  assert.equal(statesA.at(-1).loading, false, 'sibling A must finish loading without starving')
+  assert.equal(
+    statesA.at(-1).settingsData?.namespaces?.find(n => n.ns === 'permission')?.revision,
+    2,
+    'sibling A must reflect the newer shared cache revision',
+  )
+
+  // 2) Per-namespace write tracking: while a load is in-flight, writing `web` (rev 1 -> 2)
+  //    must protect `web` from regressing while STILL allowing a server-side revision reset on `permission` (2 -> 0).
+  const loadPromise = statesB.at(-1).load()
+  await statesB.at(-1).mutateField(
+    statesB.at(-1).settingsData.namespaces.find(n => n.ns === 'web'),
+    { op: 'set', path: ['enabled'], value: false },
+  )
+  resolveSlowReset(mkMultiSnap({ permPreset: 'workspace-write', permRev: 0, webRev: 1 }))
+  await loadPromise
+  hB.render({})
+
+  const permAfter = mod.engineCaches.settings.namespaces.find(n => n.ns === 'permission')
+  const webAfter = mod.engineCaches.settings.namespaces.find(n => n.ns === 'web')
+  assert.equal(webAfter.revision, 2, 'locally mutated namespace web must not regress to stale rev 1')
+  assert.equal(permAfter.revision, 0, 'unrelated namespace permission must accept legitimate server revision reset (2 -> 0)')
 })

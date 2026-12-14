@@ -151,14 +151,29 @@ function RiskConfirmDialog({ preset, busy, error, onConfirm, onCancel }) {
 export function ClassicPermissionMenu({ sessionId, permission, disabled, actions, onUpdated, openRef }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(264, 'left')
   const [confirmPreset, setConfirmPreset] = useState(null)
-  const [busy, setBusy] = useState(false)
+  const [busySession, setBusySession] = useState(null)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  const sessionIdRef = useRef(sessionId)
+  const reqGenRef = useRef(0)
+  sessionIdRef.current = sessionId
+  const busy = busySession === sessionId
   const options = permission?.options ?? []
   const current = permission?.current ?? permission?.defaultPreset ?? ''
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      reqGenRef.current += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    reqGenRef.current += 1
     setConfirmPreset(null)
     setError('')
+    setBusySession(null)
   }, [sessionId])
 
   useEffect(() => {
@@ -179,18 +194,23 @@ export function ClassicPermissionMenu({ sessionId, permission, disabled, actions
 
   const applyPreset = async (preset, fromConfirm = false) => {
     if (busy || disabled) return
-    setBusy(true)
+    const targetSessionId = sessionId
+    const reqGen = ++reqGenRef.current
+    const isCurrent = () => mountedRef.current && sessionIdRef.current === targetSessionId && reqGenRef.current === reqGen
+    setBusySession(targetSessionId)
     setError('')
     try {
-      const next = await actions.setSessionPermission?.(sessionId, preset)
+      const next = await actions.setSessionPermission?.(targetSessionId, preset)
+      if (!isCurrent()) return
       setConfirmPreset(null)
       if (next) onUpdated?.(next)
     } catch (failure) {
+      if (!isCurrent()) return
       const msg = failure?.message ?? t('Couldn’t update permission')
       if (fromConfirm) setError(msg)
       else actions?.reportError?.(failure, 'session-permission')
     } finally {
-      setBusy(false)
+      if (isCurrent()) setBusySession(null)
     }
   }
 
@@ -261,6 +281,21 @@ export function ClassicPermissionMenu({ sessionId, permission, disabled, actions
 
 export function ClassicPlanChip({ sessionId, plan, disabled, actions, onUpdated }) {
   const [busy, setBusy] = useState(false)
+  const mountedRef = useRef(true)
+  const sessionIdRef = useRef(sessionId)
+  const reqGenRef = useRef(0)
+  sessionIdRef.current = sessionId
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      reqGenRef.current += 1
+    }
+  }, [])
+  useEffect(() => {
+    reqGenRef.current += 1
+    setBusy(false)
+  }, [sessionId])
   const effectiveActive = plan ? (plan.pending ? !plan.active : plan.active) : false
   if (!plan || (!plan.active && !plan.pending)) return null
   const label = plan.pending
@@ -269,14 +304,17 @@ export function ClassicPlanChip({ sessionId, plan, disabled, actions, onUpdated 
 
   const exitPlan = async () => {
     if (disabled || busy) return
+    const targetSessionId = sessionId
+    const reqGen = ++reqGenRef.current
+    const isCurrent = () => mountedRef.current && sessionIdRef.current === targetSessionId && reqGenRef.current === reqGen
     setBusy(true)
     try {
-      const res = await actions?.runSessionCommand?.(sessionId, '/plan off')
-      if (res?.controls) onUpdated?.(res.controls)
+      const res = await actions?.runSessionCommand?.(targetSessionId, '/plan off')
+      if (isCurrent() && res?.controls) onUpdated?.(res.controls)
     } catch (error) {
-      actions?.reportError?.(error, 'plan-mode')
+      if (isCurrent()) actions?.reportError?.(error, 'plan-mode')
     } finally {
-      setBusy(false)
+      if (isCurrent()) setBusy(false)
     }
   }
 
@@ -396,6 +434,21 @@ export function ContextMeter({ pressure, breakdown, subtle = false, disabled = f
 
 export function ClassicControls({ sessionId, controls, roster, actions, disabled, onUpdated, openModelRef, openPermissionRef, onCompact }) {
   const [savingModel, setSavingModel] = useState(false)
+  const mountedRef = useRef(true)
+  const sessionIdRef = useRef(sessionId)
+  const modelReqGenRef = useRef(0)
+  sessionIdRef.current = sessionId
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      modelReqGenRef.current += 1
+    }
+  }, [])
+  useEffect(() => {
+    modelReqGenRef.current += 1
+    setSavingModel(false)
+  }, [sessionId])
   const modelRef = controls?.model?.ref ?? undefined
   const modelEffort = controls?.model?.effort ?? undefined
   const syntheticBot = useMemo(() => ({
@@ -420,14 +473,17 @@ export function ClassicControls({ sessionId, controls, roster, actions, disabled
 
   const pickModel = async (ref) => {
     if (disabled || savingModel || typeof actions?.selectSessionModel !== 'function') return
+    const targetSessionId = sessionId
+    const reqGen = ++modelReqGenRef.current
+    const isCurrent = () => mountedRef.current && sessionIdRef.current === targetSessionId && modelReqGenRef.current === reqGen
     setSavingModel(true)
     try {
-      const next = await actions.selectSessionModel(sessionId, ref)
-      if (next) onUpdated?.(next)
+      const next = await actions.selectSessionModel(targetSessionId, ref)
+      if (isCurrent() && next) onUpdated?.(next)
     } catch (error) {
-      actions?.reportError?.(error, 'session-model')
+      if (isCurrent()) actions?.reportError?.(error, 'session-model')
     } finally {
-      setSavingModel(false)
+      if (isCurrent()) setSavingModel(false)
     }
   }
 
@@ -435,12 +491,13 @@ export function ClassicControls({ sessionId, controls, roster, actions, disabled
   // passing `undefined` when the user resets to Default (encoded on the wire as `effort: null`).
   const pickEffort = async (effort) => {
     if (disabled || typeof actions?.selectSessionModel !== 'function') return false
+    const targetSessionId = sessionId
     try {
-      const next = await actions.selectSessionModel(sessionId, modelRef, effort ?? null)
-      if (next) onUpdated?.(next)
+      const next = await actions.selectSessionModel(targetSessionId, modelRef, effort ?? null)
+      if (mountedRef.current && sessionIdRef.current === targetSessionId && next) onUpdated?.(next)
       return true
     } catch (error) {
-      actions?.reportError?.(error, 'session-model')
+      if (mountedRef.current && sessionIdRef.current === targetSessionId) actions?.reportError?.(error, 'session-model')
       return false
     }
   }

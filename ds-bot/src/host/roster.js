@@ -888,19 +888,24 @@ export function install(rt) {
     })
   }
 
-  // Per-Bot monotonic write sequence: older async updateBot calls that resolve after
-  // a newer committed write on the same field never overwrite newer state, without
-  // blocking urgent updates (such as making a Bot private) behind slow probes.
+  // Per-Bot monotonic write sequence across coupled invariant groups and scalar fields:
+  // older async updateBot calls whose touched group/field was superseded by a newer
+  // committed write reject atomically with `bot/stale` BEFORE applying permission or
+  // profile mutations, while disjoint updates and urgent privacy tightening never block.
   let botWriteCounter = 0
   const botFieldCommitted = new Map()
   const fieldCommitted = (id, key) => botFieldCommitted.get(id)?.get(key) ?? 0
-  const claimField = (id, key, seq) => {
-    if (fieldCommitted(id, key) > seq) return false
+  const recordCommitted = (id, keys, seq) => {
     let map = botFieldCommitted.get(id)
     if (map === undefined) { map = new Map(); botFieldCommitted.set(id, map) }
-    map.set(key, seq)
-    return true
+    for (const key of keys) {
+      if ((map.get(key) ?? 0) < seq) map.set(key, seq)
+    }
   }
+  const staleBotError = () => Object.assign(
+    new Error('Bot settings changed while saving. Try again.'),
+    { code: 'bot/stale' },
+  )
 
   async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
     const writeSeq = ++botWriteCounter
@@ -1008,15 +1013,37 @@ export function install(rt) {
       if (problem !== undefined) throw new Error(problem)
     }
     checkName()
+    const colorValid = patch.color === null || (patch.color !== undefined && isColor(currentColor(patch.color)))
+    const touchedKeys = []
+    if (nextName !== undefined) touchedKeys.push('name')
+    if (patch.role !== undefined) touchedKeys.push('role')
+    if (patch.instructions !== undefined) touchedKeys.push('instructions')
+    if (colorValid) touchedKeys.push('color')
+    if (patch.avatar !== undefined) touchedKeys.push('avatar')
+    if (patch.model !== undefined || patch.effort !== undefined || presetId !== undefined) touchedKeys.push('modelEffort')
+    if (browserGrants !== undefined) touchedKeys.push('browserGrants')
+    if (moving || extraDirs !== undefined || flag !== undefined) touchedKeys.push('privacyFolders')
+    if (patch.section !== undefined || patch.sectionId !== undefined) touchedKeys.push('section')
+    if (codeModePick !== undefined) touchedKeys.push('codeMode')
+    if (patch.permission !== undefined) touchedKeys.push('permission')
+    const assertFresh = () => {
+      if (touchedKeys.some(key => fieldCommitted(id, key) > writeSeq)) throw staleBotError()
+    }
     let renamedSession
     let permission
     let permissionRestarts
     try {
+      if (liveBot(id) !== bot) throw new Error('Unknown Bot')
+      checkAccess()
+      assertFresh()
       if (nextName !== undefined) {
         const agent = await rt.resolveAgent(rt.chatOf(id))
         await ctx.sessionTitle.rename(agent.session, nextName)
         renamedSession = agent.session
       }
+      if (liveBot(id) !== bot) throw new Error('Unknown Bot')
+      checkAccess()
+      assertFresh()
       permission = patch.permission === undefined ? undefined : await rt.prepareBotPermission(bot, patch.permission)
       do {
         if (permission !== undefined) await permission.refresh()
@@ -1028,6 +1055,7 @@ export function install(rt) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
         verifyPrivacy?.()
+        assertFresh()
         permissionRestarts = permission?.apply()
       } while (permission !== undefined && permissionRestarts === undefined)
     } catch (error) {
@@ -1042,32 +1070,26 @@ export function install(rt) {
     } finally {
       permission?.dispose()
     }
-    const applyName = nextName !== undefined && claimField(id, 'name', writeSeq)
-    if (applyName) {
+    recordCommitted(id, touchedKeys, writeSeq)
+    if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]
       bot.name = nextName
-    } else if (renamedSession !== undefined && liveBot(id)) {
-      try {
-        await ctx.sessionTitle.rename(renamedSession, bot.name)
-      } catch (restoreError) {
-        rt.warn('ds-bot: title for %s not restored: %s', bot.name, restoreError)
-      }
     }
     const roleBefore = bot.role
     const instructionsBefore = bot.instructions
-    if (patch.role !== undefined && claimField(id, 'role', writeSeq)) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
-    if (patch.instructions !== undefined && claimField(id, 'instructions', writeSeq)) bot.instructions = String(patch.instructions).trim()
+    if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
+    if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     let modelChanged = false
     let appliedEngineChanged = false
-    if (patch.color !== undefined && claimField(id, 'color', writeSeq)) {
+    if (colorValid) {
       if (patch.color === null) delete bot.color
-      else if (isColor(currentColor(patch.color))) bot.color = currentColor(patch.color)
+      else bot.color = currentColor(patch.color)
     }
-    if (patch.avatar !== undefined && claimField(id, 'avatar', writeSeq)) {
+    if (patch.avatar !== undefined) {
       if (avatar) bot.avatar = avatar
       else delete bot.avatar
     }
-    if (patch.model !== undefined && claimField(id, 'model', writeSeq)) {
+    if (patch.model !== undefined) {
       // A failure that blocked the Bot was its old model's (turns.js).
       if ((modelRef ?? undefined) !== bot.model) delete bot.blocked
       if (modelRef === null) delete bot.model
@@ -1075,20 +1097,20 @@ export function install(rt) {
       modelChanged = true
       appliedEngineChanged = engineChanged
     }
-    if (patch.effort !== undefined && fieldCommitted(id, 'model') <= writeSeq && claimField(id, 'effort', writeSeq)) {
+    if (patch.effort !== undefined) {
       if (effortId === null) delete bot.effort
       else bot.effort = effortId
       modelChanged = true
     }
-    if (browserGrants !== undefined && claimField(id, 'browserGrants', writeSeq)) {
+    if (browserGrants !== undefined) {
       if (browserGrants === null) delete bot.browserGrants
       else bot.browserGrants = browserGrants
     }
-    if (flag !== undefined && claimField(id, 'private', writeSeq)) {
+    if (flag !== undefined) {
       if (flag === true) bot.private = true
       else if (flag === false) delete bot.private
     }
-    const presetApplied = presetId !== undefined && claimField(id, 'agentPreset', writeSeq)
+    const presetApplied = presetId !== undefined
     if (presetApplied) {
       if (presetId === null) {
         delete bot.agentPreset
@@ -1105,7 +1127,7 @@ export function install(rt) {
         delete bot.agentPresetDefaultPending
       }
     }
-    if ((patch.section !== undefined || patch.sectionId !== undefined) && claimField(id, 'section', writeSeq)) {
+    if (patch.section !== undefined || patch.sectionId !== undefined) {
       const prevSec = bot.sectionId ?? null
       const nextSecId = id === state.mainBotIds[0] ? null : resolveSectionInput({ section: patch.section, sectionId: patch.sectionId })
       const nextSec = nextSecId ?? null
@@ -1113,22 +1135,21 @@ export function install(rt) {
       else bot.sectionId = nextSec
       if (prevSec !== nextSec && bot.pinned === true) placePinnedInSection(bot, nextSec)
     }
-    const applyMove = moving && claimField(id, 'workDir', writeSeq)
-    const moved = applyMove && workDir !== bot.workDir
-    if (applyMove) {
+    const moved = moving && workDir !== bot.workDir
+    if (moving) {
       if (workDir === undefined) delete bot.workDir
       else bot.workDir = workDir
     }
     // A Session keeps its folder, so new extra folders hold from the Bot's next step on.
-    if (extraDirs !== undefined && claimField(id, 'extraDirs', writeSeq)) {
+    if (extraDirs !== undefined) {
       if (extraDirs.length === 0) delete bot.extraDirs
       else bot.extraDirs = extraDirs
     }
-    if (codeModePick !== undefined && claimField(id, 'codeMode', writeSeq)) {
+    if (codeModePick !== undefined) {
       if (codeModePick === null) delete bot.codeMode
       else bot.codeMode = codeModePick
     }
-    const renamedRooms = !applyName ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
+    const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
     for (const room of renamedRooms) await retitleRoom(room)

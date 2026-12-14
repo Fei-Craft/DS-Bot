@@ -24,7 +24,7 @@ import { absoluteLinks } from './links.js'
 import { splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
-import { splitRef, unquote } from './text.js'
+import { currentColor, isColor, splitRef, unquote } from './text.js'
 import { foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
@@ -1485,6 +1485,7 @@ export function install(rt) {
       if (badRole) return `Could not update the Bot: ${badRole} Nothing was changed.`
       const isBlankString = value => typeof value === 'string' && value.trim() === ''
       const hasNonEmptyString = value => typeof value === 'string' && value.trim() !== ''
+      const hasNonEmptyExtraDirs = Array.isArray(args.extra_dirs) && args.extra_dirs.some(entry => hasNonEmptyString(entry))
       const hasNonEmptyEdit = hasNonEmptyString(args.name)
         || hasNonEmptyString(args.role)
         || hasNonEmptyString(args.instructions)
@@ -1494,37 +1495,59 @@ export function install(rt) {
         || hasNonEmptyString(args.avatar)
         || hasNonEmptyString(args.work_dir)
         || hasNonEmptyString(args.section)
-        || (Array.isArray(args.extra_dirs) && args.extra_dirs.length > 0)
+        || hasNonEmptyExtraDirs
+      const emptyName = isBlankString(args.name)
       const emptyRole = isBlankString(args.role)
       const emptyInstructions = isBlankString(args.instructions)
+      const emptyColor = isBlankString(args.color)
+      const emptyModel = isBlankString(args.model)
       const emptyAvatar = args.avatar === null || isBlankString(args.avatar)
       const emptyEffort = args.effort === null || isBlankString(args.effort)
       const emptyWorkDir = isBlankString(args.work_dir)
-      const emptyExtraDirs = Array.isArray(args.extra_dirs) && args.extra_dirs.length === 0
+      const emptyExtraDirs = Array.isArray(args.extra_dirs) && !hasNonEmptyExtraDirs
       const emptySection = isBlankString(args.section)
+      if (!hasNonEmptyEdit) {
+        if (emptyName) return 'Could not update the Bot: name cannot be empty. Nothing was changed.'
+        if (emptyColor) return 'Could not update the Bot: color cannot be empty. Nothing was changed.'
+        if (emptyModel) return 'Could not update the Bot: model cannot be empty. Nothing was changed.'
+      }
+      const trimmedColor = hasNonEmptyString(args.color) ? args.color.trim() : undefined
+      if (trimmedColor !== undefined && !isColor(currentColor(trimmedColor))) {
+        return `Could not update the Bot: color must be one of ${[...COLORS, ...EXTRA_COLORS].join(', ')} or a #rrggbb hex color. Nothing was changed.`
+      }
+      // Allow intentional paired clears (switching model + resetting effort, or moving work_dir + clearing extra_dirs)
+      // when no unrelated blank placeholder fields are sent alongside them.
+      const pairedEffortClear = emptyEffort && hasNonEmptyString(args.model)
+      const pairedExtraDirsClear = emptyExtraDirs && hasNonEmptyString(args.work_dir)
+      const hasUnpairedBlank = emptyName || emptyRole || emptyInstructions || emptyColor || emptyModel || emptyAvatar
+        || emptyWorkDir || emptySection || (emptyEffort && !pairedEffortClear) || (emptyExtraDirs && !pairedExtraDirsClear)
+      const allowPairedEffort = pairedEffortClear && !hasUnpairedBlank
+      const allowPairedExtraDirs = pairedExtraDirsClear && !hasUnpairedBlank
       if (hasNonEmptyEdit) {
         const wouldClear = [
           emptyRole && bot.role ? 'role' : '',
           emptyInstructions && bot.instructions ? 'instructions' : '',
           emptyAvatar && bot.avatar?.image ? 'avatar' : '',
-          emptyEffort && bot.effort !== undefined ? 'effort' : '',
+          emptyEffort && !allowPairedEffort && bot.effort !== undefined ? 'effort' : '',
           emptyWorkDir && bot.workDir !== undefined ? 'work_dir' : '',
-          emptyExtraDirs && (bot.extraDirs?.length ?? 0) > 0 ? 'extra_dirs' : '',
+          emptyExtraDirs && !allowPairedExtraDirs && (bot.extraDirs?.length ?? 0) > 0 ? 'extra_dirs' : '',
           emptySection && bot.sectionId !== undefined ? 'section' : '',
         ].filter(Boolean)
         if (wouldClear.length > 0) {
           return `Could not update the Bot: empty values for ${wouldClear.join(', ')} would clear existing settings alongside other edits. Omit unchanged fields, or clear them in a separate update_bot call. Nothing was changed.`
         }
       }
+      const nameInput = hasNonEmptyEdit && emptyName ? undefined : args.name
       const roleInput = hasNonEmptyEdit && emptyRole && !bot.role ? undefined : args.role
       const instructionsInput = hasNonEmptyEdit && emptyInstructions && !bot.instructions ? undefined : args.instructions
+      const colorInput = hasNonEmptyEdit && emptyColor ? undefined : trimmedColor
+      const modelInput = hasNonEmptyString(args.model) ? args.model.trim() : undefined
       const avatarInput = hasNonEmptyEdit && emptyAvatar && !bot.avatar?.image ? undefined : args.avatar
-      const effortInput = hasNonEmptyEdit && emptyEffort && bot.effort === undefined ? undefined : args.effort
+      const effortInput = hasNonEmptyEdit && emptyEffort && !allowPairedEffort && bot.effort === undefined ? undefined : args.effort
       const workDirInput = hasNonEmptyEdit && emptyWorkDir && bot.workDir === undefined ? undefined : args.work_dir
-      const extraDirsInput = hasNonEmptyEdit && emptyExtraDirs && (bot.extraDirs?.length ?? 0) === 0 ? undefined : args.extra_dirs
+      const extraDirsInput = hasNonEmptyEdit && emptyExtraDirs && !allowPairedExtraDirs && (bot.extraDirs?.length ?? 0) === 0 ? undefined : args.extra_dirs
       const sectionInput = hasNonEmptyEdit && emptySection && bot.sectionId === undefined ? undefined : args.section
       try {
-        const { name: newName, color, model } = args
         const effortBefore = bot.effort
         let image
         if (avatarInput !== undefined) {
@@ -1537,7 +1560,7 @@ export function install(rt) {
         const extraDirs = extraDirsInput === undefined ? undefined : await rt.cleanExtraDirs(extraDirsInput)
         if (extraDirs !== undefined) await rt.approveExtraDirs(exec, { paths: extraDirs, before: bot.extraDirs, botId: bot.id, extra: true, who: { en: bot.name, zh: ` ${bot.name} ` } })
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
-        const next = await rt.updateBot(bot.id, { name: newName, role: roleInput, instructions: instructionsInput, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effortInput === undefined ? {} : { effort: effortInput }), ...(sectionInput === undefined ? {} : { section: sectionInput }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
+        const next = await rt.updateBot(bot.id, { name: nameInput, role: roleInput, instructions: instructionsInput, color: colorInput, ...(avatar !== undefined ? { avatar } : {}), ...(modelInput !== undefined ? { model: modelInput } : {}), ...(effortInput === undefined ? {} : { effort: effortInput }), ...(sectionInput === undefined ? {} : { section: sectionInput }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
         const effortNote = effortInput !== undefined && next.effort !== effortBefore
           ? (next.effort ? ` Thinking level is now ${next.effort}.` : ' Thinking level returned to the model default.')
           : ''

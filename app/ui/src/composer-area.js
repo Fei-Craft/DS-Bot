@@ -870,6 +870,7 @@ export const Composer = memo(function Composer({
   // Classic sessions never wakes their Agent on Host.
   const classicControlsSeqRef = useRef(0)
   const applyClassicControls = useCallback((value) => {
+    if (value?.sessionId && sessionIdRef.current && value.sessionId !== sessionIdRef.current) return
     classicControlsSeqRef.current += 1
     setClassicControls(value)
   }, [setClassicControls])
@@ -3165,8 +3166,11 @@ export const ComposerArea = memo(function ComposerArea({
   const hasSharedSessionControls = typeof onExternalSessionControlsChange === 'function'
   const [localSessionControls, setLocalSessionControls] = useState(null)
   const localControlsSeqRef = useRef(0)
+  const composerSessionRef = useRef(composerSessionId)
+  composerSessionRef.current = composerSessionId
   const sessionControls = hasSharedSessionControls ? externalSessionControls : localSessionControls
   const applyLocalSessionControls = useCallback((value) => {
+    if (value?.sessionId && composerSessionRef.current && value.sessionId !== composerSessionRef.current) return
     localControlsSeqRef.current += 1
     setLocalSessionControls(value)
   }, [])
