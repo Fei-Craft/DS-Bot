@@ -56047,6 +56047,8 @@ var MAX_PANELS = 8;
 var MAX_STEPS = 12;
 var SUMMARY_PART = 40;
 var SUMMARY_COUNT = 8;
+var SUMMARY_TABLE = 200;
+var SUMMARY_TABLE_ROWS = 3;
 var TRUSTED_IMAGE = /^https:\/\/[^\s]+$/i;
 var isTrustedImage = (value) => typeof value === "string" && TRUSTED_IMAGE.test(value);
 var WORKSPACE_IMAGE = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._\/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
@@ -57442,9 +57444,35 @@ function resolve(value, lookup, fallback = void 0) {
   return result.error === void 0 ? result.value : fallback;
 }
 var asText = (value) => value === void 0 || value === null ? "" : show(value);
-function clip2(text) {
+var cutToUnits = (text, limit) => {
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, Math.max(0, limit));
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+};
+function clip2(text, limit = SUMMARY_PART) {
   const flat = String(text).replace(/\s+/g, " ").trim();
-  return flat.length <= SUMMARY_PART ? flat : flat.slice(0, SUMMARY_PART);
+  return cutToUnits(flat, limit);
+}
+var fitText = (text, limit) => {
+  if (limit <= 0) return "";
+  const cut = cutToUnits(text, limit - 1);
+  return cut === text ? text : `${cut.trimEnd()}…`;
+};
+function tableSummary(node, value) {
+  const columns2 = (Array.isArray(node.columns) ? node.columns : []).map((column) => column?.label ?? column?.key ?? "").filter(Boolean);
+  const rows2 = (Array.isArray(node.rows) ? node.rows : []).filter((row) => Array.isArray(row));
+  if (rows2.length === 0) return `table: ${fitText(columns2.join("/"), SUMMARY_TABLE - "table: ".length)}`;
+  const shown = rows2.slice(0, SUMMARY_TABLE_ROWS);
+  const hidden = rows2.length - shown.length;
+  const marker = hidden > 0 ? ` … +${hidden} ${hidden === 1 ? "row" : "rows"}` : "";
+  const budget = SUMMARY_TABLE - "table: ".length - " | ".length - marker.length - (shown.length - 1) * 2 - 1;
+  const rowBudget = Math.max(8, Math.floor(budget / shown.length));
+  const body = shown.map((row) => fitText(row.map(value).join("/"), rowBudget)).join("; ");
+  const room2 = SUMMARY_TABLE - "table: ".length - " | ".length - body.length - marker.length;
+  const joined = columns2.join("/");
+  const head = joined.length <= room2 ? joined : "";
+  const text = head === "" ? `table: ${body}${marker}` : `table: ${head} | ${body}${marker}`;
+  return text.length <= SUMMARY_TABLE ? text : fitText(text, SUMMARY_TABLE);
 }
 var choiceLabel = (node, value) => (Array.isArray(node.options) ? node.options : []).find((option) => choiceValue(option) === value)?.label ?? asText(value);
 function richSelectionSummary(node, value) {
@@ -57481,7 +57509,7 @@ function componentSummary(node, lookup) {
     case "metric":
       return `metric: ${node.label}=${value(node.value)}`;
     case "table":
-      return `table: ${(Array.isArray(node.columns) ? node.columns : []).map((column) => column?.label ?? column?.key ?? "").filter(Boolean).join("/")}`;
+      return tableSummary(node, value);
     case "chart": {
       if (node.kind === "scatter") return `scatter: ${node.caption || node.id}=${inputText(node, inputDefault(node))}`;
       const series = Array.isArray(node.series) ? node.series[0] : void 0;
@@ -57528,7 +57556,7 @@ function viewSummary(view) {
   const visit = (node) => {
     if (parts.length >= SUMMARY_COUNT || !isRecord(node)) return;
     const line = componentSummary(node, lookup);
-    if (line !== void 0) parts.push(clip2(line));
+    if (line !== void 0) parts.push(clip2(line, node.type === "table" ? SUMMARY_TABLE : SUMMARY_PART));
     if (parts.length >= SUMMARY_COUNT || !isContainerNode(node) || !Array.isArray(node.children)) return;
     for (const child of node.children) visit(child);
   };

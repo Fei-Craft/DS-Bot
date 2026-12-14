@@ -71,9 +71,85 @@ test('the IM formatter is not limited to eight compact forty-character component
   assert.doesNotMatch(text, /omitted/)
 })
 
-test('the compact archive formatter stays compact and unchanged in shape', () => {
+test('the compact archive formatter keeps its shape, and a table now carries its rows (#3717)', () => {
   const compact = deepView.viewCardText({ title: 'Release board', view: table })
-  assert.equal(compact, '[View card] Release board\ntable: Service/Status/Count')
+  // This used to stop at the column names, which is exactly the data loss #3717 reports: the row
+  // is what the fallback text exists for, so the assertion moves with the fix.
+  assert.equal(compact, '[View card] Release board\ntable: Service/Status/Count | api/Live/3; worker/Deploying/2')
+  // Every other component keeps the compact one-line shape.
+  assert.equal(
+    deepView.viewCardText({ title: 'Meter', view: { type: 'metric', label: '进度', value: '70%' } }),
+    '[View card] Meter\nmetric: 进度=70%',
+  )
+})
+
+// The fallback summary of a table used to print only the column names, so every row disappeared
+// from the card text an IM reader sees (#3717).
+test('the fallback summary of a table carries its rows, not only the column names (#3717)', () => {
+  const summary = deepView.viewSummary(table)
+  assert.match(summary, /table: Service\/Status\/Count/)
+  assert.match(summary, /api\/Live\/3/)
+  assert.match(summary, /worker\/Deploying\/2/)
+})
+
+test('a long table keeps three rows and says how many it hid (#3717)', () => {
+  const rows = Array.from({ length: 5 }, (_, index) => [`s${index}`, 'Live', index])
+  const summary = deepView.viewSummary({ type: 'table', columns: table.columns, rows })
+  assert.match(summary, /s0\/Live\/0/)
+  assert.match(summary, /s2\/Live\/2/)
+  assert.doesNotMatch(summary, /s3\/Live\/3/)
+  assert.match(summary, /… \+2 rows/)
+})
+
+test('one hidden row is counted in the singular (#3717)', () => {
+  const rows = Array.from({ length: 4 }, (_, index) => [`s${index}`, 'Live', index])
+  const summary = deepView.viewSummary({ type: 'table', columns: table.columns, rows })
+  assert.match(summary, /… \+1 row/)
+  assert.doesNotMatch(summary, /\+1 rows/)
+})
+
+test('a table with no rows keeps the summary it always had (#3717)', () => {
+  const summary = deepView.viewSummary({ type: 'table', columns: table.columns, rows: [] })
+  assert.equal(summary, 'table: Service/Status/Count')
+  assert.doesNotMatch(summary, /rows/)
+})
+
+test('a table with very many columns stays inside its budget (#3717)', () => {
+  const columns = Array.from({ length: 20 }, (_, index) => ({ key: `c${index}`, label: `Column ${index}` }))
+  const rows = Array.from({ length: 3 }, (_, row) => columns.map((_, column) => `v${row}${column}`))
+  const summary = deepView.viewSummary({ type: 'table', columns, rows })
+  assert.ok(summary.length <= 200, `the table summary stays within its budget (${summary.length})`)
+  assert.match(summary, /^table: /)
+  // A cut header like `Co…` is a placeholder: the rows use the room instead.
+  assert.doesNotMatch(summary, /Column|Co…/)
+})
+
+test('a table with no column names keeps its rows and no dangling separator (#3717)', () => {
+  const summary = deepView.viewSummary({ type: 'table', columns: [], rows: [['x', 'y'], ['z', 'w']] })
+  assert.equal(summary, 'table: x/y; z/w')
+  assert.doesNotMatch(summary, /\|/)
+})
+
+// A cut that lands inside a surrogate pair leaves half a character, and a lone surrogate is not a
+// legal JSON string — the same rule fold.js and quoted-text-fence.js follow (#3717).
+const wellFormed = text => (typeof text.isWellFormed === 'function'
+  ? text.isWellFormed()
+  : !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(text))
+
+test('a cut never splits an emoji in half (#3717)', () => {
+  // The leading character shifts the pair boundaries so a UTF-16 slice lands on a high surrogate.
+  const summary = deepView.viewSummary({ type: 'table', columns: table.columns, rows: [['a' + '😀'.repeat(120), '1'], ['b', '2']] })
+  assert.ok(wellFormed(summary), `the summary keeps whole characters: ${JSON.stringify(summary.slice(0, 40))}`)
+  assert.match(summary, /…/)
+})
+
+test('a cut keeps Chinese text whole and inside the budget (#3717)', () => {
+  const rows = Array.from({ length: 3 }, () => ['中文'.repeat(40), '1'])
+  const summary = deepView.viewSummary({ type: 'table', columns: table.columns, rows })
+  assert.ok(wellFormed(summary), 'the summary keeps whole characters')
+  assert.match(summary, /中文中文/)
+  assert.ok(summary.length <= 200, `the table summary stays within its budget (${summary.length})`)
+  assert.match(summary, /…/)
 })
 
 test('small budgets never discard fitting text or overflow head length, and non-finite budgets normalize', () => {

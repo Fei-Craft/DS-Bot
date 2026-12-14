@@ -48,6 +48,10 @@ const MAX_PANELS = 8
 const MAX_STEPS = 12
 const SUMMARY_PART = 40
 const SUMMARY_COUNT = 8
+// A table's fallback summary carries data, not just column names, so it gets its own budget
+// instead of the 40 characters every other component gets (#3717).
+const SUMMARY_TABLE = 200
+const SUMMARY_TABLE_ROWS = 3
 
 // Images come from https URLs or a relative workspace image path.
 const TRUSTED_IMAGE = /^https:\/\/[^\s]+$/i
@@ -1505,9 +1509,47 @@ export function resolve(value, lookup, fallback = undefined) {
 
 export const asText = value => (value === undefined || value === null ? '' : show(value))
 
-function clip(text) {
+// Cut to a UTF-16 budget without ever ending inside a surrogate pair: a slice that lands on a high
+// surrogate leaves half a character, and a lone surrogate is not a legal JSON string (#3717). Same
+// rule as fold.js and quoted-text-fence.js: step back one unit.
+const cutToUnits = (text, limit) => {
+  if (text.length <= limit) return text
+  const cut = text.slice(0, Math.max(0, limit))
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+
+function clip(text, limit = SUMMARY_PART) {
   const flat = String(text).replace(/\s+/g, ' ').trim()
-  return flat.length <= SUMMARY_PART ? flat : flat.slice(0, SUMMARY_PART)
+  return cutToUnits(flat, limit)
+}
+
+// Cut to a budget with a visible ellipsis. An empty budget contributes nothing.
+const fitText = (text, limit) => {
+  if (limit <= 0) return ''
+  const cut = cutToUnits(text, limit - 1)
+  return cut === text ? text : `${cut.trimEnd()}…`
+}
+
+// The rows take the budget first and the column names are cut when they would crowd the rows out:
+// a row of data is what the fallback exists for, and a table without column names is still readable.
+function tableSummary(node, value) {
+  const columns = (Array.isArray(node.columns) ? node.columns : []).map(column => column?.label ?? column?.key ?? '').filter(Boolean)
+  const rows = (Array.isArray(node.rows) ? node.rows : []).filter(row => Array.isArray(row))
+  if (rows.length === 0) return `table: ${fitText(columns.join('/'), SUMMARY_TABLE - 'table: '.length)}`
+  const shown = rows.slice(0, SUMMARY_TABLE_ROWS)
+  const hidden = rows.length - shown.length
+  const marker = hidden > 0 ? ` … +${hidden} ${hidden === 1 ? 'row' : 'rows'}` : ''
+  const budget = SUMMARY_TABLE - 'table: '.length - ' | '.length - marker.length - (shown.length - 1) * 2 - 1
+  const rowBudget = Math.max(8, Math.floor(budget / shown.length))
+  const body = shown.map(row => fitText(row.map(value).join('/'), rowBudget)).join('; ')
+  const room = SUMMARY_TABLE - 'table: '.length - ' | '.length - body.length - marker.length
+  // Either the whole header is named or it is dropped: a cut like `Co…` is a placeholder that takes
+  // space without telling the reader anything, and the rows can use it instead.
+  const joined = columns.join('/')
+  const head = joined.length <= room ? joined : ''
+  const text = head === '' ? `table: ${body}${marker}` : `table: ${head} | ${body}${marker}`
+  // Defensive: head and body are sized to fit, so this only fires if the budget arithmetic drifts.
+  return text.length <= SUMMARY_TABLE ? text : fitText(text, SUMMARY_TABLE)
 }
 
 const choiceLabel = (node, value) => (Array.isArray(node.options) ? node.options : []).find(option => choiceValue(option) === value)?.label ?? asText(value)
@@ -1544,7 +1586,7 @@ function componentSummary(node, lookup) {
     case 'callout': return `callout: ${value(node.text)}`
     case 'badge': return `badge: ${value(node.text)}`
     case 'metric': return `metric: ${node.label}=${value(node.value)}`
-    case 'table': return `table: ${(Array.isArray(node.columns) ? node.columns : []).map(column => column?.label ?? column?.key ?? '').filter(Boolean).join('/')}`
+    case 'table': return tableSummary(node, value)
     case 'chart': {
       if (node.kind === 'scatter') return `scatter: ${node.caption || node.id}=${inputText(node, inputDefault(node))}`
       const series = Array.isArray(node.series) ? node.series[0] : undefined
@@ -1574,7 +1616,7 @@ export function viewSummary(view) {
   const visit = (node) => {
     if (parts.length >= SUMMARY_COUNT || !isRecord(node)) return
     const line = componentSummary(node, lookup)
-    if (line !== undefined) parts.push(clip(line))
+    if (line !== undefined) parts.push(clip(line, node.type === 'table' ? SUMMARY_TABLE : SUMMARY_PART))
     if (parts.length >= SUMMARY_COUNT || !isContainerNode(node) || !Array.isArray(node.children)) return
     for (const child of node.children) visit(child)
   }
