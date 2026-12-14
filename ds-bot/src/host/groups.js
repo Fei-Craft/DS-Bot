@@ -4382,6 +4382,9 @@ export function install(rt) {
           meta: {
             kind: CALL_WORK_KIND,
             roomId: room.id,
+            // An overlapping sibling admitted before the caller's receipt is
+            // delivered still belongs to the original batch.
+            ...(parentWork.lastConsumedSeq > 0 ? { callerConsumedSeq: parentWork.lastConsumedSeq } : {}),
             ...(follows ? { follows } : {}),
           },
         })
@@ -4795,25 +4798,34 @@ export function install(rt) {
   }
 
   // A failed delegate has no successful line to record in apiMeta. Only surface
-  // a whole, unconsumed batch: a later failed child must not reopen a synthesis
-  // that already consumed a result, and a stop or [PASS] is not a failure.
+  // a whole failed batch: a stop or [PASS] is not a failure.
   const failureWake = (handle, work) => {
     if (work.originKind !== 'group' || (!isCallerWork(work) && !isCallWork(work))
       || work.visibility !== 'room' || work.privacyScoped || isPrivateBot(rt.botOf(work.botId))) return undefined
     const room = rt.roomOf(work.roomId)
     if (!room || room.goal?.status === 'active' || room.goal?.status === 'paused') return undefined
-    const unread = unreadChildResultsOf(work.workId)
+    // A resumed room_call can delegate again under the same workId. Archived
+    // results (e.g. suppressed stops) also have readAt but were never consumed.
+    const results = handle.listInbox(work.workId, { includeNotes: false, limit: Infinity })
+      .filter(row => row.kind === 'result')
+    const unread = results.filter(row => row.readAt == null)
     if (!unread.length || unread.some(row => row.payload?.outcome !== 'failed' || row.payload.visibleScope !== 'room')) return undefined
-    const calls = handle.listCalls({ parentWorkId: work.workId, limit: Infinity })
     const ids = new Set(unread.map(row => row.callId))
+    const previous = results.filter(row => row.readAt != null && !row.archived && row.callId && !ids.has(row.callId))
+    const consumed = new Set(previous.map(row => row.callId))
+    const throughSeq = previous.at(-1)?.seq ?? 0
+    const calls = handle.listCalls({ parentWorkId: work.workId, limit: Infinity })
+      .filter(call => !consumed.has(call.callId))
     if (calls.length !== ids.size || calls.some(call => !ids.has(call.callId) || call.status !== 'failed'
+      || (call.meta?.callerConsumedSeq ?? 0) < throughSeq
       || call.meta?.kind !== CALL_WORK_KIND || call.roomId !== room.id || call.callerBotId !== work.botId
       || !room.members.includes(call.calleeBotId) || isPrivateBot(rt.botOf(call.calleeBotId)))) return undefined
-    // Neither a failed delivery nor a parent unwound without its own error
-    // means that the member's model failed.
-    if (calls.some(call => !call.error || ['SESSION', 'SESSION_RESET', 'room/delivery-failed'].includes(call.error.code))) return undefined
+    // Infrastructure failures and errorless unwinds count toward settlement,
+    // but only model failures belong in the receipt.
+    const modelFailures = calls.filter(call => call.error && !['SESSION', 'SESSION_RESET', 'room/delivery-failed'].includes(call.error.code))
+    if (!modelFailures.length) return undefined
     // Never copy provider error bodies into a new relay.
-    const failures = calls.slice(0, ROOM_MAX_MEMBERS).map(call => ({
+    const failures = modelFailures.slice(0, ROOM_MAX_MEMBERS).map(call => ({
       name: (rt.botOf(call.calleeBotId)?.name ?? 'Member').slice(0, 64),
       workId: call.childWorkId,
       code: typeof call.error.code === 'string' && /^[A-Za-z0-9_./-]{1,64}$/.test(call.error.code) ? call.error.code : 'FAILED',
