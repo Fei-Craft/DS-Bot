@@ -1,6 +1,10 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  "Converted to a text description": "テキストの説明に変換しました",
+  "No vision fallback is available. Configure or switch to an image-capable model.": "代替の画像認識モデルがありません。画像入力に対応するモデルを設定するか、切り替えてください。",
+  "Image conversion failed. Try sending the image again.": "画像の変換に失敗しました。画像をもう一度送信してください。",
+  "Image {number}: {status}": "画像 {number}：{status}",
   'Install Grok CLI': 'Grok CLI をインストール',
   'Downloading Grok CLI…': 'Grok CLI をダウンロード中…',
   'Downloading Grok CLI… {percent}%': 'Grok CLI をダウンロード中… {percent}%',

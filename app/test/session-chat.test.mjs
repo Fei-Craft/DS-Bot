@@ -346,6 +346,41 @@ const textOf = (node) => {
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const plain = value => JSON.parse(JSON.stringify(value))
 
+test('DM transcript displays the image fallback outcome beside its originating message', () => {
+  const append = (log, seq, type, data, ignorable) => applyFrame(log, {
+    type: 'event', event: { seq, time: seq, type, data, ignorable },
+  }).log
+  let { log } = applyFrame(emptyLog(), {
+    type: 'snapshot', header: { id: 'dm' }, cursor: 0, hasMore: false, records: [],
+  })
+  log = append(log, 1, 'turn/start', { turn: 1 })
+  for (let seq = 2; seq <= 5; seq += 1) {
+    log = append(log, seq, 'user/message', { turn: 1, source: { kind: 'user' }, content: [
+      { type: 'image', attachment: { attachmentId: `image-${seq}`, name: 'photo.png' } },
+    ] })
+  }
+  const inst = mount(SessionTranscript, {
+    log, sessionId: 'dm', bot: { id: 'b1', name: 'Chief', sessionId: 'dm' },
+    roster: { bots: [], rooms: [], byId: {}, roomsById: {}, prefs: {} }, actions: {},
+  })
+  const statuses = tree => Array.from(all(tree, node => node.props?.className === 'bt-image-input-status'), textOf)
+  try {
+    assert.deepEqual(statuses(inst.render()), [])
+    const messages = ['native', 'described', 'unavailable', 'failed'].map((outcome, index) => ({ seq: index + 2, outcomes: [outcome] }))
+    log = append(log, 6, 'plugin:ds-bot/image-input', { messages }, true)
+    assert.deepEqual(plain(buildSessionRows(log).filter(row => row.kind === 'user').map(row => [row.seq, row.imageInput])),
+      messages.map(({ seq, outcomes }) => [seq, outcomes]))
+    assert.deepEqual(statuses(inst.render({ ...inst.props, log })), [
+      'Converted to a text description',
+      'No vision fallback is available. Configure or switch to an image-capable model.',
+      'Image conversion failed. Try sending the image again.',
+    ])
+    assert.ok(buildSessionRows(log, { classic: true }).every(row => row.imageInput === undefined))
+  } finally {
+    inst.unmount()
+  }
+})
+
 test('real recorded DSH 0.2.2-rc.1 replay projects user, thinking, streaming, flicker-free tool lifecycle, and replies cleanly', () => {
   let log = emptyLog()
   const snapshots = {}

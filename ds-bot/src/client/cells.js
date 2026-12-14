@@ -36,7 +36,7 @@ import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
-import { EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
+import { EarlierUserAttachments, ImageInputStatus, PresentedFiles, ViaTag } from './user-message.js'
 import { botReactionIdentity, firstPendingLegacyKey, postReactionIdentity, readReactionsFor } from './reaction-key.js'
 import { layoutOf, thinkingShown } from './themes.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
@@ -937,6 +937,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       control,
       !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
       fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
+    row.imageInput === undefined ? null : h(ImageInputStatus, { outcomes: row.imageInput }),
     hasMeta ? h('div', { className: 'bt-utime', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined },
       row.via !== undefined ? h(ViaTag, { via: row.via }) : null,
       Number.isFinite(row.time) ? messageClock(row.time) : null) : null)

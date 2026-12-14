@@ -24,7 +24,7 @@ import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
-import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { ImageInputStatus, ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
@@ -1232,6 +1232,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
     attachNode,
     bubbleNode,
     refLine,
+    row.imageInput === undefined ? null : h(ImageInputStatus, { outcomes: row.imageInput }),
     (metaText || row.via) ? h('div', {
       className: 'bt-utime',
       title: timeTitle,

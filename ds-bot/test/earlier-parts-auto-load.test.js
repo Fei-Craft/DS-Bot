@@ -168,6 +168,28 @@ const makeRoster = (sessionId = 'b1-p2') => ({
   prefs: {},
 })
 
+test('EarlierParts shows image input status below the user bubble without attachment refs', async () => {
+  const roster = makeRoster()
+  const actions = {
+    earlier: async () => ({
+      items: [{ kind: 'user', seq: 1, text: 'A photo', images: 2, imageInput: ['native', 'failed'], time: 50 }],
+      btw: [], partIndex: 0, cursor: null, startedAt: 100,
+    }),
+  }
+  const inst = mountEarlier({ sessionId: 'b1-p2', roster, actions })
+  try {
+    inst.render()
+    await tick()
+    const [row] = all(inst.render(), node => node.props?.className === 'bt-urow')
+    assert.deepEqual(Array.from(row.props.children.filter(Boolean), child => child.props.className),
+      ['bt-ububble', 'bt-image-input-status'])
+    const [status] = all(row, node => node.props?.role === 'status')
+    assert.match(status.props.children.flat(Infinity).filter(Boolean)[0].props.children.join(''), /Image 2: Image conversion failed/)
+  } finally {
+    inst.unmount()
+  }
+})
+
 test('EarlierParts pauses after MAX_EARLIER_EMPTY_AUTO_PAGES consecutive empty pages, keeps Load earlier clickable, and resets on manual click', async () => {
   observers.length = 0
   const cursors = []

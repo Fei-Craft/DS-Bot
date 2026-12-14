@@ -1,6 +1,10 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  "Converted to a text description": "In eine Textbeschreibung umgewandelt",
+  "No vision fallback is available. Configure or switch to an image-capable model.": "Kein Ersatzmodell für Bilder verfügbar. Konfiguriere oder wähle ein Modell mit Bildeingabe.",
+  "Image conversion failed. Try sending the image again.": "Bildumwandlung fehlgeschlagen. Sende das Bild erneut.",
+  "Image {number}: {status}": "Bild {number}: {status}",
   'Install Grok CLI': 'Grok CLI installieren',
   'Downloading Grok CLI…': 'Grok CLI wird heruntergeladen…',
   'Downloading Grok CLI… {percent}%': 'Grok CLI wird heruntergeladen… {percent}%',

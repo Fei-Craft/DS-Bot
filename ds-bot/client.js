@@ -49,6 +49,10 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Converted to a text description": "已转为文字描述",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "无可用的视觉兜底。请配置或切换到支持图像输入的模型。",
+      "Image conversion failed. Try sending the image again.": "图像转写失败，请重新发送图片。",
+      "Image {number}: {status}": "图片 {number}：{status}",
       "Install Grok CLI": "安装 Grok CLI",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
       "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -4183,6 +4187,10 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Converted to a text description": "テキストの説明に変換しました",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "代替の画像認識モデルがありません。画像入力に対応するモデルを設定するか、切り替えてください。",
+      "Image conversion failed. Try sending the image again.": "画像の変換に失敗しました。画像をもう一度送信してください。",
+      "Image {number}: {status}": "画像 {number}：{status}",
       "Install Grok CLI": "Grok CLI をインストール",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
       "Downloading Grok CLI… {percent}%": "Grok CLI をダウンロード中… {percent}%",
@@ -8754,6 +8762,10 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Converted to a text description": "텍스트 설명으로 변환됨",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "사용할 수 있는 대체 비전 모델이 없습니다. 이미지 입력을 지원하는 모델을 설정하거나 선택하세요.",
+      "Image conversion failed. Try sending the image again.": "이미지 변환에 실패했습니다. 이미지를 다시 보내 주세요.",
+      "Image {number}: {status}": "이미지 {number}: {status}",
       "Install Grok CLI": "Grok CLI 설치",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
       "Downloading Grok CLI… {percent}%": "Grok CLI 다운로드 중… {percent}%",
@@ -13370,6 +13382,10 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Converted to a text description": "Convertida en una descripción de texto",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "No hay un modelo de visión alternativo. Configura un modelo que admita imágenes o cambia a uno.",
+      "Image conversion failed. Try sending the image again.": "No se pudo convertir la imagen. Intenta enviarla de nuevo.",
+      "Image {number}: {status}": "Imagen {number}: {status}",
       "Install Grok CLI": "Instalar Grok CLI",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Descargando Grok CLI… {percent}%",
@@ -17986,6 +18002,10 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Converted to a text description": "Convertie en description textuelle",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "Aucun modèle de vision de secours n’est disponible. Configurez ou sélectionnez un modèle qui accepte les images.",
+      "Image conversion failed. Try sending the image again.": "La conversion de l’image a échoué. Essayez de l’envoyer à nouveau.",
+      "Image {number}: {status}": "Image {number} : {status}",
       "Install Grok CLI": "Installer Grok CLI",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Téléchargement de Grok CLI… {percent}%",
@@ -22557,6 +22577,10 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Converted to a text description": "In eine Textbeschreibung umgewandelt",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "Kein Ersatzmodell für Bilder verfügbar. Konfiguriere oder wähle ein Modell mit Bildeingabe.",
+      "Image conversion failed. Try sending the image again.": "Bildumwandlung fehlgeschlagen. Sende das Bild erneut.",
+      "Image {number}: {status}": "Bild {number}: {status}",
       "Install Grok CLI": "Grok CLI installieren",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
       "Downloading Grok CLI… {percent}%": "Grok CLI wird heruntergeladen… {percent}%",
@@ -28883,6 +28907,13 @@ __export(index_exports, {
   inject: () => inject
 });
 module.exports = __toCommonJS(index_exports);
+
+// src/shared/image-input.js
+var IMAGE_INPUT_EVENT = "plugin:ds-bot/image-input";
+function imageInputResults(event) {
+  if (event?.type !== IMAGE_INPUT_EVENT || event.ignorable !== true || !Array.isArray(event.data?.messages)) return [];
+  return event.data.messages.filter((entry) => Number.isSafeInteger(entry?.seq) && entry.seq >= 0 && Array.isArray(entry.outcomes) && entry.outcomes.length > 0 && entry.outcomes.every((outcome) => ["native", "described", "unavailable", "failed"].includes(outcome)));
+}
 
 // src/client/diagnostics.js
 init_i18n();
@@ -45192,6 +45223,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-ububble p{margin:0;line-height:inherit}
 .bt-uimages{display:block;font-size:12px;opacity:.7}
 .bt-utime{margin-top:-4px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-image-input-status{font-size:12px;line-height:16px;color:var(--bt-ink-2);text-align:end}
+.bt-image-input-status>[data-warning]{color:var(--bt-warn)}
 .bt-earlier .bt-event{margin:4px 0}
 .bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
@@ -77436,6 +77469,22 @@ init_mentions();
 init_i18n();
 init_text();
 var EMPTY_REVEALED_SECRETS = /* @__PURE__ */ new Set();
+function ImageInputStatus({ outcomes }) {
+  if (!outcomes?.some((outcome) => outcome !== "native")) return null;
+  const uniform = outcomes.every((outcome) => outcome === outcomes[0]);
+  return (0, import_react62.createElement)(
+    "div",
+    { className: "bt-image-input-status", role: "status" },
+    (uniform ? [outcomes[0]] : outcomes).map((outcome, index) => {
+      const label = outcome === "described" ? t("Converted to a text description") : outcome === "unavailable" ? t("No vision fallback is available. Configure or switch to an image-capable model.") : outcome === "failed" ? t("Image conversion failed. Try sending the image again.") : null;
+      return label === null ? null : (0, import_react62.createElement)(
+        "div",
+        { key: index, "data-warning": outcome !== "described" || void 0 },
+        uniform ? label : t("Image {number}: {status}", { number: index + 1, status: label })
+      );
+    })
+  );
+}
 var projects = typeof import_dsh_client_ui_primitives.projectUserText === "function";
 var canDrawUserMessages = (drawsUserContent = false) => projects || drawsUserContent;
 var USER_SOURCE_SLOT = "conversation.chat.user.before";
@@ -77860,7 +77909,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage: loadIm
   );
 }
 var USER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "imVia", "apiVia", "api"];
-function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot }) {
+function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot, imageInput }) {
   const data = node.data ?? {};
   const prev = (0, import_react62.useRef)(null);
   const picked = useRoster((value) => {
@@ -77925,6 +77974,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
       "div",
       { className: "bt-ustack" },
       prepared === void 0 ? (0, import_react62.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react62.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
+      imageInput === void 0 ? null : (0, import_react62.createElement)(ImageInputStatus, { outcomes: imageInput }),
       sentAt || via ? (0, import_react62.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react62.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
     ),
     text === "" ? null : (0, import_react62.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react62.createElement)(CopyButton, { text: copyText }))
@@ -78832,6 +78882,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       !hasRich && row.images ? (0, import_react63.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
       fileNames ? (0, import_react63.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
     ) : null,
+    row.imageInput === void 0 ? null : (0, import_react63.createElement)(ImageInputStatus, { outcomes: row.imageInput }),
     hasMeta ? (0, import_react63.createElement)(
       "div",
       { className: "bt-utime", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0 },
@@ -123933,7 +123984,40 @@ ${rules.join("\n")}` : rules.join("\n");
       return (0, import_react145.createElement)(DeepViewHtmlFence, { ...props, t: fenceT });
     }))),
     ...canDrawUserMessages(hostDrawsUserText) ? [() => installUserBubble(ctx.slots, () => {
-      const offs = ["user", "steering"].map((key) => shadow("conversation.chat.node", { key, priority: BOT_PRIORITY, locale: "chat", inject: face }, UserMessageCell));
+      const imageInputWindows = /* @__PURE__ */ new WeakMap();
+      function imageInputOf(window2, seq) {
+        if (!Array.isArray(window2?.entries)) return void 0;
+        let bySeq = imageInputWindows.get(window2);
+        if (bySeq === void 0) {
+          bySeq = /* @__PURE__ */ new Map();
+          for (const { event } of window2.entries) {
+            for (const result of imageInputResults(event)) bySeq.set(result.seq, result.outcomes);
+          }
+          imageInputWindows.set(window2, bySeq);
+        }
+        return bySeq.get(seq);
+      }
+      function ImageInputUserMessageCell({ useImageInputEvents, ...props }) {
+        const { seq } = props.node.data;
+        const imageInput = useImageInputEvents((window2) => imageInputOf(window2, seq));
+        return (0, import_react145.createElement)(UserMessageCell, { ...props, imageInput });
+      }
+      function BotImageUserMessageSeat({ useImageInputEvents, ...props }) {
+        const dm = props.useRoster(({ byId }) => {
+          const bot = byId?.[props.sessionId];
+          return bot !== void 0 && ((bot.sessionId ?? bot.id) === props.sessionId || bot.parts?.includes(props.sessionId) === true);
+        });
+        return dm ? (0, import_react145.createElement)(ImageInputUserMessageCell, { ...props, useImageInputEvents }) : (0, import_react145.createElement)(UserMessageCell, props);
+      }
+      function UserMessageSeat({ useImageInputEvents, ...props }) {
+        const data = props.node.data;
+        return useImageInputEvents && Array.isArray(data?.content) && data.content.some((block) => block?.type === "image") && Number.isInteger(data.seq) ? (0, import_react145.createElement)(BotImageUserMessageSeat, { ...props, useImageInputEvents }) : (0, import_react145.createElement)(UserMessageCell, props);
+      }
+      const inject2 = (sessionId) => {
+        const imageInputEvents = ctx.sessions?.binding?.(sessionId)?.eventSource;
+        return imageInputEvents === void 0 ? face() : { actions, hooks: { ...face().hooks, imageInputEvents } };
+      };
+      const offs = ["user", "steering"].map((key) => shadow("conversation.chat.node", { key, priority: BOT_PRIORITY, locale: "chat", inject: inject2 }, UserMessageSeat));
       return () => {
         for (const off of offs) off();
       };
