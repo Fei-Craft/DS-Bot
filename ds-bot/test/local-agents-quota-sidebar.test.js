@@ -1,7 +1,7 @@
 // Stage B1 host contract tests: generation ordering, controlled batch warming,
 // local-only change events, passive capability metadata and profile isolation.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -13,6 +13,24 @@ const okView = fraction => ({
   status: 'ok',
   groups: [{ label: null, description: null, windows: [{ window: '5h', remainingFraction: fraction, resetAt: null, disabled: false }] }],
 })
+
+// A real, executable fake `agy`: the isolation test needs the global route to hold a
+// genuine reading, which a non-executable path can never produce.
+function fakeAgy(t, fraction) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-quota-agy-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const body = `if (process.argv.slice(2).join(' ') === '--version') { console.log('agy 1.5.22'); process.exit(0) }
+if (process.argv.slice(2).join(' ') !== 'usage --json') { console.error('unexpected args'); process.exit(2) }
+console.log(JSON.stringify({ conversation_id: '', num_turns: 0, command: { data: { groups: [
+  { label: 'Weekly', description: 'Models', window: 'weekly', remaining_fraction: ${fraction}, reset_time: '2026-12-20T08:00:00Z' },
+] } } }))`
+  const script = join(dir, 'agy.mjs')
+  writeFileSync(script, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 })
+  if (process.platform !== 'win32') return script
+  const wrapper = join(dir, 'agy.cmd')
+  writeFileSync(wrapper, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`)
+  return wrapper
+}
 
 test('a slow probe finishing after a live ingestion never overwrites the newer reading', async () => {
   let now = 1_000_000
@@ -282,7 +300,11 @@ test('probeAntigravityQuota refuseSafeSubcommand mode never runs the legacy prin
   assert.equal(manual.status, 'error', 'manual probes keep their existing behavior')
 })
 
-test('antigravity named profiles never expose quota capability or fall back to the global reading', async (t) => {
+test('antigravity named profiles never borrow the global reading on any quota path', async (t) => {
+  // B2 contract, one shape per path: the ordinary path answers an unsupported stub
+  // (status unsupported, unsupportedReason engine, no windows), `cachedOnly` answers
+  // null in `quotas` plus `no-capability` in `meta`, and `sidebarWarm` leaves the
+  // route out of `quotas` and lists it in `skipped` with a null view.
   const { rt } = makeRt(t, {
     profiles: [
       { id: 'default', baseRoute: 'local-antigravity', name: 'Default' },
@@ -290,22 +312,41 @@ test('antigravity named profiles never expose quota capability or fall back to t
     ],
   })
   installLocalAgents(rt, {
-    findExecutable: cmd => (cmd === 'agy' ? '/usr/local/bin/agy' : undefined),
-    probeVersion: async () => ({ ok: true, version: '1.5.22' }),
+    findExecutable: cmd => (cmd === 'agy' ? fakeAgy(t, 0.8) : undefined),
+    probeVersion: async () => ({ ok: true, version: 'agy 1.5.22' }),
     probeSignIn: async () => true,
     refreshSearchDirs: async () => {},
   })
-  const answer = await rt.localAgentsEndpoint('local-agent-quotas', {
-    cachedOnly: true,
-    routes: ['local-antigravity', 'local-antigravity@default', 'local-antigravity@pro'],
-  })
-  assert.equal(answer.meta['local-antigravity@default'].exists, false)
-  assert.equal(answer.meta['local-antigravity@default'].reason, 'no-capability')
-  assert.equal(answer.meta['local-antigravity@pro'].exists, false)
-  assert.equal(answer.quotas['local-antigravity@default'], null)
-  assert.equal(answer.quotas['local-antigravity@pro'], null)
-  // The global route keeps its own capability — never shared with the profiles.
-  assert.equal(answer.meta['local-antigravity'].exists, true)
+  const routes = ['local-antigravity', 'local-antigravity@default', 'local-antigravity@pro']
+
+  // The global account really holds a reading before any isolation claim is checked.
+  const warm = await rt.localAgentsEndpoint('local-agent-quotas', { routes })
+  assert.equal(warm.quotas['local-antigravity'].status, 'ok')
+  assert.equal(warm.quotas['local-antigravity'].groups[0].windows[0].remainingFraction, 0.8)
+  for (const route of ['local-antigravity@default', 'local-antigravity@pro']) {
+    assert.equal(warm.quotas[route].status, 'unsupported')
+    assert.equal(warm.quotas[route].unsupportedReason, 'engine')
+    assert.deepEqual(warm.quotas[route].groups, [], `${route} must answer no windows of its own`)
+  }
+
+  // The cached snapshot serves the global reading and keeps the profiles empty.
+  const snapshot = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes })
+  assert.equal(snapshot.quotas['local-antigravity'].groups[0].windows[0].remainingFraction, 0.8)
+  assert.equal(snapshot.meta['local-antigravity'].exists, true)
+  for (const route of ['local-antigravity@default', 'local-antigravity@pro']) {
+    assert.equal(snapshot.quotas[route], null, `${route} must never borrow the global reading`)
+    assert.equal(snapshot.meta[route].exists, false)
+    assert.equal(snapshot.meta[route].reason, 'no-capability')
+  }
+
+  // The warm queue skips the profiles and re-serves the cached global reading.
+  const batch = await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes })
+  assert.equal(batch.quotas['local-antigravity'].groups[0].windows[0].remainingFraction, 0.8)
+  for (const route of ['local-antigravity@default', 'local-antigravity@pro']) {
+    assert.equal(batch.quotas[route], undefined, `${route} is skipped, not warmed`)
+    assert.equal(batch.skipped[route].view, null)
+    assert.equal(batch.skipped[route].reason, 'no-capability')
+  }
 })
 
 test('sidebarWarm skips non-warmable routes without spawning probes and warms signed-in known-version routes serially', async (t) => {
@@ -379,9 +420,40 @@ test('invalidating a route publishes a null view so clients drop the reading', a
   assert.ok(dropEvent, 'an invalidation event with a null view reaches local clients')
 })
 
-test('live ingestion during an in-flight batch probe keeps the fresher live reading', async (t) => {
-  // Endpoint-level regression for Hannah's ordering requirement: a controlled
-  // warm read that started before a live rate-limit event must not overwrite it.
+test('live ingestion during an in-flight batch probe keeps the fresher live reading', async () => {
+  // Hannah's ordering requirement on the sidebar's own path: readBatch is what the
+  // warm queue runs, and a controlled probe that is still in flight must not
+  // overwrite a live rate-limit reading that landed first. A whole live CLI session
+  // cannot be synthesized here, so the overlap is driven through the same batch
+  // entry point the sidebar uses, with a genuinely gated probe.
+  const probes = new QuotaProbes(() => 1_000_000)
+  const route = 'local-codex-cli'
+  let releaseProbe
+  const gated = new Promise(resolve => { releaseProbe = resolve })
+  const batch = probes.readBatch([route], {
+    spacingMs: 0,
+    probeFor: () => async () => { await gated; return okView(0.2) },
+  })
+  await sleep(10)
+  const live = probes.ingestLive(route, [{ window: '5h', remainingFraction: 0.9, resetAt: null, disabled: false }])
+  assert.equal(live.groups[0].windows[0].remainingFraction, 0.9)
+  releaseProbe()
+  const quotas = await batch
+  assert.equal(
+    probes.peek(route).groups[0].windows[0].remainingFraction,
+    0.9,
+    'the late warm batch probe must not overwrite the live 90% reading',
+  )
+  assert.equal(
+    quotas[route].groups[0].windows[0].remainingFraction,
+    0.9,
+    'the batch answer itself reports the live reading, not the late probe result',
+  )
+})
+
+test('quota change events keep monotonic generations across a warm batch', async (t) => {
+  // Endpoint-level guard for the event contract only: it must never regress the
+  // generation a client acts on.
   const { rt, localFeedEvents } = makeRt(t)
   installWithCodex(rt)
   await rt.localAgentsEndpoint('local-agent-quotas', { routes: ['local-codex-cli'] })
