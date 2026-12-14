@@ -51,6 +51,15 @@ const MAIN_RULES = [
   '- While delegated work that returns to you, or a group request that reports back, is running, end your turn instead of polling list_bots or read_group_chat in a loop; its result returns automatically (a single status check when a Bot appears stalled is fine).',
 ].join('\n')
 
+// A local CLI runs its own shell process, so the secret variables DS Bot sets for its own shell
+// tools are never present there. Only the codex driver merges them into the process it spawns;
+// telling any other CLI Bot to read `$DSH_SECRET_<NAME>` sends it after a variable that is never
+// set (#3755). This says what to use instead, without naming how the host wires secrets.
+const CLI_SECRETS_NOTE = [
+  '## Keys in your shell',
+  '- This overrides the team rule above: your shell is the agent CLI\'s own process, not DS Bot\'s, so `$DSH_SECRET_<NAME>` and `$DSH_SECRET_FILE_<NAME>` are never set in it. To use a saved key in a command, call request_secret with delivery="file" and read that file in the command (delete it afterwards), or delivery="ref" for a host tool that accepts a secret-ref handle. list_secrets shows which keys exist.',
+].join('\n')
+
 export function install(rt) {
   const { ctx } = rt
 
@@ -65,6 +74,16 @@ export function install(rt) {
   // Per-Bot identity (and Main Bot authority rules) sits after DSH static sections (>10200)
   // so per-Bot or role-specific text never busts shared static prefix caching across Bots.
   // A group Session renders exactly its Bot's text, so both share one cached prefix.
+  // True only when this Bot's CLI provably does not receive the secrets: it runs on a local agent,
+  // and the engine driving that route is not the one that merges them into its spawned process.
+  // An unknown engine keeps the shared wording rather than claiming something we cannot check.
+  const cliLacksSecrets = (bot) => {
+    const ref = bot?.model ?? bot?.appliedModel
+    if (typeof rt.isLocalAgentRef !== 'function' || rt.isLocalAgentRef(ref) !== true) return false
+    const kind = rt.contextRuntime?.capabilitiesFor?.({ bot })?.kind
+    return kind !== undefined && kind !== 'model' && kind !== 'codex'
+  }
+
   const identityFor = (id) => {
     const self = rt.selfOf(id)
     const bot = rt.botOf(self)
@@ -74,6 +93,7 @@ export function install(rt) {
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
+        ...(cliLacksSecrets(bot) ? ['', CLI_SECRETS_NOTE] : []),
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')
     }

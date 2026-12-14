@@ -3,14 +3,26 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { install } from '../src/host/prompt.js'
+import { install as installContextRuntime } from '../src/host/context-runtime.js'
 import { fakeContext } from './fake-ctx.js'
 import { install as installBuiltinPacks, BUILTIN_PACKS } from '../src/host/builtin-packs.js'
+
+// The engine kinds a local route can run on. `codex` is the one driver that merges the saved keys
+// into the process it spawns; the others run a shell that never sees them (#3755).
+const ENGINE_KINDS = new Map([
+  ['local-claude-code', 'claude'],
+  ['local-codex-cli', 'codex'],
+  ['local-acp-0', 'acp'],
+])
 
 function start() {
   const ctx = fakeContext()
   const bots = new Map([
     ['main', { name: 'Chief' }],
     ['worker', { name: 'Dev', instructions: 'Check files.' }],
+    ['cli', { name: 'Cli', model: 'local-claude-code/opus' }],
+    ['codex', { name: 'Coder', model: 'local-codex-cli/gpt' }],
+    ['acp', { name: 'Acp', model: 'local-acp-0/x' }],
   ])
   install({
     ctx,
@@ -18,12 +30,17 @@ function start() {
     botOf: id => bots.get(id),
     roomOf: id => id === 'room' ? {} : undefined,
     isMain: id => id === 'main',
+    isLocalAgentRef: ref => ENGINE_KINDS.has(String(ref ?? '').split('/')[0]),
+    contextRuntime: {
+      capabilitiesFor: ({ bot }) => ({ kind: ENGINE_KINDS.get(String(bot?.model ?? '').split('/')[0]) ?? 'model' }),
+    },
   })
+  const identity = id => ctx.sections.get('bot-identity').text({ agent: { id } }) ?? ''
   const prompt = id => [
     ctx.sections.get('bot-team-rules').text({ agent: { id } }),
-    ctx.sections.get('bot-identity').text({ agent: { id } }),
+    identity(id),
   ].filter(Boolean).join('\n\n')
-  return { ctx, prompt }
+  return { ctx, prompt, identity }
 }
 
 test('Bots get a scoped progress rule without changing the private/group prompt prefix', (t) => {
@@ -43,6 +60,69 @@ test('Bots get a scoped progress rule without changing the private/group prompt 
   assert.equal(prompt('group-worker'), prompt('worker'))
 })
 
+// #3755: a Bot on a local CLI is told to read `$DSH_SECRET_<NAME>`, but that variable only exists
+// in DS Bot's own shell tools. It has to be pointed at a channel that actually works.
+// #3755: a Bot on a local CLI is told to read `$DSH_SECRET_<NAME>`, but that variable only exists
+// in DS Bot's own shell tools. The shared team rules keep the general sentence (their byte-identical
+// prefix is what keeps caching across Bots), so the correction has to ride in the per-Bot section.
+test('a local CLI Bot is told its own shell does not carry the secret variables (#3755)', (t) => {
+  const { ctx, identity } = start()
+  t.after(() => ctx.dispose())
+  for (const id of ['cli', 'acp']) {
+    const text = identity(id)
+    assert.match(text, /never set in it/, `${id}: the reason is stated`)
+    assert.match(text, /delivery="file"/, `${id}: it is pointed at a channel that works`)
+    assert.match(text, /delivery="ref"/, `${id}: the host-tool handle is named too`)
+  }
+})
+
+test('a model-backed Bot gets no such note, because its shell tools do receive the keys (#3755)', (t) => {
+  const { ctx, identity, prompt } = start()
+  t.after(() => ctx.dispose())
+  for (const id of ['main', 'worker']) {
+    assert.doesNotMatch(identity(id), /never set in it/, `${id}: no misleading note`)
+    assert.match(prompt(id), /\$DSH_SECRET_<NAME>/, `${id}: the shared sentence still applies`)
+  }
+})
+
+test('a codex Bot gets no such note, because it does receive the keys (#3755)', (t) => {
+  const { ctx, identity } = start()
+  t.after(() => ctx.dispose())
+  // codex merges the saved keys into the process it spawns per session, so its shell does have
+  // them: telling it otherwise would be the same mistake in the other direction.
+  assert.doesNotMatch(identity('codex'), /never set in it/)
+  assert.doesNotMatch(identity('codex'), /Keys in your shell/, 'no per-Bot note for codex')
+})
+// #3755 P1: `local-codex-cli@work` is a supported profile route, and the codex driver really does
+// merge the saved keys into the process it spawns. Resolving it needs the profile list, or it
+// falls back to `acp` and the Bot is told a falsehood. This goes through the real ContextRuntime
+// so the missing argument is what the test catches.
+test('a codex profile route is resolved as codex, so its Bot keeps the shell wording (#3755)', (t) => {
+  const ctx = fakeContext()
+  const state = {
+    bots: { coder: { id: 'coder', name: 'Coder', model: 'local-codex-cli@work/gpt-5.1-codex' } },
+    localAgents: { custom: [], profiles: [{ baseRoute: 'local-codex-cli', id: 'work', name: 'Work' }] },
+  }
+  const rt = { ctx, state, config: {} }
+  installContextRuntime(rt)
+  install({
+    ...rt,
+    selfOf: id => id,
+    botOf: id => state.bots[id],
+    roomOf: () => undefined,
+    isMain: () => false,
+    isLocalAgentRef: ref => String(ref ?? '').startsWith('local-'),
+    contextRuntime: rt.contextRuntime,
+  })
+  t.after(() => ctx.dispose())
+  const bot = state.bots.coder
+  assert.equal(rt.contextRuntime.capabilitiesFor({ bot }).kind, 'codex', 'the profile route runs the codex driver')
+  assert.doesNotMatch(
+    ctx.sections.get('bot-identity').text({ agent: { id: 'coder' } }),
+    /never set in it/,
+    'a codex profile Bot does receive the keys, so it keeps the shell wording',
+  )
+})
 test('the shared Bot prompt distinguishes user mentions from same-group delegation', (t) => {
   const { ctx, prompt } = start()
   t.after(() => ctx.dispose())
