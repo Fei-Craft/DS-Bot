@@ -241,6 +241,12 @@ describe('dsbot-engine UI static resource', () => {
         const workspaceUrl = `${origin}/api/ui-plugins/workspaces`
         assert.equal((await fetch(workspaceUrl)).status, 401)
         assert.equal((await fetch(workspaceUrl, { headers: { cookie, origin: 'https://evil.example' } })).status, 403)
+        assert.equal((await fetch(`${workspaceUrl}?token=bad`, { headers: { cookie } })).status, 401)
+        const guestWorkspaceRes = await ctx.webServer.readResource(
+          new Request(workspaceUrl),
+          { principal: { kind: 'guest' } },
+        )
+        assert.equal(guestWorkspaceRes.status, 403)
         const workspaceRes = await fetch(workspaceUrl, { headers: { cookie } })
         assert.equal(workspaceRes.status, 200)
         assert.equal(workspaceRes.headers.get('cache-control'), 'no-store')

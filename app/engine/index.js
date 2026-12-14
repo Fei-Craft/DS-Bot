@@ -405,12 +405,13 @@ export function apply(ctx, config) {
     scope.effect(() => ctx.webServer.register({
       kind: 'exact',
       path: `${UI_PLUGINS_API_PREFIX}/workspaces`,
-      resource: (request) => {
+      resource: (request, peer) => {
         if (new URL(request.url).searchParams.has('token')) {
           return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
         }
-        const denied = authorizeUiPlugins(request)
-        if (denied) return denied
+        if (peer?.principal?.kind !== 'owner') {
+          return new Response('forbidden', { status: 403, headers: SECURITY_HEADERS })
+        }
         if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...SECURITY_HEADERS, allow: 'GET' } })
         const registry = scope.workspaceRegistry
         const items = registry.list().map(({ id, path, title, sessionIds, createdAt, updatedAt }) => ({
