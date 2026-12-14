@@ -158,7 +158,7 @@ function sideAppBench(call, initialUi = {}, options = {}) {
   const roster = createSource({ byId: { bot1: { id: 'bot1' }, bot2: { id: 'bot2' } }, roomsById: {}, sideChats: {} })
   const ui = createSource({ details: null, view: 'details', fileTabs: {}, fileTab: null, panelYield: false, ...initialUi })
   const actions = teamActions({ call, after: promise => promise, partFor: id => id, roster, ui, panelFolded: () => false, ...options })
-  return { actions, ui }
+  return { actions, ui, roster }
 }
 const card = { v: 1, app: 'reader', sessionId: 'old-part', workspaceTag: 'tag', displayPath: 'docs/a.md' }
 
@@ -287,6 +287,53 @@ test('a temporary document keeps its origin when reactivated after an explicit d
   actions.activateSideApp('bot1', reader.key)
   actions.closeSideAppTab('bot1', reader.key)
   assert.equal(ui.getSnapshot().details, null)
+})
+
+test('closing a temporary document preserves a Workspace terminal opened afterward', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}))
+  const reader = await actions.openSideApp('bot1', card)
+  const rightPanel = { tabs: ['files', 'terminal'], tab: 'terminal' }
+  ui.set(state => ({ ...state, rightPanel }))
+  actions.setPanelView('workspace')
+  actions.activateSideApp('bot1', reader.key)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().view, 'workspace')
+  assert.equal(ui.getSnapshot().rightPanel, rightPanel)
+})
+
+test('closing a temporary document preserves a live Workspace opened in the background', async () => {
+  const { actions, ui } = sideAppBench(async () => ({}))
+  const reader = await actions.openSideApp('bot1', card)
+  const rightPanel = { tabs: ['terminal'], tab: 'terminal' }
+  ui.set(state => ({ ...state, rightPanel }))
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().view, 'workspace')
+  assert.equal(ui.getSnapshot().rightPanel, rightPanel)
+})
+
+test('closing a temporary document only restores a live browser for its conversation', async () => {
+  for (const owner of ['bot1', 'bot2', null]) {
+    const { actions, ui } = sideAppBench(async () => ({}), {}, { hasOpenBrowserTabs: id => id === owner })
+    const reader = await actions.openSideApp('bot1', card)
+    actions.closeSideAppTab('bot1', reader.key)
+    assert.equal(ui.getSnapshot().details, owner === 'bot1' ? 'bot1' : null)
+    assert.equal(ui.getSnapshot().view, owner === 'bot1' ? 'browser' : 'details')
+  }
+})
+
+test('closing a temporary document only restores an explicitly selected live Side Chat', async () => {
+  for (const selected of [true, false]) {
+    const { actions, ui, roster } = sideAppBench(async () => ({}))
+    const reader = await actions.openSideApp('bot1', card)
+    roster.set(state => ({ ...state, sideChats: { bot1: [{ id: 'side1' }] } }))
+    if (selected) {
+      actions.openSideChat('bot1', 'side1')
+      actions.activateSideApp('bot1', reader.key)
+    }
+    actions.closeSideAppTab('bot1', reader.key)
+    assert.equal(ui.getSnapshot().view, selected ? 'side' : 'details')
+    assert.equal(ui.getSnapshot().side, selected ? 'side1' : null)
+  }
 })
 
 test('closing the final document never restores an emptied browser', async () => {

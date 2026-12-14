@@ -65,7 +65,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     const fromTemporaryPanel = !sameSubject && isFileApp(state.view)
       && documentOrigin(state, subjectOf(snap, state.details))?.view === null
     // Keep each conversation's origin until its last document closes.
-    const origin = documentOrigin(state, subject) ?? {
+    const previous = documentOrigin(state, subject)
+    const departure = previous?.view === null && restoreView && (
+      state.view === 'workspace' || state.view === 'browser' || (state.view === 'side' && state.side)
+    ) ? { view: state.view, side: state.side, panelYield: state.panelYield } : null
+    const origin = departure ? { ...previous, departure } : previous ?? {
       view: restoreView ? state.view : state.details && !fromTemporaryPanel ? 'details' : null,
       tab: restoreView ? state.tab : null,
       side: restoreView ? state.side : null,
@@ -296,8 +300,14 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         if (remaining === undefined) next.filePanelOrigins = withoutDocumentOrigin(state, subject)
         if (!active) return next
         if (remaining !== undefined) return { ...next, ...showFileTab(state, snap, state.details, remaining) }
-        const previous = documentOrigin(state, subject)
-        if (previous?.view === null) return { ...closedPanel(next), panelYield: false }
+        let previous = documentOrigin(state, subject)
+        if (previous?.view === null) {
+          const departure = previous.departure
+          if (departure && isRestorableView(state, snap, departure)) previous = departure
+          else if (isRestorableView(state, snap, { view: 'workspace' })) previous = { view: 'workspace' }
+          else if (isRestorableView(state, snap, { view: 'browser' })) previous = { view: 'browser' }
+          else return { ...closedPanel(next), panelYield: false }
+        }
         const view = previous && isRestorableView(state, snap, previous) ? previous.view : 'details'
         return {
           ...next, view, tab: view === 'details' ? previous?.tab ?? null : null,
