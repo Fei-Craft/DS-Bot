@@ -3,9 +3,96 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { Session } from '@deepseek-ai/dsh-session'
 import { install as imagesInstall, assistantAnsweredMessages, formatOffloadedImageBlock, offloadedImageDeliveryHistory, offloadTargets } from '../src/host/images.js'
 import { install as servicesInstall } from '../src/host/deepseek-services.js'
 import { assembleLlmStream } from '../src/host/models.js'
+import { imageInputResults } from '../src/shared/image-input.js'
+
+test('direct chat reports the actual image input used and offers a fresh retry when an image is resent', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-images-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const session = Session.create('dm')
+  const attachment = { attachmentId: 'sha256:abcdef1234567890', name: 'short-code.png' }
+  const image = { type: 'image', attachment }
+  const hooks = new Map()
+  let catalog = []
+  let visionCalls = 0
+  let failed = false
+  const requests = []
+  const ctx = {
+    on: (name, fn) => hooks.set(name, fn),
+    get: name => name === 'sessions' ? new Map([[session.id, session]]) : undefined,
+    llm: {
+      resolveModelInfo: async (_provider, model) => ({ inputModalities: model === 'vision' ? ['text', 'image'] : ['text'] }),
+      async *stream(options) {
+        requests.push(options.messages)
+      },
+    },
+  }
+  const rt = {
+    ctx, config: {}, home, warn: () => {},
+    chatOwners: new Map([[session.id, 'bot']]),
+    isBotSession: () => true,
+    roomOf: () => undefined,
+    load: async () => {},
+    catalog: async () => catalog,
+    defaultRef: () => undefined,
+    ownRequest: () => false,
+    tagUsage: messages => messages,
+    assembleLlm: async ({ messages }) => {
+      visionCalls += 1
+      assert.equal(messages[0].content[0].attachment.attachmentId, attachment.attachmentId)
+      return failed
+        ? { finish: { kind: 'error', failure: { message: 'offline' } } }
+        : { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: 'The short code is T7K9.' }] }
+    },
+  }
+  imagesInstall(rt)
+  const outcomes = () => Array.from({ length: session.seq }, (_, seq) => session.eventAt(seq)).flatMap(imageInputResults)
+  const stream = async (model) => {
+    const options = { sessionId: session.id, provider: 'mock', model, messages: session.deriveMessages() }
+    await Array.fromAsync(hooks.get('llm/stream')(options, () => ctx.llm.stream(options)))
+    return requests.at(-1).filter(message => message.source?.kind === 'user').at(-1).content
+  }
+  const send = async (turn, model) => {
+    session.append('turn/start', { turn })
+    const { seq } = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [image] }), { surfaceOp: 'append' })
+    const content = await stream(model)
+    await stream(model)
+    session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    return { seq, content }
+  }
+
+  const native = await send(1, 'vision')
+  assert.deepEqual(native.content, [image])
+  assert.equal(visionCalls, 0)
+
+  // An unconfigured vision provider is not an attempted conversion.
+  catalog = [{ ref: 'mock/vision', input: ['image'], needsKey: true }]
+  const unavailable = await send(2, 'text')
+  assert.equal(visionCalls, 0)
+  assert.match(unavailable.content[0].text, /No vision fallback is available\. Do not call read_image/)
+
+  catalog = [{ ref: 'mock/vision', input: ['image'] }]
+  failed = true
+  const failure = await send(3, 'text')
+  assert.equal(visionCalls, 1)
+  assert.match(failure.content[0].text, /Conversion to a text description failed\. Do not call read_image/)
+
+  failed = false
+  const described = await send(4, 'text')
+  assert.equal(visionCalls, 2, 'a new upload retries; later steps reuse the result')
+  assert.equal(described.content[0].type, 'text')
+  assert.match(described.content[0].text, /T7K9/)
+  assert.deepEqual(outcomes(), [
+    { seq: native.seq, outcomes: ['native'] },
+    { seq: unavailable.seq, outcomes: ['unavailable'] },
+    { seq: failure.seq, outcomes: ['failed'] },
+    { seq: described.seq, outcomes: ['described'] },
+  ])
+})
 
 test('offloadTargets selects live images from prior user and tool messages', () => {
   const events = [

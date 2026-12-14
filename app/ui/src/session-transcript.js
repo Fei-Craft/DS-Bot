@@ -4,6 +4,7 @@
 // (preparing -> start -> result, keeping DSH's ToolCallBlock & PartialArguments contracts),
 // compaction checkpoints, Bot/schedule events, and failed turns.
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
+import { imageInputResults } from '../../../ds-bot/src/shared/image-input.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { transcriptOf, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { contentText, isHiddenTurn, reminderPrompts, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
@@ -703,6 +704,12 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     && typeof callId === 'string' && callId !== '' && closedCards?.[callId] !== undefined
 
   for (const item of items) {
+    if (!classic) {
+      for (const { seq, outcomes } of imageInputResults(item)) {
+        const row = userRowsBySeq.get(seq)
+        if (row?.attachments.some(block => block.type === 'image')) row.imageInput = outcomes
+      }
+    }
     if (item.kind === 'compaction') {
       rows.push({
         kind: 'compaction',

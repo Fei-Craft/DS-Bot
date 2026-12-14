@@ -4,6 +4,8 @@
 // prompt cache still hits.
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { IMAGE_INPUT_EVENT, imageInputResults } from '../shared/image-input.js'
 import { carryPrefixReusableCompaction, isSessionPrefixWarm } from './cache-prefix.js'
 import { OCR_CACHE_MAX, OCR_PROMPT, OCR_RETRY_MS, OCR_TIMEOUT_MS } from './constants.js'
 import { replaceFile } from './files.js'
@@ -322,7 +324,7 @@ export function install(rt) {
   // `sessionId` is the Session the reading is for; its usage counts there.
   async function readImage(attachment, sessionId) {
     const route = await ocrRoute()
-    if (route === undefined) throw new Error('no vision model is available')
+    if (route === undefined) return undefined
     const callOptions = {
       provider: route.provider,
       model: route.model,
@@ -345,17 +347,18 @@ export function install(rt) {
     return { text, model }
   }
 
-  // Resolves to the cached reading, or to null when the image cannot be read now.
-  async function imageReading(attachment, sessionId) {
+  // Undefined means no route; null means a failed attempt (including its retry cooldown).
+  async function imageReading(attachment, sessionId, retryFailed = false) {
     const id = String(attachment.attachmentId)
     if (ocrCache.has(id)) return ocrCache.get(id)
     const failed = ocrFailed.get(id)
     if (failed) {
-      if (Date.now() - failed.at < OCR_RETRY_MS) return null
+      if (!retryFailed && Date.now() - failed.at < OCR_RETRY_MS) return null
       ocrFailed.delete(id)
     }
     if (!ocrPending.has(id)) {
       ocrPending.set(id, readImage(attachment, sessionId).then((reading) => {
+        if (reading === undefined) return undefined
         ocrCache.set(id, reading)
         ocrFailed.delete(id)
         saveOcr()
@@ -438,15 +441,17 @@ export function install(rt) {
   // so only team sessions get the hints (an rt without isBotSession treats none as team).
   const isTeamSession = sessionId => rt.isBotSession?.(sessionId) === true
 
-  function imageAsText(attachment, reading, team) {
+  function imageAsText(attachment, reading, team, dm) {
     const label = imageLabel(attachment)
     const path = imagePath(attachment)
     const saved = path === undefined ? '' : ` Read-only copy saved at ${JSON.stringify(path)}.`
     const ocr = ocrHint(attachment, team)
     return {
       type: 'text',
-      text: reading === null
-        ? `[Image ${label}: you cannot see images and it could not be read right now.${saved}${ocr} Ask the user what it shows if it matters.]`
+      text: reading == null
+        ? dm
+          ? `[Image ${label}: your current model cannot see images directly. ${reading === undefined ? 'No vision fallback is available.' : 'Conversion to a text description failed.'} Do not call read_image on this image.${ocr} Ask the user what it shows if it matters.]`
+          : `[Image ${label}: you cannot see images and it could not be read right now.${saved}${ocr} Ask the user what it shows if it matters.]`
         : `[Image ${label}.${saved} You cannot see images, so ${reading.model} read it for you:${ocr}]\n${reading.text}\n[End of image ${label}]`,
     }
   }
@@ -465,13 +470,13 @@ export function install(rt) {
       // receive the raw image block alongside this line, and text-only members get their
       // own "you cannot see images" fallback from withImagesAsText().
       const ocr = ocrHint(attachment)
-      return reading === null
+      return reading == null
         ? `[Image ${label}${saved} attached${ocr}]`
         : `[Image ${label}${saved}, read by ${reading.model}:${ocr}]\n${reading.text}\n[End of image ${label}]`
     }))
   }
 
-  async function withImagesAsText(messages, sessionId) {
+  async function withImagesAsText(messages, sessionId, dm, pending) {
     await loadOcr()
     const images = new Map()
     for (const message of messages) {
@@ -480,16 +485,60 @@ export function install(rt) {
         if (block?.type === 'image' && !block.offloaded) images.set(String(block.attachment.attachmentId), block.attachment)
       }
     }
-    const readings = new Map(await Promise.all([...images].map(async ([id, attachment]) => [id, await imageReading(attachment, sessionId)])))
+    const retryIds = new Set(pending.flatMap(({ blocks }) => blocks.map(block => String(block.attachment.attachmentId))))
+    const readings = new Map(await Promise.all([...images].map(async ([id, attachment]) =>
+      [id, await imageReading(attachment, sessionId, retryIds.has(id))])))
     const team = isTeamSession(sessionId)
-    return messages.map(message => (liveImages(message)
+    return { readings, messages: messages.map(message => (liveImages(message)
       ? {
           ...message,
           content: message.content.map(block => (block?.type === 'image' && !block.offloaded
-            ? imageAsText(block.attachment, readings.get(String(block.attachment.attachmentId)), team)
+            ? imageAsText(block.attachment, readings.get(String(block.attachment.attachmentId)), team, dm)
             : block)),
         }
-      : message))
+      : message)) }
+  }
+
+  function isDirectChat(sessionId) {
+    return rt.chatOwners?.has(sessionId) === true && !rt.taskOwners?.has(sessionId)
+  }
+
+  function pendingImageInputs(session, incoming) {
+    if (typeof session?.eventAt !== 'function' || rt.readOnly?.() !== undefined) return []
+    const seen = new Set()
+    const messages = []
+    const delivered = new Set(incoming.filter(message => message.role === 'user' && liveImages(message)))
+    if (delivered.size === 0) return []
+    for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+      const event = session.eventAt(seq)
+      if (event?.type === 'turn/start') return messages.reverse()
+      if (event?.type === 'turn/end') break
+      for (const result of imageInputResults(event)) seen.add(result.seq)
+      if (seen.has(seq) || event?.type !== 'user/message' || event.data?.source?.kind !== 'user') continue
+      const message = session.deriveEventMessage(event)
+      if (!delivered.has(message)) continue
+      const blocks = message.content.filter(block => block?.type === 'image')
+      if (blocks.some(block => block.offloaded)) continue
+      messages.push({ seq, blocks })
+    }
+    return []
+  }
+
+  function recordImageInput(session, pending, signal, readings) {
+    if (pending.length === 0 || signal?.aborted || rt.readOnly?.() !== undefined) return
+    const messages = pending.map(({ seq, blocks }) => ({
+      seq,
+      outcomes: blocks.map(({ attachment }) => {
+        if (readings === undefined) return 'native'
+        const reading = readings.get(String(attachment.attachmentId))
+        return reading === undefined ? 'unavailable' : reading === null ? 'failed' : 'described'
+      }),
+    }))
+    try {
+      appendPluginRecord(session, IMAGE_INPUT_EVENT, { messages })
+    } catch (error) {
+      rt.warn('ds-bot: could not record image input for %s: %s', session.id, error)
+    }
   }
 
   // Offloaded image blocks become their deterministic placeholder text before
@@ -580,14 +629,19 @@ export function install(rt) {
         : undefined
       const projected = bot ? withOffloadedImagesAsText(incoming, session) : incoming
       const hinted = withFileHints(projected, isTeamSession(options.sessionId))
+      const dm = session !== undefined && options.purpose === undefined && isDirectChat(options.sessionId)
+      const pending = dm ? pendingImageInputs(session, incoming) : []
       // `next` cannot take new messages, so a rewritten request starts over. Its
       // file blocks are already followed by their hints and its converted
       // images are text, so this listener lets that request through untouched.
-      if (rt.roomOf(options.sessionId) !== undefined || await readsImages(options.provider, options.model) || !hinted.some(liveImages)) {
+      if (rt.roomOf(options.sessionId) !== undefined || !hinted.some(liveImages) || await readsImages(options.provider, options.model)) {
+        recordImageInput(session, pending, options.signal)
         yield* hinted === incoming ? next() : ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: hinted }))
         return
       }
-      yield* ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: await withImagesAsText(hinted, options.sessionId) }))
+      const converted = await withImagesAsText(hinted, options.sessionId, dm, pending)
+      recordImageInput(session, pending, options.signal, converted.readings)
+      yield* ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, messages: converted.messages }))
     })()
   })
 

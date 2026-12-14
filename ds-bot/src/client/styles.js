@@ -1996,6 +1996,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-ububble p{margin:0;line-height:inherit}
 .bt-uimages{display:block;font-size:12px;opacity:.7}
 .bt-utime{margin-top:-4px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-image-input-status{font-size:12px;line-height:16px;color:var(--bt-ink-2);text-align:end}
+.bt-image-input-status>[data-warning]{color:var(--bt-warn)}
 .bt-earlier .bt-event{margin:4px 0}
 .bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}

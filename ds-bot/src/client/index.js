@@ -1335,7 +1335,11 @@ export function apply(ctx) {
       return h(DeepViewHtmlFence, { ...props, t: fenceT })
     }))),
     ...(canDrawUserMessages(hostDrawsUserText) ? [() => installUserBubble(ctx.slots, () => {
-      const offs = ['user', 'steering'].map(key => shadow('conversation.chat.node', { key, priority: BOT_PRIORITY, locale: 'chat', inject: face }, UserMessageCell))
+      const inject = (sessionId) => {
+        const imageInputEvents = ctx.sessions.binding(sessionId)?.eventSource
+        return imageInputEvents === undefined ? face() : { actions, hooks: { ...face().hooks, imageInputEvents } }
+      }
+      const offs = ['user', 'steering'].map(key => shadow('conversation.chat.node', { key, priority: BOT_PRIORITY, locale: 'chat', inject }, UserMessageCell))
       return () => { for (const off of offs) off() }
     })] : []),
     // DSH 0.2.2-rc.1 draws user text by rules, and its file rule cuts "@新 Bot" at the

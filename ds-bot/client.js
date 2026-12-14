@@ -49,6 +49,10 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Converted to a text description": "已转为文字描述",
+      "No vision fallback is available. Configure or switch to an image-capable model.": "无可用的视觉兜底。请配置或切换到支持图像输入的模型。",
+      "Image conversion failed. Try sending the image again.": "图像转写失败，请重新发送图片。",
+      "Image {number}: {status}": "图片 {number}：{status}",
       "Install Grok CLI": "安装 Grok CLI",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
       "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -45192,6 +45196,8 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-ububble p{margin:0;line-height:inherit}
 .bt-uimages{display:block;font-size:12px;opacity:.7}
 .bt-utime{margin-top:-4px;font-size:11px;line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-image-input-status{font-size:12px;line-height:16px;color:var(--bt-ink-2);text-align:end}
+.bt-image-input-status>[data-warning]{color:var(--bt-warn)}
 .bt-earlier .bt-event{margin:4px 0}
 .bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
@@ -77430,12 +77436,51 @@ async function* fileChunks(call2, target, options = {}) {
   }
 }
 
+// src/shared/image-input.js
+var IMAGE_INPUT_EVENT = "plugin:ds-bot/image-input";
+function imageInputResults(event) {
+  if (event?.type !== IMAGE_INPUT_EVENT || event.ignorable !== true || !Array.isArray(event.data?.messages)) return [];
+  return event.data.messages.filter((entry) => Number.isSafeInteger(entry?.seq) && entry.seq >= 0 && Array.isArray(entry.outcomes) && entry.outcomes.length > 0 && entry.outcomes.every((outcome) => ["native", "described", "unavailable", "failed"].includes(outcome)));
+}
+
 // src/client/user-message.js
 var import_react62 = require("react");
 init_mentions();
 init_i18n();
 init_text();
 var EMPTY_REVEALED_SECRETS = /* @__PURE__ */ new Set();
+var imageInputWindows = /* @__PURE__ */ new WeakMap();
+function imageInputOf(window2, seq) {
+  let bySeq = imageInputWindows.get(window2);
+  if (bySeq === void 0) {
+    bySeq = /* @__PURE__ */ new Map();
+    for (const { event } of window2.entries) {
+      for (const { seq: seq2, outcomes } of imageInputResults(event)) bySeq.set(seq2, outcomes);
+    }
+    imageInputWindows.set(window2, bySeq);
+  }
+  return bySeq.get(seq);
+}
+function ImageInputStatus({ outcomes }) {
+  if (!outcomes?.some((outcome) => outcome !== "native")) return null;
+  const uniform = outcomes.every((outcome) => outcome === outcomes[0]);
+  return (0, import_react62.createElement)(
+    "div",
+    { className: "bt-image-input-status", role: "status" },
+    (uniform ? [outcomes[0]] : outcomes).map((outcome, index) => {
+      const label = outcome === "described" ? t("Converted to a text description") : outcome === "unavailable" ? t("No vision fallback is available. Configure or switch to an image-capable model.") : outcome === "failed" ? t("Image conversion failed. Try sending the image again.") : null;
+      return label === null ? null : (0, import_react62.createElement)(
+        "div",
+        { key: index, "data-warning": outcome !== "described" || void 0 },
+        uniform ? label : t("Image {number}: {status}", { number: index + 1, status: label })
+      );
+    })
+  );
+}
+function LiveImageInputStatus({ useImageInputEvents, seq }) {
+  const outcomes = useImageInputEvents((window2) => imageInputOf(window2, seq));
+  return (0, import_react62.createElement)(ImageInputStatus, { outcomes });
+}
 var projects = typeof import_dsh_client_ui_primitives.projectUserText === "function";
 var canDrawUserMessages = (drawsUserContent = false) => projects || drawsUserContent;
 var USER_SOURCE_SLOT = "conversation.chat.user.before";
@@ -77685,28 +77730,33 @@ function EarlierUserAttachments({ row, sessionId }) {
   if (imageRefs.length === 0 && fileRefs.length === 0) return null;
   const ownerSessionId = row?.sessionId ?? sessionId;
   return (0, import_react62.createElement)(
-    "div",
-    { className: "bt-uattach" },
-    imageRefs.map((ref, index) => (0, import_react62.createElement)(EarlierUserImage, {
-      key: ref?.attachmentId ?? `img:${index}`,
-      sessionId: ownerSessionId,
-      attachment: ref
-    })),
-    fileRefs.map((file, index) => {
-      const name = file?.name || t("File");
-      const meta = [import_dsh_client_ui_primitives.fileExtension?.(name)?.toUpperCase().slice(0, 8), import_dsh_client_ui_primitives.fileSizeText?.(file?.bytes)].filter(Boolean).join(" · ");
-      return (0, import_react62.createElement)(
-        "span",
-        { key: file?.attachmentId ?? `file:${name}:${index}`, className: "bt-ufile", title: name },
-        import_dsh_client_ui_primitives.FileTypeIcon ? (0, import_react62.createElement)(import_dsh_client_ui_primitives.FileTypeIcon, { path: name, className: "bt-ufile-icon" }) : (0, import_react62.createElement)("span", { className: "bt-ufile-icon bt-pfile-ico", "aria-hidden": true }, (0, import_react62.createElement)(FileIcon)),
-        (0, import_react62.createElement)(
+    import_react62.Fragment,
+    null,
+    (0, import_react62.createElement)(
+      "div",
+      { className: "bt-uattach" },
+      imageRefs.map((ref, index) => (0, import_react62.createElement)(EarlierUserImage, {
+        key: ref?.attachmentId ?? `img:${index}`,
+        sessionId: ownerSessionId,
+        attachment: ref
+      })),
+      fileRefs.map((file, index) => {
+        const name = file?.name || t("File");
+        const meta = [import_dsh_client_ui_primitives.fileExtension?.(name)?.toUpperCase().slice(0, 8), import_dsh_client_ui_primitives.fileSizeText?.(file?.bytes)].filter(Boolean).join(" · ");
+        return (0, import_react62.createElement)(
           "span",
-          { className: "bt-ufile-text" },
-          (0, import_react62.createElement)("span", { className: "bt-ufile-name" }, name),
-          meta ? (0, import_react62.createElement)("span", { className: "bt-ufile-meta" }, meta) : null
-        )
-      );
-    })
+          { key: file?.attachmentId ?? `file:${name}:${index}`, className: "bt-ufile", title: name },
+          import_dsh_client_ui_primitives.FileTypeIcon ? (0, import_react62.createElement)(import_dsh_client_ui_primitives.FileTypeIcon, { path: name, className: "bt-ufile-icon" }) : (0, import_react62.createElement)("span", { className: "bt-ufile-icon bt-pfile-ico", "aria-hidden": true }, (0, import_react62.createElement)(FileIcon)),
+          (0, import_react62.createElement)(
+            "span",
+            { className: "bt-ufile-text" },
+            (0, import_react62.createElement)("span", { className: "bt-ufile-name" }, name),
+            meta ? (0, import_react62.createElement)("span", { className: "bt-ufile-meta" }, meta) : null
+          )
+        );
+      })
+    ),
+    row.imageInput === void 0 ? null : (0, import_react62.createElement)(ImageInputStatus, { outcomes: row.imageInput })
   );
 }
 function Attachments({ attachments, renderMessageImages }) {
@@ -77860,7 +77910,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage: loadIm
   );
 }
 var USER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "imVia", "apiVia", "api"];
-function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot }) {
+function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageImages, openFile, openSkill, loadImage: loadImage2, renderFactorySlot, useImageInputEvents }) {
   const data = node.data ?? {};
   const prev = (0, import_react62.useRef)(null);
   const picked = useRoster((value) => {
@@ -77925,6 +77975,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
       "div",
       { className: "bt-ustack" },
       prepared === void 0 ? (0, import_react62.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs }) : (0, import_react62.createElement)(HostContent, { ...fold, prepared, loadImage: loadImage2, renderFactorySlot, mentionRefs: shownMentionRefs }),
+      useImageInputEvents && Array.isArray(data.content) && data.content.some((block) => block?.type === "image") && Number.isInteger(data.seq) ? (0, import_react62.createElement)(LiveImageInputStatus, { useImageInputEvents, seq: data.seq }) : null,
       sentAt || via ? (0, import_react62.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react62.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
     ),
     text === "" ? null : (0, import_react62.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react62.createElement)(CopyButton, { text: copyText }))
@@ -123933,7 +123984,11 @@ ${rules.join("\n")}` : rules.join("\n");
       return (0, import_react145.createElement)(DeepViewHtmlFence, { ...props, t: fenceT });
     }))),
     ...canDrawUserMessages(hostDrawsUserText) ? [() => installUserBubble(ctx.slots, () => {
-      const offs = ["user", "steering"].map((key) => shadow("conversation.chat.node", { key, priority: BOT_PRIORITY, locale: "chat", inject: face }, UserMessageCell));
+      const inject2 = (sessionId) => {
+        const imageInputEvents = ctx.sessions.binding(sessionId)?.eventSource;
+        return imageInputEvents === void 0 ? face() : { actions, hooks: { ...face().hooks, imageInputEvents } };
+      };
+      const offs = ["user", "steering"].map((key) => shadow("conversation.chat.node", { key, priority: BOT_PRIORITY, locale: "chat", inject: inject2 }, UserMessageCell));
       return () => {
         for (const off of offs) off();
       };
