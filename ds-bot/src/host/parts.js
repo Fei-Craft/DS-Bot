@@ -14,6 +14,7 @@
 // The next part opens with the handoff package: the note, the latest messages word for
 // word, and where the rest is. Input that arrives meanwhile waits and moves along.
 // read_own_chat searches every part, the condensed messages included.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
@@ -475,6 +476,14 @@ export function install(rt) {
   // Generic request and credential errors say nothing about the conversation.
   const STUCK_CODES = ['IMAGE_OFFLOAD_REQUIRED']
   const ORIGINAL_COMPACT = Symbol.for('ds-bot/compaction')
+  // The pre-compaction consumption slot is bound to the exact compaction invocation
+  // that validated and consumed its entry — not merely to the session. The binding
+  // rides the invocation's async context, so any `summarize` running outside it (a
+  // foreign compaction of the same session re-entering the session while the owner
+  // still commits, a manual writeCheckpoint) sees no binding and must write its own
+  // synchronous summary instead of committing a cache condensed for a different
+  // operation.
+  const preCompactInvocationScope = new AsyncLocalStorage()
   const STEWARD_MAX_TOKENS = 4_096
   const STEWARD_TIMEOUT_MS = 120_000
   const STEWARD_LINES = 40
@@ -917,12 +926,23 @@ export function install(rt) {
     if (event?.type === 'assistant/message') observeCacheRetention(session)
     else if (event?.type === 'request/header') {
       const nextKey = routeKeyOf(event.data?.header?.config)
+      // The route change must invalidate not just a waiting background entry but also
+      // a consumption slot already handed off: once its entry is consumed there is no
+      // background row left for the scan above to compare, yet the slot's contract is
+      // bound to exactly the old route. `invalidate` revokes both at once.
       const existing = preCompaction.get(session.id)
-      if (existing !== undefined && nextKey !== undefined && existing.routeKey !== nextKey) {
+      const slot = activePreCompacts.get(session.id)
+      if (nextKey !== undefined && (
+        (existing !== undefined && existing.routeKey !== nextKey)
+        || (slot !== undefined && slot.routeKey !== nextKey)
+      )) {
         preCompaction.invalidate(session.id, 'route-changed')
       }
     } else if (event?.type === 'compaction/summary' || event?.type === 'compaction/prune') {
-      if (preCompaction.get(session.id) !== undefined) {
+      // Same blind spot as the route change: a handoff slot without a background row
+      // must still be revoked when an outside compaction or prune mutates the surface
+      // it was condensed against.
+      if (preCompaction.get(session.id) !== undefined || activePreCompacts.get(session.id) !== undefined) {
         preCompaction.invalidate(session.id, event.type)
       }
     }
@@ -1817,7 +1837,11 @@ export function install(rt) {
       // paths (in-turn compactRegion and idle compactNow) re-verify identically; no
       // non-system message count shortcut can substitute for the exact head match.
       const liveRouteKey = routeKeyOf(route)
+      // The invocation binding compares identity, not session: only the compaction
+      // call the slot was handed to runs inside the async context that carries the
+      // slot itself as the store value.
       const inputMatches = preCompactHit.revoked !== true
+        && preCompactInvocationScope.getStore() === preCompactHit
         && preCompactHit.epoch === contextRuntime.epochOf(session.id)
         && preCompactHit.routeKey !== undefined
         && preCompactHit.routeKey === liveRouteKey
@@ -1850,12 +1874,16 @@ export function install(rt) {
       // The awaits above are exactly the window a lifecycle invalidation needs to land
       // after validation: a part switch, a release, a route change or an external
       // surface mutation in there must not commit the cached summary. Re-verify the
-      // same contract one last time; a stale hit drops back to summarizing the real
-      // head synchronously (which aborts normally when the signal is already aborted).
+      // same contract one last time — with the route re-read live, because the config
+      // captured at entry can already be stale here —; a stale hit drops back to
+      // summarizing the real head synchronously (which aborts normally when the signal
+      // is already aborted).
+      const liveRouteAfterAwaits = session?.requestHeader?.()?.config
       const stillValid = activePreCompacts.get(session.id) === preCompactHit
         && preCompactHit.revoked !== true
+        && preCompactInvocationScope.getStore() === preCompactHit
         && preCompactHit.epoch === contextRuntime.epochOf(session.id)
-        && preCompactHit.routeKey === routeKeyOf(route)
+        && preCompactHit.routeKey === routeKeyOf(liveRouteAfterAwaits)
         && surfaceMatchesPrefix()
         && isDeepStrictEqual(head, preCompactHit.head)
       if (!stillValid) {
@@ -2680,9 +2708,13 @@ export function install(rt) {
               activePreCompacts.set(sessionId, activeHit)
               compactingRanges.set(sessionId, readyEntry.range)
               try {
-                result = canUseIdleCompactNow
-                  ? await engine.compactNow(agent, signal ?? AbortSignal.timeout(NOTE_TIMEOUT_MS))
-                  : await engine.compactRegion(readyEntry.range.start, readyEntry.range.end, agent, signal)
+                // Everything the engine awaits inside this invocation inherits the
+                // invocation token through the async context: the summarize hook of
+                // exactly this compaction call is allowed to consume the slot, any
+                // writeCheckpoint outside this context is not.
+                result = await preCompactInvocationScope.run(activeHit, () => canUseIdleCompactNow
+                  ? engine.compactNow(agent, signal ?? AbortSignal.timeout(NOTE_TIMEOUT_MS))
+                  : engine.compactRegion(readyEntry.range.start, readyEntry.range.end, agent, signal))
                 preCompactCommitted = result !== null && result !== undefined
               } catch (preError) {
                 if (signal?.aborted) throw preError

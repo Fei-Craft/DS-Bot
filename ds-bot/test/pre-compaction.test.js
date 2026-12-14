@@ -1738,3 +1738,288 @@ test('Plan A zero-waste gates skip step 1 under default ratio and skip when mode
   await preStep({ agent, step: 2, messages: [], signal: new AbortController().signal }, async () => 'ok')
   assert.equal(await waitFor(() => compactionCalls === 1), true, 'Plan A must trigger once on step 2 when pruning cannot cover lines.check')
 })
+
+test('a summarize rooted outside the owning compaction invocation never consumes the handoff slot', async (t) => {
+  // The slot is bound to the exact compaction invocation that validated it, through
+  // the invocation's async context. A foreign writeCheckpoint rooted outside that
+  // context — fired from a bare caller while the owner's compactRegion is suspended
+  // inside writeCheckpoint's async window — must write its own synchronous summary
+  // instead of committing the cache condensed for the owner's operation. The owner
+  // then resumes and still consumes the hit with zero extra LLM calls.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-precompact-invocation-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+
+  const events = makeEvents([
+    { type: 'system/message', data: { content: [{ type: 'text', text: 'sys' }] } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'u1' }] } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'a1' }] } } },
+  ])
+  const session = makeSyntheticSession(events)
+  let tokens = 82_000
+  const nodeTokens = [
+    { seq: 0, tokens: 2_000 },
+    { seq: 1, tokens: 40_000 },
+    { seq: 2, tokens: 40_000 },
+  ]
+  let compactionCalls = 0
+  let openRegionGate
+  const regionGate = new Promise(r => { openRegionGate = r })
+  let signalRegionOpen
+  const regionOpen = new Promise(r => { signalRegionOpen = r })
+  const compaction = {
+    async compactIfNeeded() { return null },
+    async compactNow() { return { ok: true } },
+    async compactRegion(_s, _e, agentArg, signal) {
+      // Signal the test before the owner's summarize starts: the foreign call must
+      // root outside this invocation's async context, which a call from inside this
+      // method never could.
+      signalRegionOpen()
+      await regionGate
+      await this.summarize({ messages: session.deriveMessages() }, agentArg, signal)
+      return { ok: true }
+    },
+    async summarize() { return { summary: [] } },
+  }
+  const ctx = fakeContext({
+    services: { compaction, tokenMeter: { ...meter, measure: () => ({ totalTokens: tokens, nodes: nodeTokens }) } },
+  })
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async () => [{ id: 'v4' }],
+      resolveModelInfo: async () => ({ context: { contextWindow: 100_000 }, defaultMaxTokens: 4_000 }),
+      stream(options) {
+        if (options.purpose === 'steward') return makeStream({ text: JSON.stringify({ action: 'compact' }) })()
+        compactionCalls += 1
+        const stream = makeStream({ text: compactionCalls === 1 ? '- PRECOMPACT_CACHED summary' : '- SYNC_FOREIGN summary' })()
+        if (compactionCalls === 1 && precompactStreamDone !== undefined) {
+          return (async function* () {
+            yield* stream
+            precompactStreamDone()
+          })()
+        }
+        return stream
+      },
+    },
+    sessions: { messageProjections: [] },
+    sessionController: {
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session } }),
+      page: async () => ({ records: events.map(event => ({ event })), hasMore: false }),
+    },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
+  await rt.load()
+
+  const agent = { id: 'b2', status: 'running', inbox: { nextStep: [], nextTurn: [] }, session }
+  ctx.listeners.get('agent/created').find(l => /adoptCompaction/.test(String(l)))({ agent })
+  const preStep = ctx.listeners.get('agent/pre-step').find(l => /adoptCompaction/.test(String(l)))
+
+  let precompactStreamDone
+  const precompactDone = new Promise(r => { precompactStreamDone = r })
+  await preStep({ agent, step: 2, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  await precompactDone
+  assert.equal(compactionCalls, 1, 'the background pre-compaction ran exactly once')
+
+  // Step 3 hits hard: condense consumes the entry, hands the slot to its own
+  // invocation and enters compactRegion, which suspends on the test gate.
+  tokens = 96_000
+  const step3 = preStep({ agent, step: 3, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  await regionOpen
+
+  // The foreign summarize is invoked from here — the test body's async root, with no
+  // invocation token in scope — while the owner's invocation is suspended mid-commit.
+  const foreignResult = await compaction.summarize({ messages: session.deriveMessages() }, agent, new AbortController().signal)
+  const foreignText = (foreignResult.summary ?? []).map(block => block.text ?? '').join('\n')
+  assert.ok(
+    foreignText.includes('SYNC_FOREIGN') && !foreignText.includes('PRECOMPACT_CACHED'),
+    `a summarize outside the owning invocation must carry its own synchronous summary, never the cache: ${foreignText.slice(0, 120)}`,
+  )
+
+  // The owner resumes: its own summarize runs inside the invocation context and
+  // consumes the hit without any further LLM call.
+  openRegionGate()
+  await step3
+  assert.equal(compactionCalls, 2, 'only the foreign summarize paid an LLM call — the owner still consumed the cache for free')
+})
+
+
+test('a route flip inside writeCheckpoint\'s async window after validation refuses the cached summary', async (t) => {
+  // The re-verification after the async boundary must compare against the live route
+  // re-read at that point, not the config captured at entry: a route flip that lands
+  // mid-commit invalidates the handoff contract even when no event listener ran.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-precompact-routeflip-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+
+  const events = makeEvents([
+    { type: 'system/message', data: { content: [{ type: 'text', text: 'sys' }] } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'u1' }] } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'a1' }] } } },
+  ])
+  let liveProvider = 'deepseek'
+  let liveModel = 'v4'
+  const eventsSession = makeSyntheticSession(events)
+  const session = {
+    ...eventsSession,
+    requestHeader: () => ({ config: { provider: liveProvider, model: liveModel, reasoningEffort: 'high', maxTokens: 4_000 }, tools: [{ name: 'read_file' }] }),
+  }
+  let tokens = 82_000
+  const nodeTokens = [
+    { seq: 0, tokens: 2_000 },
+    { seq: 1, tokens: 40_000 },
+    { seq: 2, tokens: 40_000 },
+  ]
+  let compactionCalls = 0
+  const compaction = {
+    async compactIfNeeded() { return null },
+    async compactNow() { return { ok: true } },
+    async compactRegion(_s, _e, agentArg, signal) {
+      // The flip lands in the microtask right after validation — inside
+      // writeCheckpoint's async tail, before the commit.
+      const pending = this.summarize({ messages: session.deriveMessages() }, agentArg, signal)
+      queueMicrotask(() => { liveProvider = 'openai'; liveModel = 'gpt-5' })
+      await pending
+      return { ok: true }
+    },
+    async summarize() { return { summary: [] } },
+  }
+  const ctx = fakeContext({
+    services: { compaction, tokenMeter: { ...meter, measure: () => ({ totalTokens: tokens, nodes: nodeTokens }) } },
+  })
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'openai', name: 'OpenAI' }],
+      listModels: async () => [{ id: 'v4' }, { id: 'gpt-5' }],
+      resolveModelInfo: async () => ({ context: { contextWindow: 100_000 }, defaultMaxTokens: 4_000 }),
+      stream(options) {
+        if (options.purpose === 'steward') return makeStream({ text: JSON.stringify({ action: 'compact' }) })()
+        compactionCalls += 1
+        const stream = makeStream({ text: compactionCalls === 1 ? '- STALE_ROUTE summary' : '- SYNC_AFTER_ROUTEFLIP summary' })()
+        if (compactionCalls === 1 && precompactStreamDone !== undefined) {
+          return (async function* () {
+            yield* stream
+            precompactStreamDone()
+          })()
+        }
+        return stream
+      },
+    },
+    sessions: { messageProjections: [] },
+    sessionController: {
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session } }),
+      page: async () => ({ records: events.map(event => ({ event })), hasMore: false }),
+    },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
+  await rt.load()
+
+  const agent = { id: 'b2', status: 'running', inbox: { nextStep: [], nextTurn: [] }, session }
+  ctx.listeners.get('agent/created').find(l => /adoptCompaction/.test(String(l)))({ agent })
+  const preStep = ctx.listeners.get('agent/pre-step').find(l => /adoptCompaction/.test(String(l)))
+
+  let precompactStreamDone
+  const precompactDone = new Promise(r => { precompactStreamDone = r })
+  await preStep({ agent, step: 2, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  await precompactDone
+  assert.equal(compactionCalls, 1)
+
+  tokens = 96_000
+  await preStep({ agent, step: 3, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  assert.equal(compactionCalls, 2, 'a route flip inside the async window must degrade to a synchronous summary — the cached route-bound result is never committed')
+})
+
+test('a route-changed event while a handoff slot is active revokes the slot even though its entry is already consumed', async (t) => {
+  // Once condense consumes the background entry there is no row left in the manager
+  // for the route-change scan to compare. The scan must look at the active slot too:
+  // a header event with a different route revokes it, and writeCheckpoint degrades
+  // to a synchronous summary.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-precompact-routeevent-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+
+  const events = makeEvents([
+    { type: 'system/message', data: { content: [{ type: 'text', text: 'sys' }] } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'u1' }] } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'a1' }] } } },
+  ])
+  const session = makeSyntheticSession(events)
+  let tokens = 82_000
+  const nodeTokens = [
+    { seq: 0, tokens: 2_000 },
+    { seq: 1, tokens: 40_000 },
+    { seq: 2, tokens: 40_000 },
+  ]
+  let compactionCalls = 0
+  let rtRef
+  const compaction = {
+    async compactIfNeeded() { return null },
+    async compactNow() { return { ok: true } },
+    async compactRegion(_s, _e, agentArg, signal) {
+      // The route-change event lands in the microtask right after validation, inside
+      // writeCheckpoint's async window: the scan must revoke the active slot even
+      // though its background entry was dropped at consumption time.
+      const pending = this.summarize({ messages: session.deriveMessages() }, agentArg, signal)
+      queueMicrotask(() => {
+        rtRef?.emitForTest?.('session/event', session, {
+          type: 'request/header',
+          data: { header: { config: { provider: 'openai', model: 'gpt-5' } } },
+        })
+      })
+      await pending
+      return { ok: true }
+    },
+    async summarize() { return { summary: [] } },
+  }
+  const ctx = fakeContext({
+    services: { compaction, tokenMeter: { ...meter, measure: () => ({ totalTokens: tokens, nodes: nodeTokens }) } },
+  })
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'openai', name: 'OpenAI' }],
+      listModels: async () => [{ id: 'v4' }, { id: 'gpt-5' }],
+      resolveModelInfo: async () => ({ context: { contextWindow: 100_000 }, defaultMaxTokens: 4_000 }),
+      stream(options) {
+        if (options.purpose === 'steward') return makeStream({ text: JSON.stringify({ action: 'compact' }) })()
+        compactionCalls += 1
+        const stream = makeStream({ text: compactionCalls === 1 ? '- STALE_SLOT summary' : '- SYNC_AFTER_REVOKE summary' })()
+        if (compactionCalls === 1 && precompactStreamDone !== undefined) {
+          return (async function* () {
+            yield* stream
+            precompactStreamDone()
+          })()
+        }
+        return stream
+      },
+    },
+    sessions: { messageProjections: [] },
+    sessionController: {
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session } }),
+      page: async () => ({ records: events.map(event => ({ event })), hasMore: false }),
+    },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  rtRef = {
+    emitForTest: (name, ...args) => {
+      for (const listener of ctx.listeners.get(name) ?? []) listener(...args)
+    },
+  }
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
+  await rt.load()
+
+  const agent = { id: 'b2', status: 'running', inbox: { nextStep: [], nextTurn: [] }, session }
+  ctx.listeners.get('agent/created').find(l => /adoptCompaction/.test(String(l)))({ agent })
+  const preStep = ctx.listeners.get('agent/pre-step').find(l => /adoptCompaction/.test(String(l)))
+
+  let precompactStreamDone
+  const precompactDone = new Promise(r => { precompactStreamDone = r })
+  await preStep({ agent, step: 2, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  await precompactDone
+  assert.equal(compactionCalls, 1)
+
+  tokens = 96_000
+  await preStep({ agent, step: 3, messages: [], signal: new AbortController().signal }, async () => 'ok')
+  assert.equal(compactionCalls, 2, 'a route-changed event must revoke the active handoff slot — the cache degrades to a synchronous summary')
+})
