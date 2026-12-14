@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { IMAGE_ID, AppearanceError, MAX_BACKGROUND_BYTES, MAX_USER_THEMES, USER_THEME, cleanBackground, cleanTheme, backgroundImages, patchAppearance } from '../shared/appearance.js'
+import { isSideAppLayout } from '../shared/side-app-layout.js'
 import { replaceFile } from './files.js'
 
 const EXTENSIONS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
@@ -135,6 +136,18 @@ export function install(rt) {
     return owner.background ?? null
   }
 
+  /** A Bot's or group's own Side App layout override; `null` follows the team layout again. */
+  const setChatSideAppLayout = async (body) => {
+    const owner = typeof body.roomId === 'string' ? rt.roomOf(body.roomId) : rt.botOf(String(body.botId ?? ''))
+    if (owner === undefined) throw Object.assign(new Error(typeof body.roomId === 'string' ? 'Unknown group chat' : 'Unknown Bot'), { code: 'bot/not-found' })
+    const value = body.layout ?? body.sideAppLayout
+    if (value === null || value === undefined) delete owner.sideAppLayout
+    else if (isSideAppLayout(value)) owner.sideAppLayout = value
+    else throw invalid('Side App layout must be sidebar, drawer, workbench, fullscreen or window')
+    await rt.save()
+    return owner.sideAppLayout ?? null
+  }
+
   // Unused pictures are looked for again every while, so one left a moment before a save,
   // or by a Bot or group that was removed, goes too.
   rt.ctx?.effect?.(() => {
@@ -143,5 +156,5 @@ export function install(rt) {
     return () => clearInterval(timer)
   }, 'ds-bot: unused background pictures')
 
-  Object.assign(rt, { appearancePrefs: applyPrefs, backgroundSweep: sweep, backgroundAdd: addPicture, backgroundPicture: readPicture, setChatBackground })
+  Object.assign(rt, { appearancePrefs: applyPrefs, backgroundSweep: sweep, backgroundAdd: addPicture, backgroundPicture: readPicture, setChatBackground, setChatSideAppLayout })
 }

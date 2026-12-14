@@ -12,6 +12,7 @@ import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
+import { isSideAppLayout } from '../shared/side-app-layout.js'
 import { listClassicSubagents, readClassicTrace } from './classic-session.js'
 import { errorCode } from './errors.js'
 import { windowError } from './session-follow.js'
@@ -795,6 +796,16 @@ export function install(rt) {
     },
   })
   registerChannelRoutes('side-app', sideAppRoutes(rt))
+  // A Bot's or group's own Side App layout override (docs/plans/2026-11-25-side-app-workbench.md).
+  // `null` clears the override so the subject follows the team global again.
+  registerChannelRoutes('appearance', {
+    'set-chat-side-app-layout': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return await rt.setChatSideAppLayout(body)
+      },
+    },
+  })
   registerChannelRoutes('cloud-auth', cloudAuthRoutes(rt))
   registerChannelRoutes('staged-uploads', {
     'stage-upload-start': { handler: async ({ body, meta }) => unwrapStagedResult(await stagedUploads.start(body, meta)) },
@@ -906,6 +917,14 @@ export function install(rt) {
       if (body.layout === null || body.layout === 'bubble') delete state.prefs.layout
       else if (body.layout === 'flat') state.prefs.layout = body.layout
       else throw invalid('Layout must be bubble or flat')
+    }
+    if (body.sideAppLayout !== undefined) {
+      // The Side App dock (docs/plans/2026-11-25-side-app-workbench.md): absent means the
+      // default `sidebar`; `window` saves even before the separate window exists, so an
+      // older host never mistakes the preference for damage — it just cannot render it.
+      if (body.sideAppLayout === null || body.sideAppLayout === 'sidebar') delete state.prefs.sideAppLayout
+      else if (isSideAppLayout(body.sideAppLayout)) state.prefs.sideAppLayout = body.sideAppLayout
+      else throw invalid('Side App layout must be sidebar, drawer, workbench, fullscreen or window')
     }
     if (body.width !== undefined) {
       if (body.width === null || body.width === 80) delete state.prefs.width
