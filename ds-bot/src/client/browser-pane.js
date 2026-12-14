@@ -19,7 +19,7 @@ import { panelHasStrip, sideChatsOf, stripMenuKeys } from './side-model.js'
 import { FileIcon, SideIcon } from './icons.js'
 import { CanvasIcon, ReaderIcon } from './side-app-icons.js'
 import { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost, useCookieImportFlow } from './cookie-import-ui.js'
-import { attachSideAppView, coverRangeOf, defaultWidthOf, getSideApp, isFileApp, isSideAppAvailable, panelMinWidthOf, sideAppsVersion, subscribeSideApps, tabLabels, widthRangeOf } from './side-apps.js'
+import { SIDE_MIN_CHAT, attachSideAppView, coverRangeOf, defaultWidthOf, getSideApp, isFileApp, isSideAppAvailable, panelMinWidthOf, sideAppsVersion, subscribeSideApps, tabLabels, widthRangeOf } from './side-apps.js'
 import { DRAWER_WIDTH_KEY, WORKBENCH_CHAT, WORKBENCH_CHAT_KEY, readGeometry, writeGeometry } from './side-app-mode.js'
 import { focusTargetOnClose, openerBeforeOpen } from './panel-focus.js'
 import { CanvasView } from './canvas-app.js'
@@ -1171,13 +1171,26 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   const [reading, setReading] = useState(false)
   // A panel that covers the conversation (a full screen, or a drawer or workbench in a
   // window too narrow to sit beside it) takes the chat out of reach. Text handed to the
-  // conversation brings it back: the panel then stands in the sidebar until it is
-  // closed or its subject changes. The saved layout is never touched by this.
+  // conversation brings it back: the panel stands in the sidebar when the room holds
+  // the App's minimum and the chat's, and gets out of the way when it does not. Tabs
+  // and the saved layout are never touched by this.
   const [revealed, setRevealed] = useState(false)
-  useEffect(() => { setRevealed(false) }, [mode, pane.id])
+  const [dismissed, setDismissed] = useState(false)
+  useEffect(() => { setRevealed(false); setDismissed(false) }, [mode, pane.id])
   const covering = overlay || mode === 'fullscreen'
+  const revealable = room >= panelMinWidthOf(view) + SIDE_MIN_CHAT
   const placement = revealed && covering ? 'sidebar' : mode
   const covers = !revealed && covering
+  // The conversation is out of reach while the panel covers it and has not given it
+  // back: either it stands in the sidebar or it is on its way out.
+  const blocking = covers && !dismissed
+  // A revealed panel whose room has since shrunk below the App's minimum goes away too.
+  useEffect(() => {
+    if (!revealed || revealable) return
+    setRevealed(false)
+    setDismissed(true)
+    actions.closeOverlay?.()
+  }, [revealed, revealable, actions])
 
   // One shared width across every tab in the unified panel so switching tabs stays steady.
   const defaultWidth = defaultWidthOf(view)
@@ -1224,11 +1237,11 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   }, [placement, leaving, covers, pane.id])
   // A covering panel leaves the conversation and the column under it unreachable.
   useEffect(() => {
-    if (!covers || leaving || typeof document === 'undefined') return undefined
+    if (!blocking || leaving || typeof document === 'undefined') return undefined
     const held = [...document.querySelectorAll('.bt-leftcol, [data-bt-center]')]
     for (const element of held) acquireInert(element)
     return () => { for (const element of held) releaseInert(element) }
-  }, [covers, leaving, pane.id])
+  }, [blocking, leaving, pane.id])
   // A drawer covers the conversation without taking its room: a click anywhere else
   // puts it away, unless that click opens or works another layer.
   useEffect(() => {
@@ -1377,10 +1390,17 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     for (const name of ['openFiles', 'openFile', 'openChanges', 'newTerminal']) {
       if (actions[name]) next[name] = (...args) => { if (viewRef.current !== 'workspace') beginSwitchRef.current('workspace'); return actions[name](...args) }
     }
-    // Text handed to the conversation from a panel that covers it brings the chat back.
-    if (actions.draftInsert) next.draftInsert = (...args) => { setRevealed(true); return actions.draftInsert(...args) }
+    // Text handed to the conversation from a panel that covers it brings the chat back:
+    // the panel stands in the sidebar when the room holds both, and leaves when it does not.
+    if (actions.draftInsert) {
+      next.draftInsert = (...args) => {
+        if (covering && !revealable) { setDismissed(true); actions.closeOverlay?.() }
+        else setRevealed(true)
+        return actions.draftInsert(...args)
+      }
+    }
     return next
-  }, [actions])
+  }, [actions, covering, revealable])
   // The note is good for the one switch it was made for. A view change without a note
   // (a closed tab folding the panel back, say) or after the note went stale ends the flight:
   // its target is no longer what it flew for.
