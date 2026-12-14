@@ -58,9 +58,12 @@ export class BotViews {
   #saved = {}
   #active = new Map()
   #held = new Set()
-  #covered = false
-  #windowHidden = false
+  // Per window: whether the app's card covers it and whether the window itself is away.
+  // The machine suspending stays global.
+  #hostState = { main: { covered: false, hidden: false }, side: { covered: false, hidden: false } }
   #systemPaused = false
+  // The Side App window, once one exists; the team window is `#window`.
+  #sideWindow = () => undefined
   // The tabs whose view waits for a window to belong to.
   #waiting = new Set()
   #maxLiveViews
@@ -168,6 +171,8 @@ export class BotViews {
     })
     const entry = {
       tabId, botId, view, createdByBot, openerId, shown: false, visibleNow: false,
+      // Which window's contentView holds the view: 'main', 'side', or null while it waits.
+      owner: null,
       bounds: rectOf(null),
       favicon: dormant?.favicon ?? null,
       fallbackUrl: url || dormant?.url || 'about:blank',
@@ -191,8 +196,11 @@ export class BotViews {
       lastUsedAt: Date.now(), lastUsedSeq: ++this.#useSeq,
     }
     this.#views.set(tabId, entry)
-    const owner = this.#window()
-    if (owner !== undefined && owner !== null) owner.contentView.addChildView(view)
+    const owner = this.#hostWindow('main')
+    if (owner !== null) {
+      owner.contentView.addChildView(view)
+      entry.owner = 'main'
+    }
     // Without a window the view waits for the next one.
     else this.#waiting.add(tabId)
     view.setBounds(rectOf(null))
@@ -402,7 +410,17 @@ export class BotViews {
     }
   }
 
-  place(tabId, rect, visible = rect !== null) {
+  /**
+   * Puts a tab's view where the reporting window says, at that window's own zoom.
+   * A window that lays out a rectangle for a tab takes it: the view leaves the other
+   * window hidden and is shown here, so one tab is never drawn in two windows. A
+   * report that only hides a view this window does not hold is ignored.
+   * @param {string} tabId
+   * @param {object|null} rect CSS pixels in the reporting window
+   * @param {boolean} [visible]
+   * @param {'main'|'side'} [host] the window that measured the rectangle
+   */
+  place(tabId, rect, visible = rect !== null, host = 'main') {
     let entry = this.#views.get(tabId)
     if (!entry) {
       const dormant = this.#dormant.get(tabId)
@@ -411,9 +429,12 @@ export class BotViews {
       const url = allowedNavigation(dormant.url, this.#origin()) ? dormant.url : 'about:blank'
       entry = this.create(dormant.botId, { tabId, url, createdByBot: dormant.createdByBot })
     }
+    if (entry.owner !== host) {
+      if (visible !== true || !this.migrate(tabId, host)) return false
+    }
     // The renderer reports CSS pixels; native view bounds are window DIPs.
     if (rect !== null) {
-      const bounds = rectOf(rect, this.#window()?.webContents.getZoomFactor() ?? 1)
+      const bounds = rectOf(rect, this.#hostWindow(host)?.webContents.getZoomFactor() ?? 1)
       entry.bounds = bounds
       entry.view.setBounds(bounds)
     }
@@ -547,8 +568,9 @@ export class BotViews {
     const wasVisible = entry.visibleNow === true
     const wasFocused = !entry.view.webContents.isDestroyed()
       && (typeof entry.view.webContents.isFocused === 'function' ? entry.view.webContents.isFocused() : wasVisible)
-    // The view leaves the window too: only closing its contents would keep the child view.
-    this.#window()?.contentView.removeChildView(entry.view)
+    // The view leaves the window it sits in too: only closing its contents would keep the
+    // child view.
+    this.#hostWindow(entry.owner ?? 'main')?.contentView.removeChildView(entry.view)
     if (entry.consolePublishTimer !== null) {
       clearTimeout(entry.consolePublishTimer)
       entry.consolePublishTimer = null
@@ -559,7 +581,7 @@ export class BotViews {
     entry.previewEmulationGen += 1
     this.#releaseDebugger(entry)
     if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close({ waitForBeforeUnload: false })
-    if (wasVisible && wasFocused) this.#returnFocusToWindow()
+    if (wasVisible && wasFocused) this.#returnFocusToWindow(entry.owner ?? 'main')
     this.#onChange({ type: 'closed', botId, tabId })
     return true
   }
@@ -617,18 +639,20 @@ export class BotViews {
   }
 
   /**
-   * The app's card is up in the window (main.mjs askInWindow). The views are drawn above the
-   * page, so they stay hidden until it goes, or they would cover the card.
+   * The app's card is up in a window (main.mjs askInWindow). The views are drawn above the
+   * page, so they stay hidden until it goes, or they would cover the card. Each window keeps
+   * its own flag; the Side App window has no such card, so it is never covered.
    * @param {boolean} covered
+   * @param {'main'|'side'} [host]
    */
-  cover(covered) {
-    this.#covered = covered === true
+  cover(covered, host = 'main') {
+    this.#hostState[host].covered = covered === true && host === 'main'
     this.#syncVisibility()
   }
 
-  /** The host window is hidden to the tray or minimized: hide and mute views without losing card cover state. */
-  setWindowHidden(hidden) {
-    this.#windowHidden = hidden === true
+  /** A window is hidden to the tray or minimized: hide and mute its views without losing card cover state. */
+  setWindowHidden(hidden, host = 'main') {
+    this.#hostState[host].hidden = hidden === true
     this.#syncVisibility()
   }
 
@@ -638,18 +662,67 @@ export class BotViews {
     this.#syncVisibility()
   }
 
+  /** The window the Side App window's views belong to, once one exists. */
+  setSideWindow(read) {
+    this.#sideWindow = typeof read === 'function' ? read : () => undefined
+  }
+
+  /**
+   * Hands one tab's view to another window, or takes it back. The page keeps its live state:
+   * the view is never reloaded. It leaves the old window hidden first, joins the target
+   * window's contentView while still hidden, and only the target window's own `place()` can
+   * show it. A failed hand-over puts the view back in the window it came from.
+   * @param {string} tabId
+   * @param {'main'|'side'} to
+   * @returns {boolean} whether the view now belongs to the target window
+   */
+  migrate(tabId, to) {
+    const entry = this.#views.get(tabId)
+    if (!entry || (to !== 'main' && to !== 'side')) return false
+    if (entry.owner === to) return true
+    const target = this.#hostWindow(to)
+    if (target === null) return false
+    const from = entry.owner
+    const previous = this.#hostWindow(from)
+    // The old window must stop drawing the view before it is taken out of it.
+    entry.shown = false
+    this.#applyVisibility(entry)
+    try {
+      if (previous !== null) previous.contentView.removeChildView(entry.view)
+      target.contentView.addChildView(entry.view)
+    } catch {
+      // Nothing was lost: the view goes back to the window it came from, still hidden.
+      try { previous?.contentView.addChildView(entry.view) } catch { /* that window is gone */ }
+      entry.owner = previous === null ? null : from
+      if (entry.owner === null) this.#waiting.add(tabId)
+      this.#applyVisibility(entry)
+      return false
+    }
+    entry.owner = to
+    this.#waiting.delete(tabId)
+    this.#applyVisibility(entry)
+    return true
+  }
+
+  /** The tabs whose view currently belongs to a window. */
+  ownedBy(host) {
+    return [...this.#views.values()].filter(entry => entry.owner === host).map(entry => entry.tabId)
+  }
+
   sync(botId) {
     return [...this.#views.values()].filter(entry => entry.botId === botId).map(entry => this.#state(entry))
   }
 
   /**
-   * The window that owned the views is gone. The views that went with it are dropped; the
-   * ones that are still alive wait for the window that comes next.
+   * The team window is gone, and the Side App window goes with it. The views that went
+   * with them are dropped; the ones that are still alive wait for the window that comes
+   * next, whichever window they sat in.
    */
   release() {
     for (const [tabId, entry] of [...this.#views]) {
       if (!entry.view.webContents.isDestroyed()) {
         entry.visibleNow = false
+        entry.owner = null
         this.#waiting.add(tabId)
         continue
       }
@@ -675,9 +748,21 @@ export class BotViews {
         continue
       }
       window.contentView.addChildView(entry.view)
+      entry.owner = 'main'
       this.#waiting.delete(tabId)
       this.#applyVisibility(entry)
     }
+  }
+
+  /**
+   * Takes every view of a window back into the team window, for when that window goes
+   * (the Side App window closed). The tabs stay alive; the main window places them again
+   * when its panel shows them. Views that cannot be handed over stay where they are.
+   * @param {'main'|'side'} host
+   * @returns {string[]} the tabs that were taken back
+   */
+  recall(host) {
+    return this.ownedBy(host).filter(tabId => this.migrate(tabId, 'main'))
   }
 
   hasFocusedView() {
@@ -689,8 +774,8 @@ export class BotViews {
     return false
   }
 
-  hasVisibleViewAt(point) {
-    return this.#findVisibleViewAt(point) !== null
+  hasVisibleViewAt(point, host = 'main') {
+    return this.#findVisibleViewAt(point, host) !== null
   }
 
   /**
@@ -717,10 +802,11 @@ export class BotViews {
     return null
   }
 
-  #findVisibleViewAt(point) {
+  #findVisibleViewAt(point, host = 'main') {
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null
     for (const entry of this.#views.values()) {
-      if (!entry.visibleNow || entry.view.webContents.isDestroyed()) continue
+      // The point is in a window's own coordinates: only the views that window holds can be under it.
+      if (entry.owner !== host || !entry.visibleNow || entry.view.webContents.isDestroyed()) continue
       // Bounds reflect the latest renderer `place()` report (in window DIPs).
       const b = entry.bounds
       if (!b) continue
@@ -807,12 +893,23 @@ export class BotViews {
   }
 
   #isVisible(entry) {
-    return entry.shown === true && !this.#covered && !this.#windowHidden && !this.#systemPaused
+    const host = this.#hostState[entry.owner ?? 'main'] ?? this.#hostState.main
+    return entry.shown === true && !host.covered && !host.hidden && !this.#systemPaused
   }
 
-  #returnFocusToWindow() {
-    if (this.#windowHidden || this.#systemPaused) return
-    const win = this.#window()
+  // The window a view belongs to by name: the team window, or the Side App window when one
+  // is open. A window that is gone or destroyed counts as absent.
+  #hostWindow(name) {
+    const win = name === 'side' ? this.#sideWindow() : this.#window()
+    if (win === undefined || win === null || win.isDestroyed?.() === true) return null
+    return win
+  }
+
+  // Focus goes back to the page of the window the view sits in, not to another window's.
+  // A window that is away, or a machine that suspended, takes no focus.
+  #returnFocusToWindow(host = 'main') {
+    if (this.#systemPaused || this.#hostState[host]?.hidden === true) return
+    const win = this.#hostWindow(host)
     const main = win?.webContents
     if (!main || main.isDestroyed?.()) return
     if (win.isVisible?.() === false || win.isMinimized?.() === true) return
@@ -830,7 +927,7 @@ export class BotViews {
     entry.view.setVisible(visibleNow)
     contents.setAudioMuted?.(!visibleNow)
     contents.setBackgroundThrottling?.(!visibleNow)
-    if (wasVisible && !visibleNow && wasFocused) this.#returnFocusToWindow()
+    if (wasVisible && !visibleNow && wasFocused) this.#returnFocusToWindow(entry.owner ?? 'main')
   }
 
   #syncVisibility() {
@@ -871,7 +968,7 @@ export class BotViews {
     }
     this.#views.delete(entry.tabId)
     this.#waiting.delete(entry.tabId)
-    this.#window()?.contentView.removeChildView(entry.view)
+    this.#hostWindow(entry.owner ?? 'main')?.contentView.removeChildView(entry.view)
     entry.previewEmulating = false
     entry.previewEmulationGen += 1
     this.#releaseDebugger(entry)
