@@ -2025,11 +2025,44 @@ export function install(rt) {
   // A long archive read must not outlive the work that asked for it: an unload, or a room stop
   // while it unpacks, otherwise keeps decompressing for the rest of the bound.
   const disposeAbort = new AbortController()
-  const roomStopAborts = new Map()
-  const lifecycleSignalOf = (roomId) => {
-    const stopped = typeof roomId === 'string' && roomId !== '' ? roomStopAborts.get(roomId) : undefined
-    return stopped === undefined ? disposeAbort.signal : AbortSignal.any([disposeAbort.signal, stopped.signal])
+  // Reads in flight, per room. A stop aborts the controller that is live at that moment, so a read
+  // that already started ends with it; looking the room up only when the read starts would miss
+  // every read that began before the stop.
+  const roomReadAborts = new Map()
+  const beginRoomRead = (roomId) => {
+    const noop = () => {}
+    if (disposed) return { signal: AbortSignal.abort(), done: noop }
+    if (typeof roomId !== 'string' || roomId === '') return { signal: disposeAbort.signal, done: noop }
+    if (isStoppingRoom(roomId)) return { signal: AbortSignal.abort(), done: noop }
+    let entry = roomReadAborts.get(roomId)
+    if (entry === undefined) {
+      entry = { controller: new AbortController(), count: 0 }
+      roomReadAborts.set(roomId, entry)
+    }
+    entry.count += 1
+    let released = false
+    return {
+      signal: AbortSignal.any([disposeAbort.signal, entry.controller.signal]),
+      done: () => {
+        if (released) return
+        released = true
+        entry.count -= 1
+        if (entry.count <= 0 && roomReadAborts.get(roomId) === entry) roomReadAborts.delete(roomId)
+      },
+    }
   }
+  // End the reads this room has in flight. New ones see `isStoppingRoom` and start aborted.
+  const stopRoomReads = (roomId) => {
+    const entry = typeof roomId === 'string' && roomId !== '' ? roomReadAborts.get(roomId) : undefined
+    if (entry === undefined) return
+    roomReadAborts.delete(roomId)
+    entry.controller.abort()
+  }
+  // A cancelled read answers nothing about the archive: the caller must not record it as unknown,
+  // warn about it, or schedule a retry for it.
+  const isRoomReadCancelled = (roomId) => (
+    disposed || (typeof roomId === 'string' && roomId !== '' && isStoppingRoom(roomId))
+  )
   const boundedSignal = (timeoutMs, lifecycleSignal) => (
     lifecycleSignal === undefined ? AbortSignal.timeout(timeoutMs) : AbortSignal.any([lifecycleSignal, AbortSignal.timeout(timeoutMs)])
   )
@@ -2049,11 +2082,16 @@ export function install(rt) {
   // One read of a session archive: pick the bound from its stored size, then read it once under a
   // signal that also ends with the plugin or the room. Errors stay thrown, so every caller keeps
   // its own failure handling.
-  const readEvidenceWithSizeBound = async (sessionId, lifecycleSignal) => {
+  const readEvidenceWithSizeBound = async (sessionId, roomId) => {
     const { first, large, largeBytes } = memberReceiptReadBounds()
-    const size = await archiveSizeBytes(sessionId, lifecycleSignal)
-    const bound = size !== undefined && size >= largeBytes ? large : first
-    return rt.readSessionEvidence(sessionId, boundedSignal(bound, lifecycleSignal), { preferPersisted: true })
+    const read = beginRoomRead(roomId)
+    try {
+      const size = await archiveSizeBytes(sessionId, read.signal)
+      const bound = size !== undefined && size >= largeBytes ? large : first
+      return await rt.readSessionEvidence(sessionId, boundedSignal(bound, read.signal), { preferPersisted: true })
+    } finally {
+      read.done()
+    }
   }
   const readMemberSessionReceiptState = async (sessionId, cache, roomId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return { status: 'not_found', sessionId }
@@ -2073,7 +2111,11 @@ export function install(rt) {
       }
     } else if (typeof rt.readSessionEvidence === 'function') {
       try {
-        const evidence = await readEvidenceWithSizeBound(sessionId, lifecycleSignalOf(roomId))
+        const evidence = await readEvidenceWithSizeBound(sessionId, roomId)
+        if (isRoomReadCancelled(roomId)) {
+          // A cancelled read says nothing about the archive: it must not be cached as unknown.
+          return { status: 'error', sessionId, cancelled: true }
+        }
         if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
           entry = {
             status: 'ok',
@@ -2092,6 +2134,7 @@ export function install(rt) {
           entry = { status: 'error', sessionId, error: evidence?.error }
         }
       } catch (error) {
+        if (isRoomReadCancelled(roomId)) return { status: 'error', sessionId, cancelled: true }
         entry = { status: 'error', sessionId, error }
       }
     } else {
@@ -2106,6 +2149,9 @@ export function install(rt) {
     let unknownError
     for (const sid of sids) {
       const state = await readMemberSessionReceiptState(sid, cache, room?.id)
+      // A cancelled read says nothing about this receipt: hold the dispatch without calling the
+      // member unreadable. The stop cancels the seq itself, so nothing is delivered either way.
+      if (state.cancelled === true) return { status: 'cancelled', sessionId: sid, cancelled: true }
       if (state.status === 'ok') {
         const status = inspectRoomLedgerReceiptInEvents(state.events, room.id, seq, botId, {
           liveStatus: state.liveStatus,
@@ -10832,11 +10878,7 @@ export function install(rt) {
     // A recovery already unpacking this room's archives has nothing left to do for a stop: end
     // its reads now instead of letting them finish the bound. The stop's own boundary read below
     // takes its own signal, so it is not affected.
-    if (!roomStopAborts.has(room.id)) {
-      const stopAbort = new AbortController()
-      roomStopAborts.set(room.id, stopAbort)
-      stopAbort.abort()
-    }
+    stopRoomReads(room.id)
     // Capture the exact pre-stop runtime boundary SYNCHRONOUSLY before any `await` (including
     // cold session evidence reads) so any message, agent, round, or member work confirmed after
     // stop entry is strictly outside this stop's cancellation and slot-abort scope.
@@ -11270,10 +11312,8 @@ export function install(rt) {
         if (currentGuards.size === 0) activeStopGuards.delete(room.id)
       }
       const next = (stoppingRoomDepth.get(room.id) ?? 1) - 1
-      if (next <= 0) {
-        stoppingRoomDepth.delete(room.id)
-        roomStopAborts.delete(room.id)
-      } else stoppingRoomDepth.set(room.id, next)
+      if (next <= 0) stoppingRoomDepth.delete(room.id)
+      else stoppingRoomDepth.set(room.id, next)
     }
   }
   rt.stopRoomWork = stopRoomWork
@@ -11548,9 +11588,15 @@ export function install(rt) {
         const roomSid = rt.sessionOfRoom(room)
         if (typeof roomSid === 'string' && roomSid !== '') {
           try {
-            const evidence = await readEvidenceWithSizeBound(roomSid, lifecycleSignalOf(room.id))
+            const evidence = await readEvidenceWithSizeBound(roomSid, room.id)
             if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
               pendingColdRoomReconstructions.delete(room.id)
+              clearPendingRoomLedgerRetry(room.id)
+              return 0
+            }
+            // A stop is not a deletion: the room still owes this reconstruction when it restarts,
+            // so the marker stays and only the retry is dropped.
+            if (isStoppingRoom(room.id)) {
               clearPendingRoomLedgerRetry(room.id)
               return 0
             }
@@ -11601,8 +11647,12 @@ export function install(rt) {
               pendingColdRoomReconstructions.delete(room.id)
             }
           } catch (error) {
-            if (disposed || isStoppingRoom(room.id) || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+            if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
               pendingColdRoomReconstructions.delete(room.id)
+              clearPendingRoomLedgerRetry(room.id)
+              return 0
+            }
+            if (isStoppingRoom(room.id)) {
               clearPendingRoomLedgerRetry(room.id)
               return 0
             }
@@ -11702,7 +11752,11 @@ export function install(rt) {
     } else if (typeof rt.readSessionEvidence === 'function') {
       if (typeof currentRoomSid === 'string' && currentRoomSid !== '') {
         try {
-          const evidence = await readEvidenceWithSizeBound(currentRoomSid, lifecycleSignalOf(room.id))
+          const evidence = await readEvidenceWithSizeBound(currentRoomSid, room.id)
+          if (isRoomReadCancelled(room.id)) {
+            clearPendingRoomLedgerRetry(room.id)
+            return 0
+          }
           if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is not persisted', room.id)
@@ -11789,8 +11843,12 @@ export function install(rt) {
         continue
       }
       try {
-        const evidence = await readEvidenceWithSizeBound(srcSid, lifecycleSignalOf(room.id))
+        const evidence = await readEvidenceWithSizeBound(srcSid, room.id)
         if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+          clearPendingRoomLedgerRetry(room.id)
+          return 0
+        }
+        if (isStoppingRoom(room.id)) {
           clearPendingRoomLedgerRetry(room.id)
           return 0
         }

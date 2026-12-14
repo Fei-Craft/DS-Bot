@@ -3274,3 +3274,115 @@ test('a throw before the stop work starts leaves the room readable (#3856)', asy
   assert.equal(memberReads.some(read => read.atStart), false, 'the failed stop left no aborted signal behind ' + JSON.stringify(memberReads))
   assert.equal(memberReads.some(read => read.aborted), false, 'the member read ran to its result ' + JSON.stringify(memberReads))
 })
+
+test('a room stop ends a read that is already in flight (#3856)', async (t) => {
+  // A big archive starts unpacking while the room is still running, so no stop controller exists
+  // yet. The stop has to reach that read, not only the reads that start after it.
+  const { ctx, rt, delivered } = makeHarness(t, {
+    services: { sessionPersistence: { stat: async () => ({ sizeBytes: 5 * 1024 * 1024 }) } },
+  })
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+  const room = receiptRoom(rt, admin, '42a')
+  await rt.ledger.written(`group-${room.id}`)
+  const warnings = []
+  rt.warn = (...args) => warnings.push(args.join(' '))
+  rt.memberReceiptReadBounds = () => ({ first: 10, large: 5_000, largeBytes: 100 })
+  let reads = 0
+  let observed
+  rt.readSessionEvidence = async (sid, signal) => {
+    reads += 1
+    if (reads > 1) return { status: 'error', error: sessionQueryAborted() }
+    const startedAt = Date.now()
+    const abortedAtStart = signal.aborted
+    await waitForAbort(signal)
+    observed = { ms: Date.now() - startedAt, atStart: abortedAtStart, aborted: signal.aborted }
+    return { status: 'error', error: sessionQueryAborted() }
+  }
+  const running = rt.recoverPendingRoomLedgerDispatches(room.id)
+  await delay(50)
+  assert.equal(reads, 1, 'the archive read is in flight before the stop')
+  await rt.stopRoomWork(room.id)
+  await running
+  assert.ok(observed !== undefined, 'the read was interrupted')
+  assert.equal(observed.atStart, false, 'the read began with a live signal')
+  assert.ok(observed.ms < 1_000, `ended with the stop, not the 5000ms bound (saw ${observed.ms}ms)`)
+  assert.equal(
+    warnings.some(line => line.includes('unreadable') || line.includes('not durably readable')),
+    false,
+    'a cancelled read is not reported as unreadable ' + JSON.stringify(warnings),
+  )
+  const afterStop = reads
+  await delay(500)
+  assert.equal(reads, afterStop, 'a cancelled read schedules no retry')
+})
+
+test('an unreadable cold archive still warns and retries (#3856)', async (t) => {
+  // The control for the cancellation test: with no stop, an unreadable archive must warn and
+  // schedule the retry that eventually reconstructs it. Without this, a test asserting "no
+  // warning and no retry" would also pass if both had silently disappeared everywhere.
+  const { ctx, rt, delivered } = makeHarness(t, {
+    services: { sessionPersistence: { stat: async () => ({ sizeBytes: 5 * 1024 * 1024 }) } },
+  })
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+  const room = receiptRoom(rt, admin, '42b')
+  await rt.ledger.written(`group-${room.id}`)
+  const warnings = []
+  rt.warn = (...args) => warnings.push(args.join(' '))
+  rt.memberReceiptReadBounds = () => ({ first: 10, large: 2000, largeBytes: 100 })
+  let reads = 0
+  rt.readSessionEvidence = async () => {
+    reads += 1
+    return { status: 'error', error: sessionQueryAborted() }
+  }
+  await rt.recoverPendingRoomLedgerDispatches(room.id)
+  const firstPass = reads
+  assert.ok(
+    warnings.some(line => line.includes('not durably readable')),
+    'an unreadable archive is reported ' + JSON.stringify(warnings),
+  )
+  await delay(500)
+  assert.ok(reads > firstPass, `the retry reads the archive again (saw ${reads} reads)`)
+})
+test('a stopped room reports no unreadable member receipt (#3856)', async (t) => {
+  // A cancelled member receipt read answers nothing about the receipt, so it must hold the
+  // dispatch without being reported as unreadable evidence.
+  const { ctx, rt, delivered } = makeHarness(t, {
+    services: { sessionPersistence: { stat: async () => ({ sizeBytes: 200 }) } },
+  })
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+  const room = receiptRoom(rt, admin, '42c')
+  await rt.ledger.written(`group-${room.id}`)
+  const warnings = []
+  rt.warn = (...args) => warnings.push(args.join(' '))
+  rt.memberReceiptReadBounds = () => ({ first: 10, large: 2000, largeBytes: 100 })
+  const memberSid = room.sessions[admin.id]
+  let memberReadStarted = false
+  rt.readSessionEvidence = async (sid, signal) => {
+    if (sid !== memberSid) return { status: 'ok', persisted: true, events: [] }
+    memberReadStarted = true
+    await waitForAbort(signal)
+    return { status: 'error', error: sessionQueryAborted() }
+  }
+  const running = rt.recoverPendingRoomLedgerDispatches(room.id)
+  await waitFor(() => memberReadStarted, 4000, 'the member receipt read')
+  await rt.stopRoomWork(room.id)
+  await running
+  assert.equal(
+    warnings.some(line => line.includes('member receipt evidence is unreadable')),
+    false,
+    'a cancelled member receipt read is not reported as unreadable ' + JSON.stringify(warnings),
+  )
+  assert.equal(delivered.length, 0, 'nothing is dispatched while the read is cancelled')
+})
