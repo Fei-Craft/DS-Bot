@@ -167,6 +167,17 @@ test('storage-manifest is a zero-dependency pure module with valid, unique entri
   assert.equal(manifestEntry('browser-profiles/*/cookies.json')?.owner, 'src/host/browser/session.js')
   assert.equal(manifestEntry('plugin-catalog-cache.json')?.rebuildable, true)
   assert.equal(manifestEntry('plugin-kill-list.json')?.hideFromBots, true)
+  const capSkills = manifestEntry('capability-skills')
+  assert.ok(capSkills, 'capability-skills entry must exist in STORAGE_MANIFEST')
+  assert.equal(capSkills.scope, 'bot-home')
+  assert.equal(capSkills.kind, 'dir')
+  assert.equal(capSkills.writeDiscipline, 'dir-entries')
+  assert.equal(capSkills.writeLeaseRequired, true)
+  assert.equal(capSkills.rebuildable, false)
+  assert.equal(capSkills.hideFromBots, false)
+  assert.equal(capSkills.moveWithData, true)
+  assert.equal(capSkills.privacyTier, 'none')
+  assert.equal(capSkills.privacyShared, false)
 })
 
 test('privacy.js derives host protection lists from storage-manifest.js and protects all critical artifacts', async (t) => {
@@ -212,6 +223,8 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   for (const dir of ['api-uploads', 'task-reports', 'reports', 'transfer-wal', 'im', 'group-lines', 'group-logs', 'handoff-results', 'segment-notes', 'ledger', 'logs']) {
     assert.ok(lists.sharedBotHomeDirs.includes(dir), `sharedBotHomeDirs missing ${dir}`)
   }
+  assert.equal(lists.hostProtectedBotHomeDirs.includes('capability-skills'), false, 'capability-skills must not be host-protected')
+  assert.equal(lists.sharedBotHomeDirs.includes('capability-skills'), false, 'capability-skills must not be in sharedBotHomeDirs so allowSkillResource can authorize bundles')
 
   // Real runtime check: Bots cannot read <home>/phone.json or <home>/plugin-kill-list.json,
   // while an unrelated workspace file named phone.json stays readable.

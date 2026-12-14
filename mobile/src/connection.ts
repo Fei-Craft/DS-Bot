@@ -160,7 +160,7 @@ export interface CapabilityItem {
   name: string; description?: string; kind?: string; transport?: string
   command?: string; args?: string[]; env?: Record<string, string>
   url?: string; headers?: Record<string, string>
-  content?: string; items?: string[]; status?: string; approved?: boolean
+  source?: string; content?: string; items?: string[]; status?: string; approved?: boolean
 }
 
 // The team's DSH Agent (agents.js): plain DSH Sessions, newest last, not a Bot.

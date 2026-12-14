@@ -546,10 +546,10 @@ export function Capabilities({ navigation }: any) {
   }
   const statuses = team?.capabilityStatuses
   const statusText = capabilityStatusText
-  const detail = (item: { kind?: string; transport?: string; items?: string[] }) =>
+  const detail = (item: { kind?: string; transport?: string; source?: string; items?: string[] }) =>
     item.kind === 'pack' ? `${t('Pack')}: ${(item.items ?? []).join(', ') || t('No items')}`
     : item.kind === 'mcp' ? (item.transport === 'stdio' ? t('Local command') : t('HTTP server'))
-    : item.kind === 'skill' ? t('Skill')
+    : item.kind === 'skill' ? t(item.source === 'directory' ? 'Skill folder' : 'Skill')
     : ''
   const act = (endpoint: string, payload: Record<string, unknown>) =>
     call(endpoint, payload).catch((f: { code?: string; message?: string }) => { if (f?.code !== 'unlock/canceled') setError(f?.message ?? String(f)) })
@@ -562,7 +562,9 @@ export function Capabilities({ navigation }: any) {
           {items.map(item => {
             const status = capabilityStatusFor(statuses, item.name, { bots: team?.bots, item })
             const approvable = unapprovedCapabilitiesFor(items, statuses, item, team?.bots)
-            const text = statusText(status)
+            const text = statusText(status, item)
+            // A Skill folder is a read-only copy of a folder on the computer: no phone editing.
+            const directorySkill = item.kind === 'skill' && item.source === 'directory'
             const approveAll = () => {
               void (async () => {
                 setError(null)
@@ -587,7 +589,7 @@ export function Capabilities({ navigation }: any) {
                   <View style={{ borderTopWidth: 1, borderTopColor: p.line, paddingHorizontal: 16, paddingVertical: 10 }}>
                     <ScrollView style={{ maxHeight: 180 }}><Text selectable style={[typeScale.small, { color: p.ink2 }]}>{item.content ?? item.description ?? ''}</Text></ScrollView>
                     <View style={{ flexDirection: 'row', gap: 14, marginTop: 10, justifyContent: 'flex-end' }}>
-                      <Pressable onPress={() => setEditing({ name: item.name, kind: item.kind ?? 'mcp', description: item.description ?? '', transport: item.transport ?? 'stdio', command: item.command ?? '', argsText: (item.args ?? []).join('\n'), envText: mapText(item.env), url: item.url ?? '', headersText: mapText(item.headers), content: item.content ?? '', items: item.items ?? [], originalName: item.name })}><Text style={{ color: p.ink2 }}>{t('Edit')}</Text></Pressable>
+                      {directorySkill ? null : <Pressable onPress={() => setEditing({ name: item.name, kind: item.kind ?? 'mcp', description: item.description ?? '', transport: item.transport ?? 'stdio', command: item.command ?? '', argsText: (item.args ?? []).join('\n'), envText: mapText(item.env), url: item.url ?? '', headersText: mapText(item.headers), content: item.content ?? '', items: item.items ?? [], originalName: item.name })}><Text style={{ color: p.ink2 }}>{t('Edit')}</Text></Pressable>}
                       {approvable.length > 0 ? <Pressable onPress={approveAll}><Text style={{ color: p.accent, fontWeight: '600' }}>{t('Approve')}</Text></Pressable> : null}
                       <Pressable onPress={() => confirmDanger(t('Delete {name}?', { name: item.name }), t('Delete'), () => void act('capability-delete', { name: item.name }))}><Text style={{ color: p.danger }}>{t('Delete')}</Text></Pressable>
                     </View>

@@ -27,6 +27,7 @@ import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
 import { inboxRoutes } from './inbox.js'
+import { capabilityRoutes } from './capabilities.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -557,7 +558,7 @@ export function install(rt) {
     const cleanParts = segments.filter(segment => segment.cleanPart === true).map(segment => segment.sessionId)
     return cleanParts.length > 0 ? { cleanParts } : {}
   }
-  const view = () => ({
+  const view = ({ remote = false } = {}) => ({
     revision: state.revision,
     workspaceId: state.workspaceId ?? null,
     // `mainBotId` is the first Main Bot, which the sidebar shows as its tile.
@@ -615,7 +616,7 @@ export function install(rt) {
     secrets: rt.secretsView(),
     // How the secrets file is stored and whether this process can read it now.
     secretStore: rt.secretStoreStatus(),
-    capabilities: rt.capabilityLibraryView(),
+    capabilities: rt.capabilityLibraryView({ remote }),
     secretRequests: Object.fromEntries(Object.entries(state.secretRequests ?? {}).map(([botId, requests]) => [
       botId, requests.filter(request => request.roomId === undefined
         || (request.status !== 'pending' && request.answerPending !== true)
@@ -787,10 +788,10 @@ export function install(rt) {
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
   registerChannelRoutes('sidebar', {
     'pin-order': {
-      handler: async ({ body }) => {
+      handler: async ({ body, remote }) => {
         await rt.load()
         await rt.reorderPinned(body)
-        return view()
+        return view({ remote })
       },
     },
   })
@@ -809,6 +810,7 @@ export function install(rt) {
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
+  registerChannelRoutes('capabilities', capabilityRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1103,7 +1105,7 @@ export function install(rt) {
             return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, ...liveValue })
           }
           // A phone asks for photos by reference and fetches each once (`avatar`).
-          const out = { ...view(), liveKey: answer.key, ...liveValue }
+          const out = { ...view({ remote }), liveKey: answer.key, ...liveValue }
           return ok(body.avatars === 'ref' ? rt.slimAvatars(out) : out)
         }
         case 'models':
@@ -1352,18 +1354,18 @@ export function install(rt) {
         case 'delete-bot':
           await rt.load()
           await rt.deleteBot(body.id)
-          return ok(view())
+          return ok(view({ remote }))
         case 'private-release':
           await rt.load()
           await rt.releaseArchive(String(body.id ?? ''))
-          return ok(view())
+          return ok(view({ remote }))
         case 'set-main':
           await rt.load()
           await rt.setMain(body.id, body.main !== false, {
             primary: body.primary === true,
             replace: typeof body.replace === 'string' ? body.replace : undefined,
           })
-          return ok(view())
+          return ok(view({ remote }))
         case 'create-room': {
           await rt.load()
           const room = await rt.createRoom({ members: Array.isArray(body.members) ? body.members : [], name: body.name, avatar: body.avatar, section: body.section, sectionId: body.sectionId, ...(typeof body.admin === 'string' ? { admin: body.admin } : {}) })
@@ -1387,7 +1389,7 @@ export function install(rt) {
             section: body.section,
             sectionId: body.sectionId,
           })
-          return ok({ room: view().rooms.find(entry => entry.id === room.id), changes })
+          return ok({ room: view({ remote }).rooms.find(entry => entry.id === room.id), changes })
         }
         // The user ticks, removes, or clears completed shared to-dos in the group's
         // details; members read and change the same list with the group_todo tool.
@@ -1443,7 +1445,7 @@ export function install(rt) {
         case 'remove-agent':
           await rt.load()
           await rt.removeAgent(body.agentId)
-          return ok(view())
+          return ok(view({ remote }))
         case 'set-flags':
           await rt.load()
           return ok(await rt.setFlags(body.id, body))
@@ -1458,15 +1460,15 @@ export function install(rt) {
         case 'section-order':
           await rt.load()
           await rt.reorderSections(body.ids)
-          return ok(view())
+          return ok(view({ remote }))
         case 'section-delete':
           await rt.load()
           await rt.deleteSection(body.id)
-          return ok(view())
+          return ok(view({ remote }))
         case 'delete-room':
           await rt.load()
           await rt.deleteRoom(body.id)
-          return ok(view())
+          return ok(view({ remote }))
         case 'approval-answer':
           if (body.choice === 'always') {
             if (remote) return fail('Always allow is available on the computer', 'bot/refused')
@@ -1484,12 +1486,12 @@ export function install(rt) {
         case 'goal-draft': {
           await rt.load()
           const result = await rt.goalDraft(String(body.roomId ?? ''), body.text)
-          return result.error !== undefined ? fail(result.error, result.code ?? 'bot/refused') : ok(view())
+          return result.error !== undefined ? fail(result.error, result.code ?? 'bot/refused') : ok(view({ remote }))
         }
         case 'goal-control': {
           await rt.load()
           const result = await rt.goalControl(String(body.roomId ?? ''), body)
-          return result.error !== undefined ? fail(result.error, result.code ?? 'bot/refused') : ok(view())
+          return result.error !== undefined ? fail(result.error, result.code ?? 'bot/refused') : ok(view({ remote }))
         }
         // The task board's two panel actions. A note the user adds is kept on the task
         // and posted into the group as the user's own message that calls its owner, so
@@ -1508,14 +1510,14 @@ export function install(rt) {
               content: [{ type: 'text', text: `@${bot.name} ${result.task.notes.at(-1).text}` }],
             })
           }
-          return ok(view())
+          return ok(view({ remote }))
         }
         case 'task-cancel': {
           await rt.load()
           const result = rt.taskCancel(String(body.roomId ?? ''), String(body.id ?? ''))
           if (result.error !== undefined) return fail(result.error, 'bot/refused')
           await rt.save()
-          return ok(view())
+          return ok(view({ remote }))
         }
         case 'stop-chat':
           return ok(await rt.stopChat(String(body.botId ?? '')))
@@ -1605,7 +1607,7 @@ export function install(rt) {
         case 'capability-approve':
         case 'bot-capability':
           await rt.load()
-          return ok(await rt.capabilityEndpoint(endpoint, body))
+          return ok(await rt.capabilityEndpoint(endpoint, body, { remote }))
         case 'schedules':
         case 'schedule-enable':
         case 'schedule-create':

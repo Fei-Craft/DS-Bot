@@ -82,10 +82,11 @@ export function unapprovedCapabilitiesFor(
  * at all, or a value without a state — reads as unknown instead of dropping the status
  * from the line (#1523).
  */
-export const capabilityStatusText = (status?: CapabilityStatus) => {
+export const capabilityStatusText = (status?: CapabilityStatus, item?: { kind?: string; source?: string }) => {
   if (status === undefined || status.state === undefined) return t('Unknown')
+  const directorySkill = item?.kind === 'skill' && item.source === 'directory'
   return status.state === 'ready' ? t('Ready')
     : status.state === 'needs-approval' ? t('Needs approval')
-      : status.state === 'error' ? t('Could not connect: {error}', { error: status.error ?? '' })
+      : status.state === 'error' ? t(directorySkill ? 'Could not load skill: {error}' : 'Could not connect: {error}', { error: status.error ?? '' })
         : t('Connecting…')
 }

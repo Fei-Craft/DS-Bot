@@ -772,6 +772,18 @@ export const STORAGE_MANIFEST = Object.freeze([
     moveWithData: true,
   }),
   entry({
+    name: 'capability-skills',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/capabilities.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Managed immutable snapshots of imported skill folders (<uuid>/); staged into .import-* temp dirs and renamed atomically, with startup sweep of orphaned bundles and stale .import-* directories.',
+    rebuildable: false,
+    hideFromBots: false,
+    moveWithData: true,
+  }),
+  entry({
     name: 'handoff-results',
     scope: 'bot-home',
     kind: 'dir',

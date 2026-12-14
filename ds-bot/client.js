@@ -458,6 +458,17 @@ var init_zh = __esm({
       '{"API_KEY": "$DSH_SECRET_MY_KEY"}': '{"API_KEY": "$DSH_SECRET_MY_KEY"}',
       URL: "URL",
       "Skill instructions": "技能说明",
+      "Skill source": "技能来源",
+      "Skill text": "文本",
+      "Skill folder": "技能文件夹",
+      "Managed on the computer that runs DS Bot.": "在运行 DS Bot 的电脑上管理。",
+      "Choose a skill folder": "选择技能文件夹",
+      "Re-import from folder": "从文件夹重新导入",
+      "Original folder": "原始文件夹",
+      "DS Bot copies the folder and its files.": "DS Bot 会复制整个文件夹。",
+      "Choose a folder whose SKILL.md is named {name}.": "请选择 SKILL.md 中技能名称为 {name} 的文件夹。",
+      "A capability named {name} already exists.": "已存在名为 {name} 的能力。",
+      "Could not load skill: {error}": "无法加载技能：{error}",
       "New skill": "新技能",
       "Awaiting approval": "等待批准",
       Added: "新增",
@@ -4730,6 +4741,17 @@ var init_ja = __esm({
       '{"API_KEY": "$DSH_SECRET_MY_KEY"}': '{"API_KEY": "$DSH_SECRET_MY_KEY"}',
       "URL": "URL",
       "Skill instructions": "スキルの指示",
+      "Skill source": "スキルのソース",
+      "Skill text": "テキスト",
+      "Skill folder": "スキルフォルダー",
+      "Managed on the computer that runs DS Bot.": "DS Bot を実行しているコンピューターで管理します。",
+      "Choose a skill folder": "スキルフォルダーを選択",
+      "Re-import from folder": "フォルダーから再インポート",
+      "Original folder": "元のフォルダー",
+      "DS Bot copies the folder and its files.": "DS Bot はフォルダー全体をコピーします。",
+      "Choose a folder whose SKILL.md is named {name}.": "SKILL.md に記載されたスキル名が {name} のフォルダーを選択してください。",
+      "A capability named {name} already exists.": "{name} という名前の機能が既に存在します。",
+      "Could not load skill: {error}": "スキルを読み込めませんでした：{error}",
       "New skill": "新しいスキル",
       "Awaiting approval": "承認待ち",
       "Added": "追加",
@@ -9303,6 +9325,17 @@ var init_ko = __esm({
       '{"API_KEY": "$DSH_SECRET_MY_KEY"}': '{"API_KEY": "$DSH_SECRET_MY_KEY"}',
       URL: "URL",
       "Skill instructions": "스킬 지침",
+      "Skill source": "스킬 소스",
+      "Skill text": "텍스트",
+      "Skill folder": "스킬 폴더",
+      "Managed on the computer that runs DS Bot.": "DS Bot이 실행되는 컴퓨터에서 관리합니다.",
+      "Choose a skill folder": "스킬 폴더 선택",
+      "Re-import from folder": "폴더에서 다시 가져오기",
+      "Original folder": "원본 폴더",
+      "DS Bot copies the folder and its files.": "DS Bot이 폴더와 그 안의 파일을 복사합니다.",
+      "Choose a folder whose SKILL.md is named {name}.": "SKILL.md에 스킬 이름이 {name}으로 지정된 폴더를 선택하세요.",
+      "A capability named {name} already exists.": "{name}이라는 이름의 기능이 이미 있습니다.",
+      "Could not load skill: {error}": "스킬을 불러오지 못했습니다: {error}",
       "New skill": "새 스킬",
       "Awaiting approval": "승인 대기 중",
       Added: "추가됨",
@@ -13919,6 +13952,17 @@ var init_es = __esm({
       '{"API_KEY": "$DSH_SECRET_MY_KEY"}': '{"API_KEY": "$DSH_SECRET_MY_KEY"}',
       URL: "URL",
       "Skill instructions": "Instrucciones de la habilidad",
+      "Skill source": "Origen de la habilidad",
+      "Skill text": "Texto",
+      "Skill folder": "Carpeta de la habilidad",
+      "Managed on the computer that runs DS Bot.": "Se gestiona en el ordenador que ejecuta DS Bot.",
+      "Choose a skill folder": "Elegir una carpeta de habilidad",
+      "Re-import from folder": "Reimportar desde carpeta",
+      "Original folder": "Carpeta original",
+      "DS Bot copies the folder and its files.": "DS Bot copia la carpeta y sus archivos.",
+      "Choose a folder whose SKILL.md is named {name}.": "Elige una carpeta cuyo SKILL.md defina una habilidad llamada {name}.",
+      "A capability named {name} already exists.": "Ya existe una capacidad llamada {name}.",
+      "Could not load skill: {error}": "No se pudo cargar la habilidad: {error}",
       "New skill": "Nueva habilidad",
       "Awaiting approval": "Esperando aprobación",
       Added: "Añadido",
@@ -18533,6 +18577,17 @@ var init_fr = __esm({
       '{"API_KEY": "$DSH_SECRET_MY_KEY"}': '{"API_KEY": "$DSH_SECRET_MY_KEY"}',
       "URL": "URL",
       "Skill instructions": "Instructions de la compétence",
+      "Skill source": "Source de la compétence",
+      "Skill text": "Texte",
+      "Skill folder": "Dossier de la compétence",
+      "Managed on the computer that runs DS Bot.": "Se gère sur l'ordinateur qui exécute DS Bot.",
+      "Choose a skill folder": "Choisir un dossier de compétence",
+      "Re-import from folder": "Réimporter depuis le dossier",
+      "Original folder": "Dossier d’origine",
+      "DS Bot copies the folder and its files.": "DS Bot copie le dossier et ses fichiers.",
+      "Choose a folder whose SKILL.md is named {name}.": "Choisissez un dossier dont le fichier SKILL.md déclare une compétence nommée {name}.",
+      "A capability named {name} already exists.": "Une capacité nommée {name} existe déjà.",
+      "Could not load skill: {error}": "Impossible de charger la compétence : {error}",
       "New skill": "Nouvelle compétence",
       "Awaiting approval": "En attente d’approbation",
       "Added": "Ajouté",
@@ -23106,6 +23161,17 @@ var init_de = __esm({
       '{"API_KEY": "$DSH_SECRET_MY_KEY"}': '{"API_KEY": "$DSH_SECRET_MY_KEY"}',
       URL: "URL",
       "Skill instructions": "Skill-Anweisungen",
+      "Skill source": "Skill-Quelle",
+      "Skill text": "Text",
+      "Skill folder": "Skill-Ordner",
+      "Managed on the computer that runs DS Bot.": "Wird auf dem Computer verwaltet, auf dem DS Bot läuft.",
+      "Choose a skill folder": "Skill-Ordner auswählen",
+      "Re-import from folder": "Aus Ordner neu importieren",
+      "Original folder": "Ursprünglicher Ordner",
+      "DS Bot copies the folder and its files.": "DS Bot kopiert den Ordner und seine Dateien.",
+      "Choose a folder whose SKILL.md is named {name}.": "Wähle einen Ordner, dessen SKILL.md einen Skill namens {name} definiert.",
+      "A capability named {name} already exists.": "Eine Fähigkeit namens {name} existiert bereits.",
+      "Could not load skill: {error}": "Skill konnte nicht geladen werden: {error}",
       "New skill": "Neuer Skill",
       "Awaiting approval": "Wartet auf Freigabe",
       Added: "Hinzugefügt",
@@ -39902,6 +39968,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     imLoginStart: (payload) => call2("im-login-start", payload),
     imLoginWait: (payload) => call2("im-login-wait", payload),
     saveCapability: (capability) => after(call2("capability-save", capability)),
+    previewSkillDirectory: (directory) => call2("skill-directory-preview", { directory }),
     deleteCapability: (name) => after(call2("capability-delete", { name })),
     approveCapability: (name) => after(call2("capability-approve", { name })),
     setBotCapability: (botId, name, attached, mode = "always") => after(call2("bot-capability", { botId, name, attached, mode })),
@@ -69625,6 +69692,7 @@ function FolderMenu({
   group = false,
   team = false,
   multiple = false,
+  chooseLabel,
   actions,
   run: run2,
   onPick,
@@ -69703,7 +69771,7 @@ function FolderMenu({
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(240, "right", handleDismiss);
   const menuSel = activeRef.current || leaving ? draftSel : committedSel;
   const multi = allowMultiple && multiMode;
-  const fallback = group ? t("Each Bot's own folder") : t("Team workspace");
+  const fallback = chooseLabel ?? (group ? t("Each Bot's own folder") : t("Team workspace"));
   const menuUsingDefault = !menuSel.workDir;
   const defaultChecked = multi ? menuUsingDefault || Boolean(teamPath) && menuSel.extraDirs.includes(teamPath) : menuUsingDefault;
   const menuExtraCount = menuSel.extraDirs.length;
@@ -69764,7 +69832,7 @@ function FolderMenu({
       }
       return;
     }
-    if (path2 !== (value ?? "")) void onPick?.(path2);
+    if (chooseLabel || path2 !== (value ?? "")) void onPick?.(path2);
   };
   const toggleMode = () => {
     if (!allowMultiple) return;
@@ -69895,7 +69963,7 @@ function FolderMenu({
   };
   const folders = teamPath ? sessionFolders.filter((folder) => folder.path !== teamPath) : sessionFolders;
   const parsedDraft = multi ? parsePathLines(typedDraft) : [];
-  const hasTopItems = !team || folders.length > 0;
+  const hasTopItems = !team && !chooseLabel || folders.length > 0;
   const modeBar = allowMultiple ? (0, import_react46.createElement)(
     import_react46.Fragment,
     null,
@@ -69926,7 +69994,7 @@ function FolderMenu({
     "div",
     { key: "list", className: "bt-folder-view" },
     modeBar,
-    team ? null : (0, import_react46.createElement)(
+    team || chooseLabel ? null : (0, import_react46.createElement)(
       "button",
       {
         type: "button",
@@ -70194,7 +70262,7 @@ function FolderMenu({
         "data-wide": wide || void 0,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
-        "aria-label": team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName }),
+        "aria-label": chooseLabel ? committedSel.workDir ? `${chooseLabel}: ${triggerName}` : chooseLabel : team ? t("Team workspace: {folder}", { folder: value ?? "" }) : t("Working folder: {folder}", { folder: triggerName }),
         title: triggerTitle,
         onClick: toggle,
         disabled
@@ -70209,7 +70277,7 @@ function FolderMenu({
     ),
     shownPlace ? (0, import_react_dom10.createPortal)((0, import_react46.createElement)(
       "div",
-      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": team ? t("Team workspace") : t("Working folder"), style: shownPlace, "data-leaving": leaving || void 0 },
+      { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, role: "menu", "aria-label": chooseLabel ?? (team ? t("Team workspace") : t("Working folder")), style: shownPlace, "data-leaving": leaving || void 0 },
       shownView,
       problem2 ? (0, import_react46.createElement)("div", { className: "bt-folder-error", role: "alert" }, problem2) : null
     ), document.body) : null
@@ -71127,7 +71195,7 @@ var SCHEDULE_CSS = `
 // src/client/capability-settings.js
 var import_react48 = require("react");
 init_i18n();
-var blank = () => ({ name: "", kind: "mcp", description: "", transport: "stdio", command: "", argsText: "", envText: "{}", url: "", headersText: "{}", content: "", items: [] });
+var blank = () => ({ name: "", kind: "mcp", description: "", transport: "stdio", command: "", argsText: "", envText: "{}", url: "", headersText: "{}", content: "", source: "text", items: [] });
 var parseMap = (text, label) => {
   let value;
   try {
@@ -71138,7 +71206,7 @@ var parseMap = (text, label) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(t("{label} must be a JSON object.", { label }));
   return value;
 };
-var statusText = (status) => !status ? void 0 : status.state === "ready" ? t("Ready") : status.state === "needs-approval" ? t("Needs approval") : status.state === "error" ? t("Could not connect: {error}", { error: status.error ?? "" }) : t("Connecting…");
+var statusText = (status, item) => !status ? void 0 : status.state === "ready" ? t("Ready") : status.state === "needs-approval" ? t("Needs approval") : status.state === "error" ? t(item?.source === "directory" ? "Could not load skill: {error}" : "Could not connect: {error}", { error: status.error ?? "" }) : t("Connecting…");
 function Field({ label, value, onChange, multiline = false, disabled = false, placeholder }) {
   return (0, import_react48.createElement)(
     "label",
@@ -71155,15 +71223,55 @@ function Field({ label, value, onChange, multiline = false, disabled = false, pl
     })
   );
 }
-function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
+function CapabilityForm({ draft, setDraft, items, actions, busy, setBusy, onClose }) {
   const [error, setError] = (0, import_react48.useState)("");
+  const directorySkill = draft.kind === "skill" && draft.source === "directory";
+  const selectedSkill = directorySkill ? draft.selectedSkill : void 0;
+  const name = selectedSkill?.name ?? draft.name;
+  const description = selectedSkill?.description ?? draft.description;
+  const canSave = !busy && (!directorySkill || !!selectedSkill);
   const set = (key, value) => setDraft((previous) => ({ ...previous, [key]: value }));
-  const submit = async (event) => {
+  const run2 = async (task) => {
+    setBusy(true);
+    setError("");
+    try {
+      await task;
+    } catch (failure) {
+      setError(failure?.message ?? String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const pickDirectory = async (directory) => {
+    set("selectedSkill", void 0);
+    await run2(actions.previewSkillDirectory(directory).then((preview) => {
+      if (draft.originalName && preview.name !== draft.originalName) {
+        throw new Error(t("Choose a folder whose SKILL.md is named {name}.", { name: draft.originalName }));
+      }
+      if (!draft.originalName && items.some((item) => item.name === preview.name)) {
+        throw new Error(t("A capability named {name} already exists.", { name: preview.name }));
+      }
+      set("selectedSkill", preview);
+    }));
+  };
+  const [autoPreviewed, setAutoPreviewed] = (0, import_react48.useState)(false);
+  (0, import_react48.useEffect)(() => {
+    if (autoPreviewed || !directorySkill || draft.originalName === void 0) return;
+    if (typeof draft.directory !== "string" || draft.directory === "") return;
+    setAutoPreviewed(true);
+    void pickDirectory(draft.directory);
+  }, [autoPreviewed]);
+  const changeSource = (source) => {
+    setError("");
+    set("source", source);
+  };
+  const submit = (event) => {
     event.preventDefault();
+    if (!canSave) return;
     setError("");
     let payload;
     try {
-      payload = { name: draft.name.trim(), kind: draft.kind, description: draft.description };
+      payload = { name: name.trim(), kind: draft.kind, description };
       if (draft.kind === "mcp" && draft.transport === "stdio") {
         payload.transport = "stdio";
         payload.command = draft.command;
@@ -71173,24 +71281,23 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
         payload.transport = "streamable-http";
         payload.url = draft.url;
         payload.headers = parseMap(draft.headersText, t("Headers"));
+      } else if (directorySkill) {
+        payload.source = "directory";
+        payload.originalName = draft.originalName;
+        if (selectedSkill) payload.directory = selectedSkill.directory;
       } else if (draft.kind === "skill") payload.content = draft.content;
       else payload.items = draft.items;
     } catch (failure) {
       setError(failure?.message ?? String(failure));
       return;
     }
-    try {
-      await actions.saveCapability(payload);
-      onClose();
-    } catch (failure) {
-      setError(failure?.message ?? String(failure));
-    }
+    void run2(actions.saveCapability(payload).then(onClose));
   };
   const available = items.filter((item) => item.name !== draft.name && ["mcp", "skill"].includes(item.kind));
   return (0, import_react48.createElement)(
     "form",
     { className: "bt-set-card bt-task-form", onSubmit: submit },
-    (0, import_react48.createElement)(Field, { label: "Name", value: draft.name, disabled: draft.originalName !== void 0, onChange: (value) => set("name", value), placeholder: "my-tool" }),
+    (0, import_react48.createElement)(Field, { label: "Name", value: name, disabled: busy || directorySkill || draft.originalName !== void 0, onChange: (value) => set("name", value), placeholder: "my-tool" }),
     (0, import_react48.createElement)(
       "div",
       { className: "bt-set-row bt-bs-row" },
@@ -71199,12 +71306,46 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
         className: "bt-task-bot",
         "aria-label": t("Type"),
         value: draft.kind,
-        disabled: draft.originalName !== void 0,
+        disabled: busy || draft.originalName !== void 0,
         options: ["mcp", "skill", "pack"].map((kind) => ({ value: kind, label: t(kind === "mcp" ? "MCP server" : kind === "skill" ? "Skill" : "Pack") })),
         onChange: (value) => set("kind", value)
       })
     ),
-    (0, import_react48.createElement)(Field, { label: "Description", value: draft.description, onChange: (value) => set("description", value) }),
+    draft.kind === "skill" ? (0, import_react48.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row" },
+      (0, import_react48.createElement)("span", { className: "bt-set-copy" }, (0, import_react48.createElement)("span", { className: "bt-bs-label" }, t("Skill source"))),
+      (0, import_react48.createElement)(SelectMenu, {
+        className: "bt-task-bot",
+        "aria-label": t("Skill source"),
+        value: draft.source,
+        disabled: busy || draft.originalName !== void 0,
+        options: [
+          { value: "text", label: t("Skill text") },
+          { value: "directory", label: t("Skill folder") }
+        ],
+        onChange: changeSource
+      })
+    ) : null,
+    directorySkill ? (0, import_react48.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row" },
+      (0, import_react48.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react48.createElement)("span", { className: "bt-bs-label" }, t("Original folder")),
+        (0, import_react48.createElement)("span", { className: "bt-set-hint" }, t("DS Bot copies the folder and its files."))
+      ),
+      (0, import_react48.createElement)(FolderMenu, {
+        value: selectedSkill?.directory ?? draft.directory,
+        chooseLabel: draft.originalName ? t("Re-import from folder") : t("Choose a skill folder"),
+        actions,
+        run: run2,
+        onPick: pickDirectory,
+        disabled: busy
+      })
+    ) : null,
+    (0, import_react48.createElement)(Field, { label: "Description", value: description, disabled: busy || directorySkill, onChange: (value) => set("description", value) }),
     draft.kind === "mcp" ? (0, import_react48.createElement)(
       "div",
       { className: "bt-set-row bt-bs-row" },
@@ -71213,6 +71354,7 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
         className: "bt-task-bot",
         "aria-label": t("Connection"),
         value: draft.transport,
+        disabled: busy,
         options: [
           { value: "stdio", label: t("Local command") },
           { value: "streamable-http", label: t("HTTP server") }
@@ -71223,17 +71365,17 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
     draft.kind === "mcp" && draft.transport === "stdio" ? (0, import_react48.createElement)(
       import_react48.Fragment,
       null,
-      (0, import_react48.createElement)(Field, { label: "Command", value: draft.command, onChange: (value) => set("command", value) }),
-      (0, import_react48.createElement)(Field, { label: "Arguments (one per line)", value: draft.argsText, onChange: (value) => set("argsText", value), multiline: true }),
-      (0, import_react48.createElement)(Field, { label: "Environment", value: draft.envText, onChange: (value) => set("envText", value), multiline: true, placeholder: t('{"API_KEY": "$DSH_SECRET_MY_KEY"}') })
+      (0, import_react48.createElement)(Field, { label: "Command", value: draft.command, disabled: busy, onChange: (value) => set("command", value) }),
+      (0, import_react48.createElement)(Field, { label: "Arguments (one per line)", value: draft.argsText, disabled: busy, onChange: (value) => set("argsText", value), multiline: true }),
+      (0, import_react48.createElement)(Field, { label: "Environment", value: draft.envText, disabled: busy, onChange: (value) => set("envText", value), multiline: true, placeholder: t('{"API_KEY": "$DSH_SECRET_MY_KEY"}') })
     ) : null,
     draft.kind === "mcp" && draft.transport === "streamable-http" ? (0, import_react48.createElement)(
       import_react48.Fragment,
       null,
-      (0, import_react48.createElement)(Field, { label: "URL", value: draft.url, onChange: (value) => set("url", value) }),
-      (0, import_react48.createElement)(Field, { label: "Headers", value: draft.headersText, onChange: (value) => set("headersText", value), multiline: true, placeholder: t('{"API_KEY": "$DSH_SECRET_MY_KEY"}') })
+      (0, import_react48.createElement)(Field, { label: "URL", value: draft.url, disabled: busy, onChange: (value) => set("url", value) }),
+      (0, import_react48.createElement)(Field, { label: "Headers", value: draft.headersText, disabled: busy, onChange: (value) => set("headersText", value), multiline: true, placeholder: t('{"API_KEY": "$DSH_SECRET_MY_KEY"}') })
     ) : null,
-    draft.kind === "skill" ? (0, import_react48.createElement)(Field, { label: "Skill instructions", value: draft.content, onChange: (value) => set("content", value), multiline: true }) : null,
+    draft.kind === "skill" && !directorySkill ? (0, import_react48.createElement)(Field, { label: "Skill instructions", value: draft.content, disabled: busy, onChange: (value) => set("content", value), multiline: true }) : null,
     draft.kind === "pack" ? (0, import_react48.createElement)(
       import_react48.Fragment,
       null,
@@ -71241,22 +71383,24 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
         "label",
         { key: item.name, className: "bt-set-row bt-bs-row" },
         (0, import_react48.createElement)("span", { className: "bt-set-copy" }, (0, import_react48.createElement)("span", { className: "bt-bs-label" }, item.name)),
-        (0, import_react48.createElement)("input", { type: "checkbox", checked: draft.items.includes(item.name), onChange: (event) => set("items", event.target.checked ? [...draft.items, item.name] : draft.items.filter((name) => name !== item.name)) })
+        (0, import_react48.createElement)("input", { type: "checkbox", checked: draft.items.includes(item.name), disabled: busy, onChange: (event) => set("items", event.target.checked ? [...draft.items, item.name] : draft.items.filter((name2) => name2 !== item.name)) })
       ))
     ) : null,
     error ? (0, import_react48.createElement)("div", { className: "bt-set-row" }, (0, import_react48.createElement)("span", { className: "bt-danger bt-set-hint", role: "alert" }, error)) : null,
     (0, import_react48.createElement)(
       "div",
       { className: "bt-set-row bt-task-foot" },
-      (0, import_react48.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onClose }, t("Cancel")),
-      (0, import_react48.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm" }, draft.originalName ? t("Save changes") : t("Add capability"))
+      (0, import_react48.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")),
+      (0, import_react48.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: !canSave }, draft.originalName ? t(directorySkill ? "Re-import from folder" : "Save changes") : t("Add capability"))
     )
   );
 }
 function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled = false }) {
+  const isDirectorySkill = item.kind === "skill" && item.source === "directory";
+  const managedElsewhere = isDirectorySkill && typeof item.directory !== "string";
   const detail = item.kind === "pack" ? `${t("Pack")}: ${(item.items ?? []).join(", ") || t("No items")}` : item.kind === "mcp" ? item.transport === "stdio" ? t("Local command") : t("HTTP server") : t("Skill");
-  const badge = item.kind === "mcp" ? "MCP" : item.kind === "skill" ? t("Skill") : t("Pack");
-  const secondary = item.kind === "pack" ? [item.description, (item.items ?? []).join(", ") || t("No items")].filter(Boolean).join(" · ") : item.description || detail;
+  const badge = item.kind === "mcp" ? "MCP" : item.kind === "skill" ? t(isDirectorySkill ? "Skill folder" : "Skill") : t("Pack");
+  const secondary = item.kind === "pack" ? [item.description, (item.items ?? []).join(", ") || t("No items")].filter(Boolean).join(" · ") : managedElsewhere ? [item.description, t("Managed on the computer that runs DS Bot.")].filter(Boolean).join(" · ") : item.description || detail;
   return (0, import_react48.createElement)(
     "div",
     { className: "bt-connector" },
@@ -71278,8 +71422,8 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled
         "span",
         { className: "bt-connector-actions" },
         item.kind === "mcp" && item.transport === "stdio" && !item.approved ? (0, import_react48.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onApprove }, t("Allow")) : null,
-        item.builtin ? null : (0, import_react48.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onEdit }, t("Edit")),
-        item.builtin ? null : (0, import_react48.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onDelete }, confirming ? t("Click again to delete.") : t("Delete"))
+        item.builtin || managedElsewhere ? null : (0, import_react48.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onEdit }, t(isDirectorySkill ? "Re-import from folder" : "Edit")),
+        item.builtin ? null : (0, import_react48.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled, onClick: onDelete }, confirming ? t("Click again to delete.") : t(isDirectorySkill ? "Remove" : "Delete"))
       )
     )
   );
@@ -71288,6 +71432,7 @@ function CapabilitiesPage({ roster, actions, run: run2 }) {
   const readOnly = Boolean(roster?.readOnly);
   const items = [...roster.capabilities ?? []].sort((a, b2) => a.name.localeCompare(b2.name));
   const [draft, setDraft] = (0, import_react48.useState)(null);
+  const [busy, setBusy] = (0, import_react48.useState)(false);
   const [confirming, setConfirming] = (0, import_react48.useState)("");
   (0, import_react48.useEffect)(() => {
     if (!confirming) return void 0;
@@ -71325,16 +71470,19 @@ function CapabilitiesPage({ roster, actions, run: run2 }) {
       "div",
       { className: "bt-la-sec-head" },
       (0, import_react48.createElement)("h3", null, t("Shared capabilities")),
-      draft ? null : (0, import_react48.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "cap-add", disabled: readOnly, onClick: startNew }, (0, import_react48.createElement)(PlusIcon), t("Add capability"))
+      draft ? null : (0, import_react48.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "cap-add", disabled: readOnly || busy, onClick: startNew }, (0, import_react48.createElement)(PlusIcon), t("Add capability"))
     ),
-    draft && !readOnly ? (0, import_react48.createElement)(CapabilityForm, { draft, setDraft, items, actions, onClose: () => setDraft(null) }) : null,
+    // The form holds the preview it ran and the error it hit, so the key follows the target:
+    // switching from the add form or one row to another starts a fresh form that previews its
+    // own folder, instead of reusing the previous target's preview state.
+    draft && !readOnly ? (0, import_react48.createElement)(CapabilityForm, { key: draft.originalName === void 0 ? "add" : `edit:${draft.originalName}`, draft, setDraft, items, actions, busy, setBusy, onClose: () => setDraft(null) }) : null,
     (0, import_react48.createElement)(
       "div",
       { className: "bt-set-card bt-connectors-card" },
       items.length === 0 ? (0, import_react48.createElement)("div", { className: "bt-set-row" }, (0, import_react48.createElement)("span", { className: "bt-set-hint" }, t("No capabilities saved"))) : items.map((item) => (0, import_react48.createElement)(CapabilityRow, {
         key: item.name,
         item,
-        disabled: readOnly,
+        disabled: readOnly || busy,
         confirming: confirming === item.name,
         onEdit: () => edit(item),
         onDelete: () => remove(item),
@@ -71392,7 +71540,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
       const mode = modeOf2(item.name);
       const sources = mode !== "always" ? items.filter((pack) => pack.kind === "pack" && pack.items?.includes(item.name) && (modeOf2(pack.name) === "always" || mode === "off" && modeOf2(pack.name) === "catalog")) : [];
       const needsApproval = (mode !== "off" || sources.length > 0) && item.kind === "mcp" && item.transport === "stdio" && !item.approved;
-      const hint = mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
+      const hint = mode === "always" && !needsApproval ? statusText(statuses[item.name], item) : void 0;
       const catalogOnly = item.builtin || item.kind === "pack" && item.items?.some((name) => builtinNames.has(name));
       const options = [["catalog", "In catalog"], ["off", "Off"]];
       if (!catalogOnly) options.unshift(["always", "Always on"]);

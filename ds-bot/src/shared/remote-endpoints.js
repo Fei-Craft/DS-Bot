@@ -88,6 +88,8 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'schedule-enable',
   // Dry-runs an arbitrary unsaved draft check script; stays on this computer.
   'schedule-test',
+  // Reads local skill directory metadata and SKILL.md on this computer before import.
+  'skill-directory-preview',
   // The CLI account center exposes this computer's config directories and runs
   // the official CLIs' login flows; neither may leak to a paired device.
   'local-agent-accounts',

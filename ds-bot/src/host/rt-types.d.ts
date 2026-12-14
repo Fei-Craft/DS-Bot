@@ -222,6 +222,8 @@ export interface HostRuntime {
   cancelWorkByUser: any
   /** @owner src/host/bot-tasks.js */
   canMoveForeground: any
+  /** @owner src/host/capabilities.js */
+  canReadSkillResource: any
   /** @owner src/host/schedules.js */
   canScheduleInGroup: any
   /** @owner src/host/schedules.js */

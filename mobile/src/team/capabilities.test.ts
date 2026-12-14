@@ -57,6 +57,20 @@ test('a missing or empty status reads as unknown in both languages', (t) => {
   assert.equal(capabilityStatusText({}), 'Unknown')
 })
 
+// A Skill folder is copied onto the computer, so the phone says the folder could not be
+// read instead of blaming a connection it does not have.
+test('a directory skill that fails to load says so in both languages', (t) => {
+  t.after(() => setLang('system'))
+  const item = { kind: 'skill', source: 'directory' }
+  setLang('zh')
+  assert.equal(capabilityStatusText({ state: 'error', error: 'The selected skill folder does not exist.' }, item), '无法加载技能：The selected skill folder does not exist.')
+  setLang('en')
+  assert.equal(capabilityStatusText({ state: 'error', error: 'The selected skill folder does not exist.' }, item), 'Could not load skill: The selected skill folder does not exist.')
+  // A plain skill keeps the connection wording, and so does a directory item without a state.
+  assert.equal(capabilityStatusText({ state: 'error', error: 'ECONNREFUSED' }, { kind: 'skill', source: 'text' }), 'Could not connect: ECONNREFUSED')
+  assert.equal(capabilityStatusText(undefined, item), 'Unknown')
+})
+
 // The statuses the host does send keep their copy; a state this build does not know
 // keeps the old "connecting" text, not unknown.
 test('known statuses keep their text and an unknown state stays connecting', (t) => {

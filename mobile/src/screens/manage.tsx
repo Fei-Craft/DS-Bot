@@ -409,7 +409,7 @@ function ScheduleSummary({ bot, onOpen }: { bot: Bot; onOpen: () => void }) {
 // The desktop's BotCapabilitiesCard: packs first, then by name; a switch per
 // library item, with its status for this Bot while attached.
 function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null; run: (endpoint: string, body: Record<string, unknown>) => Promise<void> }) {
-  const library = (team as { capabilities?: { name: string; kind?: string }[] } | null)?.capabilities ?? []
+  const library = (team as { capabilities?: { name: string; kind?: string; source?: string }[] } | null)?.capabilities ?? []
   if (library.length === 0) return null
   const items = [...library].sort((a, b) => Number(b.kind === 'pack') - Number(a.kind === 'pack') || a.name.localeCompare(b.name))
   const attached = new Set(bot.capabilities ?? [])
@@ -417,7 +417,7 @@ function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null;
   return (
     <Section label={t('Capabilities')}>
       {items.map(item => (
-        <SwitchRow key={item.name} label={item.name} hint={attached.has(item.name) ? capabilityStatusText(statuses[item.name]) : undefined}
+        <SwitchRow key={item.name} label={item.name} hint={attached.has(item.name) ? capabilityStatusText(statuses[item.name], item) : undefined}
           on={attached.has(item.name)} onChange={next => void run('bot-capability', { botId: bot.id, name: item.name, attached: next })} />
       ))}
     </Section>
