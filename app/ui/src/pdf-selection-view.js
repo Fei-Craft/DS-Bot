@@ -9,15 +9,14 @@ const resources = import.meta.glob([
   '../../node_modules/pdfjs-dist/cmaps/*.bcmap',
   '../../node_modules/pdfjs-dist/standard_fonts/*.{pfb,ttf}',
   '../../node_modules/pdfjs-dist/wasm/{jbig2,openjpeg}.wasm',
-], { eager: true, query: '?url&no-inline', import: 'default' })
-GlobalWorkerOptions.workerSrc = resources['../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs']
+], { query: '?url&no-inline', import: 'default' })
 const resourceDirs = { cMapUrl: 'cmaps', standardFontDataUrl: 'standard_fonts', wasmUrl: 'wasm' }
 
 class PdfResources {
   async fetch({ kind, filename }) {
-    const url = resources[`../../node_modules/pdfjs-dist/${resourceDirs[kind]}/${filename}`]
-    if (!url) throw new Error('Unknown PDF resource')
-    const response = await fetch(url)
+    const load = resources[`../../node_modules/pdfjs-dist/${resourceDirs[kind]}/${filename}`]
+    if (!load) throw new Error('Unknown PDF resource')
+    const response = await fetch(await load())
     if (!response.ok) throw new Error('Could not load PDF resource')
     return new Uint8Array(await response.arrayBuffer())
   }
@@ -36,28 +35,42 @@ export default function PdfSelectionView({ url, zoom, setSelection, setFailedUrl
     let loading
     const updateSelection = () => setSelection(pdfPreviewSelection(stage, stage.ownerDocument.getSelection(), url))
     void (async () => {
-      const [{ EventBus, PDFViewer }] = await Promise.all([
+      const [{ EventBus, PDFLinkService, PDFViewer }, , workerSrc] = await Promise.all([
         import('pdfjs-dist/web/pdf_viewer.mjs'),
         viewerStyles['../../node_modules/pdfjs-dist/web/pdf_viewer.css'](),
+        resources['../../node_modules/pdfjs-dist/build/pdf.worker.min.mjs'](),
       ])
       if (signal.aborted) return
+      GlobalWorkerOptions.workerSrc = workerSrc
       const eventBus = new EventBus()
+      const linkService = new PDFLinkService({ eventBus })
+      linkService.externalLinkEnabled = false
       viewer.current = new PDFViewer({
-        container: stage, eventBus, abortSignal: signal, enablePermissions: true,
-        annotationMode: AnnotationMode.DISABLE,
+        container: stage, eventBus, linkService, abortSignal: signal, enablePermissions: true,
+        annotationMode: AnnotationMode.ENABLE,
       })
-      eventBus.on('pagesinit', () => {
-        viewer.current.currentScaleValue = zoomRef.current === null ? 'page-width' : String(zoomRef.current / 100)
-      }, { signal })
+      const scale = () => {
+        if (stage.clientWidth > 0) viewer.current.currentScaleValue = zoomRef.current === null ? 'page-width' : String(zoomRef.current / 100)
+      }
+      eventBus.on('pagesinit', scale, { signal })
+      const resize = new ResizeObserver(() => {
+        if (zoomRef.current === null && viewer.current?.pdfDocument) scale()
+      })
+      resize.observe(stage)
+      signal.addEventListener('abort', () => resize.disconnect(), { once: true })
       loading = getDocument({ url, BinaryDataFactory: PdfResources })
       const document = await loading.promise
-      if (signal.aborted) return
-      viewer.current.setDocument(document)
       const permissions = await document.getPermissions()
-      if (!signal.aborted && (!permissions || permissions.has(PermissionFlag.COPY))) {
-        stage.ownerDocument.addEventListener('selectionchange', updateSelection, { signal })
+      if (signal.aborted) return
+      if (permissions && !permissions.has(PermissionFlag.COPY)) {
+        setFailedUrl(url)
+        return
       }
-      if (!signal.aborted) await viewer.current.pagesPromise
+      linkService.setViewer(viewer.current)
+      linkService.setDocument(document)
+      viewer.current.setDocument(document)
+      stage.ownerDocument.addEventListener('selectionchange', updateSelection, { signal })
+      await viewer.current.pagesPromise
     })().catch(() => {
       if (!signal.aborted) setFailedUrl(url)
     })

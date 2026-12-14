@@ -117830,25 +117830,33 @@ var WEB_SELECTION_SCRIPT = `(${function() {
   const text = selection?.toString().trim();
   if (!text || !selection.rangeCount) return null;
   const range = selection.getRangeAt(0);
-  const blocks2 = "p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, td, th";
-  const containers = "div, section, article, main, body";
-  const blockAt = (node) => {
-    const element = node.nodeType === 1 ? node : node.parentElement;
-    return element?.closest(blocks2) ?? element?.closest(containers);
-  };
-  const first = blockAt(range.startContainer);
-  const last = blockAt(range.endContainer);
-  const list = Array.from(document.querySelectorAll(`${blocks2}, ${containers}`));
-  return { text, url: location.href, first: list.indexOf(first) + 1, last: list.indexOf(last) + 1 };
+  const headings = "h1, h2, h3, h4, h5, h6";
+  const blocks2 = `p, li, blockquote, pre, td, th, ${headings}`;
+  const list = Array.from(document.querySelectorAll(blocks2)).filter((block) => !block.querySelector(blocks2));
+  let first = 0;
+  let last = 0;
+  for (const [index, block] of list.entries()) {
+    if (!range.intersectsNode(block)) continue;
+    const slice = range.cloneRange();
+    const end = block.childNodes.length;
+    if (range.comparePoint(block, 0) >= 0) slice.setStart(block, 0);
+    if (range.comparePoint(block, end) <= 0) slice.setEnd(block, end);
+    if (!slice.toString().trim()) continue;
+    first ||= index + 1;
+    last = index + 1;
+  }
+  const heading = Array.from(document.querySelectorAll(headings)).findLast((node) => node === range.startContainer || node.contains(range.startContainer) || range.comparePoint(node, 0) < 0);
+  return { text, url: location.href, first, last, heading: heading?.textContent };
 }})()`;
 function webPreviewQuote(selection) {
   const source = sanitizePreviewUrl(selection?.url);
   if (!source || typeof selection.text !== "string" || !selection.text.trim()) return null;
   const { first, last } = selection;
   const start = Number.isSafeInteger(first) && first > 0 ? first : null;
-  const end = Number.isSafeInteger(last) && last >= start ? last : null;
-  const location2 = start && end > start ? `Text blocks ${start}–${end}` : start ? `Text block ${start}` : "";
-  return { text: selection.text, source, location: location2 };
+  const end = start !== null && Number.isSafeInteger(last) && last >= start ? last : null;
+  const block = start && end > start ? `Text blocks ${start}–${end}` : start ? `Text block ${start}` : "";
+  const heading = typeof selection.heading === "string" ? selection.heading.replace(/\s+/g, " ").trim().slice(0, 100) : "";
+  return { text: selection.text, source, location: [heading, block].filter(Boolean).join(" · ") };
 }
 function nextAppearance(current2) {
   const index = PREVIEW_APPEARANCES.indexOf(current2);
@@ -119032,10 +119040,10 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   const importStageKey = flow === null ? null : flow === "menu" ? "menu" : flow.stage;
   useMorph(importBoxRef, importStageKey);
   const canPickElement = typeof actions.browserExecute === "function" && Boolean(pageUrl) && !page.error && !page.loading && flow === null;
-  const canQuote = canPickElement && !picking && !leaving && typeof actions.attachPreviewQuote === "function";
+  const canQuote = canPickElement && !picking && !leaving && Boolean(targetSessionId) && typeof actions.attachPreviewQuote === "function";
   (0, import_react138.useLayoutEffect)(() => () => {
     quoteRequest.current = null;
-  }, [tabId, pageUrl, sessionId, canQuote]);
+  }, [tabId, pageUrl, targetSessionId, canQuote]);
   const quoteSelection = async () => {
     const request2 = {};
     quoteRequest.current = request2;
@@ -119043,7 +119051,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
       const selection = await actions.browserExecute(tabId, WEB_SELECTION_SCRIPT);
       if (quoteRequest.current !== request2) return;
       const excerpt = webPreviewQuote(selection);
-      if (excerpt) actions.attachPreviewQuote(excerpt);
+      if (excerpt) actions.attachPreviewQuote(targetSessionId, excerpt);
       else actions.notice?.(t("Select text"));
     } catch (error) {
       if (quoteRequest.current === request2) actions.reportError?.(error, "browser-preview-quote");

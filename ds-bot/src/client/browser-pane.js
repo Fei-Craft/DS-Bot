@@ -566,8 +566,8 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
   useMorph(importBoxRef, importStageKey)
 
   const canPickElement = typeof actions.browserExecute === 'function' && Boolean(pageUrl) && !page.error && !page.loading && flow === null
-  const canQuote = canPickElement && !picking && !leaving && typeof actions.attachPreviewQuote === 'function'
-  useLayoutEffect(() => () => { quoteRequest.current = null }, [tabId, pageUrl, sessionId, canQuote])
+  const canQuote = canPickElement && !picking && !leaving && Boolean(targetSessionId) && typeof actions.attachPreviewQuote === 'function'
+  useLayoutEffect(() => () => { quoteRequest.current = null }, [tabId, pageUrl, targetSessionId, canQuote])
 
   const quoteSelection = async () => {
     const request = {}
@@ -576,7 +576,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
       const selection = await actions.browserExecute(tabId, WEB_SELECTION_SCRIPT)
       if (quoteRequest.current !== request) return
       const excerpt = webPreviewQuote(selection)
-      if (excerpt) actions.attachPreviewQuote(excerpt)
+      if (excerpt) actions.attachPreviewQuote(targetSessionId, excerpt)
       else actions.notice?.(t('Select text'))
     } catch (error) {
       if (quoteRequest.current === request) actions.reportError?.(error, 'browser-preview-quote')

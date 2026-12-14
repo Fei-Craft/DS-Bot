@@ -1035,9 +1035,13 @@ test('a preview excerpt sends its source and text as an attachment alongside the
     composerInput(view.render()).props.onChange({ target: { value: 'What does this mean?', selectionStart: 20 } })
     view.render()
     const excerpt = { source: 'report.docx', location: 'Page 2', text: 'Selected sentence.' }
-    for (const listener of listeners) listener('attach-preview-quote', { activeChat: 'other-chat', excerpt })
+    let accepted = 0
+    const accept = () => { accepted += 1 }
+    for (const listener of listeners) listener('attach-preview-quote', { sessionId: 'other-chat', excerpt, accept })
     assert.equal(all(view.render(), n => n.props?.className === 'bt-paste-card').length, 0)
-    for (const listener of listeners) listener('attach-preview-quote', { activeChat: 'b1', excerpt })
+    assert.equal(accepted, 0)
+    for (const listener of listeners) listener('attach-preview-quote', { sessionId: 'b1', excerpt, accept })
+    assert.equal(accepted, 1)
     await tick()
     const tree = view.render()
     assert.equal(all(tree, n => n.props?.className === 'bt-paste-card').length, 1)

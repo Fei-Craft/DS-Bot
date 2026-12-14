@@ -784,9 +784,12 @@ export function createTeam({ onPluginsChange } = {}) {
     extra: {
       ...classic.extraActions,
       uploadAttachment: (file, opts) => uploadAttachmentHttp(file, opts),
-      attachPreviewQuote: (excerpt) => {
-        const activeChat = shown.getSnapshot()
-        if (activeChat && !roster.getSnapshot().readOnly) chat.emit('attach-preview-quote', { activeChat, excerpt })
+      attachPreviewQuote: (sessionId, excerpt) => {
+        let accepted = false
+        if (sessionId && !roster.getSnapshot().readOnly) {
+          chat.emit('attach-preview-quote', { sessionId, excerpt, accept: () => { accepted = true } })
+        }
+        if (!accepted) actions.notice(t('Session unavailable'))
       },
       refreshLocale: () => pull().catch(() => {}),
       openShortcuts: () => ui.set(state => ({ ...state, shortcuts: true, menu: null, palette: null, groupSearch: null })),

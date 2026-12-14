@@ -145,20 +145,27 @@ function textOf(node) {
 }
 
 test('a webpage quote captures the selected block range and strips private URL parts', () => {
-  const blocks = [{}, {}, {}]
-  const textNode = index => ({ nodeType: 3, parentElement: { closest: () => blocks[index] } })
+  const container = { querySelector: () => true }
+  const heading = { contains: () => false, textContent: '   Intro   and scope ' }
+  const blocks = [1, 2, 3].map(() => ({ childNodes: [{}], querySelector: () => null }))
+  const range = {
+    startContainer: {}, endContainer: container,
+    intersectsNode: block => block !== blocks[0],
+    comparePoint: node => node === heading ? -1 : 0,
+    cloneRange: () => ({ setStart() {}, setEnd() {}, toString: () => 'excerpt' }),
+  }
   const selection = {
     rangeCount: 1,
     toString: () => 'excerpts from\ntwo paragraphs',
-    getRangeAt: () => ({ startContainer: textNode(1), endContainer: textNode(2) }),
+    getRangeAt: () => range,
   }
   const result = runInNewContext(WEB_SELECTION_SCRIPT, {
     window: { getSelection: () => selection },
-    document: { querySelectorAll: () => blocks },
+    document: { querySelectorAll: selector => selector.startsWith('h1') ? [heading] : [container, ...blocks] },
     location: { href: 'https://user:pass@example.test/docs?private=query#section' },
   })
   assert.deepEqual(webPreviewQuote(result), {
-    text: 'excerpts from\ntwo paragraphs', source: 'https://example.test/docs', location: 'Text blocks 2–3',
+    text: 'excerpts from\ntwo paragraphs', source: 'https://example.test/docs', location: 'Intro and scope · Text blocks 2–3',
   })
   assert.equal(webPreviewQuote(null), null)
 })

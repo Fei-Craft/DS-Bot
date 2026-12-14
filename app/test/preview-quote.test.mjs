@@ -10,6 +10,7 @@ test('preview quotes travel as a plain-text attachment with source and location'
   })
   assert.equal(file.type, 'text/plain')
   assert.match(file.name, /\.txt$/)
+  assert.equal(file.name, 'Quarterly results - Pages 2–3.txt')
   assert.equal(text, 'Source: reports/Quarterly results.docx (Pages 2–3)\n\nselected line\nsecond line')
   assert.equal(await file.text(), text)
 })
@@ -18,18 +19,43 @@ test('empty selections are not attached', () => {
   assert.equal(previewQuoteFile({ text: ' \n', source: 'report.pdf' }), null)
 })
 
+test('web quote names use the hostname and keep location out of the filename path', () => {
+  const { file } = previewQuoteFile({ text: 'excerpt', source: 'https://example.test/docs', location: 'One/Two' })
+  assert.equal(file.name, 'example.test - One-Two.txt')
+})
+
 test('PDF selections resolve the page range and reject a range crossing out of the preview', () => {
-  const node = pageNumber => ({ parentElement: { closest: () => ({ dataset: { pageNumber } }) } })
-  const first = node('2')
-  const last = node('3')
-  const stage = { contains: item => item === first || item === last }
-  const select = endContainer => ({
+  const layer = pageNumber => ({ childNodes: [{}], closest: () => ({ dataset: { pageNumber } }) })
+  const first = layer('2')
+  const last = layer('3')
+  const viewer = {}
+  const stage = {
+    contains: item => item === first || item === last || item === viewer,
+    querySelectorAll: () => [first, last],
+  }
+  const select = (endContainer, zeroOffset = false) => ({
     rangeCount: 1,
     toString: () => 'excerpt',
-    getRangeAt: () => ({ startContainer: first, endContainer }),
+    getRangeAt: () => ({
+      startContainer: viewer, endContainer,
+      intersectsNode: () => true,
+      comparePoint: (node, offset) => zeroOffset && node === last && offset === 1 ? 1 : 0,
+      cloneRange: () => {
+        let start
+        let end
+        return {
+          setStart: node => { start = node },
+          setEnd: node => { end = node },
+          toString: () => zeroOffset && start === last && end === undefined ? '' : 'excerpt',
+        }
+      },
+    }),
   })
   assert.deepEqual(pdfPreviewSelection(stage, select(last), 'blob:pdf'), {
     text: 'excerpt', first: 2, last: 3, url: 'blob:pdf',
   })
-  assert.equal(pdfPreviewSelection(stage, select(node('4')), 'blob:pdf'), null)
+  assert.deepEqual(pdfPreviewSelection(stage, select(last, true), 'blob:pdf'), {
+    text: 'excerpt', first: 2, last: 2, url: 'blob:pdf',
+  })
+  assert.equal(pdfPreviewSelection(stage, select(layer('4')), 'blob:pdf'), null)
 })

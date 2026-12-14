@@ -1307,10 +1307,12 @@ export const Composer = memo(function Composer({
   if (addFilesRef) addFilesRef.current = addFiles
 
   useEffect(() => feed?.on((event, data) => {
-    if (event !== 'attach-preview-quote' || (data?.activeChat !== sessionId && data?.activeChat !== chatId)) return
+    if (event !== 'attach-preview-quote' || disabled || (data.sessionId !== sessionId && data.sessionId !== chatId)) return
     const quote = previewQuoteFile(data.excerpt)
-    if (quote) addFiles([quote.file], { pastedText: quote.text })
-  }), [feed, sessionId, chatId, addFiles])
+    if (!quote) return
+    data.accept()
+    addFiles([quote.file], { pastedText: quote.text })
+  }), [feed, sessionId, chatId, disabled, addFiles])
 
   const removeAttachment = useCallback((id) => {
     draftEditSeqRef.current += 1
