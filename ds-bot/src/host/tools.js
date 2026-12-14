@@ -1506,6 +1506,28 @@ export function install(rt) {
     },
   }))
 
+  rt.teamTools.push(defineTool({
+    name: 'delete_bot',
+    description: 'Main Bot only. Delete a Bot from the team: its open work is stopped, it leaves every group, and its memory and history are archived. Only when the user asks.',
+    parameters: {
+      bot: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const self = rt.selfOf(exec.agent?.id)
+      if (!rt.isMain(self)) return 'Only a Main Bot can delete Bots. Ask the Main Bot instead.'
+      const target = rt.findBot(args.bot)
+      if (target === undefined) return `No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`
+      try {
+        await rt.deleteBot(target.id)
+        return `Deleted ${target.name}. Its open work was stopped and its memory and history are archived.`
+      } catch (error) {
+        return `Could not delete the Bot: ${error.message}`
+      }
+    },
+  }))
+
   ctx.on('tools/execute', async (exec, next) => {
     const cd = exec.name === WORKING_DIRECTORY_TOOL && typeof exec.arguments?.cd === 'string' ? exec.arguments.cd : ''
     const session = exec.agent?.session
