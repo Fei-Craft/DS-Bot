@@ -279,7 +279,8 @@ function useRowEntrances(replacing) {
 // Resolve the server-side start timestamp for a running conversation so switching
 // away and back continues the elapsed timer instead of resetting to client mount time.
 export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
-  const direct = validTime(work?.turns?.[sessionId])
+  const botAlias = bot !== undefined && sessionId === bot.id && currentPart(bot) !== sessionId
+  const direct = botAlias ? undefined : validTime(work?.turns?.[sessionId])
   if (direct !== undefined) return direct
   if (room !== undefined) {
     const part = currentPart(room)
@@ -292,12 +293,12 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
   }
   if (bot !== undefined) {
     const part = currentPart(bot)
-    if (sessionId === bot.id && part !== sessionId) {
+    if (botAlias) {
       const partTurn = validTime(work?.turns?.[part])
       if (partTurn !== undefined) return partTurn
     }
     const entry = work?.sessions !== undefined && work.sessions !== null
-      ? (work.sessions[sessionId] ?? (sessionId === bot.id ? work.sessions[part] : undefined))
+      ? (botAlias ? work.sessions[part] : work.sessions[sessionId])
       : (sessionId === part || sessionId === bot.id ? work?.bots?.[bot.id] : undefined)
     if (entry && entry.roomId === undefined && entry.switching !== true && (entry.botId === undefined || entry.botId === bot.id)) {
       const since = validTime(entry.since)
@@ -312,10 +313,11 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
 }
 
 export function serverSteeredAt({ sessionId, bot, room, work }) {
-  const direct = validTime(work?.steered?.[sessionId])
+  const botAlias = bot !== undefined && sessionId === bot.id && currentPart(bot) !== sessionId
+  const direct = botAlias ? undefined : validTime(work?.steered?.[sessionId])
   if (direct !== undefined) return direct
   if (room !== undefined) return validTime(work?.steered?.[currentPart(room)]) ?? validTime(work?.steered?.[room.id])
-  if (bot !== undefined && sessionId === bot.id) return validTime(work?.steered?.[currentPart(bot)])
+  if (botAlias) return validTime(work?.steered?.[currentPart(bot)])
   return undefined
 }
 

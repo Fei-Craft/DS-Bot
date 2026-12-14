@@ -80790,7 +80790,8 @@ function useRowEntrances(replacing) {
   }, []);
 }
 function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
-  const direct = validTime(work?.turns?.[sessionId]);
+  const botAlias = bot !== void 0 && sessionId === bot.id && currentPart(bot) !== sessionId;
+  const direct = botAlias ? void 0 : validTime(work?.turns?.[sessionId]);
   if (direct !== void 0) return direct;
   if (room2 !== void 0) {
     const part = currentPart(room2);
@@ -80803,11 +80804,11 @@ function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
   }
   if (bot !== void 0) {
     const part = currentPart(bot);
-    if (sessionId === bot.id && part !== sessionId) {
+    if (botAlias) {
       const partTurn = validTime(work?.turns?.[part]);
       if (partTurn !== void 0) return partTurn;
     }
-    const entry = work?.sessions !== void 0 && work.sessions !== null ? work.sessions[sessionId] ?? (sessionId === bot.id ? work.sessions[part] : void 0) : sessionId === part || sessionId === bot.id ? work?.bots?.[bot.id] : void 0;
+    const entry = work?.sessions !== void 0 && work.sessions !== null ? botAlias ? work.sessions[part] : work.sessions[sessionId] : sessionId === part || sessionId === bot.id ? work?.bots?.[bot.id] : void 0;
     if (entry && entry.roomId === void 0 && entry.switching !== true && (entry.botId === void 0 || entry.botId === bot.id)) {
       const since = validTime(entry.since);
       if (since !== void 0) return since;
@@ -80820,10 +80821,11 @@ function serverTurnStart({ sessionId, bot, room: room2, agentId, work }) {
   return void 0;
 }
 function serverSteeredAt({ sessionId, bot, room: room2, work }) {
-  const direct = validTime(work?.steered?.[sessionId]);
+  const botAlias = bot !== void 0 && sessionId === bot.id && currentPart(bot) !== sessionId;
+  const direct = botAlias ? void 0 : validTime(work?.steered?.[sessionId]);
   if (direct !== void 0) return direct;
   if (room2 !== void 0) return validTime(work?.steered?.[currentPart(room2)]) ?? validTime(work?.steered?.[room2.id]);
-  if (bot !== void 0 && sessionId === bot.id) return validTime(work?.steered?.[currentPart(bot)]);
+  if (botAlias) return validTime(work?.steered?.[currentPart(bot)]);
   return void 0;
 }
 function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive: useLive2, useWork, actions }) {

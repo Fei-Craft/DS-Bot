@@ -967,11 +967,27 @@ test('dmHostWork, hostWorkNote, isSteerNewer, pickActivity, and serverTurnStart 
     bot: rotated,
     work: { turns: { 'b1-p2': 2_000 }, sessions: {} },
   }), 2_000, 'logical bot.id still resolves currentPart(bot) turn start')
+  assert.equal(serverTurnStart({
+    sessionId: 'b1',
+    bot: rotated,
+    work: {
+      turns: { b1: 1_000, 'b1-p2': 2_000 },
+      sessions: { b1: { botId: 'b1', since: 1_000 }, 'b1-p2': { botId: 'b1', since: 2_000 } },
+    },
+  }), 2_000, 'logical bot.id prefers currentPart(bot) even when archived initial part b1 is also present')
+  assert.equal(serverTurnStart({
+    sessionId: 'b1',
+    bot: rotated,
+    work: {
+      turns: {},
+      sessions: { b1: { botId: 'b1', since: 1_000 }, 'b1-p2': { botId: 'b1', since: 2_000 } },
+    },
+  }), 2_000, 'logical bot.id resolves currentPart(bot) work.sessions entry without inheriting archived b1')
   assert.equal(serverSteeredAt({
     sessionId: 'b1',
     bot: rotated,
-    work: { steered: { 'b1-p2': 2_500 } },
-  }), 2_500, 'logical bot.id still resolves currentPart(bot) steeredAt')
+    work: { steered: { b1: 1_500, 'b1-p2': 2_500 } },
+  }), 2_500, 'logical bot.id resolves currentPart(bot) steeredAt without inheriting archived b1')
 })
 
 test('ActivityIndicator anchors mid-turn folder switch elapsed time to moveAt and resurfaces waiting local CLI after 3s stream pause (#1274)', async () => {
