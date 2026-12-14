@@ -229,7 +229,7 @@ test('#3871 failures seconds apart count as one incident', async t => {
   assert.equal(checksOnly(host.checks).length, 1)
 })
 
-test('#3871 a member failure on its own does not silence the admin check', async t => {
+test('#3871 a member failure on its own does not silence the admin check', async () => {
   const host = goalRoom()
   await host.rt.goalDrive(host.room, {
     stoppedOnly: false,
