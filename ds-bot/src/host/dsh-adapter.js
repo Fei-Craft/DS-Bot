@@ -11,7 +11,7 @@ import { headOf, textOf } from './text.js'
 import { serviceOf } from './services.js'
 import { isMissingSessionError } from './threads.js'
 import { providerRetryAfterMsOf } from './overload.js'
-import { answerSender, BLOCKING_CODES } from './turns.js'
+import { answerSender, BLOCKING_CODES, turnFailure } from './turns.js'
 import { terminalWorkResultText } from './work-result.js'
 
 const isWakingPreStepMessage = (msg) => {
@@ -185,7 +185,10 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
         for (const msg of inserted) {
           if (matchesIdempotency(msg?.source, wantedKey)) {
             matchedMessageId = msg.id
-            if (!consumed) state = 'queued'
+            if (!consumed) {
+              state = 'queued'
+              if (boundTurnSummary?.restorableClaim === true) boundTurnSummary = undefined
+            }
           }
         }
       }
@@ -244,12 +247,9 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
 
     if (event.type === 'turn/end') {
       if (targetTurn !== undefined && currentTurn === targetTurn) {
-        if (wantedKey !== undefined && !stepStarted && !consumed && event.data?.reason?.kind === 'interrupted') {
-          // DSH restores an unopened claim to the inbox when the Agent opens.
-          state = 'queued'
-          boundTurnSummary = undefined
-        } else {
-          finalizeBoundTurn(event.data?.reason, event.seq)
+        finalizeBoundTurn(event.data?.reason, event.seq)
+        if (state === 'claimed' && !stepStarted && !consumed && event.data?.reason?.kind === 'interrupted') {
+          boundTurnSummary.restorableClaim = true
         }
       }
       currentTurn = undefined
@@ -432,6 +432,48 @@ export function createPersistedSessionFileProbe(resolveRoots, { scan = scanPersi
 
 export function install(rt) {
   const { ctx } = rt
+  const claimedInputs = new WeakMap()
+
+  ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
+    const source = message?.source
+    if (!agent?.session || !Number.isInteger(turn)
+      || (source?.coordWorkId === undefined && !(source?.kind === 'user' && source.rpcId !== undefined && rt.roomOf?.(agent.id)))) return
+    const batch = claimedInputs.get(agent.session)
+    if (batch?.turn === turn) batch.messages.push(message)
+    else claimedInputs.set(agent.session, { agent, turn, messages: [message] })
+  })
+  ctx.on('session/event', (session, event) => {
+    if (event?.type !== 'turn/end') return
+    const batch = claimedInputs.get(session)
+    if (batch === undefined || batch.turn !== event.data?.turn) return
+    claimedInputs.delete(session)
+    const reason = event.data.reason
+    if (reason?.kind !== 'error') return
+    const failure = turnFailure(reason.error)
+    // DSH returns unopened claims before publishing turn/end. Remove only inputs
+    // still pending, after Session publication releases its append guard.
+    queueMicrotask(() => {
+      if (disposed || rt.readOnly?.() !== undefined) return
+      for (const message of batch.messages) {
+        const roomInput = message.source.kind === 'user'
+        const active = activeClaims.get(session.id)
+        if (!roomInput && (!BLOCKING_CODES.has(failure.code) || !infoMatchesClaim(message.source, active)
+          || !sourceClaimsDeliveryKey(message.source, active.deliveryKey))) continue
+        try {
+          if (!batch.agent.inbox.remove(message.id)) continue
+        } catch (error) {
+          rt.warn?.('ds-bot: failed to discard returned claim in %s: %s', session.id, error?.message ?? error)
+          continue
+        }
+        if (roomInput) continue
+        notifyTurnLifecycle({
+          type: 'turn/failed', sessionId: session.id, turn: batch.turn, reasonKind: 'error',
+          failure, toolCount: 0, hadUserMessage: false, verifiedConsumed: false,
+          verifiedDeliveryKey: active.deliveryKey, verifiedWorkId: active.workId, verifiedThroughSeq: active.throughSeq,
+        })
+      }
+    })
+  })
 
   /** @type {Set<(event: any) => void>} */
   const workSettledListeners = new Set()
