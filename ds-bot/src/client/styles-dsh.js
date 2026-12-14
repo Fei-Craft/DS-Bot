@@ -85,6 +85,10 @@ html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"
 body :is([data-composer-card],[class*="_toBottomSlot"]>button){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 body[data-bt-effects=off] [class*="_centerCol"]{transition:none!important}
 [data-composer-overlay] [data-menu-material],[data-trigger-menu]{--dsw-menu-surface-fill:var(--bt-card);--dsw-specific-menu:var(--bt-card)}
+.dsb-fence-seat{margin:8px 0;min-width:0;max-width:100%}
+.dsb-fence-seat:first-child{margin-top:0}
+.dsb-fence-seat:last-child{margin-bottom:0}
+.dsb-dsh-plugin-surface{color:var(--bt-ink);font-family:var(--bt-font,inherit);min-width:0}
 `
 
 // Adapts DSH's conversation DOM (header, scroller, step-process, composer card,

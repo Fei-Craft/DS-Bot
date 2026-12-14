@@ -41,6 +41,7 @@ import { SIDE_APP_CSS } from './side-app-styles.js'
 import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
 import { AnsweredReply, WIDGET_CSS } from './widget-cell.js'
 import { MarkdownText } from './dsh-primitives.js'
+import { installPluginFenceHost } from './plugin-markdown-fence.js'
 import { DeepViewFence, DeepViewHtmlFence, DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES, english, uiEn, uiZh, setWorkspaceImageReader, getWorkspaceImageReader } from '../deep-view/react.js'
 import { CHANGES_CSS } from './changes-card.js'
 import { HANDOFF_CSS } from './handoff-card.js'
@@ -124,6 +125,11 @@ const SuppressTakeover = () => h('span', { 'data-bt-suppress-takeover': '', hidd
 
 export function apply(ctx) {
   ctx.effect(() => installTitle(document), 'ds-bot: window title')
+  ctx.effect(() => installPluginFenceHost({
+    slots: ctx.slots,
+    getLocale: () => ctx.get?.('locale'),
+    reportError: noteClientError,
+  }), 'ds-bot: markdown fence host')
   // Install synchronously when `locale` is already active so cold-start `state` pulls
   // and desktop tray labels use the user's language on the first tick, while the child
   // `ctx.inject(['locale'], ...)` fiber handles late arrival and reloads.

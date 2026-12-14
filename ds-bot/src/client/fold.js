@@ -1,5 +1,6 @@
-import { createElement as h, useMemo, useState } from 'react'
+import { createElement as h, useMemo, useState, useSyncExternalStore } from 'react'
 import { t } from './i18n.js'
+import { DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES } from '../deep-view/fence-languages.js'
 import { sliceMentionRefs } from '../shared/mentions.js'
 import { visibleCharCount } from '../shared/text-count.js'
 
@@ -12,7 +13,52 @@ const ALWAYS = { chars: -1, lines: 0 }
 const PREVIEW_LINES = 10
 const PREVIEW_CHARS = 600
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
-const UI_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*dsh-ui(?:[ \t]|$)/i
+const FENCE_INFO = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\r\n]*)$/
+const BUILTIN_UI_FENCE_LANGUAGES = new Set([
+  'dsh-ui',
+  ...DEEP_VIEW_FENCE_LANGUAGES,
+  ...DEEP_VIEW_HTML_FENCE_LANGUAGES,
+])
+const EMPTY_EXTRA_UI_FENCE_LANGUAGES = new Set()
+let extraUiSource = null
+const extraUiListeners = new Set()
+const useExternalStore = typeof useSyncExternalStore === 'function'
+  ? useSyncExternalStore
+  : (_subscribe, getSnapshot) => getSnapshot()
+
+const notifyUiFenceLanguages = () => {
+  for (const listener of Array.from(extraUiListeners)) listener()
+}
+const subscribeUiFenceLanguages = (listener) => {
+  extraUiListeners.add(listener)
+  return () => { extraUiListeners.delete(listener) }
+}
+const getUiFenceLanguagesSnapshot = () => extraUiSource?.getSnapshot() ?? EMPTY_EXTRA_UI_FENCE_LANGUAGES
+
+// Allows plugin mode (or another host) to feed dynamically registered
+// `conversation.chat.markdown.fence` UI languages into `useFold` without
+// creating an import dependency from `fold.js` onto plugin-only modules.
+export function registerUiFenceLanguagesSource(source) {
+  if (!source || typeof source.getSnapshot !== 'function') return () => {}
+  const prev = extraUiSource
+  const entry = {
+    getSnapshot: source.getSnapshot,
+    unsub: typeof source.subscribe === 'function' ? source.subscribe(notifyUiFenceLanguages) : null,
+  }
+  extraUiSource = entry
+  notifyUiFenceLanguages()
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    entry.unsub?.()
+    if (extraUiSource === entry) {
+      extraUiSource = prev
+      notifyUiFenceLanguages()
+    }
+  }
+}
+
 // A closing fence is bare: a marker line carrying an info string (` ```js `) inside
 // an open block is content, never a close.
 const CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/
@@ -21,26 +67,46 @@ const closes = (line, open) => {
   return marker !== undefined && marker[0] === open[0] && marker.length >= open.length
 }
 
-// A complete (closed) ```dsh-ui card block is interactive UI rather than prose or raw code;
+function isUiFenceLanguage(lang, extraLanguages) {
+  if (!lang) return false
+  if (BUILTIN_UI_FENCE_LANGUAGES.has(lang)) return true
+  if (!extraLanguages) return false
+  if (typeof extraLanguages.has === 'function') return extraLanguages.has(lang)
+  if (Array.isArray(extraLanguages)) return extraLanguages.includes(lang)
+  return false
+}
+
+// A complete (closed) UI fence block (e.g. ```dsh-ui, DeepView, or a third-party
+// plugin's registered fence card) is interactive UI rather than prose or raw code;
 // folding it at FOLD_AT (25 lines / 1500 chars) would strip its language tag and turn the
 // rendered card into a truncated JSON block in group chats. Unclosed/streaming/truncated
-// blocks still fold normally.
-function hasCompleteUiFence(text) {
-  if (typeof text !== 'string' || !text.includes('dsh-ui')) return false
+// blocks and empty fences still fold normally.
+export function hasCompleteUiFence(text, extraLanguages = getUiFenceLanguagesSnapshot()) {
+  if (typeof text !== 'string' || (!text.includes('```') && !text.includes('~~~'))) return false
   const lines = text.split('\n')
   let open = null
   let isUi = false
+  let hasBody = false
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]
+    const raw = lines[i]
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
     if (open === null) {
-      const uiMatch = UI_FENCE_OPEN.exec(line)
-      if (uiMatch) { open = uiMatch[1]; isUi = true; continue }
-      const anyMatch = FENCE.exec(line)
-      if (anyMatch) { open = anyMatch[1]; isUi = false }
+      const match = FENCE_INFO.exec(line)
+      if (!match) continue
+      const marker = match[1]
+      const info = match[2]
+      if (marker[0] === '`' && info.includes('`')) continue
+      const lang = /^[\w-]+/.exec(info.trim())?.[0]?.toLowerCase() ?? ''
+      open = marker
+      isUi = isUiFenceLanguage(lang, extraLanguages)
+      hasBody = false
     } else if (closes(line, open)) {
-      if (isUi) return true
+      if (isUi && hasBody) return true
       open = null
       isUi = false
+      hasBody = false
+    } else if (isUi && !hasBody && line.trim() !== '') {
+      hasBody = true
     }
   }
   return false
@@ -148,8 +214,9 @@ export { visibleCharCount } from '../shared/text-count.js'
 export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown = true, mentionRefs } = {}) {
   const [open, setOpen] = useState(false)
   const [read, setRead] = useState()
+  const extraUiFenceLanguages = useExternalStore(subscribeUiFenceLanguages, getUiFenceLanguagesSnapshot, getUiFenceLanguagesSnapshot)
   const cut = whole !== undefined && whole.length > text.length
-  const effectiveLimit = !cut && markdown && limit === FOLD_AT && text.length <= FOLD_HUGE.chars && hasCompleteUiFence(text)
+  const effectiveLimit = !cut && markdown && limit === FOLD_AT && text.length <= FOLD_HUGE.chars && hasCompleteUiFence(text, extraUiFenceLanguages)
     ? FOLD_HUGE
     : limit
   // A message kept only in part folds whatever the length of its start.

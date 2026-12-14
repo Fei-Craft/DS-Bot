@@ -4,8 +4,13 @@
 // reviewed desktop-only allowlist (enforced by app/test/primitives-parity.test.mjs).
 // The settings icons and controls come first, then what a user message's text and files
 // are drawn with.
+import * as DshPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
+import { createPluginMarkdownText } from './plugin-markdown-fence.js'
+
+export const MarkdownText = createPluginMarkdownText(DshPrimitives)
+
 export {
-  FishLogo, MarkdownText, writeClipboard,
+  FishLogo, writeClipboard,
   IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconPersonalizationOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium,
   IconDownloadOutlineRegular, IconLoadingOutlineRegular, RiskConfirmation, Button, ConnectionIndicator, Modal, Tooltip,
   FileTypeIcon, JsonBlock, fileExtension, fileSizeText, projectUserText,

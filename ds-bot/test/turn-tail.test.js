@@ -67,7 +67,7 @@ function cellProps({ closingSeq = 10, turn = finished } = {}) {
   }
   return { props, asked, links }
 }
-const markdownOf = props => find(expand(AssistantCell(props), ['Bubbles', 'Bubble']), node => node.type === MarkdownText)
+const markdownOf = props => find(expand(AssistantCell(props), ['Bubbles', 'Bubble', 'PluginMarkdownText']), node => node.type === MarkdownText)
 
 test('a reply that closes its turn links the files the turn changed or delivered', () => {
   const { props, asked, links } = cellProps()
@@ -186,7 +186,7 @@ test('content text and Bubbles drop DSML closing tags while keeping Markdown str
   const bubbles = find(expand(AssistantCell({
     ...cellProps().props,
     sessionId: 'b',
-  }), ['Bubbles', 'Bubble']), node => node.type === MarkdownText)
+  }), ['Bubbles', 'Bubble', 'PluginMarkdownText']), node => node.type === MarkdownText)
   assert.equal(bubbles.length, 1)
   const { props } = cellProps()
   const { Bubbles } = module.exports
@@ -195,7 +195,7 @@ test('content text and Bubbles drop DSML closing tags while keeping Markdown str
     roster,
     selfId: 'b',
     actions: props.actions,
-  }), ['Bubble']), node => node.type === MarkdownText)
+  }), ['Bubble', 'PluginMarkdownText']), node => node.type === MarkdownText)
   assert.equal(groupOut.length, 1)
   assert.equal(groupOut[0].props.text, '群里回复')
   const emptyOut = find(expand(Bubbles({
@@ -203,6 +203,6 @@ test('content text and Bubbles drop DSML closing tags while keeping Markdown str
     roster,
     selfId: 'b',
     actions: props.actions,
-  }), ['Bubble']), node => node.type === MarkdownText)
+  }), ['Bubble', 'PluginMarkdownText']), node => node.type === MarkdownText)
   assert.equal(emptyOut.length, 0)
 })

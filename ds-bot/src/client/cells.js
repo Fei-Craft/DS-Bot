@@ -255,7 +255,7 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
   const [toolsOpen, setToolsOpen] = useState(false)
   useDismiss(toolsOpen, () => setToolsOpen(false), [row])
   const tapTools = (event) => {
-    if (!noHover() || event.target instanceof Element && event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link]')) return
+    if (!noHover() || event.target instanceof Element && event.target.closest('a,button,input,textarea,select,pre,code,[role=button],[role=link],.dsb-fence-seat,[data-fence-lang]')) return
     setToolsOpen(value => !value)
   }
   const bubble = useRef(null)

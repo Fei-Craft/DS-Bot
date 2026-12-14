@@ -35,7 +35,7 @@ runInNewContext(bundle.outputFiles[0].text, {
     return react
   },
 })
-const { FOLD_AT, FOLD_HUGE, foldView, stripLongNote, useFold, visibleCharCount } = module.exports
+const { FOLD_AT, FOLD_HUGE, foldView, hasCompleteUiFence, registerUiFenceLanguagesSource, stripLongNote, useFold, visibleCharCount } = module.exports
 // The text a folded message shows before it is opened; null when it does not fold.
 const foldPreview = (...args) => foldView(...args)?.head ?? null
 const render = (text, options) => { at = 0; return useFold(text, options) }
@@ -112,6 +112,36 @@ test('a complete closed dsh-ui card stays unfolded in useFold under FOLD_AT whil
   const unclosedResult = render(unclosedCard, { limit: FOLD_AT, markdown: true })
   assert.equal(unclosedResult.folded, true)
   assert.ok(unclosedResult.control)
+
+  // Uppercase DSH-UI, CRLF, DeepView, and dynamically registered third-party UI fences stay unfolded.
+  fresh()
+  const upperCrlf = `Summary:\r\n\r\n\`\`\`DSH-UI\r\n{\r\n${jsonLines.replace(/\n/g, '\r\n')}\r\n}\r\n\`\`\``
+  assert.equal(hasCompleteUiFence(upperCrlf), true)
+  assert.equal(render(upperCrlf, { limit: FOLD_AT, markdown: true }).folded, undefined)
+
+  fresh()
+  const deepViewCard = `\`\`\`deep-view\n{\n${jsonLines}\n}\n\`\`\``
+  assert.equal(render(deepViewCard, { limit: FOLD_AT, markdown: true }).folded, undefined)
+
+  // Empty UI fences with long trailing prose still fold normally.
+  const emptyUiWithLongProse = `\`\`\`dsh-ui\n\`\`\`\n${lines(30)}`
+  assert.equal(hasCompleteUiFence(emptyUiWithLongProse), false)
+
+  // Dynamically registered third-party UI fence language protects complete cards until unregistered.
+  const customLangs = new Set(['my-widget'])
+  const offSource = registerUiFenceLanguagesSource({
+    subscribe: () => () => {},
+    getSnapshot: () => customLangs,
+  })
+  try {
+    fresh()
+    const customCard = `\`\`\`my-widget\n{\n${jsonLines}\n}\n\`\`\``
+    assert.equal(render(customCard, { limit: FOLD_AT, markdown: true }).folded, undefined)
+  } finally {
+    offSource()
+  }
+  fresh()
+  assert.equal(render(`\`\`\`my-widget\n{\n${jsonLines}\n}\n\`\`\``, { limit: FOLD_AT, markdown: true }).folded, true)
 })
 
 // Leading blank lines are not part of the preview; an all-blank message does
