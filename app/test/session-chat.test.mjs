@@ -3708,12 +3708,15 @@ test('computeVirtualListTop accounts for leading EarlierParts prefix and ignores
   assert.equal(findLeadingPartStartIndex([{ kind: 'user' }, { kind: 'part-start', key: 'part:1' }], false), -1)
   assert.equal(findLeadingPartStartIndex([{ kind: 'part-start', key: 'part:0' }], true), -1)
 
-  // 6. Desktop app.css collapses empty/claimed tool `.dsb-vrow` wrappers (including Suspense `:empty` `.dsb-tool-wrap`) and keeps `.bt-earlier` bubbles visible inside virtual scrollers.
+  // 6. Desktop app.css collapses empty/claimed tool `.dsb-vrow` wrappers (including Suspense `:empty` and `[data-bt-emptied]` `.dsb-tool-wrap`), keeps `.bt-earlier` bubbles visible inside virtual scrollers, and delays initial loading shimmer.
   const css = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
   assert.match(css, /\.dsb-tool-wrap:empty\b/)
+  assert.match(css, /\.dsb-tool-wrap\[data-bt-emptied\]/)
   assert.match(css, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child:empty\)/)
+  assert.match(css, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child\[data-bt-emptied\]\)/)
   assert.match(css, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child > \[data-bt-empty\]\):not\(:has\(> \.dsb-tool-wrap > :not\(\[data-bt-empty\]\)\)\)/)
   assert.match(css, /\.dsb-scroll\[data-bt-virtual\] \.bt-earlier :is\([^)]*\.bt-bubble[^)]*\)\{content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none\}/)
+  assert.match(css, /\.dsb-initial-loading\{[^}]*animation:bt-veil-in\b/)
 })
 
 test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed rows, keeps human pass and Classic verbatim', async () => {

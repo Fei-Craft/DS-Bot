@@ -1359,12 +1359,14 @@ export const Transcript = memo(function Transcript({
     return () => observer.disconnect()
   }, [messageJump, busy, canAutoLoadEarlier, following, isRoom, earlierCursorKey, contentRevision, roomChat.view.failed, dmChat.pageFailed, scrollerRef])
 
-  const syncScrollAfterHydration = useCallback(() => {
+  const syncScrollAfterHydration = useCallback((alreadyAnchored = false) => {
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return
     if (keep.current !== null) {
-      node.scrollTop = node.scrollHeight - keep.current
-      noteScrollTop(node)
+      if (!alreadyAnchored) {
+        node.scrollTop = node.scrollHeight - keep.current
+        noteScrollTop(node)
+      }
       lastScrollEndRef.current = scrollEnd(node)
       lastScrollTopRef.current = node.scrollTop
       keep.current = null
@@ -1397,6 +1399,8 @@ export const Transcript = memo(function Transcript({
 
   const earlier = isRoom
     ? (roomChat.view.loading && roomMatches ? h(Shimmer, null, t('Loading earlier messages…'))
+      : roomChat.view.loading && roomChat.view.sessionId === null
+        ? h('span', { className: 'dsb-initial-loading', role: 'status' }, h(Shimmer, null, t('Loading…')))
       : roomChat.view.failed && (roomMatches || roomChat.view.sessionId === null)
         ? h('button', {
           type: 'button',
@@ -1417,6 +1421,8 @@ export const Transcript = memo(function Transcript({
           }, t('Load earlier'))
           : null)
     : (dmMatches && dmChat.paging ? h(Shimmer, null, t('Loading earlier messages…'))
+      : dmMatches && dmChat.loading && !sessionBlank && dmChat.log?.header === null && (dmChat.log?.events?.length ?? 0) === 0
+        ? h('span', { className: 'dsb-initial-loading', role: 'status' }, h(Shimmer, null, t('Loading…')))
       : dmMatches && dmChat.pageFailed
         ? h('button', {
           type: 'button',

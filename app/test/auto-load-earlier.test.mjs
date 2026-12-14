@@ -1004,3 +1004,81 @@ test('DM auto-fills underfilled viewport while following and stops once scrollHe
     sse.reset()
   }
 })
+
+test('Uncached room and Bot DM show delayed initial Loading… status while opening and clear once history lands', async () => {
+  // 1. Uncached group chat (`roomChat.view.sessionId === null`, `loading === true`) renders `.dsb-initial-loading`
+  //    instead of an empty white canvas, and clears it as soon as `room-chat` resolves.
+  defaultField = { ...makeField(), clientHeight: 600, scrollHeight: 900, scrollTop: 0 }
+  let resolveRoom
+  sandbox.__testCall = async (endpoint) => {
+    assert.equal(endpoint, 'room-chat')
+    return await new Promise((resolve) => { resolveRoom = resolve })
+  }
+  const { team: roomTeam } = makeRoomTeam([{ id: 'r-init-loading', name: 'Fullstack', members: ['b1'] }])
+  const roomInst = mount({ sessionId: 'r-init-loading', team: roomTeam })
+  try {
+    const loadingTree = roomInst.render()
+    const initSpinners = all(loadingTree, n => n.props?.className === 'dsb-initial-loading')
+    assert.equal(initSpinners.length, 1, 'uncached group chat renders delayed Loading… indicator while initial room-chat is in flight')
+    assert.equal(initSpinners[0].props.role, 'status')
+    assert.equal(all(initSpinners[0], n => n.type === 'shimmer')[0]?.props?.children?.flat?.()[0], 'Loading…')
+
+    resolveRoom({
+      items: [{ id: '1', sessionId: 'r-init-loading', kind: 'user', text: 'Loaded room message', time: 100 }],
+      cursor: null,
+    })
+    await tick()
+    const loadedTree = roomInst.render()
+    assert.equal(all(loadedTree, n => n.props?.className === 'dsb-initial-loading').length, 0, 'Loading… indicator clears after initial room-chat resolves')
+    assert.deepEqual(plain(all(loadedTree, n => n.type === 'chat-rows')[0].props.items.map(i => i.text)), ['Loaded room message'])
+  } finally {
+    roomInst.unmount()
+  }
+
+  // 2. Uncached 1:1 Bot DM renders `.dsb-initial-loading` while initial snapshot is pending (`header === null`)
+  //    and clears it as soon as the opening snapshot arrives.
+  sse.reset()
+  const bot = { id: 'b-init', name: 'Chief', color: 'blue', sessionId: 'b-init', parts: [] }
+  const roster = {
+    ready: true,
+    prefs: { showThinking: false },
+    bots: [bot],
+    byId: { 'b-init': bot },
+    rooms: [],
+    roomsById: {},
+    questions: {},
+    exchangeTurns: {},
+  }
+  const dmTeam = {
+    actions: { canReferenceChat: () => false, speech: () => undefined },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map()),
+    },
+  }
+  const dmInst = mount({ sessionId: 'b-init', team: dmTeam })
+  try {
+    const dmLoadingTree = dmInst.render()
+    const dmSpinners = all(dmLoadingTree, n => n.props?.className === 'dsb-initial-loading')
+    assert.equal(dmSpinners.length, 1, 'uncached Bot DM renders delayed Loading… indicator while opening snapshot is pending')
+    assert.equal(all(dmSpinners[0], n => n.type === 'shimmer')[0]?.props?.children?.flat?.()[0], 'Loading…')
+
+    sse.get('b-init').push('frame', {
+      type: 'snapshot',
+      header: { id: 'b-init' },
+      cursor: 1,
+      hasMore: false,
+      records: [
+        { type: 'event', event: { seq: 1, time: 100, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Hi Chief' }] } } },
+      ],
+    })
+    await tick()
+    const dmLoadedTree = dmInst.render()
+    assert.equal(all(dmLoadedTree, n => n.props?.className === 'dsb-initial-loading').length, 0, 'Loading… indicator clears once Bot DM snapshot arrives')
+  } finally {
+    dmInst.unmount()
+    sse.reset()
+  }
+})

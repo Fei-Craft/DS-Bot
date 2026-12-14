@@ -13,44 +13,44 @@ const uiSrcDir = toVitePath(join(appDir, 'ui/src'))
 const req = createRequire(join(appDir, 'package.json'))
 
 const LONG_REPLY = [
-  '卷二段级对齐 v1 跑出来了，但先说结论：这版是草稿，严格口径 75%，距 80% 验收线还差一步。',
+  'Batch alignment run v1 completed with an initial summary at 75% strict accuracy, one step below the 80% target.',
   '',
-  '做法是先跑句向量对齐，再把句对聚合回中文段落，得到「1 个中文段 → 0–k 个英文段」的单元。',
+  'The pipeline scores sentence pairs first and merges them back into source-to-target paragraph units.',
   '',
-  '**覆盖**',
-  '- 4,493 个单元；中文段 **4,493 / 4,561 (98.5%)**；英文段 **7,560 / 7,589 (99.6%)**。',
-  '- 未对齐中文 **68 段**、英文 **29 段**，清单已单独出。',
+  '**Coverage**',
+  '- 4,493 units total; source **4,493 / 4,561 (98.5%)**; target **7,560 / 7,589 (99.6%)**.',
+  '- Unmatched source **68 blocks**, target **29 blocks**, exported to the side report.',
   '',
-  '**抽检 20 组**',
-  '- 对 15 组、边界 2 组、错 3 组 → 严格 **75%**，边界算可用 **85%**。',
-  '- 3 个错例都在场景切换处，说明跨场景段落聚合成整段容易偏移。',
+  '**Sample Audit (20 groups)**',
+  '- 15 exact, 2 borderline, 3 mismatched -> **75%** strict, **85%** usable.',
+  '- All 3 mismatches sit at section boundaries where merged blocks drift across headings.',
   '',
-  '**68 段未对齐**',
-  '- 回22：22 段 (Ch15)',
-  '- 回14：19 段 (Ch11) —— 含长段对话',
-  '- 回26：19 段 (Ch17) —— 整场删并候选项',
-  '- 其余 8 段分散在回12/16/18/20/23/27',
+  '**Unmatched Breakdown**',
+  '- Section 22: 22 blocks (Part 15)',
+  '- Section 14: 19 blocks (Part 11) -- dense dialogue',
+  '- Section 26: 19 blocks (Part 17) -- candidate merges',
+  '- Remaining 8 blocks spread across Sections 12/16/18/20/23/27',
   '',
-  '**已知问题**',
-  '- 章界按 2 回/章切，边界段可能挤到邻章。',
-  '- 35 个单元跨度偏大，已标 `suspect=true`。',
-  '- 英文侧 29 段未覆盖，多为章首/节标题。',
+  '**Known Gaps**',
+  '- Boundary splits group two sections per part, so edge paragraphs can spill across.',
+  '- 35 wide-span units are tagged `suspect=true`.',
+  '- 29 unmatched target items are mostly chapter titles and section headings.',
   '',
-  '**下一步**',
-  '建议先抽 44 组金标覆盖随机、场景切换与长单元，再拆长单元并用回末锚点精修章界。',
+  '**Next Steps**',
+  'Sample 44 benchmark groups covering random, boundary, and wide-span units, then refine boundary anchors.',
   '',
-  '文件：',
-  '- 报告：`_corpus/report-v1.md`',
-  '- 对齐：`_corpus/paragraph-align.json`',
-  '- 未对齐：`_corpus/unaligned-zh.csv`',
+  'Files:',
+  '- Report: `output/report-v1.md`',
+  '- Alignment: `output/paragraph-align.json`',
+  '- Unmatched: `output/unaligned.csv`',
 ].join('\n')
 
 const PREV_REPLY = [
-  '1. 典故删略：整段未译，检索关键词命中为 0。',
-  '2. 回目联语：改用章首提要整体替换。',
-  '3. 少量顺口溜与口水话在段内压缩。',
+  '1. Reference omissions: whole block skipped with zero keyword hits.',
+  '2. Heading pairs: replaced by a single section summary.',
+  '3. Short filler phrases compressed inside the paragraph.',
   '',
-  '**边界：** 这份是章级长度比与抽样细读，要做逐段清单得先跑一轮可靠的段级对齐。',
+  '**Boundary:** This pass only checked section-level ratios; a per-block list needs paragraph alignment first.',
 ].join('\n')
 
 function buildTurnRecords({
@@ -91,7 +91,7 @@ function buildTurnRecords({
   }
   const longTurn = turn++
   push('turn/start', { turn: longTurn })
-  push('user/message', { turn: longTurn, source: { kind: 'user' }, content: [{ type: 'text', text: '那先做卷二的中英段级对齐。' }] })
+  push('user/message', { turn: longTurn, source: { kind: 'user' }, content: [{ type: 'text', text: 'Run the batch paragraph alignment pass now.' }] })
   for (let j = 0; j < toolCount; j += 1) {
     const callId = `c-${j}`
     const stepDt = pauseBeforeFirstEmptyTool && j === 0 ? 35 * 60_000 : 5000
@@ -196,9 +196,25 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
         useSessionStatus: pick => pick(new Map()),
       }
 
-      window.fetch = async (url) => {
+      window.fetch = async (url, init) => {
         const parsed = new URL(url, location.href)
         if (parsed.pathname.endsWith('/api/bot')) {
+          let payload = null
+          try { payload = init?.body ? JSON.parse(String(init.body)) : null } catch { payload = null }
+          if (payload?.endpoint === 'session-page') {
+            window.__sessionPageCalls = (window.__sessionPageCalls || 0) + 1
+            if (window.__gateSessionPage) {
+              window.__sessionPagePending = true
+              await new Promise((resolve) => { window.__releaseSessionPage = resolve })
+              window.__sessionPagePending = false
+            }
+            const nextPage = Array.isArray(window.__sessionPages) ? window.__sessionPages.shift() : null
+            window.__sessionPageDone = (window.__sessionPageDone || 0) + 1
+            return new Response(JSON.stringify({
+              ok: true,
+              value: nextPage ?? { records: [], hasMore: false },
+            }), { headers: { 'Content-Type': 'application/json' } })
+          }
           return new Response(JSON.stringify({ ok: true, value: { items: [] } }), { headers: { 'Content-Type': 'application/json' } })
         }
         const id = parsed.searchParams.get('id')
@@ -206,20 +222,29 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
           start(controller) {
             if (window.__pendingRecords) {
               const records = window.__pendingRecords
+              const hasMore = Boolean(window.__pendingHasMore)
               window.__pendingRecords = null
+              window.__pendingHasMore = false
               const cursor = records.length ? records[records.length - 1].event.seq : -1
-              const frame = { type: 'snapshot', header: { id }, records, cursor, hasMore: false }
+              const frame = { type: 'snapshot', header: { id }, records, cursor, hasMore }
               controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
             }
           },
         }), { headers: { 'Content-Type': 'text/event-stream' } })
       }
 
-      window.mountChat = ({ sessionId, records, botParts = [], earlierPages = [] }) => {
+      window.mountChat = ({ sessionId, records, hasMore = false, sessionPages = [], gateSessionPage = false, botParts = [], earlierPages = [] }) => {
         currentEarlier = earlierPages
         window.__earlierCalls = 0
-        const bot = { id: sessionId, sessionId, name: '语料总管', parts: botParts, avatar: { shape: 'whale', color: '#4d6bfe' } }
-        const helper = { id: 'helper-bot', sessionId: 'helper-bot', name: '质检工程师', parts: [], avatar: { shape: 'whale', color: '#f59e0b' } }
+        window.__sessionPageCalls = 0
+        window.__sessionPageDone = 0
+        window.__sessionPagePending = false
+        window.__releaseSessionPage = null
+        window.__gateSessionPage = gateSessionPage
+        window.__sessionPages = Array.isArray(sessionPages) ? sessionPages.slice() : []
+        window.__pendingHasMore = hasMore
+        const bot = { id: sessionId, sessionId, name: 'TestBot', parts: botParts, avatar: { shape: 'whale', color: '#4d6bfe' } }
+        const helper = { id: 'helper-bot', sessionId: 'helper-bot', name: 'HelperBot', parts: [], avatar: { shape: 'whale', color: '#f59e0b' } }
         currentRoster = {
           bots: [bot, helper],
           byId: { [sessionId]: bot, 'helper-bot': helper },
@@ -251,7 +276,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
           h('div', { className: 'dsb-frame', style: { gridTemplateColumns: '1fr' } },
             h('main', { className: 'dsb-main' },
               h('div', { className: 'dsb-head' },
-                h('div', { className: 'bt-head' }, h('button', { className: 'bt-pill' }, '语料总管'))),
+                h('div', { className: 'bt-head' }, h('button', { className: 'bt-pill' }, 'TestBot'))),
               h('div', { className: 'dsb-chat' },
                 h(Transcript, {
                   sessionId,
@@ -268,7 +293,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
                   feed,
                   pending: [],
                   transcriptPending: [],
-                  name: '语料总管',
+                  name: 'TestBot',
                 }),
                 h('div', { className: 'dsb-composer-root', style: { height: '64px' } }, 'composer'))))
         )
@@ -396,7 +421,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
         records: buildTurnRecords({ olderTurns: 20, toolCount: 120, toolName: 'read_group_chat', includeFinal: false }),
       })
       assert.equal(emptyRunning.zeroFlexVrows, 0, 'running empty tool vrows must collapse to display:none without 6px flex gaps')
-      const userRun = emptyRunning.bubbles.find(b => b.txt.includes('那先做卷二的中英段级对齐'))
+      const userRun = emptyRunning.bubbles.find(b => b.txt.includes('Run the batch paragraph'))
       assert.ok(userRun && userRun.bot > emptyRunning.clientHeight - 120, `user bubble should sit near the running tail without a blank void (bot=${userRun?.bot}, vh=${emptyRunning.clientHeight})`)
 
       const emptyDone = await mount({
@@ -413,8 +438,8 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       assert.equal(emptyDone.zeroFlexVrows, 0, 'settled empty tool vrows must collapse to display:none')
       assert.ok(emptyDone.visibleEvents >= 1, 'non-empty Bot tool event (message_bot) must remain visible inside .dsb-vrow > .dsb-tool-wrap')
       assert.ok(emptyDone.visibleTimeSeps >= 1, 'time separator sibling next to an empty .dsb-tool-wrap must remain visible')
-      const userDone = emptyDone.bubbles.find(b => b.txt.includes('那先做卷二的中英段级对齐'))
-      const finalDone = emptyDone.bubbles.find(b => b.txt.includes('卷二段级对齐 v1'))
+      const userDone = emptyDone.bubbles.find(b => b.txt.includes('Run the batch paragraph'))
+      const finalDone = emptyDone.bubbles.find(b => b.txt.includes('Batch alignment run v1'))
       assert.ok(userDone && finalDone)
       assert.ok(finalDone.top - userDone.bot < 200, `gap between user message and final reply must not accumulate empty tool gaps (got ${finalDone.top - userDone.bot}px)`)
     })
@@ -443,8 +468,8 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
         await waitFrames(3)
         const snap = await page.evaluate(() => window.inspect())
         assert.equal(snap.scrollHeight, initialHeight, `scrollHeight must stay steady on wheel up #${step} (no content-visibility collapse)`)
-        assert.ok(snap.bubbles.find(b => b.txt.includes('典故删略')), `preceding reply must remain mounted on wheel up #${step}`)
-        assert.ok(snap.bubbles.find(b => b.txt.includes('卷二段级对齐 v1')), `final reply must remain mounted on wheel up #${step}`)
+        assert.ok(snap.bubbles.find(b => b.txt.includes('Reference omissions')), `preceding reply must remain mounted on wheel up #${step}`)
+        assert.ok(snap.bubbles.find(b => b.txt.includes('Batch alignment run v1')), `final reply must remain mounted on wheel up #${step}`)
       }
     })
 
@@ -471,7 +496,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
         const snap = await page.evaluate(() => window.inspect())
         assert.equal(snap.following, 'false', `follow should be broken on wheel up #${step}`)
         assert.equal(snap.scrollHeight - snap.clientHeight, initEnd, `scroll range must stay steady on wheel up #${step}`)
-        const fin = snap.bubbles.find(b => b.txt.includes('卷二段级对齐 v1'))
+        const fin = snap.bubbles.find(b => b.txt.includes('Batch alignment run v1'))
         assert.ok(fin, `final reply must never unmount into blank void on wheel up #${step}`)
         assert.ok(fin.top < snap.clientHeight && fin.bot > 0, `final reply must stay intersecting viewport on wheel up #${step}`)
         if (fin.top < 40) {
@@ -486,7 +511,7 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       }
       await page.waitForFunction(() => window.inspect()?.following === 'true', { timeout: 5000 })
       const backBottom = await page.evaluate(() => window.inspect())
-      assert.ok(backBottom.bubbles.find(b => b.txt.includes('卷二段级对齐 v1')), 'final reply stays mounted upon returning to bottom')
+      assert.ok(backBottom.bubbles.find(b => b.txt.includes('Batch alignment run v1')), 'final reply stays mounted upon returning to bottom')
     })
 
     await t.test('leading part-start preceded by hidden context is hoisted persistently across start > 0 scrolling', async () => {
@@ -515,6 +540,87 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       assert.equal(backDown.earlierBubbleCount, atTop.earlierBubbleCount, 'EarlierParts pages must stay mounted when scrolling back down')
       assert.equal(backDown.earlierHeight, loadedHeight, 'EarlierParts height must not reset when scrolling back down')
       assert.equal(backDown.earlierCalls, loadedCalls, 'EarlierParts must not refetch after scrolling back down')
+    })
+
+    await t.test('virtualized session-page prepend preserves anchored bubble without jumping into blank spacer', async () => {
+      const olderRecords = []
+      const recentRecords = []
+      let seq = 1
+      let time = Date.now() - 10_800_000
+      const pushTo = (arr, type, data) => arr.push({ event: { seq: seq++, time: (time += 5000), type, data } })
+      for (let i = 1; i <= 30; i += 1) {
+        pushTo(olderRecords, 'turn/start', { turn: i })
+        pushTo(olderRecords, 'user/message', { turn: i, source: { kind: 'user' }, content: [{ type: 'text', text: `早页提问 #${i}` }] })
+        pushTo(olderRecords, 'assistant/message', {
+          turn: i,
+          step: 1,
+          message: { role: 'assistant', content: [{ type: 'text', text: `早页回复 #${i}：${'这是一段较长的更早历史内容。'.repeat(6)}` }] },
+        })
+        pushTo(olderRecords, 'turn/end', { turn: i, reason: { kind: 'completed' } })
+      }
+      for (let i = 31; i <= 70; i += 1) {
+        pushTo(recentRecords, 'turn/start', { turn: i })
+        pushTo(recentRecords, 'user/message', { turn: i, source: { kind: 'user' }, content: [{ type: 'text', text: `当前页提问 #${i}` }] })
+        pushTo(recentRecords, 'assistant/message', {
+          turn: i,
+          step: 1,
+          message: { role: 'assistant', content: [{ type: 'text', text: `当前页回复 #${i}：${'这是一段用于锚点验证的回复内容。'.repeat(6)}` }] },
+        })
+        pushTo(recentRecords, 'turn/end', { turn: i, reason: { kind: 'completed' } })
+      }
+
+      await mount({
+        sessionId: 'bot-prepend',
+        records: recentRecords,
+        hasMore: true,
+        gateSessionPage: true,
+        sessionPages: [{ records: olderRecords, hasMore: false }],
+      })
+      // Break follow and scroll near the top of the current page (within 600px auto-load zone,
+      // past the temporary first-row time separator on Turn 31) while session-page response is gated.
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForFunction(() => window.inspect()?.following === 'false', { timeout: 5000 })
+      await page.evaluate(() => window.setScrollTop(320))
+      await waitStableLayout()
+
+      const beforePrepend = await page.evaluate(() => {
+        const s = window.inspect()
+        const visible = s.bubbles.filter(b => b.top >= 80 && b.bot < s.clientHeight - 40)
+        return {
+          scrollTop: s.scrollTop,
+          scrollHeight: s.scrollHeight,
+          anchor: visible[0] ?? null,
+          pageDone: window.__sessionPageDone,
+          pagePending: window.__sessionPagePending,
+        }
+      })
+      assert.equal(beforePrepend.pageDone, 0, 'session-page must not have resolved before capturing pre-prepend anchor')
+      assert.ok(beforePrepend.anchor && beforePrepend.anchor.txt.startsWith('当前页'), `pre-prepend anchor must belong to current page (got ${beforePrepend.anchor?.txt})`)
+
+      if (!beforePrepend.pagePending) {
+        const btn = page.locator('.bt-earlier-top button.bt-soft')
+        if (await btn.count()) await btn.click()
+        await page.waitForFunction(() => window.__sessionPagePending === true, { timeout: 10_000 })
+      }
+      await page.evaluate(() => window.__releaseSessionPage?.())
+      await page.waitForFunction(() => (window.__sessionPageDone || 0) >= 1, { timeout: 10_000 })
+      await waitStableLayout()
+
+      const afterPrepend = await page.evaluate((anchorTxt) => {
+        const s = window.inspect()
+        const match = s.bubbles.find(b => b.txt === anchorTxt)
+        const visibleCount = s.bubbles.filter(b => b.bot > 0 && b.top < s.clientHeight).length
+        return { match, visibleCount, scrollTop: s.scrollTop, scrollHeight: s.scrollHeight }
+      }, beforePrepend.anchor.txt)
+      assert.ok(afterPrepend.scrollHeight > beforePrepend.scrollHeight + 500, `prepend must grow scrollHeight (before=${beforePrepend.scrollHeight}, after=${afterPrepend.scrollHeight})`)
+      assert.ok(afterPrepend.scrollTop > beforePrepend.scrollTop + 500, `scrollTop must advance to compensate prepended page (before=${beforePrepend.scrollTop}, after=${afterPrepend.scrollTop})`)
+      assert.ok(afterPrepend.visibleCount >= 2, `viewport must show real bubbles after prepend (not blank spacer), got ${afterPrepend.visibleCount}`)
+      assert.ok(afterPrepend.match, `anchored bubble "${beforePrepend.anchor.txt}" must remain mounted after prepend`)
+      assert.ok(
+        Math.abs(afterPrepend.match.top - beforePrepend.anchor.top) <= 40,
+        `anchored bubble should stay near viewport y=${beforePrepend.anchor.top}px after prepend (got ${afterPrepend.match.top}px)`,
+      )
     })
 
     assert.equal(errors.length, 0, `unexpected page errors: ${errors.map(e => e.message).join('; ')}`)
