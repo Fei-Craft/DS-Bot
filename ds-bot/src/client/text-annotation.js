@@ -1,8 +1,39 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
 import { CheckIcon, CopyIcon, PencilIcon, QuoteIcon } from './icons.js'
 import { reducedMotion, SPRING_TAP } from './motion.js'
 import { sendDraft } from './send-request.js'
+
+const hasFieldSizing = () => globalThis.CSS?.supports?.('field-sizing', 'content')
+
+function fitAnnotationField(field) {
+  const scrollTop = field.scrollTop
+  const overflowY = field.style.overflowY
+  field.style.overflowY = 'hidden'
+  field.style.height = '0px'
+  const border = field.offsetHeight - field.clientHeight
+  field.style.height = `${field.scrollHeight + border}px`
+  field.style.overflowY = overflowY
+  field.scrollTop = scrollTop
+}
+
+export function useAnnotationFieldSize(ref, value, active) {
+  useLayoutEffect(() => {
+    if (active && ref.current && !hasFieldSizing()) fitAnnotationField(ref.current)
+  }, [ref, value, active])
+  useLayoutEffect(() => {
+    const field = ref.current
+    if (!active || !field || hasFieldSizing() || typeof ResizeObserver !== 'function') return
+    let width = field.offsetWidth
+    const observer = new ResizeObserver(() => {
+      if (field.offsetWidth === width) return
+      width = field.offsetWidth
+      fitAnnotationField(field)
+    })
+    observer.observe(field)
+    return () => observer.disconnect()
+  }, [ref, active])
+}
 
 export const quoteMarkdown = text => text.replace(/\r\n?/gu, '\n').split('\n').map(line => `> ${line}`).join('\n')
 export const annotatedMessage = (text, annotation) => [quoteMarkdown(text), annotation.trim()].filter(Boolean).join('\n\n')
@@ -80,6 +111,7 @@ export function TextSelectionAction({
   const pendingSend = useRef(null)
   const closeTimer = useRef(null)
   const mountedRef = useRef(true)
+  useAnnotationFieldSize(field, annotation, allowAnnotate && editing)
   useEffect(() => { if (!sessionEnabled && !onCopy) dismiss() }, [sessionEnabled, onCopy, dismiss])
   useEffect(() => {
     if (!allowAnnotate || !editing) return
@@ -215,7 +247,7 @@ export function TextSelectionAction({
       h('span', { className: 'bt-annotation-mark', 'aria-hidden': true }, '“'),
       h('span', { className: 'bt-annotation-quote-text' }, quoteText())),
     h('textarea', {
-      id: 'bt-annotation-field', ref: field, value: annotation, rows: 2,
+      id: 'bt-annotation-field', className: 'bt-annotation-field', ref: field, value: annotation, rows: 2,
       placeholder: t('Add an annotation…'), 'aria-label': t('Annotation'),
       disabled: sending || closing, onChange: event => setAnnotation(event.target.value), onKeyDown,
     }),
@@ -241,9 +273,10 @@ export const ANNOTATION_CSS = `
 body[data-ds-dark-theme] .bt-annotation-quote{background:color-mix(in srgb,var(--bt-accent) 16%,transparent);border-color:color-mix(in srgb,var(--bt-accent) 26%,transparent);color:color-mix(in srgb,var(--bt-accent) 34%,var(--bt-ink))}
 .bt-annotation-mark{flex:none;font:700 17px/16px Georgia,"Times New Roman",serif;color:var(--bt-accent);margin-top:2px;user-select:none}
 .bt-annotation-quote-text{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.bt-annotation textarea{display:block;resize:vertical;width:100%;min-height:68px;max-height:160px;box-sizing:border-box;padding:8px 10px;border:1px solid var(--bt-line);border-radius:10px;outline:none;background:var(--bt-main);color:var(--bt-ink);font:13.5px/20px var(--bt-font);transition:border-color .12s ease,box-shadow .12s ease}
-.bt-annotation textarea:focus{border-color:var(--bt-accent);box-shadow:0 0 0 2px var(--bt-accent-soft)}
-.bt-annotation textarea::placeholder{color:var(--bt-ink-3)}
+.bt-annotation-field{box-sizing:border-box;resize:none;field-sizing:content;overflow-y:auto;overscroll-behavior:contain;color:var(--bt-ink)}
+.bt-annotation-field:focus{outline:2px solid var(--bt-accent);outline-offset:-1px}
+.bt-annotation textarea{display:block;width:100%;min-height:68px;max-height:160px;padding:8px 10px;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-main);font:13.5px/20px var(--bt-font)}
+.bt-annotation-field::placeholder{color:var(--bt-ink-3)}
 .bt-annotation-actions{display:flex;justify-content:flex-end;gap:6px}
 .bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:999px;padding:0 12px;background:var(--bt-main);color:var(--bt-ink);font:500 12px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,filter .12s ease}
 .bt-annotation-actions button:hover{background:var(--bt-hover)}
