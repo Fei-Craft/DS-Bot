@@ -159,6 +159,42 @@ export default {
     let helloTimer
     let reconnectAttempt = 0
     let selfId = ''
+    // A bot mentioning us is a real mention, but two bots mentioning each other would wake each
+    // other forever: a redelivery is dropped by event id, and a burst from one bot in one channel
+    // is capped.
+    const BOT_MENTION_WINDOW_MS = 60_000
+    const BOT_MENTION_LIMIT = 3
+    const BOT_MENTION_KEYS_MAX = 256
+    const SEEN_EVENT_IDS_MAX = 512
+    const seenEventIds = new Set()
+    const botMentionTimes = new Map()
+    const noteEventId = (eventId) => {
+      if (typeof eventId !== 'string' || eventId === '') return true
+      if (seenEventIds.has(eventId)) return false
+      seenEventIds.add(eventId)
+      if (seenEventIds.size > SEEN_EVENT_IDS_MAX) seenEventIds.delete(seenEventIds.values().next().value)
+      return true
+    }
+    // Keyed by the bot's own id: an incoming webhook has no user id, and the cap only applies to
+    // bot mentions, which always carry one.
+    const botMentionAllowed = (channel, botId, now) => {
+      const key = `${channel}|${botId}`
+      const recent = (botMentionTimes.get(key) ?? []).filter(at => now - at < BOT_MENTION_WINDOW_MS)
+      if (recent.length >= BOT_MENTION_LIMIT) {
+        botMentionTimes.set(key, recent)
+        return false
+      }
+      recent.push(now)
+      botMentionTimes.set(key, recent)
+      // Expired pairs are dropped first; 256 channels each waking us inside one minute is not a
+      // case worth an eviction policy of its own.
+      if (botMentionTimes.size > BOT_MENTION_KEYS_MAX) {
+        for (const [otherKey, times] of botMentionTimes) {
+          if (times.every(at => now - at >= BOT_MENTION_WINDOW_MS)) botMentionTimes.delete(otherKey)
+        }
+      }
+      return true
+    }
 
     // Slack's events carry the channel id, never the channel's name. It is
     // read once per channel through conversations.info and kept for the life
@@ -227,12 +263,36 @@ export default {
       return run
     }
 
-    const onEvent = async (event) => {
-      // Bots and message subtypes (joins, edits) are not user messages.
-      if (event.bot_id !== undefined || (event.subtype !== undefined && event.subtype !== 'file_share')) return
+    const onEvent = async (event, eventId) => {
       const direct = event.type === 'message' && event.channel_type === 'im'
       const mentioned = event.type === 'app_mention'
+      // Our own messages are never inbound, mention or not. Before bot mentions were admitted the
+      // `bot_id` early return covered this by accident.
+      if (selfId !== '' && event.user === selfId) return
+      if (mentioned) {
+        // A bot mentioning us arrives with `bot_id` and usually `subtype: 'bot_message'`; a person
+        // attaching a file and mentioning us arrives with `subtype: 'file_share'`. Every other
+        // subtype — an edit, a delete, a join — is still not a message.
+        if (event.subtype !== undefined && event.subtype !== 'bot_message' && event.subtype !== 'file_share') return
+      } else if (event.bot_id !== undefined || (event.subtype !== undefined && event.subtype !== 'file_share')) {
+        // Bots and message subtypes (joins, edits) are not user messages.
+        return
+      }
       if (!direct && !mentioned) return
+      // Only the events that become messages take a dedupe slot.
+      if (!noteEventId(eventId)) return
+      // Two bots mentioning each other would otherwise wake each other forever.
+      if (
+        mentioned
+        && event.bot_id !== undefined
+        && !botMentionAllowed(String(event.channel ?? ''), String(event.bot_id), Date.now())
+      ) {
+        env.log?.warn?.(
+          'ds-bot im: slack ignored a bot mention in %s from %s after %d in %dms (loop guard, not an error)',
+          String(event.channel ?? ''), String(event.bot_id), BOT_MENTION_LIMIT, BOT_MENTION_WINDOW_MS,
+        )
+        return
+      }
       const images = []
       const files = []
       for (const file of event.files ?? []) {
@@ -255,10 +315,14 @@ export default {
         : (await channelTitle(key)) || key
       if (stopped) return
       const text = String(event.text ?? '').replaceAll(`<@${selfId}>`, '').trim()
+      // A webhook-shaped bot carries no `user`: its `bot_id` is the only identity it has, and a
+      // pairing request must never record an empty id (one empty entry would pair every empty id).
+      const senderId = String(event.user ?? event.bot_id ?? '')
       await handlers.onMessage({
         chat: { key, kind: direct ? 'direct' : 'group', title },
-        sender: { id: String(event.user ?? ''), name: String(event.user ?? '') },
+        sender: { id: senderId, name: senderId },
         text, images, files, mentioned,
+        fromBot: event.bot_id !== undefined,
         messageId: String(event.ts ?? ''),
       })
     }
@@ -379,7 +443,7 @@ export default {
         // the bounded terminate() fallback like every other teardown here.
         if (packet.type === 'disconnect') { closeOrTerminate(next, 4000, 'disconnect'); return }
         if (packet.type === 'events_api' && packet.payload?.type === 'event_callback') {
-          void enqueueInbound(() => onEvent(packet.payload.event ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
+          void enqueueInbound(() => onEvent(packet.payload.event ?? {}, packet.payload.event_id)).catch(error => env.log?.warn?.('ds-bot im: slack event failed: %s', error?.message ?? error))
         } else if (packet.type === 'interactive') {
           void enqueueInbound(() => onInteractive(packet.payload ?? {})).catch(error => env.log?.warn?.('ds-bot im: slack action failed: %s', error?.message ?? error))
         }
