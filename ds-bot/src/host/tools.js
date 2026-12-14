@@ -1508,7 +1508,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'delete_bot',
-    description: 'Main Bot only. Delete a Bot from the team: its open work is stopped, it leaves every group, and its memory and history are archived. Only when the user asks.',
+    description: 'Main Bot only. Delete a Bot from the team: its open work is stopped, it leaves every group, and its memory and history are archived. Asks the user to confirm first. Only when the user asks.',
     parameters: {
       bot: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
     },
@@ -1519,6 +1519,35 @@ export function install(rt) {
       if (!rt.isMain(self)) return 'Only a Main Bot can delete Bots. Ask the Main Bot instead.'
       const target = rt.findBot(args.bot)
       if (target === undefined) return `No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`
+      if (target.private === true) return `${target.name} is a private Bot, and other Bots cannot delete it.`
+      try {
+        // Fence the deletion up front: a read-only host or one that lost the state lock
+        // must fail before anything is stopped, archived, or removed, like deleteRoom.
+        if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+          rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
+        }
+      } catch (error) {
+        return `Could not delete the Bot: ${error.message}`
+      }
+      // Deleting is irreversible, so the user confirms on a host-level approval card before
+      // the Bot's turns are killed and its profile leaves the team.
+      const reason = `Delete the Bot ${target.name} from the team? Its open work is stopped and its memory and history are archived.`
+      let outcome
+      try {
+        outcome = await (rt.requestActionApproval ?? (request => ctx.get('approval').request(request)))({
+          agent: exec.agent,
+          toolName: exec.name,
+          ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+          reason,
+          displayReason: { en: reason, zh: `从团队删除机器人 ${target.name} 吗？它的在途工作会被停止，记忆与历史会归档。` },
+          ...(exec.signal ? { signal: exec.signal } : {}),
+        }, { kind: 'team', bot: target.name, arguments: exec.arguments })
+      } catch {
+        return 'The approval service was unavailable, so nothing was deleted.'
+      }
+      if (outcome !== 'allowed-once') return outcome === 'rejected'
+        ? `The user did not allow deleting ${target.name}, so nothing was deleted.`
+        : `The deletion approval was not answered, so nothing was deleted.`
       try {
         await rt.deleteBot(target.id)
         return `Deleted ${target.name}. Its open work was stopped and its memory and history are archived.`
@@ -2228,6 +2257,7 @@ export function install(rt) {
   const scopeOf = id => rt.toolScopeForTurn?.(id) ?? {
     main: rt.isMain(rt.selfOf(id)),
     hasRooms: Object.keys(state.rooms ?? {}).length > 0,
+    hasDeletableBots: Object.values(state.bots ?? {}).some(bot => bot.private !== true && !rt.isMain(bot.id)),
     inRoom: rt.roomsOf?.(rt.selfOf(id))?.length > 0,
     isGroup: rt.groupOwners?.has(id) === true,
     isTask: rt.taskOwners?.has(id) === true,
@@ -2246,7 +2276,7 @@ export function install(rt) {
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.main && s.hasDeletableBots === false ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2267,6 +2297,9 @@ export function install(rt) {
       for (const name of GROUP_ONLY_TOOLS) hidden.add(name)
       hidden.add('delete_group')
     }
+    // delete_bot rides with delete_group's on-demand pruning: with no deletable Bot left,
+    // the Main-only tool would only bloat every request.
+    if (s.main && s.hasDeletableBots === false) hidden.add('delete_bot')
     if (s.isGroup || s.hasTaskRoom) {
       hidden.add('prepare_ds_bot_issue')
     }

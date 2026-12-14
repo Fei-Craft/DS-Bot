@@ -295,7 +295,14 @@ for (const main of [false, true]) {
       await agent.whenIdle()
       assert.equal(seen.length, 3)
       for (const [index, tools] of seen.entries()) {
-        for (const name of BUILTIN_PACKS['team-admin'].tools) assert.equal(tools.includes(name), index < 2 ? main : !main, `${name} at request ${index}`)
+        for (const name of BUILTIN_PACKS['team-admin'].tools) {
+          const expectTeamAdmin = index < 2 ? main : !main
+          // delete_bot also rides on team composition: once every Bot is a Main Bot
+          // (or private), there is nothing left to delete and the tool is pruned.
+          const deletable = Object.values(rt.state.bots).some(bot => bot.private !== true && !rt.state.mainBotIds.includes(bot.id))
+          const expect = name === 'delete_bot' ? expectTeamAdmin && deletable : expectTeamAdmin
+          assert.equal(tools.includes(name), expect, `${name} at request ${index}`)
+        }
         for (const name of ['update_bot', 'update_group', 'list_bot_models']) assert.ok(tools.includes(name), `${name} stays available at request ${index}`)
         assert.ok(tools.includes('list_bots'))
         assert.ok(tools.includes('save_capability'))
