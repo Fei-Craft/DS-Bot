@@ -2080,15 +2080,21 @@ export function install(rt) {
     }
   }
   // One read of a session archive: pick the bound from its stored size, then read it once under a
-  // signal that also ends with the plugin or the room. Errors stay thrown, so every caller keeps
-  // its own failure handling.
+  // signal that also ends with the plugin or the room. `read.signal` carries only those two and
+  // never the timeout, so an aborted signal here always means cancelled, never "the bound ran out".
+  // Errors stay thrown, so every caller keeps its own failure handling.
   const readEvidenceWithSizeBound = async (sessionId, roomId) => {
     const { first, large, largeBytes } = memberReceiptReadBounds()
     const read = beginRoomRead(roomId)
     try {
       const size = await archiveSizeBytes(sessionId, read.signal)
+      // A handle can settle after the stop already unwound, when the room no longer reads as
+      // stopping: the abort flag is the durable record of the cancellation.
+      if (read.signal.aborted) return { status: 'cancelled', cancelled: true }
       const bound = size !== undefined && size >= largeBytes ? large : first
-      return await rt.readSessionEvidence(sessionId, boundedSignal(bound, read.signal), { preferPersisted: true })
+      const evidence = await rt.readSessionEvidence(sessionId, boundedSignal(bound, read.signal), { preferPersisted: true })
+      if (read.signal.aborted || isRoomReadCancelled(roomId)) return { status: 'cancelled', cancelled: true }
+      return evidence
     } finally {
       read.done()
     }
@@ -2112,7 +2118,7 @@ export function install(rt) {
     } else if (typeof rt.readSessionEvidence === 'function') {
       try {
         const evidence = await readEvidenceWithSizeBound(sessionId, roomId)
-        if (isRoomReadCancelled(roomId)) {
+        if (evidence?.cancelled === true || isRoomReadCancelled(roomId)) {
           // A cancelled read says nothing about the archive: it must not be cached as unknown.
           return { status: 'error', sessionId, cancelled: true }
         }
@@ -11596,7 +11602,7 @@ export function install(rt) {
             }
             // A stop is not a deletion: the room still owes this reconstruction when it restarts,
             // so the marker stays and only the retry is dropped.
-            if (isStoppingRoom(room.id)) {
+            if (evidence?.cancelled === true || isRoomReadCancelled(room.id)) {
               clearPendingRoomLedgerRetry(room.id)
               return 0
             }
@@ -11753,7 +11759,7 @@ export function install(rt) {
       if (typeof currentRoomSid === 'string' && currentRoomSid !== '') {
         try {
           const evidence = await readEvidenceWithSizeBound(currentRoomSid, room.id)
-          if (isRoomReadCancelled(room.id)) {
+          if (evidence?.cancelled === true || isRoomReadCancelled(room.id)) {
             clearPendingRoomLedgerRetry(room.id)
             return 0
           }
@@ -11848,7 +11854,7 @@ export function install(rt) {
           clearPendingRoomLedgerRetry(room.id)
           return 0
         }
-        if (isStoppingRoom(room.id)) {
+        if (evidence?.cancelled === true || isRoomReadCancelled(room.id)) {
           clearPendingRoomLedgerRetry(room.id)
           return 0
         }
