@@ -1504,14 +1504,18 @@ export function createScriptSchedules(rt) {
     })
   }
   // A deleted Bot's check scripts must not linger armed in script-schedules.json: the
-  // ticking driver would only pause them on the next due run. Drop them as the Bot goes.
-  const stopBotSchedules = rt.onBotDelete?.((botId) => {
+  // ticking driver would only pause them on the next due run. Drop them as the Bot
+  // goes; roster.deleteBot awaits this hook, so the store settles before the state
+  // that read it is committed. A Bot with no check scripts leaves the store untouched.
+  const stopBotSchedules = rt.onBotDelete?.(async (botId) => {
     if (disposed) return
-    void mutateStore((draft) => {
+    if (!loadStore().tasks.some(task => task.target?.kind === 'bot' && task.target.botId === botId)) return
+    await mutateStore((draft) => {
       const before = draft.tasks.length
       draft.tasks = draft.tasks.filter(task => !(task.target?.kind === 'bot' && task.target.botId === botId))
-      return draft.tasks.length !== before
-    }).then(() => armTimer()).catch(error => rt.warn?.('ds-bot: cleaning script schedules of deleted Bot %s failed: %s', botId, error?.message ?? error))
+      if (draft.tasks.length === before) return false
+    })
+    armTimer()
   })
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {

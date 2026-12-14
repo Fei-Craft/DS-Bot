@@ -299,11 +299,9 @@ for (const main of [false, true]) {
           const expectTeamAdmin = index < 2 ? main : !main
           // delete_bot also rides on team composition: once every Bot is a Main Bot
           // (or private), there is nothing left to delete and the tool is pruned —
-          // except under the local-codex-cli engine (or with rooms), whose cached
-          // first tools/list can never gain it back mid-session. This team has a
-          // room, and mainDeleteBotAvailable mirrors mainGroupToolsAvailable's
-          // exemptions, so here delete_bot never prunes.
-          const engineExempt = rt.engineOfBot?.(rt.botOf(rt.selfOf(id))) === 'local-codex-cli' || Object.keys(rt.state.rooms).length > 0
+          // rooms do not keep it alive; only the local-codex-cli engine, whose cached
+          // first tools/list can never gain it back mid-session, is exempt.
+          const engineExempt = rt.engineOfBot?.(rt.botOf(rt.selfOf(id))) === 'local-codex-cli'
           const deletable = Object.values(rt.state.bots).some(bot => bot.private !== true && !rt.state.mainBotIds.includes(bot.id))
           const expect = name === 'delete_bot' ? expectTeamAdmin && (engineExempt || deletable) : expectTeamAdmin
           assert.equal(tools.includes(name), expect, `${name} at request ${index}`)

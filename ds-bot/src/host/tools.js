@@ -2282,15 +2282,15 @@ export function install(rt) {
     hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
   }
   // Codex caches tools/list and does not listen for the MCP list_changed notification.
-  const mainGroupToolsAvailable = (id, scope) => {
-    if (scope.hasRooms) return true
+  const isCodexCliSession = (id) => {
     const route = rt.engineOfBot?.(rt.botOf(rt.selfOf(id)))
     return (splitProfileRoute(route)?.baseRoute ?? route) === 'local-codex-cli'
   }
+  const mainGroupToolsAvailable = (id, scope) => scope.hasRooms || isCodexCliSession(id)
   // Codex CLI caches the first tools/list and ignores MCP list_changed, so a Main Bot there
-  // must never lose delete_bot mid-session: exempt it from the no-deletable-Bot pruning.
-  const mainDeleteBotAvailable = (id, scope) => scope.hasDeletableBots !== false
-    || mainGroupToolsAvailable(id, scope)
+  // must never lose delete_bot mid-session: exempt only that engine from the
+  // no-deletable-Bot pruning — rooms do not keep delete_bot alive.
+  const mainDeleteBotAvailable = (id, scope) => scope.hasDeletableBots !== false || isCodexCliSession(id)
   const scopeKeyOf = (id) => {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
