@@ -1,10 +1,11 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BotMark, RoomAvatar } from './mark.js'
-import { Elapsed, Shimmer, PHRASES, localActivityNote } from './cells.js'
+import { BotMark, RoomAvatar, toolState } from './mark.js'
+import { Elapsed, Shimmer, PHRASES, localActivityNote, workPhrase } from './cells.js'
 import { noteClientError } from './diagnostics.js'
 import { reducedEffects, reducedMotion } from './motion.js'
 import { currentPart } from './text.js'
+import { metaToolTextName } from '../shared/meta-tools.js'
 import { t } from './i18n.js'
 
 // -------------------------------------------------------------------------
@@ -25,6 +26,83 @@ export { reducedMotion }
 export const rowVisible = ({ running, streaming, tools, relaying, bot, room }) =>
   running && (!streaming || tools.length > 0) && !relaying && (bot !== undefined || room !== undefined)
 
+const validTime = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined)
+// Tools that pause for user UI interaction, relay group rounds, or represent legacy tasks
+// never surface as DM tool-activity fallback copy.
+const HOST_SILENT_TOOLS = new Set(['task', 'ask_user', 'request_secret', 'show_view', 'group_relay'])
+
+// Resolve the host work entry belonging specifically to this Bot DM session.
+// Modern hosts project `work.sessions[sessionId]` keyed by exact session/part ID so
+// concurrent group turns, DM subagents, and archived parts never collide. Legacy
+// snapshots without `work.sessions` fall back to `work.bots[bot.id]` only when it
+// unambiguously matches the Bot's current foreground DM part and turn start time.
+export function dmHostWork({ sessionId, bot, work }) {
+  if (!bot || !work || typeof work !== 'object') return undefined
+  const start = validTime(work.turns?.[sessionId])
+  if (work.sessions !== undefined && work.sessions !== null) {
+    const entry = work.sessions[sessionId]
+    if (!entry || entry.roomId !== undefined) return undefined
+    if (entry.botId !== undefined && entry.botId !== bot.id) return undefined
+    const since = validTime(entry.since)
+    if (start !== undefined && since !== undefined && since !== start) return undefined
+    return entry
+  }
+  const part = currentPart(bot)
+  if (part !== sessionId) return undefined
+  const entry = work.bots?.[bot.id]
+  if (!entry || entry.roomId !== undefined) return undefined
+  const since = validTime(entry.since)
+  if (start !== undefined && since !== undefined && since !== start) return undefined
+  const otherParts = new Set([...(bot.parts ?? []), bot.id, bot.sessionId].filter(id => typeof id === 'string' && id !== '' && id !== sessionId))
+  if (start !== undefined) {
+    for (const id of otherParts) {
+      if (work.turns?.[id] === start) return undefined
+    }
+  } else {
+    for (const id of otherParts) {
+      if (validTime(work.turns?.[id]) !== undefined) return undefined
+    }
+  }
+  return entry
+}
+
+// Convert a host DM work entry into an activity note. Local CLI actions (`cli`,
+// async `waiting` waits, and local-CLI `read` lines) keep `localActivityNote`
+// mapping and timestamp competition with streamed `agent:*` lines; all DSH tools
+// render their real `workPhrase` as fallback when the local transcript has no label.
+export function hostWorkNote(entry) {
+  if (!entry || entry.switching === true || entry.roomId !== undefined) return null
+  const tool = typeof entry.tool === 'string' ? entry.tool : ''
+  if (tool === '' || HOST_SILENT_TOOLS.has(tool)) return null
+  const hasRichOwn = (typeof entry.said === 'string' && entry.said.trim() !== '')
+    || (typeof entry.target === 'string' && entry.target.trim() !== '')
+  if (tool === 'cli' || entry.waiting === true) {
+    return localActivityNote(entry.note ?? '', tool === 'read' ? 'read' : 'cli')
+  }
+  if (tool === 'read' && !hasRichOwn && typeof entry.note === 'string' && entry.note.trim() !== '') {
+    const local = localActivityNote(entry.note, 'read')
+    if (local && (local.label !== null || local.waiting === true || metaToolTextName(entry.note.trim()) !== undefined)) {
+      return local
+    }
+  }
+  return { label: workPhrase(entry), state: toolState(tool), fallbackOnly: true }
+}
+
+// Whether a host-confirmed mid-turn steer (`inputAt`, on the host clock) supersedes
+// the selected activity. Host-sourced work compares host clock to host clock so
+// browser/server skew or late remounts cannot let pre-steer tools beat the steer.
+export function isSteerNewer(inputAt, selected) {
+  if (!(inputAt > 0)) return false
+  if (!selected) return true
+  if (selected.source === 'local') {
+    const hostToolAt = validTime(selected.hostToolAt)
+    if (hostToolAt !== undefined) return inputAt > hostToolAt
+    const hostSince = validTime(selected.hostSince)
+    return hostSince === undefined || inputAt >= hostSince
+  }
+  return inputAt > (selected.at ?? 0)
+}
+
 // Pick the newest in-flight activity across chat live-notes and host work status,
 // so visibility, steer freshness, and copy all agree on the same entry. Host work
 // stays set through final text streaming (turns.js clears it on turn/end), so it
@@ -35,7 +113,10 @@ export function pickActivity({ tools, localNote, localAt = 0, streaming = false,
   const hostTool = localNote && (!streaming || tools.length > 0 || (localNote.waiting === true && streamPaused))
     ? { ...localNote, at: localAt, source: 'local' }
     : undefined
-  if (hostTool && (!chatTool || hostTool.at > (chatTool.at ?? 0))) return hostTool
+  if (hostTool) {
+    if (!chatTool || (!chatTool.label && Boolean(hostTool.label))) return hostTool
+    if (hostTool.fallbackOnly !== true && hostTool.at > (chatTool.at ?? 0)) return hostTool
+  }
   return chatTool ? { ...chatTool, source: 'tool' } : undefined
 }
 
@@ -198,7 +279,6 @@ function useRowEntrances(replacing) {
 // Resolve the server-side start timestamp for a running conversation so switching
 // away and back continues the elapsed timer instead of resetting to client mount time.
 export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
-  const validTime = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined)
   const direct = validTime(work?.turns?.[sessionId])
   if (direct !== undefined) return direct
   if (room !== undefined) {
@@ -214,7 +294,9 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
     const part = currentPart(bot)
     const botTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[bot.id])
     if (botTurn !== undefined) return botTurn
-    const entry = work?.bots?.[bot.id]
+    const entry = work?.sessions !== undefined && work.sessions !== null
+      ? (work.sessions[sessionId] ?? work.sessions[part])
+      : work?.bots?.[bot.id]
     if (entry && entry.roomId === undefined && entry.switching !== true) {
       const since = validTime(entry.since)
       if (since !== undefined) return since
@@ -228,7 +310,6 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
 }
 
 export function serverSteeredAt({ sessionId, bot, room, work }) {
-  const validTime = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined)
   const direct = validTime(work?.steered?.[sessionId])
   if (direct !== undefined) return direct
   if (room !== undefined) return validTime(work?.steered?.[currentPart(room)]) ?? validTime(work?.steered?.[room.id])
@@ -253,27 +334,41 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   // The one switch the row names: a working-folder move jumps the chat to a fresh
   // part while a turn is not running, so without it the conversation just empties.
   const moveAt = useWork?.((work) => {
-    const entry = bot !== undefined ? work.bots?.[bot.id]
+    const entry = bot !== undefined ? dmHostWork({ sessionId, bot, work })
       : room !== undefined ? work.rooms?.[room.id]?.find(item => item.self === true) : undefined
     return entry?.switching === true && entry.folder === true && entry.roomId === undefined ? entry.since : 0
   }) ?? 0
-  const localWorkKey = useWork?.((work) => {
+  const hostWorkKey = useWork?.((work) => {
     if (!running || bot === undefined) return ''
-    const entry = work.bots?.[bot.id]
-    if (!entry || entry.switching === true || entry.roomId !== undefined) return ''
-    if (entry.tool !== 'read' && entry.tool !== 'cli') return ''
-    return JSON.stringify({ tool: entry.tool, note: entry.note ?? '' })
+    const entry = dmHostWork({ sessionId, bot, work })
+    if (!entry || entry.switching === true || !entry.tool || HOST_SILENT_TOOLS.has(entry.tool)) return ''
+    return JSON.stringify({
+      tool: entry.tool,
+      said: entry.said ?? '',
+      note: entry.note ?? '',
+      target: entry.target ?? '',
+      waiting: entry.waiting === true,
+      since: validTime(entry.since),
+      toolAt: validTime(entry.toolAt),
+    })
   }) ?? ''
-  const localSeen = useRef({ key: '', at: 0 })
-  if (localSeen.current.key !== localWorkKey) {
-    localSeen.current = { key: localWorkKey, at: localWorkKey ? Date.now() : 0 }
+  const hostSeen = useRef({ key: '', at: 0 })
+  if (hostSeen.current.key !== hostWorkKey) {
+    hostSeen.current = { key: hostWorkKey, at: hostWorkKey ? Date.now() : 0 }
   }
-  const localNote = useMemo(() => {
-    if (!localWorkKey) return null
-    const parsed = JSON.parse(localWorkKey)
-    return localActivityNote(parsed.note, parsed.tool)
-  }, [localWorkKey])
-  const waitingLocal = localNote?.waiting === true
+  const hostNote = useMemo(() => {
+    if (!hostWorkKey) return null
+    const parsed = JSON.parse(hostWorkKey)
+    const note = hostWorkNote(parsed)
+    if (!note) return null
+    return {
+      ...note,
+      ...(parsed.toolAt !== undefined ? { hostToolAt: parsed.toolAt } : {}),
+      ...(parsed.since !== undefined ? { hostSince: parsed.since } : {}),
+    }
+  }, [hostWorkKey])
+  const activeHostNote = hostNote && !isSteerNewer(inputAt, { ...hostNote, source: 'local' }) ? hostNote : null
+  const waitingLocal = activeHostNote?.waiting === true
   const liveKey = useLive((state) => {
     const bucket = state[sessionId]
     if (!bucket) return '{}'
@@ -302,12 +397,12 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   const tools = entries.filter(entry => !entry.text).sort((a, b) => a.at - b.at)
   // Group chats show who is typing on their own while members speak.
   const relaying = tools.some(entry => entry.relay)
-  const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused })
+  const selected = pickActivity({ tools, localNote: activeHostNote, localAt: hostSeen.current.at, streaming, streamPaused })
   const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room })
   const visible = moveAt !== 0 || fgVisible
   const want = !visible ? null
     : moveAt !== 0 ? { mode: 'move', key: 'move', label: t('Switching working folder'), state: 'thinking' }
-      : inputAt > (selected?.at ?? 0)
+      : isSteerNewer(inputAt, selected)
         ? { mode: 'fg', key: `input:${inputAt}`, pool: PHRASES.thinking, state: 'thinking' }
         : selected
           ? { mode: 'fg', key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES.working, state: selected.state ?? 'working' }

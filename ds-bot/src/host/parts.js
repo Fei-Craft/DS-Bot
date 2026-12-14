@@ -4382,7 +4382,7 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, sessionId: agent.id, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {

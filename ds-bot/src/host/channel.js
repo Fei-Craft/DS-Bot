@@ -383,18 +383,24 @@ export function install(rt) {
     try {
       const activeWorks = db.listWorks({ activeOnly: true, limit: 500 }).filter(w => w.apiRunId === null && w.originKind !== 'request_dedup')
       const botsWork = { ...baseLive.work.bots }
+      const sessionsWork = { ...baseLive.work.sessions }
       const activity = { ...baseLive.activity }
       const paused = [...baseLive.work.paused]
       const seenPaused = new Set(paused.map(item => item?.id).filter(Boolean))
 
       for (const work of activeWorks) {
         if (work.status === 'running' && work.botId && rt.botOf(work.botId)) {
+          const sid = work.sessionId ?? rt.chatOf(work.botId)
+          const since = work.claimedAt ?? work.startedAt ?? work.updatedAt
           if (botsWork[work.botId] === undefined) {
             botsWork[work.botId] = {
-              sessionId: work.sessionId ?? rt.chatOf(work.botId),
-              since: work.claimedAt ?? work.startedAt ?? work.updatedAt,
+              sessionId: sid,
+              since,
               ...(work.kind === 'task' ? { taskId: work.meta?.taskId ?? work.meta?.legacyTaskId ?? (work.workId.startsWith('task:') ? work.workId.slice(5) : work.workId) } : {}),
             }
+          }
+          if (work.roomId == null && work.kind !== 'task' && typeof sid === 'string' && sid !== '' && sessionsWork[sid] === undefined) {
+            sessionsWork[sid] = { botId: work.botId, since }
           }
           if (activity[work.botId] === undefined || activity[work.botId] === 'idle') {
             activity[work.botId] = 'working'
@@ -424,6 +430,7 @@ export function install(rt) {
         work: {
           ...baseLive.work,
           bots: botsWork,
+          sessions: sessionsWork,
           delegations,
           paused,
         },
@@ -688,7 +695,7 @@ export function install(rt) {
       secretStore: rt.secretStoreStatus(),
       secrets: rt.secretsView(),
       activity: rt.activityView(),
-      work: { bots: rt.workView(), agents: rt.agentWorkView?.() ?? {}, rooms: rt.roomWorkView(), delegations: rt.roomDelegationsView?.() ?? {}, activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id), approvals, waiting: rt.waitingView?.() ?? {}, paused, turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {}, canBackground: rt.canBackgroundView?.() ?? {} },
+      work: { bots: rt.workView(), sessions: rt.sessionWorkView?.() ?? {}, agents: rt.agentWorkView?.() ?? {}, rooms: rt.roomWorkView(), delegations: rt.roomDelegationsView?.() ?? {}, activeRooms: Object.values(state.rooms ?? {}).filter(room => rt.roomActive?.(room.id) === true).map(room => room.id), approvals, waiting: rt.waitingView?.() ?? {}, paused, turns: rt.turnsView?.() ?? {}, steered: rt.steeredView?.() ?? {}, canBackground: rt.canBackgroundView?.() ?? {} },
       memoryNews: rt.memoryNews(),
       memoryReviews: rt.memoryReviews(),
       learning,

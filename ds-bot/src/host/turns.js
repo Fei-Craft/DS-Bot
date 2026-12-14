@@ -1626,11 +1626,12 @@ export function install(rt) {
     if (name !== undefined) setActivity(id, name === 'ask_user' || name === 'show_view' ? undefined : activityOf(name))
     else if (entry.turn !== undefined) setActivity(id, 'thinking')
   }
-  const startCall = (id, entry, callId, name, args, seq) => {
+  const startCall = (id, entry, callId, name, args, seq, at = Date.now()) => {
     if (typeof callId === 'string') {
       (entry.calls ??= new Map()).set(callId, {
         name,
         args,
+        ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}),
         ...(typeof seq === 'number' && Number.isInteger(seq) ? { seq } : {}),
       })
     }
@@ -1686,7 +1687,16 @@ export function install(rt) {
     }
     const doing = localActivityOf(text)
     if (doing === undefined) return
-    entry.localDoing = event.waiting === true ? { ...doing, waiting: true } : doing
+    const nextDoing = event.waiting === true ? { ...doing, waiting: true } : doing
+    const prevDoing = entry.localDoing
+    const sameDoing = prevDoing !== undefined
+      && prevDoing.tool === nextDoing.tool
+      && prevDoing.note === nextDoing.note
+      && (prevDoing.waiting === true) === (nextDoing.waiting === true)
+    const at = sameDoing && typeof prevDoing.at === 'number' && Number.isFinite(prevDoing.at)
+      ? prevDoing.at
+      : (typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : Date.now())
+    entry.localDoing = { ...nextDoing, at }
     showCall(id, entry)
     if (event.type === 'activity') {
       if (event.failed !== true) {
@@ -1913,8 +1923,17 @@ export function install(rt) {
   const doingOf = (entry, groupSessionId) => {
     const call = [...(entry.calls?.values() ?? [])].at(-1)
     const sanitize = value => rt.redactGroupVault?.(groupSessionId, value) ?? value
-    if (call === undefined) return sanitize(entry.localDoing ?? {})
-    if (groupSessionId !== undefined && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name }
+    if (call === undefined) {
+      const local = entry.localDoing
+      if (local === undefined) return {}
+      const { at, ...rest } = local
+      return {
+        ...sanitize(rest),
+        ...(typeof at === 'number' && Number.isFinite(at) ? { toolAt: at } : {}),
+      }
+    }
+    const toolAt = typeof call.at === 'number' && Number.isFinite(call.at) ? { toolAt: call.at } : {}
+    if (groupSessionId !== undefined && (call.name === 'request_secret' || call.name === VAULT_SHELL_TOOL)) return { tool: call.name, ...toolAt }
     const said = sanitize(entry.step)?.replace(/\s+/g, ' ').trim().slice(0, 160)
     let args
     try { args = JSON.parse(call.args || '{}') } catch { args = {} }
@@ -1925,24 +1944,42 @@ export function install(rt) {
     let site
     try { site = url && new URL(url).host } catch { site = undefined }
     const target = path?.split(/[\\/]/).filter(Boolean).at(-1) ?? first(['query', 'pattern']) ?? site
-    return { tool: call.name, ...(said ? { said } : {}), ...(note ? { note: note.slice(0, 120) } : {}), ...(target ? { target: target.slice(0, 80) } : {}) }
+    return { tool: call.name, ...toolAt, ...(said ? { said } : {}), ...(note ? { note: note.slice(0, 120) } : {}), ...(target ? { target: target.slice(0, 80) } : {}) }
   }
 
   const workView = () => {
     const bots = {}
+    const dmLive = new Set()
     for (const [id, entry] of live) {
       if (entry.turn === undefined || rt.taskOwners?.has(id) || isQuietHandoff(entry)) continue
       const owner = rt.groupOwners.get(id)
       const botId = owner?.botId ?? rt.chatOwners.get(id)
-      if (botId === undefined || (owner !== undefined && bots[botId] !== undefined)) continue
+      if (botId === undefined) continue
+      if (owner !== undefined) {
+        if (bots[botId] !== undefined) continue
+      } else {
+        // Keep the current DM part ahead of any still-winding archived DM part.
+        if (dmLive.has(botId) && rt.chatOf?.(botId) !== id) continue
+        dmLive.add(botId)
+      }
       bots[botId] = { since: entry.since, ...doingOf(entry, owner === undefined ? undefined : id), ...(owner ? { roomId: owner.roomId } : {}) }
     }
+    const dmSub = new Set()
     for (const [id] of subagentsByParent) {
+      if (rt.taskOwners?.has(id)) continue
       const sub = subagentDoingOf(id)
       if (sub === undefined) continue
       const owner = rt.groupOwners.get(id)
       const botId = owner?.botId ?? rt.chatOwners.get(id)
-      if (botId === undefined || bots[botId] !== undefined) continue
+      if (botId === undefined) continue
+      if (owner !== undefined) {
+        if (bots[botId] !== undefined) continue
+      } else {
+        // A DM subagent takes precedence over group work without overriding an active DM turn.
+        if (dmLive.has(botId)) continue
+        if (dmSub.has(botId) && rt.chatOf?.(botId) !== id) continue
+        dmSub.add(botId)
+      }
       bots[botId] = { ...sub, ...(owner ? { roomId: owner.roomId } : {}) }
     }
     for (const job of rt.switchJobs?.() ?? []) {
@@ -1952,6 +1989,33 @@ export function install(rt) {
       else bots[job.botId] ??= work
     }
     return bots
+  }
+
+  // Per-session DM work projection keyed by exact Session/part ID so concurrent
+  // group turns, DM subagents, and archived DM parts never collide or overwrite.
+  const sessionWorkView = () => {
+    const sessions = {}
+    for (const [id, entry] of live) {
+      if (entry.turn === undefined || rt.groupOwners.has(id) || rt.taskOwners?.has(id) || isQuietHandoff(entry)) continue
+      const botId = rt.chatOwners.get(id)
+      if (botId === undefined) continue
+      sessions[id] = { botId, since: entry.since, ...doingOf(entry) }
+    }
+    for (const [id] of subagentsByParent) {
+      if (rt.groupOwners.has(id) || rt.taskOwners?.has(id) || sessions[id] !== undefined) continue
+      const botId = rt.chatOwners.get(id)
+      const sub = botId !== undefined ? subagentDoingOf(id) : undefined
+      if (sub !== undefined) sessions[id] = { botId, ...sub }
+    }
+    for (const job of rt.switchJobs?.() ?? []) {
+      if (job.botId === undefined || job.roomId !== undefined || isQuietEngineSwitch(job)) continue
+      const work = { botId: job.botId, since: job.since, switching: true, ...(job.folder === true ? { folder: true } : {}), ...(job.engine === true ? { engine: true } : {}) }
+      const target = rt.chatOf?.(job.botId)
+      if (typeof target === 'string' && target !== '') sessions[target] = work
+      if (typeof job.sessionId === 'string' && job.sessionId !== '') sessions[job.sessionId] = work
+      if (typeof job.next === 'string' && job.next !== '') sessions[job.next] = work
+    }
+    return sessions
   }
 
   const turnsView = () => {
@@ -2538,7 +2602,7 @@ export function install(rt) {
         const name = String(event.data?.name ?? '')
         const callId = event.data?.callId
         const rawArgs = String(event.data?.arguments ?? '')
-        startCall(id, entry, callId, name, rawArgs, event.seq)
+        startCall(id, entry, callId, name, rawArgs, event.seq, event.time ?? Date.now())
         // A program is as quick as the tools it runs, so its sub-calls decide `worked`;
         // still track `run_code` in `pendingArgs` so repeated failing programs pause.
         if (name === PROGRAM_TOOL) {
@@ -2562,7 +2626,7 @@ export function install(rt) {
         const name = String(event.data?.name ?? '')
         const subCallId = event.data?.subCallId
         const rawArgs = JSON.stringify(event.data?.arguments ?? {})
-        startCall(id, entry, subCallId, name, rawArgs)
+        startCall(id, entry, subCallId, name, rawArgs, undefined, event.time ?? Date.now())
         entry.toolCount = (entry.toolCount ?? 0) + 1
         if (name !== '') (entry.toolNames ??= []).push(name)
         if (USER_UI_TOOLS.has(name)) entry.uiToolCount = (entry.uiToolCount ?? 0) + 1
@@ -3832,5 +3896,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, sessionWorkView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

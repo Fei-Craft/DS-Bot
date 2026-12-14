@@ -1,7 +1,6 @@
 // Client-side session store for standalone hosts (desktop app and future own-UI hosts)
 // that maintain session rows, status flags, pending sends, turn outlines, closing replies,
 // user questions, queues, and connection state without DSH's frontend services.
-import { toolState } from '../mark.js'
 import { currentPart } from '../text.js'
 import { createSource } from './roster.js'
 
@@ -91,7 +90,6 @@ const textMatchesPending = (pendingText, msgText) => (
 
 export function createSessionStore({
   store,
-  workPhrase = () => '',
   onNoteLive = null,
   onShow = null,
   onPruneExtra = null,
@@ -505,14 +503,16 @@ export function createSessionStore({
   const followWork = () => {
     const snap = work.getSnapshot()
     const bots = snap.bots ?? {}
+    const sessionWork = snap.sessions
     const rooms = snap.rooms ?? {}
     const agentsWork = snap.agents ?? {}
     const r = roster.getSnapshot()
     for (const bot of r.bots) {
       const part = currentPart(bot)
-      const doing = bots[bot.id]?.roomId === undefined ? bots[bot.id] : undefined
+      const doing = sessionWork !== undefined
+        ? sessionWork[part]
+        : (bots[bot.id]?.roomId === undefined ? bots[bot.id] : undefined)
       setStatus(part, { running: doing !== undefined })
-      onNoteLive?.(part, 'tool', doing?.tool ? { label: workPhrase(doing), state: toolState(doing.tool) } : null)
     }
     const activeRooms = new Set(snap.activeRooms ?? [])
     for (const room of r.rooms ?? []) {

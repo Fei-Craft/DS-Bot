@@ -67,9 +67,9 @@ async function start() {
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }
   rt = createRuntime(ctx, { home })
   let seq = 0
-  const emit = (id, type, data) => {
+  const emit = (id, type, data, extra = {}) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) {
-      if (listener.length >= 2) listener({ id }, { type, seq: ++seq, data })
+      if (listener.length >= 2) listener({ id }, { type, seq: ++seq, data, ...extra })
     }
   }
   const tool = (name, args, sessionId, exec = {}) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId }, ...exec })
@@ -622,4 +622,82 @@ test('recorded Cursor ACP anonymous MCP placeholder defers counting until provid
   t.mock.timers.tick(ROOM_WORK_GRACE_MS + 10)
   await result.wait()
   assert.deepEqual(result().replies.map(reply => [reply.kind, reply.name]), [['working', 'Writer']])
+})
+
+test('work.sessions isolates DM work from concurrent group turns, DM subagents, and archived parts with host toolAt (#1274)', async (t) => {
+  const host = await start()
+  t.after(host.stop)
+
+  // 1. Group turn starts first, then DM turn starts concurrently on the same Bot.
+  host.emit('gb', 'turn/start', { turn: 1 }, { time: 1_000 })
+  host.emit('gb', 'tool/call', { callId: 'g1', name: 'write_file', arguments: JSON.stringify({ description: 'Write the group minutes' }) }, { time: 1_100 })
+  host.emit('b', 'turn/start', { turn: 1 }, { time: 1_200 })
+  host.emit('b', 'tool/call', { callId: 'd1', name: 'bash', arguments: JSON.stringify({ description: 'Run unit tests' }) }, { time: 1_300 })
+
+  let state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.botId, 'b')
+  assert.equal(state.work.sessions?.b?.roomId, undefined)
+  assert.equal(state.work.sessions?.b?.since, 1_200)
+  assert.equal(state.work.sessions?.b?.tool, 'bash')
+  assert.equal(state.work.sessions?.b?.note, 'Run unit tests')
+  assert.equal(state.work.sessions?.b?.toolAt, 1_300)
+  assert.equal(state.work.sessions?.gb, undefined, 'group sessions stay in work.rooms, never work.sessions')
+  assert.equal(state.work.bots.b.roomId, undefined, 'DM takes priority over group in Bot-wide summary')
+  assert.equal(state.work.bots.b.tool, 'bash')
+  assert.equal(state.work.rooms.r1.find(item => item.botId === 'b')?.tool, 'write_file')
+  assert.equal(state.work.rooms.r1.find(item => item.botId === 'b')?.note, 'Write the group minutes')
+  assert.equal(state.work.rooms.r1.find(item => item.botId === 'b')?.toolAt, 1_100)
+
+  // 2. DM turn ends while group turn keeps running: work.sessions clears DM cleanly without leaking group work.
+  host.emit('b', 'tool/result', { callId: 'd1' }, { time: 1_400 })
+  host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } }, { time: 1_500 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b, undefined)
+  assert.equal(state.work.bots.b.roomId, 'r1')
+  assert.equal(state.work.rooms.r1.find(item => item.botId === 'b')?.tool, 'write_file')
+
+  // 3. DM subagent running while group turn is STILL active: DM subagent must NOT be overwritten/dropped by group turn.
+  host.emit('b', 'subagent/catalog', { childId: 'sub-dm-1', label: 'Audit private logs' }, { time: 1_600 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.tool, 'subagent')
+  assert.equal(state.work.sessions?.b?.note, 'Audit private logs')
+  assert.equal(state.work.sessions?.b?.since, 1_600)
+  assert.equal(state.work.bots.b.roomId, undefined, 'DM subagent takes priority over group in Bot-wide summary')
+  assert.equal(state.work.bots.b.tool, 'subagent')
+  assert.equal(state.work.rooms.r1.find(item => item.botId === 'b')?.tool, 'write_file')
+  host.emit('b', 'user/message', { source: { kind: 'subagent-settled', senderSessionId: 'sub-dm-1' }, content: [{ type: 'text', text: 'done' }] }, { time: 1_650 })
+  host.emit('gb', 'tool/result', { callId: 'g1' }, { time: 1_700 })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } }, { time: 1_750 })
+
+  // 4. Archived DM part and current DM part running simultaneously: each keeps its own work.sessions entry,
+  // and Bot-wide work.bots prefers the current DM part regardless of live-map iteration order.
+  host.rt.chatOwners.set('b-old', 'b')
+  host.emit('b', 'turn/start', { turn: 2 }, { time: 2_000 })
+  host.emit('b', 'tool/call', { callId: 'cur-1', name: 'edit_file', arguments: JSON.stringify({ file_path: 'src/turns.js' }) }, { time: 2_100 })
+  host.emit('b-old', 'turn/start', { turn: 1 }, { time: 2_000 })
+  host.emit('b-old', 'tool/call', { callId: 'old-1', name: 'read_file', arguments: JSON.stringify({ description: 'Old part read' }) }, { time: 2_200 })
+
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.tool, 'edit_file')
+  assert.equal(state.work.sessions?.b?.target, 'turns.js')
+  assert.equal(state.work.sessions?.b?.toolAt, 2_100)
+  assert.equal(state.work.sessions?.['b-old']?.tool, 'read_file')
+  assert.equal(state.work.sessions?.['b-old']?.note, 'Old part read')
+  assert.equal(state.work.sessions?.['b-old']?.toolAt, 2_200)
+  assert.equal(state.work.bots.b.tool, 'edit_file', 'current DM part wins over archived DM part in work.bots even when archived part was inserted later')
+
+  // 5. Local CLI repeated status keeps its original toolAt; changing status advances toolAt.
+  host.emit('b', 'tool/result', { callId: 'cur-1' }, { time: 2_300 })
+  host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Read src/schema.js', time: 2_400 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.toolAt, 2_400)
+  host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Read src/schema.js', time: 2_500 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.toolAt, 2_400, 'identical local status preserves its first host timestamp')
+  host.rt.noteLocalAgentEvent('b', { type: 'activity', text: '▸ Run npm test', time: 2_600 })
+  state = (await host.call('state', {})).value
+  assert.equal(state.work.sessions?.b?.toolAt, 2_600, 'new local status advances host timestamp')
+
+  host.emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } }, { time: 2_700 })
+  host.emit('b-old', 'turn/end', { turn: 1, reason: { kind: 'completed' } }, { time: 2_700 })
 })
