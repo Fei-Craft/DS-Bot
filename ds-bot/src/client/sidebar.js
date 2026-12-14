@@ -19,7 +19,8 @@ import { hostText, t } from './i18n.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
 import { quietly } from './diagnostics.js'
-import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
+import { sideAppFrame, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
+import { WORKBENCH_CHAT, WORKBENCH_CHAT_KEY, readGeometry, sideAppModeOf } from './side-app-mode.js'
 import { chatRoom, dshCollapsed } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
@@ -803,10 +804,14 @@ export function TeamSidebar(props) {
   props.useRegistry(value => value)
   const frameSnap = props.useFrame ? props.useFrame(value => value) : { viewport: typeof window === 'undefined' ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 }
   const pref = props.useSidebarPref ? props.useSidebarPref(value => value) : 'open'
-  const layout = frameLayout({
+  // The column follows the same placement the panel is drawn with, so a workbench that
+  // needs the room takes the column to its rail and a drawer or full screen never does.
+  const layout = sideAppFrame({
     viewport: frameSnap.viewport, sidebarWidth: frameSnap.sidebarWidth,
     pref, drawer: leftDrawer,
     panel: details ? { view, yielded: panelYield } : null,
+    mode: sideAppModeOf(roster.prefs, details ? (roster.byId[details] ?? roster.roomsById?.[details]) : undefined),
+    chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max]),
   })
   // A drag of the column's edge shows where it would land, live; an explicit
   // hide takes precedence so toggling the sidebar mid-drag aborts the drag.

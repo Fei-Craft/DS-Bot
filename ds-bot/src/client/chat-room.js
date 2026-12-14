@@ -43,8 +43,12 @@ const roomRule = () => {
 }
 
 // The workbench's panel sits between the left column and the conversation. Its width
-// adds to every left margin the column writes, however that margin is written.
+// adds to every left margin the column writes, however that margin is written; the
+// column's own width is remembered so a change to the panel's share rewrites the
+// margins already in place.
 let workbenchLeft = null
+let ruleLeftBase = null
+const columnLeftBases = new Map()
 const withWorkbench = (side, width) => (side !== 'left' || workbenchLeft === null ? width : Math.round((width ?? 0) + workbenchLeft))
 
 const writeMargin = (side, width, style) => {
@@ -71,9 +75,20 @@ export const chatRoom = {
   /** The margin the Bot panel takes on the right, in px, or null for the shell's own. */
   setRight(width) { margin('right', width, roomRule().style) },
   /** The margin our own left column takes while the shell sidebar is collapsed. */
-  setLeft(width) { margin('left', width, roomRule().style) },
+  setLeft(width) { ruleLeftBase = width; margin('left', width, roomRule().style) },
   /** The width the workbench's panel adds to the left margin; null when it sits elsewhere. */
-  setWorkbenchLeft(width) { workbenchLeft = Number.isFinite(width) && width > 0 ? Math.round(width) : null },
+  setWorkbenchLeft(width) {
+    const next = Number.isFinite(width) && width > 0 ? Math.round(width) : null
+    if (next === workbenchLeft) return
+    workbenchLeft = next
+    if (typeof document === 'undefined') return
+    // The margins already in place keep the column's own width and take the new share.
+    margin('left', ruleLeftBase, roomRule().style)
+    for (const [column, base] of columnLeftBases) {
+      if (!column.isConnected) { columnLeftBases.delete(column); continue }
+      writeMargin('left', base, column.style)
+    }
+  },
   /** What the workbench adds, for a reader of the composed left margin. */
   workbenchLeft() { return workbenchLeft },
   /** The width full-width host rows must leave clear for our docked left column. */
@@ -81,7 +96,11 @@ export const chatRoom = {
     if (typeof document === 'undefined') return
     document.documentElement?.style?.setProperty('--bt-left-inset', `${Math.max(0, Math.round(width))}px`)
   },
-  setColumnLeft(column, width) { writeMargin('left', width, column.style) },
+  setColumnLeft(column, width) {
+    if (width === null) columnLeftBases.delete(column)
+    else columnLeftBases.set(column, width)
+    writeMargin('left', width, column.style)
+  },
   /** While on, a margin change lands at once instead of gliding. */
   hold(on) {
     cancelAnimationFrame(roomHold)
