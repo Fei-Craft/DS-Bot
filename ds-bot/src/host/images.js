@@ -523,7 +523,11 @@ export function install(rt) {
       const derived = session.deriveEventMessage(event)
       const message = byId.get(derived?.id) ?? (delivered.has(derived) ? derived : undefined)
       if (message === undefined) continue
-      const blocks = message.content.filter(block => block?.type === 'image')
+      const liveIds = new Set(message.content.filter(block => block?.type === 'image' && !block.offloaded)
+        .map(block => String(block.attachment.attachmentId)))
+      const blocks = derived.content.filter(block => block?.type === 'image')
+        .map(block => block.offloaded || liveIds.has(String(block.attachment.attachmentId))
+          ? block : { ...block, offloaded: true })
       messages.push({ seq, blocks, previous: latest.get(seq) })
     }
     return []

@@ -20,6 +20,7 @@ test('direct chat reports the actual image input used and offers a fresh retry w
   let catalog = []
   let visionCalls = 0
   let failed = false
+  let reentries = 0
   const requests = []
   const ctx = {
     on: (name, fn) => hooks.set(name, fn),
@@ -28,7 +29,8 @@ test('direct chat reports the actual image input used and offers a fresh retry w
     llm: {
       resolveModelInfo: async (_provider, model) => ({ inputModalities: model === 'vision' ? ['text', 'image'] : ['text'] }),
       async *stream(options) {
-        requests.push(options.messages)
+        reentries += 1
+        yield* hooks.get('llm/stream')(options, async function* () { requests.push(options.messages) })
       },
     },
   }
@@ -54,7 +56,7 @@ test('direct chat reports the actual image input used and offers a fresh retry w
   const outcomes = () => Array.from({ length: session.seq }, (_, seq) => session.eventAt(seq)).flatMap(imageInputResults)
   const stream = async (model) => {
     const options = { sessionId: session.id, provider: 'mock', model, messages: session.deriveMessages().map(message => ({ ...message })) }
-    await Array.fromAsync(hooks.get('llm/stream')(options, () => ctx.llm.stream(options)))
+    await Array.fromAsync(hooks.get('llm/stream')(options, async function* () { requests.push(options.messages) }))
     return requests.at(-1).filter(message => message.source?.kind === 'user').at(-1).content
   }
   const send = async (turn, model) => {
@@ -96,7 +98,11 @@ test('direct chat reports the actual image input used and offers a fresh retry w
     source: { kind: 'user' },
     content: [{ ...image, offloaded: true }, image],
   }), { surfaceOp: 'append' })
-  await stream('vision')
+  const reentriesBeforeMixed = reentries
+  const mixedNative = await stream('vision')
+  assert.equal(reentries, reentriesBeforeMixed + 1, 'offload projection redispatches the vision request')
+  assert.equal(mixedNative[0].type, 'text')
+  assert.deepEqual(mixedNative[1], image)
   await stream('text')
   await stream('text')
   await stream('vision')
