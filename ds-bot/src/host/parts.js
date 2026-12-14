@@ -4807,8 +4807,14 @@ export function install(rt) {
         ? (rt.roomOf(room.id) !== room || rt.deletingRooms?.has(room.id) === true)
         : rt.botOf(bot.id) === undefined || (effectiveRoom !== undefined
           && (rt.roomOf(effectiveRoom.id) !== effectiveRoom || rt.deletingRooms?.has(effectiveRoom.id) === true || !effectiveRoom.members.includes(bot.id)))
+      // A mid-switch race check: a group round that started opening while the fresh
+      // part was being created must abort the switch, because rotating now would tear
+      // down round state. Queued posts or the room Session's own turn are not a race
+      // for a targeted member rotation — the member's own slots, delegations, and
+      // unread results are already guarded by `isRoomMemberSelfActive` upstream, and
+      // any new own-turn is caught by `current !== agent.id`.
       const manualRoomBusy = job.manualClean === true && room !== undefined && bot !== undefined
-        && rt.isRoomMemberActive?.(room.id, bot.id) === true
+        && [...rt.roomProgress.values()].some(round => round.roomId === room.id && round.starting === true)
       return gone || current !== agent.id || manualRoomBusy
     }
     const archiveUnusedFresh = async () => {
@@ -7266,7 +7272,7 @@ export function install(rt) {
         keepLocalAgentBinding: !PERMANENT_RETIRE_REASONS.has(reason),
       })))
 
-  async function recoverNewPart(botId, sessionId, { manual = false, clean = false } = {}) {
+  async function recoverNewPart(botId, sessionId, { manual = false, clean = false, force = false } = {}) {
     await rt.load()
     if (readOnly()) throw new Error('DS Bot is read-only in this window')
     const bot = rt.botOf(botId)
@@ -7278,7 +7284,7 @@ export function install(rt) {
     if (switches.has(targetId)) throw new Error('This conversation is already moving to a new part')
     const blockedRoomSeq = place.roomId !== undefined ? rt.roomOf(place.roomId)?.seq : undefined
     const agent = await rt.resolveAgent(targetId)
-    if (!isAgentIdle(agent)) throw new Error('Wait for the current turn to finish before starting a new part')
+    if (!force && !isAgentIdle(agent)) throw new Error('Wait for the current turn to finish before starting a new part')
     const end = lastTurnEnd(agent)
     const reason = end?.data?.reason
     const lastFailure = reason?.kind === 'error' ? (reason.error ?? reason.failure) : undefined
@@ -7313,7 +7319,55 @@ export function install(rt) {
       throw new Error('This conversation does not need a recovery switch')
     }
     if (!isCurrent()) throw new Error('Unknown conversation part')
-    const manualClean = (manualAllowed && clean === true)
+    if (force) {
+      if (!manualAllowed) throw new Error('This conversation does not need a recovery switch')
+      if (place.roomId !== undefined) {
+        if (rt.isRoomBusy?.(place.roomId) === true) {
+          throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
+        }
+        const stopped = await rt.stopMemberWork?.(place.roomId, bot.id).catch(() => false)
+        if (stopped !== true) throw Object.assign(new Error('The member could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
+      } else {
+        const stopped = await rt.stopChat?.(bot.id).catch(() => false)
+        if (stopped !== true) throw Object.assign(new Error('The chat could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
+      }
+      // A stop call is asynchronous cancellation, not a settled turn. Wait for the
+      // exact target session to become idle before rotating, with a bounded
+      // confirmation window so a wedged turn fails closed instead of tearing state.
+      const waitDeadline = Date.now() + 5_000
+      let confirmedIdle = false
+      while (Date.now() < waitDeadline) {
+        try {
+          const checkAgent = await rt.resolveAgent(targetId)
+          if (isAgentIdle(checkAgent)) {
+            confirmedIdle = true
+            break
+          }
+          if (typeof checkAgent.whenIdle === 'function') {
+            await Promise.race([
+              Promise.resolve(checkAgent.whenIdle()).catch(() => {}),
+              new Promise(resolve => setTimeout(resolve, 100)),
+            ])
+          } else {
+            await new Promise(resolve => setTimeout(resolve, 50))
+          }
+        } catch {
+          await new Promise(resolve => setTimeout(resolve, 50))
+        }
+      }
+      if (!confirmedIdle) {
+        throw Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
+      }
+      if (place.roomId !== undefined) {
+        if (rt.isRoomBusy?.(place.roomId) === true) {
+          throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
+        }
+        if (rt.isRoomMemberSelfActive?.(place.roomId, bot.id) === true) {
+          throw Object.assign(new Error('Wait for the current turn to finish before starting a new part'), { code: 'bot/busy' })
+        }
+      }
+    }
+    const manualClean = (manualAllowed && (clean === true || force === true))
       || (!contentBlocked && (
         (repeatedFailure && !overflow && !toolHistoryBroken)
         || (manualAllowed && !overflow && !toolHistoryBroken)
@@ -7323,7 +7377,7 @@ export function install(rt) {
     if (manualClean && (
       activeWorkSignals(agent).hasLiveActivity
       || (place.roomId !== undefined && rt.isRoomMemberSelfActive?.(place.roomId, bot.id) === true)
-      || hasQueuedGroupInput
+      || (!force && hasQueuedGroupInput)
     )) {
       throw new Error('Wait for the current turn to finish before starting a new part')
     }
@@ -7497,10 +7551,40 @@ export function install(rt) {
             skipped.push({ botId, name: bot.name, reason: 'busy' })
             continue
           }
-          // Force path: stop the member's own work first, then verify it is idle.
+          // Force path: stop the member's own work first, then wait for the exact
+          // session to become idle with a bounded confirmation window.
           const stopped = await rt.stopMemberWork?.(room.id, botId).catch(() => false)
           if (stopped !== true) {
             skipped.push({ botId, name: bot.name, reason: 'stop-failed' })
+            continue
+          }
+          let confirmedIdle = false
+          if (targetSid !== undefined) {
+            const waitDeadline = Date.now() + 5_000
+            while (Date.now() < waitDeadline) {
+              try {
+                const checkAgent = await rt.resolveAgent(targetSid)
+                if (isAgentIdle(checkAgent)) {
+                  confirmedIdle = true
+                  break
+                }
+                if (typeof checkAgent.whenIdle === 'function') {
+                  await Promise.race([
+                    Promise.resolve(checkAgent.whenIdle()).catch(() => {}),
+                    new Promise(resolve => setTimeout(resolve, 100)),
+                  ])
+                } else {
+                  await new Promise(resolve => setTimeout(resolve, 50))
+                }
+              } catch {
+                await new Promise(resolve => setTimeout(resolve, 50))
+              }
+            }
+          } else {
+            confirmedIdle = true
+          }
+          if (!confirmedIdle) {
+            skipped.push({ botId, name: bot.name, reason: 'stop-unconfirmed' })
             continue
           }
           // Re-check after stopping: the member must now be idle, and the room
@@ -7764,7 +7848,7 @@ export function install(rt) {
         }
         const hasQueuedInput = (agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0
         const memberStillBusy = force
-          ? (!isAgentIdle(agent) || activeWorkSignals(agent).hasLiveActivity)
+          ? (!isAgentIdle(agent) || memberBusy(botId) || activeWorkSignals(agent).hasLiveActivity)
           : (!isAgentIdle(agent) || memberBusy(botId) || activeWorkSignals(agent).hasLiveActivity || hasQueuedInput)
         if (memberStillBusy) {
           skipped.push({ botId, name: bot.name, reason: force ? 'stop-unconfirmed' : 'busy' })

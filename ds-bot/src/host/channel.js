@@ -1322,6 +1322,7 @@ export function install(rt) {
           return ok(await rt.recoverNewPart(botId, sessionId, {
             manual: body?.manual === true,
             clean: body?.clean === true,
+            force: body?.force === true,
           }))
         }
         // Recovery when a Bot's foreground Session is gone from the Session library (#1929).
