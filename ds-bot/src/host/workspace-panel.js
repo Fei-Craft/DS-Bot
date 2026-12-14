@@ -7,13 +7,14 @@
 // (phone.js, remote.js), and terminal output rides local SSE only (`publishLocalFeed`).
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { watch as fsWatch, constants as fsConstants } from 'node:fs'
-import { access, copyFile, mkdtemp, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { constants as fsConstants, watch as fsWatch } from 'node:fs'
+import { access, lstat, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix as posixPath, relative, resolve, sep, win32 as win32Path } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { pathToFileURL } from 'node:url'
-import { within } from './folders.js'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { expandHome, within } from './folders.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
 import { parseXlsxBuffer } from './xlsx-preview.js'
@@ -107,6 +108,661 @@ const refused = message => Object.assign(new Error(message), { code: 'bot/refuse
 const withinRoot = (inner, outer) => (process.platform === 'win32'
   ? within(inner.toLowerCase(), outer.toLowerCase())
   : within(inner, outer))
+
+export const isWindowsDeviceNamespace = (value, platform = process.platform) => typeof value === 'string' && (
+  /^[\\/]{2,}[?.](?:[\\/]|$)/.test(value)
+  || /^\\\?\?(?:[\\/]|$)/.test(value)
+  || (platform === 'win32' && /^[\\/]\?\?(?:[\\/]|$)/.test(value))
+)
+export const isUncPath = (value, platform = process.platform) => platform === 'win32'
+  && typeof value === 'string'
+  && /^[\\/]{2}/.test(value)
+export const isPseudoFilesystemPath = (value, platform = process.platform) => {
+  if (typeof value !== 'string' || value === '' || platform === 'win32') return false
+  const norm = posixPath.normalize(value.replace(/\\/g, '/'))
+  const roots = platform === 'linux' ? ['/proc', '/sys', '/dev'] : ['/dev', '/proc']
+  return roots.some(root => norm === root || norm.startsWith(`${root}/`))
+}
+export const LINUX_PSEUDO_FS_MAGICS = Object.freeze(new Set([
+  0x9fa0, // PROC_SUPER_MAGIC
+  0x62656572, // SYSFS_MAGIC
+  0x1cd1, // DEVPTS_SUPER_MAGIC
+  0x64626720, // DEBUGFS_MAGIC
+  0x74726163, // TRACEFS_MAGIC
+  0x73636673, // SECURITYFS_MAGIC
+  0x27e0eb, // CGROUP_SUPER_MAGIC
+  0x63677270, // CGROUP2_SUPER_MAGIC
+  0x65735543, // FUSECTL_SUPER_MAGIC
+  0xde5e81e4, // EFIVARFS_MAGIC
+]))
+const expandReadPath = (raw, hasExplicitRoot) => (!hasExplicitRoot && /^~[\\/]/.test(raw) ? expandHome(raw) : raw)
+
+const withinWin32 = (inner, outer) => {
+  const rel = win32Path.relative(outer.toLowerCase(), inner.toLowerCase())
+  return rel === '' || (!rel.startsWith('..') && !win32Path.isAbsolute(rel))
+}
+
+const DARWIN_F_GETPATH = 50
+const DARWIN_PATH_MAX = 1024
+const WIN32_FILE_TYPE_DISK = 1
+const WIN32_FINAL_PATH_MAX = 32768
+const WIN32_FILE_ATTRIBUTE_DIRECTORY = 0x0010
+const WIN32_FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
+const WIN32_OBJ_CASE_INSENSITIVE = 0x00000040
+const WIN32_OBJ_DONT_REPARSE = 0x00001000
+const WIN32_FILE_SHARE_ALL = 0x00000007
+const WIN32_OPEN_EXISTING = 3
+const WIN32_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+const WIN32_DIR_ACCESS = 0x001000A0 // FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE
+const WIN32_FILE_ACCESS = 0x00100081 // FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE
+const WIN32_DIR_OPEN_OPTIONS = 0x00200021 // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE
+const WIN32_FILE_OPEN_OPTIONS = 0x00200060 // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE
+const WIN32_ANY_OPEN_OPTIONS = 0x00200020 // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
+const WIN32_STATUS_REPARSE_POINT_ENCOUNTERED = 0xC000050B
+const WIN32_STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
+const WIN32_STATUS_OBJECT_PATH_NOT_FOUND = 0xC000003A
+const WIN32_STATUS_FILE_IS_A_DIRECTORY = 0xC00000BA
+const WIN32_STATUS_NOT_A_DIRECTORY = 0xC0000103
+const WIN32_DRIVE_UNKNOWN = 0
+const WIN32_DRIVE_NO_ROOT_DIR = 1
+const WIN32_DRIVE_REMOTE = 4
+const WIN32_FILE_BEGIN = 0
+const WIN32_FILETIME_EPOCH_DIFF_100NS = 116444736000000000n
+const WIN32_FSCTL_GET_REPARSE_POINT = 0x000900A8
+const WIN32_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+const WIN32_IO_REPARSE_TAG_SYMLINK = 0xA000000C
+const WIN32_REPARSE_BUF_BYTES = 16384
+
+const isInvalidWinHandle = h => h === 0 || h === 0n || h === -1 || h === -1n
+
+function normalizeWinFinalPath(raw) {
+  if (typeof raw !== 'string' || raw === '') return null
+  if (/^\\\\\?\\UNC\\/i.test(raw)) return `\\\\${raw.slice(8)}`
+  if (/^\\\\\?\\[A-Za-z]:\\/.test(raw)) return raw.slice(4)
+  if (isWindowsDeviceNamespace(raw, 'win32')) return null
+  return raw
+}
+
+export function parseWindowsMappedDriveTarget(raw) {
+  if (typeof raw !== 'string' || raw === '') return null
+  const first = raw.split('\0')[0].trim()
+  if (first === '') return null
+  const uncPrefix = /^\\\?\?\\UNC\\([^\\]+\\[^\\]+(?:\\.*)?)$/i.exec(first)
+  if (uncPrefix) return `\\\\${uncPrefix[1]}`
+  const redir = /^\\Device\\(?:Mup\\;[^\\]+|LanmanRedirector)\\;[A-Za-z]:[^\\]*\\([^\\]+\\[^\\]+(?:\\.*)?)$/i.exec(first)
+  if (redir) return `\\\\${redir[1]}`
+  const mup = /^\\Device\\Mup\\([^;\\][^\\]*\\[^\\]+(?:\\.*)?)$/i.exec(first)
+  if (mup) return `\\\\${mup[1]}`
+  return null
+}
+
+export function parseWindowsReparseBuffer(buf, bytesReturned = buf?.length ?? 0) {
+  if (!Buffer.isBuffer(buf) || bytesReturned < 16 || bytesReturned > buf.length) return null
+  const tag = buf.readUInt32LE(0)
+  const subOff = buf.readUInt16LE(8)
+  const subLen = buf.readUInt16LE(10)
+  let headerSize = 0
+  let isRelative = false
+  if (tag === WIN32_IO_REPARSE_TAG_SYMLINK) {
+    if (bytesReturned < 20) return null
+    isRelative = (buf.readUInt32LE(16) & 1) !== 0
+    headerSize = 20
+  } else if (tag === WIN32_IO_REPARSE_TAG_MOUNT_POINT) {
+    headerSize = 16
+  } else {
+    return null
+  }
+  const start = headerSize + subOff
+  const end = start + subLen
+  if (subLen === 0 || end > bytesReturned) return null
+  let target = buf.subarray(start, end).toString('utf16le')
+  if (/^\\\?\?\\UNC\\/i.test(target)) target = `\\\\${target.slice(8)}`
+  else if (/^\\\?\?\\[A-Za-z]:\\/.test(target)) target = target.slice(4)
+  return { target, isRelative }
+}
+
+// Executes a koffi binding on koffi's libuv worker thread via `.async(...)` when available
+// so blocking Win32 file I/O (e.g. authorized SMB reads) never stalls the Node.js event loop.
+const callWinAsync = (fn, ...args) => (
+  typeof fn.async === 'function'
+    ? new Promise((resolveCall, rejectCall) => {
+        fn.async(...args, (err, value) => (err ? rejectCall(err) : resolveCall(value)))
+      })
+    : Promise.resolve().then(() => fn(...args))
+)
+
+// Wraps a live Win32 kernel HANDLE directly via kernel32.dll (`GetFileInformationByHandle`,
+// `SetFilePointerEx`, `ReadFile`, `CloseHandle`) on worker threads — avoiding CRT
+// `_open_osfhandle` (incompatible with Windows Node's static CRT) while serializing handle
+// access and deferring `CloseHandle` until any in-flight read/stat finishes.
+function wrapWin32KernelHandle(hFile, winOps) {
+  let closing = false
+  let closed = false
+  let tail = Promise.resolve()
+  const makeClosedErr = () => {
+    const err = new Error('EBADF: bad file descriptor')
+    err.code = 'EBADF'
+    return err
+  }
+  const runExclusive = (fn) => {
+    if (closing || closed) return Promise.reject(makeClosedErr())
+    const job = tail.then(() => {
+      if (closing || closed) throw makeClosedErr()
+      return fn()
+    })
+    tail = job.then(() => {}, () => {})
+    return job
+  }
+  return {
+    fd: -1,
+    stat: (opts = {}) => runExclusive(async () => {
+      const infoBuf = new Uint32Array(13)
+      const ok = await callWinAsync(winOps.getFileInfoByHandle, hFile, infoBuf)
+      if (!ok) {
+        const err = new Error('EIO: GetFileInformationByHandle failed')
+        err.code = 'EIO'
+        throw err
+      }
+      const attrs = infoBuf[0] >>> 0
+      const isDir = (attrs & WIN32_FILE_ATTRIBUTE_DIRECTORY) !== 0
+      const ft = (BigInt(infoBuf[6] >>> 0) << 32n) | BigInt(infoBuf[5] >>> 0)
+      const mtimeMsBig = ft > WIN32_FILETIME_EPOCH_DIFF_100NS
+        ? (ft - WIN32_FILETIME_EPOCH_DIFF_100NS) / 10000n
+        : 0n
+      const devBig = BigInt(infoBuf[7] >>> 0)
+      const sizeBig = (BigInt(infoBuf[8] >>> 0) << 32n) | BigInt(infoBuf[9] >>> 0)
+      const inoBig = (BigInt(infoBuf[11] >>> 0) << 32n) | BigInt(infoBuf[12] >>> 0)
+      const useBigInt = Boolean(opts?.bigint)
+      return {
+        isFile: () => !isDir,
+        isDirectory: () => isDir,
+        dev: useBigInt ? devBig : Number(devBig),
+        ino: useBigInt ? inoBig : Number(inoBig),
+        size: useBigInt ? sizeBig : Number(sizeBig),
+        mtimeMs: useBigInt ? mtimeMsBig : Number(mtimeMsBig),
+      }
+    }),
+    read: (buffer, offset = 0, length = buffer.length - offset, position = null) => runExclusive(async () => {
+      if (length <= 0) return { bytesRead: 0, buffer }
+      if (position !== null && position !== undefined) {
+        const okSeek = await callWinAsync(winOps.setFilePointerEx, hFile, position, null, WIN32_FILE_BEGIN)
+        if (!okSeek) {
+          const err = new Error('EIO: SetFilePointerEx failed')
+          err.code = 'EIO'
+          throw err
+        }
+      }
+      const bytesReadBuf = new Uint32Array(1)
+      const direct = offset === 0 && length === buffer.length
+      const target = direct ? buffer : Buffer.allocUnsafe(length)
+      const okRead = await callWinAsync(winOps.readFile, hFile, target, length, bytesReadBuf, null)
+      if (!okRead) {
+        const err = new Error('EIO: ReadFile failed')
+        err.code = 'EIO'
+        throw err
+      }
+      const bytesRead = bytesReadBuf[0] >>> 0
+      if (!direct && bytesRead > 0) target.copy(buffer, offset, 0, bytesRead)
+      return { bytesRead, buffer }
+    }),
+    close: () => {
+      closing = true
+      const finish = tail.then(async () => {
+        if (closed) return
+        closed = true
+        await callWinAsync(winOps.closeHandle, hFile)
+      })
+      tail = finish.then(() => {}, () => {})
+      return finish
+    },
+  }
+}
+
+// Native macOS F_GETPATH probe via koffi (already bundled in desktop app & harness):
+// queries the XNU kernel directly for the canonical vnode path of an already-open fd,
+// eliminating multi-step path re-walk TOCTOU windows.
+export function createDarwinFdPathProbe(koffi) {
+  const libc = koffi.load('libSystem.B.dylib')
+  const fcntl = libc.func('int fcntl(int fd, int cmd, ...)')
+  const OutBuf = koffi.out(koffi.pointer('uint8_t'))
+  return (fd) => {
+    if (!Number.isInteger(fd) || fd < 0) return null
+    const buf = Buffer.alloc(DARWIN_PATH_MAX)
+    if (fcntl(fd, DARWIN_F_GETPATH, OutBuf, buf) !== 0) return null
+    const nul = buf.indexOf(0)
+    const out = buf.subarray(0, nul === -1 ? buf.length : nul).toString('utf8')
+    return out.startsWith('/') ? out : null
+  }
+}
+
+// Native Windows handle-path probe via koffi: verifies the open CRT fd resolves to a
+// FILE_TYPE_DISK kernel handle (never a pipe/console/char device) and reads its kernel
+// normalized final path via GetFinalPathNameByHandleW.
+export function createWinFdPathProbe(koffi) {
+  let crt
+  try {
+    crt = koffi.load('ucrtbase.dll')
+  } catch {
+    crt = koffi.load('msvcrt.dll')
+  }
+  const getOsfHandle = crt.func('intptr_t _get_osfhandle(int fd)')
+  const kernel32 = koffi.load('kernel32.dll')
+  const getFileType = kernel32.func('uint32 __stdcall GetFileType(intptr_t hFile)')
+  const getFinalPathNameByHandleW = kernel32.func('uint32 __stdcall GetFinalPathNameByHandleW(intptr_t hFile, _Out_ uint16 * lpszFilePath, uint32 cchFilePath, uint32 dwFlags)')
+  return (fd) => {
+    if (!Number.isInteger(fd) || fd < 0) return null
+    const hFile = getOsfHandle(fd)
+    if (isInvalidWinHandle(hFile)) return null
+    if (getFileType(hFile) !== WIN32_FILE_TYPE_DISK) return null
+    let cap = 1024
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const buf = new Uint16Array(cap)
+      const len = getFinalPathNameByHandleW(hFile, buf, cap, 0)
+      if (len === 0) return null
+      if (len < cap) {
+        const raw = Buffer.from(buf.buffer, buf.byteOffset, len * 2).toString('utf16le')
+        return normalizeWinFinalPath(raw)
+      }
+      if (len + 1 > WIN32_FINAL_PATH_MAX) return null
+      cap = len + 1
+    }
+    return null
+  }
+}
+
+// Atomic Windows segment-by-segment opener via koffi (`CreateFileW` on validated root +
+// `NtOpenFile` with `RootDirectory` + `OBJ_DONT_REPARSE` + `FILE_OPEN_REPARSE_POINT` +
+// `GetFileInformationByHandle` reparse-attribute check + `GetFileType(FILE_TYPE_DISK)` +
+// `GetFinalPathNameByHandleW` + direct kernel32 `ReadFile`/`SetFilePointerEx`/`CloseHandle`).
+// Prevents Windows from following ANY unauthorized reparse point or emitting an unauthorized
+// SMB request even under concurrent directory swaps, without relying on CRT fd tables.
+export function createWinNoReparseOpener(koffi, handleWrap = wrapWin32KernelHandle) {
+  const kernel32 = koffi.load('kernel32.dll')
+  const ntdll = koffi.load('ntdll.dll')
+  const createFileW = kernel32.func('intptr_t __stdcall CreateFileW(str16 lpFileName, uint32 dwDesiredAccess, uint32 dwShareMode, void * lpSecurityAttributes, uint32 dwCreationDisposition, uint32 dwFlagsAndAttributes, intptr_t hTemplateFile)')
+  const getDriveTypeW = kernel32.func('uint32 __stdcall GetDriveTypeW(str16 lpRootPathName)')
+  const queryDosDeviceW = kernel32.func('uint32 __stdcall QueryDosDeviceW(str16 lpDeviceName, _Out_ uint16 * lpTargetPath, uint32 ucchMax)')
+  const closeHandle = kernel32.func('int32 __stdcall CloseHandle(intptr_t hObject)')
+  const getFileType = kernel32.func('uint32 __stdcall GetFileType(intptr_t hFile)')
+  const getFileInfoByHandle = kernel32.func('int32 __stdcall GetFileInformationByHandle(intptr_t hFile, _Out_ uint32 * lpFileInformation)')
+  const getFinalPathNameByHandleW = kernel32.func('uint32 __stdcall GetFinalPathNameByHandleW(intptr_t hFile, _Out_ uint16 * lpszFilePath, uint32 cchFilePath, uint32 dwFlags)')
+  const deviceIoControl = kernel32.func('int32 __stdcall DeviceIoControl(intptr_t hDevice, uint32 dwIoControlCode, void * lpInBuffer, uint32 nInBufferSize, _Out_ uint8 * lpOutBuffer, uint32 nOutBufferSize, _Out_ uint32 * lpBytesReturned, void * lpOverlapped)')
+  const setFilePointerEx = kernel32.func('int32 __stdcall SetFilePointerEx(intptr_t hFile, int64 liDistanceToMove, void * lpNewFilePointer, uint32 dwMoveMethod)')
+  const readFileWin = kernel32.func('int32 __stdcall ReadFile(intptr_t hFile, _Out_ uint8 * lpBuffer, uint32 nNumberOfBytesToRead, _Out_ uint32 * lpNumberOfBytesRead, void * lpOverlapped)')
+  const winOps = { getFileInfoByHandle, setFilePointerEx, readFile: readFileWin, closeHandle }
+  const UnicodeString = koffi.struct({
+    Length: 'uint16',
+    MaximumLength: 'uint16',
+    Buffer: 'uint16 *',
+  })
+  const ObjectAttributes = koffi.struct({
+    Length: 'uint32',
+    RootDirectory: 'intptr_t',
+    ObjectName: koffi.pointer(UnicodeString),
+    Attributes: 'uint32',
+    SecurityDescriptor: 'void *',
+    SecurityQualityOfService: 'void *',
+  })
+  const IoStatusBlock = koffi.struct({
+    Status: 'intptr_t',
+    Information: 'uintptr_t',
+  })
+  const oaSize = koffi.sizeof(ObjectAttributes)
+  const ntOpenFile = ntdll.func('__stdcall', 'NtOpenFile', 'uint32', [
+    koffi.out(koffi.pointer('intptr_t')),
+    'uint32',
+    koffi.pointer(ObjectAttributes),
+    koffi.out(koffi.pointer(IoStatusBlock)),
+    'uint32',
+    'uint32',
+  ])
+
+  const readFinalPath = async (hFile) => {
+    let cap = 1024
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const buf = new Uint16Array(cap)
+      const len = await callWinAsync(getFinalPathNameByHandleW, hFile, buf, cap, 0)
+      if (len === 0) return null
+      if (len < cap) {
+        return normalizeWinFinalPath(Buffer.from(buf.buffer, buf.byteOffset, len * 2).toString('utf16le'))
+      }
+      if (len + 1 > WIN32_FINAL_PATH_MAX) return null
+      cap = len + 1
+    }
+    return null
+  }
+
+  // Queries local NT Object Manager (\??\Z:) without initiating SMB traffic so mapped
+  // network drives can be matched in the same UNC namespace as realpath-canonicalized roots.
+  const queryMappedDriveUnc = async (driveRoot) => {
+    const devName = driveRoot.replace(/\\+$/, '')
+    const buf = new Uint16Array(4096)
+    const len = await callWinAsync(queryDosDeviceW, devName, buf, buf.length)
+    if (!len || len > buf.length) return null
+    const raw = Buffer.from(buf.buffer, buf.byteOffset, len * 2).toString('utf16le')
+    return parseWindowsMappedDriveTarget(raw)
+  }
+
+  const openRelative = async (targetPath, allowedRoots = [], { allowDir = false, followReparse = false, depth = 0 } = {}) => {
+    if (depth > 32) throw refused('Path is outside the active workspace')
+    const norm = String(targetPath ?? '').replace(/\//g, '\\')
+    if (norm === '' || isWindowsDeviceNamespace(norm, 'win32')) {
+      throw refused('Path is outside the active workspace')
+    }
+    let rootSpec = ''
+    let parts = []
+    if (isUncPath(norm, 'win32')) {
+      const resolvedUnc = win32Path.resolve(norm)
+      const allowed = allowedRoots.some(root => withinWin32(resolvedUnc, win32Path.resolve(root)))
+      if (!allowed) throw refused('Path is outside the active workspace')
+      const uncMatch = /^(\\\\[^\\]+\\[^\\]+)(?:\\(.*))?$/.exec(resolvedUnc)
+      if (!uncMatch) throw refused('Path is outside the active workspace')
+      rootSpec = `${uncMatch[1]}\\`
+      parts = (uncMatch[2] ?? '').split('\\').filter(Boolean)
+    } else {
+      const resolvedLocal = win32Path.resolve(norm)
+      const driveMatch = /^([A-Za-z]:\\)(.*)$/.exec(resolvedLocal)
+      if (!driveMatch) throw refused('Path is outside the active workspace')
+      const driveType = (await callWinAsync(getDriveTypeW, driveMatch[1])) >>> 0
+      if (driveType === WIN32_DRIVE_NO_ROOT_DIR) {
+        throw notFound('File or folder not found')
+      }
+      if (driveType === WIN32_DRIVE_UNKNOWN) {
+        throw refused('Path is outside the active workspace')
+      }
+      rootSpec = driveMatch[1]
+      parts = driveMatch[2].split('\\').filter(Boolean)
+      if (driveType === WIN32_DRIVE_REMOTE) {
+        // Resolve the mapped drive in the local NT Object Manager and authorize ONLY
+        // against the resolved UNC target (never the remappable drive-letter spelling),
+        // then open the validated UNC share directly.
+        const mappedUncBase = await queryMappedDriveUnc(rootSpec)
+        if (!mappedUncBase) throw refused('Path is outside the active workspace')
+        const mappedUncFull = win32Path.resolve(parts.length > 0 ? win32Path.join(mappedUncBase, ...parts) : mappedUncBase)
+        const allowed = allowedRoots.some(root => withinWin32(mappedUncFull, win32Path.resolve(root)))
+        if (!allowed) throw refused('Path is outside the active workspace')
+        const uncMatch = /^(\\\\[^\\]+\\[^\\]+)(?:\\(.*))?$/.exec(mappedUncFull)
+        if (!uncMatch) throw refused('Path is outside the active workspace')
+        rootSpec = `${uncMatch[1]}\\`
+        parts = (uncMatch[2] ?? '').split('\\').filter(Boolean)
+      }
+    }
+    if (parts.some(part => part === '.' || part === '..' || part.includes('\0'))) {
+      throw invalid('Path is not a file')
+    }
+    if (parts.length === 0) {
+      if (!allowDir) throw invalid('Path is not a file')
+      const rootH = await callWinAsync(createFileW, rootSpec, WIN32_DIR_ACCESS, WIN32_FILE_SHARE_ALL, null, WIN32_OPEN_EXISTING, WIN32_FILE_FLAG_BACKUP_SEMANTICS, 0)
+      if (isInvalidWinHandle(rootH)) throw notFound('File or folder not found')
+      try {
+        const fdPath = await readFinalPath(rootH)
+        if (!fdPath) throw refused('File cannot be verified safely')
+        return { handle: null, fdPath, isDirectory: true }
+      } finally {
+        await callWinAsync(closeHandle, rootH)
+      }
+    }
+
+    let curHandle = await callWinAsync(createFileW, rootSpec, WIN32_DIR_ACCESS, WIN32_FILE_SHARE_ALL, null, WIN32_OPEN_EXISTING, WIN32_FILE_FLAG_BACKUP_SEMANTICS, 0)
+    if (isInvalidWinHandle(curHandle)) {
+      throw notFound('File or folder not found')
+    }
+    let curPath = rootSpec
+    try {
+      for (let i = 0; i < parts.length; i += 1) {
+        const seg = parts[i]
+        const isLeaf = i === parts.length - 1
+        const nextPath = curPath.endsWith('\\') ? `${curPath}${seg}` : `${curPath}\\${seg}`
+        const segBuf = new Uint16Array(seg.length + 1)
+        for (let j = 0; j < seg.length; j += 1) segBuf[j] = seg.charCodeAt(j)
+        const objName = {
+          Length: seg.length * 2,
+          MaximumLength: (seg.length + 1) * 2,
+          Buffer: segBuf,
+        }
+        const oa = {
+          Length: oaSize,
+          RootDirectory: curHandle,
+          ObjectName: objName,
+          Attributes: followReparse ? WIN32_OBJ_CASE_INSENSITIVE : (WIN32_OBJ_CASE_INSENSITIVE | WIN32_OBJ_DONT_REPARSE),
+          SecurityDescriptor: null,
+          SecurityQualityOfService: null,
+        }
+        const iosb = { Status: 0, Information: 0 }
+        const outHandle = [0]
+        const leafOpenOpts = allowDir ? WIN32_ANY_OPEN_OPTIONS : WIN32_FILE_OPEN_OPTIONS
+        const openOpts = isLeaf ? leafOpenOpts : (followReparse ? WIN32_ANY_OPEN_OPTIONS : WIN32_DIR_OPEN_OPTIONS)
+        const status = (await callWinAsync(
+          ntOpenFile,
+          outHandle,
+          isLeaf ? WIN32_FILE_ACCESS : WIN32_DIR_ACCESS,
+          oa,
+          iosb,
+          WIN32_FILE_SHARE_ALL,
+          openOpts,
+        )) >>> 0
+        if (status !== 0) {
+          if (status === WIN32_STATUS_REPARSE_POINT_ENCOUNTERED) throw refused('Path is outside the active workspace')
+          if (status === WIN32_STATUS_OBJECT_NAME_NOT_FOUND || status === WIN32_STATUS_OBJECT_PATH_NOT_FOUND || status === WIN32_STATUS_NOT_A_DIRECTORY) {
+            throw notFound('File or folder not found')
+          }
+          if (status === WIN32_STATUS_FILE_IS_A_DIRECTORY) throw invalid('Path is not a file')
+          throw refused('File cannot be verified safely')
+        }
+        let nextHandle = outHandle[0]
+        if (isInvalidWinHandle(nextHandle)) throw refused('File cannot be verified safely')
+        try {
+          const infoBuf = new Uint32Array(13) // BY_HANDLE_FILE_INFORMATION (52 bytes); [0] = dwFileAttributes
+          if (!(await callWinAsync(getFileInfoByHandle, nextHandle, infoBuf))) {
+            throw refused('File cannot be verified safely')
+          }
+          const attrs = infoBuf[0] >>> 0
+          if ((attrs & WIN32_FILE_ATTRIBUTE_REPARSE_POINT) !== 0) {
+            if (!followReparse) {
+              throw refused('Path is outside the active workspace')
+            }
+            const repBuf = Buffer.alloc(WIN32_REPARSE_BUF_BYTES)
+            const bytesRet = new Uint32Array(1)
+            const okCtl = await callWinAsync(deviceIoControl, nextHandle, WIN32_FSCTL_GET_REPARSE_POINT, null, 0, repBuf, repBuf.length, bytesRet, null)
+            await callWinAsync(closeHandle, nextHandle)
+            nextHandle = 0
+            if (!okCtl) throw refused('Path is outside the active workspace')
+            const parsed = parseWindowsReparseBuffer(repBuf, bytesRet[0] >>> 0)
+            if (!parsed || isWindowsDeviceNamespace(parsed.target, 'win32')) {
+              throw refused('Path is outside the active workspace')
+            }
+            if (isUncPath(parsed.target, 'win32')) {
+              const resolvedUnc = win32Path.resolve(parsed.target)
+              const allowed = allowedRoots.some(root => withinWin32(resolvedUnc, win32Path.resolve(root)))
+              if (!allowed) throw refused('Path is outside the active workspace')
+            }
+            const resolvedTarget = parsed.isRelative || !win32Path.isAbsolute(parsed.target)
+              ? win32Path.resolve(curPath, parsed.target)
+              : win32Path.resolve(parsed.target)
+            const rest = parts.slice(i + 1)
+            const nextCandidate = rest.length > 0 ? win32Path.join(resolvedTarget, ...rest) : resolvedTarget
+            await callWinAsync(closeHandle, curHandle)
+            curHandle = 0
+            return await openRelative(nextCandidate, allowedRoots, { allowDir, followReparse, depth: depth + 1 })
+          }
+          if (isLeaf) {
+            const isDirectory = (attrs & WIN32_FILE_ATTRIBUTE_DIRECTORY) !== 0
+            if (isDirectory) {
+              if (!allowDir) throw invalid('Path is not a file')
+              const fdPath = await readFinalPath(nextHandle)
+              if (!fdPath) throw refused('File cannot be verified safely')
+              return { handle: null, fdPath, isDirectory: true }
+            }
+            if ((await callWinAsync(getFileType, nextHandle)) !== WIN32_FILE_TYPE_DISK) {
+              throw refused('Path is outside the active workspace')
+            }
+            const fdPath = await readFinalPath(nextHandle)
+            if (!fdPath) throw refused('File cannot be verified safely')
+            const transferred = nextHandle
+            nextHandle = 0
+            return { handle: handleWrap(transferred, winOps), fdPath, isDirectory: false }
+          }
+          if ((attrs & WIN32_FILE_ATTRIBUTE_DIRECTORY) === 0) {
+            throw notFound('File or folder not found')
+          }
+          await callWinAsync(closeHandle, curHandle)
+          curHandle = nextHandle
+          nextHandle = 0
+          curPath = nextPath
+        } finally {
+          if (!isInvalidWinHandle(nextHandle)) await callWinAsync(closeHandle, nextHandle).catch(() => {})
+        }
+      }
+      throw invalid('Path is not a file')
+    } finally {
+      if (!isInvalidWinHandle(curHandle)) await callWinAsync(closeHandle, curHandle).catch(() => {})
+    }
+  }
+  return openRelative
+}
+
+let cachedKoffi
+function loadKoffi() {
+  if (cachedKoffi !== undefined) return cachedKoffi
+  const candidates = [import.meta.url]
+  const harness = process.env.DSH_HARNESS?.trim()
+  if (harness) candidates.push(join(harness, 'package.json'))
+  candidates.push(resolve(dirname(fileURLToPath(import.meta.url)), '../../dev/harness/package.json'))
+  for (const from of candidates) {
+    try {
+      cachedKoffi = createRequire(from)('koffi')
+      return cachedKoffi
+    } catch { /* try next candidate */ }
+  }
+  cachedKoffi = null
+  return null
+}
+
+let cachedDarwinProbe
+let cachedWinProbe
+let cachedWinOpener
+function nativeFdPathOf(fd, platform = process.platform) {
+  if (platform === 'darwin') {
+    if (cachedDarwinProbe === undefined) {
+      const koffi = loadKoffi()
+      try {
+        cachedDarwinProbe = koffi ? createDarwinFdPathProbe(koffi) : null
+      } catch {
+        cachedDarwinProbe = null
+      }
+    }
+    if (!cachedDarwinProbe) return null
+    try {
+      return cachedDarwinProbe(fd)
+    } catch {
+      return null
+    }
+  }
+  if (platform === 'win32') {
+    if (cachedWinProbe === undefined) {
+      const koffi = loadKoffi()
+      try {
+        cachedWinProbe = koffi ? createWinFdPathProbe(koffi) : null
+      } catch {
+        cachedWinProbe = null
+      }
+    }
+    if (!cachedWinProbe) return null
+    try {
+      return cachedWinProbe(fd)
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+function getNativeWinNoReparseOpener() {
+  if (cachedWinOpener === undefined) {
+    const koffi = loadKoffi()
+    try {
+      cachedWinOpener = koffi ? createWinNoReparseOpener(koffi) : null
+    } catch {
+      cachedWinOpener = null
+    }
+  }
+  return cachedWinOpener
+}
+
+// On Windows, inspect EVERY path segment (including segments under an authorized UNC
+// share and recursively followed local symlinks/junctions) before `realpath` or `open`
+// so a reparse point chain pointing to a device namespace or an unauthorized UNC share
+// never triggers an SMB lookup. Returns the resolved safe local/authorized path.
+export async function assertNoUnsafeWindowsReparse(
+  candidate,
+  allowedRoots = [],
+  platform = process.platform,
+  fsOps = { lstat, readlink },
+  depth = 0,
+) {
+  if (platform !== 'win32' || typeof candidate !== 'string' || candidate === '') return candidate
+  if (depth > 32) throw refused('Path is outside the active workspace')
+  const norm = candidate.replace(/\//g, '\\')
+  if (isWindowsDeviceNamespace(norm, 'win32')) throw refused('Path is outside the active workspace')
+  let prefix = ''
+  let parts = []
+  if (isUncPath(norm, 'win32')) {
+    const resolvedUnc = win32Path.resolve(norm)
+    const allowed = allowedRoots.some(root => withinWin32(resolvedUnc, win32Path.resolve(root)))
+    if (!allowed) throw refused('Path is outside the active workspace')
+    const uncMatch = /^(\\\\[^\\]+\\[^\\]+)(?:\\(.*))?$/.exec(resolvedUnc)
+    if (!uncMatch) throw refused('Path is outside the active workspace')
+    prefix = `${uncMatch[1]}\\`
+    parts = (uncMatch[2] ?? '').split('\\').filter(Boolean)
+  } else {
+    const resolvedLocal = win32Path.resolve(norm)
+    const driveMatch = /^([A-Za-z]:\\)(.*)$/.exec(resolvedLocal)
+    if (!driveMatch) return candidate
+    prefix = driveMatch[1]
+    parts = driveMatch[2].split('\\').filter(Boolean)
+  }
+  let current = prefix
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    current = current.endsWith('\\') ? `${current}${part}` : `${current}\\${part}`
+    let info
+    try {
+      info = await fsOps.lstat(current)
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        const rest = parts.slice(i + 1)
+        return rest.length > 0 ? win32Path.join(current, ...rest) : current
+      }
+      throw refused('Path is outside the active workspace')
+    }
+    if (info.isSymbolicLink()) {
+      let target = ''
+      try {
+        target = await fsOps.readlink(current)
+      } catch {
+        throw refused('Path is outside the active workspace')
+      }
+      if (isWindowsDeviceNamespace(target, 'win32')) {
+        throw refused('Path is outside the active workspace')
+      }
+      if (isUncPath(target, 'win32')) {
+        const resolvedUnc = win32Path.resolve(target)
+        const allowed = allowedRoots.some(root => withinWin32(resolvedUnc, win32Path.resolve(root)))
+        if (!allowed) throw refused('Path is outside the active workspace')
+        const rest = parts.slice(i + 1)
+        const nextCandidate = rest.length > 0 ? win32Path.join(resolvedUnc, ...rest) : resolvedUnc
+        return await assertNoUnsafeWindowsReparse(nextCandidate, allowedRoots, platform, fsOps, depth + 1)
+      }
+      const resolvedTarget = win32Path.isAbsolute(target)
+        ? win32Path.resolve(target)
+        : win32Path.resolve(win32Path.dirname(current), target)
+      const rest = parts.slice(i + 1)
+      const nextCandidate = rest.length > 0 ? win32Path.join(resolvedTarget, ...rest) : resolvedTarget
+      return await assertNoUnsafeWindowsReparse(nextCandidate, allowedRoots, platform, fsOps, depth + 1)
+    }
+  }
+  return current
+}
 
 const toPosixRel = (root, target) => {
   const rel = relative(root, target)
@@ -235,18 +891,27 @@ function createFileBodyStream(fh, { start = 0, end } = {}, signal) {
   })
 }
 
+async function readBoundedFromHandle(handle, maxBytes, offset = 0) {
+  const buf = Buffer.allocUnsafe(maxBytes + 1)
+  let total = 0
+  while (total < buf.length) {
+    const { bytesRead } = await handle.read(buf, total, buf.length - total, offset + total)
+    if (bytesRead <= 0) break
+    total += bytesRead
+  }
+  const truncated = total > maxBytes
+  return { bytes: buf.subarray(0, truncated ? maxBytes : total), truncated }
+}
+
 async function readBoundedBytes(filePath, maxBytes, offset = 0) {
-  const handle = await open(filePath, 'r')
+  const openFlags = process.platform === 'win32'
+    ? 'r'
+    : (fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0))
+  const handle = await open(filePath, openFlags)
   try {
-    const buf = Buffer.allocUnsafe(maxBytes + 1)
-    let total = 0
-    while (total < buf.length) {
-      const { bytesRead } = await handle.read(buf, total, buf.length - total, offset + total)
-      if (bytesRead <= 0) break
-      total += bytesRead
-    }
-    const truncated = total > maxBytes
-    return { bytes: buf.subarray(0, truncated ? maxBytes : total), truncated }
+    const info = await handle.stat()
+    if (!info.isFile()) throw invalid('Path is not a file')
+    return await readBoundedFromHandle(handle, maxBytes, offset)
   } finally {
     await handle.close()
   }
@@ -485,7 +1150,7 @@ export function classifyOfficeError(error) {
   return 'unavailable'
 }
 
-async function convertOfficeToPdf(inputRealPath, ext, signal) {
+async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes = null) {
   if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
   if (activeOfficeConversions >= MAX_OFFICE_CONVERSIONS) {
     return { status: 'unavailable', reason: 'busy', error: 'Office preview is busy' }
@@ -505,7 +1170,16 @@ async function convertOfficeToPdf(inputRealPath, ext, signal) {
     workDir = await mkdtemp(join(tmpdir(), 'dsb-office-'))
     const stagedInput = join(workDir, `source${ext}`)
     const outputPdf = join(workDir, 'preview.pdf')
-    await copyFile(inputRealPath, stagedInput)
+    if (Buffer.isBuffer(stagedInputBytes)) {
+      if (stagedInputBytes.length > MAX_OFFICE_INPUT_BYTES) {
+        return { status: 'too-large', size: stagedInputBytes.length, maxBytes: MAX_OFFICE_INPUT_BYTES }
+      }
+      await writeFile(stagedInput, stagedInputBytes)
+    } else {
+      const { bytes: stagedBytes, truncated: stagedTruncated } = await readBoundedBytes(inputRealPath, MAX_OFFICE_INPUT_BYTES)
+      if (stagedTruncated) return { status: 'too-large', size: MAX_OFFICE_INPUT_BYTES + 1, maxBytes: MAX_OFFICE_INPUT_BYTES }
+      await writeFile(stagedInput, stagedBytes)
+    }
     if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
     converter = await kit.createConverter({
       timeoutMs: 45_000,
@@ -565,7 +1239,7 @@ function windowsExplorerFileUri(windowsPath) {
     .replaceAll('=', '%3D')
 }
 
-export function buildOpenOsCommand(target, action, isDirectory, platform = process.platform) {
+export function buildOpenOsCommand(target, action, isDirectory, platform = process.platform, { strictReveal = false } = {}) {
   const validAbsolute = typeof target === 'string' && target.trim() !== ''
     && (platform === 'win32' ? win32Path.isAbsolute(target) : posixPath.isAbsolute(target))
   if (!validAbsolute) {
@@ -624,6 +1298,29 @@ export function buildOpenOsCommand(target, action, isDirectory, platform = proce
       waitForExit: true,
     }
   }
+  // On Linux, outside-workspace reveal must use the dedicated FreeDesktop FileManager1
+  // D-Bus interface (ShowItems / ShowFolders) and never fall back to generic `xdg-open`,
+  // which re-resolves the path and can execute file MIME handlers.
+  if (action === 'reveal' && strictReveal) {
+    const uri = (process.platform === 'win32'
+      ? `file://${target.split('/').map(seg => encodeURIComponent(seg)).join('/')}`
+      : pathToFileURL(target).href
+    ).replaceAll("'", '%27')
+    return {
+      command: 'gdbus',
+      args: [
+        'call', '--session',
+        '--dest', 'org.freedesktop.FileManager1',
+        '--object-path', '/org/freedesktop/FileManager1',
+        '--method', isDirectory ? 'org.freedesktop.FileManager1.ShowFolders' : 'org.freedesktop.FileManager1.ShowItems',
+        `['${uri}']`,
+        '',
+      ],
+      options: { detached: false, stdio: ['ignore', 'ignore', 'pipe'], shell: false, env: scrubbedOpenEnv() },
+      waitForExit: true,
+      failOnTimeout: true,
+    }
+  }
   return {
     command: 'xdg-open',
     args: [action === 'reveal' && !isDirectory ? dirname(target) : target],
@@ -633,7 +1330,7 @@ export function buildOpenOsCommand(target, action, isDirectory, platform = proce
 }
 
 export function openOsPath(target, action, isDirectory, opts = {}) {
-  const spec = buildOpenOsCommand(target, action, isDirectory, opts.platform ?? process.platform)
+  const spec = buildOpenOsCommand(target, action, isDirectory, opts.platform ?? process.platform, { strictReveal: opts.strictReveal === true })
   const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawn
   const settleMs = Number.isFinite(opts.settleMs) && opts.settleMs >= 0
     ? opts.settleMs
@@ -698,6 +1395,14 @@ export function openOsPath(target, action, isDirectory, opts = {}) {
       timer = setTimeout(() => {
         timer = null
         if (settled) return
+        if (spec.failOnTimeout) {
+          try { child.kill?.() } catch { /* ignore */ }
+          child.stderr?.resume?.()
+          child.stderr?.destroy?.()
+          const trimmedErr = stderrText.trim()
+          finishErr(new Error(trimmedErr || `Timed out waiting for ${spec.command}`))
+          return
+        }
         child.stderr?.resume?.()
         child.stderr?.destroy?.()
         child.unref?.()
@@ -719,7 +1424,7 @@ function isIgnoredWatchRel(rel) {
   return false
 }
 
-export function install(rt) {
+export function install(rt, hooks = {}) {
   const { ctx } = rt
   /** @type {Map<string, { id: string, cwd: string, title: string, pty: boolean, exited: boolean, closed: boolean, exitCode: number | null, buffer: string, parts: { seq: number, text: string }[], startSeq: number, endSeq: number, write: (data: string) => Promise<void>, resize: (cols: number, rows: number) => Promise<void>, terminate: () => Promise<void> }>} */
   const terminals = new Map()
@@ -820,13 +1525,32 @@ export function install(rt) {
   // before `ensureWorkspace()` registers `state.workspaceId`: only a default workspace lying
   // strictly inside a data root is exempted; an ancestor containing a data root never opens it up.
   const isProtectedData = async (target) => {
-    if (!(await rt.inData(target))) return false
-    if (rt.teamFolder() !== undefined) return true
-    const defaultWs = await rt.real(resolve(rt.defaultTeamFolder()))
-    if (!withinRoot(target, defaultWs)) return true
-    for (const root of [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)) {
-      const data = await rt.real(root)
-      if (withinRoot(target, data) && !(defaultWs !== data && withinRoot(defaultWs, data))) return true
+    const team = rt.teamFolder()
+    const realTeam = team === undefined ? undefined : await rt.real(team)
+    const defaultWs = team === undefined ? await rt.real(resolve(rt.defaultTeamFolder())) : undefined
+    const isExemptWorkspace = (data) => {
+      if (realTeam !== undefined) return withinRoot(target, realTeam) && !sameRootPath(realTeam, data) && withinRoot(realTeam, data)
+      if (defaultWs !== undefined) return withinRoot(target, defaultWs) && !sameRootPath(defaultWs, data) && withinRoot(defaultWs, data)
+      return false
+    }
+    if (await rt.inData(target)) {
+      if (realTeam !== undefined) return true
+      if (defaultWs === undefined || !withinRoot(target, defaultWs)) return true
+      for (const root of [rt.dshHome, rt.home, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)) {
+        const data = await rt.real(root)
+        if (withinRoot(target, data) && !(!sameRootPath(defaultWs, data) && withinRoot(defaultWs, data))) return true
+      }
+    }
+    for (const dir of [process.env.DS_BOT_APP_USER_DATA?.trim(), process.env.DS_BOT_SHELL_DATA?.trim()].filter(Boolean)) {
+      const realDir = await (rt.realBeyond ? rt.realBeyond(dir) : rt.real(dir))
+      if (withinRoot(target, resolve(dir)) || withinRoot(target, realDir)) return true
+    }
+    const home = homedir()
+    for (const dir of [join(home, '.dsh'), join(home, '.ds-bot')]) {
+      const realDir = await (rt.realBeyond ? rt.realBeyond(dir) : rt.real(dir))
+      if ((withinRoot(target, resolve(dir)) || withinRoot(target, realDir)) && !isExemptWorkspace(realDir) && !isExemptWorkspace(resolve(dir))) {
+        return true
+      }
     }
     return false
   }
@@ -835,6 +1559,146 @@ export function install(rt) {
   const sameRootPath = (a, b) => (process.platform === 'win32'
     ? String(a).toLowerCase() === String(b).toLowerCase()
     : a === b)
+
+  const isLoopbackHost = (raw) => {
+    if (typeof raw !== 'string' || raw.trim() === '') return false
+    try {
+      const host = new URL(`http://${raw.trim()}`).hostname.toLowerCase()
+      return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+    } catch {
+      return false
+    }
+  }
+
+  const isLoopbackOrigin = (origin) => {
+    if (typeof origin !== 'string' || origin === '') return false
+    try {
+      const host = new URL(origin).hostname.toLowerCase()
+      return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+    } catch {
+      return false
+    }
+  }
+
+  // Outside-workspace preview/media/reveal is a local standalone-desktop capability only
+  // (`DS_BOT_APP=1` or `config.ownWindow === true` on loopback, never remote/phone/DSH Web).
+  // DSH's `http-bridge` sets synthetic `request.url = http://dsh.internal/...` while keeping
+  // the real HTTP authority in the `Host` header, so prefer `requestHost` when present and
+  // fail closed on bare `dsh.internal` without a loopback `Host` header.
+  const canAccessOutsideWorkspace = (meta = {}) => {
+    if (meta?.remote === true) return false
+    const standaloneDesktop = rt.config?.ownWindow === true || process.env.DS_BOT_APP === '1'
+    if (!standaloneDesktop) return false
+    if (meta?.requestHost !== undefined) return isLoopbackHost(meta.requestHost)
+    if (meta?.requestOrigin !== undefined) {
+      let isSyntheticInternal = false
+      try { isSyntheticInternal = new URL(meta.requestOrigin).hostname.toLowerCase() === 'dsh.internal' } catch { /* ignore */ }
+      if (isSyntheticInternal) return false
+      return isLoopbackOrigin(meta.requestOrigin)
+    }
+    return true
+  }
+
+  // Collect protected data roots for watcher filtering with per-root workspace-subtree
+  // exemption (matching `isProtectedData`): a workspace inside an outer data root exempts
+  // ONLY that outer root, never an inner protected data root nested inside the workspace.
+  const collectProtectedWatchScope = async () => {
+    const appShellRoots = []
+    const dataRoots = []
+    const addUnique = (list, seen, dir) => {
+      if (typeof dir !== 'string' || dir === '') return
+      const key = rootKeyOf(dir)
+      if (seen.has(key)) return
+      seen.add(key)
+      list.push(dir)
+    }
+    const appSeen = new Set()
+    for (const dir of [process.env.DS_BOT_APP_USER_DATA?.trim(), process.env.DS_BOT_SHELL_DATA?.trim()].filter(Boolean)) {
+      const resolved = resolve(dir)
+      const realDir = await (rt.realBeyond ? rt.realBeyond(dir) : rt.real(dir))
+      addUnique(appShellRoots, appSeen, resolved)
+      addUnique(appShellRoots, appSeen, realDir)
+    }
+    const team = rt.teamFolder()
+    const candidateWs = team !== undefined
+      ? await rt.real(team)
+      : await rt.real(resolve(rt.defaultTeamFolder()))
+    const wsAllowedInData = candidateWs !== undefined && !appShellRoots.some(dir => withinRoot(candidateWs, dir))
+    const dataSeen = new Set()
+    const home = homedir()
+    for (const dir of [
+      rt.dshHome,
+      rt.home,
+      process.env.DS_BOT_USER_DSH_HOME?.trim(),
+      join(home, '.dsh'),
+      join(home, '.ds-bot'),
+    ].filter(Boolean)) {
+      const resolved = resolve(dir)
+      const realDir = await (rt.realBeyond ? rt.realBeyond(dir) : rt.real(dir))
+      for (const rootDir of [resolved, realDir]) {
+        const key = rootKeyOf(rootDir)
+        if (dataSeen.has(key)) continue
+        dataSeen.add(key)
+        const exemptWorkspace = wsAllowedInData && !sameRootPath(candidateWs, rootDir) && withinRoot(candidateWs, rootDir)
+          ? candidateWs
+          : null
+        dataRoots.push({ dir: rootDir, exemptWorkspace })
+      }
+    }
+    return { appShellRoots, dataRoots }
+  }
+
+  // Resolves the Windows handle-relative opener. Tests can pass `openWinNoReparse: null`
+  // explicitly to force the unavailable fail-closed branch even on Windows hosts with koffi.
+  const resolveWinNoReparseOpener = () => {
+    if ('openWinNoReparse' in hooks) {
+      return typeof hooks.openWinNoReparse === 'function' ? hooks.openWinNoReparse : null
+    }
+    return process.platform === 'win32' ? getNativeWinNoReparseOpener() : null
+  }
+
+  // Matches a client-supplied `root` / `expectedRoot` against already-authorized roots
+  // without issuing absolute-path filesystem calls on Windows (purely lexical direct match,
+  // or handle-relative `winOpener` when available; fails closed without `lstat`/`realpath`).
+  const matchAuthorizedRoot = async (rawDir, roots, platform = (typeof hooks.platform === 'string' ? hooks.platform : process.platform)) => {
+    const wanted = typeof rawDir === 'string' ? rawDir.trim() : ''
+    if (wanted === '' || wanted.includes('\0') || isWindowsDeviceNamespace(wanted, platform) || isPseudoFilesystemPath(wanted, platform)) return null
+    const direct = roots.find(entry => sameRootPath(entry.path, wanted) || sameRootPath(entry.path, resolve(wanted)))
+    if (direct) return direct
+    if (isUncPath(wanted, platform)) return null
+    if (platform === 'win32') {
+      const winOpener = resolveWinNoReparseOpener()
+      if (!winOpener) return null
+      const allowedPaths = roots.map(entry => entry.path)
+      let res
+      try {
+        res = await winOpener(resolve(wanted), allowedPaths, { allowDir: true, followReparse: true })
+      } catch {
+        return null
+      }
+      await res?.handle?.close?.().catch(() => {})
+      if (!res?.isDirectory || !res?.fdPath) return null
+      return roots.find(entry => sameRootPath(entry.path, res.fdPath)) ?? null
+    }
+    const realWanted = await rt.real(wanted)
+    return roots.find(entry => sameRootPath(entry.path, realWanted)) ?? null
+  }
+
+  // Verified caller identity derived solely from session ownership (never from client `botIdHint`),
+  // matching mobile.js: group chats have no single Bot owner, so private Bot folders stay closed there.
+  const verifiedSelfFor = (sessionId) => {
+    const scope = resolveSessionScope(sessionId)
+    return scope.roomId !== undefined ? undefined : scope.botId
+  }
+
+  const isPrivateOwned = async (paths, { self, base, lexical = false } = {}) => {
+    if (typeof rt.privateOwnerOf !== 'function') return false
+    for (const candidate of paths) {
+      if (typeof candidate !== 'string' || candidate === '') continue
+      if ((await rt.privateOwnerOf(candidate, { self, base, lexical })) !== undefined) return true
+    }
+    return false
+  }
 
   const resolveSessionScope = (sessionId, botIdHint = '') => {
     if (typeof sessionId !== 'string' || sessionId === '') return { botId: undefined, roomId: undefined, isGroupRelay: false }
@@ -982,23 +1846,41 @@ export function install(rt) {
 
     const wanted = typeof requestedRoot === 'string' ? requestedRoot.trim() : ''
     if (wanted !== '') {
-      const realWanted = await rt.real(wanted)
-      const matched = roots.find(entry => sameRootPath(entry.path, realWanted))
+      const matched = await matchAuthorizedRoot(wanted, roots)
       if (!matched) throw refused('Workspace folder is not allowed for this session')
       return { root: matched.path, roots }
     }
     const rawTarget = typeof targetPath === 'string' ? targetPath : ''
-    if (rawTarget !== '' && !rawTarget.includes('\0') && isAbsolute(rawTarget)) {
-      const candidate = resolve(rawTarget)
-      let realTarget
-      try {
-        realTarget = await realpath(candidate)
-      } catch {
-        realTarget = await (rt.realBeyond ? rt.realBeyond(candidate) : rt.real(candidate))
+    const expandedTarget = rawTarget !== '' && !rawTarget.includes('\0') ? expandReadPath(rawTarget, false) : rawTarget
+    if (
+      expandedTarget !== ''
+      && !expandedTarget.includes('\0')
+      && isAbsolute(expandedTarget)
+      && !isWindowsDeviceNamespace(expandedTarget)
+      && !isPseudoFilesystemPath(expandedTarget)
+    ) {
+      const candidate = resolve(expandedTarget)
+      // Avoid touching remote UNC shares outside the session's configured roots (prevents Windows SMB leaks).
+      if (!isUncPath(expandedTarget) || roots.some(entry => withinRoot(candidate, entry.path))) {
+        const plat = typeof hooks.platform === 'string' ? hooks.platform : process.platform
+        if (plat === 'win32') {
+          // On Windows, match lexically without issuing absolute-path `lstat`/`realpath`
+          // calls before the handle-relative `NtOpenFile` traversal in `resolveReadTarget`.
+          const byDepth = [...roots].sort((a, b) => b.path.length - a.path.length)
+          const containing = byDepth.find(entry => withinRoot(candidate, entry.path))
+          if (containing) return { root: containing.path, roots }
+        } else {
+          let realTarget
+          try {
+            realTarget = await realpath(candidate)
+          } catch {
+            realTarget = await (rt.realBeyond ? rt.realBeyond(candidate) : rt.real(candidate))
+          }
+          const byDepth = [...roots].sort((a, b) => b.path.length - a.path.length)
+          const containing = byDepth.find(entry => withinRoot(realTarget, entry.path))
+          if (containing) return { root: containing.path, roots }
+        }
       }
-      const byDepth = [...roots].sort((a, b) => b.path.length - a.path.length)
-      const containing = byDepth.find(entry => withinRoot(realTarget, entry.path))
-      if (containing) return { root: containing.path, roots }
     }
     if (primaryRoot === null) {
       primaryError.extraRoots = extraRoots
@@ -1012,11 +1894,16 @@ export function install(rt) {
   const resolveSafeTarget = async (realRoot, inputPath = '', allowedRoots = [realRoot]) => {
     const raw = typeof inputPath === 'string' ? inputPath : ''
     if (raw.includes('\0')) throw invalid('Invalid file path')
+    if (isWindowsDeviceNamespace(raw)) throw refused('Path is outside the active workspace')
     const absInput = isAbsolute(raw)
     const candidate = raw === '' ? realRoot : (absInput ? resolve(raw) : resolve(realRoot, raw))
     if (!absInput && !withinRoot(candidate, realRoot)) {
       throw refused('Path is outside the active workspace')
     }
+    if (absInput && isUncPath(raw) && !withinAllowedRoots(candidate, allowedRoots)) {
+      throw refused('Path is outside the active workspace')
+    }
+    await assertNoUnsafeWindowsReparse(candidate, allowedRoots)
     let realTarget
     try {
       realTarget = await realpath(candidate)
@@ -1027,10 +1914,327 @@ export function install(rt) {
       }
       throw notFound('File or folder not found')
     }
-    if (!withinAllowedRoots(realTarget, allowedRoots) || await isProtectedData(realTarget)) {
+    if (!withinAllowedRoots(realTarget, allowedRoots) || await isProtectedData(realTarget) || isPseudoFilesystemPath(realTarget)) {
       throw refused('Path is outside the active workspace')
     }
     return realTarget
+  }
+
+  const deepestAllowedRoot = (target, allowedRoots, preferredRoot = null) => {
+    const byDepth = [...allowedRoots].sort((a, b) => b.length - a.length)
+    const matched = byDepth.find(root => withinRoot(target, root))
+    if (matched) return matched
+    if (preferredRoot && withinRoot(target, preferredRoot)) return preferredRoot
+    return null
+  }
+
+  // Opens a canonical regular file once and proves post-open from the open kernel
+  // descriptor itself (`readlink(/proc/self/fd/N)` + `statfs` on Linux, `fcntl(F_GETPATH)`
+  // on macOS, `_get_osfhandle` + `GetFileType(FILE_TYPE_DISK)` + `GetFinalPathNameByHandleW`
+  // on Windows) that the handle binds to the authorized, non-protected, non-private,
+  // non-pseudo-fs object. Fails closed when descriptor location cannot be proven for
+  // outside-workspace access (closes multi-phase parent-dir swap TOCTOU; same-UID hard-link
+  // aliases remain outside DS Bot's same-UID privacy model).
+  const openVerifiedFile = async (targetPath, { anchorRoots = [], outsideWorkspace = false, self, base, preOpened = null } = {}) => {
+    const plat = typeof hooks.platform === 'string' ? hooks.platform : process.platform
+    const readlinkFn = typeof hooks.readlink === 'function' ? hooks.readlink : readlink
+    const statfsFn = typeof hooks.statfs === 'function' ? hooks.statfs : statfs
+    let handle = null
+    let preResolvedFdPath = null
+    if (preOpened?.handle) {
+      handle = preOpened.handle
+      preResolvedFdPath = preOpened.fdPath ?? null
+    } else {
+      if (typeof hooks.beforeOpen === 'function') await hooks.beforeOpen(targetPath)
+      if (plat === 'win32') {
+        // On Windows, open strictly segment-by-segment via NtOpenFile(RootDirectory,
+        // OBJ_DONT_REPARSE | FILE_OPEN_REPARSE_POINT); fail closed if unavailable.
+        const winOpener = resolveWinNoReparseOpener()
+        if (!winOpener) throw refused('File cannot be verified safely')
+        const res = await winOpener(targetPath, anchorRoots, { allowDir: false })
+        handle = res.handle
+        preResolvedFdPath = res.fdPath ?? null
+      } else {
+        const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
+        try {
+          handle = await open(targetPath, openFlags)
+        } catch (error) {
+          if (error?.code === 'ELOOP') throw refused('Path is outside the active workspace')
+          if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') throw notFound('File or folder not found')
+          throw error
+        }
+      }
+    }
+    try {
+      if (typeof hooks.afterOpen === 'function') await hooks.afterOpen(targetPath, handle)
+      const own = await handle.stat({ bigint: true })
+      if (!own.isFile()) throw invalid('Path is not a file')
+      if (own.ino === 0n) throw refused('File cannot be verified safely')
+
+      let fdObjectPath = preResolvedFdPath
+      if (typeof hooks.resolveFdPath === 'function') {
+        fdObjectPath = await hooks.resolveFdPath(handle, plat)
+      } else if (fdObjectPath === null && plat === 'linux') {
+        const fdProcPath = `/proc/self/fd/${handle.fd}`
+        try {
+          fdObjectPath = await readlinkFn(fdProcPath)
+        } catch {
+          fdObjectPath = null
+        }
+        if (fdObjectPath !== null) {
+          if (fdObjectPath.endsWith(' (deleted)')) throw refused('File changed while opening')
+          try {
+            const fsInfo = await statfsFn(fdProcPath)
+            if (fsInfo && LINUX_PSEUDO_FS_MAGICS.has(Number(fsInfo.type))) {
+              throw refused('Path is inside protected data')
+            }
+          } catch (err) {
+            if (err?.code === 'bot/refused') throw err
+          }
+        }
+      } else if (fdObjectPath === null && (plat === 'darwin' || plat === 'win32')) {
+        fdObjectPath = nativeFdPathOf(handle.fd, plat)
+      }
+
+      if (fdObjectPath !== null) {
+        if (fdObjectPath === '' || isWindowsDeviceNamespace(fdObjectPath, plat)) {
+          throw refused('Path is outside the active workspace')
+        }
+        if (isUncPath(fdObjectPath, plat) && !withinAllowedRoots(fdObjectPath, anchorRoots)) {
+          throw refused('Path is outside the active workspace')
+        }
+        if (isPseudoFilesystemPath(fdObjectPath, plat)) {
+          throw refused('Path is inside protected data')
+        }
+        const fdReal = plat === 'win32'
+          ? fdObjectPath
+          : await (rt.realBeyond ? rt.realBeyond(fdObjectPath) : rt.real(fdObjectPath)).catch(() => fdObjectPath)
+        if (isPseudoFilesystemPath(fdReal, plat)) throw refused('Path is inside protected data')
+        if (await isProtectedData(fdObjectPath) || await isProtectedData(fdReal) || await isPrivateOwned([fdObjectPath, fdReal], { self, base, lexical: plat === 'win32' })) {
+          throw refused('Path is inside protected data')
+        }
+        if (outsideWorkspace) {
+          if (!sameRootPath(fdReal, targetPath) && !sameRootPath(fdObjectPath, targetPath)) {
+            throw refused('File changed while opening')
+          }
+        } else if (!withinAllowedRoots(fdReal, anchorRoots)) {
+          throw refused('Path is outside the active workspace')
+        }
+        if (plat === 'linux') {
+          try {
+            const fsInfo = await statfsFn(fdReal)
+            if (fsInfo && LINUX_PSEUDO_FS_MAGICS.has(Number(fsInfo.type))) {
+              throw refused('Path is inside protected data')
+            }
+          } catch (err) {
+            if (err?.code === 'bot/refused') throw err
+          }
+        }
+      } else {
+        // Fail closed for outside-workspace reads whenever the kernel cannot directly
+        // prove the open descriptor's location (avoids multi-phase realpath/lstat races).
+        if (outsideWorkspace) throw refused('File cannot be verified safely')
+        let folded
+        try {
+          folded = await realpath(targetPath)
+        } catch {
+          throw refused('File changed while opening')
+        }
+        if (isPseudoFilesystemPath(folded, plat) || await isProtectedData(folded) || await isPrivateOwned([folded], { self, base })) {
+          throw refused('Path is inside protected data')
+        }
+        if (!withinAllowedRoots(folded, anchorRoots)) {
+          throw refused('Path is outside the active workspace')
+        }
+        let probe
+        try {
+          probe = await lstat(folded, { bigint: true })
+        } catch {
+          throw refused('File changed while opening')
+        }
+        if (!probe.isFile() || probe.ino === 0n || probe.dev !== own.dev || probe.ino !== own.ino) {
+          throw refused('File changed while opening')
+        }
+      }
+      return {
+        handle,
+        size: Number(own.size),
+        mtimeMs: Math.round(Number(own.mtimeMs)),
+      }
+    } catch (error) {
+      await handle.close().catch(() => {})
+      throw error
+    }
+  }
+
+  // Guard outside-workspace OS reveal before handing a path to Finder/Explorer/xdg-open:
+  // refuse protected/private/pseudo ancestors, symlink-swapped parents, and non-sticky
+  // world-writable directories, and verify regular-file targets through `openVerifiedFile`.
+  const assertSafeOutsideReveal = async (target, isDirectory, { self, base, preOpened = null } = {}) => {
+    const plat = typeof hooks.platform === 'string' ? hooks.platform : process.platform
+    const parent = dirname(target)
+    if (
+      isPseudoFilesystemPath(target, plat)
+      || isPseudoFilesystemPath(parent, plat)
+      || await isProtectedData(target)
+      || await isProtectedData(parent)
+      || await isPrivateOwned([target, parent], { self, base, lexical: plat === 'win32' })
+    ) {
+      throw refused('Path is inside protected data')
+    }
+    if (process.platform !== 'win32' && !preOpened) {
+      let cur = target
+      for (;;) {
+        let st
+        try {
+          st = await lstat(cur)
+        } catch {
+          throw refused('File changed while opening')
+        }
+        if (st.isSymbolicLink()) throw refused('File changed while opening')
+        if (st.isDirectory() && (st.mode & 0o002) !== 0 && (st.mode & 0o1000) === 0) {
+          throw refused('Path cannot be safely revealed')
+        }
+        const next = dirname(cur)
+        if (next === cur) break
+        cur = next
+      }
+    }
+    if (!isDirectory && !preOpened) {
+      const verified = await openVerifiedFile(target, { outsideWorkspace: true, self, base })
+      await verified.handle.close().catch(() => {})
+    }
+  }
+
+  // Read-only / reveal target resolution aligned with DSH's `WorkspaceFiles.read`:
+  // relative paths and explicit-`root` requests stay strictly confined to `allowedRoots`,
+  // while unrooted explicit absolute paths (and `~/...`) may read or reveal regular files
+  // outside the workspace as long as they are not Windows device/UNC escapes, Linux
+  // pseudo-filesystems, Private Bot folders, or protected host data.
+  const resolveReadTarget = async (realRoot, inputPath = '', allowedRoots = [], { hasExplicitRoot = false, primaryError = null, self, allowOutside = false } = {}) => {
+    const plat = typeof hooks.platform === 'string' ? hooks.platform : process.platform
+    const raw = typeof inputPath === 'string' ? inputPath : ''
+    if (raw.includes('\0')) throw invalid('Invalid file path')
+    const expanded = expandReadPath(raw, hasExplicitRoot || !allowOutside)
+    if (isWindowsDeviceNamespace(expanded, plat)) throw refused('Path is outside the active workspace')
+    const absInput = isAbsolute(expanded)
+    const base = realRoot ?? undefined
+    const mustBeInWorkspace = !allowOutside || !absInput || hasExplicitRoot
+
+    if (plat === 'win32') {
+      // On Windows, resolve and open ALL read/reveal targets (both in-workspace and
+      // outside-workspace) purely handle-relative via `CreateFileW(root)` + `NtOpenFile`
+      // (`FILE_OPEN_REPARSE_POINT` + `FSCTL_GET_REPARSE_POINT` target validation), with
+      // ZERO absolute-path `lstat`/`realpath` calls and purely lexical privacy checks.
+      if (mustBeInWorkspace && realRoot === null) {
+        throw primaryError ?? notFound('Workspace folder does not exist')
+      }
+      const candidate = expanded === ''
+        ? realRoot
+        : (absInput ? resolve(expanded) : resolve(realRoot, expanded))
+      if (!absInput && !withinRoot(candidate, realRoot)) {
+        throw refused('Path is outside the active workspace')
+      }
+      if (isUncPath(expanded, 'win32') && !withinAllowedRoots(candidate, allowedRoots)) {
+        throw refused('Path is outside the active workspace')
+      }
+      if (await isProtectedData(candidate) || await isPrivateOwned([expanded, candidate], { self, base, lexical: true })) {
+        throw refused('Path is inside protected data')
+      }
+      const winOpener = resolveWinNoReparseOpener()
+      if (!winOpener) throw refused('File cannot be verified safely')
+      let preOpened
+      try {
+        preOpened = await winOpener(candidate, allowedRoots, { allowDir: true, followReparse: true })
+      } catch (error) {
+        if (error?.code === 'bot/not-found') {
+          // Verify whether the nearest existing ancestor (e.g. a Windows 8.3 short alias
+          // like `RUNNER~1`) resolves inside protected/private data or outside allowed roots.
+          let insideAllowed = withinAllowedRoots(candidate, allowedRoots)
+          let cur = dirname(candidate)
+          for (let hops = 0; hops < 64 && cur && cur !== dirname(cur); hops += 1) {
+            try {
+              const probe = await winOpener(cur, allowedRoots, { allowDir: true, followReparse: true })
+              const probePath = probe?.fdPath
+              await probe?.handle?.close?.().catch(() => {})
+              if (probePath) {
+                if (await isProtectedData(probePath) || await isPrivateOwned([probePath], { self, base, lexical: true })) {
+                  throw refused('Path is inside protected data')
+                }
+                if (withinAllowedRoots(probePath, allowedRoots)) insideAllowed = true
+              }
+              break
+            } catch (probeErr) {
+              if (probeErr?.code === 'bot/refused') throw probeErr
+              if (probeErr?.code !== 'bot/not-found') break
+              cur = dirname(cur)
+            }
+          }
+          if (mustBeInWorkspace && !insideAllowed) throw refused('Path is outside the active workspace')
+        }
+        throw error
+      }
+      try {
+        const realTarget = preOpened?.fdPath
+        if (!realTarget || isWindowsDeviceNamespace(realTarget, 'win32')) {
+          throw refused('Path is outside the active workspace')
+        }
+        if (isUncPath(realTarget, 'win32') && !withinAllowedRoots(realTarget, allowedRoots)) {
+          throw refused('Path is outside the active workspace')
+        }
+        if (await isProtectedData(realTarget) || await isPrivateOwned([expanded, realTarget], { self, base, lexical: true })) {
+          throw refused('Path is inside protected data')
+        }
+        const keepSelectedRoot = (hasExplicitRoot || !absInput) && realRoot !== null && withinRoot(realTarget, realRoot)
+        const targetRoot = keepSelectedRoot ? realRoot : deepestAllowedRoot(realTarget, allowedRoots, realRoot)
+        if (mustBeInWorkspace && targetRoot === null) {
+          throw refused('Path is outside the active workspace')
+        }
+        if (targetRoot !== null) {
+          return { target: realTarget, targetRoot, outsideWorkspace: false, preOpened }
+        }
+        return { target: realTarget, targetRoot: null, outsideWorkspace: true, preOpened }
+      } catch (error) {
+        await preOpened?.handle?.close?.().catch(() => {})
+        throw error
+      }
+    }
+
+    if (mustBeInWorkspace) {
+      if (realRoot === null) throw primaryError ?? notFound('Workspace folder does not exist')
+      const target = await resolveSafeTarget(realRoot, expanded, allowedRoots)
+      if (await isPrivateOwned([expanded, target], { self, base })) {
+        throw refused('Path is inside protected data')
+      }
+      const keepSelectedRoot = (hasExplicitRoot || !absInput) && withinRoot(target, realRoot)
+      const targetRoot = keepSelectedRoot ? realRoot : (deepestAllowedRoot(target, allowedRoots, realRoot) ?? realRoot)
+      return { target, targetRoot, outsideWorkspace: false, preOpened: null }
+    }
+    const candidate = resolve(expanded)
+    if (isPseudoFilesystemPath(expanded, plat) || isPseudoFilesystemPath(candidate, plat)) {
+      throw refused('Path is inside protected data')
+    }
+    if (await isProtectedData(candidate) || await isPrivateOwned([expanded, candidate], { self, base })) {
+      throw refused('Path is inside protected data')
+    }
+    let realTarget
+    try {
+      realTarget = await realpath(candidate)
+    } catch {
+      const beyond = await (rt.realBeyond ? rt.realBeyond(candidate) : rt.real(candidate))
+      if (isPseudoFilesystemPath(beyond, plat) || await isProtectedData(beyond) || await isPrivateOwned([beyond], { self, base })) {
+        throw refused('Path is inside protected data')
+      }
+      throw notFound('File or folder not found')
+    }
+    if (isPseudoFilesystemPath(realTarget, plat) || await isProtectedData(realTarget) || await isPrivateOwned([realTarget], { self, base })) {
+      throw refused('Path is inside protected data')
+    }
+    const targetRoot = deepestAllowedRoot(realTarget, allowedRoots, realRoot)
+    if (targetRoot !== null) {
+      return { target: realTarget, targetRoot, outsideWorkspace: false, preOpened: null }
+    }
+    return { target: realTarget, targetRoot: null, outsideWorkspace: true, preOpened: null }
   }
 
   // One listing row for a folder entry, or undefined when the entry is gone, escapes all
@@ -1112,9 +2316,22 @@ export function install(rt) {
       })
     }
 
+    const isWatchedPathProtected = (rootWatch, rel) => {
+      const scope = rootWatch.protectedScope
+      if (!rel || !scope) return false
+      const abs = resolve(rootWatch.root, rel)
+      if (scope.appShellRoots.some(dir => withinRoot(abs, dir))) return true
+      for (const entry of scope.dataRoots) {
+        if (!withinRoot(abs, entry.dir)) continue
+        if (entry.exemptWorkspace && withinRoot(abs, entry.exemptWorkspace)) continue
+        return true
+      }
+      return false
+    }
+
     const queueChange = (rootWatch, rel) => {
       if (rootWatch.closed || disposed) return
-      if (rel && isIgnoredWatchRel(rel)) return
+      if (rel && (isIgnoredWatchRel(rel) || isWatchedPathProtected(rootWatch, rel))) return
       if (rel) {
         if (rootWatch.dirtyPaths.size < MAX_WATCH_PATHS_PER_EVENT) rootWatch.dirtyPaths.add(rel)
         else rootWatch.overflow = true
@@ -1149,6 +2366,7 @@ export function install(rt) {
       const visibleNames = []
       for (const entry of entries) {
         if (DEFAULT_IGNORED_NAMES.has(entry.name)) continue
+        if (isWatchedPathProtected(rootWatch, toPosixRel(rootWatch.root, join(dirAbs, entry.name)))) continue
         visibleNames.push(entry.name)
       }
       visibleNames.sort()
@@ -1289,6 +2507,8 @@ export function install(rt) {
       }
     }
 
+    const protectedScope = await collectProtectedWatchScope()
+    if (disposed) throw refused('Host is shutting down')
     const rootKey = rootKeyOf(realRoot)
 
     // Reuse or replace an existing watch session id.
@@ -1296,6 +2516,7 @@ export function install(rt) {
     if (existingSession && existingSession.rootKey === rootKey && !existingSession.closed) {
       const rootWatch = rootWatches.get(rootKey)
       if (rootWatch && !rootWatch.closed) {
+        rootWatch.protectedScope = protectedScope
         existingSession.dirs = new Set(extraDirs)
         existingSession.lastActiveAt = Date.now()
         if (rootWatch.mode === 'dirs') {
@@ -1339,6 +2560,7 @@ export function install(rt) {
       rootWatch = {
         key: rootKey,
         root: realRoot,
+        protectedScope,
         mode: 'dirs',
         watchers: new Map(),
         pollTimer: null,
@@ -1352,6 +2574,8 @@ export function install(rt) {
         closed: false,
       }
       rootWatches.set(rootKey, rootWatch)
+    } else {
+      rootWatch.protectedScope = protectedScope
     }
 
     const id = requestedId ?? `watch-${randomUUID().slice(0, 8)}`
@@ -1448,13 +2672,15 @@ export function install(rt) {
     }
   }
 
-  const mintMediaToken = ({ target, root, sessionId, botId, mime, kind, name, size, mtimeMs }) => {
+  const mintMediaToken = ({ target, root, outsideWorkspace = false, self, sessionId, botId, mime, kind, name, size, mtimeMs }) => {
     const now = Date.now()
     pruneExpiredMediaTokens(now)
     for (const [existingToken, entry] of mediaTokens.entries()) {
       if (
         entry.target === target
         && entry.root === root
+        && entry.outsideWorkspace === outsideWorkspace
+        && entry.self === self
         && entry.sessionId === sessionId
         && entry.botId === botId
         && entry.mime === mime
@@ -1476,6 +2702,8 @@ export function install(rt) {
     mediaTokens.set(token, {
       target,
       root,
+      outsideWorkspace,
+      self,
       sessionId,
       botId,
       mime,
@@ -1512,46 +2740,50 @@ export function install(rt) {
     if (request?.signal?.aborted) {
       return new Response(null, { status: 499, headers: { 'cache-control': 'no-store' } })
     }
-    let currentRoots
-    try {
-      currentRoots = await resolveWorkspaceRoots(entry.sessionId, { allowMissingPrimary: true, botId: entry.botId })
-    } catch {
-      mediaTokens.delete(token)
-      return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
-    }
-    if (disposed) {
-      return new Response('Host is shutting down', { status: 503, headers: { 'cache-control': 'no-store' } })
-    }
-    if (!currentRoots.some(r => sameRootPath(r.path, entry.root))) {
-      mediaTokens.delete(token)
-      return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
-    }
-    let realTarget
-    try {
-      realTarget = await realpath(entry.target)
-    } catch {
-      mediaTokens.delete(token)
-      return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } })
-    }
-    if (disposed) {
-      return new Response('Host is shutting down', { status: 503, headers: { 'cache-control': 'no-store' } })
-    }
-    if (!withinRoot(realTarget, entry.root) || await isProtectedData(realTarget)) {
-      mediaTokens.delete(token)
-      return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
+    const isOutside = entry.outsideWorkspace === true
+    if (isOutside) {
+      const requestHost = request?.headers?.get?.('host') ?? undefined
+      if (!canAccessOutsideWorkspace({ requestOrigin: request?.url, requestHost })) {
+        mediaTokens.delete(token)
+        return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
+      }
+      try {
+        await rt.load()
+      } catch {
+        mediaTokens.delete(token)
+        return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
+      }
+      if (disposed) {
+        return new Response('Host is shutting down', { status: 503, headers: { 'cache-control': 'no-store' } })
+      }
+    } else {
+      let currentRoots
+      try {
+        currentRoots = await resolveWorkspaceRoots(entry.sessionId, { allowMissingPrimary: true, botId: entry.botId })
+      } catch {
+        mediaTokens.delete(token)
+        return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
+      }
+      if (disposed) {
+        return new Response('Host is shutting down', { status: 503, headers: { 'cache-control': 'no-store' } })
+      }
+      if (!currentRoots.some(r => sameRootPath(r.path, entry.root))) {
+        mediaTokens.delete(token)
+        return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
+      }
     }
     let fh = null
     try {
-      const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
-      fh = await open(realTarget, openFlags)
-      const info = await fh.stat()
+      const opened = await openVerifiedFile(entry.target, {
+        anchorRoots: isOutside ? [] : [entry.root],
+        outsideWorkspace: isOutside,
+        self: entry.self,
+        base: isOutside ? undefined : entry.root,
+      })
+      fh = opened.handle
       if (disposed) {
         await fh.close().catch(() => {})
         return new Response('Host is shutting down', { status: 503, headers: { 'cache-control': 'no-store' } })
-      }
-      if (!info.isFile()) {
-        await fh.close().catch(() => {})
-        return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } })
       }
       if (request?.signal?.aborted) {
         await fh.close().catch(() => {})
@@ -1564,7 +2796,7 @@ export function install(rt) {
         mediaTokens.set(token, entry)
       }
 
-      const size = info.size
+      const size = opened.size
       const baseHeaders = {
         'content-type': entry.mime,
         'content-disposition': buildInlineContentDisposition(entry.name),
@@ -1610,13 +2842,18 @@ export function install(rt) {
       const body = createFileBodyStream(fh, { start: 0, end: size - 1 }, request?.signal)
       fh = null
       return new Response(body, { status: 200, headers })
-    } catch {
+    } catch (error) {
       if (fh !== null) await fh.close().catch(() => {})
+      if (error?.code === 'bot/refused') {
+        mediaTokens.delete(token)
+        return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
+      }
+      mediaTokens.delete(token)
       return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } })
     }
   }
 
-  async function workspaceEndpoint(name, body = {}, signal) {
+  async function workspaceEndpoint(name, body = {}, signal, meta = {}) {
     if (name === 'changes') return changesDetail(body, signal)
     if (name === 'unwatch') return unwatchWorkspace(body)
     if (name === 'search' && body.cancel === true) return searcher.cancel(body.searchId)
@@ -1624,8 +2861,18 @@ export function install(rt) {
     const botIdHint = typeof body.botId === 'string' ? body.botId.trim() : ''
     const requestedRoot = typeof body.root === 'string' ? body.root.trim() : ''
     const targetHint = (name === 'read' || name === 'open') && typeof body.path === 'string' ? body.path : ''
+    const hasExpectedRoot = typeof body.expectedRoot === 'string' && body.expectedRoot !== ''
+    const hasExplicitRoot = requestedRoot !== '' || hasExpectedRoot
+    const allowOutside = canAccessOutsideWorkspace(meta)
+    const allowMissingPrimaryOutside = allowOutside
+      && (name === 'read' || (name === 'open' && body.action !== 'open'))
+      && !hasExplicitRoot
+      && targetHint !== ''
+      && !targetHint.includes('\0')
+      && isAbsolute(expandReadPath(targetHint, false))
     let realRoot
     let roots
+    let primaryError = null
     try {
       ({ root: realRoot, roots } = await resolveSelectedRoot(sessionId, requestedRoot, targetHint, botIdHint))
     } catch (error) {
@@ -1635,17 +2882,24 @@ export function install(rt) {
         const extraRoots = Array.isArray(error.extraRoots) ? error.extraRoots : []
         return { root: fallback, rootName: fallbackName, roots: [{ path: fallback, name: fallbackName, primary: true }, ...extraRoots], path: '', entries: [], truncated: false, missing: true }
       }
-      throw error
+      if (allowMissingPrimaryOutside && error?.code === 'bot/not-found') {
+        realRoot = null
+        roots = Array.isArray(error.extraRoots) ? error.extraRoots : []
+        primaryError = error
+      } else {
+        throw error
+      }
     }
 
-    if (typeof body.expectedRoot === 'string' && body.expectedRoot !== '') {
-      const expected = await rt.real(body.expectedRoot)
-      if (!sameRootPath(expected, realRoot)) {
+    if (hasExpectedRoot) {
+      const matchedExpected = realRoot ? await matchAuthorizedRoot(body.expectedRoot, [{ path: realRoot }]) : null
+      if (!matchedExpected) {
         throw Object.assign(new Error('Workspace folder changed'), { code: 'bot/stale' })
       }
     }
 
     const allowedRoots = roots.map(entry => entry.path)
+    const verifiedSelf = verifiedSelfFor(sessionId)
 
     if (name === 'list') {
       const dirPath = await resolveSafeTarget(realRoot, body.path ?? '', [realRoot])
@@ -1713,159 +2967,236 @@ export function install(rt) {
         throw invalid(`Unsupported workspace open action: ${String(body.action)}`)
       }
       const action = body.action === 'open' ? 'open' : 'reveal'
-      const target = await resolveSafeTarget(realRoot, body.path ?? '', allowedRoots)
-      const targetRoot = withinRoot(target, realRoot)
-        ? realRoot
-        : (allowedRoots.find(r => withinRoot(target, r)) ?? realRoot)
-      const info = await stat(target)
-      const isDirectory = info.isDirectory()
-      if (!isDirectory && !info.isFile()) throw invalid('Path is neither a file nor a folder')
-      if (typeof rt.openWorkspacePath === 'function') {
-        await rt.openWorkspacePath({ target, root: targetRoot, action, isDirectory })
+      let target
+      let targetRoot
+      let outsideWorkspace = false
+      let preOpened = null
+      if (action === 'reveal') {
+        ({ target, targetRoot, outsideWorkspace, preOpened } = await resolveReadTarget(
+          realRoot,
+          body.path ?? '',
+          allowedRoots,
+          { hasExplicitRoot, primaryError, self: verifiedSelf, allowOutside },
+        ))
       } else {
-        await openOsPath(target, action, isDirectory)
+        target = await resolveSafeTarget(realRoot, body.path ?? '', allowedRoots)
+        if (await isPrivateOwned([body.path ?? '', target], { self: verifiedSelf, base: realRoot ?? undefined })) {
+          throw refused('Path is inside protected data')
+        }
+        targetRoot = deepestAllowedRoot(target, allowedRoots, realRoot) ?? realRoot
       }
-      return { ok: true, action, path: toPosixRel(targetRoot, target) }
+      let isDirectory
+      try {
+        if (preOpened) {
+          isDirectory = preOpened.isDirectory === true
+        } else {
+          const info = await lstat(target)
+          isDirectory = info.isDirectory()
+          if (!isDirectory && !info.isFile()) throw invalid('Path is neither a file nor a folder')
+        }
+        if (outsideWorkspace) {
+          await assertSafeOutsideReveal(target, isDirectory, { self: verifiedSelf, base: realRoot ?? undefined, preOpened })
+        }
+      } finally {
+        await preOpened?.handle?.close?.().catch(() => {})
+      }
+      if (typeof rt.openWorkspacePath === 'function') {
+        await rt.openWorkspacePath({ target, root: targetRoot, action, isDirectory, strictReveal: outsideWorkspace })
+      } else {
+        await openOsPath(target, action, isDirectory, { strictReveal: outsideWorkspace })
+      }
+      return {
+        ok: true,
+        action,
+        path: outsideWorkspace ? target : toPosixRel(targetRoot, target),
+        ...(outsideWorkspace ? { outsideWorkspace: true } : {}),
+      }
     }
 
     if (name === 'read') {
       if (typeof body.path !== 'string' || body.path === '') throw invalid('A file path is required')
-      const target = await resolveSafeTarget(realRoot, body.path, allowedRoots)
-      const targetRoot = withinRoot(target, realRoot)
-        ? realRoot
-        : (allowedRoots.find(r => withinRoot(target, r)) ?? realRoot)
-      const info = await stat(target)
-      const fileName = basename(target) || basename(targetRoot) || targetRoot
-      const relPath = toPosixRel(targetRoot, target)
-      const withRoot = payload => ({ ...payload, root: targetRoot })
-      if (info.isDirectory()) return withRoot({ kind: 'dir', name: fileName, path: relPath })
-      if (!info.isFile()) throw invalid('Path is not a file')
+      const { target, targetRoot, outsideWorkspace, preOpened } = await resolveReadTarget(
+        realRoot,
+        body.path,
+        allowedRoots,
+        { hasExplicitRoot, primaryError, self: verifiedSelf, allowOutside },
+      )
+      const fileName = basename(target) || (targetRoot ? basename(targetRoot) || targetRoot : target)
+      const relPath = outsideWorkspace ? target : toPosixRel(targetRoot, target)
+      const withRoot = payload => (outsideWorkspace
+        ? { ...payload, root: null, outsideWorkspace: true }
+        : { ...payload, root: targetRoot })
+      if (preOpened) {
+        if (preOpened.isDirectory) {
+          await preOpened.handle?.close?.().catch(() => {})
+          return withRoot({ kind: 'dir', name: fileName, path: relPath })
+        }
+      } else {
+        const targetInfo = await lstat(target)
+        if (targetInfo.isDirectory()) {
+          const dirReal = await realpath(target).catch(() => null)
+          if (
+            dirReal === null
+            || !sameRootPath(dirReal, target)
+            || isPseudoFilesystemPath(dirReal)
+            || await isProtectedData(dirReal)
+            || await isPrivateOwned([dirReal], { self: verifiedSelf, base: realRoot ?? undefined })
+          ) {
+            throw refused('Path is inside protected data')
+          }
+          return withRoot({ kind: 'dir', name: fileName, path: relPath })
+        }
+        if (!targetInfo.isFile()) throw invalid('Path is not a file')
+      }
       const ext = extname(fileName).toLowerCase()
 
-      if (ext === '.pdf') {
-        if (info.size > MAX_BINARY_BYTES) {
-          return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: info.size, maxBytes: MAX_BINARY_BYTES })
+      const opened = await openVerifiedFile(target, {
+        anchorRoots: allowedRoots,
+        outsideWorkspace,
+        self: verifiedSelf,
+        base: realRoot ?? undefined,
+        preOpened,
+      })
+      try {
+        const fileSize = opened.size
+        if (ext === '.pdf') {
+          if (fileSize > MAX_BINARY_BYTES) {
+            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_BINARY_BYTES })
+          }
+          const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_BINARY_BYTES)
+          if (truncated) return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_BINARY_BYTES })
+          return withRoot({ kind: 'pdf', name: fileName, path: relPath, size: bytes.length, mime: 'application/pdf', base64: bytes.toString('base64') })
         }
-        const { bytes, truncated } = await readBoundedBytes(target, MAX_BINARY_BYTES)
-        if (truncated) return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: info.size, maxBytes: MAX_BINARY_BYTES })
-        return withRoot({ kind: 'pdf', name: fileName, path: relPath, size: bytes.length, mime: 'application/pdf', base64: bytes.toString('base64') })
-      }
 
-      if (IMAGE_MIMES.has(ext) && ext !== '.svg') {
-        if (info.size > MAX_BINARY_BYTES) {
-          return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: info.size, maxBytes: MAX_BINARY_BYTES })
+        if (IMAGE_MIMES.has(ext) && ext !== '.svg') {
+          if (fileSize > MAX_BINARY_BYTES) {
+            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_BINARY_BYTES })
+          }
+          const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_BINARY_BYTES)
+          if (truncated) return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_BINARY_BYTES })
+          return withRoot({ kind: 'image', name: fileName, path: relPath, size: bytes.length, mime: IMAGE_MIMES.get(ext), base64: bytes.toString('base64') })
         }
-        const { bytes, truncated } = await readBoundedBytes(target, MAX_BINARY_BYTES)
-        if (truncated) return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: info.size, maxBytes: MAX_BINARY_BYTES })
-        return withRoot({ kind: 'image', name: fileName, path: relPath, size: bytes.length, mime: IMAGE_MIMES.get(ext), base64: bytes.toString('base64') })
-      }
 
-      if (VIDEO_MIMES.has(ext) || AUDIO_MIMES.has(ext)) {
-        const isVideo = VIDEO_MIMES.has(ext)
-        const mime = isVideo ? VIDEO_MIMES.get(ext) : AUDIO_MIMES.get(ext)
-        const kind = isVideo ? 'video' : 'audio'
-        const mtimeMs = Math.round(info.mtimeMs)
-        const token = mintMediaToken({ target, root: targetRoot, sessionId, botId: botIdHint, mime, kind, name: fileName, size: info.size, mtimeMs })
-        return withRoot({
-          kind,
-          name: fileName,
-          path: relPath,
-          size: info.size,
-          mtimeMs,
-          mime,
-          ext,
-          mediaUrl: `api/bot/workspace-media?token=${encodeURIComponent(token)}`,
-        })
-      }
-
-      if (OFFICE_EXTS.has(ext)) {
-        if (info.size > MAX_OFFICE_INPUT_BYTES) {
-          return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: info.size, maxBytes: MAX_OFFICE_INPUT_BYTES })
+        if (VIDEO_MIMES.has(ext) || AUDIO_MIMES.has(ext)) {
+          const isVideo = VIDEO_MIMES.has(ext)
+          const mime = isVideo ? VIDEO_MIMES.get(ext) : AUDIO_MIMES.get(ext)
+          const kind = isVideo ? 'video' : 'audio'
+          const mtimeMs = opened.mtimeMs
+          const token = mintMediaToken({ target, root: targetRoot, outsideWorkspace, self: verifiedSelf, sessionId, botId: botIdHint, mime, kind, name: fileName, size: fileSize, mtimeMs })
+          return withRoot({
+            kind,
+            name: fileName,
+            path: relPath,
+            size: fileSize,
+            mtimeMs,
+            mime,
+            ext,
+            mediaUrl: `api/bot/workspace-media?token=${encodeURIComponent(token)}`,
+          })
         }
-        if (XLSX_EXTS.has(ext) && body.format !== 'pdf') {
-          try {
-            const { bytes, truncated } = await readBoundedBytes(target, MAX_OFFICE_INPUT_BYTES)
-            if (!truncated) {
+
+        if (OFFICE_EXTS.has(ext)) {
+          if (fileSize > MAX_OFFICE_INPUT_BYTES) {
+            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES })
+          }
+          let officeBytes = null
+          if (XLSX_EXTS.has(ext) && body.format !== 'pdf') {
+            try {
+              const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_OFFICE_INPUT_BYTES)
+              if (truncated) {
+                return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES })
+              }
+              officeBytes = bytes
               const parsed = await parseXlsxBuffer(bytes)
               return withRoot({
                 kind: 'spreadsheet',
                 ext,
                 name: fileName,
                 path: relPath,
-                size: info.size,
+                size: fileSize,
                 ...parsed,
               })
+            } catch {
+              // Fall through to LibreOffice PDF conversion for encrypted or non-standard workbooks.
             }
-          } catch {
-            // Fall through to LibreOffice PDF conversion for encrypted or non-standard workbooks.
+          }
+          try {
+            if (officeBytes === null) {
+              const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_OFFICE_INPUT_BYTES)
+              if (truncated) {
+                return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES })
+              }
+              officeBytes = bytes
+            }
+            const converted = typeof rt.convertOfficeToPdf === 'function'
+              ? await rt.convertOfficeToPdf(target, ext, signal, officeBytes)
+              : await convertOfficeToPdf(target, ext, signal, officeBytes)
+            if (converted.status === 'ok') {
+              return withRoot({
+                kind: 'pdf',
+                convertedFrom: ext,
+                name: fileName,
+                path: relPath,
+                size: fileSize,
+                mime: 'application/pdf',
+                base64: converted.bytes.toString('base64'),
+              })
+            }
+            if (converted.status === 'too-large') {
+              return withRoot({ kind: 'too-large', convertedFrom: ext, name: fileName, path: relPath, size: converted.size, maxBytes: converted.maxBytes })
+            }
+            const reason = converted.reason ?? classifyOfficeError(converted.error)
+            return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, ...(converted.error ? { error: converted.error } : {}) })
+          } catch (error) {
+            if (error?.code === 'bot/aborted') throw error
+            const reason = classifyOfficeError(error)
+            return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, error: error?.message ?? String(error) })
           }
         }
-        try {
-          const convertFn = typeof rt.convertOfficeToPdf === 'function' ? rt.convertOfficeToPdf : convertOfficeToPdf
-          const converted = await convertFn(target, ext, signal)
-          if (converted.status === 'ok') {
-            return withRoot({
-              kind: 'pdf',
-              convertedFrom: ext,
-              name: fileName,
-              path: relPath,
-              size: info.size,
-              mime: 'application/pdf',
-              base64: converted.bytes.toString('base64'),
-            })
-          }
-          if (converted.status === 'too-large') {
-            return withRoot({ kind: 'too-large', convertedFrom: ext, name: fileName, path: relPath, size: converted.size, maxBytes: converted.maxBytes })
-          }
-          const reason = converted.reason ?? classifyOfficeError(converted.error)
-          return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: info.size, reason, ...(converted.error ? { error: converted.error } : {}) })
-        } catch (error) {
-          if (error?.code === 'bot/aborted') throw error
-          const reason = classifyOfficeError(error)
-          return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: info.size, reason, error: error?.message ?? String(error) })
+
+        const rawOffset = body.offset === undefined ? 0 : Number(body.offset)
+        if (!Number.isSafeInteger(rawOffset) || rawOffset < 0) throw invalid('offset must be a non-negative integer')
+        const rawLimit = body.byteLimit === undefined ? MAX_TEXT_BYTES : Number(body.byteLimit)
+        if (!Number.isSafeInteger(rawLimit) || rawLimit < 1) throw invalid('byteLimit must be a positive integer')
+        const byteLimit = Math.min(rawLimit, MAX_TEXT_BYTES)
+
+        const { bytes: rawBytes, truncated: rawTruncated } = await readBoundedFromHandle(opened.handle, byteLimit, rawOffset)
+        if (rawOffset === 0 && hasNullByte(rawBytes)) {
+          return withRoot({ kind: 'binary', name: fileName, path: relPath, size: fileSize, ext })
         }
+        const bytes = rawTruncated ? trimIncompleteUtf8Tail(rawBytes) : rawBytes
+        const nextOffset = rawOffset + bytes.length
+        const hasMore = rawTruncated || nextOffset < fileSize
+        const truncated = hasMore
+        const paging = { offset: rawOffset, nextOffset, totalBytes: fileSize, hasMore }
+        const text = bytes.toString('utf8')
+        if (ext === '.svg') {
+          const base64 = rawOffset === 0 && fileSize <= MAX_BINARY_BYTES && !truncated ? bytes.toString('base64') : null
+          return withRoot({ kind: 'svg', name: fileName, path: relPath, size: fileSize, text, truncated, ...paging, base64, mime: 'image/svg+xml' })
+        }
+        if (MARKDOWN_EXTS.has(ext)) {
+          return withRoot({ kind: 'markdown', name: fileName, path: relPath, size: fileSize, text, truncated, ...paging })
+        }
+        if (HTML_EXTS.has(ext)) {
+          return withRoot({ kind: 'html', name: fileName, path: relPath, size: fileSize, text, truncated, ...paging })
+        }
+        if (TABLE_DELIMITERS.has(ext)) {
+          return withRoot({ kind: 'table', name: fileName, path: relPath, size: fileSize, delimiter: TABLE_DELIMITERS.get(ext), text, truncated, ...paging })
+        }
+        const language = CODE_LANGUAGES.get(ext) ?? (fileName.toLowerCase() === 'dockerfile' ? 'dockerfile' : fileName.toLowerCase() === 'makefile' ? 'makefile' : null)
+        return withRoot({
+          kind: language ? 'code' : 'text',
+          language: language ?? 'text',
+          name: fileName,
+          path: relPath,
+          size: fileSize,
+          text,
+          truncated,
+          ...paging,
+        })
+      } finally {
+        await opened.handle.close().catch(() => {})
       }
-
-      const rawOffset = body.offset === undefined ? 0 : Number(body.offset)
-      if (!Number.isSafeInteger(rawOffset) || rawOffset < 0) throw invalid('offset must be a non-negative integer')
-      const rawLimit = body.byteLimit === undefined ? MAX_TEXT_BYTES : Number(body.byteLimit)
-      if (!Number.isSafeInteger(rawLimit) || rawLimit < 1) throw invalid('byteLimit must be a positive integer')
-      const byteLimit = Math.min(rawLimit, MAX_TEXT_BYTES)
-
-      const { bytes: rawBytes, truncated: rawTruncated } = await readBoundedBytes(target, byteLimit, rawOffset)
-      if (rawOffset === 0 && hasNullByte(rawBytes)) {
-        return withRoot({ kind: 'binary', name: fileName, path: relPath, size: info.size, ext })
-      }
-      const bytes = rawTruncated ? trimIncompleteUtf8Tail(rawBytes) : rawBytes
-      const nextOffset = rawOffset + bytes.length
-      const hasMore = rawTruncated || nextOffset < info.size
-      const truncated = hasMore
-      const paging = { offset: rawOffset, nextOffset, totalBytes: info.size, hasMore }
-      const text = bytes.toString('utf8')
-      if (ext === '.svg') {
-        const base64 = rawOffset === 0 && info.size <= MAX_BINARY_BYTES && !truncated ? bytes.toString('base64') : null
-        return withRoot({ kind: 'svg', name: fileName, path: relPath, size: info.size, text, truncated, ...paging, base64, mime: 'image/svg+xml' })
-      }
-      if (MARKDOWN_EXTS.has(ext)) {
-        return withRoot({ kind: 'markdown', name: fileName, path: relPath, size: info.size, text, truncated, ...paging })
-      }
-      if (HTML_EXTS.has(ext)) {
-        return withRoot({ kind: 'html', name: fileName, path: relPath, size: info.size, text, truncated, ...paging })
-      }
-      if (TABLE_DELIMITERS.has(ext)) {
-        return withRoot({ kind: 'table', name: fileName, path: relPath, size: info.size, delimiter: TABLE_DELIMITERS.get(ext), text, truncated, ...paging })
-      }
-      const language = CODE_LANGUAGES.get(ext) ?? (fileName.toLowerCase() === 'dockerfile' ? 'dockerfile' : fileName.toLowerCase() === 'makefile' ? 'makefile' : null)
-      return withRoot({
-        kind: language ? 'code' : 'text',
-        language: language ?? 'text',
-        name: fileName,
-        path: relPath,
-        size: info.size,
-        text,
-        truncated,
-        ...paging,
-      })
     }
 
     throw notFound(`Unknown endpoint workspace-${name}`)
@@ -1888,8 +3219,7 @@ export function install(rt) {
       ({ root: realRoot, roots } = await resolveSelectedRoot(sessionId, requestedRoot, rawPath, botIdHint))
     } else if (typeof body.expectedRoot === 'string' && body.expectedRoot.trim() !== '') {
       roots = await resolveWorkspaceRoots(sessionId, { allowMissingPrimary: true, botId: botIdHint })
-      const expected = await rt.real(body.expectedRoot)
-      const matched = roots.find(entry => sameRootPath(entry.path, expected))
+      const matched = await matchAuthorizedRoot(body.expectedRoot, roots)
       if (!matched) {
         throw Object.assign(new Error('Workspace folder changed'), { code: 'bot/stale' })
       }
@@ -1898,19 +3228,26 @@ export function install(rt) {
       ({ root: realRoot, roots } = await resolveSelectedRoot(sessionId, '', rawPath, botIdHint))
     }
     if (typeof body.expectedRoot === 'string' && body.expectedRoot !== '') {
-      const expected = await rt.real(body.expectedRoot)
-      if (!sameRootPath(expected, realRoot)) {
+      const matchedExpected = await matchAuthorizedRoot(body.expectedRoot, [{ path: realRoot }])
+      if (!matchedExpected) {
         throw Object.assign(new Error('Workspace folder changed'), { code: 'bot/stale' })
       }
     }
     const allowedRoots = roots.map(entry => entry.path)
+    const verifiedSelf = verifiedSelfFor(sessionId)
     const target = await resolveSafeTarget(realRoot, rawPath, allowedRoots)
+    if (await isPrivateOwned([rawPath, target], { self: verifiedSelf, base: realRoot })) {
+      throw refused('Path is inside protected data')
+    }
     const info = await stat(target)
     const isDirectory = info.isDirectory()
     if (!isDirectory && !info.isFile()) throw invalid('Path is neither a file nor a folder')
     let dir
     if (typeof body.dirPath === 'string' && body.dirPath !== '') {
       const dirTarget = await resolveSafeTarget(realRoot, body.dirPath, allowedRoots)
+      if (await isPrivateOwned([body.dirPath, dirTarget], { self: verifiedSelf, base: realRoot })) {
+        throw refused('Path is inside protected data')
+      }
       const dirInfo = await stat(dirTarget)
       if (!dirInfo.isDirectory()) throw invalid('Directory path is not a folder')
       dir = dirTarget
