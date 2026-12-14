@@ -2309,7 +2309,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
         }
       }
-      this.noteFailedTurn(live, llmError, effectiveRoute, sessionId, options)
+      this.noteFailedTurn(live, llmError, effectiveRoute, sessionId, options, error)
       throw error
     } finally {
       releaseClaim()
@@ -2321,12 +2321,17 @@ export class LocalAgentAdapter extends LlmAdapter {
   // session id. Never the prompt, the request body or a credential (#3871). A turn the
   // user stopped is not a failure, and the retryable paths inside one stream() re-throw
   // the same error, so the marker keeps it to one line per real failure.
-  noteFailedTurn(live, error, route, sessionId, options) {
+  noteFailedTurn(live, error, route, sessionId, options, rawError) {
     if (options?.signal?.aborted === true) return
-    if (error === null || typeof error !== 'object' || error[FAILURE_LOGGED] === true) return
-    error[FAILURE_LOGGED] = true
+    if (error === null || typeof error !== 'object') return
+    if (error[FAILURE_LOGGED] === true || rawError?.[FAILURE_LOGGED] === true) return
     const code = typeof error.code === 'string' && error.code !== '' ? error.code : 'LOCAL_AGENT_ERROR'
     if (code === 'ABORTED' || code === 'LOCAL_AGENT_STOPPED') return
+    // A retried turn re-throws the original error while the log below describes the
+    // wrapper `toLlmError` built from it, so both carry the marker: a recursive
+    // `yield* this.stream(...)` retry that fails still writes exactly one line.
+    error[FAILURE_LOGGED] = true
+    if (rawError !== null && typeof rawError === 'object') rawError[FAILURE_LOGGED] = true
     const status = Number.isInteger(error.failure?.status) ? error.failure.status
       : Number.isInteger(error.status) ? error.status : undefined
     this.deps.rt?.warn?.('local-agents: turn failed on %s (%s): status %s, code %s, session %s',

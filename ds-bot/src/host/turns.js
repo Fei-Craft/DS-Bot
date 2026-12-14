@@ -3740,7 +3740,17 @@ export function install(rt) {
         if (!echoed && !retry) rt.dropRoomStepEcho?.(id)
         if (rt.groupOwners.has(id)) {
           const roomId = rt.groupOwners.get(id).roomId
-          void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
+          // A group admin's failed turn pauses its goal checks, and its next good turn
+          // ends the pause. Both are recorded before the settle below, so the settlement
+          // this turn triggers can never wake the admin into the same failure (#3871).
+          // A turn the user stopped proves nothing either way and changes neither.
+          const goalOwner = rt.groupOwners.get(id)
+          const goalRoom = rt.roomOf(roomId)
+          if (goalRoom !== undefined && goalOwner.botId === goalRoom.admin && reason?.kind !== 'aborted') {
+            if (failure !== undefined) rt.noteGoalTurnFailure?.(goalRoom.id, { by: goalOwner.botId, sessionId: id })
+            else rt.clearGoalTurnFailures?.(goalRoom.id)
+          }
+          void rt.goalSettled?.(goalRoom).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
           void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
         }
         break
