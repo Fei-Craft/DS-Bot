@@ -7406,7 +7406,7 @@ export function install(rt) {
     return { committed: true, stale: false }
   }
 
-  async function recoverGroupNewPart(roomId, { botIds } = {}) {
+  async function recoverGroupNewPart(roomId, { botIds, force = false } = {}) {
     await rt.load()
     if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
     const room = rt.roomOf(roomId)
@@ -7438,6 +7438,14 @@ export function install(rt) {
     }
     if (targets.length === 0) {
       throw Object.assign(new Error('This group has no members'), { code: 'bot/invalid' })
+    }
+    // Force is strictly single-target: never abort the whole group implicitly.
+    if (force && (!explicit || targets.length !== 1)) {
+      throw Object.assign(new Error('Force new-part requires exactly one target member'), { code: 'bot/invalid' })
+    }
+    // A forced rotation must never tear down an active group round or settlement.
+    if (force && rt.isRoomBusy?.(room.id) === true) {
+      throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
     }
 
     const targetNames = new Map(targets.map(id => [id, rt.botOf(id)?.name ?? id]))
@@ -7485,8 +7493,22 @@ export function install(rt) {
           continue
         }
         if (memberBusy(botId)) {
-          skipped.push({ botId, name: bot.name, reason: 'busy' })
-          continue
+          if (!force) {
+            skipped.push({ botId, name: bot.name, reason: 'busy' })
+            continue
+          }
+          // Force path: stop the member's own work first, then verify it is idle.
+          const stopped = await rt.stopMemberWork?.(room.id, botId).catch(() => false)
+          if (stopped !== true) {
+            skipped.push({ botId, name: bot.name, reason: 'stop-failed' })
+            continue
+          }
+          // Re-check after stopping: the member must now be idle, and the room
+          // must still be free of coordination barriers.
+          if (rt.isRoomBusy?.(room.id) === true || rt.isRoomMemberSelfActive?.(room.id, botId) === true) {
+            skipped.push({ botId, name: bot.name, reason: 'busy' })
+            continue
+          }
         }
         if (targetSid === undefined) {
           rt.ensureRoomLog?.(room)
@@ -7741,15 +7763,20 @@ export function install(rt) {
           continue
         }
         const hasQueuedInput = (agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0
-        if (!isAgentIdle(agent) || memberBusy(botId) || activeWorkSignals(agent).hasLiveActivity || hasQueuedInput) {
-          skipped.push({ botId, name: bot.name, reason: 'busy' })
+        const memberStillBusy = force
+          ? (!isAgentIdle(agent) || activeWorkSignals(agent).hasLiveActivity)
+          : (!isAgentIdle(agent) || memberBusy(botId) || activeWorkSignals(agent).hasLiveActivity || hasQueuedInput)
+        if (memberStillBusy) {
+          skipped.push({ botId, name: bot.name, reason: force ? 'stop-unconfirmed' : 'busy' })
           continue
         }
         const moved = await startSwitch(agent, { hard: true, idle: true, manualClean: true, bare: true, resume: false })
         if (moved !== true) {
           const reason = switches.has(targetSid)
             ? 'switching'
-            : (!isAgentIdle(agent) || memberBusy(botId) || activeWorkSignals(agent).hasLiveActivity)
+            : force
+              ? 'stop-unconfirmed'
+              : (!isAgentIdle(agent) || memberBusy(botId) || activeWorkSignals(agent).hasLiveActivity)
                 ? 'busy'
                 : 'failed'
           skipped.push({ botId, name: bot.name, reason })
@@ -7912,7 +7939,8 @@ export function partsRoutes(rt) {
             throw Object.assign(new Error('Unknown group member'), { code: 'bot/invalid' })
           }
         }
-        return rt.recoverGroupNewPart(roomId, botIds === undefined ? {} : { botIds })
+        const force = body?.force === true
+        return rt.recoverGroupNewPart(roomId, { ...(botIds === undefined ? {} : { botIds }), force })
       },
     },
   }

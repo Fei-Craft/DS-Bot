@@ -497,6 +497,23 @@ test('group-new-part checks group Session inbox, syncRename, cold-start ledger a
   assert.equal(coldRoom.cleanFloor.b1, 13, 'manual cleanFloor must survive fault retireGroupSession')
 })
 
+test('force new-part requires exactly one target and refuses when room is busy', async (t) => {
+  const host = openGroupHost(t)
+  // Force with no target or multiple targets is invalid.
+  const bareForce = await host.rt.channelCall('group-new-part', { roomId: 'r1', force: true })
+  assert.equal(bareForce.ok, false)
+  assert.match(bareForce.error?.message ?? '', /exactly one target/)
+  const multiForce = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b1', 'b2'], force: true })
+  assert.equal(multiForce.ok, false)
+  assert.match(multiForce.error?.message ?? '', /exactly one target/)
+  // Force while the room is coordinating is refused.
+  host.rt.roomProgress.set('round-1', { roomId: 'r1', slots: [], starting: true })
+  const roomBusyForce = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(roomBusyForce.ok, false)
+  assert.match(roomBusyForce.error?.message ?? '', /coordinating/)
+  host.rt.roomProgress.delete('round-1')
+})
+
 test('targeted single-member group-new-part reads only member activity; bare rotation keeps room-level barriers', async (t) => {
   // The semantic split is verified indirectly: bare rotations still skip every member
   // when the room Session has queued input, while the implementation routes explicit
