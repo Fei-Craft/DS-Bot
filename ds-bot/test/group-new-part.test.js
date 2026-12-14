@@ -530,6 +530,11 @@ test('targeted single-member group-new-part rotates while room-level barriers ar
     source: { kind: 'user' },
     content: [{ type: 'text', text: '@Writer please check' }],
   })
+  // The room Session is running too, not only queued: neither room-level state
+  // belongs to the targeted member.
+  host.agents.get('r1').status = 'running'
+  host.rt.live.set('r1', { turn: 1, since: Date.now() })
+  t.after(() => host.rt.live.delete('r1'))
   const targeted = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'] })
   host.rt.resolveAgent = origResolve
   assert.equal(targeted.ok, true)
@@ -728,6 +733,34 @@ test('force stops a member that is mid-turn without any room activity flags', as
   assert.equal(forced.value.switched.length, 1)
   assert.equal(forced.value.switched[0].botId, 'b2')
   assert.match(forced.value.switched[0].sessionId, /^fresh-/)
+})
+
+test('force stops a member carrying live jobs even when its room activity flags are clear', async (t) => {
+  const host = openGroupHost(t)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+  // A background job is live activity the member-level room check does not read:
+  // only the wider force trigger catches it before the fresh part is made.
+  const origJobs = host.rt.runningJobs
+  host.rt.runningJobs = id => (id === 'g-b2-1' ? ['job-1'] : [])
+  t.after(() => { host.rt.runningJobs = origJobs })
+  assert.equal(host.rt.isRoomMemberSelfActive('r1', 'b2'), false)
+
+  const origStop = host.rt.stopMemberWork
+  let stopCalls = 0
+  host.rt.stopMemberWork = async () => {
+    stopCalls += 1
+    host.rt.runningJobs = () => []
+    return true
+  }
+  t.after(() => { host.rt.stopMemberWork = origStop })
+
+  const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(forced.ok, true)
+  assert.equal(stopCalls, 1, 'live background work must be stopped before rotating')
+  assert.deepEqual(forced.value.skipped, [])
+  assert.equal(forced.value.switched.length, 1)
+  assert.equal(forced.value.switched[0].botId, 'b2')
 })
 
 test('force refuses when a room-level barrier appears while the member is stopping', async (t) => {
