@@ -1392,15 +1392,19 @@ test('session-attachments-lazy recovers on Retry without reloading window after 
     format: 'cjs',
     platform: 'browser',
     write: false,
-    external: ['react'],
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
     plugins: [{
       name: 'stub-dsh-primitives',
       setup(bundler) {
         bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives', namespace: 'stub' }))
-        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-          contents: 'export const writeClipboard = async () => true; export const MarkdownText = () => null;',
-          loader: 'js',
-        }))
+        bundler.onResolve({ filter: /deep-view-blueprint\.js$/ }, () => ({ path: 'dv', namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => {
+          if (args.path === 'dv') {
+            return { contents: 'export const BlueprintCard = ({ children }) => children ?? null;', loader: 'js' }
+          }
+          return { contents: 'export const writeClipboard = async () => true; export const MarkdownText = () => null;', loader: 'js' }
+        })
       },
     }],
   })
