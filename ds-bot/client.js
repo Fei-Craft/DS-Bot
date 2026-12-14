@@ -49400,6 +49400,10 @@ var SHELL_SIDEBAR = `:has(>[class*="_sidebarCol"],>.dshDesktopSidebarSurface ${D
 var SHELL_CENTER = ':is([class*="_centerCol"],.dshDesktopConversationSurface)';
 var COLLAPSED_SHELL = `${SHELL_FRAME}[data-sidebar-collapsed][data-rightbar-collapsed]`;
 var COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`;
+var DSH_RETURN_CSS = `
+:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
+[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
+`;
 var DSH_SHELL_CSS = `
 :root{--bt-left-inset:0px;--bt-chrome-top:var(--dsh-frame-chrome-top,0px);--bt-top-clearance:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:var(--dsh-windows-titlebar-height,0px);--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
 html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(--dsh-font-family-text);--bt-mono:var(--dsh-font-family-code,var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace))}
@@ -83018,9 +83022,6 @@ function BotReturn({ wide, useSurface, useRoster, actions }) {
 }
 var RETURN_CSS = `
 .bt-return{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-return-fill);color:inherit;font:inherit;font-size:14px;line-height:20px;cursor:pointer;transition:background-color .12s ease}
-/* DSH's footer slot is display:contents. Wrap its flex parent only while the wide return button is present. */
-:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
-[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
 .bt-return:hover{background:var(--bt-return-fill-hover)}
 .bt-return:active{transform:scale(.96)}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
@@ -124042,7 +124043,7 @@ ${rules.join("\n")}` : rules.join("\n");
     // its cell; it lists only the sends the user authored (#663).
     () => shadow("conversation.input.dock", { id: "queue", order: 20, priority: BOT_PRIORITY, inject: queueFace }, SessionQueueDock)
   ];
-  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS, "return"), "ds-bot: return styles");
+  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS + DSH_RETURN_CSS, "return"), "ds-bot: return styles");
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, "computer"), "ds-bot: computer styles");
   shadow("sidebar.footer.action", { id: "bot-return", order: -300, inject: face }, BotReturn);
   ctx.effect(() => {

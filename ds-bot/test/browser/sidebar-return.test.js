@@ -26,8 +26,9 @@ test('Back to DS Bot gets its own row only in the expanded Agent footer (#3920)'
         import { createElement as h, Fragment } from 'react'
         import { createRoot } from 'react-dom/client'
         import { BotReturn, RETURN_CSS } from './src/client/sidebar.js'
-        import { installCompiledStyles } from './src/client/style-install.js'
-        installCompiledStyles(RETURN_CSS, 'return')
+        import { DSH_RETURN_CSS } from './src/client/styles-dsh.js'
+        import { installCompiledStyles, RETURN_TOKENS } from './src/client/styles.js'
+        installCompiledStyles(RETURN_TOKENS + RETURN_CSS + DSH_RETURN_CSS, 'return')
         for (const footer of document.querySelectorAll('footer')) {
           const button = h(BotReturn, {
             wide: footer.id !== 'rail', useSurface: select => select({ mode: 'agent' }),
