@@ -3820,6 +3820,10 @@ export const JA = {
   "Title": "タイトル",
   "Owner": "担当",
   "Plugin": "プラグイン",
+  "Automatic model refresh": "モデル一覧の自動更新",
+  "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "プロバイダーのエンドポイントを定期的に確認し、新しいモデルを追加、変更されたモデルを更新します。Bot が使用するモデルは設定したままです。",
+  "This provider changed while you were editing.": "編集中にこのプロバイダーが変更されました。",
+  "Saving replaces the models that changed in the meantime with your list.": "保存すると、その間に変更されたモデルがあなたのリストで置き換えられます。",
 }
 
 export const HOST_ERRORS_JA = [

@@ -26,7 +26,7 @@ const { outputFiles } = await build({
 const OPEN = new Set([
   'ProviderPage', 'ProvidersPage', 'ProviderRow', 'AddChooser', 'ProviderEditor', 'Hero', 'Field', 'KeyField', 'SaveBar', 'Skeleton', 'Logo', 'SponsoredTag',
   'ModelsEditor', 'AddModel', 'DragList', 'ModelForm', 'IdField', 'CapacityField', 'ReasoningEditor', 'ModelPicker', 'Switch',
-  'RetryEditor', 'NumberField', 'Section',
+  'RetryEditor', 'NumberField', 'Section', 'SwitchRow', 'StatusAlert',
 ])
 const changed = (deps, prev) => deps === undefined || prev === undefined || deps.length !== prev.length || deps.some((dep, i) => !Object.is(dep, prev[i]))
 let instances = new Map()
@@ -189,7 +189,8 @@ const open = async (route, options = {}) => {
 }
 const mount = async (route, { detail: given, roster = teamRoster(), acts = {}, revision = ++serial } = {}) => {
   instances = new Map()
-  const detail = { ...(given ?? relayDetail()), revision }
+  // A function serves the provider as it reads at the moment of the call.
+  const detail = typeof given === 'function' ? given : { ...(given ?? relayDetail()), revision }
   const calls = { save: [], add: [], detail: [], discover: [], test: [], remove: [], opened: [], revision }
   const actions = {
     providers: async () => ({ available: true, providers: [], addable: [{ id: 'openrouter', name: 'OpenRouter' }], protocols: ['openai-completions'] }),
@@ -203,6 +204,7 @@ const mount = async (route, { detail: given, roster = teamRoster(), acts = {}, r
     refreshModels() {},
     ...acts,
   }
+  calls.actions = actions
   root = react.createElement(ProviderPage, { route, actions, roster })
   render()
   await settle()
@@ -1566,4 +1568,227 @@ test('configured presets preserve saved models on edit and ChatGPT Plan redirect
   await assert.rejects(() => planLeaf.props.apply(Promise.reject(new Error('refresh failed'))), /refresh failed/)
   render()
   assert.equal(byClass('bt-pv-savebar').length, 0)
+})
+
+// ---------------------------------------------------------------------------------------
+// The catalog can move under an open page: an automatic refresh, or a save elsewhere.
+
+const listSection = ({ title, action, children }) => react.createElement('section', { 'data-title': title }, action, children)
+const autoSwitch = () => all().find(node => node.type === 'button' && node.props.role === 'switch' && node.props['aria-label'] === 'Automatic model refresh')
+const withModels = (models) => ({
+  ...relayDetail().models,
+  user: models,
+  served: models.map(model => ({ id: model.id, ref: `relay/${model.id}`, name: model.name ?? model.id })),
+})
+const keyedRoster = (modelsKey) => ({ ...teamRoster(), modelsKey })
+const showProvider = (calls, modelsKey) => { root = react.createElement(ProviderPage, { route: 'provider:relay', actions: calls.actions, roster: keyedRoster(modelsKey) }); return render() }
+
+test('the list offers automatic model refresh, on unless the preference turned it off', async () => {
+  instances = new Map()
+  const prefs = []
+  const roster = { ...teamRoster(), modelsKey: 'k1' }
+  const actions = {
+    providers: async () => ({ available: true, addable: [], protocols: [], providers: [] }),
+    setPrefs: async (body) => { prefs.push(plain(body)); roster.prefs = { ...roster.prefs, ...body }; return {} },
+    openSettings() {},
+  }
+  const show = () => { root = react.createElement(ProvidersPage, { actions, roster, Section: listSection }); return render() }
+  show()
+  await settle()
+  assert.equal(autoSwitch().props['aria-checked'], true)
+  assert.equal(autoSwitch().props.disabled, false)
+  assert.match(textOf(byClass('bt-pv-auto')[0]), /Automatic model refresh.*the models your Bots run on stay as you set them/)
+  click(autoSwitch())
+  // The switch answers at once; the preference that comes back keeps it off.
+  assert.deepEqual(prefs, [{ autoRefreshModels: false }])
+  assert.equal(autoSwitch().props['aria-checked'], false)
+  await settle()
+  show()
+  assert.equal(autoSwitch().props['aria-checked'], false)
+  click(autoSwitch())
+  await settle()
+  show()
+  assert.deepEqual(prefs, [{ autoRefreshModels: false }, { autoRefreshModels: true }])
+  assert.equal(autoSwitch().props['aria-checked'], true)
+  roster.readOnly = true
+  show()
+  assert.equal(autoSwitch().props.disabled, true)
+})
+
+test('the list reads itself again when the catalog changes, and a failed read leaves it as it was', async () => {
+  instances = new Map()
+  let reads = 0
+  let failing = false
+  const actions = {
+    providers: async () => {
+      reads += 1
+      if (failing) throw new Error('the host went away')
+      const models = reads > 1 ? [{ id: 'a', ref: 'relay/a' }, { id: 'b', ref: 'relay/b' }] : [{ id: 'a', ref: 'relay/a' }]
+      return { available: true, addable: [], protocols: [], providers: [{ id: 'relay', name: 'Relay', custom: true, key: { configured: true, writable: true }, models }] }
+    },
+    setPrefs: async () => ({}),
+    openSettings() {},
+  }
+  const show = (modelsKey) => { root = react.createElement(ProvidersPage, { actions, roster: keyedRoster(modelsKey), Section: listSection }); return render() }
+  show('k1')
+  await settle()
+  assert.equal(reads, 1)
+  assert.match(textOf(byClass('bt-pv-row')[0]), /1 models/)
+  show('k1')
+  await settle()
+  assert.equal(reads, 1)
+  show('k2')
+  await settle()
+  assert.equal(reads, 2)
+  assert.match(textOf(byClass('bt-pv-row')[0]), /2 models/)
+  failing = true
+  show('k3')
+  await settle()
+  assert.equal(reads, 3)
+  assert.match(textOf(byClass('bt-pv-row')[0]), /2 models/)
+  assert.match(textOf(byClass('bt-error')[0]), /the host went away/)
+})
+
+test('an open provider follows a catalog change while nothing is being edited', async () => {
+  let current = relayDetail()
+  let revision = 200
+  const calls = await open('provider:relay', { roster: keyedRoster('k1'), detail: () => ({ ...structuredClone(current), revision }) })
+  assert.deepEqual(byClass('bt-pv-model-main').map(textOf), ['Aa', 'manual'])
+  current = relayDetail({ models: withModels([{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'c', name: 'C' }]) })
+  revision = 201
+  showProvider(calls, 'k2')
+  await settle()
+  assert.equal(calls.detail.length, 2)
+  assert.deepEqual(byClass('bt-pv-model-main').map(textOf), ['Aa', 'manual', 'Cc'])
+  assert.equal(byClass('bt-pv-savebar').length, 0)
+})
+
+test('a draft survives a catalog change; saving a model list over it takes a second look', async () => {
+  let current = relayDetail()
+  let revision = 300
+  const calls = await open('provider:relay', { roster: keyedRoster('k1'), detail: () => ({ ...structuredClone(current), revision }) })
+  click('Add')
+  type(input('Model id'), 'c')
+  click(all(byClass('bt-pv-add')[0]).find(node => node.type === 'button' && textOf(node) === 'Add'))
+  assert.match(saveBar(), /Unsaved changes/)
+  // The gateway added a model meanwhile.
+  current = relayDetail({ models: withModels([{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'd', name: 'D' }]) })
+  revision = 301
+  showProvider(calls, 'k2')
+  await settle()
+  assert.equal(calls.detail.length, 2)
+  assert.deepEqual(byClass('bt-pv-model-main').map(textOf), ['Aa', 'manual', 'c'])
+  assert.match(saveBar(), /This provider changed while you were editing/)
+  click('Save')
+  assert.equal(calls.save.length, 0)
+  assert.match(saveBar(), /Saving replaces the models that changed in the meantime with your list/)
+  click('Save anyway')
+  await settle()
+  assert.equal(calls.save[0].revision, 301)
+  assert.deepEqual(plain(calls.save[0].patch.models), [{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'c', reasoningEfforts: DEFAULT_EFFORTS }])
+  assert.match(saveBar(), /Saved/)
+})
+
+test('a catalog change that leaves this provider alone only moves its revision', async () => {
+  let revision = 500
+  const calls = await open('provider:relay', { roster: keyedRoster('k1'), detail: () => ({ ...relayDetail(), revision }) })
+  type(input('Endpoint'), 'https://typed.example')
+  revision = 501
+  showProvider(calls, 'k2')
+  await settle()
+  assert.equal(calls.detail.length, 2)
+  assert.match(saveBar(), /Unsaved changes/)
+  click('Save')
+  await settle()
+  assert.equal(calls.save[0].revision, 501)
+  assert.deepEqual(plain(calls.save[0].patch), { baseURL: 'https://typed.example' })
+})
+
+test('a read that answers after the user began editing keeps what they typed', async () => {
+  let reads = 0
+  let release
+  let current = relayDetail()
+  let revision = 400
+  const detail = () => {
+    reads += 1
+    if (reads === 2) {
+      // The gateway added a model; this read is still on its way back.
+      current = relayDetail({ models: withModels([{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'd', name: 'D' }]) })
+      revision = 401
+      return new Promise((resolve) => { release = () => resolve({ ...structuredClone(current), revision }) })
+    }
+    return { ...structuredClone(current), revision }
+  }
+  const calls = await open('provider:relay', { roster: keyedRoster('k1'), detail })
+  showProvider(calls, 'k2')
+  assert.equal(calls.detail.length, 2)
+  type(input('Endpoint'), 'https://typed.example')
+  release()
+  await settle()
+  assert.equal(input('Endpoint').props.value, 'https://typed.example')
+  assert.match(saveBar(), /This provider changed while you were editing/)
+  click('Save')
+  await settle()
+  assert.equal(calls.save[0].revision, 401)
+  assert.deepEqual(plain(calls.save[0].patch), { baseURL: 'https://typed.example' })
+})
+
+test('a read that answers after a save is dropped', async () => {
+  let reads = 0
+  let release
+  let current = relayDetail()
+  let revision = 700
+  const before = relayDetail()
+  const detail = () => {
+    reads += 1
+    // The second read is the provider as it was before the save.
+    if (reads === 2) return new Promise((resolve) => { release = () => resolve({ ...structuredClone(before), revision }) })
+    return { ...structuredClone(current), revision }
+  }
+  const calls = await open('provider:relay', { roster: keyedRoster('k1'), detail })
+  showProvider(calls, 'k2')
+  type(input('Endpoint'), 'https://new.example')
+  current = relayDetail({ baseURL: { value: 'https://new.example', placeholder: '' } })
+  revision = 701
+  click('Save')
+  await settle()
+  assert.equal(calls.save[0].revision, 700)
+  release()
+  await settle()
+  assert.equal(input('Endpoint').props.value, 'https://new.example')
+  assert.match(saveBar(), /Saved/)
+})
+
+test('a background read that fails leaves the open page as it was', async () => {
+  let reads = 0
+  const calls = await open('provider:relay', {
+    roster: keyedRoster('k1'),
+    detail: () => { reads += 1; if (reads === 2) throw new Error('the host went away'); return { ...relayDetail(), revision: 800 } },
+  })
+  type(input('Endpoint'), 'https://typed.example')
+  showProvider(calls, 'k2')
+  await settle()
+  assert.equal(input('Endpoint').props.value, 'https://typed.example')
+  assert.match(saveBar(), /Unsaved changes/)
+  assert.deepEqual(byClass('bt-pv-model-main').map(textOf), ['Aa', 'manual'])
+})
+
+test('Discard on a provider that changed reads it again instead of restoring the old one', async () => {
+  let current = relayDetail()
+  let revision = 600
+  const calls = await open('provider:relay', { roster: keyedRoster('k1'), detail: () => ({ ...structuredClone(current), revision }) })
+  type(input('Endpoint'), 'https://typed.example')
+  current = relayDetail({ models: withModels([{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'd', name: 'D' }]) })
+  revision = 601
+  showProvider(calls, 'k2')
+  await settle()
+  assert.match(saveBar(), /This provider changed while you were editing/)
+  click('Discard')
+  await settle()
+  assert.equal(calls.detail.length, 3)
+  assert.equal(input('Endpoint').props.value, 'https://relay.example/v1')
+  assert.deepEqual(byClass('bt-pv-model-main').map(textOf), ['Aa', 'manual', 'Dd'])
+  // The bar sinks away: nothing is left to save and the provider no longer counts as changed.
+  assert.equal(byClass('bt-pv-savebar')[0].props['data-leaving'], '')
+  assert.doesNotMatch(saveBar(), /This provider changed/)
 })

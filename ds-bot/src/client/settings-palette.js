@@ -81,6 +81,7 @@ export const SEARCH_ENTRIES = [
   // Models
   { id: 'models', label: 'Providers', group: 'Models', page: 'models', icon: 'models', isPage: true, keywords: 'api key openai anthropic gemini deepseek openrouter ollama endpoint custom context window max output reasoning retry advanced settings 模型 服务商 模型提供方 密钥 接口 自定义 上下文 推理 重试 高级设置' },
   { id: 'add-provider', label: 'Add provider', group: 'Models', section: 'Providers', page: 'models', target: 'add', icon: 'models', keywords: 'add new custom provider openai anthropic gemini deepseek api key endpoint 添加服务商 新增服务商 添加模型 自定义接口' },
+  { id: 'auto-refresh-models', label: 'Automatic model refresh', group: 'Models', section: 'Providers', page: 'models', icon: 'models', settingId: 'auto-refresh-models', keywords: 'auto automatic refresh update sync models list provider endpoint 自动刷新 定时更新 同步 模型列表 服务商' },
   { id: 'local-agents', label: 'Local agents', group: 'Models', page: 'local-agents', icon: 'local-agents', isPage: true, keywords: 'cli claude codex antigravity acp local agent custom 本地 Agent 本地代理 命令行' },
   { id: 'bot-models', label: 'Bot models', group: 'Models', page: 'bot-models', icon: 'bot-models', isPage: true, keywords: 'batch switch models bots 批量切换 模型 Bot 模型' },
   { id: 'deepseek-services', label: 'DeepSeek services', group: 'Models', page: 'deepseek-services', icon: 'deepseek-services', isPage: true, keywords: 'deepseek services ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档 官方服务' },

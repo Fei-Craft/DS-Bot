@@ -3391,7 +3391,11 @@ var init_zh = __esm({
       "Context usage: {pct}%": "上下文占用：{pct}%",
       "Context usage": "上下文占用",
       "Context": "上下文",
-      "Free": "剩余"
+      "Free": "剩余",
+      "Automatic model refresh": "自动刷新模型列表",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "定期检查服务商的端点，把新模型加入列表并更新有变化的模型；Bot 使用的模型保持你的设置不变。",
+      "This provider changed while you were editing.": "你编辑期间，这个服务商发生了变化。",
+      "Saving replaces the models that changed in the meantime with your list.": "保存后，期间发生变化的模型会被你的列表替换。"
     };
     HOST_ERRORS = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "这些外观设置只能在电脑上修改：$1"],
@@ -7999,7 +8003,11 @@ var init_ja = __esm({
       "Task": "タスク",
       "Title": "タイトル",
       "Owner": "担当",
-      "Plugin": "プラグイン"
+      "Plugin": "プラグイン",
+      "Automatic model refresh": "モデル一覧の自動更新",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "プロバイダーのエンドポイントを定期的に確認し、新しいモデルを追加、変更されたモデルを更新します。Bot が使用するモデルは設定したままです。",
+      "This provider changed while you were editing.": "編集中にこのプロバイダーが変更されました。",
+      "Saving replaces the models that changed in the meantime with your list.": "保存すると、その間に変更されたモデルがあなたのリストで置き換えられます。"
     };
     HOST_ERRORS_JA = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],
@@ -12614,7 +12622,11 @@ var init_ko = __esm({
       "Task": "작업",
       "Title": "제목",
       "Owner": "담당자",
-      "Plugin": "플러그인"
+      "Plugin": "플러그인",
+      "Automatic model refresh": "모델 자동 새로고침",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "제공자의 엔드포인트를 주기적으로 확인해 새 모델을 추가하고 변경된 모델을 업데이트합니다. Bot이 사용하는 모델은 설정한 그대로 유지됩니다.",
+      "This provider changed while you were editing.": "편집하는 동안 이 제공자가 변경되었습니다.",
+      "Saving replaces the models that changed in the meantime with your list.": "저장하면 그동안 변경된 모델이 내 목록으로 대체됩니다."
     };
     HOST_ERRORS_KO = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],
@@ -17230,7 +17242,11 @@ var init_es = __esm({
       "Task": "Tarea",
       "Title": "Título",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Automatic model refresh": "Actualización automática de modelos",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "Comprueba periódicamente los endpoints de tus proveedores, añade los modelos nuevos a sus listas y actualiza los que han cambiado; los modelos que usan tus Bots se mantienen tal como los configuraste.",
+      "This provider changed while you were editing.": "Este proveedor cambió mientras editabas.",
+      "Saving replaces the models that changed in the meantime with your list.": "Al guardar, los modelos que cambiaron mientras tanto se reemplazan por tu lista."
     };
     HOST_ERRORS_ES = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],
@@ -21802,7 +21818,11 @@ var init_fr = __esm({
       "Task": "Tâche",
       "Title": "Titre",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Automatic model refresh": "Actualisation automatique des modèles",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "Vérifie périodiquement les points de terminaison de vos fournisseurs, ajoute les nouveaux modèles à leurs listes et met à jour ceux qui ont changé ; les modèles utilisés par vos Bots restent tels que vous les avez configurés.",
+      "This provider changed while you were editing.": "Ce fournisseur a changé pendant que vous modifiiez.",
+      "Saving replaces the models that changed in the meantime with your list.": "L’enregistrement remplace les modèles qui ont changé entre-temps par votre liste."
     };
     HOST_ERRORS_FR = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],
@@ -26417,7 +26437,11 @@ var init_de = __esm({
       "Task": "Aufgabe",
       "Title": "Titel",
       "Owner": "Zuständig",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Automatic model refresh": "Automatische Modellaktualisierung",
+      "Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them.": "Prüft regelmäßig die Endpunkte deiner Anbieter, nimmt neue Modelle in ihre Listen auf und aktualisiert geänderte; die Modelle, die deine Bots nutzen, bleiben so, wie du sie eingestellt hast.",
+      "This provider changed while you were editing.": "Dieser Anbieter hat sich geändert, während du ihn bearbeitet hast.",
+      "Saving replaces the models that changed in the meantime with your list.": "Beim Speichern werden die zwischenzeitlich geänderten Modelle durch deine Liste ersetzt."
     };
     HOST_ERRORS_DE = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Diese Darstellungseinstellungen können nur auf diesem Computer geändert werden: $1"],
@@ -99474,17 +99498,55 @@ function keyState(key) {
 function ProvidersPage({ actions, roster, Section: Section2 }) {
   const [view, setView] = (0, import_react98.useState)(null);
   const [error, setError] = (0, import_react98.useState)("");
-  (0, import_react98.useEffect)(() => {
-    let live2 = true;
-    void translated(actions.providers()).then((next) => {
-      if (live2) setView(next);
+  const [refreshError, setRefreshError] = (0, import_react98.useState)("");
+  const [prefError, setPrefError] = (0, import_react98.useState)("");
+  const [pendingAuto, setPendingAuto] = (0, import_react98.useState)(null);
+  const live2 = (0, import_react98.useRef)(true);
+  const reads = (0, import_react98.useRef)(0);
+  const writes = (0, import_react98.useRef)(0);
+  const read = (quiet2) => {
+    const ticket = ++reads.current;
+    return translated(actions.providers()).then((next) => {
+      if (!live2.current || ticket !== reads.current) return;
+      setView(next);
+      setError("");
+      setRefreshError("");
     }, (failure) => {
-      if (live2) setError(failure.message);
+      if (!live2.current || ticket !== reads.current) return;
+      if (quiet2) setRefreshError(failure.message);
+      else setError(failure.message);
     });
+  };
+  const catalogKey = roster?.modelsKey ?? "";
+  const seenKey = (0, import_react98.useRef)(catalogKey);
+  (0, import_react98.useEffect)(() => {
+    live2.current = true;
+    void read(false);
     return () => {
-      live2 = false;
+      live2.current = false;
     };
   }, []);
+  (0, import_react98.useEffect)(() => {
+    if (seenKey.current === catalogKey) return;
+    seenKey.current = catalogKey;
+    void read(true);
+  }, [catalogKey]);
+  const setAutoRefresh = (next) => {
+    const write = ++writes.current;
+    setPendingAuto(next);
+    setPrefError("");
+    void translated(actions.setPrefs({ autoRefreshModels: next })).then(
+      () => {
+        if (live2.current && write === writes.current) setPendingAuto(null);
+      },
+      (failure) => {
+        if (live2.current && write === writes.current) {
+          setPendingAuto(null);
+          setPrefError(failure.message);
+        }
+      }
+    );
+  };
   if (error) return (0, import_react98.createElement)("p", { className: "bt-set-hint", "data-error": "" }, error);
   if (view === null) return (0, import_react98.createElement)(Skeleton2, { rows: 3 });
   if (!view.available) return (0, import_react98.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot set up model providers."));
@@ -99493,6 +99555,16 @@ function ProvidersPage({ actions, roster, Section: Section2 }) {
   return (0, import_react98.createElement)(
     Section2,
     { title: t("Model providers · {count}", { count: view.providers.length }), action: addBtn, tour: "provider-list", className: "bt-pv-list" },
+    (0, import_react98.createElement)(SwitchRow, {
+      className: "bt-pv-auto",
+      settingId: "auto-refresh-models",
+      label: t("Automatic model refresh"),
+      hint: t("Periodically checks your providers’ endpoints, adding new models to their lists and updating changed ones; the models your Bots run on stay as you set them."),
+      on: pendingAuto ?? roster?.prefs?.autoRefreshModels !== false,
+      disabled: Boolean(roster?.readOnly),
+      onChange: setAutoRefresh
+    }),
+    (0, import_react98.createElement)(StatusAlert, { error: prefError || refreshError }),
     view.providers.map((provider) => (0, import_react98.createElement)(ProviderRow, { key: provider.id, provider, roster, onOpen: () => open(provider.id) }))
   );
 }
@@ -99692,6 +99764,7 @@ function initialDraft(detail, kind) {
   };
 }
 var same = (a, b2) => JSON.stringify(a ?? null) === JSON.stringify(b2 ?? null);
+var sameProvider = (a, b2) => same({ ...a, revision: void 0 }, { ...b2, revision: void 0 });
 function patchOf(detail, base, draft) {
   const patch = {};
   const fields = detail.fields ?? [];
@@ -99727,6 +99800,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const [saveError, setSaveError] = (0, import_react98.useState)("");
   const [notice, setNotice] = (0, import_react98.useState)("");
   const [confirmImpact, setConfirmImpact] = (0, import_react98.useState)(false);
+  const [stale, setStale] = (0, import_react98.useState)(false);
+  const [confirmStale, setConfirmStale] = (0, import_react98.useState)(false);
   const [confirmRemove, setConfirmRemove] = (0, import_react98.useState)(false);
   const [epoch, setEpoch] = (0, import_react98.useState)(0);
   const [connTest, setConnTest] = (0, import_react98.useState)(null);
@@ -99734,6 +99809,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const live2 = (0, import_react98.useRef)(true);
   const busy = (0, import_react98.useRef)(false);
   const loads = (0, import_react98.useRef)(0);
+  const edits = (0, import_react98.useRef)(0);
+  const dirtyRef = (0, import_react98.useRef)(false);
+  const seenKey = (0, import_react98.useRef)(roster?.modelsKey ?? "");
   const page = (0, import_react98.useRef)(null);
   const endpointInput = (0, import_react98.useRef)(null);
   const testEpoch = (0, import_react98.useRef)(0);
@@ -99762,14 +99840,21 @@ function ProviderEditor({ kind, id, actions, roster }) {
     const remembered = lruGet(drafts, memoryKey);
     setDetail(next);
     setBase(start);
+    setStale(false);
+    setConfirmStale(false);
     if (keepDraft2 && remembered && remembered.base === JSON.stringify(start)) setDraftState({ ...remembered.draft, key: "" });
     else {
       drafts.delete(memoryKey);
       setDraftState(start);
     }
   };
-  const load = (keepDraft2 = true) => {
+  const merge = (next) => {
+    setDetail(next);
+    if (!sameProvider(detail, next)) setStale(true);
+  };
+  const load = (keepDraft2 = true, background = false) => {
     const ticket = ++loads.current;
+    const editMark = edits.current;
     const current2 = () => live2.current && ticket === loads.current;
     return translated(actions.providerDetail(id, kind === "custom" ? { custom: true } : void 0)).then((next) => {
       if (!current2()) return;
@@ -99778,17 +99863,26 @@ function ProviderEditor({ kind, id, actions, roster }) {
         return;
       }
       setLoadError("");
-      adopt2(next, keepDraft2);
+      if (dirtyRef.current && (background || editMark !== edits.current)) merge(next);
+      else adopt2(next, keepDraft2);
     }, (failure) => {
-      if (current2()) setLoadError(failure.message);
+      if (current2() && !(background && detail !== null)) setLoadError(failure.message);
     });
   };
   (0, import_react98.useEffect)(() => {
     void load(true);
   }, []);
+  const catalogKey = roster?.modelsKey ?? "";
+  (0, import_react98.useEffect)(() => {
+    if (seenKey.current === catalogKey) return;
+    seenKey.current = catalogKey;
+    if (kind === "provider") void load(true, true);
+  }, [catalogKey]);
   const setDraft = (patch2) => {
+    edits.current += 1;
     setSaveError("");
     setConfirmImpact(false);
+    setConfirmStale(false);
     setNotice("");
     if ("key" in patch2 || "baseURL" in patch2 || "api" in patch2) clearTests();
     setDraftState((current2) => {
@@ -99807,6 +99901,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return next;
     });
   };
+  dirtyRef.current = false;
   if (loadError) return (0, import_react98.createElement)("div", { className: "bt-pv-page" }, (0, import_react98.createElement)("p", { className: "bt-set-hint", "data-error": "", role: "alert" }, loadError));
   if (detail === null || draft === null) return (0, import_react98.createElement)("div", { className: "bt-pv-page" }, (0, import_react98.createElement)(Skeleton2, { rows: 4 }));
   const writable = detail.writable !== false;
@@ -99818,6 +99913,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const patch = patchOf(detail, base, draft);
   const keyChange = draft.key === null || typeof draft.key === "string" && draft.key.trim() !== "";
   const dirty = creating && !isPlan || Object.keys(patch).length > 0 || keyChange;
+  dirtyRef.current = dirty;
   const impact = !creating && (patch.models !== void 0 || patch.modelOverrides !== void 0) ? impactOf(detail, draft, roster) : { switching: [], failed: [], local: [] };
   const missing = [];
   const typedKeyNow = typeof draft.key === "string" && draft.key.trim() !== "";
@@ -99843,11 +99939,15 @@ function ProviderEditor({ kind, id, actions, roster }) {
       bad.focus?.();
       return;
     }
-    if ((impact.switching.length > 0 || impact.failed.length > 0) && !confirmImpact) {
-      setConfirmImpact(true);
+    const warnsImpact = impact.switching.length > 0 || impact.failed.length > 0;
+    const warnsStale = stale && patch.models !== void 0;
+    if (warnsImpact && !confirmImpact || warnsStale && !confirmStale) {
+      if (warnsImpact) setConfirmImpact(true);
+      if (warnsStale) setConfirmStale(true);
       return;
     }
     busy.current = true;
+    loads.current += 1;
     setSaving(true);
     setSaveError("");
     try {
@@ -99895,6 +99995,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       }));
       drafts.delete(memoryKey);
       if (!live2.current) return;
+      loads.current += 1;
       adopt2(next, false);
       setConfirmImpact(false);
       setNotice(t("Saved"));
@@ -99912,7 +100013,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
     setEpoch((value) => value + 1);
     setSaveError("");
     setConfirmImpact(false);
+    setConfirmStale(false);
     clearTests();
+    if (stale) void load(false, true);
   };
   const fields = detail.fields ?? [];
   const customFields = kind === "custom";
@@ -100215,6 +100318,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
       missing,
       impact,
       confirmImpact,
+      changed: stale,
+      confirmChanged: confirmStale,
       onSave: () => {
         void save();
       },
@@ -100329,7 +100434,7 @@ function KeyField({ info, env, value, disabled, autoFocus, required, removable =
     )
   );
 }
-function SaveBar({ shown, creating, saving, ready, notice, error, missing, impact, confirmImpact, onSave, onDiscard }) {
+function SaveBar({ shown, creating, saving, ready, notice, error, missing, impact, confirmImpact, changed = false, confirmChanged = false, onSave, onDiscard }) {
   const [present, setPresent] = (0, import_react98.useState)(shown);
   (0, import_react98.useEffect)(() => {
     if (shown) {
@@ -100345,11 +100450,14 @@ function SaveBar({ shown, creating, saving, ready, notice, error, missing, impac
   }, [shown]);
   const onlyNotice = notice !== "" && !error && !creating;
   if (!present && !shown) return null;
-  const warnings = confirmImpact ? [
-    ...impact.switching.map((bot) => t("{name} will switch to {model} on its next turn.", { name: bot.name, model: bot.target.name ?? bot.target.ref })),
-    ...impact.failed.map((bot) => t("{name} has no model to fall back to; its next turn will fail.", { name: bot.name }))
-  ] : [];
-  const message = error || (warnings.length > 0 ? warnings.join(" ") : "") || (missing.length > 0 ? t("Please enter: {fields}", { fields: missing.join(t(", ")) }) : "") || (onlyNotice ? notice : creating ? "" : t("Unsaved changes"));
+  const warnings = [
+    ...confirmImpact ? [
+      ...impact.switching.map((bot) => t("{name} will switch to {model} on its next turn.", { name: bot.name, model: bot.target.name ?? bot.target.ref })),
+      ...impact.failed.map((bot) => t("{name} has no model to fall back to; its next turn will fail.", { name: bot.name }))
+    ] : [],
+    ...confirmChanged ? [t("Saving replaces the models that changed in the meantime with your list.")] : []
+  ];
+  const message = error || (warnings.length > 0 ? warnings.join(" ") : "") || (missing.length > 0 ? t("Please enter: {fields}", { fields: missing.join(t(", ")) }) : "") || (onlyNotice ? notice : creating ? "" : changed ? t("This provider changed while you were editing.") : t("Unsaved changes"));
   return (0, import_react98.createElement)(
     "div",
     { className: "bt-pv-savebar", "data-leaving": !shown ? "" : void 0, role: "region", "aria-label": t("Save changes") },
@@ -100391,7 +100499,7 @@ var PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-logo-plus{background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-accent)}
 .bt-pv-list .bt-set-card{padding:0}
 .bt-pv-row{width:100%;gap:12px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .12s ease}
-.bt-pv-row+.bt-pv-row{border-top:1px solid var(--bt-line)}
+.bt-pv-row+.bt-pv-row,.bt-pv-auto~.bt-pv-row{border-top:1px solid var(--bt-line)}
 .bt-pv-row:hover{background:var(--bt-hover)}
 .bt-pv-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-pv-row .bt-set-copy{min-width:0;flex:1}
@@ -101291,6 +101399,7 @@ var SEARCH_ENTRIES = [
   // Models
   { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", isPage: true, keywords: "api key openai anthropic gemini deepseek openrouter ollama endpoint custom context window max output reasoning retry advanced settings 模型 服务商 模型提供方 密钥 接口 自定义 上下文 推理 重试 高级设置" },
   { id: "add-provider", label: "Add provider", group: "Models", section: "Providers", page: "models", target: "add", icon: "models", keywords: "add new custom provider openai anthropic gemini deepseek api key endpoint 添加服务商 新增服务商 添加模型 自定义接口" },
+  { id: "auto-refresh-models", label: "Automatic model refresh", group: "Models", section: "Providers", page: "models", icon: "models", settingId: "auto-refresh-models", keywords: "auto automatic refresh update sync models list provider endpoint 自动刷新 定时更新 同步 模型列表 服务商" },
   { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", isPage: true, keywords: "cli claude codex antigravity acp local agent custom 本地 Agent 本地代理 命令行" },
   { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", isPage: true, keywords: "batch switch models bots 批量切换 模型 Bot 模型" },
   { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", isPage: true, keywords: "deepseek services ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档 官方服务" },
