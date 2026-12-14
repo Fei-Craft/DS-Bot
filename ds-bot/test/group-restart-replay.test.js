@@ -3024,3 +3024,114 @@ test('restoring a previously deleted part session clears permanent hold on next 
     await ctx.dispose()
   }
 })
+
+
+
+// #3856: a room session archive bigger than the fast read allows aborted on every attempt, so
+// the member receipt stayed unknown and the dispatch deferred forever. One longer read after a
+// timeout lets the archive be seen; a missing session or a real error keeps its answer.
+//
+// DSH raises an aborted observation as `SessionQueryError` (`name` is the class name, the code
+// is `SESSION_QUERY_ABORTED`), never as `TimeoutError`, so these cases use that shape and the
+// real abort signal instead of a made-up error name.
+function sessionQueryAborted() {
+  return Object.assign(new Error('session observation was aborted'), { name: 'SessionQueryError', code: 'SESSION_QUERY_ABORTED' })
+}
+
+const waitForAbort = signal => new Promise((resolve) => {
+  if (signal.aborted) resolve()
+  else signal.addEventListener('abort', resolve, { once: true })
+})
+
+// A room whose single user line is still waiting for its member receipt.
+function receiptRoom(rt, admin, suffix) {
+  const room = {
+    id: `r-${suffix}`,
+    name: `ReceiptRoom-${suffix}`,
+    sessionId: `room-${suffix}`,
+    admin: admin.id,
+    mode: 'admin',
+    members: [admin.id],
+    sessions: { [admin.id]: `m-b1-${suffix}` },
+    seen: {},
+    seq: 1,
+    log: [],
+  }
+  rt.state.rooms = { [room.id]: room }
+  rt.indexSessions?.()
+  rt.ledger.append(`group-${room.id}`, {
+    seq: 1, who: 'User', text: 'Question for a large archive', rpcId: `rpc-${suffix}`, messageId: `msg-${suffix}`, dispatch: 'pending', time: Date.now(),
+  })
+  return room
+}
+
+async function runReceiptRecovery(t, suffix, answer, { first = 10, retry = 60 } = {}) {
+  const { ctx, rt, delivered } = makeHarness(t)
+  await rt.load()
+  attachDurableMemberDelivery(ctx, rt, delivered)
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { [admin.id]: admin }
+  rt.state.mainBotId = admin.id
+  const room = receiptRoom(rt, admin, suffix)
+  await rt.ledger.written(`group-${room.id}`)
+  const warnings = []
+  rt.warn = (...args) => warnings.push(args.join(' '))
+  // Shorter bounds so a case can wait for the real abort instead of two seconds of wall clock.
+  rt.memberReceiptReadTimeouts = () => ({ first, retry })
+  const memberSid = room.sessions[admin.id]
+  const calls = []
+  rt.readSessionEvidence = async (sid, signal) => {
+    if (sid !== memberSid) return { status: 'ok', persisted: true, events: [] }
+    calls.push(sid)
+    return answer(calls.length, signal)
+  }
+  await rt.recoverPendingRoomLedgerDispatches(room.id)
+  await delay(80)
+  await ctx.dispose()
+  return { calls: calls.length, deferred: warnings.some(line => line.includes('deferring room ledger dispatch')) }
+}
+
+test('a receipt read aborted by its own timeout is retried even without a recognisable code (#3856)', async (t) => {
+  // The error carries no code at all: only the fact that our own signal aborted says it timed
+  // out. This is the branch that makes the fix work in production.
+  const { calls, deferred } = await runReceiptRecovery(t, '40a', async (call, signal) => {
+    if (call === 1) {
+      await waitForAbort(signal)
+      return { status: 'error', error: new Error('read aborted') }
+    }
+    return { status: 'ok', persisted: true, events: [] }
+  })
+  assert.ok(calls >= 2, `the aborted read is repeated (saw ${calls} reads)`)
+  assert.equal(deferred, false, 'a readable archive no longer defers the dispatch')
+})
+
+test('a receipt read aborted inside DSH is retried by its code (#3856)', async (t) => {
+  // The abort comes back before our own bound fires, so only `SESSION_QUERY_ABORTED` says so.
+  const { calls, deferred } = await runReceiptRecovery(t, '40b', (call) => (
+    call === 1 ? { status: 'error', error: sessionQueryAborted() } : { status: 'ok', persisted: true, events: [] }
+  ))
+  assert.ok(calls >= 2, `the coded abort is repeated (saw ${calls} reads)`)
+  assert.equal(deferred, false, 'a readable archive no longer defers the dispatch')
+})
+
+test('a receipt read that times out twice still reports unknown (#3856)', async (t) => {
+  const { deferred } = await runReceiptRecovery(t, '40c', async (call, signal) => {
+    await waitForAbort(signal)
+    return { status: 'error', error: sessionQueryAborted() }
+  }, { first: 10, retry: 40 })
+  assert.equal(deferred, true, 'two timeouts still fail closed')
+})
+
+test('a receipt read that fails without timing out is not retried (#3856)', async (t) => {
+  // Compared against a control that ends in the same receipt state, so the number of checks is
+  // the same and only the retry can differ. A retry on either failure would even the counts.
+  const timedOut = await runReceiptRecovery(t, '40d', () => ({ status: 'error', error: sessionQueryAborted() }))
+  const failed = await runReceiptRecovery(t, '40e', () => ({ status: 'error', error: new Error('disk read failed') }))
+  assert.ok(timedOut.calls >= 2, 'the timeout path retries')
+  assert.equal(timedOut.calls, failed.calls * 2, 'a real error is not a timeout')
+
+  // `not_found` and an archive without the message take the same path afterwards.
+  const missing = await runReceiptRecovery(t, '40f', () => ({ status: 'not_found' }))
+  const empty = await runReceiptRecovery(t, '40g', () => ({ status: 'ok', persisted: true, events: [] }))
+  assert.equal(missing.calls, empty.calls, 'a missing session is not a timeout')
+})

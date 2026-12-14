@@ -2001,6 +2001,28 @@ export function install(rt) {
     }
     return { persistedSeqs: seqList, unpersistedSeqs: [] }
   }
+  // A room session archive can be far larger than the fast read allows: the read is aborted,
+  // the receipt stays unknown, and the next attempt aborts the same way, so the dispatch is
+  // deferred forever (#3856). The first read stays short so a small archive answers at once;
+  // only a read that ran out of time earns one longer attempt.
+  const MEMBER_RECEIPT_READ_TIMEOUT_MS = 2_000
+  // Well past the 5-12s a large archive takes to unpack: a retry bound at the top of that range
+  // would abort again on the same archive and only make every attempt more expensive.
+  const MEMBER_RECEIPT_READ_RETRY_TIMEOUT_MS = 30_000
+  // A test shortens these to drive the real abort path; production never sets them.
+  const memberReceiptReadTimeouts = () => {
+    const override = rt.memberReceiptReadTimeouts?.()
+    const pick = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback)
+    return {
+      first: pick(override?.first, MEMBER_RECEIPT_READ_TIMEOUT_MS),
+      retry: pick(override?.retry, MEMBER_RECEIPT_READ_RETRY_TIMEOUT_MS),
+    }
+  }
+  // The signal is ours alone, so an aborted one is the structured sign that the read ran out
+  // of time, whatever shape the error came back in. `code` is the field DSH asks callers to
+  // route on, and it also covers an abort raised inside the read before our own signal fires.
+  const timedOutMemberReceiptRead = (error, signal) => signal?.aborted === true
+    || error?.code === 'SESSION_QUERY_ABORTED'
   const readMemberSessionReceiptState = async (sessionId, cache) => {
     if (typeof sessionId !== 'string' || sessionId === '') return { status: 'not_found', sessionId }
     if (cache?.has(sessionId)) return cache.get(sessionId)
@@ -2018,27 +2040,39 @@ export function install(rt) {
         liveInbox: liveAgent?.inbox,
       }
     } else if (typeof rt.readSessionEvidence === 'function') {
-      try {
-        const evidence = await rt.readSessionEvidence(sessionId, AbortSignal.timeout(2_000), { preferPersisted: true })
-        if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
-          entry = {
-            status: 'ok',
-            sessionId,
-            liveAgent: undefined,
-            persisted: evidence.persisted === true,
-            events: evidence.events,
-            liveStatus: 'idle',
-            liveInbox: undefined,
-          }
-        } else if (evidence?.status === 'not_found') {
-          entry = { status: 'not_found', sessionId }
-        } else if (evidence?.status === 'unavailable') {
-          entry = { status: 'unavailable', sessionId }
-        } else {
-          entry = { status: 'error', sessionId, error: evidence?.error }
+      const readEvidence = async (timeoutMs) => {
+        const signal = AbortSignal.timeout(timeoutMs)
+        try {
+          const evidence = await rt.readSessionEvidence(sessionId, signal, { preferPersisted: true })
+          return { evidence, error: evidence?.status === 'error' ? evidence.error : undefined, signal }
+        } catch (error) {
+          return { evidence: undefined, error, signal }
         }
-      } catch (error) {
-        entry = { status: 'error', sessionId, error }
+      }
+      const { first, retry } = memberReceiptReadTimeouts()
+      let read = await readEvidence(first)
+      // A missing session or a real error keeps its answer: only a read that ran out of
+      // time is worth repeating with a longer bound.
+      if (read.error !== undefined && timedOutMemberReceiptRead(read.error, read.signal)) {
+        read = await readEvidence(retry)
+      }
+      const evidence = read.evidence
+      if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
+        entry = {
+          status: 'ok',
+          sessionId,
+          liveAgent: undefined,
+          persisted: evidence.persisted === true,
+          events: evidence.events,
+          liveStatus: 'idle',
+          liveInbox: undefined,
+        }
+      } else if (evidence?.status === 'not_found') {
+        entry = { status: 'not_found', sessionId }
+      } else if (evidence?.status === 'unavailable') {
+        entry = { status: 'unavailable', sessionId }
+      } else {
+        entry = { status: 'error', sessionId, error: evidence?.error ?? read.error }
       }
     } else {
       entry = { status: 'unavailable', sessionId }
