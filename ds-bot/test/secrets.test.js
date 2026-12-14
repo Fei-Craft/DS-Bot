@@ -850,9 +850,14 @@ test('a local CLI Bot is not told its shell holds saved keys, while model and co
   assert.doesNotMatch(group.text, /\$DSH_SECRET_DEMO_TOKEN/)
   assert.match(group.text, /in your own chat/)
 
-  // codex merges the keys into the process it spawns, so it keeps the shell wording.
+  // codex merges the keys into the process it spawns, so its own chat keeps the shell wording.
   rt.state.bots.b2.model = 'local-codex-cli/default'
   assert.match((await bench.tool('list_secrets', {}, 'b2')).text, /you may use it as \$DSH_SECRET_DEMO_TOKEN/)
+  // A group Session of the same Bot still gets none of them: the vault there is reachable only
+  // through the host shell tool, which a local agent cannot use.
+  const codexGroup = await bench.tool('list_secrets', {}, 'g-b2')
+  assert.doesNotMatch(codexGroup.text, /\$DSH_SECRET_DEMO_TOKEN/)
+  assert.match(codexGroup.text, /in your own chat/)
 })
 
 test('the note after a save tells a local CLI Bot what it can actually do (#3755)', async (t) => {
