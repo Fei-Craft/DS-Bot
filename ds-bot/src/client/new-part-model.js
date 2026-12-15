@@ -3,12 +3,35 @@
 // (refusing unknown members, invalid arguments, and attachments without losing the draft),
 // host invocation, and localized outcome formatting.
 import { currentPart } from './text.js'
-import { language, t } from './i18n.js'
+import { hostText, language, t } from './i18n.js'
 import { mentionSpans } from '../shared/mentions.js'
 import { NEW_PART_ALIASES, parseNewPartLine } from './new-part-syntax.js'
 
 export { NEW_PART_ALIASES, parseNewPartLine }
 export const NEW_PART_SOURCE = 'ds-bot-new-part'
+
+const NEW_PART_ERROR_TEXT = {
+  'bot/invalid': 'The new part request is not valid for this chat.',
+  'bot/not-found': 'This chat is no longer available.',
+  'bot/read-only': 'This window is read-only',
+  'bot/room-busy': 'The group is coordinating a reply. Try again when it is idle.',
+  'bot/stop-failed': 'Could not stop the current work before starting a new part.',
+  'bot/stop-unconfirmed': 'The current turn did not stop in time. Try again in a moment.',
+}
+
+export function newPartErrorCode(error) {
+  const code = typeof error?.code === 'string' ? error.code : ''
+  return code.startsWith('bot/') ? code : ''
+}
+
+export function newPartErrorText(error) {
+  const code = newPartErrorCode(error)
+  const mapped = code !== '' && Object.hasOwn(NEW_PART_ERROR_TEXT, code) ? t(NEW_PART_ERROR_TEXT[code]) : ''
+  const raw = hostText(error?.message ?? String(error ?? ''))
+  let text = mapped || raw || t('Could not start a new part right now')
+  if (code !== '' && !text.includes(`(${code})`)) text = `${text} (${code})`
+  return text
+}
 
 const LOADING_REFUSAL = 'DS Bot is still loading this chat.'
 const ATTACHMENT_REFUSAL = '/new-part does not take attachments.'
@@ -207,12 +230,24 @@ export function formatGroupNewPartOutcome(result) {
   }
 }
 
-export async function runGroupNewPart({ room, actions, botIds }) {
+export async function runGroupNewPart({ room, actions, botIds, force = false }) {
   if (!room || typeof actions?.groupNewPart !== 'function') return undefined
-  const result = await actions.groupNewPart(room.id, botIds === undefined ? undefined : { botIds })
+  if (force && (!Array.isArray(botIds) || botIds.length !== 1)) {
+    const code = 'bot/invalid'
+    throw Object.assign(new Error(newPartErrorText({ code })), { code })
+  }
+  const options = botIds === undefined && !force
+    ? undefined
+    : { ...(botIds === undefined ? {} : { botIds }), ...(force ? { force: true } : {}) }
+  const result = await actions.groupNewPart(room.id, options)
+  const skipped = Array.isArray(result?.skipped) ? result.skipped : []
+  const stopReason = skipped.find(entry => entry?.reason === 'stop-failed' || entry?.reason === 'stop-unconfirmed')?.reason
+  if (stopReason !== undefined) {
+    const code = `bot/${stopReason}`
+    throw Object.assign(new Error(newPartErrorText({ code })), { code, result })
+  }
   const outcome = formatGroupNewPartOutcome(result)
   if (outcome.tone === 'error') {
-    const skipped = Array.isArray(result?.skipped) ? result.skipped : []
     const hasBusy = skipped.some(entry => entry?.reason !== 'failed')
     throw Object.assign(new Error(outcome.text), { code: hasBusy ? 'bot/busy' : 'bot/unavailable', result })
   }

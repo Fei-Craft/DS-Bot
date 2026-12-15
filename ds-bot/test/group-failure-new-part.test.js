@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
+
+const code = await loadClientBundle(`
+  import './src/client/locales/all.js'
+  export { ChatRows } from './src/client/cells.js'
+`)
+const harness = makeStatefulReact()
+const mod = { exports: {} }
+const primitives = {
+  MarkdownText: ({ text }) => harness.React.createElement('span', null, text),
+  FishLogo: () => null,
+  writeClipboard: async () => true,
+  UserMessageContent: () => null,
+}
+new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+  id === '@deepseek-ai/dsh-client-ui-primitives' ? primitives
+    : id === '@deepseek-ai/dsh-llm/assistant-stream' ? { assembleAssistantStream: () => ({ push() {}, blocks: () => [] }) }
+      : id === '@deepseek-ai/dsh-util-values' ? { PartialArguments: class { static EMPTY = {}; static fromText() { return {} } static fromObject() { return {} } append() {} } }
+        : id === 'react-dom' ? { createPortal: el => el } : harness.React
+))
+const { ChatRows } = mod.exports
+
+const findAll = (node, pred, out = []) => {
+  if (Array.isArray(node)) { for (const child of node) findAll(child, pred, out); return out }
+  if (!node || typeof node !== 'object') return out
+  if (pred(node)) out.push(node)
+  for (const child of node.children ?? []) findAll(child, pred, out)
+  return out
+}
+const textOf = (node) => {
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (!node || typeof node !== 'object') return ''
+  return (node.children ?? []).map(textOf).join('')
+}
+const button = (tree, label) => findAll(tree, n => n.type === 'button' && textOf(n) === label)[0]
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+function rosterWith(failures = { 'g-b2': { code: 'LOCAL_AGENT_ERROR', turn: 3, consecutive: 1 } }) {
+  return {
+    byId: { b2: { id: 'b2', name: 'Beta', color: 'green', failures } },
+    roomsById: { r1: { id: 'r1', name: 'Launch', members: ['b1', 'b2'], memberSessions: { b1: 'g-b1', b2: 'g-b2' }, sessionId: 'r1' } },
+    prefs: {},
+    exchangeTurns: {},
+  }
+}
+const failedItem = (id, time = 100, copy = {}) => ({
+  id,
+  sessionId: 'r1',
+  kind: 'relay',
+  time,
+  reply: { kind: 'failed', botId: 'b2', name: 'Beta', color: 'green', code: 'LOCAL_AGENT_ERROR', text: 'boom', time, ...copy },
+})
+function setup({ items = [failedItem('f1')], roster = rosterWith(), groupNewPart } = {}) {
+  harness.unmount()
+  const calls = []
+  const notices = []
+  const actions = {
+    groupNewPart: async (roomId, options) => {
+      calls.push([roomId, options === undefined ? undefined : JSON.parse(JSON.stringify(options))])
+      return groupNewPart ? groupNewPart(roomId, options) : { roomId, explicit: true, switched: [{ botId: 'b2', name: 'Beta', sessionId: 'g-b2-next' }], alreadyClean: [], skipped: [] }
+    },
+    notice: (text, options) => notices.push([text, options]),
+  }
+  const render = () => harness.render(harness.React.createElement(ChatRows, {
+    items, sessionId: 'r1', roster, actions, clock: false,
+  }))
+  return { calls, notices, render }
+}
+
+test('group failure row offers a targeted new part only on the latest applicable failure', async () => {
+  const latest = setup({ items: [failedItem('f1', 100), failedItem('f2', 200)] })
+  let tree = latest.render()
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1)
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 1)
+
+  // A stale failure after the member's current session moved on gets no recovery control.
+  const stale = setup({ roster: rosterWith({}) })
+  tree = stale.render()
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 0)
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 0)
+
+  // The normal path targets only that member, never the whole group.
+  const normal = setup()
+  tree = normal.render()
+  button(tree, 'Start a new part').props.onClick()
+  await tick()
+  assert.deepEqual(normal.calls, [['r1', { botIds: ['b2'] }]])
+  assert.deepEqual(normal.notices[0][0], 'Started a clean part for Beta')
+  tree = normal.render()
+  assert.equal(findAll(tree, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 0, 'successful recovery retires the row action')
+})
+
+test('group failure force path requires a confirmation dialog and surfaces coded errors', async () => {
+  let response = { roomId: 'r1', explicit: true, switched: [], alreadyClean: [], skipped: [{ botId: 'b2', name: 'Beta', reason: 'busy' }] }
+  const flow = setup({ groupNewPart: () => response })
+  let tree = flow.render()
+  button(tree, 'Start a new part').props.onClick()
+  await tick()
+  tree = flow.render()
+  assert.match(textOf(findAll(tree, n => n.props?.role === 'alert')[0]), /Wait for Beta to finish before starting a new part \(bot\/busy\)/)
+  assert.deepEqual(flow.calls, [['r1', { botIds: ['b2'] }]])
+
+  button(tree, 'Force a new part').props.onClick()
+  tree = flow.render()
+  const dialog = findAll(tree, n => n.props?.role === 'alertdialog')[0]
+  assert.ok(dialog, 'force new part must show an explicit confirmation')
+  assert.match(textOf(dialog), /This stops the current turn and starts a clean part/)
+  assert.equal(flow.calls.length, 1, 'opening the confirmation must not call the host yet')
+  button(dialog, 'Cancel').props.onClick()
+  assert.equal(findAll(flow.render(), n => n.props?.role === 'alertdialog').length, 0)
+  assert.equal(flow.calls.length, 1)
+
+  button(flow.render(), 'Force a new part').props.onClick()
+  tree = flow.render()
+  response = { roomId: 'r1', explicit: true, switched: [{ botId: 'b2', name: 'Beta', sessionId: 'g-b2-next' }], alreadyClean: [], skipped: [] }
+  button(tree, 'Stop and start a new part').props.onClick()
+  await tick()
+  assert.deepEqual(flow.calls.at(-1), ['r1', { botIds: ['b2'], force: true }])
+
+  response = { roomId: 'r1', explicit: true, switched: [], alreadyClean: [], skipped: [{ botId: 'b2', name: 'Beta', reason: 'stop-unconfirmed' }] }
+  const failed = setup({ groupNewPart: () => response })
+  tree = failed.render()
+  button(tree, 'Force a new part').props.onClick()
+  tree = failed.render()
+  button(tree, 'Stop and start a new part').props.onClick()
+  await tick()
+  tree = failed.render()
+  const alert = findAll(tree, n => n.props?.['role'] === 'alert')[0]
+  assert.match(textOf(alert), /did not stop in time/)
+  assert.match(textOf(alert), /\(bot\/stop-unconfirmed\)/)
+  assert.equal(alert.props['data-error-code'], 'bot/stop-unconfirmed')
+})

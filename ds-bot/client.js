@@ -2082,6 +2082,16 @@ var init_zh = __esm({
       "Wait for the current turn to finish before starting a new part": "请等当前回复完成后再换到新的一段",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "已连续失败 {count} 次。换到全新的一段可清除卡住的上下文或上游拦截。",
       "Starting a new part…": "正在换到新的一段…",
+      "Start a new part for {name}": "为 {name} 换到新的一段",
+      "Force a new part": "强制换到新的一段",
+      "Force a new part for {name}": "强制为 {name} 换到新的一段",
+      "Force a new part?": "强制换到新的一段？",
+      "Force a new part for {name}? This stops the current turn and starts a clean part.": "强制为 {name} 换到新的一段？这会停止当前回合并开启全新的一段。",
+      "Stop and start a new part": "停止并换到新的一段",
+      "The new part request is not valid for this chat.": "这个对话无法执行该换段请求。",
+      "The group is coordinating a reply. Try again when it is idle.": "群聊正在协调回复，请等空闲后再试。",
+      "Could not stop the current work before starting a new part.": "无法在换段前停止当前工作。",
+      "The current turn did not stop in time. Try again in a moment.": "当前回合未能及时停止，请稍后再试。",
       "The model service refused the request": "模型服务拒绝了请求",
       "The model service blocked this input": "模型服务拦截了这次输入",
       "The request is too large for the model service": "请求体积过大，超出模型服务限制",
@@ -6112,6 +6122,16 @@ var init_ja = __esm({
       "Wait for the current turn to finish before starting a new part": "現在の応答が終わってから新しいパートを開始してください",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "{count} 回連続で失敗しました。新しい空のパートを開始すると、詰まったコンテキストや上流のブロックを解消できる場合があります。",
       "Starting a new part…": "新しいパートに切り替え中…",
+      "Start a new part for {name}": "{name} の新しいパートを開始",
+      "Force a new part": "強制的に新しいパートを開始",
+      "Force a new part for {name}": "{name} の新しいパートを強制的に開始",
+      "Force a new part?": "強制的に新しいパートを開始しますか？",
+      "Force a new part for {name}? This stops the current turn and starts a clean part.": "{name} の新しいパートを強制的に開始しますか？現在のターンを停止し、新しいパートを開始します。",
+      "Stop and start a new part": "停止して新しいパートを開始",
+      "The new part request is not valid for this chat.": "このチャットでは新しいパートを開始できません。",
+      "The group is coordinating a reply. Try again when it is idle.": "グループが返信を調整中です。少し待ってから再試行してください。",
+      "Could not stop the current work before starting a new part.": "新しいパートを開始する前に現在の作業を停止できませんでした。",
+      "The current turn did not stop in time. Try again in a moment.": "現在のターンが時間内に停止しませんでした。少し待ってから再試行してください。",
       "The model service refused the request": "モデルサービスがリクエストを拒否しました",
       "The model service blocked this input": "モデルサービスがこの入力をブロックしました",
       "The request is too large for the model service": "リクエストのサイズがモデルサービスの上限を超えています",
@@ -10722,6 +10742,16 @@ var init_ko = __esm({
       "Wait for the current turn to finish before starting a new part": "현재 응답이 끝난 뒤 새 파트를 시작해 주세요",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "연속으로 {count}회 실패했습니다. 빈 파트를 새로 시작하면 막힌 컨텍스트나 업스트림 차단을 해소할 수 있습니다.",
       "Starting a new part…": "새 파트로 전환 중…",
+      "Start a new part for {name}": "{name}의 새 파트 시작",
+      "Force a new part": "강제로 새 파트 시작",
+      "Force a new part for {name}": "{name}의 새 파트를 강제로 시작",
+      "Force a new part?": "강제로 새 파트를 시작할까요?",
+      "Force a new part for {name}? This stops the current turn and starts a clean part.": "{name}의 새 파트를 강제로 시작할까요? 현재 턴을 중지하고 새 파트를 시작합니다.",
+      "Stop and start a new part": "중지하고 새 파트 시작",
+      "The new part request is not valid for this chat.": "이 대화에서는 새 파트를 시작할 수 없습니다.",
+      "The group is coordinating a reply. Try again when it is idle.": "그룹이 답변을 조율 중입니다. 잠시 후 다시 시도하세요.",
+      "Could not stop the current work before starting a new part.": "새 파트를 시작하기 전에 현재 작업을 중지하지 못했습니다.",
+      "The current turn did not stop in time. Try again in a moment.": "현재 턴이 제시간에 중지되지 않았습니다. 잠시 후 다시 시도하세요.",
       "The model service refused the request": "모델 서비스가 요청을 거부했습니다",
       "The model service blocked this input": "모델 서비스가 이 입력을 차단했습니다",
       "The request is too large for the model service": "요청 크기가 모델 서비스 제한을 초과했습니다",
@@ -15338,6 +15368,16 @@ var init_es = __esm({
       "Wait for the current turn to finish before starting a new part": "Espera a que termine el turno actual antes de iniciar una nueva parte",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "Falló {count} veces seguidas. Iniciar una parte desde cero puede despejar contexto atascado o bloqueos del servicio.",
       "Starting a new part…": "Iniciando una nueva parte…",
+      "Start a new part for {name}": "Iniciar una parte nueva para {name}",
+      "Force a new part": "Forzar una parte nueva",
+      "Force a new part for {name}": "Forzar una parte nueva para {name}",
+      "Force a new part?": "¿Forzar una parte nueva?",
+      "Force a new part for {name}? This stops the current turn and starts a clean part.": "¿Forzar una parte nueva para {name}? Esto detiene el turno actual e inicia una parte nueva.",
+      "Stop and start a new part": "Detener e iniciar una parte nueva",
+      "The new part request is not valid for this chat.": "Esta conversación no puede iniciar una parte nueva.",
+      "The group is coordinating a reply. Try again when it is idle.": "El grupo está coordinando una respuesta. Inténtalo de nuevo cuando esté libre.",
+      "Could not stop the current work before starting a new part.": "No se pudo detener el trabajo actual antes de iniciar una parte nueva.",
+      "The current turn did not stop in time. Try again in a moment.": "El turno actual no se detuvo a tiempo. Inténtalo de nuevo en un momento.",
       "The model service refused the request": "El servicio de modelos rechazó la solicitud",
       "The model service blocked this input": "El servicio de modelos bloqueó esta entrada",
       "The request is too large for the model service": "La solicitud es demasiado grande para el servicio de modelos",
@@ -19915,6 +19955,16 @@ var init_fr = __esm({
       "Wait for the current turn to finish before starting a new part": "Attendez la fin du tour en cours avant de démarrer une nouvelle partie",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "Échec {count} fois de suite. Démarrer une partie vierge peut débloquer un contexte figé ou un blocage en amont.",
       "Starting a new part…": "Passage à une nouvelle partie…",
+      "Start a new part for {name}": "Démarrer une nouvelle partie pour {name}",
+      "Force a new part": "Forcer une nouvelle partie",
+      "Force a new part for {name}": "Forcer une nouvelle partie pour {name}",
+      "Force a new part?": "Forcer une nouvelle partie ?",
+      "Force a new part for {name}? This stops the current turn and starts a clean part.": "Forcer une nouvelle partie pour {name} ? Cela arrête le tour en cours et démarre une partie vierge.",
+      "Stop and start a new part": "Arrêter et démarrer une nouvelle partie",
+      "The new part request is not valid for this chat.": "Cette conversation ne peut pas démarrer une nouvelle partie.",
+      "The group is coordinating a reply. Try again when it is idle.": "Le groupe coordonne une réponse. Réessayez lorsqu’il est au repos.",
+      "Could not stop the current work before starting a new part.": "Impossible d’arrêter le travail en cours avant de démarrer une nouvelle partie.",
+      "The current turn did not stop in time. Try again in a moment.": "Le tour en cours ne s’est pas arrêté à temps. Réessayez dans un instant.",
       "The model service refused the request": "Le service de modèles a refusé la requête",
       "The model service blocked this input": "Le service de modèles a bloqué cette entrée",
       "The request is too large for the model service": "La requête est trop volumineuse pour le service de modèles",
@@ -24525,6 +24575,16 @@ var init_de = __esm({
       "Wait for the current turn to finish before starting a new part": "Warte, bis der aktuelle Durchgang fertig ist, bevor du einen neuen Abschnitt startest",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "{count} Mal hintereinander fehlgeschlagen. Ein leerer Abschnitt kann feststeckenden Kontext oder vorgelagerte Blockierungen lösen.",
       "Starting a new part…": "Neuer Abschnitt wird gestartet…",
+      "Start a new part for {name}": "Neuen Abschnitt für {name} starten",
+      "Force a new part": "Neuen Abschnitt erzwingen",
+      "Force a new part for {name}": "Neuen Abschnitt für {name} erzwingen",
+      "Force a new part?": "Neuen Abschnitt erzwingen?",
+      "Force a new part for {name}? This stops the current turn and starts a clean part.": "Neuen Abschnitt für {name} erzwingen? Dies stoppt den aktuellen Zug und startet einen neuen leeren Abschnitt.",
+      "Stop and start a new part": "Stoppen und neuen Abschnitt starten",
+      "The new part request is not valid for this chat.": "Dieser Chat kann keinen neuen Abschnitt starten.",
+      "The group is coordinating a reply. Try again when it is idle.": "Die Gruppe koordiniert gerade eine Antwort. Versuche es erneut, wenn sie frei ist.",
+      "Could not stop the current work before starting a new part.": "Die aktuelle Arbeit konnte vor dem Start eines neuen Abschnitts nicht gestoppt werden.",
+      "The current turn did not stop in time. Try again in a moment.": "Der aktuelle Zug wurde nicht rechtzeitig gestoppt. Versuche es gleich noch einmal.",
       "The model service refused the request": "Der Modelldienst hat die Anfrage abgelehnt",
       "The model service blocked this input": "Der Modelldienst hat diese Eingabe blockiert",
       "The request is too large for the model service": "Die Anfrage ist zu groß für den Modelldienst",
@@ -28532,6 +28592,8 @@ __export(new_part_model_exports, {
   matchNewPartClaim: () => matchNewPartClaim,
   matchNewPartEnter: () => matchNewPartEnter,
   matchNewPartSpace: () => matchNewPartSpace,
+  newPartErrorCode: () => newPartErrorCode,
+  newPartErrorText: () => newPartErrorText,
   newPartQueryMatches: () => newPartQueryMatches,
   newPartSurface: () => newPartSurface,
   parseGroupNewPartArgs: () => parseGroupNewPartArgs,
@@ -28540,7 +28602,19 @@ __export(new_part_model_exports, {
   runGroupNewPart: () => runGroupNewPart,
   submitNewPart: () => submitNewPart
 });
-function joinNames2(entries3) {
+function newPartErrorCode(error) {
+  const code = typeof error?.code === "string" ? error.code : "";
+  return code.startsWith("bot/") ? code : "";
+}
+function newPartErrorText(error) {
+  const code = newPartErrorCode(error);
+  const mapped = code !== "" && Object.hasOwn(NEW_PART_ERROR_TEXT, code) ? t(NEW_PART_ERROR_TEXT[code]) : "";
+  const raw = hostText(error?.message ?? String(error ?? ""));
+  let text = mapped || raw || t("Could not start a new part right now");
+  if (code !== "" && !text.includes(`(${code})`)) text = `${text} (${code})`;
+  return text;
+}
+function joinNames(entries3) {
   const names = entries3.map((entry) => typeof entry === "string" ? entry : entry?.name).filter(Boolean);
   const sep = CJK_LIST_LOCALES.has(language()) ? "、" : ", ";
   return names.join(sep);
@@ -28614,7 +28688,7 @@ function formatGroupNewPartOutcome(result) {
   if (switched.length > 0 && skipped.length === 0) {
     return {
       tone: "success",
-      text: t("Started a clean part for {names}", { names: joinNames2(switched) })
+      text: t("Started a clean part for {names}", { names: joinNames(switched) })
     };
   }
   if (switched.length > 0 && skipped.length > 0) {
@@ -28622,9 +28696,9 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("Started a clean part for {switched}; skipped busy: {busy}; could not switch: {failed}", {
-          switched: joinNames2(switched),
-          busy: joinNames2(busySkipped),
-          failed: joinNames2(failedSkipped)
+          switched: joinNames(switched),
+          busy: joinNames(busySkipped),
+          failed: joinNames(failedSkipped)
         })
       };
     }
@@ -28632,16 +28706,16 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("Started a clean part for {switched}; could not switch: {failed}", {
-          switched: joinNames2(switched),
-          failed: joinNames2(failedSkipped)
+          switched: joinNames(switched),
+          failed: joinNames(failedSkipped)
         })
       };
     }
     return {
       tone: "warn",
       text: t("Started a clean part for {switched}; skipped busy: {busy}", {
-        switched: joinNames2(switched),
-        busy: joinNames2(busySkipped)
+        switched: joinNames(switched),
+        busy: joinNames(busySkipped)
       })
     };
   }
@@ -28650,9 +28724,9 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("{clean} already in a clean part; skipped busy: {busy}; could not switch: {failed}", {
-          clean: joinNames2(alreadyClean),
-          busy: joinNames2(busySkipped),
-          failed: joinNames2(failedSkipped)
+          clean: joinNames(alreadyClean),
+          busy: joinNames(busySkipped),
+          failed: joinNames(failedSkipped)
         })
       };
     }
@@ -28660,16 +28734,16 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("{clean} already in a clean part; could not switch: {failed}", {
-          clean: joinNames2(alreadyClean),
-          failed: joinNames2(failedSkipped)
+          clean: joinNames(alreadyClean),
+          failed: joinNames(failedSkipped)
         })
       };
     }
     return {
       tone: "warn",
       text: t("{clean} already in a clean part; skipped busy: {busy}", {
-        clean: joinNames2(alreadyClean),
-        busy: joinNames2(busySkipped)
+        clean: joinNames(alreadyClean),
+        busy: joinNames(busySkipped)
       })
     };
   }
@@ -28682,22 +28756,22 @@ function formatGroupNewPartOutcome(result) {
     }
     return {
       tone: "info",
-      text: t("{names} are already in a clean part", { names: joinNames2(alreadyClean) })
+      text: t("{names} are already in a clean part", { names: joinNames(alreadyClean) })
     };
   }
   if (busySkipped.length > 0 && failedSkipped.length > 0) {
     return {
       tone: "error",
       text: t("Wait for busy Bots: {busy}; could not switch: {failed}", {
-        busy: joinNames2(busySkipped),
-        failed: joinNames2(failedSkipped)
+        busy: joinNames(busySkipped),
+        failed: joinNames(failedSkipped)
       })
     };
   }
   if (failedSkipped.length > 0) {
     return {
       tone: "error",
-      text: t("Could not start a new part for {names}", { names: joinNames2(failedSkipped) })
+      text: t("Could not start a new part for {names}", { names: joinNames(failedSkipped) })
     };
   }
   if (busySkipped.length > 0) {
@@ -28709,7 +28783,7 @@ function formatGroupNewPartOutcome(result) {
     }
     return {
       tone: "error",
-      text: t("Wait for busy Bots to finish before starting a new part: {names}", { names: joinNames2(busySkipped) })
+      text: t("Wait for busy Bots to finish before starting a new part: {names}", { names: joinNames(busySkipped) })
     };
   }
   return {
@@ -28717,37 +28791,47 @@ function formatGroupNewPartOutcome(result) {
     text: t(UNAVAILABLE_REFUSAL)
   };
 }
-async function runGroupNewPart({ room: room2, actions, botIds }) {
+async function runGroupNewPart({ room: room2, actions, botIds, force = false }) {
   if (!room2 || typeof actions?.groupNewPart !== "function") return void 0;
-  const result = await actions.groupNewPart(room2.id, botIds === void 0 ? void 0 : { botIds });
+  if (force && (!Array.isArray(botIds) || botIds.length !== 1)) {
+    const code = "bot/invalid";
+    throw Object.assign(new Error(newPartErrorText({ code })), { code });
+  }
+  const options = botIds === void 0 && !force ? void 0 : { ...botIds === void 0 ? {} : { botIds }, ...force ? { force: true } : {} };
+  const result = await actions.groupNewPart(room2.id, options);
+  const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+  const stopReason = skipped.find((entry) => entry?.reason === "stop-failed" || entry?.reason === "stop-unconfirmed")?.reason;
+  if (stopReason !== void 0) {
+    const code = `bot/${stopReason}`;
+    throw Object.assign(new Error(newPartErrorText({ code })), { code, result });
+  }
   const outcome = formatGroupNewPartOutcome(result);
   if (outcome.tone === "error") {
-    const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
     const hasBusy = skipped.some((entry) => entry?.reason !== "failed");
     throw Object.assign(new Error(outcome.text), { code: hasBusy ? "bot/busy" : "bot/unavailable", result });
   }
   actions.notice?.(outcome.text, { tone: outcome.tone });
   return { result, outcome };
 }
-function liveRoster2(roster) {
+function liveRoster(roster) {
   if (typeof roster?.getSnapshot === "function" && typeof roster?.subscribe === "function") return roster;
   return void 0;
 }
-function readRoster2(roster) {
+function readRoster(roster) {
   return typeof roster?.getSnapshot === "function" ? roster.getSnapshot() : roster;
 }
-function abortError2(signal) {
+function abortError(signal) {
   if (signal?.reason instanceof Error) return signal.reason;
   return new Error("slash adjudication aborted");
 }
-function whenRosterReady2(roster, signal) {
-  const current2 = readRoster2(roster);
+function whenRosterReady(roster, signal) {
+  const current2 = readRoster(roster);
   if (current2?.ready) return Promise.resolve(current2);
-  const live2 = liveRoster2(roster);
-  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL2)));
+  const live2 = liveRoster(roster);
+  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL)));
   return new Promise((resolve2, reject) => {
     if (signal?.aborted) {
-      reject(abortError2(signal));
+      reject(abortError(signal));
       return;
     }
     let gate = true;
@@ -28767,7 +28851,7 @@ function whenRosterReady2(roster, signal) {
     };
     const onAbort = () => {
       stop();
-      reject(abortError2(signal));
+      reject(abortError(signal));
     };
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
     off = live2.subscribe(() => {
@@ -28780,9 +28864,9 @@ function whenRosterReady2(roster, signal) {
 function resolveNewPartCommand(roster, sessionId, parsed, envelope2 = {}) {
   const surface = newPartSurface(roster, sessionId);
   if (surface === "other") return void 0;
-  if (surface !== "bot" && surface !== "group") throw new Error(t(LOADING_REFUSAL2));
+  if (surface !== "bot" && surface !== "group") throw new Error(t(LOADING_REFUSAL));
   if ((envelope2.attachments ?? 0) > 0 || (envelope2.quotes ?? 0) > 0) {
-    throw new Error(t(ATTACHMENT_REFUSAL2));
+    throw new Error(t(ATTACHMENT_REFUSAL));
   }
   if (surface === "bot") {
     const bot = roster.byId?.[sessionId];
@@ -28795,7 +28879,7 @@ function resolveNewPartCommand(roster, sessionId, parsed, envelope2 = {}) {
   const parsedArgs = parseGroupNewPartArgs(parsed.args, room2, roster);
   if (!parsedArgs.ok) {
     if (parsedArgs.error === "unknown-member") {
-      throw new Error(t("Unknown group member: {names}", { names: joinNames2(parsedArgs.unknown) }));
+      throw new Error(t("Unknown group member: {names}", { names: joinNames(parsedArgs.unknown) }));
     }
     throw new Error(t(GROUP_ARGS_REFUSAL));
   }
@@ -28811,7 +28895,7 @@ function newPartQueryMatches(query) {
 function matchNewPartSpace(roster, sessionId, token) {
   const parsed = parseNewPartLine(token);
   if (!parsed || !parsed.bare) return void 0;
-  const snap = readRoster2(roster);
+  const snap = readRoster(roster);
   if (!snap?.ready) return void 0;
   const surface = newPartSurface(snap, sessionId);
   if (surface !== "bot" && surface !== "group") return void 0;
@@ -28822,7 +28906,7 @@ function matchNewPartSpace(roster, sessionId, token) {
 async function matchNewPartClaim(roster, sessionId, token, signal) {
   const parsed = parseNewPartLine(token);
   if (!parsed || !parsed.bare) return void 0;
-  const snap = readRoster2(roster)?.ready ? readRoster2(roster) : await whenRosterReady2(roster, signal);
+  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
   const surface = newPartSurface(snap, sessionId);
   if (surface !== "bot" && surface !== "group") return void 0;
   const entry = surface === "group" ? snap.roomsById?.[sessionId] : snap.byId?.[sessionId];
@@ -28834,7 +28918,7 @@ async function matchNewPartEnter(roster, sessionId, line, envelope2, signal) {
   if (!parsed) return void 0;
   const attachments = envelope2?.attachments ?? 0;
   const quotes = envelope2?.quotes ?? 0;
-  const snap = readRoster2(roster)?.ready ? readRoster2(roster) : await whenRosterReady2(roster, signal);
+  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
   const resolved = resolveNewPartCommand(snap, sessionId, parsed, { attachments, quotes });
   if (resolved === void 0) return void 0;
   return { claim: true, resolved };
@@ -28842,7 +28926,7 @@ async function matchNewPartEnter(roster, sessionId, line, envelope2, signal) {
 async function submitNewPart({ roster, sessionId, line, args, attachments = [], quotes = 0, actions }) {
   const parsed = line !== void 0 ? parseNewPartLine(line) : { token: "/new-part", args: String(args ?? ""), bare: String(args ?? "").trim() === "", isAlias: false };
   if (!parsed) throw new Error(t(UNAVAILABLE_REFUSAL));
-  const snap = readRoster2(roster);
+  const snap = readRoster(roster);
   const resolved = resolveNewPartCommand(snap, sessionId, parsed, {
     attachments: Array.isArray(attachments) ? attachments.length : Number(attachments) || 0,
     quotes
@@ -28857,7 +28941,7 @@ async function submitNewPart({ roster, sessionId, line, args, attachments = [], 
   await runGroupNewPart({ room: resolved.room, actions, botIds: resolved.botIds });
   return { kind: "success" };
 }
-var NEW_PART_SOURCE, LOADING_REFUSAL2, ATTACHMENT_REFUSAL2, OLDER_PART_REFUSAL, DM_ARGS_REFUSAL, GROUP_ARGS_REFUSAL, CHAT_GONE_REFUSAL, UNAVAILABLE_REFUSAL, CJK_LIST_LOCALES;
+var NEW_PART_SOURCE, NEW_PART_ERROR_TEXT, LOADING_REFUSAL, ATTACHMENT_REFUSAL, OLDER_PART_REFUSAL, DM_ARGS_REFUSAL, GROUP_ARGS_REFUSAL, CHAT_GONE_REFUSAL, UNAVAILABLE_REFUSAL, CJK_LIST_LOCALES;
 var init_new_part_model = __esm({
   "src/client/new-part-model.js"() {
     init_text();
@@ -28865,8 +28949,16 @@ var init_new_part_model = __esm({
     init_mentions();
     init_new_part_syntax();
     NEW_PART_SOURCE = "ds-bot-new-part";
-    LOADING_REFUSAL2 = "DS Bot is still loading this chat.";
-    ATTACHMENT_REFUSAL2 = "/new-part does not take attachments.";
+    NEW_PART_ERROR_TEXT = {
+      "bot/invalid": "The new part request is not valid for this chat.",
+      "bot/not-found": "This chat is no longer available.",
+      "bot/read-only": "This window is read-only",
+      "bot/room-busy": "The group is coordinating a reply. Try again when it is idle.",
+      "bot/stop-failed": "Could not stop the current work before starting a new part.",
+      "bot/stop-unconfirmed": "The current turn did not stop in time. Try again in a moment."
+    };
+    LOADING_REFUSAL = "DS Bot is still loading this chat.";
+    ATTACHMENT_REFUSAL = "/new-part does not take attachments.";
     OLDER_PART_REFUSAL = "Open the current part to start a new part.";
     DM_ARGS_REFUSAL = "Use /new-part with no arguments in a direct chat.";
     GROUP_ARGS_REFUSAL = "Use /new-part for all idle Bots, or /new-part @Bot to pick specific members.";
@@ -39653,12 +39745,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       botId,
       ...sessionId ? { sessionId } : {},
       ...options?.manual ? { manual: true } : {},
-      ...options?.clean ? { clean: true } : {}
+      ...options?.clean ? { clean: true } : {},
+      ...options?.force === true ? { force: true } : {}
     })),
     // Manual `/new-part` in a group chat: clean-rotates idle target Bots (or all idle members).
     groupNewPart: (roomId, options) => after(call2("group-new-part", {
       roomId,
-      ...Array.isArray(options?.botIds) && options.botIds.length > 0 ? { botIds: options.botIds } : {}
+      ...Array.isArray(options?.botIds) && options.botIds.length > 0 ? { botIds: options.botIds } : {},
+      ...options?.force === true ? { force: true } : {}
     })),
     folders: () => call2("folders"),
     folderPick: () => call2("folder-pick"),
@@ -75410,6 +75504,7 @@ function isConsecutiveRecoverableCode(code, status) {
 var import_react57 = require("react");
 init_text();
 init_i18n();
+init_new_part_model();
 var OFFICIAL = "deepseek-official";
 var ACCOUNT = "deepseek-account";
 var TOP_UP_URL = "https://platform.deepseek.com/top_up";
@@ -75540,6 +75635,8 @@ function fixesFor(code, { canSignIn, official, topUp, onAccount = false }) {
     case TOOL_HISTORY_INVALID:
     case "INVALID_REPLAY_STATE":
       return ["new-part"];
+    case "LOCAL_AGENT_ERROR":
+      return ["new-part", "force-new-part"];
     case "CONTEXT_WINDOW_EXCEEDED":
     case REQUEST_TOO_LARGE:
       return ["new-part", "model"];
@@ -75560,6 +75657,7 @@ var FIX_LABELS = {
   "use-account": () => t("Use a DeepSeek account instead"),
   "sign-in-again": () => t("Sign in again"),
   "new-part": (code) => code === INPUT_CONTENT_BLOCKED ? t("Start a clean part") : t("Start a new part"),
+  "force-new-part": () => t("Force a new part"),
   model: () => t("Pick another model"),
   "top-up": () => t("Top up ↗")
 };
@@ -75649,6 +75747,8 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const [retry, setRetry] = (0, import_react57.useState)("idle");
   const [switching, setSwitching] = (0, import_react57.useState)("idle");
   const [error, setError] = (0, import_react57.useState)("");
+  const [errorCode, setErrorCode] = (0, import_react57.useState)("");
+  const [confirmingForce, setConfirmingForce] = (0, import_react57.useState)(false);
   const [joining, setJoining] = (0, import_react57.useState)(null);
   const blocked = blockedForFailure(bot, data.code, sessionId);
   const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster);
@@ -75709,19 +75809,23 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const startNewPart = (options) => {
     setSwitching("busy");
     setError("");
+    setErrorCode("");
     const request2 = options === void 0 ? actions.newPart(bot.id, sessionId) : actions.newPart(bot.id, sessionId, options);
     void Promise.resolve(request2).then(() => setSwitching("sent"), (failure) => {
       setSwitching("idle");
-      setError(hostText(failure?.message ?? String(failure)));
+      setError(newPartErrorText(failure));
+      setErrorCode(newPartErrorCode(failure));
     });
   };
+  const manualNewPart = data.code === "LOCAL_AGENT_ERROR";
   const runs = {
     key: keyHere ? () => setKeying((value) => !value) : keyElsewhere,
     rekey: keyHere ? () => setKeying((value) => !value) : keyElsewhere,
     "sign-in": viaAccount,
     "use-account": viaAccount,
     "sign-in-again": () => actions.signIn(),
-    "new-part": typeof actions.newPart === "function" ? startNewPart : void 0,
+    "new-part": typeof actions.newPart === "function" ? () => startNewPart(manualNewPart ? { manual: true, clean: true } : void 0) : void 0,
+    "force-new-part": typeof actions.newPart === "function" ? () => setConfirmingForce(true) : void 0,
     model: actions.showDetails ? () => actions.showDetails(sessionId) : void 0,
     "model-settings": manageModels(actions)
   };
@@ -75745,7 +75849,19 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
       return (0, import_react57.createElement)("a", { key: fix, className: `${className} bt-fail-link`, href: data.code === "ACCOUNT_QUOTA" ? topUp : TOP_UP_URL, target: "_blank", rel: "noopener noreferrer" }, FIX_LABELS[fix]());
     }
     if (fix === "new-part") {
-      return (0, import_react57.createElement)("button", { key: fix, type: "button", className, disabled: switching !== "idle", onClick: () => startNewPart() }, switching === "idle" ? FIX_LABELS[fix](data.code) : t("Starting a new part…"));
+      return (0, import_react57.createElement)("button", { key: fix, type: "button", className, disabled: switching !== "idle", onClick: () => startNewPart(manualNewPart ? { manual: true, clean: true } : void 0) }, switching === "idle" ? FIX_LABELS[fix](data.code) : t("Starting a new part…"));
+    }
+    if (fix === "force-new-part") {
+      return (0, import_react57.createElement)("button", {
+        key: fix,
+        type: "button",
+        className,
+        disabled: switching !== "idle",
+        "aria-haspopup": "dialog",
+        "aria-expanded": confirmingForce,
+        "aria-label": t("Force a new part for {name}", { name: bot?.name ?? t("This Bot") }),
+        onClick: () => runs[fix]?.()
+      }, switching === "idle" ? FIX_LABELS[fix](data.code) : t("Starting a new part…"));
     }
     const toggles = keyHere && (fix === "key" || fix === "rekey");
     return (0, import_react57.createElement)("button", { key: fix, type: "button", className, "aria-expanded": toggles ? keying : void 0, onClick: () => runs[fix]() }, FIX_LABELS[fix](signedIn));
@@ -75769,7 +75885,32 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
     repeatedCleanPart ? (0, import_react57.createElement)("div", { className: "bt-fail-hint" }, t("Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.", { count: repeatedCount })) : null,
     (0, import_react57.createElement)("div", { className: "bt-fail-actions" }, row),
     keying && keyHere ? (0, import_react57.createElement)(ModelKeyCard, { model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
-    error ? (0, import_react57.createElement)("div", { className: "bt-fail-error", role: "alert" }, error) : null,
+    confirmingForce ? (0, import_react57.createElement)(
+      Dialog,
+      {
+        variant: "inline",
+        role: "alertdialog",
+        label: t("Force a new part?"),
+        className: "bt-confirm",
+        dismiss: "none"
+      },
+      (0, import_react57.createElement)("p", { className: "bt-confirm-text" }, t("Force a new part for {name}? This stops the current turn and starts a clean part.", { name: bot?.name ?? t("This Bot") })),
+      (0, import_react57.createElement)(
+        "div",
+        { className: "bt-confirm-row" },
+        (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirmingForce(false) }, t("Cancel")),
+        (0, import_react57.createElement)("button", {
+          type: "button",
+          className: "bt-confirm-go",
+          disabled: switching !== "idle",
+          onClick: () => {
+            setConfirmingForce(false);
+            startNewPart({ manual: true, clean: true, force: true });
+          }
+        }, t("Stop and start a new part"))
+      )
+    ) : null,
+    error ? (0, import_react57.createElement)("div", { className: "bt-fail-error", role: "alert", "data-error-code": errorCode || void 0 }, error) : null,
     (0, import_react57.createElement)(TechnicalDetails, { facts: facts2 })
   );
 }
@@ -75799,6 +75940,11 @@ var TURN_ERROR_CSS = `
 .bt-fail-copy svg{width:13px;height:13px}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
 .bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
+.bt-event.bt-fail-row .dsb-tool-head-row{flex-wrap:wrap}
+.bt-event.bt-fail-row .dsb-tool-head-action{flex-wrap:wrap;justify-content:flex-end}
+.bt-fail-row-actions{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px}
+.bt-event.bt-fail-row+.bt-fail-error{margin:4px 15px 0}
+.bt-event.bt-fail-row+.bt-ui-dialog+.bt-fail-error{margin-top:4px}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
 .bt-event.bt-fail-row .bt-fail-row-details dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
@@ -77989,6 +78135,7 @@ var import_react63 = require("react");
 var import_react_dom13 = require("react-dom");
 init_text();
 init_i18n();
+init_new_part_model();
 var useNullUi = () => null;
 var EMPTY_PICKED = [];
 var ASSISTANT_ROSTER_FIELDS = ["bots", "byId", "roomsById", "exchangeTurns", "prefs"];
@@ -79233,7 +79380,7 @@ var stableEventOpen = (row, selfId, otherId, actions) => {
   }
   return cached.value;
 };
-function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }) {
+function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, room: room2, latestFailure = false }) {
   if (!row || typeof row !== "object") return null;
   const cardBoundary = (name, element) => wrapCellBoundary(element, {
     key,
@@ -79310,7 +79457,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const reply = row.reply;
       if (!reply || typeof reply !== "object") return null;
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t("a Bot"), reply.color ?? "gray");
-      return (0, import_react63.createElement)(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale });
+      return (0, import_react63.createElement)(MemoRelayEvent, { key, reply, bot: speaker, room: room2 ?? roster?.roomsById?.[sessionId], sessionId, actions, locale, latestFailure });
     }
     case "event": {
       if (row.role === "report") return (0, import_react63.createElement)(MemoGroupEvent, { key, prefix: t("Replies from"), room: roster?.roomsById?.[row.roomId], name: t("a group chat"), roster, actions, locale });
@@ -79424,6 +79571,17 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
     }
     return claimed;
   }, [rows2, sessionId]);
+  const room2 = roster?.roomsById?.[sessionId];
+  const lastFailureByBot = (0, import_react63.useMemo)(() => {
+    const map = /* @__PURE__ */ new Map();
+    const currentPart2 = room2?.sessionId;
+    rows2.forEach((row, index) => {
+      if (row.kind !== "relay" || row.reply?.kind !== "failed" || !row.reply?.botId) return;
+      if (currentPart2 !== void 0 && row.sessionId !== void 0 && row.sessionId !== currentPart2) return;
+      map.set(row.reply.botId, index);
+    });
+    return map;
+  }, [rows2, room2?.sessionId]);
   (0, import_react63.useEffect)(() => {
     if (!clock6 || typeof actions?.noteTurnTime !== "function") return;
     rows2.forEach((row, index) => {
@@ -79436,22 +79594,23 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
   let newShown = false;
   let prevBotRun = null;
   const seenKeys = /* @__PURE__ */ new Map();
-  return rows2.flatMap((row) => {
+  return rows2.flatMap((row, rowIndex) => {
     const baseKey = stableChatRowBaseKey(row);
     const count = seenKeys.get(baseKey) ?? 0;
     seenKeys.set(baseKey, count + 1);
     const key = count === 0 ? baseKey : `${baseKey}#${count}`;
+    const latestFailure = row.kind === "relay" && lastFailureByBot.get(row.reply?.botId) === rowIndex;
     if (row.kind === "divider") {
       before = void 0;
       prevBotRun = null;
-      return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })];
+      return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, room: room2 })];
     }
     const pause = clock6 && Number.isFinite(row.time) && (before === void 0 || row.time - before >= SEPARATOR_GAP_MS);
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time;
     const showSpeaker = row.kind !== "bot" || pause || prevBotRun === null || (row.sessionId ?? null) !== prevBotRun.sessionId || row.turn !== void 0 && prevBotRun.turn !== void 0 && row.turn !== prevBotRun.turn;
     prevBotRun = row.kind === "bot" ? { sessionId: row.sessionId ?? null, turn: row.turn } : null;
     const rowClaimedKeys = row.sessionId !== void 0 && row.sessionId !== sessionId ? claimedPostKeys : void 0;
-    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale });
+    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, room: room2, latestFailure });
     const showNew = clock6 && !newShown && unseenSince(visit, row.time);
     if (showNew) newShown = true;
     const out = [];
@@ -79935,9 +80094,23 @@ function groupFailureHint(code) {
       return t("Switch its model or ask it to go on.");
   }
 }
-function GroupFailureEvent({ reply, bot }) {
+function groupFailureApplies({ room: room2, bot, reply, latestFailure }) {
+  if (!latestFailure || !room2 || !bot) return false;
+  if (!Array.isArray(room2.members) || !room2.members.includes(bot.id)) return false;
+  const memberSessionId = room2.memberSessions?.[bot.id];
+  if (typeof memberSessionId !== "string" || memberSessionId === "") return false;
+  const failure = bot.failures?.[memberSessionId];
+  if (!failure) return false;
+  return reply.code === void 0 || failure.code === void 0 || failure.code === reply.code;
+}
+function GroupFailureEvent({ reply, bot, room: room2, actions, latestFailure = false }) {
   const [open, setOpen] = (0, import_react63.useState)(false);
   const [copied, setCopied] = (0, import_react63.useState)(false);
+  const [busy, setBusy] = (0, import_react63.useState)(null);
+  const [confirming, setConfirming] = (0, import_react63.useState)(false);
+  const [error, setError] = (0, import_react63.useState)("");
+  const [errorCode, setErrorCode] = (0, import_react63.useState)("");
+  const [done, setDone] = (0, import_react63.useState)(false);
   const reason = failureLabelWithStatus(reply.code, reply.status, reply.text);
   const hint = groupFailureHint(reply.code);
   const extracted = shouldShowProviderReason(reply.code, reply.status) ? extractProviderReason(reply.text, reply.code, reply.status) : "";
@@ -79958,7 +80131,33 @@ function GroupFailureEvent({ reply, bot }) {
     }).catch(() => {
     });
   };
-  return (0, import_react63.createElement)(
+  const canRecover = !done && groupFailureApplies({ room: room2, bot, reply, latestFailure }) && typeof actions?.groupNewPart === "function";
+  const start = (force) => {
+    if (!canRecover || busy !== null) return;
+    setBusy(force ? "force" : "part");
+    setConfirming(false);
+    setError("");
+    setErrorCode("");
+    void Promise.resolve(runGroupNewPart({ room: room2, actions, botIds: [bot.id], force })).then(() => setDone(true)).catch((failure) => {
+      setError(newPartErrorText(failure));
+      setErrorCode(newPartErrorCode(failure));
+    }).finally(() => setBusy(null));
+  };
+  const actionButton = (force) => {
+    const key = force ? "force" : "part";
+    return (0, import_react63.createElement)("button", {
+      type: "button",
+      className: "dsb-tool-action",
+      disabled: busy !== null,
+      ...force ? { "aria-haspopup": "dialog", "aria-expanded": confirming, "aria-label": t("Force a new part for {name}", { name: bot.name }) } : { "aria-label": t("Start a new part for {name}", { name: bot.name }) },
+      onClick: () => {
+        if (force) setConfirming(true);
+        else start(false);
+      }
+    }, busy === key ? t("Starting a new part…") : force ? t("Force a new part") : t("Start a new part"));
+  };
+  const headerAction = canRecover ? (0, import_react63.createElement)("div", { className: "bt-fail-row-actions" }, actionButton(false), actionButton(true)) : null;
+  const row = (0, import_react63.createElement)(
     DeepViewRow,
     {
       className: "bt-event bt-event-error bt-fail-row",
@@ -79967,6 +80166,7 @@ function GroupFailureEvent({ reply, bot }) {
       label: t("{name} stopped: {reason}. {hint}", { name: bot.name, reason, hint }),
       summary: detail && !open ? (0, import_react63.createElement)("span", { className: "bt-fail-row-reason", "data-provider-reason": "" }, detail) : null,
       summaryTitle: detail || void 0,
+      headerAction,
       badges: facts2.length > 0 ? [(0, import_react63.createElement)("span", { key: "toggle", className: "bt-fail-row-toggle-label" }, open ? t("Hide details") : t("Details"))] : null,
       hasBody: facts2.length > 0,
       expanded: open,
@@ -79980,10 +80180,34 @@ function GroupFailureEvent({ reply, bot }) {
       (0, import_react63.createElement)("button", { type: "button", className: "bt-fail-copy", onClick: copy2 }, copied ? (0, import_react63.createElement)(CheckIcon) : (0, import_react63.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
     )
   );
+  if (!confirming && error === "") return row;
+  return (0, import_react63.createElement)(
+    import_react63.Fragment,
+    null,
+    row,
+    confirming ? (0, import_react63.createElement)(
+      Dialog,
+      {
+        variant: "inline",
+        role: "alertdialog",
+        label: t("Force a new part?"),
+        className: "bt-confirm",
+        dismiss: "none"
+      },
+      (0, import_react63.createElement)("p", { className: "bt-confirm-text" }, t("Force a new part for {name}? This stops the current turn and starts a clean part.", { name: bot.name })),
+      (0, import_react63.createElement)(
+        "div",
+        { className: "bt-confirm-row" },
+        (0, import_react63.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirming(false) }, t("Cancel")),
+        (0, import_react63.createElement)("button", { type: "button", className: "bt-confirm-go", disabled: busy !== null, onClick: () => start(true) }, t("Stop and start a new part"))
+      )
+    ) : null,
+    error !== "" ? (0, import_react63.createElement)("div", { className: "bt-fail-error", role: "alert", "data-error-code": errorCode || void 0 }, error) : null
+  );
 }
-function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused = false }) {
+function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused = false, latestFailure = false }) {
   if (reply.kind === "failed") {
-    return (0, import_react63.createElement)(GroupFailureEvent, { reply, bot });
+    return (0, import_react63.createElement)(GroupFailureEvent, { reply, bot, room: room2, actions, latestFailure });
   }
   if (reply.kind === "helper-failed") {
     return (0, import_react63.createElement)(
@@ -80175,6 +80399,13 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       }
     }
   }
+  const lastFailureByBot = /* @__PURE__ */ new Map();
+  if (latestRound) {
+    for (let at3 = 0; at3 < stacked.length; at3 += 1) {
+      const reply = stacked[at3].reply;
+      if (reply.kind === "failed" && reply.botId) lastFailureByBot.set(reply.botId, at3);
+    }
+  }
   return (0, import_react63.createElement)(
     "div",
     { className: "bt-group-replies" },
@@ -80199,7 +80430,16 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         );
       }
       if (reply.kind !== void 0) {
-        return (0, import_react63.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, actions, latestPaused: at3 === lastPausedIndex });
+        return (0, import_react63.createElement)(RelayEvent, {
+          key: `${reply.botId ?? reply.kind}-${index}`,
+          reply,
+          bot,
+          room: room2,
+          sessionId,
+          actions,
+          latestPaused: at3 === lastPausedIndex,
+          latestFailure: latestRound && lastFailureByBot.get(reply.botId) === at3
+        });
       }
       const postMessageId = Number.isInteger(reply.roomSeq) ? `line:${reply.roomSeq}` : void 0;
       const postMessageIds = roomSeqs.length > 1 ? roomSeqs.map((seq) => `line:${seq}`) : void 0;
@@ -80888,11 +81128,11 @@ var minutesLabel = (at3, now3) => {
   const rest = minutes % 60;
   return hours === 0 ? `${minutes}m` : rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
 };
-var joinNames = (names) => [...new Set(names.filter(Boolean))].join(t(" and "));
+var joinNames2 = (names) => [...new Set(names.filter(Boolean))].join(t(" and "));
 var timeOf = (at3) => Number.isFinite(at3) ? { at: at3 } : {};
 var waitName = (roster, wait) => (wait.to !== void 0 ? roster.byId?.[wait.to]?.name : roster.roomsById?.[wait.room]?.name) ?? wait.name;
 var waitText = (names) => {
-  const joined = joinNames(names);
+  const joined = joinNames2(names);
   return joined === "" ? "" : t("Waiting for {names} to hand back", { names: joined });
 };
 var awayText = (roster, entry, more = 0) => `${roster.roomsById?.[entry.roomId]?.name ?? t("a group chat")} · ${workPhrase(entry)}…${more > 0 ? ` +${more}` : ""}`;
@@ -80911,7 +81151,7 @@ function statusFacts(bot, work, roster, { running = false } = {}) {
       facts2.push({ kind: "wait", text: waitText([name]), name, ...wait.to !== void 0 ? { botId: wait.to } : { roomId: wait.room }, ...timeOf(wait.at) });
     }
   }
-  const forNames = joinNames((waiting?.for ?? []).map((id) => roster.byId?.[id]?.name));
+  const forNames = joinNames2((waiting?.for ?? []).map((id) => roster.byId?.[id]?.name));
   if (forNames !== "") facts2.push({ kind: "for", text: t("For {names}", { names: forNames }) });
   return facts2;
 }
@@ -111317,9 +111557,9 @@ init_i18n();
 var SIDE_SOURCE = "ds-bot-side";
 var SIDE_TOKEN = "/side ";
 var GROUP_REFUSAL = "Side chat is only available in a Bot's private chat.";
-var ATTACHMENT_REFUSAL = "/side does not take attachments.";
+var ATTACHMENT_REFUSAL2 = "/side does not take attachments.";
 var EMPTY_REFUSAL = "Write a question after /side.";
-var LOADING_REFUSAL = "DS Bot is still loading this chat.";
+var LOADING_REFUSAL2 = "DS Bot is still loading this chat.";
 function sideSurface(roster, sessionId) {
   if (!roster?.ready) return "unknown";
   if (roster.roomsById?.[sessionId]) return "group";
@@ -111351,26 +111591,26 @@ function matchSideClaim(roster, sessionId, token) {
   if (token !== "/side" || sideSurface(roster, sessionId) !== "bot") return void 0;
   return true;
 }
-function liveRoster(roster) {
+function liveRoster2(roster) {
   if (typeof roster?.getSnapshot === "function" && typeof roster?.subscribe === "function") return roster;
   return void 0;
 }
-function readRoster(roster) {
-  const live2 = liveRoster(roster);
+function readRoster2(roster) {
+  const live2 = liveRoster2(roster);
   return live2 ? live2.getSnapshot() : roster;
 }
-function abortError(signal) {
+function abortError2(signal) {
   if (signal?.reason instanceof Error) return signal.reason;
   return new Error("slash adjudication aborted");
 }
-function whenRosterReady(roster, signal) {
-  const current2 = readRoster(roster);
+function whenRosterReady2(roster, signal) {
+  const current2 = readRoster2(roster);
   if (current2?.ready) return Promise.resolve(current2);
-  const live2 = liveRoster(roster);
-  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL)));
+  const live2 = liveRoster2(roster);
+  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL2)));
   return new Promise((resolve2, reject) => {
     if (signal?.aborted) {
-      reject(abortError(signal));
+      reject(abortError2(signal));
       return;
     }
     let gate = true;
@@ -111390,7 +111630,7 @@ function whenRosterReady(roster, signal) {
     };
     const onAbort = () => {
       stop();
-      reject(abortError(signal));
+      reject(abortError2(signal));
     };
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
     off = live2.subscribe(() => {
@@ -111403,19 +111643,19 @@ function whenRosterReady(roster, signal) {
 async function matchSideEnter(roster, sessionId, line, envelope2, signal) {
   const parsed = parseSideLine(line);
   if (!parsed) return void 0;
-  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
+  const snap = readRoster2(roster)?.ready ? readRoster2(roster) : await whenRosterReady2(roster, signal);
   const surface = sideSurface(snap, sessionId);
   if (surface === "other") return void 0;
   if (surface === "group") throw new Error(t(GROUP_REFUSAL));
-  if (surface !== "bot") throw new Error(t(LOADING_REFUSAL));
-  if ((envelope2?.attachments ?? 0) > 0) throw new Error(t(ATTACHMENT_REFUSAL));
+  if (surface !== "bot") throw new Error(t(LOADING_REFUSAL2));
+  if ((envelope2?.attachments ?? 0) > 0) throw new Error(t(ATTACHMENT_REFUSAL2));
   if (parsed.bare) throw new Error(t(EMPTY_REFUSAL));
   return { claim: true };
 }
 async function submitSide({ call: call2, roster, sessionId, args, attachments, open }) {
   const text = String(args ?? "").trim();
   if (sideSurface(roster, sessionId) === "group") throw new Error(t(GROUP_REFUSAL));
-  if (Array.isArray(attachments) && attachments.length > 0) throw new Error(t(ATTACHMENT_REFUSAL));
+  if (Array.isArray(attachments) && attachments.length > 0) throw new Error(t(ATTACHMENT_REFUSAL2));
   if (text === "") throw new Error(t(EMPTY_REFUSAL));
   const value = await call2("side-ask", { sessionId, recent: true, text });
   open?.(value?.chatId);

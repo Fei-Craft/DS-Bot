@@ -44,6 +44,8 @@ import { messagePopupRoot } from './popup-ownership.js'
 import { lruGet, lruSet, memo, useRosterPick } from './memo.js'
 import { safeRenderCard, wrapCellBoundary } from './error-boundary.js'
 import { DeepViewRow } from './ui/deep-view.js'
+import { Dialog } from './ui/dialog.js'
+import { newPartErrorCode, newPartErrorText, runGroupNewPart } from './new-part-model.js'
 
 export { clockLabel }
 
@@ -1397,7 +1399,7 @@ const stableEventOpen = (row, selfId, otherId, actions) => {
 // `useUi` gives a block its reactions and its Reply tool.
 // Each row component is individually memoized with stable keys and stable props so
 // appending a new group message (or prepending an earlier page) skips unchanged rows.
-function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }) {
+function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, room, latestFailure = false }) {
   if (!row || typeof row !== 'object') return null
   const cardBoundary = (name, element) => wrapCellBoundary(element, {
     key,
@@ -1478,7 +1480,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const reply = row.reply
       if (!reply || typeof reply !== 'object') return null
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t('a Bot'), reply.color ?? 'gray')
-      return h(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale })
+      return h(MemoRelayEvent, { key, reply, bot: speaker, room: room ?? roster?.roomsById?.[sessionId], sessionId, actions, locale, latestFailure })
     }
     case 'event': {
       if (row.role === 'report') return h(MemoGroupEvent, { key, prefix: t('Replies from'), room: roster?.roomsById?.[row.roomId], name: t('a group chat'), roster, actions, locale })
@@ -1607,6 +1609,17 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     }
     return claimed
   }, [rows, sessionId])
+  const room = roster?.roomsById?.[sessionId]
+  const lastFailureByBot = useMemo(() => {
+    const map = new Map()
+    const currentPart = room?.sessionId
+    rows.forEach((row, index) => {
+      if (row.kind !== 'relay' || row.reply?.kind !== 'failed' || !row.reply?.botId) return
+      if (currentPart !== undefined && row.sessionId !== undefined && row.sessionId !== currentPart) return
+      map.set(row.reply.botId, index)
+    })
+    return map
+  }, [rows, room?.sessionId])
   useEffect(() => {
     if (!clock || typeof actions?.noteTurnTime !== 'function') return
     rows.forEach((row, index) => {
@@ -1619,17 +1632,18 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
   let newShown = false
   let prevBotRun = null
   const seenKeys = new Map()
-  return rows.flatMap((row) => {
+  return rows.flatMap((row, rowIndex) => {
     // Keys stay stable across both prepends (earlier pages) and appends (new live messages).
     const baseKey = stableChatRowBaseKey(row)
     const count = seenKeys.get(baseKey) ?? 0
     seenKeys.set(baseKey, count + 1)
     const key = count === 0 ? baseKey : `${baseKey}#${count}`
+    const latestFailure = row.kind === 'relay' && lastFailureByBot.get(row.reply?.botId) === rowIndex
     // A part's first entry shows its time under the part's line, as a chat's first one does.
     if (row.kind === 'divider') {
       before = undefined
       prevBotRun = null
-      return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })]
+      return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, room })]
     }
     const pause = clock && Number.isFinite(row.time) && (before === undefined || row.time - before >= SEPARATOR_GAP_MS)
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time
@@ -1642,7 +1656,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     // `claimedPostKeys` is only consulted for earlier-part rows (see reaction-key.js);
     // omitting it on current-part rows preserves `MemoGroupPostRow` memoization on appends.
     const rowClaimedKeys = row.sessionId !== undefined && row.sessionId !== sessionId ? claimedPostKeys : undefined
-    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })
+    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, room, latestFailure })
     const showNew = clock && !newShown && unseenSince(visit, row.time)
     if (showNew) newShown = true
     const out = []
@@ -2148,9 +2162,24 @@ function groupFailureHint(code) {
   }
 }
 
-function GroupFailureEvent({ reply, bot }) {
+function groupFailureApplies({ room, bot, reply, latestFailure }) {
+  if (!latestFailure || !room || !bot) return false
+  if (!Array.isArray(room.members) || !room.members.includes(bot.id)) return false
+  const memberSessionId = room.memberSessions?.[bot.id]
+  if (typeof memberSessionId !== 'string' || memberSessionId === '') return false
+  const failure = bot.failures?.[memberSessionId]
+  if (!failure) return false
+  return reply.code === undefined || failure.code === undefined || failure.code === reply.code
+}
+
+function GroupFailureEvent({ reply, bot, room, actions, latestFailure = false }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [busy, setBusy] = useState(null)
+  const [confirming, setConfirming] = useState(false)
+  const [error, setError] = useState('')
+  const [errorCode, setErrorCode] = useState('')
+  const [done, setDone] = useState(false)
   const reason = failureLabelWithStatus(reply.code, reply.status, reply.text)
   const hint = groupFailureHint(reply.code)
   const extracted = shouldShowProviderReason(reply.code, reply.status) ? extractProviderReason(reply.text, reply.code, reply.status) : ''
@@ -2169,13 +2198,49 @@ function GroupFailureEvent({ reply, bot }) {
       : () => Promise.resolve(writeClipboard(text))
     void Promise.resolve(write()).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
   }
-  return h(DeepViewRow, {
+  const canRecover = !done
+    && groupFailureApplies({ room, bot, reply, latestFailure })
+    && typeof actions?.groupNewPart === 'function'
+  const start = (force) => {
+    if (!canRecover || busy !== null) return
+    setBusy(force ? 'force' : 'part')
+    setConfirming(false)
+    setError('')
+    setErrorCode('')
+    void Promise.resolve(runGroupNewPart({ room, actions, botIds: [bot.id], force }))
+      .then(() => setDone(true))
+      .catch((failure) => {
+        setError(newPartErrorText(failure))
+        setErrorCode(newPartErrorCode(failure))
+      })
+      .finally(() => setBusy(null))
+  }
+  const actionButton = (force) => {
+    const key = force ? 'force' : 'part'
+    return h('button', {
+      type: 'button',
+      className: 'dsb-tool-action',
+      disabled: busy !== null,
+      ...(force
+        ? { 'aria-haspopup': 'dialog', 'aria-expanded': confirming, 'aria-label': t('Force a new part for {name}', { name: bot.name }) }
+        : { 'aria-label': t('Start a new part for {name}', { name: bot.name }) }),
+      onClick: () => {
+        if (force) setConfirming(true)
+        else start(false)
+      },
+    }, busy === key ? t('Starting a new part…') : (force ? t('Force a new part') : t('Start a new part')))
+  }
+  const headerAction = canRecover
+    ? h('div', { className: 'bt-fail-row-actions' }, actionButton(false), actionButton(true))
+    : null
+  const row = h(DeepViewRow, {
     className: 'bt-event bt-event-error bt-fail-row',
     headClassName: facts.length > 0 ? 'bt-fail-row-toggle' : '',
     isError: true,
     label: t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint }),
     summary: detail && !open ? h('span', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
     summaryTitle: detail || undefined,
+    headerAction,
     badges: facts.length > 0
       ? [h('span', { key: 'toggle', className: 'bt-fail-row-toggle-label' }, open ? t('Hide details') : t('Details'))]
       : null,
@@ -2187,14 +2252,29 @@ function GroupFailureEvent({ reply, bot }) {
   h('div', { className: 'bt-fail-row-details' },
     h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
     h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
+  if (!confirming && error === '') return row
+  return h(Fragment, null,
+    row,
+    confirming ? h(Dialog, {
+      variant: 'inline',
+      role: 'alertdialog',
+      label: t('Force a new part?'),
+      className: 'bt-confirm',
+      dismiss: 'none',
+    },
+    h('p', { className: 'bt-confirm-text' }, t('Force a new part for {name}? This stops the current turn and starts a clean part.', { name: bot.name })),
+    h('div', { className: 'bt-confirm-row' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirming(false) }, t('Cancel')),
+      h('button', { type: 'button', className: 'bt-confirm-go', disabled: busy !== null, onClick: () => start(true) }, t('Stop and start a new part')))) : null,
+    error !== '' ? h('div', { className: 'bt-fail-error', role: 'alert', 'data-error-code': errorCode || undefined }, error) : null)
 }
 
 // One non-message row of a group round: the same event line the live view draws
 // for a reply that is not a member's message or the user's own line. `bot` is the
 // resolved member the reply names.
-function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false }) {
+function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false, latestFailure = false }) {
   if (reply.kind === 'failed') {
-    return h(GroupFailureEvent, { reply, bot })
+    return h(GroupFailureEvent, { reply, bot, room, actions, latestFailure })
   }
   if (reply.kind === 'helper-failed') {
     return h('div', { className: 'bt-event bt-event-error', role: 'status', title: reply.text || undefined },
@@ -2366,6 +2446,13 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       if (stacked[at].reply.kind === 'paused') { lastPausedIndex = at; break }
     }
   }
+  const lastFailureByBot = new Map()
+  if (latestRound) {
+    for (let at = 0; at < stacked.length; at += 1) {
+      const reply = stacked[at].reply
+      if (reply.kind === 'failed' && reply.botId) lastFailureByBot.set(reply.botId, at)
+    }
+  }
   return h('div', { className: 'bt-group-replies' },
     stacked.map(({ reply, index, texts, roomSeqs, files, time, duration, claims, changes, mentionRefsByText, mentionTimesByText }, at) => {
       const bot = roster.byId[reply.botId] ?? { id: reply.botId, name: reply.name, color: reply.color ?? 'gray' }
@@ -2384,7 +2471,16 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
           h('span', { className: 'bt-event-ico', 'aria-hidden': true }, h(GoalIcon)), goalEventText(reply))
       }
       if (reply.kind !== undefined) {
-        return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, actions, latestPaused: at === lastPausedIndex })
+        return h(RelayEvent, {
+          key: `${reply.botId ?? reply.kind}-${index}`,
+          reply,
+          bot,
+          room,
+          sessionId,
+          actions,
+          latestPaused: at === lastPausedIndex,
+          latestFailure: latestRound && lastFailureByBot.get(reply.botId) === at,
+        })
       }
       const postMessageId = Number.isInteger(reply.roomSeq) ? `line:${reply.roomSeq}` : undefined
       const postMessageIds = roomSeqs.length > 1 ? roomSeqs.map(seq => `line:${seq}`) : undefined
