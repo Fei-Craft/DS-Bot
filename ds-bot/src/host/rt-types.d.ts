@@ -849,9 +849,13 @@ export interface HostRuntime {
   /** @owner src/host/store.js */
   isRetiring: any
   /** @owner src/host/groups.js */
+  isRoomBusy: any
+  /** @owner src/host/groups.js */
   isRoomIdentityCancelled: any
   /** @owner src/host/groups.js */
   isRoomMemberActive: any
+  /** @owner src/host/groups.js */
+  isRoomMemberSelfActive: any
   /** @owner src/host/session-pool.js */
   isSessionDisposing: any
   /** @owner src/host/bot-tasks.js */
