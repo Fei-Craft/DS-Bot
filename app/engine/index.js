@@ -414,6 +414,29 @@ export function apply(ctx, config) {
     () => ctx.webServer.register({ kind: 'prefix', path: `${UI_PLUGINS_API_PREFIX}/files`, resource: uiPluginsResource }),
     'dsbot-engine: ui plugins files route',
   )
+  ctx.inject(['workspaceRegistry'], (scope) => {
+    scope.effect(() => ctx.webServer.register({
+      kind: 'exact',
+      path: `${UI_PLUGINS_API_PREFIX}/workspaces`,
+      resource: (request) => {
+        if (new URL(request.url).searchParams.has('token')) {
+          return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
+        }
+        const denied = authorizeUiPlugins(request)
+        if (denied) return denied
+        if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...SECURITY_HEADERS, allow: 'GET' } })
+        const registry = scope.workspaceRegistry
+        const items = registry.list().map(({ id, path, title, sessionIds, createdAt, updatedAt }) => ({
+          workspaceId: id, path, title, sessionIds: Array.from(sessionIds ?? []), createdAt, updatedAt,
+        }))
+        return Response.json({
+          items,
+          archivedSessionIds: Array.from(registry.archivedSessionIds ?? []),
+          pinnedSessionIds: Array.from(registry.pinnedSessionIds ?? []),
+        }, { headers: { ...SECURITY_HEADERS, 'cache-control': 'no-store' } })
+      },
+    }), 'dsbot-engine: ui plugins workspaces route')
+  })
   if (typeof ctx.connection?.fetch?.register === 'function') {
     ctx.effect(
       () => ctx.connection.fetch.register({
