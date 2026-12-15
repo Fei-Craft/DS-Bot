@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { createCompactLazy } from './compact-lazy.js'
 
-const EMPTY = Object.freeze({ items: [], active: 0, paused: 0, error: 0, visible: false, unavailable: false })
+const EMPTY = Object.freeze({ items: [], active: 0, paused: 0, error: 0, undo: null, visible: false, unavailable: false })
 let mod = null
 let pending = null
 const load = () => mod ? Promise.resolve(mod) : (pending ??= import('../../../../ds-bot/src/client/watch-island.js').then(m => (mod = m), (err) => { pending = null; throw err }))
@@ -32,5 +32,5 @@ export const WatchIslandPod = createCompactLazy({
   load,
   chunkPattern: /\/watch-island(?:-[^/?#]+)?\.js(?:$|[?#])/i,
   pick: m => m.WatchIslandPod,
-  shouldRender: props => ((props?.active || 0) + (props?.paused || 0)) > 0,
+  shouldRender: props => ((props?.active || 0) + (props?.paused || 0) + (props?.errorCount || 0)) > 0 || Boolean(props?.undo),
 })

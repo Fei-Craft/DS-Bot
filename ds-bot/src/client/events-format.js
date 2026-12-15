@@ -33,7 +33,72 @@ export const WATCH_MODES = [
   ['notify', 'Notify'],
 ]
 
+export const SESSION_EVENT_OPTIONS = [
+  ['turn_done', 'Turn done'],
+  ['idle', 'Idle'],
+  ['blocked', 'Blocked'],
+  ['error', 'Error'],
+  ['reply', 'Reply'],
+  ['part_switch', 'Part switch'],
+]
+export const DEFAULT_SESSION_EVENTS = ['turn_done', 'blocked', 'error']
+
+export const ROOM_EVENT_OPTIONS = [
+  ['message', 'New message'],
+  ['member_done', 'Member done'],
+  ['goal_change', 'Goal change'],
+]
+export const DEFAULT_ROOM_EVENTS = ['message', 'member_done', 'goal_change']
+
+export const WORK_EVENT_OPTIONS = [
+  ['completed', 'Completed'],
+  ['blocked', 'Blocked'],
+  ['failed', 'Failed'],
+  ['stale', 'Stale'],
+]
+export const DEFAULT_WORK_EVENTS = ['completed', 'blocked', 'failed']
+
+export const GITHUB_WATCH_OPTIONS = [
+  ['pr_ci', 'PR CI'],
+  ['pr_review', 'PR reviews'],
+  ['pr_state', 'PR state'],
+  ['issues', 'Issues'],
+  ['events', 'Repo events'],
+]
+export const DEFAULT_GITHUB_WATCH = ['pr_ci', 'pr_review', 'pr_state']
+
+export const HTTP_MODE_OPTIONS = [
+  ['both', 'Health & change'],
+  ['health', 'Health check'],
+  ['change', 'On change'],
+  ['rss', 'RSS / Atom'],
+]
+
+export const HTTP_METHOD_OPTIONS = [
+  ['GET', 'GET'],
+  ['HEAD', 'HEAD'],
+]
+
 export const POLLING_KINDS = new Set(['github', 'http', 'folder', 'mail', 'watchdog'])
+
+export const DEFAULT_WATCH_INTERVALS = Object.freeze({
+  github: 90,
+  http: 60,
+  folder: 15,
+  mail: 120,
+  watchdog: 15,
+  work: 15,
+})
+
+function optionLabel(options, value) {
+  const found = options.find(([id]) => id === value)
+  return found ? t(found[1]) : String(value || '')
+}
+
+function listOptionLabels(options, list) {
+  if (!Array.isArray(list) || list.length === 0) return ''
+  return list.map(item => optionLabel(options, item)).filter(Boolean).join(', ')
+}
 
 export function kindLabel(kind) {
   const found = WATCH_KINDS.find(([id]) => id === kind)
@@ -43,6 +108,11 @@ export function kindLabel(kind) {
 export function modeLabel(mode) {
   const found = WATCH_MODES.find(([id]) => id === mode)
   return found ? t(found[1]) : String(mode || '')
+}
+
+export function httpModeLabel(mode) {
+  if (!mode) return ''
+  return optionLabel(HTTP_MODE_OPTIONS, mode)
 }
 
 export function statusLabel(status) {
@@ -84,24 +154,38 @@ export function watchSourceSummary(watch, roster) {
     case 'session': {
       const bot = roster?.byId?.[cfg.botId]
       const who = bot?.name ?? cfg.botId ?? ''
-      const ev = Array.isArray(cfg.eventTypes) && cfg.eventTypes.length > 0 ? cfg.eventTypes.join(', ') : (cfg.eventType || '')
-      return [who, ev].filter(Boolean).join(' · ')
+      const events = Array.isArray(cfg.events) && cfg.events.length > 0
+        ? listOptionLabels(SESSION_EVENT_OPTIONS, cfg.events)
+        : (Array.isArray(cfg.eventTypes) && cfg.eventTypes.length > 0 ? cfg.eventTypes.join(', ') : (cfg.eventType || ''))
+      return [who, events, cfg.ignoreSelf === false ? t('Include self') : ''].filter(Boolean).join(' · ')
     }
     case 'room': {
       const room = roster?.roomsById?.[cfg.roomId]
       const name = room?.name ?? cfg.roomId ?? ''
-      return [name, cfg.mentionOnly ? t('Mentions only') : ''].filter(Boolean).join(' · ')
+      const events = listOptionLabels(ROOM_EVENT_OPTIONS, cfg.events)
+      return [name, events, cfg.ignoreSelf === false ? t('Include self') : ''].filter(Boolean).join(' · ')
     }
     case 'work': {
-      const states = Array.isArray(cfg.states) && cfg.states.length > 0 ? cfg.states.join(', ') : ''
-      return [cfg.workId ? `#${String(cfg.workId).replace(/^#/, '')}` : '', states].filter(Boolean).join(' · ')
+      const refRaw = cfg.workRef || cfg.workId || ''
+      const ref = refRaw ? `#${String(refRaw).replace(/^#/, '')}` : ''
+      const events = Array.isArray(cfg.events) && cfg.events.length > 0
+        ? listOptionLabels(WORK_EVENT_OPTIONS, cfg.events)
+        : (Array.isArray(cfg.states) && cfg.states.length > 0 ? cfg.states.join(', ') : '')
+      const stale = Array.isArray(cfg.events) && cfg.events.includes('stale') && Number.isFinite(Number(cfg.staleAfterSec)) && Number(cfg.staleAfterSec) > 0
+        ? `${Math.round(Number(cfg.staleAfterSec))}s`
+        : ''
+      return [ref, events, stale].filter(Boolean).join(' · ')
     }
     case 'github': {
-      const pr = cfg.prNumber !== undefined && cfg.prNumber !== null && String(cfg.prNumber) !== ''
-        ? `#${String(cfg.prNumber).replace(/^#/, '')}`
-        : ''
-      const signals = Array.isArray(cfg.signals) && cfg.signals.length > 0 ? cfg.signals.join(', ') : ''
-      return [[cfg.repo, pr].filter(Boolean).join(' '), signals].filter(Boolean).join(' · ')
+      const prs = Array.isArray(cfg.prNumbers) && cfg.prNumbers.length > 0
+        ? cfg.prNumbers.map(n => `#${String(n).replace(/^#/, '')}`).join(', ')
+        : (cfg.prNumber !== undefined && cfg.prNumber !== null && String(cfg.prNumber) !== ''
+            ? `#${String(cfg.prNumber).replace(/^#/, '')}`
+            : '')
+      const signals = Array.isArray(cfg.watch) && cfg.watch.length > 0
+        ? listOptionLabels(GITHUB_WATCH_OPTIONS, cfg.watch)
+        : (Array.isArray(cfg.signals) && cfg.signals.length > 0 ? cfg.signals.join(', ') : '')
+      return [[cfg.repo, prs].filter(Boolean).join(' '), signals].filter(Boolean).join(' · ')
     }
     case 'http': {
       let host = String(cfg.url ?? '').trim()
@@ -111,19 +195,32 @@ export function watchSourceSummary(watch, roster) {
           host = `${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname}`
         }
       } catch { /* keep raw url */ }
-      return [host, cfg.mode || ''].filter(Boolean).join(' · ')
+      const method = cfg.method && String(cfg.method).toUpperCase() !== 'GET' ? String(cfg.method).toUpperCase() : ''
+      return [method, host, httpModeLabel(cfg.mode)].filter(Boolean).join(' · ')
     }
-    case 'folder':
-      return [cfg.path, cfg.glob].filter(Boolean).join(' · ')
+    case 'folder': {
+      const exts = Array.isArray(cfg.extensions) && cfg.extensions.length > 0
+        ? cfg.extensions.join(', ')
+        : (cfg.glob || '')
+      return [cfg.path, exts].filter(Boolean).join(' · ')
+    }
     case 'mail':
       return [cfg.from, cfg.subject, cfg.folder].filter(Boolean).join(' · ')
-    case 'push':
-      return [cfg.topic || cfg.channel || ''].filter(Boolean).join(' · ')
+    case 'push': {
+      const match = cfg.match && typeof cfg.match === 'object' ? cfg.match : cfg
+      const evTypes = Array.isArray(match.eventTypes) && match.eventTypes.length > 0 ? match.eventTypes.join(', ') : ''
+      const keywords = Array.isArray(match.keywords) && match.keywords.length > 0 ? match.keywords.join(', ') : ''
+      return [match.sourceId || match.topic || match.channel || '', match.threadKey || '', evTypes, keywords].filter(Boolean).join(' · ')
+    }
     case 'watchdog': {
-      const bot = roster?.byId?.[cfg.targetBotId]
-      const who = bot?.name ?? cfg.targetBotId ?? ''
-      const timeout = Number.isFinite(Number(cfg.timeoutSec)) && Number(cfg.timeoutSec) > 0 ? `${Math.round(Number(cfg.timeoutSec))}s` : ''
-      return [who, timeout, cfg.condition].filter(Boolean).join(' · ')
+      const botId = cfg.botId ?? cfg.targetBotId ?? ''
+      const bot = roster?.byId?.[botId]
+      const who = bot?.name ?? botId ?? ''
+      const workRaw = cfg.workRef || cfg.workId || ''
+      const work = workRaw ? `#${String(workRaw).replace(/^#/, '')}` : ''
+      const rawStale = cfg.staleAfterSec ?? cfg.timeoutSec
+      const stale = Number.isFinite(Number(rawStale)) && Number(rawStale) > 0 ? `${Math.round(Number(rawStale))}s` : ''
+      return [who, work, stale].filter(Boolean).join(' · ')
     }
     default:
       return ''

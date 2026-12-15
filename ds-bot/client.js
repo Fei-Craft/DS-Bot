@@ -4050,26 +4050,46 @@ var init_zh = __esm({
       "Watchdog": "看门狗",
       "Wake": "唤醒",
       "Notify": "通知",
-      "Any update": "任意更新",
-      "Reply completed": "回复完成",
-      "Turn error": "回合出错",
-      "Work finished": "工作完成",
+      "Turn done": "回合完成",
+      "Part switch": "切换分段",
+      "New message": "新消息",
+      "Member done": "成员完成",
+      "Goal change": "目标变更",
+      "Stale": "停滞超时",
+      "PR CI": "PR CI",
+      "PR reviews": "PR 审查",
+      "PR state": "PR 状态",
+      "Issues": "议题",
+      "Repo events": "仓库动态",
+      "Health & change": "健康与变更",
+      "Health check": "健康检查",
       "On change": "内容变化时",
-      "Status code": "状态码变化",
-      "Match pattern": "匹配模式",
-      "Mentions only": "仅被提及",
+      "RSS / Atom": "RSS / Atom",
+      "Include self": "含自身事件",
+      "Ignore self": "忽略自身",
+      "Events": "事件",
+      "User": "用户",
+      "User inbox": "用户收件箱",
+      "Any Bot": "任意 Bot",
       "{count}m ago": "{count} 分钟前",
       "Watched Bot": "监听的 Bot",
       "Event": "事件",
       "Work ID": "工作号",
-      "States": "状态",
-      "PR number": "PR 编号",
+      "Stale after (seconds)": "停滞阈值（秒）",
+      "PR numbers": "PR 编号",
       "Signals": "信号",
       "Check mode": "检查模式",
-      "Pattern": "匹配规则",
+      "Method": "请求方法",
+      "Expected status": "预期状态码",
+      "Extensions": "扩展名",
+      "Ignore": "忽略目录",
+      "Folder depth": "目录深度",
+      "Max files": "最大文件数",
       "Mailbox folder": "邮箱文件夹",
-      "Topic": "主题",
-      "Timeout (seconds)": "超时（秒）",
+      "Source ID": "来源 ID",
+      "Thread key": "线程键",
+      "Event types": "事件类型",
+      "Keywords": "关键词",
       "PR CI status": "PR CI 状态",
       "Watch type": "监听类型",
       "Delivery mode": "投递模式",
@@ -4104,6 +4124,9 @@ var init_zh = __esm({
       "{count} watches paused": "{count} 个监听已暂停",
       "1 watch active": "1 个监听运行中",
       "{count} watches active": "{count} 个监听运行中",
+      "1 watch error": "1 个监听异常",
+      "{count} watch errors": "{count} 个监听异常",
+      'Disabled "{name}"': "已停用“{name}”",
       "Watching": "监听中",
       "1 paused": "1 个暂停",
       "{count} paused": "{count} 个暂停",
@@ -4111,8 +4134,6 @@ var init_zh = __esm({
       "{count} active": "{count} 个活跃",
       "Manage watches": "管理监听",
       "Resume watch": "恢复监听",
-      "Pause watch": "暂停监听",
-      "Cancel watch": "取消监听",
       "Actor": "触发者",
       "Untrusted external content": "不可信外部内容",
       "Open Watches": "前往监听设置"
@@ -7888,26 +7909,46 @@ var init_ja = __esm({
       "Watchdog": "ウォッチドッグ",
       "Wake": "起動",
       "Notify": "通知",
-      "Any update": "すべての更新",
-      "Reply completed": "返信完了",
-      "Turn error": "ターンエラー",
-      "Work finished": "タスク完了",
+      "Turn done": "ターン完了",
+      "Part switch": "パート切替",
+      "New message": "新規メッセージ",
+      "Member done": "メンバー完了",
+      "Goal change": "目標の変更",
+      "Stale": "停滞",
+      "PR CI": "PR CI",
+      "PR reviews": "PR レビュー",
+      "PR state": "PR 状態",
+      "Issues": "Issue",
+      "Repo events": "リポジトリイベント",
+      "Health & change": "正常性と変更",
+      "Health check": "ヘルスチェック",
       "On change": "変更時",
-      "Status code": "ステータスコード",
-      "Match pattern": "パターン一致",
-      "Mentions only": "メンションのみ",
+      "RSS / Atom": "RSS / Atom",
+      "Include self": "自分を含む",
+      "Ignore self": "自分を除外",
+      "Events": "イベント",
+      "User": "ユーザー",
+      "User inbox": "ユーザー受信箱",
+      "Any Bot": "すべての Bot",
       "{count}m ago": "{count}分前",
       "Watched Bot": "監視対象の Bot",
       "Event": "イベント",
       "Work ID": "ワーク ID",
-      "States": "状態",
-      "PR number": "PR 番号",
+      "Stale after (seconds)": "停滞判定（秒）",
+      "PR numbers": "PR 番号",
       "Signals": "シグナル",
       "Check mode": "チェックモード",
-      "Pattern": "パターン",
+      "Method": "メソッド",
+      "Expected status": "期待ステータス",
+      "Extensions": "拡張子",
+      "Ignore": "除外",
+      "Folder depth": "階層深さ",
+      "Max files": "最大ファイル数",
       "Mailbox folder": "メールフォルダー",
-      "Topic": "トピック",
-      "Timeout (seconds)": "タイムアウト（秒）",
+      "Source ID": "ソース ID",
+      "Thread key": "スレッドキー",
+      "Event types": "イベント種別",
+      "Keywords": "キーワード",
       "PR CI status": "PR CI ステータス",
       "Watch type": "監視タイプ",
       "Delivery mode": "配信モード",
@@ -7942,6 +7983,9 @@ var init_ja = __esm({
       "{count} watches paused": "{count} 件の監視が一時停止中",
       "1 watch active": "1 件の監視が稼働中",
       "{count} watches active": "{count} 件の監視が稼働中",
+      "1 watch error": "1 件の監視でエラー",
+      "{count} watch errors": "{count} 件の監視でエラー",
+      'Disabled "{name}"': "「{name}」を無効化しました",
       "Watching": "監視中",
       "1 paused": "1 件一時停止",
       "{count} paused": "{count} 件一時停止",
@@ -7949,8 +7993,6 @@ var init_ja = __esm({
       "{count} active": "{count} 件稼働",
       "Manage watches": "監視を管理",
       "Resume watch": "監視を再開",
-      "Pause watch": "監視を一時停止",
-      "Cancel watch": "監視を解除",
       "Actor": "実行者",
       "Untrusted external content": "信頼されていない外部コンテンツ",
       "Open Watches": "監視設定を開く",
@@ -12589,26 +12631,46 @@ var init_ko = __esm({
       "Watchdog": "워치독",
       "Wake": "깨우기",
       "Notify": "알림",
-      "Any update": "모든 업데이트",
-      "Reply completed": "응답 완료",
-      "Turn error": "턴 오류",
-      "Work finished": "작업 완료",
+      "Turn done": "턴 완료",
+      "Part switch": "파트 전환",
+      "New message": "새 메시지",
+      "Member done": "멤버 완료",
+      "Goal change": "목표 변경",
+      "Stale": "정체",
+      "PR CI": "PR CI",
+      "PR reviews": "PR 리뷰",
+      "PR state": "PR 상태",
+      "Issues": "이슈",
+      "Repo events": "저장소 이벤트",
+      "Health & change": "상태 및 변경",
+      "Health check": "상태 확인",
       "On change": "변경 시",
-      "Status code": "상태 코드",
-      "Match pattern": "패턴 일치",
-      "Mentions only": "멘션만",
+      "RSS / Atom": "RSS / Atom",
+      "Include self": "본인 포함",
+      "Ignore self": "본인 제외",
+      "Events": "이벤트",
+      "User": "사용자",
+      "User inbox": "사용자 수신함",
+      "Any Bot": "모든 Bot",
       "{count}m ago": "{count}분 전",
       "Watched Bot": "감시할 Bot",
       "Event": "이벤트",
       "Work ID": "작업 ID",
-      "States": "상태",
-      "PR number": "PR 번호",
+      "Stale after (seconds)": "정체 기준(초)",
+      "PR numbers": "PR 번호",
       "Signals": "신호",
       "Check mode": "검사 모드",
-      "Pattern": "패턴",
+      "Method": "메서드",
+      "Expected status": "예상 상태 코드",
+      "Extensions": "확장자",
+      "Ignore": "제외",
+      "Folder depth": "폴더 깊이",
+      "Max files": "최대 파일 수",
       "Mailbox folder": "메일함 폴더",
-      "Topic": "토픽",
-      "Timeout (seconds)": "시간 제한(초)",
+      "Source ID": "소스 ID",
+      "Thread key": "스레드 키",
+      "Event types": "이벤트 유형",
+      "Keywords": "키워드",
       "PR CI status": "PR CI 상태",
       "Watch type": "감시 유형",
       "Delivery mode": "전달 방식",
@@ -12643,6 +12705,9 @@ var init_ko = __esm({
       "{count} watches paused": "감시 {count}개 일시중지됨",
       "1 watch active": "감시 1개 실행 중",
       "{count} watches active": "감시 {count}개 실행 중",
+      "1 watch error": "감시 1개 오류",
+      "{count} watch errors": "감시 {count}개 오류",
+      'Disabled "{name}"': '"{name}" 비활성화됨',
       "Watching": "감시 중",
       "1 paused": "1개 일시중지",
       "{count} paused": "{count}개 일시중지",
@@ -12650,8 +12715,6 @@ var init_ko = __esm({
       "{count} active": "{count}개 활성",
       "Manage watches": "감시 관리",
       "Resume watch": "감시 재개",
-      "Pause watch": "감시 일시중지",
-      "Cancel watch": "감시 취소",
       "Actor": "주체",
       "Untrusted external content": "신뢰할 수 없는 외부 콘텐츠",
       "Open Watches": "감시 설정 열기",
@@ -17291,26 +17354,46 @@ var init_es = __esm({
       "Watchdog": "Watchdog",
       "Wake": "Despertar",
       "Notify": "Notificar",
-      "Any update": "Cualquier actualización",
-      "Reply completed": "Respuesta completada",
-      "Turn error": "Error de turno",
-      "Work finished": "Trabajo finalizado",
+      "Turn done": "Turno completado",
+      "Part switch": "Cambio de parte",
+      "New message": "Nuevo mensaje",
+      "Member done": "Miembro completado",
+      "Goal change": "Cambio de objetivo",
+      "Stale": "Inactivo",
+      "PR CI": "CI del PR",
+      "PR reviews": "Revisiones del PR",
+      "PR state": "Estado del PR",
+      "Issues": "Incidencias",
+      "Repo events": "Eventos del repo",
+      "Health & change": "Salud y cambios",
+      "Health check": "Comprobación de salud",
       "On change": "Al cambiar",
-      "Status code": "Código de estado",
-      "Match pattern": "Coincidir patrón",
-      "Mentions only": "Solo menciones",
+      "RSS / Atom": "RSS / Atom",
+      "Include self": "Incluir propios",
+      "Ignore self": "Ignorar propios",
+      "Events": "Eventos",
+      "User": "Usuario",
+      "User inbox": "Bandeja del usuario",
+      "Any Bot": "Cualquier Bot",
       "{count}m ago": "hace {count} min",
       "Watched Bot": "Bot observado",
       "Event": "Evento",
       "Work ID": "ID de trabajo",
-      "States": "Estados",
-      "PR number": "Número de PR",
+      "Stale after (seconds)": "Inactivo tras (segundos)",
+      "PR numbers": "Números de PR",
       "Signals": "Señales",
       "Check mode": "Modo de comprobación",
-      "Pattern": "Patrón",
+      "Method": "Método",
+      "Expected status": "Estado esperado",
+      "Extensions": "Extensiones",
+      "Ignore": "Ignorar",
+      "Folder depth": "Profundidad de carpeta",
+      "Max files": "Máx. archivos",
       "Mailbox folder": "Carpeta de correo",
-      "Topic": "Tema",
-      "Timeout (seconds)": "Tiempo límite (segundos)",
+      "Source ID": "ID de origen",
+      "Thread key": "Clave de hilo",
+      "Event types": "Tipos de evento",
+      "Keywords": "Palabras clave",
       "PR CI status": "Estado CI del PR",
       "Watch type": "Tipo de observador",
       "Delivery mode": "Modo de entrega",
@@ -17345,6 +17428,9 @@ var init_es = __esm({
       "{count} watches paused": "{count} observadores en pausa",
       "1 watch active": "1 observador activo",
       "{count} watches active": "{count} observadores activos",
+      "1 watch error": "1 observador con error",
+      "{count} watch errors": "{count} observadores con error",
+      'Disabled "{name}"': '"{name}" desactivado',
       "Watching": "Observando",
       "1 paused": "1 en pausa",
       "{count} paused": "{count} en pausa",
@@ -17352,8 +17438,6 @@ var init_es = __esm({
       "{count} active": "{count} activos",
       "Manage watches": "Gestionar observadores",
       "Resume watch": "Reanudar observador",
-      "Pause watch": "Pausar observador",
-      "Cancel watch": "Cancelar observador",
       "Actor": "Actor",
       "Untrusted external content": "Contenido externo no confiable",
       "Open Watches": "Abrir observadores",
@@ -21949,26 +22033,46 @@ var init_fr = __esm({
       "Watchdog": "Watchdog",
       "Wake": "Réveiller",
       "Notify": "Notifier",
-      "Any update": "Toute mise à jour",
-      "Reply completed": "Réponse terminée",
-      "Turn error": "Erreur de tour",
-      "Work finished": "Travail terminé",
+      "Turn done": "Tour terminé",
+      "Part switch": "Changement de partie",
+      "New message": "Nouveau message",
+      "Member done": "Membre terminé",
+      "Goal change": "Objectif modifié",
+      "Stale": "Inactif",
+      "PR CI": "CI de la PR",
+      "PR reviews": "Revues de la PR",
+      "PR state": "État de la PR",
+      "Issues": "Tickets",
+      "Repo events": "Événements du dépôt",
+      "Health & change": "Santé et changements",
+      "Health check": "Bilan de santé",
       "On change": "En cas de changement",
-      "Status code": "Code d’état",
-      "Match pattern": "Correspondance motif",
-      "Mentions only": "Mentions uniquement",
+      "RSS / Atom": "RSS / Atom",
+      "Include self": "Inclure soi-même",
+      "Ignore self": "Ignorer soi-même",
+      "Events": "Événements",
+      "User": "Utilisateur",
+      "User inbox": "Boîte utilisateur",
+      "Any Bot": "Tout Bot",
       "{count}m ago": "il y a {count} min",
       "Watched Bot": "Bot surveillé",
       "Event": "Événement",
       "Work ID": "ID de tâche",
-      "States": "États",
-      "PR number": "Numéro de PR",
+      "Stale after (seconds)": "Inactif après (secondes)",
+      "PR numbers": "Numéros de PR",
       "Signals": "Signaux",
       "Check mode": "Mode de vérification",
-      "Pattern": "Motif",
+      "Method": "Méthode",
+      "Expected status": "Statut attendu",
+      "Extensions": "Extensions",
+      "Ignore": "Ignorer",
+      "Folder depth": "Profondeur de dossier",
+      "Max files": "Fichiers max",
       "Mailbox folder": "Dossier mail",
-      "Topic": "Sujet",
-      "Timeout (seconds)": "Délai (secondes)",
+      "Source ID": "ID de source",
+      "Thread key": "Clé de fil",
+      "Event types": "Types d’événement",
+      "Keywords": "Mots-clés",
       "PR CI status": "Statut CI de la PR",
       "Watch type": "Type de veille",
       "Delivery mode": "Mode de livraison",
@@ -22003,6 +22107,9 @@ var init_fr = __esm({
       "{count} watches paused": "{count} veilles en pause",
       "1 watch active": "1 veille active",
       "{count} watches active": "{count} veilles actives",
+      "1 watch error": "1 veille en erreur",
+      "{count} watch errors": "{count} veilles en erreur",
+      'Disabled "{name}"': "« {name} » désactivée",
       "Watching": "En veille",
       "1 paused": "1 en pause",
       "{count} paused": "{count} en pause",
@@ -22010,8 +22117,6 @@ var init_fr = __esm({
       "{count} active": "{count} actives",
       "Manage watches": "Gérer les veilles",
       "Resume watch": "Reprendre la veille",
-      "Pause watch": "Mettre en pause",
-      "Cancel watch": "Annuler la veille",
       "Actor": "Acteur",
       "Untrusted external content": "Contenu externe non fiable",
       "Open Watches": "Ouvrir les veilles",
@@ -26650,26 +26755,46 @@ var init_de = __esm({
       "Watchdog": "Watchdog",
       "Wake": "Wecken",
       "Notify": "Benachrichtigen",
-      "Any update": "Jede Aktualisierung",
-      "Reply completed": "Antwort abgeschlossen",
-      "Turn error": "Zugfehler",
-      "Work finished": "Aufgabe abgeschlossen",
+      "Turn done": "Zug abgeschlossen",
+      "Part switch": "Abschnittswechsel",
+      "New message": "Neue Nachricht",
+      "Member done": "Mitglied fertig",
+      "Goal change": "Ziel geändert",
+      "Stale": "Inaktiv",
+      "PR CI": "PR-CI",
+      "PR reviews": "PR-Reviews",
+      "PR state": "PR-Status",
+      "Issues": "Issues",
+      "Repo events": "Repo-Ereignisse",
+      "Health & change": "Status & Änderung",
+      "Health check": "Statusprüfung",
       "On change": "Bei Änderung",
-      "Status code": "Statuscode",
-      "Match pattern": "Muster abgleichen",
-      "Mentions only": "Nur Erwähnungen",
+      "RSS / Atom": "RSS / Atom",
+      "Include self": "Eigene einschließen",
+      "Ignore self": "Eigene ignorieren",
+      "Events": "Ereignisse",
+      "User": "Nutzer",
+      "User inbox": "Nutzer-Posteingang",
+      "Any Bot": "Beliebiger Bot",
       "{count}m ago": "vor {count} Min.",
       "Watched Bot": "Beobachteter Bot",
       "Event": "Ereignis",
       "Work ID": "Aufgaben-ID",
-      "States": "Zustände",
-      "PR number": "PR-Nummer",
+      "Stale after (seconds)": "Inaktiv nach (Sekunden)",
+      "PR numbers": "PR-Nummern",
       "Signals": "Signale",
       "Check mode": "Prüfmodus",
-      "Pattern": "Muster",
+      "Method": "Methode",
+      "Expected status": "Erwarteter Status",
+      "Extensions": "Erweiterungen",
+      "Ignore": "Ignorieren",
+      "Folder depth": "Ordnertiefe",
+      "Max files": "Max. Dateien",
       "Mailbox folder": "Postfachordner",
-      "Topic": "Thema",
-      "Timeout (seconds)": "Zeitlimit (Sekunden)",
+      "Source ID": "Quell-ID",
+      "Thread key": "Thread-Schlüssel",
+      "Event types": "Ereignistypen",
+      "Keywords": "Schlüsselwörter",
       "PR CI status": "PR-CI-Status",
       "Watch type": "Beobachtertyp",
       "Delivery mode": "Zustellmodus",
@@ -26704,6 +26829,9 @@ var init_de = __esm({
       "{count} watches paused": "{count} Beobachter pausiert",
       "1 watch active": "1 Beobachter aktiv",
       "{count} watches active": "{count} Beobachter aktiv",
+      "1 watch error": "1 Beobachter mit Fehler",
+      "{count} watch errors": "{count} Beobachter mit Fehler",
+      'Disabled "{name}"': "„{name}“ deaktiviert",
       "Watching": "Beobachtet",
       "1 paused": "1 pausiert",
       "{count} paused": "{count} pausiert",
@@ -26711,8 +26839,6 @@ var init_de = __esm({
       "{count} active": "{count} aktiv",
       "Manage watches": "Beobachter verwalten",
       "Resume watch": "Beobachter fortsetzen",
-      "Pause watch": "Beobachter pausieren",
-      "Cancel watch": "Beobachter abbrechen",
       "Actor": "Akteur",
       "Untrusted external content": "Nicht vertrauenswürdiger externer Inhalt",
       "Open Watches": "Beobachter öffnen",
@@ -49147,7 +49273,11 @@ var ISLAND_CSS = `
 :where(.bt-watch-island-bar[data-tone=active] .bt-island-pod-ico){color:var(--bt-green)}
 :where(.bt-watch-island-bar[data-tone=warn] .bt-island-pod-ico){color:var(--bt-warn)}
 :where(.bt-watch-island-bar[data-tone=warn] .bt-island-pod-count){background:color-mix(in srgb,var(--bt-warn) 18%,transparent);color:var(--bt-warn)}
+:where(.bt-watch-island-bar[data-tone=error] .bt-island-pod-ico){color:var(--bt-danger)}
+:where(.bt-watch-island-bar[data-tone=error] .bt-island-pod-count){background:color-mix(in srgb,var(--bt-danger) 16%,transparent);color:var(--bt-danger)}
 :where(.bt-watch-island-panel .bt-island-panel-body){gap:6px;padding:10px 12px}
+:where(.bt-watch-island-undo){display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+:where(.bt-watch-island-undo-text){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.bt-watch-island-list){list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 :where(.bt-watch-island-row){display:flex;align-items:flex-start;gap:8px;min-width:0}
 :where(.bt-watch-island-row[data-busy]){opacity:.45}
@@ -49167,7 +49297,9 @@ var ISLAND_CSS = `
 :where(.bt-watch-island-btn){width:26px;height:26px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease}
 :where(.bt-watch-island-btn:hover:not(:disabled)){background:var(--bt-hover);color:var(--bt-ink)}
 :where(.bt-watch-island-btn[data-tone=warn]){color:var(--bt-warn)}
+:where(.bt-watch-island-btn[data-tone=error]){color:var(--bt-danger)}
 :where(.bt-watch-island-btn.bt-watch-island-del:hover:not(:disabled)){background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
+:where(.bt-watch-island-btn.bt-watch-island-del[data-confirm]){width:auto;padding:0 8px;background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger);font-size:11.5px;font-weight:500}
 :where(.bt-watch-island-btn:disabled){opacity:.4;cursor:default}
 :where(.bt-watch-island-btn:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
 :where(.bt-watch-island-btn svg){width:13px;height:13px}
@@ -50881,7 +51013,63 @@ var WATCH_MODES = [
   ["context", "Context"],
   ["notify", "Notify"]
 ];
+var SESSION_EVENT_OPTIONS = [
+  ["turn_done", "Turn done"],
+  ["idle", "Idle"],
+  ["blocked", "Blocked"],
+  ["error", "Error"],
+  ["reply", "Reply"],
+  ["part_switch", "Part switch"]
+];
+var DEFAULT_SESSION_EVENTS = ["turn_done", "blocked", "error"];
+var ROOM_EVENT_OPTIONS = [
+  ["message", "New message"],
+  ["member_done", "Member done"],
+  ["goal_change", "Goal change"]
+];
+var DEFAULT_ROOM_EVENTS = ["message", "member_done", "goal_change"];
+var WORK_EVENT_OPTIONS = [
+  ["completed", "Completed"],
+  ["blocked", "Blocked"],
+  ["failed", "Failed"],
+  ["stale", "Stale"]
+];
+var DEFAULT_WORK_EVENTS = ["completed", "blocked", "failed"];
+var GITHUB_WATCH_OPTIONS = [
+  ["pr_ci", "PR CI"],
+  ["pr_review", "PR reviews"],
+  ["pr_state", "PR state"],
+  ["issues", "Issues"],
+  ["events", "Repo events"]
+];
+var DEFAULT_GITHUB_WATCH = ["pr_ci", "pr_review", "pr_state"];
+var HTTP_MODE_OPTIONS = [
+  ["both", "Health & change"],
+  ["health", "Health check"],
+  ["change", "On change"],
+  ["rss", "RSS / Atom"]
+];
+var HTTP_METHOD_OPTIONS = [
+  ["GET", "GET"],
+  ["HEAD", "HEAD"]
+];
 var POLLING_KINDS = /* @__PURE__ */ new Set(["github", "http", "folder", "mail", "watchdog"]);
+var DEFAULT_WATCH_INTERVALS = Object.freeze({
+  github: 90,
+  http: 60,
+  folder: 15,
+  mail: 120,
+  watchdog: 15,
+  work: 15
+});
+function optionLabel(options, value) {
+  const found = options.find(([id]) => id === value);
+  return found ? t(found[1]) : String(value || "");
+}
+function listOptionLabels(options, list) {
+  if (!Array.isArray(list) || list.length === 0) return "";
+  return list.map((item) => optionLabel(options, item)).filter(Boolean).join(", ");
+}
 function kindLabel(kind) {
   const found = WATCH_KINDS.find(([id]) => id === kind);
   return found ? t(found[1]) : String(kind || t("Watch"));
@@ -50889,6 +51077,10 @@ function kindLabel(kind) {
 function modeLabel(mode) {
   const found = WATCH_MODES.find(([id]) => id === mode);
   return found ? t(found[1]) : String(mode || "");
+}
+function httpModeLabel(mode) {
+  if (!mode) return "";
+  return optionLabel(HTTP_MODE_OPTIONS, mode);
 }
 function statusLabel(status) {
   switch (status) {
@@ -50936,22 +51128,26 @@ function watchSourceSummary(watch2, roster) {
     case "session": {
       const bot = roster?.byId?.[cfg.botId];
       const who = bot?.name ?? cfg.botId ?? "";
-      const ev = Array.isArray(cfg.eventTypes) && cfg.eventTypes.length > 0 ? cfg.eventTypes.join(", ") : cfg.eventType || "";
-      return [who, ev].filter(Boolean).join(" · ");
+      const events = Array.isArray(cfg.events) && cfg.events.length > 0 ? listOptionLabels(SESSION_EVENT_OPTIONS, cfg.events) : Array.isArray(cfg.eventTypes) && cfg.eventTypes.length > 0 ? cfg.eventTypes.join(", ") : cfg.eventType || "";
+      return [who, events, cfg.ignoreSelf === false ? t("Include self") : ""].filter(Boolean).join(" · ");
     }
     case "room": {
       const room2 = roster?.roomsById?.[cfg.roomId];
       const name = room2?.name ?? cfg.roomId ?? "";
-      return [name, cfg.mentionOnly ? t("Mentions only") : ""].filter(Boolean).join(" · ");
+      const events = listOptionLabels(ROOM_EVENT_OPTIONS, cfg.events);
+      return [name, events, cfg.ignoreSelf === false ? t("Include self") : ""].filter(Boolean).join(" · ");
     }
     case "work": {
-      const states = Array.isArray(cfg.states) && cfg.states.length > 0 ? cfg.states.join(", ") : "";
-      return [cfg.workId ? `#${String(cfg.workId).replace(/^#/, "")}` : "", states].filter(Boolean).join(" · ");
+      const refRaw = cfg.workRef || cfg.workId || "";
+      const ref = refRaw ? `#${String(refRaw).replace(/^#/, "")}` : "";
+      const events = Array.isArray(cfg.events) && cfg.events.length > 0 ? listOptionLabels(WORK_EVENT_OPTIONS, cfg.events) : Array.isArray(cfg.states) && cfg.states.length > 0 ? cfg.states.join(", ") : "";
+      const stale = Array.isArray(cfg.events) && cfg.events.includes("stale") && Number.isFinite(Number(cfg.staleAfterSec)) && Number(cfg.staleAfterSec) > 0 ? `${Math.round(Number(cfg.staleAfterSec))}s` : "";
+      return [ref, events, stale].filter(Boolean).join(" · ");
     }
     case "github": {
-      const pr2 = cfg.prNumber !== void 0 && cfg.prNumber !== null && String(cfg.prNumber) !== "" ? `#${String(cfg.prNumber).replace(/^#/, "")}` : "";
-      const signals = Array.isArray(cfg.signals) && cfg.signals.length > 0 ? cfg.signals.join(", ") : "";
-      return [[cfg.repo, pr2].filter(Boolean).join(" "), signals].filter(Boolean).join(" · ");
+      const prs = Array.isArray(cfg.prNumbers) && cfg.prNumbers.length > 0 ? cfg.prNumbers.map((n) => `#${String(n).replace(/^#/, "")}`).join(", ") : cfg.prNumber !== void 0 && cfg.prNumber !== null && String(cfg.prNumber) !== "" ? `#${String(cfg.prNumber).replace(/^#/, "")}` : "";
+      const signals = Array.isArray(cfg.watch) && cfg.watch.length > 0 ? listOptionLabels(GITHUB_WATCH_OPTIONS, cfg.watch) : Array.isArray(cfg.signals) && cfg.signals.length > 0 ? cfg.signals.join(", ") : "";
+      return [[cfg.repo, prs].filter(Boolean).join(" "), signals].filter(Boolean).join(" · ");
     }
     case "http": {
       let host = String(cfg.url ?? "").trim();
@@ -50962,19 +51158,30 @@ function watchSourceSummary(watch2, roster) {
         }
       } catch {
       }
-      return [host, cfg.mode || ""].filter(Boolean).join(" · ");
+      const method = cfg.method && String(cfg.method).toUpperCase() !== "GET" ? String(cfg.method).toUpperCase() : "";
+      return [method, host, httpModeLabel(cfg.mode)].filter(Boolean).join(" · ");
     }
-    case "folder":
-      return [cfg.path, cfg.glob].filter(Boolean).join(" · ");
+    case "folder": {
+      const exts = Array.isArray(cfg.extensions) && cfg.extensions.length > 0 ? cfg.extensions.join(", ") : cfg.glob || "";
+      return [cfg.path, exts].filter(Boolean).join(" · ");
+    }
     case "mail":
       return [cfg.from, cfg.subject, cfg.folder].filter(Boolean).join(" · ");
-    case "push":
-      return [cfg.topic || cfg.channel || ""].filter(Boolean).join(" · ");
+    case "push": {
+      const match = cfg.match && typeof cfg.match === "object" ? cfg.match : cfg;
+      const evTypes = Array.isArray(match.eventTypes) && match.eventTypes.length > 0 ? match.eventTypes.join(", ") : "";
+      const keywords = Array.isArray(match.keywords) && match.keywords.length > 0 ? match.keywords.join(", ") : "";
+      return [match.sourceId || match.topic || match.channel || "", match.threadKey || "", evTypes, keywords].filter(Boolean).join(" · ");
+    }
     case "watchdog": {
-      const bot = roster?.byId?.[cfg.targetBotId];
-      const who = bot?.name ?? cfg.targetBotId ?? "";
-      const timeout = Number.isFinite(Number(cfg.timeoutSec)) && Number(cfg.timeoutSec) > 0 ? `${Math.round(Number(cfg.timeoutSec))}s` : "";
-      return [who, timeout, cfg.condition].filter(Boolean).join(" · ");
+      const botId = cfg.botId ?? cfg.targetBotId ?? "";
+      const bot = roster?.byId?.[botId];
+      const who = bot?.name ?? botId ?? "";
+      const workRaw = cfg.workRef || cfg.workId || "";
+      const work = workRaw ? `#${String(workRaw).replace(/^#/, "")}` : "";
+      const rawStale = cfg.staleAfterSec ?? cfg.timeoutSec;
+      const stale = Number.isFinite(Number(rawStale)) && Number(rawStale) > 0 ? `${Math.round(Number(rawStale))}s` : "";
+      return [who, work, stale].filter(Boolean).join(" · ");
     }
     default:
       return "";
@@ -89960,11 +90167,16 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
 // src/client/events-store.js
 var import_react84 = require("react");
 init_i18n();
+var UNAVAILABLE_RETRY_COOLDOWN_MS = 6e4;
+var DISABLED_UNDO_MS = 6e3;
 function isEventsUnavailableError(error) {
   if (!error || typeof error !== "object") return false;
   const code = String(error.code ?? "");
-  if (code === "bot/not-found" || code === "HTTP_404" || error.status === 404) return true;
-  return /unknown endpoint|not[ -]?found/i.test(String(error.message ?? ""));
+  const message = String(error.message ?? "");
+  if (code === "HTTP_404" || error.status === 404) return true;
+  if (/unknown endpoint\b/i.test(message)) return true;
+  if (code === "bot/not-found" && message.trim() === "") return true;
+  return false;
 }
 function targetKeyOf(target) {
   if (!target || typeof target !== "object") return "";
@@ -89985,9 +90197,10 @@ function computeSummary(watches) {
     else if (w.status === "error") error += 1;
     const key = targetKeyOf(w.target);
     if (!key) continue;
-    const bucket = byTarget[key] ?? { active: 0, paused: 0, lastEventAt: null };
+    const bucket = byTarget[key] ?? { active: 0, paused: 0, error: 0, lastEventAt: null };
     if (w.status === "active") bucket.active += 1;
     if (w.status === "paused") bucket.paused += 1;
+    if (w.status === "error") bucket.error += 1;
     if (w.lastEventAt && (!bucket.lastEventAt || String(w.lastEventAt) > String(bucket.lastEventAt))) {
       bucket.lastEventAt = w.lastEventAt;
     }
@@ -90001,13 +90214,23 @@ var state = {
   unavailable: false,
   watches: [],
   summary: EMPTY_SUMMARY,
-  error: ""
+  error: "",
+  disabledUndo: null
 };
 var inFlight = null;
+var unavailableAt = 0;
+var unavailableActions = null;
+var disabledUndoTimer = null;
 var listeners5 = /* @__PURE__ */ new Set();
 function emit(next) {
   state = next;
   for (const fn2 of listeners5) fn2(state);
+}
+function clearUndoTimer() {
+  if (disabledUndoTimer !== null) {
+    clearTimeout(disabledUndoTimer);
+    disabledUndoTimer = null;
+  }
 }
 function getEventsSnapshot() {
   return state;
@@ -90020,15 +90243,51 @@ function subscribeEventsStore(fn2) {
 }
 function resetEventsStore() {
   inFlight = null;
+  unavailableAt = 0;
+  unavailableActions = null;
+  clearUndoTimer();
   emit({
     loaded: false,
     unavailable: false,
     watches: [],
     summary: EMPTY_SUMMARY,
-    error: ""
+    error: "",
+    disabledUndo: null
   });
 }
+function setDisabledWatchUndo(entry, { ttlMs = DISABLED_UNDO_MS } = {}) {
+  clearUndoTimer();
+  if (!entry || !entry.id) {
+    if (state.disabledUndo !== null) emit({ ...state, disabledUndo: null });
+    return state;
+  }
+  const normalized2 = {
+    id: String(entry.id),
+    name: String(entry.name ?? ""),
+    targetKey: String(entry.targetKey ?? "")
+  };
+  emit({ ...state, disabledUndo: normalized2 });
+  if (ttlMs > 0 && typeof setTimeout === "function") {
+    disabledUndoTimer = setTimeout(() => {
+      disabledUndoTimer = null;
+      if (state.disabledUndo?.id === normalized2.id) {
+        emit({ ...state, disabledUndo: null });
+      }
+    }, ttlMs);
+    disabledUndoTimer?.unref?.();
+  }
+  return state;
+}
+function clearDisabledWatchUndo(id = null) {
+  if (state.disabledUndo === null) return state;
+  if (id !== null && state.disabledUndo.id !== id) return state;
+  clearUndoTimer();
+  emit({ ...state, disabledUndo: null });
+  return state;
+}
 function publishWatchesPayload(payload) {
+  unavailableAt = 0;
+  unavailableActions = null;
   const watches = Array.isArray(payload?.watches) ? payload.watches : [];
   const summary = payload?.summary && typeof payload.summary === "object" ? payload.summary : computeSummary(watches);
   emit({
@@ -90036,47 +90295,72 @@ function publishWatchesPayload(payload) {
     unavailable: false,
     watches,
     summary,
-    error: ""
+    error: "",
+    disabledUndo: state.disabledUndo
   });
   return state;
 }
 function upsertWatchInStore(watch2) {
   if (!watch2 || typeof watch2 !== "object" || !watch2.id) return state;
+  unavailableAt = 0;
+  unavailableActions = null;
   const prev = state.watches;
   const idx = prev.findIndex((item) => item.id === watch2.id);
   const watches = idx >= 0 ? [...prev.slice(0, idx), watch2, ...prev.slice(idx + 1)] : [watch2, ...prev];
+  let disabledUndo = state.disabledUndo;
+  if (disabledUndo && disabledUndo.id === watch2.id && (watch2.enabled === true || watch2.status === "active")) {
+    clearUndoTimer();
+    disabledUndo = null;
+  }
   emit({
     loaded: true,
     unavailable: false,
     watches,
     summary: computeSummary(watches),
-    error: ""
+    error: "",
+    disabledUndo
   });
   return state;
 }
 function removeWatchFromStore(id) {
   const watches = state.watches.filter((item) => item.id !== id);
+  let disabledUndo = state.disabledUndo;
+  if (disabledUndo && disabledUndo.id === id) {
+    clearUndoTimer();
+    disabledUndo = null;
+  }
   emit({
     loaded: true,
     unavailable: false,
     watches,
     summary: computeSummary(watches),
-    error: ""
+    error: "",
+    disabledUndo
   });
   return state;
 }
-function refreshWatches(actions, { retryUnavailable = false } = {}) {
+function refreshWatches(actions, { retryUnavailable = false, nowMs = Date.now(), cooldownMs = UNAVAILABLE_RETRY_COOLDOWN_MS } = {}) {
   if (typeof actions?.eventsWatchesList !== "function") {
-    emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: "" });
+    unavailableAt = nowMs;
+    unavailableActions = actions ?? null;
+    clearUndoTimer();
+    emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: "", disabledUndo: null });
     return Promise.resolve(state);
   }
-  if (state.unavailable && !retryUnavailable) return Promise.resolve(state);
+  if (state.unavailable && !retryUnavailable) {
+    const sameActions = actions === unavailableActions;
+    const coolingDown = sameActions && unavailableAt > 0 && nowMs - unavailableAt < cooldownMs;
+    if (coolingDown) return Promise.resolve(state);
+  }
   if (inFlight) return inFlight;
   const request2 = Promise.resolve(actions.eventsWatchesList()).then(
     (payload) => publishWatchesPayload(payload),
     (failure) => {
       if (isEventsUnavailableError(failure)) {
-        emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: "" });
+        unavailableAt = nowMs;
+        unavailableActions = actions;
+        clearUndoTimer();
+        emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: "", disabledUndo: null });
       } else {
         emit({
           ...state,
@@ -90095,29 +90379,31 @@ function refreshWatches(actions, { retryUnavailable = false } = {}) {
 }
 function watchesForChat(snapshot, { botId = null, roomId = null } = {}) {
   if (!snapshot || snapshot.unavailable) {
-    return { items: [], active: 0, paused: 0, error: 0, visible: false };
+    return { items: [], active: 0, paused: 0, error: 0, undo: null, visible: false };
   }
   const targetKey = roomId ? `room:${roomId}` : botId ? `bot:${botId}` : "";
-  if (!targetKey) return { items: [], active: 0, paused: 0, error: 0, visible: false };
+  if (!targetKey) return { items: [], active: 0, paused: 0, error: 0, undo: null, visible: false };
   const matched = (snapshot.watches ?? []).filter((w) => {
     if (!w || typeof w !== "object") return false;
     if (roomId) return w.target?.kind === "room" && w.target.roomId === roomId;
     return w.target?.kind === "bot" && w.target.botId === botId;
   });
   const relevant = matched.filter((w) => w.status === "active" || w.status === "paused" || w.status === "error").sort((a, b2) => {
-    const rank = (s) => s === "paused" ? 0 : s === "error" ? 1 : 2;
+    const rank = (s) => s === "error" ? 0 : s === "paused" ? 1 : 2;
     return rank(a.status) - rank(b2.status);
   });
   const bucket = snapshot.summary?.byTarget?.[targetKey] ?? snapshot.summary?.byTarget?.[roomId ?? botId] ?? null;
   const active = relevant.length > 0 ? relevant.filter((w) => w.status === "active").length : Number(bucket?.active ?? 0);
   const paused = relevant.length > 0 ? relevant.filter((w) => w.status === "paused").length : Number(bucket?.paused ?? 0);
-  const error = relevant.filter((w) => w.status === "error").length;
+  const error = relevant.length > 0 ? relevant.filter((w) => w.status === "error").length : Number(bucket?.error ?? 0);
+  const undo = snapshot.disabledUndo && snapshot.disabledUndo.targetKey === targetKey ? snapshot.disabledUndo : null;
   return {
     items: relevant,
     active,
     paused,
     error,
-    visible: active > 0 || paused > 0
+    undo,
+    visible: active > 0 || paused > 0 || error > 0 || Boolean(undo)
   };
 }
 function useEventsStore(actions) {
@@ -90143,24 +90429,18 @@ function useChatWatches(actions, { sessionId = null, botId = null, roomId = null
     if (typeof actions?.eventsWatchesList !== "function") return;
     void refreshWatches(actions);
   }, [actions, sessionId, botId, roomId, revision, enabled]);
-  if (!enabled) return { items: [], active: 0, paused: 0, error: 0, visible: false, unavailable: snap.unavailable };
+  if (!enabled) return { items: [], active: 0, paused: 0, error: 0, undo: null, visible: false, unavailable: snap.unavailable };
   return { ...watchesForChat(snap, { botId, roomId }), unavailable: snap.unavailable };
 }
 
 // src/client/events-page.js
 var import_react85 = require("react");
 init_i18n();
-var SESSION_EVENT_OPTIONS = [
-  ["", "Any update"],
-  ["turn_completed", "Reply completed"],
-  ["turn_error", "Turn error"],
-  ["work_done", "Work finished"]
-];
-var HTTP_MODE_OPTIONS = [
-  ["change", "On change"],
-  ["status", "Status code"],
-  ["match", "Match pattern"]
-];
+var SESSION_EVENT_SET = new Set(SESSION_EVENT_OPTIONS.map(([id]) => id));
+var ROOM_EVENT_SET = new Set(ROOM_EVENT_OPTIONS.map(([id]) => id));
+var WORK_EVENT_SET = new Set(WORK_EVENT_OPTIONS.map(([id]) => id));
+var GITHUB_WATCH_SET = new Set(GITHUB_WATCH_OPTIONS.map(([id]) => id));
+var HTTP_MODE_SET = new Set(HTTP_MODE_OPTIONS.map(([id]) => id));
 function kindIcon(kind) {
   switch (kind) {
     case "session":
@@ -90198,7 +90478,88 @@ function formatStamp(raw) {
   return new Intl.DateTimeFormat(dateLocale(), sameDay ? { hour: "2-digit", minute: "2-digit" } : { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(dt2);
 }
 function parseCsvList(raw) {
-  return String(raw ?? "").split(/[\s,]+/).map((item) => item.trim()).filter(Boolean);
+  return [...new Set(
+    String(raw ?? "").split(/[\s,]+/).map((item) => item.trim()).filter(Boolean)
+  )];
+}
+function normalizeSelectedOptions(raw, allowedSet, fallback) {
+  if (!Array.isArray(raw) || raw.length === 0) return [...fallback];
+  const filtered = [...new Set(raw.map(String).filter((item) => allowedSet.has(item)))];
+  return filtered.length > 0 ? filtered : [...fallback];
+}
+function toggleOption(options, current2, id) {
+  const has = current2.includes(id);
+  const nextSet = new Set(current2);
+  if (has) nextSet.delete(id);
+  else nextSet.add(id);
+  return options.map(([optId]) => optId).filter((optId) => nextSet.has(optId));
+}
+function parseIntInRange(raw, min, max) {
+  const text = String(raw ?? "").trim();
+  if (text === "") return null;
+  const num2 = Number(text);
+  if (!Number.isFinite(num2)) return null;
+  const rounded = Math.round(num2);
+  return rounded >= min && rounded <= max ? rounded : null;
+}
+function parsePrNumbers(raw) {
+  const tokens = parseCsvList(raw).map((item) => item.replace(/^#/, ""));
+  const nums = [];
+  for (const token of tokens) {
+    if (!/^\d+$/.test(token)) return null;
+    const n = Number(token);
+    if (!Number.isSafeInteger(n) || n <= 0) return null;
+    if (!nums.includes(n)) nums.push(n);
+  }
+  return nums;
+}
+function parseStatusCodes(raw) {
+  const tokens = parseCsvList(raw);
+  const nums = [];
+  for (const token of tokens) {
+    if (!/^\d{3}$/.test(token)) return null;
+    const n = Number(token);
+    if (n < 100 || n > 599) return null;
+    if (!nums.includes(n)) nums.push(n);
+  }
+  return nums;
+}
+function isValidGithubRepo(raw) {
+  const repo = String(raw ?? "").trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return false;
+  const [owner, name] = repo.split("/");
+  return owner !== "." && owner !== ".." && name !== "." && name !== "..";
+}
+function isValidHttpUrl(raw) {
+  const trimmed2 = String(raw ?? "").trim();
+  if (!trimmed2) return false;
+  try {
+    const parsed = new URL(trimmed2);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+function parseWorkTarget(raw, existingCfg = {}) {
+  const clean = String(raw ?? "").trim().replace(/^#/, "");
+  if (!clean) return {};
+  if (/^W\d+$/i.test(clean)) {
+    const workRef = clean.toUpperCase();
+    const keepId = existingCfg.workId && String(existingCfg.workRef ?? "").toUpperCase() === workRef ? existingCfg.workId : "";
+    return {
+      workRef,
+      ...keepId ? { workId: keepId } : {}
+    };
+  }
+  return { workId: clean };
+}
+function pickPreserved(cfg, keys) {
+  if (!cfg || typeof cfg !== "object") return {};
+  const out = {};
+  for (const key of keys) {
+    if (cfg[key] !== void 0) out[key] = cfg[key];
+  }
+  return out;
 }
 function defaultTargetKey(start, roster) {
   if (typeof start === "string" && (start.startsWith("bot:") || start.startsWith("room:"))) return start;
@@ -90225,96 +90586,154 @@ function targetFromKey(key) {
 }
 function initialDraft(watch2, start, roster) {
   const cfg = watch2?.config && typeof watch2.config === "object" ? watch2.config : {};
+  const pushMatch = cfg.match && typeof cfg.match === "object" ? cfg.match : cfg;
+  const kind = watch2?.kind ?? "github";
   const firstBot = roster?.bots?.[0]?.id ?? "";
   const firstRoom = roster?.rooms?.[0]?.id ?? "";
+  const githubPrs = Array.isArray(cfg.prNumbers) && cfg.prNumbers.length > 0 ? cfg.prNumbers.join(", ") : cfg.prNumber !== void 0 && cfg.prNumber !== null ? String(cfg.prNumber) : "";
+  const httpExpectedStatus = Array.isArray(cfg.expectedStatus) && cfg.expectedStatus.length > 0 ? cfg.expectedStatus.join(", ") : cfg.expectedStatus !== void 0 && cfg.expectedStatus !== null ? String(cfg.expectedStatus) : "";
   return {
     name: watch2?.name ?? "",
-    kind: watch2?.kind ?? "github",
+    kind,
     targetKey: watch2 ? targetKeyOf(watch2.target) : defaultTargetKey(start, roster),
     mode: watch2?.mode ?? "wake",
     persistent: watch2 ? watch2.persistent !== false : true,
     enabled: watch2 ? watch2.enabled !== false : true,
-    intervalSec: String(watch2?.intervalSec ?? 60),
-    // Kind-specific fields
+    intervalSec: String(watch2?.intervalSec ?? DEFAULT_WATCH_INTERVALS[kind] ?? 60),
+    // Kind-specific fields aligned with backend `probes.js`, `internal.js`, and `router.js`.
     sessionBotId: cfg.botId ?? firstBot,
-    sessionEventType: Array.isArray(cfg.eventTypes) ? cfg.eventTypes[0] ?? "" : cfg.eventType ?? "",
+    sessionEvents: normalizeSelectedOptions(cfg.events, SESSION_EVENT_SET, DEFAULT_SESSION_EVENTS),
+    sessionIgnoreSelf: cfg.ignoreSelf !== false,
     roomId: cfg.roomId ?? firstRoom,
-    mentionOnly: Boolean(cfg.mentionOnly),
-    workId: cfg.workId ?? "",
-    workStates: Array.isArray(cfg.states) ? cfg.states.join(", ") : "",
+    roomEvents: normalizeSelectedOptions(cfg.events, ROOM_EVENT_SET, DEFAULT_ROOM_EVENTS),
+    roomIgnoreSelf: cfg.ignoreSelf !== false,
+    workRef: cfg.workRef ?? cfg.workId ?? "",
+    workEvents: normalizeSelectedOptions(cfg.events, WORK_EVENT_SET, DEFAULT_WORK_EVENTS),
+    workStaleAfterSec: String(cfg.staleAfterSec ?? 300),
     githubRepo: cfg.repo ?? "",
-    githubPr: cfg.prNumber !== void 0 && cfg.prNumber !== null ? String(cfg.prNumber) : "",
-    githubSignals: Array.isArray(cfg.signals) ? cfg.signals.join(", ") : "ci, review",
+    githubPrs,
+    githubWatch: normalizeSelectedOptions(cfg.watch, GITHUB_WATCH_SET, DEFAULT_GITHUB_WATCH),
     httpUrl: cfg.url ?? "",
-    httpMode: cfg.mode ?? "change",
-    httpPattern: cfg.pattern ?? "",
+    httpMethod: String(cfg.method ?? "GET").toUpperCase() === "HEAD" ? "HEAD" : "GET",
+    httpMode: HTTP_MODE_SET.has(cfg.mode) ? cfg.mode : "both",
+    httpExpectedStatus,
     folderPath: cfg.path ?? "",
-    folderGlob: cfg.glob ?? "",
+    folderExtensions: Array.isArray(cfg.extensions) ? cfg.extensions.join(", ") : "",
+    folderIgnore: Array.isArray(cfg.ignore) ? cfg.ignore.join(", ") : "",
+    folderMaxDepth: String(cfg.maxDepth ?? 6),
+    folderMaxFiles: String(cfg.maxFiles ?? 2e3),
     mailFrom: cfg.from ?? "",
     mailSubject: cfg.subject ?? "",
     mailFolder: cfg.folder ?? "INBOX",
-    pushTopic: cfg.topic ?? "",
-    watchdogBotId: cfg.targetBotId ?? firstBot,
-    watchdogTimeoutSec: String(cfg.timeoutSec ?? 300),
-    watchdogCondition: cfg.condition ?? ""
+    pushSourceId: pushMatch.sourceId ?? "",
+    pushThreadKey: pushMatch.threadKey ?? "",
+    pushEventTypes: Array.isArray(pushMatch.eventTypes) ? pushMatch.eventTypes.join(", ") : "",
+    pushKeywords: Array.isArray(pushMatch.keywords) ? pushMatch.keywords.join(", ") : "",
+    watchdogBotId: watch2 ? cfg.botId ?? cfg.targetBotId ?? "" : firstBot,
+    watchdogWorkRef: cfg.workRef ?? cfg.workId ?? "",
+    watchdogStaleAfterSec: String(cfg.staleAfterSec ?? cfg.timeoutSec ?? 300)
   };
 }
-function buildConfig(draft) {
+function buildConfig(draft, existingWatch = null) {
+  const existingCfg = existingWatch && existingWatch.kind === draft.kind && existingWatch.config && typeof existingWatch.config === "object" ? existingWatch.config : {};
+  const shared2 = pickPreserved(existingCfg, ["fastPath", "mandate"]);
   switch (draft.kind) {
     case "session":
       return {
+        ...shared2,
         botId: draft.sessionBotId,
-        ...draft.sessionEventType ? { eventTypes: [draft.sessionEventType] } : {}
+        events: [...draft.sessionEvents],
+        ignoreSelf: Boolean(draft.sessionIgnoreSelf)
       };
     case "room":
       return {
+        ...shared2,
         roomId: draft.roomId,
-        mentionOnly: Boolean(draft.mentionOnly)
+        events: [...draft.roomEvents],
+        ignoreSelf: Boolean(draft.roomIgnoreSelf)
       };
     case "work": {
-      const states = parseCsvList(draft.workStates);
+      const workTarget = parseWorkTarget(draft.workRef, existingCfg);
+      const staleAfterSec = parseIntInRange(draft.workStaleAfterSec, 1, 86400) ?? 300;
       return {
-        workId: draft.workId.trim().replace(/^#/, ""),
-        ...states.length > 0 ? { states } : {}
+        ...shared2,
+        ...workTarget,
+        events: [...draft.workEvents],
+        ...draft.workEvents.includes("stale") ? { staleAfterSec } : {}
       };
     }
     case "github": {
-      const prRaw = draft.githubPr.trim().replace(/^#/, "");
-      const prNum = prRaw !== "" && /^\d+$/.test(prRaw) ? Number(prRaw) : void 0;
-      const signals = parseCsvList(draft.githubSignals);
+      const prNumbers = parsePrNumbers(draft.githubPrs) ?? [];
       return {
+        ...shared2,
+        ...pickPreserved(existingCfg, ["apiBase", "tokenSecret", "approvedOrigin", "secretApprovedBy", "maxPrs", "ignoreActors", "ignoreSelf", "includeCommitStatus"]),
         repo: draft.githubRepo.trim(),
-        ...prNum !== void 0 ? { prNumber: prNum } : {},
-        ...signals.length > 0 ? { signals } : {}
+        watch: [...draft.githubWatch],
+        prNumbers
       };
     }
-    case "http":
+    case "http": {
+      const statusCodes = parseStatusCodes(draft.httpExpectedStatus) ?? [];
       return {
+        ...shared2,
+        ...pickPreserved(existingCfg, ["headers", "authSecret", "approvedOrigin", "secretApprovedBy", "maxBodyBytes"]),
         url: draft.httpUrl.trim(),
-        mode: draft.httpMode || "change",
-        ...draft.httpMode === "match" && draft.httpPattern.trim() !== "" ? { pattern: draft.httpPattern.trim() } : {}
+        method: draft.httpMethod === "HEAD" ? "HEAD" : "GET",
+        mode: HTTP_MODE_SET.has(draft.httpMode) ? draft.httpMode : "both",
+        expectedStatus: statusCodes.length > 0 ? statusCodes : null
       };
-    case "folder":
+    }
+    case "folder": {
+      const extensions = [...new Set(
+        parseCsvList(draft.folderExtensions).map((ext) => ext.toLowerCase()).map((ext) => ext.startsWith(".") ? ext : `.${ext}`)
+      )];
+      const ignore = parseCsvList(draft.folderIgnore);
+      const maxDepth = parseIntInRange(draft.folderMaxDepth, 1, 12) ?? 6;
+      const maxFiles = parseIntInRange(draft.folderMaxFiles, 10, 1e4) ?? 2e3;
       return {
+        ...shared2,
+        ...pickPreserved(existingCfg, ["maxVisitedEntries", "maxWalkMs"]),
         path: draft.folderPath.trim(),
-        ...draft.folderGlob.trim() !== "" ? { glob: draft.folderGlob.trim() } : {}
+        extensions,
+        ignore,
+        maxDepth,
+        maxFiles
       };
+    }
     case "mail":
       return {
+        ...shared2,
+        ...pickPreserved(existingCfg, ["account", "limit"]),
         ...draft.mailFrom.trim() !== "" ? { from: draft.mailFrom.trim() } : {},
         ...draft.mailSubject.trim() !== "" ? { subject: draft.mailSubject.trim() } : {},
         folder: draft.mailFolder.trim() || "INBOX"
       };
-    case "push":
+    case "push": {
+      const prevMatch = existingCfg.match && typeof existingCfg.match === "object" ? existingCfg.match : {};
+      const sourceId = draft.pushSourceId.trim();
+      const threadKey = draft.pushThreadKey.trim();
+      const eventTypes = parseCsvList(draft.pushEventTypes);
+      const keywords = parseCsvList(draft.pushKeywords);
       return {
-        topic: draft.pushTopic.trim()
+        ...shared2,
+        ...pickPreserved(existingCfg, ["speculative"]),
+        match: {
+          ...pickPreserved(prevMatch, ["sourceKind", "actorsAllow"]),
+          ...sourceId !== "" ? { sourceId } : {},
+          ...threadKey !== "" ? { threadKey } : {},
+          ...eventTypes.length > 0 ? { eventTypes } : {},
+          ...keywords.length > 0 ? { keywords } : {}
+        }
       };
+    }
     case "watchdog": {
-      const timeoutSec = Math.max(10, Math.round(Number(draft.watchdogTimeoutSec) || 300));
+      const workTarget = parseWorkTarget(draft.watchdogWorkRef, existingCfg);
+      const staleAfterSec = parseIntInRange(draft.watchdogStaleAfterSec, 1, 86400) ?? 300;
       return {
-        ...draft.watchdogBotId ? { targetBotId: draft.watchdogBotId } : {},
-        timeoutSec,
-        ...draft.watchdogCondition.trim() !== "" ? { condition: draft.watchdogCondition.trim() } : {}
+        ...shared2,
+        ...draft.watchdogBotId ? { botId: draft.watchdogBotId } : {},
+        ...workTarget,
+        staleAfterSec
       };
     }
     default:
@@ -90324,26 +90743,49 @@ function buildConfig(draft) {
 function isConfigValid(draft) {
   switch (draft.kind) {
     case "session":
-      return draft.sessionBotId !== "";
+      return draft.sessionBotId !== "" && draft.sessionEvents.length > 0;
     case "room":
-      return draft.roomId !== "";
+      return draft.roomId !== "" && draft.roomEvents.length > 0;
     case "work":
-      return draft.workId.trim() !== "";
+      return draft.workRef.trim().replace(/^#/, "") !== "" && draft.workEvents.length > 0 && (!draft.workEvents.includes("stale") || parseIntInRange(draft.workStaleAfterSec, 1, 86400) !== null);
     case "github":
-      return draft.githubRepo.trim() !== "";
+      return isValidGithubRepo(draft.githubRepo) && draft.githubWatch.length > 0 && parsePrNumbers(draft.githubPrs) !== null;
     case "http":
-      return draft.httpUrl.trim() !== "";
+      return isValidHttpUrl(draft.httpUrl) && HTTP_MODE_SET.has(draft.httpMode) && parseStatusCodes(draft.httpExpectedStatus) !== null;
     case "folder":
-      return draft.folderPath.trim() !== "";
+      return draft.folderPath.trim() !== "" && parseIntInRange(draft.folderMaxDepth, 1, 12) !== null && parseIntInRange(draft.folderMaxFiles, 10, 1e4) !== null;
     case "mail":
       return draft.mailFrom.trim() !== "" || draft.mailSubject.trim() !== "" || draft.mailFolder.trim() !== "";
     case "push":
-      return draft.pushTopic.trim() !== "";
+      return draft.pushSourceId.trim() !== "" || draft.pushThreadKey.trim() !== "" || parseCsvList(draft.pushEventTypes).length > 0 || parseCsvList(draft.pushKeywords).length > 0;
     case "watchdog":
-      return Number.isFinite(Number(draft.watchdogTimeoutSec)) && Number(draft.watchdogTimeoutSec) >= 10;
+      return parseIntInRange(draft.watchdogStaleAfterSec, 1, 86400) !== null;
     default:
       return true;
   }
+}
+function ToggleChips({ label, options, value, disabled = false, onChange }) {
+  return (0, import_react85.createElement)(
+    "div",
+    { className: "bt-ev-field" },
+    (0, import_react85.createElement)("span", { className: "bt-bs-label" }, label),
+    (0, import_react85.createElement)(
+      "div",
+      { className: "bt-ev-filters bt-ev-chips", role: "group", "aria-label": label },
+      options.map(([id, text]) => {
+        const selected = value.includes(id);
+        return (0, import_react85.createElement)("button", {
+          key: id,
+          type: "button",
+          className: "bt-ev-filter",
+          "data-option": id,
+          "aria-pressed": selected,
+          disabled,
+          onClick: () => onChange(toggleOption(options, value, id))
+        }, t(text));
+      })
+    )
+  );
 }
 function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = false, onSaved, onCancel }) {
   const [draft, setDraft] = (0, import_react85.useState)(() => initialDraft(watch2, start, roster));
@@ -90353,6 +90795,9 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
   const set = (patch) => setDraft((prev) => ({ ...prev, ...patch }));
   const targetOptions = (0, import_react85.useMemo)(() => {
     const groups = [];
+    if (draft.mode === "notify") {
+      groups.push({ group: t("User"), options: [{ value: "", label: t("User inbox") }] });
+    }
     if ((roster?.bots?.length ?? 0) > 0) {
       groups.push({ group: t("Bots"), options: roster.bots.map((bot) => ({ value: `bot:${bot.id}`, label: bot.name })) });
     }
@@ -90360,20 +90805,45 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
       groups.push({ group: t("Group chats"), options: roster.rooms.map((room2) => ({ value: `room:${room2.id}`, label: room2.name })) });
     }
     return groups;
-  }, [roster?.bots, roster?.rooms]);
+  }, [draft.mode, roster?.bots, roster?.rooms]);
   const botOptions = (0, import_react85.useMemo)(
     () => (roster?.bots ?? []).map((bot) => ({ value: bot.id, label: bot.name })),
     [roster?.bots]
+  );
+  const watchdogBotOptions = (0, import_react85.useMemo)(
+    () => [{ value: "", label: t("Any Bot") }, ...botOptions],
+    [botOptions]
   );
   const roomOptions = (0, import_react85.useMemo)(
     () => (roster?.rooms ?? []).map((room2) => ({ value: room2.id, label: room2.name })),
     [roster?.rooms]
   );
   const target = targetFromKey(draft.targetKey);
-  const needsInterval = POLLING_KINDS.has(draft.kind);
-  const intervalNum = Number(draft.intervalSec);
-  const validInterval = !needsInterval || Number.isFinite(intervalNum) && intervalNum >= 5;
-  const canSubmit = !busy && !readOnly && draft.name.trim() !== "" && target !== null && isConfigValid(draft) && validInterval;
+  const needsInterval = POLLING_KINDS.has(draft.kind) || draft.kind === "work" && draft.workEvents.includes("stale");
+  const minInterval = draft.kind === "watchdog" || draft.kind === "work" ? 2 : 5;
+  const maxInterval = draft.kind === "watchdog" || draft.kind === "work" ? 3600 : 86400;
+  const intervalNum = parseIntInRange(draft.intervalSec, minInterval, maxInterval);
+  const validInterval = !needsInterval || intervalNum !== null;
+  const validTarget = target !== null || draft.mode === "notify";
+  const canSubmit = !busy && !readOnly && draft.name.trim() !== "" && validTarget && isConfigValid(draft) && validInterval;
+  const changeKind = (nextKind) => {
+    setDraft((prev) => {
+      const prevDefault = String(DEFAULT_WATCH_INTERVALS[prev.kind] ?? 60);
+      const nextDefault = String(DEFAULT_WATCH_INTERVALS[nextKind] ?? 60);
+      return {
+        ...prev,
+        kind: nextKind,
+        ...prev.intervalSec === prevDefault ? { intervalSec: nextDefault } : {}
+      };
+    });
+  };
+  const changeMode = (nextMode) => {
+    setDraft((prev) => ({
+      ...prev,
+      mode: nextMode,
+      ...nextMode !== "notify" && prev.targetKey === "" ? { targetKey: defaultTargetKey(start, roster) } : {}
+    }));
+  };
   const submit = (event) => {
     event.preventDefault();
     if (!canSubmit || typeof actions?.eventsWatchSave !== "function") return;
@@ -90387,8 +90857,8 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
       persistent: draft.persistent,
       mode: draft.mode,
       target,
-      ...needsInterval ? { intervalSec: Math.round(intervalNum) } : {},
-      config: buildConfig(draft)
+      ...needsInterval ? { intervalSec: intervalNum } : {},
+      config: buildConfig(draft, watch2)
     };
     void Promise.resolve(actions.eventsWatchSave(payload)).then(
       (res) => {
@@ -90406,86 +90876,114 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
     switch (draft.kind) {
       case "session":
         return (0, import_react85.createElement)(
-          "div",
-          { className: "bt-set-form-row", "data-watch-config": "session" },
+          import_react85.Fragment,
+          null,
           (0, import_react85.createElement)(
             "div",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Watched Bot")),
-            (0, import_react85.createElement)(SelectMenu, {
-              "aria-label": t("Watched Bot"),
-              value: draft.sessionBotId,
-              options: botOptions,
-              disabled: readOnly,
-              onChange: (sessionBotId) => set({ sessionBotId })
-            })
+            { className: "bt-set-form-row", "data-watch-config": "session" },
+            (0, import_react85.createElement)(
+              "div",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Watched Bot")),
+              (0, import_react85.createElement)(SelectMenu, {
+                "aria-label": t("Watched Bot"),
+                value: draft.sessionBotId,
+                options: botOptions,
+                disabled: readOnly,
+                onChange: (sessionBotId) => set({ sessionBotId })
+              })
+            ),
+            (0, import_react85.createElement)(
+              "div",
+              { className: "bt-ev-field bt-ev-field-inline" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Ignore self")),
+              (0, import_react85.createElement)(Switch, { on: draft.sessionIgnoreSelf, label: t("Ignore self"), disabled: readOnly, onChange: (sessionIgnoreSelf) => set({ sessionIgnoreSelf }) })
+            )
           ),
-          (0, import_react85.createElement)(
-            "div",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Event")),
-            (0, import_react85.createElement)(SelectMenu, {
-              "aria-label": t("Event"),
-              value: draft.sessionEventType,
-              options: SESSION_EVENT_OPTIONS.map(([id, label]) => ({ value: id, label: t(label) })),
-              disabled: readOnly,
-              onChange: (sessionEventType) => set({ sessionEventType })
-            })
-          )
+          (0, import_react85.createElement)(ToggleChips, {
+            label: t("Events"),
+            options: SESSION_EVENT_OPTIONS,
+            value: draft.sessionEvents,
+            disabled: readOnly,
+            onChange: (sessionEvents) => set({ sessionEvents })
+          })
         );
       case "room":
         return (0, import_react85.createElement)(
-          "div",
-          { className: "bt-set-form-row", "data-watch-config": "room" },
+          import_react85.Fragment,
+          null,
           (0, import_react85.createElement)(
             "div",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Group chat")),
-            (0, import_react85.createElement)(SelectMenu, {
-              "aria-label": t("Group chat"),
-              value: draft.roomId,
-              options: roomOptions,
-              disabled: readOnly || roomOptions.length === 0,
-              onChange: (roomId) => set({ roomId })
-            })
+            { className: "bt-set-form-row", "data-watch-config": "room" },
+            (0, import_react85.createElement)(
+              "div",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Group chat")),
+              (0, import_react85.createElement)(SelectMenu, {
+                "aria-label": t("Group chat"),
+                value: draft.roomId,
+                options: roomOptions,
+                disabled: readOnly || roomOptions.length === 0,
+                onChange: (roomId) => set({ roomId })
+              })
+            ),
+            (0, import_react85.createElement)(
+              "div",
+              { className: "bt-ev-field bt-ev-field-inline" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Ignore self")),
+              (0, import_react85.createElement)(Switch, { on: draft.roomIgnoreSelf, label: t("Ignore self"), disabled: readOnly, onChange: (roomIgnoreSelf) => set({ roomIgnoreSelf }) })
+            )
           ),
-          (0, import_react85.createElement)(
-            "div",
-            { className: "bt-ev-field bt-ev-field-inline" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Mentions only")),
-            (0, import_react85.createElement)(Switch, { on: draft.mentionOnly, label: t("Mentions only"), disabled: readOnly, onChange: (mentionOnly) => set({ mentionOnly }) })
-          )
+          (0, import_react85.createElement)(ToggleChips, {
+            label: t("Events"),
+            options: ROOM_EVENT_OPTIONS,
+            value: draft.roomEvents,
+            disabled: readOnly,
+            onChange: (roomEvents) => set({ roomEvents })
+          })
         );
       case "work":
         return (0, import_react85.createElement)(
-          "div",
-          { className: "bt-set-form-row", "data-watch-config": "work" },
+          import_react85.Fragment,
+          null,
           (0, import_react85.createElement)(
-            "label",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Work ID")),
-            (0, import_react85.createElement)("input", {
-              className: "bt-input",
-              value: draft.workId,
-              placeholder: "W12",
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: (event) => set({ workId: event.target.value })
-            })
+            "div",
+            { className: "bt-set-form-row", "data-watch-config": "work" },
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Work ID")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                value: draft.workRef,
+                placeholder: "W12",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ workRef: event.target.value })
+              })
+            ),
+            draft.workEvents.includes("stale") ? (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Stale after (seconds)")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                type: "number",
+                min: 1,
+                max: 86400,
+                value: draft.workStaleAfterSec,
+                disabled: readOnly,
+                onChange: (event) => set({ workStaleAfterSec: event.target.value })
+              })
+            ) : (0, import_react85.createElement)("div", { className: "bt-ev-field" })
           ),
-          (0, import_react85.createElement)(
-            "label",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("States")),
-            (0, import_react85.createElement)("input", {
-              className: "bt-input",
-              value: draft.workStates,
-              placeholder: "completed, failed",
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: (event) => set({ workStates: event.target.value })
-            })
-          )
+          (0, import_react85.createElement)(ToggleChips, {
+            label: t("Events"),
+            options: WORK_EVENT_OPTIONS,
+            value: draft.workEvents,
+            disabled: readOnly,
+            onChange: (workEvents) => set({ workEvents })
+          })
         );
       case "github":
         return (0, import_react85.createElement)(
@@ -90510,30 +91008,24 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
             (0, import_react85.createElement)(
               "label",
               { className: "bt-ev-field" },
-              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("PR number")),
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("PR numbers")),
               (0, import_react85.createElement)("input", {
                 className: "bt-input",
-                value: draft.githubPr,
-                placeholder: "123",
+                value: draft.githubPrs,
+                placeholder: "123, 456",
                 disabled: readOnly,
                 spellCheck: false,
-                onChange: (event) => set({ githubPr: event.target.value })
+                onChange: (event) => set({ githubPrs: event.target.value })
               })
             )
           ),
-          (0, import_react85.createElement)(
-            "label",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Signals")),
-            (0, import_react85.createElement)("input", {
-              className: "bt-input",
-              value: draft.githubSignals,
-              placeholder: "ci, review, mergeable",
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: (event) => set({ githubSignals: event.target.value })
-            })
-          )
+          (0, import_react85.createElement)(ToggleChips, {
+            label: t("Signals"),
+            options: GITHUB_WATCH_OPTIONS,
+            value: draft.githubWatch,
+            disabled: readOnly,
+            onChange: (githubWatch) => set({ githubWatch })
+          })
         );
       case "http":
         return (0, import_react85.createElement)(
@@ -90568,49 +91060,114 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
               })
             )
           ),
-          draft.httpMode === "match" ? (0, import_react85.createElement)(
-            "label",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Pattern")),
-            (0, import_react85.createElement)("input", {
-              className: "bt-input",
-              value: draft.httpPattern,
-              placeholder: "ERROR|degraded",
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: (event) => set({ httpPattern: event.target.value })
-            })
-          ) : null
+          (0, import_react85.createElement)(
+            "div",
+            { className: "bt-set-form-row" },
+            (0, import_react85.createElement)(
+              "div",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Method")),
+              (0, import_react85.createElement)(SelectMenu, {
+                "aria-label": t("Method"),
+                value: draft.httpMethod,
+                options: HTTP_METHOD_OPTIONS.map(([id, label]) => ({ value: id, label })),
+                disabled: readOnly,
+                onChange: (httpMethod) => set({ httpMethod })
+              })
+            ),
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Expected status")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                value: draft.httpExpectedStatus,
+                placeholder: "200, 204",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ httpExpectedStatus: event.target.value })
+              })
+            )
+          )
         );
       case "folder":
         return (0, import_react85.createElement)(
-          "div",
-          { className: "bt-set-form-row", "data-watch-config": "folder" },
+          import_react85.Fragment,
+          null,
           (0, import_react85.createElement)(
-            "label",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Folder path")),
-            (0, import_react85.createElement)("input", {
-              className: "bt-input",
-              value: draft.folderPath,
-              placeholder: "/path/to/folder",
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: (event) => set({ folderPath: event.target.value })
-            })
+            "div",
+            { className: "bt-set-form-row", "data-watch-config": "folder" },
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Folder path")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                value: draft.folderPath,
+                placeholder: "/path/to/folder",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ folderPath: event.target.value })
+              })
+            ),
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Extensions")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                value: draft.folderExtensions,
+                placeholder: ".md, .ts",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ folderExtensions: event.target.value })
+              })
+            )
           ),
           (0, import_react85.createElement)(
-            "label",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Pattern")),
-            (0, import_react85.createElement)("input", {
-              className: "bt-input",
-              value: draft.folderGlob,
-              placeholder: "**/*.md",
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: (event) => set({ folderGlob: event.target.value })
-            })
+            "div",
+            { className: "bt-ev-form-row-3" },
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Ignore")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                value: draft.folderIgnore,
+                placeholder: "dist, tmp",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ folderIgnore: event.target.value })
+              })
+            ),
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Folder depth")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                type: "number",
+                min: 1,
+                max: 12,
+                value: draft.folderMaxDepth,
+                disabled: readOnly,
+                onChange: (event) => set({ folderMaxDepth: event.target.value })
+              })
+            ),
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Max files")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                type: "number",
+                min: 10,
+                max: 1e4,
+                value: draft.folderMaxFiles,
+                disabled: readOnly,
+                onChange: (event) => set({ folderMaxFiles: event.target.value })
+              })
+            )
           )
         );
       case "mail":
@@ -90662,45 +91219,114 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
         );
       case "push":
         return (0, import_react85.createElement)(
-          "label",
-          { className: "bt-ev-field", "data-watch-config": "push" },
-          (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Topic")),
-          (0, import_react85.createElement)("input", {
-            className: "bt-input",
-            value: draft.pushTopic,
-            placeholder: "deploy-hook",
-            disabled: readOnly,
-            spellCheck: false,
-            onChange: (event) => set({ pushTopic: event.target.value })
-          })
+          import_react85.Fragment,
+          null,
+          (0, import_react85.createElement)(
+            "div",
+            { className: "bt-set-form-row", "data-watch-config": "push" },
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Source ID")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                value: draft.pushSourceId,
+                placeholder: "deploy-hook",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ pushSourceId: event.target.value })
+              })
+            ),
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Thread key")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                value: draft.pushThreadKey,
+                placeholder: "release/main",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ pushThreadKey: event.target.value })
+              })
+            )
+          ),
+          (0, import_react85.createElement)(
+            "div",
+            { className: "bt-set-form-row" },
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Event types")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                value: draft.pushEventTypes,
+                placeholder: "deploy.failed, alert",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ pushEventTypes: event.target.value })
+              })
+            ),
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Keywords")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                value: draft.pushKeywords,
+                placeholder: "error, timeout",
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: (event) => set({ pushKeywords: event.target.value })
+              })
+            )
+          )
         );
       case "watchdog":
         return (0, import_react85.createElement)(
-          "div",
-          { className: "bt-set-form-row", "data-watch-config": "watchdog" },
+          import_react85.Fragment,
+          null,
           (0, import_react85.createElement)(
             "div",
-            { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Watched Bot")),
-            (0, import_react85.createElement)(SelectMenu, {
-              "aria-label": t("Watched Bot"),
-              value: draft.watchdogBotId,
-              options: botOptions,
-              disabled: readOnly,
-              onChange: (watchdogBotId) => set({ watchdogBotId })
-            })
+            { className: "bt-set-form-row", "data-watch-config": "watchdog" },
+            (0, import_react85.createElement)(
+              "div",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Watched Bot")),
+              (0, import_react85.createElement)(SelectMenu, {
+                "aria-label": t("Watched Bot"),
+                value: draft.watchdogBotId,
+                options: watchdogBotOptions,
+                disabled: readOnly,
+                onChange: (watchdogBotId) => set({ watchdogBotId })
+              })
+            ),
+            (0, import_react85.createElement)(
+              "label",
+              { className: "bt-ev-field" },
+              (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Stale after (seconds)")),
+              (0, import_react85.createElement)("input", {
+                className: "bt-input",
+                type: "number",
+                min: 1,
+                max: 86400,
+                value: draft.watchdogStaleAfterSec,
+                disabled: readOnly,
+                onChange: (event) => set({ watchdogStaleAfterSec: event.target.value })
+              })
+            )
           ),
           (0, import_react85.createElement)(
             "label",
             { className: "bt-ev-field" },
-            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Timeout (seconds)")),
+            (0, import_react85.createElement)("span", { className: "bt-bs-label" }, t("Work ID")),
             (0, import_react85.createElement)("input", {
               className: "bt-input",
-              type: "number",
-              min: 10,
-              value: draft.watchdogTimeoutSec,
+              value: draft.watchdogWorkRef,
+              placeholder: "W12",
               disabled: readOnly,
-              onChange: (event) => set({ watchdogTimeoutSec: event.target.value })
+              spellCheck: false,
+              onChange: (event) => set({ watchdogWorkRef: event.target.value })
             })
           )
         );
@@ -90721,7 +91347,7 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
         (0, import_react85.createElement)("input", {
           className: "bt-input",
           value: draft.name,
-          maxLength: 120,
+          maxLength: 100,
           placeholder: t("PR CI status"),
           autoFocus: true,
           disabled: readOnly,
@@ -90736,8 +91362,8 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
           "aria-label": t("Watch type"),
           value: draft.kind,
           options: WATCH_KINDS.map(([id, label]) => ({ value: id, label: t(label) })),
-          disabled: readOnly,
-          onChange: (kind) => set({ kind })
+          disabled: readOnly || Boolean(watch2),
+          onChange: changeKind
         })
       )
     ),
@@ -90768,7 +91394,7 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
             type: "button",
             "aria-pressed": draft.mode === id,
             disabled: readOnly,
-            onClick: () => set({ mode: id })
+            onClick: () => changeMode(id)
           }, t(label)))
         )
       )
@@ -90784,7 +91410,8 @@ function WatchForm({ watch: watch2 = null, start, roster, actions, readOnly = fa
         (0, import_react85.createElement)("input", {
           className: "bt-input",
           type: "number",
-          min: 5,
+          min: minInterval,
+          max: maxInterval,
           value: draft.intervalSec,
           disabled: readOnly,
           onChange: (event) => set({ intervalSec: event.target.value })
@@ -90935,7 +91562,7 @@ function WatchRow({ watch: watch2, roster, actions, readOnly, onEdit }) {
       (0, import_react85.createElement)(
         "span",
         { className: "bt-ev-actions" },
-        watch2.status === "paused" ? (0, import_react85.createElement)("button", {
+        watch2.status === "paused" || watch2.status === "error" ? (0, import_react85.createElement)("button", {
           type: "button",
           className: "bt-soft bt-soft-sm bt-with-icon",
           disabled: busy || readOnly,
@@ -91255,7 +91882,8 @@ function EventsPage({ roster, actions, start = null }) {
         "div",
         { className: "bt-set-card bt-ev-empty" },
         (0, import_react85.createElement)("span", { className: "bt-ev-empty-mark", "aria-hidden": true }, (0, import_react85.createElement)(WatchIcon)),
-        (0, import_react85.createElement)("span", { className: "bt-ev-empty-title" }, t("Watches are not enabled on this host"))
+        (0, import_react85.createElement)("span", { className: "bt-ev-empty-title" }, t("Watches are not enabled on this host")),
+        (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void store.refresh() }, t("Retry"))
       )
     );
   }
@@ -91434,6 +92062,8 @@ var EVENTS_CSS = `
 .bt-ev-form .bt-input,.bt-ev-form .bt-sel{width:100%;max-width:none;height:34px;box-sizing:border-box;flex:none;margin:0}
 .bt-ev-form .bt-seg{height:34px}
 .bt-ev-form-opts{align-items:center}
+.bt-ev-form-row-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.bt-ev-chips{padding-top:2px}
 .bt-ev-filters{display:flex;flex-wrap:wrap;gap:6px}
 .bt-ev-filter{height:26px;padding:0 10px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-ev-filter:hover{background:var(--bt-active);color:var(--bt-ink)}
@@ -91457,6 +92087,7 @@ var EVENTS_CSS = `
 .bt-ev-trust[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 35%,transparent)}
 @media (max-width:600px){
   .bt-ev-form .bt-ev-field-inline{padding-top:4px}
+  .bt-ev-form-row-3{grid-template-columns:1fr}
 }
 @media (prefers-reduced-motion:reduce){
   .bt-ev-act-btn[data-spinning] svg{animation:none}
@@ -111147,7 +111778,24 @@ function TodoIslandPod({ todos, open = false, onToggle }) {
 // src/client/watch-island.js
 var import_react120 = require("react");
 init_i18n();
-function islandBarLabel({ items, active, paused }) {
+function statusParts({ active, paused, errorCount }) {
+  const parts = [];
+  if (active > 0) parts.push(active === 1 ? t("1 active") : t("{count} active", { count: active }));
+  if (paused > 0) parts.push(paused === 1 ? t("1 paused") : t("{count} paused", { count: paused }));
+  if (errorCount > 0) parts.push(errorCount === 1 ? t("1 error") : t("{count} errors", { count: errorCount }));
+  return parts;
+}
+function islandBarLabel({ items, active, paused, errorCount, undo }) {
+  const total = active + paused + errorCount;
+  if (total === 0 && undo) {
+    return t('Disabled "{name}"', { name: undo.name });
+  }
+  if (errorCount > 0 && active === 0 && paused === 0) {
+    return errorCount === 1 ? t("1 watch error") : t("{count} watch errors", { count: errorCount });
+  }
+  if (errorCount > 0) {
+    return statusParts({ active, paused, errorCount }).join(" · ");
+  }
   if (paused > 0 && active > 0) {
     return t("{active} active · {paused} paused", { active, paused });
   }
@@ -111159,17 +111807,48 @@ function islandBarLabel({ items, active, paused }) {
   }
   return active === 1 ? t("1 watch active") : t("{count} watches active", { count: active });
 }
-function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0, roster, targetKey = "", actions, readOnly = false, open = false, onToggle, onClose }) {
+function WatchIslandPod({
+  watches,
+  active = 0,
+  paused = 0,
+  errorCount = 0,
+  undo = null,
+  roster,
+  targetKey = "",
+  actions,
+  readOnly = false,
+  open = false,
+  onToggle,
+  onClose
+}) {
   const [busyId, setBusyId] = (0, import_react120.useState)(null);
+  const [confirmDeleteId, setConfirmDeleteId] = (0, import_react120.useState)(null);
+  const [localUndo, setLocalUndo] = (0, import_react120.useState)(null);
   const [error, setError] = (0, import_react120.useState)("");
+  (0, import_react120.useEffect)(() => {
+    if (!confirmDeleteId) return void 0;
+    const timer3 = setTimeout(() => setConfirmDeleteId(null), 3e3);
+    timer3?.unref?.();
+    return () => clearTimeout(timer3);
+  }, [confirmDeleteId]);
+  (0, import_react120.useEffect)(() => {
+    if (!open) {
+      setConfirmDeleteId(null);
+      setLocalUndo(null);
+    }
+  }, [open]);
   const items = Array.isArray(watches) ? watches : [];
-  const total = active + paused;
-  if (total <= 0) return null;
+  const activeUndo = undo ?? localUndo;
+  const total = active + paused + errorCount;
+  if (total <= 0 && !activeUndo) return null;
   const badgeCount = items.length > 0 ? items.length : total;
+  const hasError = errorCount > 0;
   const hasPaused = paused > 0;
-  const label = islandBarLabel({ items, active, paused });
-  const meta = !hasPaused && active === 1 && errorCount === 0 ? t("Watching") : void 0;
-  const runAction = (id, fn2) => {
+  const barTone = hasError ? "error" : hasPaused ? "warn" : total > 0 ? "active" : "muted";
+  const dotTone = hasError ? "danger" : hasPaused ? "warn" : total > 0 ? "green" : null;
+  const label = islandBarLabel({ items, active, paused, errorCount, undo: activeUndo });
+  const meta = total > 0 && !hasPaused && !hasError && active === 1 ? t("Watching") : void 0;
+  const runAction = (id, fn2, onSuccess) => {
     if (readOnly || busyId !== null) return;
     setBusyId(id);
     setError("");
@@ -111177,6 +111856,7 @@ function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0, roste
       (res) => {
         setBusyId(null);
         if (res?.watch) upsertWatchInStore(res.watch);
+        onSuccess?.(res);
       },
       (failure) => {
         setBusyId(null);
@@ -111184,23 +111864,55 @@ function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0, roste
       }
     );
   };
-  const pauseWatch = (watch2) => {
+  const disableWatch = (watch2) => {
     if (typeof actions?.eventsWatchToggle !== "function") return;
-    runAction(watch2.id, () => actions.eventsWatchToggle(watch2.id, false));
+    setConfirmDeleteId(null);
+    runAction(
+      watch2.id,
+      () => actions.eventsWatchToggle(watch2.id, false),
+      () => {
+        const entry = {
+          id: watch2.id,
+          name: watch2.name,
+          targetKey: targetKey || targetKeyOf(watch2.target)
+        };
+        setDisabledWatchUndo(entry);
+        setLocalUndo(entry);
+      }
+    );
+  };
+  const undoDisable = (entry) => {
+    if (!entry || typeof actions?.eventsWatchToggle !== "function") return;
+    setConfirmDeleteId(null);
+    runAction(
+      entry.id,
+      () => actions.eventsWatchToggle(entry.id, true),
+      () => {
+        clearDisabledWatchUndo(entry.id);
+        setLocalUndo((prev) => prev?.id === entry.id ? null : prev);
+      }
+    );
   };
   const resumeWatch = (watch2) => {
     if (typeof actions?.eventsWatchResume !== "function") return;
+    setConfirmDeleteId(null);
     runAction(watch2.id, () => actions.eventsWatchResume(watch2.id));
   };
-  const cancelWatch = (watch2) => {
+  const deleteWatch = (watch2) => {
     if (typeof actions?.eventsWatchDelete !== "function") return;
     if (readOnly || busyId !== null) return;
+    if (confirmDeleteId !== watch2.id) {
+      setConfirmDeleteId(watch2.id);
+      return;
+    }
+    setConfirmDeleteId(null);
     setBusyId(watch2.id);
     setError("");
     void Promise.resolve(actions.eventsWatchDelete(watch2.id)).then(
       () => {
         setBusyId(null);
         removeWatchFromStore(watch2.id);
+        setLocalUndo((prev) => prev?.id === watch2.id ? null : prev);
       },
       (failure) => {
         setBusyId(null);
@@ -111209,26 +111921,45 @@ function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0, roste
     );
   };
   const openSettings = () => {
+    setConfirmDeleteId(null);
+    setLocalUndo(null);
+    clearDisabledWatchUndo();
     onClose?.();
     actions?.openSettings?.("events", targetKey || void 0);
   };
-  const footParts = [];
-  if (active > 0) footParts.push(active === 1 ? t("1 active") : t("{count} active", { count: active }));
-  if (paused > 0) footParts.push(paused === 1 ? t("1 paused") : t("{count} paused", { count: paused }));
-  if (errorCount > 0) footParts.push(errorCount === 1 ? t("1 error") : t("{count} errors", { count: errorCount }));
-  const footText = footParts.join(" · ");
+  if (total <= 0 && activeUndo) {
+    return (0, import_react120.createElement)(IslandPod, {
+      icon: (0, import_react120.createElement)(WatchIcon),
+      label,
+      expandable: false,
+      barClassName: "bt-watch-island-bar",
+      barAttrs: {
+        role: "status",
+        "data-watch-island": "",
+        "data-tone": "muted",
+        "data-watch-undo": activeUndo.id
+      },
+      action: (0, import_react120.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-soft-sm bt-island-conn-btn",
+        disabled: readOnly || busyId !== null,
+        onClick: () => undoDisable(activeUndo)
+      }, t("Undo"))
+    });
+  }
+  const footText = statusParts({ active, paused, errorCount }).join(" · ");
   return (0, import_react120.createElement)(IslandPod, {
-    dotTone: hasPaused ? "warn" : "green",
+    dotTone,
     icon: (0, import_react120.createElement)(WatchIcon),
     label,
     meta,
-    count: badgeCount > 1 || hasPaused ? badgeCount : void 0,
+    count: badgeCount > 1 || hasPaused || hasError ? badgeCount : void 0,
     open,
     onClick: onToggle,
     barClassName: "bt-watch-island-bar",
     barAttrs: {
       "data-watch-island": "",
-      "data-tone": hasPaused ? "warn" : "active"
+      "data-tone": barTone
     },
     panel: open ? (0, import_react120.createElement)(
       IslandPanel,
@@ -111242,12 +111973,26 @@ function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0, roste
         )
       },
       error ? (0, import_react120.createElement)("div", { className: "bt-watch-island-err", role: "alert" }, error) : null,
+      activeUndo ? (0, import_react120.createElement)(
+        "div",
+        { className: "bt-watch-island-undo", role: "status", "data-watch-undo": activeUndo.id },
+        (0, import_react120.createElement)("span", { className: "bt-watch-island-undo-text" }, t('Disabled "{name}"', { name: activeUndo.name })),
+        (0, import_react120.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: readOnly || busyId !== null,
+          onClick: () => undoDisable(activeUndo)
+        }, t("Undo"))
+      ) : null,
       (0, import_react120.createElement)(
         "ul",
         { className: "bt-watch-island-list" },
         items.map((watch2) => {
           const busy = busyId === watch2.id;
           const isPaused = watch2.status === "paused";
+          const isError = watch2.status === "error";
+          const needsResume = isPaused || isError;
+          const isConfirming = confirmDeleteId === watch2.id;
           const source = watchSourceSummary(watch2, roster);
           const sub2 = [kindLabel(watch2.kind), source].filter(Boolean).join(" · ");
           return (0, import_react120.createElement)(
@@ -111268,7 +112013,7 @@ function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0, roste
                 { className: "bt-watch-island-name-row" },
                 (0, import_react120.createElement)("span", { className: "bt-watch-island-name" }, watch2.name),
                 isPaused ? (0, import_react120.createElement)("span", { className: "bt-watch-island-badge", "data-tone": "warn" }, statusLabel(watch2.status)) : null,
-                watch2.status === "error" ? (0, import_react120.createElement)("span", { className: "bt-watch-island-badge", "data-tone": "error" }, statusLabel(watch2.status)) : null
+                isError ? (0, import_react120.createElement)("span", { className: "bt-watch-island-badge", "data-tone": "error" }, statusLabel(watch2.status)) : null
               ),
               sub2 ? (0, import_react120.createElement)("span", { className: "bt-watch-island-sub" }, sub2) : null,
               isPaused && watch2.pauseReason ? (0, import_react120.createElement)("span", { className: "bt-watch-island-reason" }, watch2.pauseReason) : watch2.lastError ? (0, import_react120.createElement)("span", { className: "bt-watch-island-reason", "data-tone": "error" }, watch2.lastError) : null
@@ -111276,10 +112021,10 @@ function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0, roste
             (0, import_react120.createElement)(
               "span",
               { className: "bt-watch-island-acts" },
-              isPaused ? (0, import_react120.createElement)("button", {
+              needsResume ? (0, import_react120.createElement)("button", {
                 type: "button",
                 className: "bt-watch-island-btn",
-                "data-tone": "warn",
+                "data-tone": isError ? "error" : "warn",
                 disabled: readOnly || busyId !== null,
                 "aria-label": t("Resume watch"),
                 title: t("Resume watch"),
@@ -111288,18 +112033,19 @@ function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0, roste
                 type: "button",
                 className: "bt-watch-island-btn",
                 disabled: readOnly || busyId !== null,
-                "aria-label": t("Pause watch"),
-                title: t("Pause watch"),
-                onClick: () => pauseWatch(watch2)
+                "aria-label": t("Disable watch"),
+                title: t("Disable watch"),
+                onClick: () => disableWatch(watch2)
               }, (0, import_react120.createElement)(PauseIcon)),
               (0, import_react120.createElement)("button", {
                 type: "button",
                 className: "bt-watch-island-btn bt-watch-island-del",
+                "data-confirm": isConfirming || void 0,
                 disabled: readOnly || busyId !== null,
-                "aria-label": t("Cancel watch"),
-                title: t("Cancel watch"),
-                onClick: () => cancelWatch(watch2)
-              }, (0, import_react120.createElement)(TrashIcon))
+                "aria-label": isConfirming ? t("Click again to delete") : t("Delete watch"),
+                title: isConfirming ? void 0 : t("Delete watch"),
+                onClick: () => deleteWatch(watch2)
+              }, isConfirming ? t("Delete") : (0, import_react120.createElement)(TrashIcon))
             )
           );
         })
@@ -111731,6 +112477,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         active: chatWatches.active,
         paused: chatWatches.paused,
         errorCount: chatWatches.error,
+        undo: chatWatches.undo,
         roster,
         targetKey: room2 ? `room:${room2.id}` : bot ? `bot:${bot.id}` : "",
         actions,
@@ -111740,7 +112487,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         onClose: () => setOpenExtraPod(null)
       }),
       open: watchesOpen,
-      count: chatWatches.items.length || chatWatches.active + chatWatches.paused
+      count: chatWatches.items.length || chatWatches.active + chatWatches.paused + chatWatches.error
     } : null,
     showLearning ? {
       id: "learning",

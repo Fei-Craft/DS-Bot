@@ -1,9 +1,10 @@
 // Unit tests for Event-Driven Watches UI (Track 2):
-// - Settings → Team → Watches (empty, 404/bot/not-found graceful degradation, error+retry,
-//   multi-kind watches, dynamic create/edit forms across all 9 kinds, circuit-breaker pause/resume,
-//   toggle/poll, two-step delete, readOnly disabling, Timeline + events-read detail + trust badges,
-//   Dead letters + replay)
-// - DynamicIsland WatchIslandPod + zero-polling store scoping
+// - Settings → Team → Watches (empty, 404/unknown-endpoint graceful degradation + Retry + cooldown,
+//   unrelated bot/not-found error handling, multi-kind watches, dynamic create/edit forms aligned
+//   with #3705 backend contracts across all 9 kinds, circuit-breaker/error Resume, toggle/poll,
+//   two-step delete, readOnly disabling, Timeline + events-read detail + trust badges, Dead letters + replay)
+// - DynamicIsland WatchIslandPod (pure-error visibility, Disable + Undo including last-watch undo bar,
+//   two-step delete confirmation, Resume on paused/error watches, zero-polling store scoping)
 // - Conversation `role: 'event'` rendering (`EventMessageRow` + `parseEventTrigger` + transcript mapping)
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
@@ -20,11 +21,14 @@ async function loadEventsBundle() {
         export { EventsPage, EVENTS_CSS } from './src/client/events-page.js'
         export { WatchIslandPod } from './src/client/watch-island.js'
         export { EventMessageRow, parseEventTrigger } from './src/client/event-message.js'
+        export { watchSourceSummary } from './src/client/events-format.js'
         export {
           isEventsUnavailableError,
           resetEventsStore,
           refreshWatches,
           publishWatchesPayload,
+          setDisabledWatchUndo,
+          clearDisabledWatchUndo,
           watchesForChat,
           useChatWatches,
         } from './src/client/events-store.js'
@@ -178,14 +182,40 @@ function textOf(node) {
 
 const flushMicrotasks = () => new Promise(resolve => setImmediate(resolve))
 
+function stubBrowserGlobals(t) {
+  const prevWin = globalThis.window
+  const prevDoc = globalThis.document
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+    innerWidth: 1200,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  }
+  globalThis.document = {
+    addEventListener() {},
+    removeEventListener() {},
+    body: {},
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+  }
+  t.after(() => {
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+  })
+}
+
 const ROSTER = {
   bots: [
     { id: 'chief', name: 'Chief', color: 'deepseek' },
     { id: 'reviewer', name: 'Reviewer-Neon', color: 'blue' },
+    { id: 'ops', name: 'Ops-Bot', color: 'orange' },
   ],
   byId: {
     chief: { id: 'chief', name: 'Chief', color: 'deepseek' },
     reviewer: { id: 'reviewer', name: 'Reviewer-Neon', color: 'blue' },
+    ops: { id: 'ops', name: 'Ops-Bot', color: 'orange' },
   },
   rooms: [
     { id: 'release', name: 'Release', members: ['chief', 'reviewer'] },
@@ -205,8 +235,8 @@ const SAMPLE_WATCHES = [
     persistent: true,
     mode: 'wake',
     target: { kind: 'bot', botId: 'chief' },
-    config: { repo: 'Fei-Craft/DS-Bot', prNumber: 101, signals: ['ci', 'review'] },
-    intervalSec: 60,
+    config: { repo: 'Fei-Craft/DS-Bot', prNumbers: [101], watch: ['pr_ci', 'pr_review'] },
+    intervalSec: 90,
     status: 'active',
     hitCount: 3,
     lastEventAt: new Date(Date.now() - 120_000).toISOString(),
@@ -219,7 +249,7 @@ const SAMPLE_WATCHES = [
     persistent: true,
     mode: 'notify',
     target: { kind: 'bot', botId: 'chief' },
-    config: { url: 'https://status.example.com/health', mode: 'status' },
+    config: { url: 'https://status.example.com/health', method: 'GET', mode: 'health', expectedStatus: [200] },
     intervalSec: 30,
     status: 'paused',
     pauseReason: 'Circuit breaker: 5 consecutive wake bursts in 2m',
@@ -233,7 +263,7 @@ const SAMPLE_WATCHES = [
     persistent: false,
     mode: 'context',
     target: { kind: 'room', roomId: 'release' },
-    config: { botId: 'reviewer', eventTypes: ['turn_completed'] },
+    config: { botId: 'reviewer', events: ['turn_done'], ignoreSelf: true },
     status: 'active',
     hitCount: 1,
   },
@@ -245,7 +275,7 @@ const SAMPLE_WATCHES = [
     persistent: true,
     mode: 'wake',
     target: { kind: 'bot', botId: 'reviewer' },
-    config: { path: '/tmp/specs', glob: '**/*.md' },
+    config: { path: '/tmp/specs', extensions: ['.md'], ignore: ['dist'], maxDepth: 4, maxFiles: 500 },
     intervalSec: 15,
     status: 'disabled',
     hitCount: 0,
@@ -257,7 +287,7 @@ const SAMPLE_WATCHES = [
     enabled: true,
     persistent: true,
     mode: 'notify',
-    target: { kind: 'room', roomId: 'release' },
+    target: { kind: 'bot', botId: 'ops' },
     config: { from: 'ci@example.com', subject: 'Failed', folder: 'INBOX' },
     intervalSec: 120,
     status: 'error',
@@ -287,7 +317,7 @@ const SAMPLE_EVENTS = [
     watchId: 'w-session',
     source: { kind: 'session', id: 'reviewer', name: 'Reviewer-Neon', actor: 'Reviewer-Neon', actorTrusted: true },
     trust: 'internal',
-    eventType: 'turn_completed',
+    eventType: 'session.turn_done',
     threadKey: 'session:reviewer',
     entityKey: 'reviewer',
     title: 'Reviewer-Neon completed turn',
@@ -310,7 +340,7 @@ const SAMPLE_DLQ = [
       title: 'Health endpoint returned 503',
       trust: 'external_untrusted',
       source: { kind: 'http', name: 'status.example.com', actorTrusted: false },
-      eventType: 'http.status',
+      eventType: 'http.health',
     },
   },
 ]
@@ -350,27 +380,44 @@ test('EventsPage renders empty state cleanly and registers events in SETTINGS_PA
   cleanup()
 })
 
-test('404 and bot/not-found errors degrade silently in both EventsPage and DynamicIsland without repeated fetches', async () => {
-  for (const err of [{ code: 'bot/not-found', message: 'unknown endpoint' }, { code: 'HTTP_404', status: 404, message: 'Not Found' }]) {
+test('404 and unknown-endpoint errors degrade silently with Retry recovery, while unrelated bot/not-found errors do not hide Watches', async () => {
+  for (const err of [
+    { code: 'bot/not-found', message: 'Unknown endpoint events-watches-list' },
+    { code: 'HTTP_404', status: 404, message: 'Not Found' },
+  ]) {
     let listCalls = 0
+    let respondReady = false
     const actions = {
       eventsWatchesList: async () => {
         listCalls += 1
-        throw err
+        if (!respondReady) throw err
+        return { watches: [SAMPLE_WATCHES[0]] }
       },
     }
     const { React, render, flushEffects, renderPage, mod, cleanup } = mountHarness(actions)
     assert.equal(mod.isEventsUnavailableError(err), true)
+    // Unrelated bot/not-found errors (e.g. missing resource/bot) must NOT be treated as unavailable.
+    assert.equal(mod.isEventsUnavailableError({ code: 'bot/not-found', message: 'Watch w-404 not found' }), false)
+    assert.equal(mod.isEventsUnavailableError({ code: 'bot/not-found', message: 'Target bot chief not found' }), false)
+    assert.equal(mod.isEventsUnavailableError({ status: 500, message: 'Internal error' }), false)
+
     let tree = renderPage()
     await flushMicrotasks()
     tree = renderPage()
     assert.match(textOf(tree), /Watches are not enabled on this host/)
     assert.equal(findAll(tree, n => n.props?.role === 'alert').length, 0, '404 must not show an error alert banner')
 
-    // Island hook stays hidden and does not spam 404 requests on revision bumps.
+    // Island hook stays hidden and does not spam 404 requests on passive revision bumps during cooldown.
     function Probe({ revision }) {
       const chat = mod.useChatWatches(actions, { sessionId: 'chief', botId: 'chief', revision })
-      return React.createElement(mod.WatchIslandPod, { watches: chat.items, active: chat.active, paused: chat.paused, roster: ROSTER, actions })
+      return React.createElement(mod.WatchIslandPod, {
+        watches: chat.items,
+        active: chat.active,
+        paused: chat.paused,
+        errorCount: chat.error,
+        roster: ROSTER,
+        actions,
+      })
     }
     let island = render(React.createElement(Probe, { revision: 1 }))
     flushEffects()
@@ -379,9 +426,33 @@ test('404 and bot/not-found errors degrade silently in both EventsPage and Dynam
     flushEffects()
     await flushMicrotasks()
     assert.equal(island, null, 'DynamicIsland watch pod must stay hidden when host returns 404')
-    assert.equal(listCalls, 1, 'should not re-fetch after unavailable 404 without manual retry')
+    assert.equal(listCalls, 1, 'should not re-fetch after unavailable 404 during cooldown')
+
+    // Manual Retry in the unavailable card recovers once the host becomes ready.
+    respondReady = true
+    const retryBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(retryBtn, 'unavailable card must offer a Retry button')
+    retryBtn.props.onClick()
+    await flushMicrotasks()
+    tree = renderPage()
+    assert.equal(listCalls, 2)
+    assert.match(textOf(tree), /PR #101 CI/)
     cleanup()
   }
+
+  // Unrelated bot/not-found shows recoverable alert banner instead of hiding the feature.
+  const unrelatedActions = {
+    eventsWatchesList: async () => {
+      throw { code: 'bot/not-found', message: 'Bot main not found' }
+    },
+  }
+  const { renderPage: renderUnrelated, cleanup: cleanupUnrelated } = mountHarness(unrelatedActions)
+  renderUnrelated()
+  await flushMicrotasks()
+  const errTree = renderUnrelated()
+  assert.equal(findAll(errTree, n => n.props?.['data-events-unavailable'] !== undefined).length, 0)
+  assert.match(textOf(findAll(errTree, n => n.props?.role === 'alert')[0]), /Bot main not found/)
+  cleanupUnrelated()
 })
 
 test('non-404 load error renders Retry button and recovers when host responds', async () => {
@@ -407,13 +478,14 @@ test('non-404 load error renders Retry button and recovers when host responds', 
   cleanup()
 })
 
-test('multi-kind watch list supports circuit-breaker Resume, Toggle, Poll, Edit, Two-step Delete, and readOnly disabling', async () => {
+test('multi-kind watch list supports Resume on paused & error watches, Toggle, Poll, Two-step Delete, and readOnly disabling', async () => {
   const calls = []
   const actions = {
     eventsWatchesList: async () => ({ watches: SAMPLE_WATCHES }),
     eventsWatchResume: async (id) => {
       calls.push(['resume', id])
-      return { watch: { ...SAMPLE_WATCHES[1], status: 'active', pauseReason: '' } }
+      const base = SAMPLE_WATCHES.find(w => w.id === id)
+      return { watch: { ...base, status: 'active', pauseReason: '', lastError: null } }
     },
     eventsWatchToggle: async (id, enabled) => {
       calls.push(['toggle', id, enabled])
@@ -454,13 +526,23 @@ test('multi-kind watch list supports circuit-breaker Resume, Toggle, Poll, Edit,
   assert.deepEqual(calls[0], ['resume', 'w-http'])
   assert.equal(findAll(tree, n => n.props?.['data-watch-id'] === 'w-http')[0].props['data-status'], 'active')
 
+  // Error watch also exposes Resume button.
+  const errRow = findAll(tree, n => n.props?.['data-watch-id'] === 'w-mail')[0]
+  const errResumeBtn = findAll(errRow, n => n.type === 'button' && /Resume/.test(textOf(n)))[0]
+  assert.ok(errResumeBtn, 'error watch must expose Resume button')
+  errResumeBtn.props.onClick()
+  await flushMicrotasks()
+  tree = renderPage()
+  assert.deepEqual(calls[1], ['resume', 'w-mail'])
+  assert.equal(findAll(tree, n => n.props?.['data-watch-id'] === 'w-mail')[0].props['data-status'], 'active')
+
   // Poll active watch via Check now.
   const ghRow = findAll(tree, n => n.props?.['data-watch-id'] === 'w-gh')[0]
   const pollBtn = findAll(ghRow, n => n.type === 'button' && n.props['aria-label'] === 'Check now')[0]
   pollBtn.props.onClick()
   await flushMicrotasks()
   tree = renderPage()
-  assert.deepEqual(calls[1], ['poll', 'w-gh'])
+  assert.deepEqual(calls[2], ['poll', 'w-gh'])
   assert.match(textOf(tree), /Triggered 2 events/)
 
   // Toggle active watch off via Switch.
@@ -468,7 +550,7 @@ test('multi-kind watch list supports circuit-breaker Resume, Toggle, Poll, Edit,
   ghSwitch.props.onClick()
   await flushMicrotasks()
   tree = renderPage()
-  assert.deepEqual(calls[2], ['toggle', 'w-gh', false])
+  assert.deepEqual(calls[3], ['toggle', 'w-gh', false])
 
   // Two-step delete: first click arms confirmation without deleting; second click deletes.
   let folderRow = findAll(tree, n => n.props?.['data-watch-id'] === 'w-folder')[0]
@@ -482,7 +564,7 @@ test('multi-kind watch list supports circuit-breaker Resume, Toggle, Poll, Edit,
   delBtn.props.onClick()
   await flushMicrotasks()
   tree = renderPage()
-  assert.deepEqual(calls[3], ['delete', 'w-folder'])
+  assert.deepEqual(calls[4], ['delete', 'w-folder'])
   assert.equal(findAll(tree, n => n.props?.['data-watch-id'] === 'w-folder').length, 0)
 
   // Read-only mode disables New watch and row actions.
@@ -496,34 +578,14 @@ test('multi-kind watch list supports circuit-breaker Resume, Toggle, Poll, Edit,
   cleanup()
 })
 
-test('Create Watch form dynamically switches fields for all 9 kinds and saves WatchInput', async (t) => {
-  const prevWin = globalThis.window
-  const prevDoc = globalThis.document
-  globalThis.window = {
-    addEventListener() {},
-    removeEventListener() {},
-    innerWidth: 1200,
-    innerHeight: 800,
-    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  }
-  globalThis.document = {
-    addEventListener() {},
-    removeEventListener() {},
-    body: {},
-    documentElement: { clientWidth: 1200, clientHeight: 800 },
-  }
-  t.after(() => {
-    if (prevWin === undefined) delete globalThis.window
-    else globalThis.window = prevWin
-    if (prevDoc === undefined) delete globalThis.document
-    else globalThis.document = prevDoc
-  })
+test('Create & Edit Watch forms emit exact #3705 backend contracts across all 9 watch kinds', async (t) => {
+  stubBrowserGlobals(t)
   const saved = []
   const actions = {
     eventsWatchesList: async () => ({ watches: [] }),
     eventsWatchSave: async (payload) => {
       saved.push(payload)
-      return { watch: { id: 'w-new-1', status: 'active', hitCount: 0, ...payload } }
+      return { watch: { id: payload.id || `w-new-${saved.length}`, status: 'active', hitCount: 0, ...payload } }
     },
   }
   const { renderPage, cleanup } = mountHarness(actions)
@@ -531,63 +593,204 @@ test('Create Watch form dynamically switches fields for all 9 kinds and saves Wa
   await flushMicrotasks()
   let tree = renderPage()
 
-  // Open New watch form.
-  findAll(tree, n => n.type === 'button' && /New watch/.test(textOf(n)))[0].props.onClick()
-  tree = renderPage()
-  assert.equal(findAll(tree, n => n.props?.['data-watch-config'] === 'github').length, 1)
-
-  // Cycle through every watch kind via the SelectMenu menu options.
-  const selectKind = (kindValue) => {
-    const kindTrigger = findAll(tree, n => n.type === 'button' && n.props['aria-label'] === 'Watch type')[0]
-    kindTrigger.props.onClick()
+  const setFieldByLabel = (labelText, value) => {
+    const labelNode = findAll(tree, n => n.type === 'label' && textOf(n).includes(labelText))[0]
+    assert.ok(labelNode, `input label "${labelText}" must exist`)
+    const input = findAll(labelNode, n => n.type === 'input')[0]
+    assert.ok(input, `input inside "${labelText}" must exist`)
+    input.props.onChange({ target: { value } })
     tree = renderPage()
-    const option = findAll(tree, n => n.type === 'button' && n.props?.role === 'option' && n.props['data-value'] === kindValue)[0]
-      ?? findAll(tree, n => n.type === 'button' && n.props?.role === 'option').find(btn => {
-        const labels = {
-          session: 'Bot session',
-          room: 'Group chat',
-          work: 'Delegated work',
-          github: 'GitHub',
-          http: 'HTTP',
-          folder: 'Folder',
-          mail: 'Mail',
-          push: 'Local push',
-          watchdog: 'Watchdog',
-        }
-        return textOf(btn).includes(labels[kindValue])
-      })
-    assert.ok(option, `option for kind ${kindValue} must exist`)
+  }
+
+  const pickSelect = (ariaLabel, optionValue, fallbackText) => {
+    const trigger = findAll(tree, n => n.type === 'button' && n.props['aria-label'] === ariaLabel)[0]
+    assert.ok(trigger, `select trigger "${ariaLabel}" must exist`)
+    trigger.props.onClick()
+    tree = renderPage()
+    const option = findAll(tree, n => n.type === 'button' && n.props?.role === 'option' && n.props['data-value'] === optionValue)[0]
+      ?? findAll(tree, n => n.type === 'button' && n.props?.role === 'option').find(btn => textOf(btn).includes(fallbackText))
+    assert.ok(option, `option "${optionValue}" (${fallbackText}) in "${ariaLabel}" must exist`)
     option.props.onClick()
     tree = renderPage()
   }
 
-  for (const kind of ['session', 'room', 'work', 'http', 'folder', 'mail', 'push', 'watchdog', 'github']) {
-    selectKind(kind)
-    assert.equal(
-      findAll(tree, n => n.props?.['data-watch-config'] === kind).length,
-      1,
-      `switching kind to "${kind}" must render its dedicated config block`,
-    )
+  const toggleChip = (chipLabel) => {
+    const chip = findAll(tree, n => n.type === 'button' && n.props?.['aria-pressed'] !== undefined && textOf(n) === chipLabel)[0]
+    assert.ok(chip, `toggle chip "${chipLabel}" must exist`)
+    chip.props.onClick()
+    tree = renderPage()
   }
 
-  // Fill GitHub watch fields and submit.
-  const inputs = findAll(tree, n => n.type === 'input')
-  inputs[0].props.onChange({ target: { value: 'Main PR watch' } })
-  inputs[1].props.onChange({ target: { value: 'Fei-Craft/DS-Bot' } })
-  inputs[2].props.onChange({ target: { value: '42' } })
+  const openAndSubmit = async (kind, kindLabelText, fillFn) => {
+    findAll(tree, n => n.type === 'button' && /New watch/.test(textOf(n)))[0].props.onClick()
+    tree = renderPage()
+    pickSelect('Watch type', kind, kindLabelText)
+    assert.equal(findAll(tree, n => n.props?.['data-watch-config'] === kind).length, 1, `kind "${kind}" config block`)
+    fillFn()
+    const submitBtn = findAll(tree, n => n.type === 'button' && n.props.type === 'submit')[0]
+    assert.equal(submitBtn.props.disabled, false, `submit button for kind "${kind}" must be enabled`)
+    const form = findAll(tree, n => n.type === 'form')[0]
+    form.props.onSubmit({ preventDefault() {} })
+    await flushMicrotasks()
+    tree = renderPage()
+    return saved[saved.length - 1]
+  }
+
+  // 1. github: { repo, watch: [...], prNumbers: [...] } (no signals / prNumber)
+  const gh = await openAndSubmit('github', 'GitHub', () => {
+    setFieldByLabel('Name', 'Main PR watch')
+    setFieldByLabel('Repository', 'Fei-Craft/DS-Bot')
+    setFieldByLabel('PR numbers', '42, 99')
+    toggleChip('Issues')
+  })
+  assert.deepEqual(gh.config, {
+    repo: 'Fei-Craft/DS-Bot',
+    watch: ['pr_ci', 'pr_review', 'pr_state', 'issues'],
+    prNumbers: [42, 99],
+  })
+  assert.equal('signals' in gh.config, false)
+  assert.equal('prNumber' in gh.config, false)
+
+  // 2. http: { url, method, mode: 'health'|'change'|'both'|'rss', expectedStatus } (no pattern)
+  const http = await openAndSubmit('http', 'HTTP', () => {
+    setFieldByLabel('Name', 'API health')
+    setFieldByLabel('URL', 'https://api.example.com/health')
+    pickSelect('Check mode', 'health', 'Health check')
+    pickSelect('Method', 'HEAD', 'HEAD')
+    setFieldByLabel('Expected status', '200, 204')
+  })
+  assert.deepEqual(http.config, {
+    url: 'https://api.example.com/health',
+    method: 'HEAD',
+    mode: 'health',
+    expectedStatus: [200, 204],
+  })
+  assert.equal('pattern' in http.config, false)
+
+  // 3. folder: { path, extensions, ignore, maxDepth, maxFiles } (no glob)
+  const folder = await openAndSubmit('folder', 'Folder', () => {
+    setFieldByLabel('Name', 'Specs folder')
+    setFieldByLabel('Folder path', '/tmp/specs')
+    setFieldByLabel('Extensions', '.md, ts')
+    setFieldByLabel('Ignore', 'dist, .cache')
+    setFieldByLabel('Folder depth', '4')
+    setFieldByLabel('Max files', '500')
+  })
+  assert.deepEqual(folder.config, {
+    path: '/tmp/specs',
+    extensions: ['.md', '.ts'],
+    ignore: ['dist', '.cache'],
+    maxDepth: 4,
+    maxFiles: 500,
+  })
+  assert.equal('glob' in folder.config, false)
+
+  // 4. mail: { folder, from, subject }
+  const mail = await openAndSubmit('mail', 'Mail', () => {
+    setFieldByLabel('Name', 'CI mail')
+    setFieldByLabel('From', 'ci@example.com')
+    setFieldByLabel('Subject', 'Failure')
+    setFieldByLabel('Mailbox folder', 'Alerts')
+  })
+  assert.deepEqual(mail.config, {
+    folder: 'Alerts',
+    from: 'ci@example.com',
+    subject: 'Failure',
+  })
+
+  // 5. session: { botId, events: [...], ignoreSelf } (no eventTypes)
+  const session = await openAndSubmit('session', 'Bot session', () => {
+    setFieldByLabel('Name', 'Reviewer turns')
+    pickSelect('Watched Bot', 'reviewer', 'Reviewer-Neon')
+    toggleChip('Idle')
+    toggleChip('Blocked')
+  })
+  assert.deepEqual(session.config, {
+    botId: 'reviewer',
+    events: ['turn_done', 'idle', 'error'],
+    ignoreSelf: true,
+  })
+  assert.equal('eventTypes' in session.config, false)
+
+  // 6. room: { roomId, events: [...], ignoreSelf } (no mentionOnly; default includes all 3, toggling Goal change leaves message + member_done)
+  const room = await openAndSubmit('room', 'Group chat', () => {
+    setFieldByLabel('Name', 'Release room')
+    toggleChip('Goal change')
+  })
+  assert.deepEqual(room.config, {
+    roomId: 'release',
+    events: ['message', 'member_done'],
+    ignoreSelf: true,
+  })
+  assert.equal('mentionOnly' in room.config, false)
+
+  // 7. work: { workRef, events: [...], staleAfterSec? } (no workId / states)
+  const work = await openAndSubmit('work', 'Delegated work', () => {
+    setFieldByLabel('Name', 'Work W12')
+    setFieldByLabel('Work ID', 'W12')
+    toggleChip('Stale')
+    setFieldByLabel('Stale after (seconds)', '420')
+  })
+  assert.deepEqual(work.config, {
+    workRef: 'W12',
+    events: ['completed', 'blocked', 'failed', 'stale'],
+    staleAfterSec: 420,
+  })
+  assert.equal(typeof work.intervalSec, 'number', 'work watch with stale event must send intervalSec')
+  assert.equal('states' in work.config, false)
+
+  // 8. push: { match: { sourceId, threadKey, eventTypes, keywords } } (no topic)
+  const push = await openAndSubmit('push', 'Local push', () => {
+    setFieldByLabel('Name', 'Deploy webhook')
+    setFieldByLabel('Source ID', 'deploy-hook')
+    setFieldByLabel('Thread key', 'release/main')
+    setFieldByLabel('Event types', 'deploy.failed, alert')
+    setFieldByLabel('Keywords', 'error, timeout')
+  })
+  assert.deepEqual(push.config, {
+    match: {
+      sourceId: 'deploy-hook',
+      threadKey: 'release/main',
+      eventTypes: ['deploy.failed', 'alert'],
+      keywords: ['error', 'timeout'],
+    },
+  })
+  assert.equal('topic' in push.config, false)
+
+  // 9. watchdog: { botId?, workRef?, staleAfterSec } (no targetBotId / timeoutSec / condition)
+  const watchdog = await openAndSubmit('watchdog', 'Watchdog', () => {
+    setFieldByLabel('Name', 'Stuck reviewer')
+    pickSelect('Watched Bot', 'reviewer', 'Reviewer-Neon')
+    setFieldByLabel('Stale after (seconds)', '600')
+    setFieldByLabel('Work ID', 'W77')
+  })
+  assert.deepEqual(watchdog.config, {
+    botId: 'reviewer',
+    workRef: 'W77',
+    staleAfterSec: 600,
+  })
+  assert.equal('targetBotId' in watchdog.config, false)
+  assert.equal('timeoutSec' in watchdog.config, false)
+  assert.equal('condition' in watchdog.config, false)
+
+  // Editing an existing watch locks Watch type (backend forbids kind changes) and supports notify + target: null.
+  const ghRow = findAll(tree, n => n.props?.['data-watch-id'] === 'w-new-1')[0]
+  findAll(ghRow, n => n.type === 'button' && n.props['aria-label'] === 'Edit watch')[0].props.onClick()
   tree = renderPage()
-  const form = findAll(tree, n => n.type === 'form')[0]
-  form.props.onSubmit({ preventDefault() {} })
+  const editKindTrigger = findAll(tree, n => n.type === 'button' && n.props['aria-label'] === 'Watch type')[0]
+  assert.equal(editKindTrigger.props.disabled, true, 'Watch type must be locked when editing an existing watch')
+  // Switch delivery mode to Notify and target to User inbox (target: null).
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Notify')[0].props.onClick()
+  tree = renderPage()
+  pickSelect('Send to', '', 'User inbox')
+  findAll(tree, n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} })
   await flushMicrotasks()
   tree = renderPage()
+  const edited = saved[saved.length - 1]
+  assert.equal(edited.id, 'w-new-1')
+  assert.equal(edited.mode, 'notify')
+  assert.equal(edited.target, null)
 
-  assert.equal(saved.length, 1)
-  assert.equal(saved[0].name, 'Main PR watch')
-  assert.equal(saved[0].kind, 'github')
-  assert.deepEqual(saved[0].target, { kind: 'bot', botId: 'chief' })
-  assert.equal(saved[0].config.repo, 'Fei-Craft/DS-Bot')
-  assert.equal(saved[0].config.prNumber, 42)
-  assert.match(textOf(tree), /Main PR watch/)
   cleanup()
 })
 
@@ -651,7 +854,7 @@ test('Timeline tab distinguishes Internal vs External trust, reads event detail 
   cleanup()
 })
 
-test('WatchIslandPod hides when chat has no active/paused watches, highlights paused in warn tone, and supports Pause/Resume/Cancel + Manage link', async () => {
+test('WatchIslandPod shows error-only watches in error tone and supports Disable + Undo, Resume, and two-step Delete', async () => {
   const { React, render, flushEffects, cleanup } = makeReact()
   const mod = loadFromBundle(bundleCode, React)
   mod.resetEventsStore()
@@ -664,9 +867,45 @@ test('WatchIslandPod hides when chat has no active/paused watches, highlights pa
     watches: reviewerScope.items,
     active: reviewerScope.active,
     paused: reviewerScope.paused,
+    errorCount: reviewerScope.error,
     roster: ROSTER,
   }))
   assert.equal(hiddenTree, null)
+
+  // Ops-Bot has ONLY an error watch (0 active, 0 paused, 1 error) → MUST stay visible in error tone!
+  const opsScope = mod.watchesForChat({ watches: SAMPLE_WATCHES, unavailable: false }, { botId: 'ops' })
+  assert.equal(opsScope.visible, true, 'error-only chat must keep DynamicIsland visible')
+  assert.equal(opsScope.active, 0)
+  assert.equal(opsScope.paused, 0)
+  assert.equal(opsScope.error, 1)
+  assert.equal(opsScope.items[0].id, 'w-mail')
+
+  const opsCalls = []
+  const opsActions = {
+    eventsWatchResume: async (id) => {
+      opsCalls.push(['resume', id])
+      return { watch: { ...SAMPLE_WATCHES[4], status: 'active', lastError: null } }
+    },
+  }
+  const opsTree = render(React.createElement(mod.WatchIslandPod, {
+    watches: opsScope.items,
+    active: opsScope.active,
+    paused: opsScope.paused,
+    errorCount: opsScope.error,
+    roster: ROSTER,
+    targetKey: 'bot:ops',
+    actions: opsActions,
+    open: true,
+    onToggle: () => {},
+  }))
+  flushEffects()
+  const opsBar = findAll(opsTree, n => n.props?.['data-watch-island'] !== undefined)[0]
+  assert.ok(opsBar, 'error-only WatchIslandPod must render')
+  assert.equal(opsBar.props['data-tone'], 'error')
+  assert.match(textOf(opsBar), /1 watch error/)
+  findAll(opsTree, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0].props.onClick()
+  await flushMicrotasks()
+  assert.deepEqual(opsCalls, [['resume', 'w-mail']])
 
   // Chief has 1 active + 1 paused → visible with warn tone, paused watch sorted first.
   const chiefScope = mod.watchesForChat({ watches: SAMPLE_WATCHES, unavailable: false }, { botId: 'chief' })
@@ -678,43 +917,101 @@ test('WatchIslandPod hides when chat has no active/paused watches, highlights pa
   const calls = []
   const actions = {
     eventsWatchResume: async (id) => { calls.push(['resume', id]); return { watch: { ...SAMPLE_WATCHES[1], status: 'active' } } },
-    eventsWatchToggle: async (id, en) => { calls.push(['toggle', id, en]); return { watch: { ...SAMPLE_WATCHES[0], enabled: en, status: 'disabled' } } },
+    eventsWatchToggle: async (id, en) => {
+      calls.push(['toggle', id, en])
+      return { watch: { ...SAMPLE_WATCHES[0], enabled: en, status: en ? 'active' : 'disabled' } }
+    },
     eventsWatchDelete: async (id) => { calls.push(['delete', id]); return { ok: true, id } },
     openSettings: (page, target) => { calls.push(['settings', page, target]) },
   }
-  const openTree = render(React.createElement(mod.WatchIslandPod, {
-    watches: chiefScope.items,
-    active: chiefScope.active,
-    paused: chiefScope.paused,
-    roster: ROSTER,
-    targetKey: 'bot:chief',
-    actions,
-    open: true,
-    onToggle: () => {},
-    onClose: () => { calls.push(['close']) },
-  }))
-  flushEffects()
+  const renderChief = (override = {}) => {
+    const t = render(React.createElement(mod.WatchIslandPod, {
+      watches: chiefScope.items,
+      active: chiefScope.active,
+      paused: chiefScope.paused,
+      errorCount: chiefScope.error,
+      roster: ROSTER,
+      targetKey: 'bot:chief',
+      actions,
+      open: true,
+      onToggle: () => {},
+      onClose: () => { calls.push(['close']) },
+      ...override,
+    }))
+    flushEffects()
+    return t
+  }
 
+  let openTree = renderChief()
   const bar = findAll(openTree, n => n.props?.['data-watch-island'] !== undefined)[0]
   assert.equal(bar.props['data-tone'], 'warn')
   assert.match(textOf(bar), /1 active · 1 paused/)
 
-  // One-click Resume on paused watch, Pause on active watch, Cancel, and Manage watches.
+  // One-click Resume on paused watch.
   findAll(openTree, n => n.type === 'button' && n.props['aria-label'] === 'Resume watch')[0].props.onClick()
   await flushMicrotasks()
-  findAll(openTree, n => n.type === 'button' && n.props['aria-label'] === 'Pause watch')[0].props.onClick()
+  openTree = renderChief()
+
+  // Active watch exposes "Disable watch" (accurate semantics) and shows inline Undo after disabling.
+  const disableBtn = findAll(openTree, n => n.type === 'button' && n.props['aria-label'] === 'Disable watch')[0]
+  assert.ok(disableBtn, 'active watch in island must label action "Disable watch"')
+  disableBtn.props.onClick()
   await flushMicrotasks()
-  findAll(openTree, n => n.type === 'button' && n.props['aria-label'] === 'Cancel watch')[0].props.onClick()
+  openTree = renderChief()
+  const undoStrip = findAll(openTree, n => n.props?.['data-watch-undo'] === 'w-gh')[0]
+  assert.ok(undoStrip, 'disabling a watch from island must surface inline Undo')
+  findAll(undoStrip, n => n.type === 'button' && textOf(n) === 'Undo')[0].props.onClick()
   await flushMicrotasks()
+  openTree = renderChief()
+  assert.equal(findAll(openTree, n => n.props?.['data-watch-undo'] !== undefined).length, 0)
+
+  // Two-step delete confirmation in island: first click arms confirmation, second click deletes.
+  const delBtn1 = findAll(openTree, n => n.type === 'button' && n.props['aria-label'] === 'Delete watch')[0]
+  delBtn1.props.onClick()
+  openTree = renderChief()
+  assert.equal(calls.some(([op]) => op === 'delete'), false, 'first delete click in island must only arm confirmation')
+  const delBtn2 = findAll(openTree, n => n.type === 'button' && n.props['data-confirm'] === true)[0]
+  assert.ok(delBtn2, 'armed island delete button must set data-confirm')
+  assert.equal(textOf(delBtn2), 'Delete')
+  delBtn2.props.onClick()
+  await flushMicrotasks()
+  openTree = renderChief()
+
+  // Manage watches button closes pod and navigates to Settings → Watches.
   findAll(openTree, n => n.type === 'button' && textOf(n) === 'Manage watches')[0].props.onClick()
 
   assert.deepEqual(calls, [
     ['resume', 'w-http'],
     ['toggle', 'w-gh', false],
+    ['toggle', 'w-gh', true],
     ['delete', 'w-http'],
     ['close'],
     ['settings', 'events', 'bot:chief'],
   ])
+
+  // Compact undo bar remains visible even after disabling the last watch in a chat.
+  const lastUndoScope = mod.watchesForChat(
+    { watches: [{ ...SAMPLE_WATCHES[0], enabled: false, status: 'disabled' }], unavailable: false, disabledUndo: { id: 'w-gh', name: 'PR #101 CI', targetKey: 'bot:chief' } },
+    { botId: 'chief' },
+  )
+  assert.equal(lastUndoScope.visible, true)
+  assert.equal(lastUndoScope.items.length, 0)
+  assert.equal(lastUndoScope.undo?.id, 'w-gh')
+  const undoBarTree = render(React.createElement(mod.WatchIslandPod, {
+    watches: lastUndoScope.items,
+    active: 0,
+    paused: 0,
+    errorCount: 0,
+    undo: lastUndoScope.undo,
+    roster: ROSTER,
+    targetKey: 'bot:chief',
+    actions,
+  }))
+  assert.ok(undoBarTree, 'compact undo bar must render when last watch is disabled')
+  assert.match(textOf(undoBarTree), /Disabled "PR #101 CI"/)
+  assert.match(textOf(undoBarTree), /Undo/)
+
+  mod.clearDisabledWatchUndo()
   cleanup()
 })
 
@@ -752,7 +1049,7 @@ test('Conversation role:"event" renders internal and external untrusted events c
     trust: 'internal',
     sourceKind: 'session',
     sourceName: 'Reviewer-Neon',
-    eventType: 'turn_completed',
+    eventType: 'session.turn_done',
     title: 'Reviewer-Neon finished check',
     summary: 'Zero blockers found',
   }, null)

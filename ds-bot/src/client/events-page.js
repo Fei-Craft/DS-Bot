@@ -22,9 +22,19 @@ import {
 import { Segmented, SelectMenu, Switch } from './ui/controls.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import {
+  DEFAULT_GITHUB_WATCH,
+  DEFAULT_ROOM_EVENTS,
+  DEFAULT_SESSION_EVENTS,
+  DEFAULT_WATCH_INTERVALS,
+  DEFAULT_WORK_EVENTS,
+  GITHUB_WATCH_OPTIONS,
+  HTTP_METHOD_OPTIONS,
+  HTTP_MODE_OPTIONS,
   kindLabel,
   modeLabel,
   POLLING_KINDS,
+  ROOM_EVENT_OPTIONS,
+  SESSION_EVENT_OPTIONS,
   statusLabel,
   statusTone,
   WATCH_KINDS,
@@ -32,6 +42,7 @@ import {
   WatchIcon,
   watchSourceSummary,
   watchTargetLabel,
+  WORK_EVENT_OPTIONS,
 } from './events-format.js'
 import {
   isEventsUnavailableError,
@@ -41,18 +52,11 @@ import {
   useEventsStore,
 } from './events-store.js'
 
-const SESSION_EVENT_OPTIONS = [
-  ['', 'Any update'],
-  ['turn_completed', 'Reply completed'],
-  ['turn_error', 'Turn error'],
-  ['work_done', 'Work finished'],
-]
-
-const HTTP_MODE_OPTIONS = [
-  ['change', 'On change'],
-  ['status', 'Status code'],
-  ['match', 'Match pattern'],
-]
+const SESSION_EVENT_SET = new Set(SESSION_EVENT_OPTIONS.map(([id]) => id))
+const ROOM_EVENT_SET = new Set(ROOM_EVENT_OPTIONS.map(([id]) => id))
+const WORK_EVENT_SET = new Set(WORK_EVENT_OPTIONS.map(([id]) => id))
+const GITHUB_WATCH_SET = new Set(GITHUB_WATCH_OPTIONS.map(([id]) => id))
+const HTTP_MODE_SET = new Set(HTTP_MODE_OPTIONS.map(([id]) => id))
 
 export function kindIcon(kind) {
   switch (kind) {
@@ -87,10 +91,102 @@ function formatStamp(raw) {
 }
 
 function parseCsvList(raw) {
-  return String(raw ?? '')
-    .split(/[\s,]+/)
-    .map(item => item.trim())
-    .filter(Boolean)
+  return [...new Set(
+    String(raw ?? '')
+      .split(/[\s,]+/)
+      .map(item => item.trim())
+      .filter(Boolean),
+  )]
+}
+
+function normalizeSelectedOptions(raw, allowedSet, fallback) {
+  if (!Array.isArray(raw) || raw.length === 0) return [...fallback]
+  const filtered = [...new Set(raw.map(String).filter(item => allowedSet.has(item)))]
+  return filtered.length > 0 ? filtered : [...fallback]
+}
+
+function toggleOption(options, current, id) {
+  const has = current.includes(id)
+  const nextSet = new Set(current)
+  if (has) nextSet.delete(id)
+  else nextSet.add(id)
+  return options.map(([optId]) => optId).filter(optId => nextSet.has(optId))
+}
+
+function parseIntInRange(raw, min, max) {
+  const text = String(raw ?? '').trim()
+  if (text === '') return null
+  const num = Number(text)
+  if (!Number.isFinite(num)) return null
+  const rounded = Math.round(num)
+  return rounded >= min && rounded <= max ? rounded : null
+}
+
+function parsePrNumbers(raw) {
+  const tokens = parseCsvList(raw).map(item => item.replace(/^#/, ''))
+  const nums = []
+  for (const token of tokens) {
+    if (!/^\d+$/.test(token)) return null
+    const n = Number(token)
+    if (!Number.isSafeInteger(n) || n <= 0) return null
+    if (!nums.includes(n)) nums.push(n)
+  }
+  return nums
+}
+
+function parseStatusCodes(raw) {
+  const tokens = parseCsvList(raw)
+  const nums = []
+  for (const token of tokens) {
+    if (!/^\d{3}$/.test(token)) return null
+    const n = Number(token)
+    if (n < 100 || n > 599) return null
+    if (!nums.includes(n)) nums.push(n)
+  }
+  return nums
+}
+
+function isValidGithubRepo(raw) {
+  const repo = String(raw ?? '').trim()
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return false
+  const [owner, name] = repo.split('/')
+  return owner !== '.' && owner !== '..' && name !== '.' && name !== '..'
+}
+
+function isValidHttpUrl(raw) {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function parseWorkTarget(raw, existingCfg = {}) {
+  const clean = String(raw ?? '').trim().replace(/^#/, '')
+  if (!clean) return {}
+  if (/^W\d+$/i.test(clean)) {
+    const workRef = clean.toUpperCase()
+    const keepId = existingCfg.workId && String(existingCfg.workRef ?? '').toUpperCase() === workRef
+      ? existingCfg.workId
+      : ''
+    return {
+      workRef,
+      ...(keepId ? { workId: keepId } : {}),
+    }
+  }
+  return { workId: clean }
+}
+
+function pickPreserved(cfg, keys) {
+  if (!cfg || typeof cfg !== 'object') return {}
+  const out = {}
+  for (const key of keys) {
+    if (cfg[key] !== undefined) out[key] = cfg[key]
+  }
+  return out
 }
 
 function defaultTargetKey(start, roster) {
@@ -120,97 +216,163 @@ function targetFromKey(key) {
 
 function initialDraft(watch, start, roster) {
   const cfg = watch?.config && typeof watch.config === 'object' ? watch.config : {}
+  const pushMatch = cfg.match && typeof cfg.match === 'object' ? cfg.match : cfg
+  const kind = watch?.kind ?? 'github'
   const firstBot = roster?.bots?.[0]?.id ?? ''
   const firstRoom = roster?.rooms?.[0]?.id ?? ''
+  const githubPrs = Array.isArray(cfg.prNumbers) && cfg.prNumbers.length > 0
+    ? cfg.prNumbers.join(', ')
+    : (cfg.prNumber !== undefined && cfg.prNumber !== null ? String(cfg.prNumber) : '')
+  const httpExpectedStatus = Array.isArray(cfg.expectedStatus) && cfg.expectedStatus.length > 0
+    ? cfg.expectedStatus.join(', ')
+    : (cfg.expectedStatus !== undefined && cfg.expectedStatus !== null ? String(cfg.expectedStatus) : '')
   return {
     name: watch?.name ?? '',
-    kind: watch?.kind ?? 'github',
+    kind,
     targetKey: watch ? targetKeyOf(watch.target) : defaultTargetKey(start, roster),
     mode: watch?.mode ?? 'wake',
     persistent: watch ? watch.persistent !== false : true,
     enabled: watch ? watch.enabled !== false : true,
-    intervalSec: String(watch?.intervalSec ?? 60),
-    // Kind-specific fields
+    intervalSec: String(watch?.intervalSec ?? DEFAULT_WATCH_INTERVALS[kind] ?? 60),
+    // Kind-specific fields aligned with backend `probes.js`, `internal.js`, and `router.js`.
     sessionBotId: cfg.botId ?? firstBot,
-    sessionEventType: Array.isArray(cfg.eventTypes) ? (cfg.eventTypes[0] ?? '') : (cfg.eventType ?? ''),
+    sessionEvents: normalizeSelectedOptions(cfg.events, SESSION_EVENT_SET, DEFAULT_SESSION_EVENTS),
+    sessionIgnoreSelf: cfg.ignoreSelf !== false,
     roomId: cfg.roomId ?? firstRoom,
-    mentionOnly: Boolean(cfg.mentionOnly),
-    workId: cfg.workId ?? '',
-    workStates: Array.isArray(cfg.states) ? cfg.states.join(', ') : '',
+    roomEvents: normalizeSelectedOptions(cfg.events, ROOM_EVENT_SET, DEFAULT_ROOM_EVENTS),
+    roomIgnoreSelf: cfg.ignoreSelf !== false,
+    workRef: cfg.workRef ?? cfg.workId ?? '',
+    workEvents: normalizeSelectedOptions(cfg.events, WORK_EVENT_SET, DEFAULT_WORK_EVENTS),
+    workStaleAfterSec: String(cfg.staleAfterSec ?? 300),
     githubRepo: cfg.repo ?? '',
-    githubPr: cfg.prNumber !== undefined && cfg.prNumber !== null ? String(cfg.prNumber) : '',
-    githubSignals: Array.isArray(cfg.signals) ? cfg.signals.join(', ') : 'ci, review',
+    githubPrs,
+    githubWatch: normalizeSelectedOptions(cfg.watch, GITHUB_WATCH_SET, DEFAULT_GITHUB_WATCH),
     httpUrl: cfg.url ?? '',
-    httpMode: cfg.mode ?? 'change',
-    httpPattern: cfg.pattern ?? '',
+    httpMethod: String(cfg.method ?? 'GET').toUpperCase() === 'HEAD' ? 'HEAD' : 'GET',
+    httpMode: HTTP_MODE_SET.has(cfg.mode) ? cfg.mode : 'both',
+    httpExpectedStatus,
     folderPath: cfg.path ?? '',
-    folderGlob: cfg.glob ?? '',
+    folderExtensions: Array.isArray(cfg.extensions) ? cfg.extensions.join(', ') : '',
+    folderIgnore: Array.isArray(cfg.ignore) ? cfg.ignore.join(', ') : '',
+    folderMaxDepth: String(cfg.maxDepth ?? 6),
+    folderMaxFiles: String(cfg.maxFiles ?? 2000),
     mailFrom: cfg.from ?? '',
     mailSubject: cfg.subject ?? '',
     mailFolder: cfg.folder ?? 'INBOX',
-    pushTopic: cfg.topic ?? '',
-    watchdogBotId: cfg.targetBotId ?? firstBot,
-    watchdogTimeoutSec: String(cfg.timeoutSec ?? 300),
-    watchdogCondition: cfg.condition ?? '',
+    pushSourceId: pushMatch.sourceId ?? '',
+    pushThreadKey: pushMatch.threadKey ?? '',
+    pushEventTypes: Array.isArray(pushMatch.eventTypes) ? pushMatch.eventTypes.join(', ') : '',
+    pushKeywords: Array.isArray(pushMatch.keywords) ? pushMatch.keywords.join(', ') : '',
+    watchdogBotId: watch ? (cfg.botId ?? cfg.targetBotId ?? '') : firstBot,
+    watchdogWorkRef: cfg.workRef ?? cfg.workId ?? '',
+    watchdogStaleAfterSec: String(cfg.staleAfterSec ?? cfg.timeoutSec ?? 300),
   }
 }
 
-function buildConfig(draft) {
+function buildConfig(draft, existingWatch = null) {
+  const existingCfg = existingWatch && existingWatch.kind === draft.kind && existingWatch.config && typeof existingWatch.config === 'object'
+    ? existingWatch.config
+    : {}
+  const shared = pickPreserved(existingCfg, ['fastPath', 'mandate'])
   switch (draft.kind) {
     case 'session':
       return {
+        ...shared,
         botId: draft.sessionBotId,
-        ...(draft.sessionEventType ? { eventTypes: [draft.sessionEventType] } : {}),
+        events: [...draft.sessionEvents],
+        ignoreSelf: Boolean(draft.sessionIgnoreSelf),
       }
     case 'room':
       return {
+        ...shared,
         roomId: draft.roomId,
-        mentionOnly: Boolean(draft.mentionOnly),
+        events: [...draft.roomEvents],
+        ignoreSelf: Boolean(draft.roomIgnoreSelf),
       }
     case 'work': {
-      const states = parseCsvList(draft.workStates)
+      const workTarget = parseWorkTarget(draft.workRef, existingCfg)
+      const staleAfterSec = parseIntInRange(draft.workStaleAfterSec, 1, 86_400) ?? 300
       return {
-        workId: draft.workId.trim().replace(/^#/, ''),
-        ...(states.length > 0 ? { states } : {}),
+        ...shared,
+        ...workTarget,
+        events: [...draft.workEvents],
+        ...(draft.workEvents.includes('stale') ? { staleAfterSec } : {}),
       }
     }
     case 'github': {
-      const prRaw = draft.githubPr.trim().replace(/^#/, '')
-      const prNum = prRaw !== '' && /^\d+$/.test(prRaw) ? Number(prRaw) : undefined
-      const signals = parseCsvList(draft.githubSignals)
+      const prNumbers = parsePrNumbers(draft.githubPrs) ?? []
       return {
+        ...shared,
+        ...pickPreserved(existingCfg, ['apiBase', 'tokenSecret', 'approvedOrigin', 'secretApprovedBy', 'maxPrs', 'ignoreActors', 'ignoreSelf', 'includeCommitStatus']),
         repo: draft.githubRepo.trim(),
-        ...(prNum !== undefined ? { prNumber: prNum } : {}),
-        ...(signals.length > 0 ? { signals } : {}),
+        watch: [...draft.githubWatch],
+        prNumbers,
       }
     }
-    case 'http':
+    case 'http': {
+      const statusCodes = parseStatusCodes(draft.httpExpectedStatus) ?? []
       return {
+        ...shared,
+        ...pickPreserved(existingCfg, ['headers', 'authSecret', 'approvedOrigin', 'secretApprovedBy', 'maxBodyBytes']),
         url: draft.httpUrl.trim(),
-        mode: draft.httpMode || 'change',
-        ...(draft.httpMode === 'match' && draft.httpPattern.trim() !== '' ? { pattern: draft.httpPattern.trim() } : {}),
+        method: draft.httpMethod === 'HEAD' ? 'HEAD' : 'GET',
+        mode: HTTP_MODE_SET.has(draft.httpMode) ? draft.httpMode : 'both',
+        expectedStatus: statusCodes.length > 0 ? statusCodes : null,
       }
-    case 'folder':
+    }
+    case 'folder': {
+      const extensions = [...new Set(
+        parseCsvList(draft.folderExtensions)
+          .map(ext => ext.toLowerCase())
+          .map(ext => (ext.startsWith('.') ? ext : `.${ext}`)),
+      )]
+      const ignore = parseCsvList(draft.folderIgnore)
+      const maxDepth = parseIntInRange(draft.folderMaxDepth, 1, 12) ?? 6
+      const maxFiles = parseIntInRange(draft.folderMaxFiles, 10, 10_000) ?? 2000
       return {
+        ...shared,
+        ...pickPreserved(existingCfg, ['maxVisitedEntries', 'maxWalkMs']),
         path: draft.folderPath.trim(),
-        ...(draft.folderGlob.trim() !== '' ? { glob: draft.folderGlob.trim() } : {}),
+        extensions,
+        ignore,
+        maxDepth,
+        maxFiles,
       }
+    }
     case 'mail':
       return {
+        ...shared,
+        ...pickPreserved(existingCfg, ['account', 'limit']),
         ...(draft.mailFrom.trim() !== '' ? { from: draft.mailFrom.trim() } : {}),
         ...(draft.mailSubject.trim() !== '' ? { subject: draft.mailSubject.trim() } : {}),
         folder: draft.mailFolder.trim() || 'INBOX',
       }
-    case 'push':
+    case 'push': {
+      const prevMatch = existingCfg.match && typeof existingCfg.match === 'object' ? existingCfg.match : {}
+      const sourceId = draft.pushSourceId.trim()
+      const threadKey = draft.pushThreadKey.trim()
+      const eventTypes = parseCsvList(draft.pushEventTypes)
+      const keywords = parseCsvList(draft.pushKeywords)
       return {
-        topic: draft.pushTopic.trim(),
+        ...shared,
+        ...pickPreserved(existingCfg, ['speculative']),
+        match: {
+          ...pickPreserved(prevMatch, ['sourceKind', 'actorsAllow']),
+          ...(sourceId !== '' ? { sourceId } : {}),
+          ...(threadKey !== '' ? { threadKey } : {}),
+          ...(eventTypes.length > 0 ? { eventTypes } : {}),
+          ...(keywords.length > 0 ? { keywords } : {}),
+        },
       }
+    }
     case 'watchdog': {
-      const timeoutSec = Math.max(10, Math.round(Number(draft.watchdogTimeoutSec) || 300))
+      const workTarget = parseWorkTarget(draft.watchdogWorkRef, existingCfg)
+      const staleAfterSec = parseIntInRange(draft.watchdogStaleAfterSec, 1, 86_400) ?? 300
       return {
-        ...(draft.watchdogBotId ? { targetBotId: draft.watchdogBotId } : {}),
-        timeoutSec,
-        ...(draft.watchdogCondition.trim() !== '' ? { condition: draft.watchdogCondition.trim() } : {}),
+        ...shared,
+        ...(draft.watchdogBotId ? { botId: draft.watchdogBotId } : {}),
+        ...workTarget,
+        staleAfterSec,
       }
     }
     default:
@@ -220,17 +382,56 @@ function buildConfig(draft) {
 
 function isConfigValid(draft) {
   switch (draft.kind) {
-    case 'session': return draft.sessionBotId !== ''
-    case 'room': return draft.roomId !== ''
-    case 'work': return draft.workId.trim() !== ''
-    case 'github': return draft.githubRepo.trim() !== ''
-    case 'http': return draft.httpUrl.trim() !== ''
-    case 'folder': return draft.folderPath.trim() !== ''
-    case 'mail': return draft.mailFrom.trim() !== '' || draft.mailSubject.trim() !== '' || draft.mailFolder.trim() !== ''
-    case 'push': return draft.pushTopic.trim() !== ''
-    case 'watchdog': return Number.isFinite(Number(draft.watchdogTimeoutSec)) && Number(draft.watchdogTimeoutSec) >= 10
-    default: return true
+    case 'session':
+      return draft.sessionBotId !== '' && draft.sessionEvents.length > 0
+    case 'room':
+      return draft.roomId !== '' && draft.roomEvents.length > 0
+    case 'work':
+      return draft.workRef.trim().replace(/^#/, '') !== ''
+        && draft.workEvents.length > 0
+        && (!draft.workEvents.includes('stale') || parseIntInRange(draft.workStaleAfterSec, 1, 86_400) !== null)
+    case 'github':
+      return isValidGithubRepo(draft.githubRepo)
+        && draft.githubWatch.length > 0
+        && parsePrNumbers(draft.githubPrs) !== null
+    case 'http':
+      return isValidHttpUrl(draft.httpUrl)
+        && HTTP_MODE_SET.has(draft.httpMode)
+        && parseStatusCodes(draft.httpExpectedStatus) !== null
+    case 'folder':
+      return draft.folderPath.trim() !== ''
+        && parseIntInRange(draft.folderMaxDepth, 1, 12) !== null
+        && parseIntInRange(draft.folderMaxFiles, 10, 10_000) !== null
+    case 'mail':
+      return draft.mailFrom.trim() !== '' || draft.mailSubject.trim() !== '' || draft.mailFolder.trim() !== ''
+    case 'push':
+      return draft.pushSourceId.trim() !== ''
+        || draft.pushThreadKey.trim() !== ''
+        || parseCsvList(draft.pushEventTypes).length > 0
+        || parseCsvList(draft.pushKeywords).length > 0
+    case 'watchdog':
+      return parseIntInRange(draft.watchdogStaleAfterSec, 1, 86_400) !== null
+    default:
+      return true
   }
+}
+
+function ToggleChips({ label, options, value, disabled = false, onChange }) {
+  return h('div', { className: 'bt-ev-field' },
+    h('span', { className: 'bt-bs-label' }, label),
+    h('div', { className: 'bt-ev-filters bt-ev-chips', role: 'group', 'aria-label': label },
+      options.map(([id, text]) => {
+        const selected = value.includes(id)
+        return h('button', {
+          key: id,
+          type: 'button',
+          className: 'bt-ev-filter',
+          'data-option': id,
+          'aria-pressed': selected,
+          disabled,
+          onClick: () => onChange(toggleOption(options, value, id)),
+        }, t(text))
+      })))
 }
 
 function WatchForm({ watch = null, start, roster, actions, readOnly = false, onSaved, onCancel }) {
@@ -242,6 +443,9 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
   const set = patch => setDraft(prev => ({ ...prev, ...patch }))
   const targetOptions = useMemo(() => {
     const groups = []
+    if (draft.mode === 'notify') {
+      groups.push({ group: t('User'), options: [{ value: '', label: t('User inbox') }] })
+    }
     if ((roster?.bots?.length ?? 0) > 0) {
       groups.push({ group: t('Bots'), options: roster.bots.map(bot => ({ value: `bot:${bot.id}`, label: bot.name })) })
     }
@@ -249,11 +453,15 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
       groups.push({ group: t('Group chats'), options: roster.rooms.map(room => ({ value: `room:${room.id}`, label: room.name })) })
     }
     return groups
-  }, [roster?.bots, roster?.rooms])
+  }, [draft.mode, roster?.bots, roster?.rooms])
 
   const botOptions = useMemo(
     () => (roster?.bots ?? []).map(bot => ({ value: bot.id, label: bot.name })),
     [roster?.bots],
+  )
+  const watchdogBotOptions = useMemo(
+    () => [{ value: '', label: t('Any Bot') }, ...botOptions],
+    [botOptions],
   )
   const roomOptions = useMemo(
     () => (roster?.rooms ?? []).map(room => ({ value: room.id, label: room.name })),
@@ -261,10 +469,33 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
   )
 
   const target = targetFromKey(draft.targetKey)
-  const needsInterval = POLLING_KINDS.has(draft.kind)
-  const intervalNum = Number(draft.intervalSec)
-  const validInterval = !needsInterval || (Number.isFinite(intervalNum) && intervalNum >= 5)
-  const canSubmit = !busy && !readOnly && draft.name.trim() !== '' && target !== null && isConfigValid(draft) && validInterval
+  const needsInterval = POLLING_KINDS.has(draft.kind) || (draft.kind === 'work' && draft.workEvents.includes('stale'))
+  const minInterval = draft.kind === 'watchdog' || draft.kind === 'work' ? 2 : 5
+  const maxInterval = draft.kind === 'watchdog' || draft.kind === 'work' ? 3_600 : 86_400
+  const intervalNum = parseIntInRange(draft.intervalSec, minInterval, maxInterval)
+  const validInterval = !needsInterval || intervalNum !== null
+  const validTarget = target !== null || draft.mode === 'notify'
+  const canSubmit = !busy && !readOnly && draft.name.trim() !== '' && validTarget && isConfigValid(draft) && validInterval
+
+  const changeKind = (nextKind) => {
+    setDraft((prev) => {
+      const prevDefault = String(DEFAULT_WATCH_INTERVALS[prev.kind] ?? 60)
+      const nextDefault = String(DEFAULT_WATCH_INTERVALS[nextKind] ?? 60)
+      return {
+        ...prev,
+        kind: nextKind,
+        ...(prev.intervalSec === prevDefault ? { intervalSec: nextDefault } : {}),
+      }
+    })
+  }
+
+  const changeMode = (nextMode) => {
+    setDraft(prev => ({
+      ...prev,
+      mode: nextMode,
+      ...(nextMode !== 'notify' && prev.targetKey === '' ? { targetKey: defaultTargetKey(start, roster) } : {}),
+    }))
+  }
 
   const submit = (event) => {
     event.preventDefault()
@@ -279,8 +510,8 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
       persistent: draft.persistent,
       mode: draft.mode,
       target,
-      ...(needsInterval ? { intervalSec: Math.round(intervalNum) } : {}),
-      config: buildConfig(draft),
+      ...(needsInterval ? { intervalSec: intervalNum } : {}),
+      config: buildConfig(draft, watch),
     }
     void Promise.resolve(actions.eventsWatchSave(payload)).then(
       (res) => {
@@ -298,61 +529,82 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
   const kindFields = () => {
     switch (draft.kind) {
       case 'session':
-        return h('div', { className: 'bt-set-form-row', 'data-watch-config': 'session' },
-          h('div', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Watched Bot')),
-            h(SelectMenu, {
-              'aria-label': t('Watched Bot'),
-              value: draft.sessionBotId,
-              options: botOptions,
-              disabled: readOnly,
-              onChange: sessionBotId => set({ sessionBotId }),
-            })),
-          h('div', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Event')),
-            h(SelectMenu, {
-              'aria-label': t('Event'),
-              value: draft.sessionEventType,
-              options: SESSION_EVENT_OPTIONS.map(([id, label]) => ({ value: id, label: t(label) })),
-              disabled: readOnly,
-              onChange: sessionEventType => set({ sessionEventType }),
-            })))
+        return h(Fragment, null,
+          h('div', { className: 'bt-set-form-row', 'data-watch-config': 'session' },
+            h('div', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Watched Bot')),
+              h(SelectMenu, {
+                'aria-label': t('Watched Bot'),
+                value: draft.sessionBotId,
+                options: botOptions,
+                disabled: readOnly,
+                onChange: sessionBotId => set({ sessionBotId }),
+              })),
+            h('div', { className: 'bt-ev-field bt-ev-field-inline' },
+              h('span', { className: 'bt-bs-label' }, t('Ignore self')),
+              h(Switch, { on: draft.sessionIgnoreSelf, label: t('Ignore self'), disabled: readOnly, onChange: sessionIgnoreSelf => set({ sessionIgnoreSelf }) }))),
+          h(ToggleChips, {
+            label: t('Events'),
+            options: SESSION_EVENT_OPTIONS,
+            value: draft.sessionEvents,
+            disabled: readOnly,
+            onChange: sessionEvents => set({ sessionEvents }),
+          }))
       case 'room':
-        return h('div', { className: 'bt-set-form-row', 'data-watch-config': 'room' },
-          h('div', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Group chat')),
-            h(SelectMenu, {
-              'aria-label': t('Group chat'),
-              value: draft.roomId,
-              options: roomOptions,
-              disabled: readOnly || roomOptions.length === 0,
-              onChange: roomId => set({ roomId }),
-            })),
-          h('div', { className: 'bt-ev-field bt-ev-field-inline' },
-            h('span', { className: 'bt-bs-label' }, t('Mentions only')),
-            h(Switch, { on: draft.mentionOnly, label: t('Mentions only'), disabled: readOnly, onChange: mentionOnly => set({ mentionOnly }) })))
+        return h(Fragment, null,
+          h('div', { className: 'bt-set-form-row', 'data-watch-config': 'room' },
+            h('div', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Group chat')),
+              h(SelectMenu, {
+                'aria-label': t('Group chat'),
+                value: draft.roomId,
+                options: roomOptions,
+                disabled: readOnly || roomOptions.length === 0,
+                onChange: roomId => set({ roomId }),
+              })),
+            h('div', { className: 'bt-ev-field bt-ev-field-inline' },
+              h('span', { className: 'bt-bs-label' }, t('Ignore self')),
+              h(Switch, { on: draft.roomIgnoreSelf, label: t('Ignore self'), disabled: readOnly, onChange: roomIgnoreSelf => set({ roomIgnoreSelf }) }))),
+          h(ToggleChips, {
+            label: t('Events'),
+            options: ROOM_EVENT_OPTIONS,
+            value: draft.roomEvents,
+            disabled: readOnly,
+            onChange: roomEvents => set({ roomEvents }),
+          }))
       case 'work':
-        return h('div', { className: 'bt-set-form-row', 'data-watch-config': 'work' },
-          h('label', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Work ID')),
-            h('input', {
-              className: 'bt-input',
-              value: draft.workId,
-              placeholder: 'W12',
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: event => set({ workId: event.target.value }),
-            })),
-          h('label', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('States')),
-            h('input', {
-              className: 'bt-input',
-              value: draft.workStates,
-              placeholder: 'completed, failed',
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: event => set({ workStates: event.target.value }),
-            })))
+        return h(Fragment, null,
+          h('div', { className: 'bt-set-form-row', 'data-watch-config': 'work' },
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Work ID')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.workRef,
+                placeholder: 'W12',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ workRef: event.target.value }),
+              })),
+            draft.workEvents.includes('stale')
+              ? h('label', { className: 'bt-ev-field' },
+                  h('span', { className: 'bt-bs-label' }, t('Stale after (seconds)')),
+                  h('input', {
+                    className: 'bt-input',
+                    type: 'number',
+                    min: 1,
+                    max: 86_400,
+                    value: draft.workStaleAfterSec,
+                    disabled: readOnly,
+                    onChange: event => set({ workStaleAfterSec: event.target.value }),
+                  }))
+              : h('div', { className: 'bt-ev-field' })),
+          h(ToggleChips, {
+            label: t('Events'),
+            options: WORK_EVENT_OPTIONS,
+            value: draft.workEvents,
+            disabled: readOnly,
+            onChange: workEvents => set({ workEvents }),
+          }))
       case 'github':
         return h(Fragment, null,
           h('div', { className: 'bt-set-form-row', 'data-watch-config': 'github' },
@@ -367,25 +619,22 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
                 onChange: event => set({ githubRepo: event.target.value }),
               })),
             h('label', { className: 'bt-ev-field' },
-              h('span', { className: 'bt-bs-label' }, t('PR number')),
+              h('span', { className: 'bt-bs-label' }, t('PR numbers')),
               h('input', {
                 className: 'bt-input',
-                value: draft.githubPr,
-                placeholder: '123',
+                value: draft.githubPrs,
+                placeholder: '123, 456',
                 disabled: readOnly,
                 spellCheck: false,
-                onChange: event => set({ githubPr: event.target.value }),
+                onChange: event => set({ githubPrs: event.target.value }),
               }))),
-          h('label', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Signals')),
-            h('input', {
-              className: 'bt-input',
-              value: draft.githubSignals,
-              placeholder: 'ci, review, mergeable',
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: event => set({ githubSignals: event.target.value }),
-            })))
+          h(ToggleChips, {
+            label: t('Signals'),
+            options: GITHUB_WATCH_OPTIONS,
+            value: draft.githubWatch,
+            disabled: readOnly,
+            onChange: githubWatch => set({ githubWatch }),
+          }))
       case 'http':
         return h(Fragment, null,
           h('div', { className: 'bt-set-form-row', 'data-watch-config': 'http' },
@@ -408,40 +657,82 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
                 disabled: readOnly,
                 onChange: httpMode => set({ httpMode }),
               }))),
-          draft.httpMode === 'match'
-            ? h('label', { className: 'bt-ev-field' },
-                h('span', { className: 'bt-bs-label' }, t('Pattern')),
-                h('input', {
-                  className: 'bt-input',
-                  value: draft.httpPattern,
-                  placeholder: 'ERROR|degraded',
-                  disabled: readOnly,
-                  spellCheck: false,
-                  onChange: event => set({ httpPattern: event.target.value }),
-                }))
-            : null)
+          h('div', { className: 'bt-set-form-row' },
+            h('div', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Method')),
+              h(SelectMenu, {
+                'aria-label': t('Method'),
+                value: draft.httpMethod,
+                options: HTTP_METHOD_OPTIONS.map(([id, label]) => ({ value: id, label })),
+                disabled: readOnly,
+                onChange: httpMethod => set({ httpMethod }),
+              })),
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Expected status')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.httpExpectedStatus,
+                placeholder: '200, 204',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ httpExpectedStatus: event.target.value }),
+              }))))
       case 'folder':
-        return h('div', { className: 'bt-set-form-row', 'data-watch-config': 'folder' },
-          h('label', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Folder path')),
-            h('input', {
-              className: 'bt-input',
-              value: draft.folderPath,
-              placeholder: '/path/to/folder',
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: event => set({ folderPath: event.target.value }),
-            })),
-          h('label', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Pattern')),
-            h('input', {
-              className: 'bt-input',
-              value: draft.folderGlob,
-              placeholder: '**/*.md',
-              disabled: readOnly,
-              spellCheck: false,
-              onChange: event => set({ folderGlob: event.target.value }),
-            })))
+        return h(Fragment, null,
+          h('div', { className: 'bt-set-form-row', 'data-watch-config': 'folder' },
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Folder path')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.folderPath,
+                placeholder: '/path/to/folder',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ folderPath: event.target.value }),
+              })),
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Extensions')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.folderExtensions,
+                placeholder: '.md, .ts',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ folderExtensions: event.target.value }),
+              }))),
+          h('div', { className: 'bt-ev-form-row-3' },
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Ignore')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.folderIgnore,
+                placeholder: 'dist, tmp',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ folderIgnore: event.target.value }),
+              })),
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Folder depth')),
+              h('input', {
+                className: 'bt-input',
+                type: 'number',
+                min: 1,
+                max: 12,
+                value: draft.folderMaxDepth,
+                disabled: readOnly,
+                onChange: event => set({ folderMaxDepth: event.target.value }),
+              })),
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Max files')),
+              h('input', {
+                className: 'bt-input',
+                type: 'number',
+                min: 10,
+                max: 10_000,
+                value: draft.folderMaxFiles,
+                disabled: readOnly,
+                onChange: event => set({ folderMaxFiles: event.target.value }),
+              }))))
       case 'mail':
         return h(Fragment, null,
           h('div', { className: 'bt-set-form-row', 'data-watch-config': 'mail' },
@@ -475,36 +766,81 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
               onChange: event => set({ mailFolder: event.target.value }),
             })))
       case 'push':
-        return h('label', { className: 'bt-ev-field', 'data-watch-config': 'push' },
-          h('span', { className: 'bt-bs-label' }, t('Topic')),
-          h('input', {
-            className: 'bt-input',
-            value: draft.pushTopic,
-            placeholder: 'deploy-hook',
-            disabled: readOnly,
-            spellCheck: false,
-            onChange: event => set({ pushTopic: event.target.value }),
-          }))
+        return h(Fragment, null,
+          h('div', { className: 'bt-set-form-row', 'data-watch-config': 'push' },
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Source ID')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.pushSourceId,
+                placeholder: 'deploy-hook',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ pushSourceId: event.target.value }),
+              })),
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Thread key')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.pushThreadKey,
+                placeholder: 'release/main',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ pushThreadKey: event.target.value }),
+              }))),
+          h('div', { className: 'bt-set-form-row' },
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Event types')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.pushEventTypes,
+                placeholder: 'deploy.failed, alert',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ pushEventTypes: event.target.value }),
+              })),
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Keywords')),
+              h('input', {
+                className: 'bt-input',
+                value: draft.pushKeywords,
+                placeholder: 'error, timeout',
+                disabled: readOnly,
+                spellCheck: false,
+                onChange: event => set({ pushKeywords: event.target.value }),
+              }))))
       case 'watchdog':
-        return h('div', { className: 'bt-set-form-row', 'data-watch-config': 'watchdog' },
-          h('div', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Watched Bot')),
-            h(SelectMenu, {
-              'aria-label': t('Watched Bot'),
-              value: draft.watchdogBotId,
-              options: botOptions,
-              disabled: readOnly,
-              onChange: watchdogBotId => set({ watchdogBotId }),
-            })),
+        return h(Fragment, null,
+          h('div', { className: 'bt-set-form-row', 'data-watch-config': 'watchdog' },
+            h('div', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Watched Bot')),
+              h(SelectMenu, {
+                'aria-label': t('Watched Bot'),
+                value: draft.watchdogBotId,
+                options: watchdogBotOptions,
+                disabled: readOnly,
+                onChange: watchdogBotId => set({ watchdogBotId }),
+              })),
+            h('label', { className: 'bt-ev-field' },
+              h('span', { className: 'bt-bs-label' }, t('Stale after (seconds)')),
+              h('input', {
+                className: 'bt-input',
+                type: 'number',
+                min: 1,
+                max: 86_400,
+                value: draft.watchdogStaleAfterSec,
+                disabled: readOnly,
+                onChange: event => set({ watchdogStaleAfterSec: event.target.value }),
+              }))),
           h('label', { className: 'bt-ev-field' },
-            h('span', { className: 'bt-bs-label' }, t('Timeout (seconds)')),
+            h('span', { className: 'bt-bs-label' }, t('Work ID')),
             h('input', {
               className: 'bt-input',
-              type: 'number',
-              min: 10,
-              value: draft.watchdogTimeoutSec,
+              value: draft.watchdogWorkRef,
+              placeholder: 'W12',
               disabled: readOnly,
-              onChange: event => set({ watchdogTimeoutSec: event.target.value }),
+              spellCheck: false,
+              onChange: event => set({ watchdogWorkRef: event.target.value }),
             })))
       default:
         return null
@@ -518,7 +854,7 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
         h('input', {
           className: 'bt-input',
           value: draft.name,
-          maxLength: 120,
+          maxLength: 100,
           placeholder: t('PR CI status'),
           autoFocus: true,
           disabled: readOnly,
@@ -530,8 +866,8 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
           'aria-label': t('Watch type'),
           value: draft.kind,
           options: WATCH_KINDS.map(([id, label]) => ({ value: id, label: t(label) })),
-          disabled: readOnly,
-          onChange: kind => set({ kind }),
+          disabled: readOnly || Boolean(watch),
+          onChange: changeKind,
         }))),
     h('div', { className: 'bt-set-form-row' },
       h('div', { className: 'bt-ev-field' },
@@ -551,7 +887,7 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
             type: 'button',
             'aria-pressed': draft.mode === id,
             disabled: readOnly,
-            onClick: () => set({ mode: id }),
+            onClick: () => changeMode(id),
           }, t(label)))))),
     kindFields(),
     h('div', { className: 'bt-set-form-row bt-ev-form-opts' },
@@ -561,7 +897,8 @@ function WatchForm({ watch = null, start, roster, actions, readOnly = false, onS
             h('input', {
               className: 'bt-input',
               type: 'number',
-              min: 5,
+              min: minInterval,
+              max: maxInterval,
               value: draft.intervalSec,
               disabled: readOnly,
               onChange: event => set({ intervalSec: event.target.value }),
@@ -693,7 +1030,7 @@ function WatchRow({ watch, roster, actions, readOnly, onEdit }) {
           : null,
       feedback ? h('span', { className: 'bt-set-hint bt-ev-feedback' }, feedback) : null),
     h('span', { className: 'bt-ev-actions' },
-      watch.status === 'paused'
+      watch.status === 'paused' || watch.status === 'error'
         ? h('button', {
             type: 'button',
             className: 'bt-soft bt-soft-sm bt-with-icon',
@@ -979,7 +1316,8 @@ export function EventsPage({ roster, actions, start = null }) {
       head,
       h('div', { className: 'bt-set-card bt-ev-empty' },
         h('span', { className: 'bt-ev-empty-mark', 'aria-hidden': true }, h(WatchIcon)),
-        h('span', { className: 'bt-ev-empty-title' }, t('Watches are not enabled on this host'))))
+        h('span', { className: 'bt-ev-empty-title' }, t('Watches are not enabled on this host')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void store.refresh() }, t('Retry'))))
   }
 
   if (store.error && store.watches.length === 0) {
@@ -1119,6 +1457,8 @@ export const EVENTS_CSS = `
 .bt-ev-form .bt-input,.bt-ev-form .bt-sel{width:100%;max-width:none;height:34px;box-sizing:border-box;flex:none;margin:0}
 .bt-ev-form .bt-seg{height:34px}
 .bt-ev-form-opts{align-items:center}
+.bt-ev-form-row-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.bt-ev-chips{padding-top:2px}
 .bt-ev-filters{display:flex;flex-wrap:wrap;gap:6px}
 .bt-ev-filter{height:26px;padding:0 10px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-ev-filter:hover{background:var(--bt-active);color:var(--bt-ink)}
@@ -1142,6 +1482,7 @@ export const EVENTS_CSS = `
 .bt-ev-trust[data-trust=external_untrusted]{background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 35%,transparent)}
 @media (max-width:600px){
   .bt-ev-form .bt-ev-field-inline{padding-top:4px}
+  .bt-ev-form-row-3{grid-template-columns:1fr}
 }
 @media (prefers-reduced-motion:reduce){
   .bt-ev-act-btn[data-spinning] svg{animation:none}

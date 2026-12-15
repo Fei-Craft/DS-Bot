@@ -487,6 +487,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         active: chatWatches.active,
         paused: chatWatches.paused,
         errorCount: chatWatches.error,
+        undo: chatWatches.undo,
         roster,
         targetKey: room ? `room:${room.id}` : bot ? `bot:${bot.id}` : '',
         actions,
@@ -496,7 +497,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         onClose: () => setOpenExtraPod(null),
       }),
       open: watchesOpen,
-      count: chatWatches.items.length || (chatWatches.active + chatWatches.paused),
+      count: chatWatches.items.length || (chatWatches.active + chatWatches.paused + chatWatches.error),
     } : null,
     showLearning ? {
       id: 'learning',

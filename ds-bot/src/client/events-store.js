@@ -3,11 +3,19 @@
 import { useEffect, useState } from 'react'
 import { hostText } from './i18n.js'
 
+export const UNAVAILABLE_RETRY_COOLDOWN_MS = 60_000
+export const DISABLED_UNDO_MS = 6_000
+
+// Only treat host-lacks-events-endpoint errors as feature unavailability; unrelated
+// `bot/not-found` errors (e.g. "Unknown Bot", "Event not found") must surface normally.
 export function isEventsUnavailableError(error) {
   if (!error || typeof error !== 'object') return false
   const code = String(error.code ?? '')
-  if (code === 'bot/not-found' || code === 'HTTP_404' || error.status === 404) return true
-  return /unknown endpoint|not[ -]?found/i.test(String(error.message ?? ''))
+  const message = String(error.message ?? '')
+  if (code === 'HTTP_404' || error.status === 404) return true
+  if (/unknown endpoint\b/i.test(message)) return true
+  if (code === 'bot/not-found' && message.trim() === '') return true
+  return false
 }
 
 export function targetKeyOf(target) {
@@ -30,9 +38,10 @@ export function computeSummary(watches) {
     else if (w.status === 'error') error += 1
     const key = targetKeyOf(w.target)
     if (!key) continue
-    const bucket = byTarget[key] ?? { active: 0, paused: 0, lastEventAt: null }
+    const bucket = byTarget[key] ?? { active: 0, paused: 0, error: 0, lastEventAt: null }
     if (w.status === 'active') bucket.active += 1
     if (w.status === 'paused') bucket.paused += 1
+    if (w.status === 'error') bucket.error += 1
     if (w.lastEventAt && (!bucket.lastEventAt || String(w.lastEventAt) > String(bucket.lastEventAt))) {
       bucket.lastEventAt = w.lastEventAt
     }
@@ -49,13 +58,24 @@ let state = {
   watches: [],
   summary: EMPTY_SUMMARY,
   error: '',
+  disabledUndo: null,
 }
 let inFlight = null
+let unavailableAt = 0
+let unavailableActions = null
+let disabledUndoTimer = null
 const listeners = new Set()
 
 function emit(next) {
   state = next
   for (const fn of listeners) fn(state)
+}
+
+function clearUndoTimer() {
+  if (disabledUndoTimer !== null) {
+    clearTimeout(disabledUndoTimer)
+    disabledUndoTimer = null
+  }
 }
 
 export function getEventsSnapshot() {
@@ -69,16 +89,54 @@ export function subscribeEventsStore(fn) {
 
 export function resetEventsStore() {
   inFlight = null
+  unavailableAt = 0
+  unavailableActions = null
+  clearUndoTimer()
   emit({
     loaded: false,
     unavailable: false,
     watches: [],
     summary: EMPTY_SUMMARY,
     error: '',
+    disabledUndo: null,
   })
 }
 
+export function setDisabledWatchUndo(entry, { ttlMs = DISABLED_UNDO_MS } = {}) {
+  clearUndoTimer()
+  if (!entry || !entry.id) {
+    if (state.disabledUndo !== null) emit({ ...state, disabledUndo: null })
+    return state
+  }
+  const normalized = {
+    id: String(entry.id),
+    name: String(entry.name ?? ''),
+    targetKey: String(entry.targetKey ?? ''),
+  }
+  emit({ ...state, disabledUndo: normalized })
+  if (ttlMs > 0 && typeof setTimeout === 'function') {
+    disabledUndoTimer = setTimeout(() => {
+      disabledUndoTimer = null
+      if (state.disabledUndo?.id === normalized.id) {
+        emit({ ...state, disabledUndo: null })
+      }
+    }, ttlMs)
+    disabledUndoTimer?.unref?.()
+  }
+  return state
+}
+
+export function clearDisabledWatchUndo(id = null) {
+  if (state.disabledUndo === null) return state
+  if (id !== null && state.disabledUndo.id !== id) return state
+  clearUndoTimer()
+  emit({ ...state, disabledUndo: null })
+  return state
+}
+
 export function publishWatchesPayload(payload) {
+  unavailableAt = 0
+  unavailableActions = null
   const watches = Array.isArray(payload?.watches) ? payload.watches : []
   const summary = payload?.summary && typeof payload.summary === 'object'
     ? payload.summary
@@ -89,52 +147,77 @@ export function publishWatchesPayload(payload) {
     watches,
     summary,
     error: '',
+    disabledUndo: state.disabledUndo,
   })
   return state
 }
 
 export function upsertWatchInStore(watch) {
   if (!watch || typeof watch !== 'object' || !watch.id) return state
+  unavailableAt = 0
+  unavailableActions = null
   const prev = state.watches
   const idx = prev.findIndex(item => item.id === watch.id)
   const watches = idx >= 0
     ? [...prev.slice(0, idx), watch, ...prev.slice(idx + 1)]
     : [watch, ...prev]
+  let disabledUndo = state.disabledUndo
+  if (disabledUndo && disabledUndo.id === watch.id && (watch.enabled === true || watch.status === 'active')) {
+    clearUndoTimer()
+    disabledUndo = null
+  }
   emit({
     loaded: true,
     unavailable: false,
     watches,
     summary: computeSummary(watches),
     error: '',
+    disabledUndo,
   })
   return state
 }
 
 export function removeWatchFromStore(id) {
   const watches = state.watches.filter(item => item.id !== id)
+  let disabledUndo = state.disabledUndo
+  if (disabledUndo && disabledUndo.id === id) {
+    clearUndoTimer()
+    disabledUndo = null
+  }
   emit({
     loaded: true,
     unavailable: false,
     watches,
     summary: computeSummary(watches),
     error: '',
+    disabledUndo,
   })
   return state
 }
 
-export function refreshWatches(actions, { retryUnavailable = false } = {}) {
+export function refreshWatches(actions, { retryUnavailable = false, nowMs = Date.now(), cooldownMs = UNAVAILABLE_RETRY_COOLDOWN_MS } = {}) {
   if (typeof actions?.eventsWatchesList !== 'function') {
-    emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: '' })
+    unavailableAt = nowMs
+    unavailableActions = actions ?? null
+    clearUndoTimer()
+    emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: '', disabledUndo: null })
     return Promise.resolve(state)
   }
-  if (state.unavailable && !retryUnavailable) return Promise.resolve(state)
+  if (state.unavailable && !retryUnavailable) {
+    const sameActions = actions === unavailableActions
+    const coolingDown = sameActions && unavailableAt > 0 && (nowMs - unavailableAt) < cooldownMs
+    if (coolingDown) return Promise.resolve(state)
+  }
   if (inFlight) return inFlight
   const request = Promise.resolve(actions.eventsWatchesList())
     .then(
       payload => publishWatchesPayload(payload),
       (failure) => {
         if (isEventsUnavailableError(failure)) {
-          emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: '' })
+          unavailableAt = nowMs
+          unavailableActions = actions
+          clearUndoTimer()
+          emit({ loaded: true, unavailable: true, watches: [], summary: EMPTY_SUMMARY, error: '', disabledUndo: null })
         } else {
           emit({
             ...state,
@@ -155,10 +238,10 @@ export function refreshWatches(actions, { retryUnavailable = false } = {}) {
 
 export function watchesForChat(snapshot, { botId = null, roomId = null } = {}) {
   if (!snapshot || snapshot.unavailable) {
-    return { items: [], active: 0, paused: 0, error: 0, visible: false }
+    return { items: [], active: 0, paused: 0, error: 0, undo: null, visible: false }
   }
   const targetKey = roomId ? `room:${roomId}` : botId ? `bot:${botId}` : ''
-  if (!targetKey) return { items: [], active: 0, paused: 0, error: 0, visible: false }
+  if (!targetKey) return { items: [], active: 0, paused: 0, error: 0, undo: null, visible: false }
   const matched = (snapshot.watches ?? []).filter((w) => {
     if (!w || typeof w !== 'object') return false
     if (roomId) return w.target?.kind === 'room' && w.target.roomId === roomId
@@ -167,7 +250,7 @@ export function watchesForChat(snapshot, { botId = null, roomId = null } = {}) {
   const relevant = matched
     .filter(w => w.status === 'active' || w.status === 'paused' || w.status === 'error')
     .sort((a, b) => {
-      const rank = s => (s === 'paused' ? 0 : s === 'error' ? 1 : 2)
+      const rank = s => (s === 'error' ? 0 : s === 'paused' ? 1 : 2)
       return rank(a.status) - rank(b.status)
     })
   const bucket = snapshot.summary?.byTarget?.[targetKey]
@@ -179,13 +262,19 @@ export function watchesForChat(snapshot, { botId = null, roomId = null } = {}) {
   const paused = relevant.length > 0
     ? relevant.filter(w => w.status === 'paused').length
     : Number(bucket?.paused ?? 0)
-  const error = relevant.filter(w => w.status === 'error').length
+  const error = relevant.length > 0
+    ? relevant.filter(w => w.status === 'error').length
+    : Number(bucket?.error ?? 0)
+  const undo = snapshot.disabledUndo && snapshot.disabledUndo.targetKey === targetKey
+    ? snapshot.disabledUndo
+    : null
   return {
     items: relevant,
     active,
     paused,
     error,
-    visible: active > 0 || paused > 0,
+    undo,
+    visible: active > 0 || paused > 0 || error > 0 || Boolean(undo),
   }
 }
 
@@ -215,6 +304,6 @@ export function useChatWatches(actions, { sessionId = null, botId = null, roomId
     if (typeof actions?.eventsWatchesList !== 'function') return
     void refreshWatches(actions)
   }, [actions, sessionId, botId, roomId, revision, enabled])
-  if (!enabled) return { items: [], active: 0, paused: 0, error: 0, visible: false, unavailable: snap.unavailable }
+  if (!enabled) return { items: [], active: 0, paused: 0, error: 0, undo: null, visible: false, unavailable: snap.unavailable }
   return { ...watchesForChat(snap, { botId, roomId }), unavailable: snap.unavailable }
 }

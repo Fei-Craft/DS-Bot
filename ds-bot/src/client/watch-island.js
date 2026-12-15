@@ -1,6 +1,6 @@
 // DynamicIsland pod for persistent Watches attached to the active Bot or Group chat.
 // Zero polling: reads from the shared events store refreshed only on chat switch or host revision.
-import { createElement as h, useState } from 'react'
+import { createElement as h, useEffect, useState } from 'react'
 import { PauseIcon, ResumeIcon, TrashIcon } from './icons.js'
 import { IslandPanel, IslandPod } from './ui/island.js'
 import { hostText, t } from './i18n.js'
@@ -11,24 +11,47 @@ import {
   watchSourceSummary,
 } from './events-format.js'
 import {
+  clearDisabledWatchUndo,
   getEventsSnapshot,
   refreshWatches,
   removeWatchFromStore,
+  setDisabledWatchUndo,
   subscribeEventsStore,
+  targetKeyOf,
   upsertWatchInStore,
   useChatWatches,
   watchesForChat,
 } from './events-store.js'
 
 export {
+  clearDisabledWatchUndo,
   getEventsSnapshot,
   refreshWatches,
+  setDisabledWatchUndo,
   subscribeEventsStore,
   useChatWatches,
   watchesForChat,
 }
 
-function islandBarLabel({ items, active, paused }) {
+function statusParts({ active, paused, errorCount }) {
+  const parts = []
+  if (active > 0) parts.push(active === 1 ? t('1 active') : t('{count} active', { count: active }))
+  if (paused > 0) parts.push(paused === 1 ? t('1 paused') : t('{count} paused', { count: paused }))
+  if (errorCount > 0) parts.push(errorCount === 1 ? t('1 error') : t('{count} errors', { count: errorCount }))
+  return parts
+}
+
+function islandBarLabel({ items, active, paused, errorCount, undo }) {
+  const total = active + paused + errorCount
+  if (total === 0 && undo) {
+    return t('Disabled "{name}"', { name: undo.name })
+  }
+  if (errorCount > 0 && active === 0 && paused === 0) {
+    return errorCount === 1 ? t('1 watch error') : t('{count} watch errors', { count: errorCount })
+  }
+  if (errorCount > 0) {
+    return statusParts({ active, paused, errorCount }).join(' · ')
+  }
   if (paused > 0 && active > 0) {
     return t('{active} active · {paused} paused', { active, paused })
   }
@@ -41,19 +64,53 @@ function islandBarLabel({ items, active, paused }) {
   return active === 1 ? t('1 watch active') : t('{count} watches active', { count: active })
 }
 
-export function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0, roster, targetKey = '', actions, readOnly = false, open = false, onToggle, onClose }) {
+export function WatchIslandPod({
+  watches,
+  active = 0,
+  paused = 0,
+  errorCount = 0,
+  undo = null,
+  roster,
+  targetKey = '',
+  actions,
+  readOnly = false,
+  open = false,
+  onToggle,
+  onClose,
+}) {
   const [busyId, setBusyId] = useState(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null)
+  const [localUndo, setLocalUndo] = useState(null)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!confirmDeleteId) return undefined
+    const timer = setTimeout(() => setConfirmDeleteId(null), 3000)
+    timer?.unref?.()
+    return () => clearTimeout(timer)
+  }, [confirmDeleteId])
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmDeleteId(null)
+      setLocalUndo(null)
+    }
+  }, [open])
+
   const items = Array.isArray(watches) ? watches : []
-  const total = active + paused
-  if (total <= 0) return null
+  const activeUndo = undo ?? localUndo
+  const total = active + paused + errorCount
+  if (total <= 0 && !activeUndo) return null
 
   const badgeCount = items.length > 0 ? items.length : total
+  const hasError = errorCount > 0
   const hasPaused = paused > 0
-  const label = islandBarLabel({ items, active, paused })
-  const meta = !hasPaused && active === 1 && errorCount === 0 ? t('Watching') : undefined
+  const barTone = hasError ? 'error' : hasPaused ? 'warn' : total > 0 ? 'active' : 'muted'
+  const dotTone = hasError ? 'danger' : hasPaused ? 'warn' : total > 0 ? 'green' : null
+  const label = islandBarLabel({ items, active, paused, errorCount, undo: activeUndo })
+  const meta = total > 0 && !hasPaused && !hasError && active === 1 ? t('Watching') : undefined
 
-  const runAction = (id, fn) => {
+  const runAction = (id, fn, onSuccess) => {
     if (readOnly || busyId !== null) return
     setBusyId(id)
     setError('')
@@ -61,6 +118,7 @@ export function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0
       (res) => {
         setBusyId(null)
         if (res?.watch) upsertWatchInStore(res.watch)
+        onSuccess?.(res)
       },
       (failure) => {
         setBusyId(null)
@@ -69,25 +127,58 @@ export function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0
     )
   }
 
-  const pauseWatch = (watch) => {
+  const disableWatch = (watch) => {
     if (typeof actions?.eventsWatchToggle !== 'function') return
-    runAction(watch.id, () => actions.eventsWatchToggle(watch.id, false))
+    setConfirmDeleteId(null)
+    runAction(
+      watch.id,
+      () => actions.eventsWatchToggle(watch.id, false),
+      () => {
+        const entry = {
+          id: watch.id,
+          name: watch.name,
+          targetKey: targetKey || targetKeyOf(watch.target),
+        }
+        setDisabledWatchUndo(entry)
+        setLocalUndo(entry)
+      },
+    )
+  }
+
+  const undoDisable = (entry) => {
+    if (!entry || typeof actions?.eventsWatchToggle !== 'function') return
+    setConfirmDeleteId(null)
+    runAction(
+      entry.id,
+      () => actions.eventsWatchToggle(entry.id, true),
+      () => {
+        clearDisabledWatchUndo(entry.id)
+        setLocalUndo(prev => (prev?.id === entry.id ? null : prev))
+      },
+    )
   }
 
   const resumeWatch = (watch) => {
     if (typeof actions?.eventsWatchResume !== 'function') return
+    setConfirmDeleteId(null)
     runAction(watch.id, () => actions.eventsWatchResume(watch.id))
   }
 
-  const cancelWatch = (watch) => {
+  const deleteWatch = (watch) => {
     if (typeof actions?.eventsWatchDelete !== 'function') return
     if (readOnly || busyId !== null) return
+    if (confirmDeleteId !== watch.id) {
+      setConfirmDeleteId(watch.id)
+      return
+    }
+    setConfirmDeleteId(null)
     setBusyId(watch.id)
     setError('')
     void Promise.resolve(actions.eventsWatchDelete(watch.id)).then(
       () => {
         setBusyId(null)
         removeWatchFromStore(watch.id)
+        setLocalUndo(prev => (prev?.id === watch.id ? null : prev))
       },
       (failure) => {
         setBusyId(null)
@@ -97,28 +188,49 @@ export function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0
   }
 
   const openSettings = () => {
+    setConfirmDeleteId(null)
+    setLocalUndo(null)
+    clearDisabledWatchUndo()
     onClose?.()
     actions?.openSettings?.('events', targetKey || undefined)
   }
 
-  const footParts = []
-  if (active > 0) footParts.push(active === 1 ? t('1 active') : t('{count} active', { count: active }))
-  if (paused > 0) footParts.push(paused === 1 ? t('1 paused') : t('{count} paused', { count: paused }))
-  if (errorCount > 0) footParts.push(errorCount === 1 ? t('1 error') : t('{count} errors', { count: errorCount }))
-  const footText = footParts.join(' · ')
+  // Last watch in this chat was just disabled: keep a brief compact bar with one-click Undo.
+  if (total <= 0 && activeUndo) {
+    return h(IslandPod, {
+      icon: h(WatchIcon),
+      label,
+      expandable: false,
+      barClassName: 'bt-watch-island-bar',
+      barAttrs: {
+        role: 'status',
+        'data-watch-island': '',
+        'data-tone': 'muted',
+        'data-watch-undo': activeUndo.id,
+      },
+      action: h('button', {
+        type: 'button',
+        className: 'bt-soft bt-soft-sm bt-island-conn-btn',
+        disabled: readOnly || busyId !== null,
+        onClick: () => undoDisable(activeUndo),
+      }, t('Undo')),
+    })
+  }
+
+  const footText = statusParts({ active, paused, errorCount }).join(' · ')
 
   return h(IslandPod, {
-    dotTone: hasPaused ? 'warn' : 'green',
+    dotTone,
     icon: h(WatchIcon),
     label,
     meta,
-    count: badgeCount > 1 || hasPaused ? badgeCount : undefined,
+    count: badgeCount > 1 || hasPaused || hasError ? badgeCount : undefined,
     open,
     onClick: onToggle,
     barClassName: 'bt-watch-island-bar',
     barAttrs: {
       'data-watch-island': '',
-      'data-tone': hasPaused ? 'warn' : 'active',
+      'data-tone': barTone,
     },
     panel: open
       ? h(IslandPanel, {
@@ -128,10 +240,23 @@ export function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0
             h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: openSettings }, t('Manage watches'))),
         },
         error ? h('div', { className: 'bt-watch-island-err', role: 'alert' }, error) : null,
+        activeUndo
+          ? h('div', { className: 'bt-watch-island-undo', role: 'status', 'data-watch-undo': activeUndo.id },
+              h('span', { className: 'bt-watch-island-undo-text' }, t('Disabled "{name}"', { name: activeUndo.name })),
+              h('button', {
+                type: 'button',
+                className: 'bt-soft bt-soft-sm',
+                disabled: readOnly || busyId !== null,
+                onClick: () => undoDisable(activeUndo),
+              }, t('Undo')))
+          : null,
         h('ul', { className: 'bt-watch-island-list' },
           items.map((watch) => {
             const busy = busyId === watch.id
             const isPaused = watch.status === 'paused'
+            const isError = watch.status === 'error'
+            const needsResume = isPaused || isError
+            const isConfirming = confirmDeleteId === watch.id
             const source = watchSourceSummary(watch, roster)
             const sub = [kindLabel(watch.kind), source].filter(Boolean).join(' · ')
             return h('li', {
@@ -146,7 +271,7 @@ export function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0
               h('span', { className: 'bt-watch-island-name-row' },
                 h('span', { className: 'bt-watch-island-name' }, watch.name),
                 isPaused ? h('span', { className: 'bt-watch-island-badge', 'data-tone': 'warn' }, statusLabel(watch.status)) : null,
-                watch.status === 'error' ? h('span', { className: 'bt-watch-island-badge', 'data-tone': 'error' }, statusLabel(watch.status)) : null),
+                isError ? h('span', { className: 'bt-watch-island-badge', 'data-tone': 'error' }, statusLabel(watch.status)) : null),
               sub ? h('span', { className: 'bt-watch-island-sub' }, sub) : null,
               isPaused && watch.pauseReason
                 ? h('span', { className: 'bt-watch-island-reason' }, watch.pauseReason)
@@ -154,11 +279,11 @@ export function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0
                   ? h('span', { className: 'bt-watch-island-reason', 'data-tone': 'error' }, watch.lastError)
                   : null),
             h('span', { className: 'bt-watch-island-acts' },
-              isPaused
+              needsResume
                 ? h('button', {
                     type: 'button',
                     className: 'bt-watch-island-btn',
-                    'data-tone': 'warn',
+                    'data-tone': isError ? 'error' : 'warn',
                     disabled: readOnly || busyId !== null,
                     'aria-label': t('Resume watch'),
                     title: t('Resume watch'),
@@ -168,18 +293,19 @@ export function WatchIslandPod({ watches, active = 0, paused = 0, errorCount = 0
                     type: 'button',
                     className: 'bt-watch-island-btn',
                     disabled: readOnly || busyId !== null,
-                    'aria-label': t('Pause watch'),
-                    title: t('Pause watch'),
-                    onClick: () => pauseWatch(watch),
+                    'aria-label': t('Disable watch'),
+                    title: t('Disable watch'),
+                    onClick: () => disableWatch(watch),
                   }, h(PauseIcon)),
               h('button', {
                 type: 'button',
                 className: 'bt-watch-island-btn bt-watch-island-del',
+                'data-confirm': isConfirming || undefined,
                 disabled: readOnly || busyId !== null,
-                'aria-label': t('Cancel watch'),
-                title: t('Cancel watch'),
-                onClick: () => cancelWatch(watch),
-              }, h(TrashIcon))))
+                'aria-label': isConfirming ? t('Click again to delete') : t('Delete watch'),
+                title: isConfirming ? undefined : t('Delete watch'),
+                onClick: () => deleteWatch(watch),
+              }, isConfirming ? t('Delete') : h(TrashIcon))))
           })))
       : null,
   })
