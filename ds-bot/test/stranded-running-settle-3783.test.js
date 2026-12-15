@@ -37,14 +37,22 @@ afterEach(async () => {
   }
 })
 
-async function waitUntil(predicate, timeoutMs = 4_000, intervalMs = 15) {
-  const deadline = Date.now() + timeoutMs
+// Positive-wait floor: every waitUntil below waits for forward progress the host
+// must eventually deliver (work settles, parent followup, delivery key advances).
+// Under windows-latest load with --test-concurrency=2 the 2s waits can overrun
+// even though snapshotEvents fallback settlement is correct; same class as
+// #3767/#3745. Negative-shaped waits must never use this floor.
+const WAIT_TIMEOUT_FLOOR_MS = process.platform === 'win32' ? 20_000 : 4_000
+
+async function waitUntil(predicate, timeoutMs = WAIT_TIMEOUT_FLOOR_MS, intervalMs = 15) {
+  const effectiveTimeoutMs = Math.max(timeoutMs, WAIT_TIMEOUT_FLOOR_MS)
+  const deadline = Date.now() + effectiveTimeoutMs
   while (Date.now() < deadline) {
     const value = await predicate()
     if (value) return value
     await new Promise(r => setTimeout(r, intervalMs))
   }
-  throw new Error(`waitUntil timed out after ${timeoutMs}ms`)
+  throw new Error(`waitUntil timed out after ${effectiveTimeoutMs}ms`)
 }
 
 function makeFakeAgent(sessionId, { status = 'idle', events } = {}) {
