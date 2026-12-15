@@ -85,14 +85,21 @@ export function install(rt) {
   // a change; undefined when nothing is there.
   const folderAt = (base, input) => realpath(resolve(base, input)).catch(() => undefined)
   // Where a Session works: the folder DSH has for it, else the one DS Bot made it for.
-  const sessionFolder = (session) => {
+  const sessionFolder = (session, observedWorkingDirectory) => {
     // A local Agent runs its CLI in the folder DS Bot gives it. DSH creates that Session with the
     // team folder, so the cwd it reports would outrank the Bot's own or the group's folder. An
     // archived segment is the exception: its cwd is where it really ran, and its files stay there.
     const archived = rt.pastOwners?.has?.(session?.id) === true
-    const reported = session?.header === undefined || (!archived && rt.isLocalAgentSession?.(session?.id) === true)
-      ? undefined
-      : ctx.get?.('workingDirectory')?.get?.(session) ?? session.header.cwd
+    let reported
+    if (session?.header !== undefined && (archived || rt.isLocalAgentSession?.(session?.id) !== true)) {
+      // Cold observations carry the folded value because they do not hand out a Session view.
+      const projected = observedWorkingDirectory !== undefined
+        ? observedWorkingDirectory?.workingDirectory ?? ctx.get?.('workingDirectory')?.defaultDirectory
+        : typeof session?.snapshotEvents === 'function'
+          ? ctx.get?.('workingDirectory')?.get?.(session)
+          : undefined
+      reported = projected ?? session.header.cwd
+    }
     if (reported !== undefined) return reported
     const id = session?.id
     const room = rt.roomOf(id)

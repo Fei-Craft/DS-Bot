@@ -305,6 +305,18 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     } catch { return false } finally { clearTimeout(timer); previewing.delete(tabId) }
   }
 
+  // A navigation queued while a webview guest was waiting for dom-ready goes out
+  // the moment it becomes ready. The newest navigation wins (it overwrote pending),
+  // the entry must still own its tab, and clearing before loadURL keeps a re-entrant
+  // call a no-op.
+  const consumePending = (entry) => {
+    if (!entry.ready || !entry.pending) return
+    if (views.get(entry.tabId) !== entry) { entry.pending = undefined; return }
+    const url = entry.pending
+    entry.pending = undefined
+    void entry.element.loadURL(url).catch(() => {})
+  }
+
   const observe = (entry, extra) => {
     const { element } = entry
     if (!entry.ready) return
@@ -325,7 +337,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   async function create(tabId) {
     const botId = owner.get(tabId)
     const guest = await makeGuest({ bridge, document: doc, botId, tabId })
-    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url
+    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url || undefined
     const reservation = guest.appView ? undefined : await bridge.acquire(`bot:${botId}`)
     if (disposed) {
       if (reservation) await bridge.release(reservation.lease).catch(() => {})
@@ -357,11 +369,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     element.addEventListener('dom-ready', () => {
       entry.ready = true
       observe(entry)
-      if (entry.pending) {
-        const url = entry.pending
-        entry.pending = undefined
-        void element.loadURL(url).catch(() => {})
-      }
+      consumePending(entry)
     }, { signal })
     for (const name of ['did-navigate', 'did-navigate-in-page', 'did-start-loading', 'did-stop-loading', 'page-title-updated']) {
       element.addEventListener(name, () => observe(entry), { signal })
@@ -566,6 +574,17 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     place(entry)
   }
 
+  // Bounds how long navigate() waits for an app-view native load before assuming the
+  // main process accepted it and is still downloading (well under the host's 15s open
+  // timeout). Immediate rejections (blocked app host, unowned tab, IPC failure) settle
+  // in milliseconds and are reported synchronously as navigation failures.
+  const NAV_SETTLE_MS = 8_000
+  const isAbortedNavError = (error) => {
+    if (!error || typeof error !== 'object') return false
+    if (error.errno === -3 || error.code === 'ERR_ABORTED') return true
+    return typeof error.message === 'string' && error.message.includes('ERR_ABORTED')
+  }
+
   async function navigate(tabId, input) {
     const url = browserAddress(input)
     if (url === null || blockedAddress(url)) {
@@ -574,10 +593,49 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     }
     const entry = await open(tabId)
     if (entry === undefined) return false
+    const seq = (entry.navSeq = (entry.navSeq ?? 0) + 1)
     publish(tabId, { url, loading: true, error: null })
     persist(owner.get(tabId))
-    if (!entry.ready) entry.pending = url
-    else void entry.element.loadURL(url).catch(() => {})
+    // An app view is a live WebContentsView the moment its create call returned:
+    // the main process accepts a navigation at once (interrupting the bootstrap
+    // about:blank load, or resurrecting an evicted view), and its proxy never fires
+    // dom-ready, so queueing for it would wait forever. Await settlement (bounded)
+    // so main-process refusals (e.g. app-host guard) surface an error and return
+    // false instead of claiming success and leaving the tab stuck loading.
+    if (entry.appView) {
+      const nav = Promise.resolve()
+        .then(() => entry.element.loadURL(url))
+        .then((result) => {
+          if (result === false) {
+            if (views.get(tabId) === entry && entry.navSeq === seq) {
+              publish(tabId, { loading: false, error: 'Could not open that page.' })
+            }
+            return false
+          }
+          return true
+        }, (error) => {
+          if (isAbortedNavError(error)) return true
+          const message = error instanceof Error && error.message ? error.message : String(error || 'Could not open that page.')
+          if (views.get(tabId) === entry && entry.navSeq === seq) {
+            publish(tabId, { loading: false, error: message })
+          }
+          return false
+        })
+      let timer
+      try {
+        return await Promise.race([
+          nav,
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(true), NAV_SETTLE_MS)
+            timer.unref?.()
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    if (entry.ready) void entry.element.loadURL(url).catch(() => {})
+    else entry.pending = url
     return true
   }
 
@@ -758,8 +816,11 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
         try {
           if (wantOpen) {
             const opened = await browsers.openUrl?.(botId, url)
-            if (opened !== true) throw new Error('This Bot has no browser panel here.')
-            return { id, ok: true, opened: true }
+            if (opened === true || opened?.ok === true) return { id, ok: true, opened: true }
+            const message = typeof opened?.error === 'string' && opened.error.trim() !== ''
+              ? opened.error.trim()
+              : 'This Bot has no browser panel here.'
+            throw new Error(message)
           }
           const result = { id, ok: true, page: await browsers.read(botId) }
           browsers.noteRead(botId)
@@ -807,13 +868,20 @@ export function serveBrowserReads({ browsers, post, clientId = globalThis.crypto
       stopBackoff = undefined
     }
   }
-  const offPages = browsers.pages.subscribe(() => {
+  // Both sources feed openPages(): pages carries each tab's state, tabs carries which
+  // tab is active. Switching the active tab touches only the tabs source, and the host
+  // must still learn at once which page a read would reach. The serialized signature
+  // keeps the poll alive when a change does not alter what a read sees.
+  const reReport = () => {
     if (JSON.stringify(browsers.openPages()) !== reported) poll?.abort()
-  })
+  }
+  const offPages = browsers.pages.subscribe(reReport)
+  const offTabs = browsers.tabs?.subscribe?.(reReport) ?? (() => {})
   void loop()
   return () => {
     stopped = true
     offPages()
+    offTabs()
     poll?.abort()
     stopBackoff?.()
   }

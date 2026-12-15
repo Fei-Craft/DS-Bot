@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { after, test } from 'node:test'
@@ -16,6 +16,7 @@ import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import { createRuntime } from '../index.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
@@ -59,6 +60,7 @@ async function createRealDshHost(t, {
   existingHome,
   existingRootDir,
   extraProviders = [],
+  workingDirectory = false,
   beforeMount,
   afterRuntime,
 } = {}) {
@@ -194,7 +196,16 @@ async function createRealDshHost(t, {
     processPathFromHostPath: p => p,
     processPath: p => p,
     resolve: async p => p,
+    stat: async path => {
+      try {
+        const info = statSync(path)
+        return { type: info.isDirectory() ? 'directory' : 'file' }
+      } catch {
+        return undefined
+      }
+    },
   })
+  if (workingDirectory) await root.plugin(WorkingDirectory)
   await root.plugin(SessionController, { nativeOpen: false })
 
   // Spy on underlying DSH ApiSessionAgentController prototype methods before DS Bot
@@ -383,6 +394,7 @@ test('real DSH SessionController: cold reads (boot catchUp, capabilities, chatPa
   const { root, rt, baseDir, home, seenPrompts } = await createRealDshHost(t, {
     idleUnloadMs: 60_000,
     sessionIdleSweepMs: 60_000,
+    workingDirectory: true,
   })
   await rt.load()
 
@@ -402,6 +414,13 @@ test('real DSH SessionController: cold reads (boot catchUp, capabilities, chatPa
   const room = await rt.createRoom({ members: [bot.id, peer.id], name: 'Review' })
   await settle(() => root.agents.list().every(a => a.status === 'idle'), SETTLE_MS, 'all idle')
 
+  const movedDir = join(baseDir, 'moved-project')
+  mkdirSync(movedDir, { recursive: true })
+  const live = root.agents.get(sid)
+  assert.ok(live, 'the Bot Session is live before eviction')
+  live.session.append('working-directory/change', { cwd: movedDir })
+  assert.equal(await rt.readSessionFolder(sid), movedDir, 'the live Session reads the moving workingDirectory projection')
+
   // Unload all Agents to cold disk state.
   await rt.evictIdleSessions({ idleUnloadMs: 0 })
   assert.equal(root.agents.list().length, 0)
@@ -411,12 +430,13 @@ test('real DSH SessionController: cold reads (boot catchUp, capabilities, chatPa
   const header = await rt.readSessionHeader(sid)
   assert.equal(header?.id, sid)
   assert.ok(header?.cwd)
+  assert.notEqual(header?.cwd, movedDir, 'the immutable header keeps the original cwd')
 
   const seq = await rt.readSessionSeq(sid)
   assert.ok(typeof seq === 'number' && seq > 1, `expected cold seq > 1, got ${seq}`)
 
   const folder = await rt.readSessionFolder(sid)
-  assert.ok(typeof folder === 'string' && folder.length > 0)
+  assert.equal(folder, movedDir, 'the cold prepared Session replays the workingDirectory projection without waking the Agent')
 
   const inbox = await rt.readSessionInbox(sid)
   assert.equal(inbox?.live, false)
