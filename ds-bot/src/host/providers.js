@@ -1101,7 +1101,15 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         && (ctx.llm.listProviders?.() ?? []).some(item => item.id === provider)
       if (canUseStream) {
         const catalog = await rt.catalog({ fresh: true })
-        if (catalog.some(item => item.provider === provider && item.id === model)) {
+        const listed = catalog.some(item => item.provider === provider && item.id === model)
+        // Built-in catalog routes such as OpenCode Go keep the endpoint inside the
+        // adapter and store no provider-level base URL. A model id the user edited
+        // or typed, such as deepseek-v4.1-flash-free, is not in that list, so the
+        // HTTP fallback then asks for an endpoint the provider never had.
+        const builtinWithoutEndpoint = entry.declared === false
+          && family === 'pi-ai'
+          && !(draftURL ?? savedBaseURL)
+        if (listed || builtinWithoutEndpoint) {
           const secret = await resolveStoredKey(entry, profile, credentials).catch(() => undefined)
           const result = await probeStreamModel({ llm: ctx.llm, provider, model, signal: controller.signal, secret })
           return { ...result, mode: 'model', model, latencyMs: elapsed() }

@@ -754,6 +754,42 @@ test('testProvider probes saved served models through ctx.llm.stream and redacts
   assert.doesNotMatch(errRes.error, /sk-fake-1234567890abcdef123456/)
 })
 
+test('testProvider uses the built-in route for an unlisted model id when the provider stores no endpoint', async () => {
+  const user = {
+    providers: {
+      'opencode-go': {
+        apiKeyEnv: 'OPENCODE_GO_API_KEY',
+        models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1214' }],
+      },
+    },
+  }
+  const { rt } = dsh({
+    user,
+    keys: { OPENCODE_GO_API_KEY: 'sk-test-not-real' },
+    catalog: { 'opencode-go': ['deepseek-v4.1-flash'] },
+  })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'OPENCODE_GO_API_KEY' ? { value: 'sk-test-not-real', source: 'file' } : undefined)
+  const calls = []
+  rt.ctx.llm.stream = async function* stream(opts) {
+    calls.push({ provider: opts.provider, model: opts.model })
+    if (opts.model === 'deepseek-v4.1-flash') {
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'TIMEOUT', message: 'Connection timed out' } } }
+      return
+    }
+    yield { type: 'text-delta', text: 'OK' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+
+  const listed = await rt.testProvider({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
+  assert.equal(listed.ok, false)
+  assert.equal(listed.code, 'TIMEOUT')
+
+  const edited = await rt.testProvider({ provider: 'opencode-go', model: 'deepseek-v4.1-flash-free' })
+  assert.equal(edited.ok, true)
+  assert.equal(edited.model, 'deepseek-v4.1-flash-free')
+  assert.deepEqual(calls.map(call => call.model), ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-free'])
+})
+
 test('testProvider probes drafts across protocols with no redirects, retries max_completion_tokens, rejects non-JSON/HTML/proxy errors, and isolates stored keys', async () => {
   const user = {
     providers: {
