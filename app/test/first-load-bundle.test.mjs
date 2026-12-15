@@ -158,8 +158,8 @@ test('the Side App window page is built beside the main one, with its own chunks
   for (const ref of refs) {
     assert.ok(existsSync(join(distDir, ref)), `side-app.html references a file that was not built: ${ref}`)
     assert.ok(!ref.startsWith('assets/'), `the Side App page must not share the main page's chunks: ${ref}`)
-    // The engine serves hashed files under `/assets/` as immutable, which is why the
-    // directory keeps that prefix (app/engine/index.js).
+    // The engine serves hashed files under `assets/` and `assets-side-app/` as immutable
+    // (app/engine/index.js), which is why the directory keeps the `assets` prefix.
     assert.match(ref, /^assets-/, `the Side App page's chunks must stay under an assets/ prefix: ${ref}`)
   }
   // The page stays at the root: the panel calls the engine through document-relative

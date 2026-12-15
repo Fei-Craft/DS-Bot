@@ -51,6 +51,16 @@ test('createUiResource serves hashed Vite assets with immutable caching and inva
     assert.equal(rPlain.status, 200)
     assert.equal(rPlain.headers.get('cache-control'), 'no-cache')
 
+    // The Side App window's hashed chunks keep the same immutable cache under their own directory.
+    mkdirSync(join(dir, 'assets-side-app'), { recursive: true })
+    writeFileSync(join(dir, 'assets-side-app', 'side-app-AbCd1234.js'), 'console.log("side")')
+    writeFileSync(join(dir, 'assets-side-app', 'plain.js'), 'console.log("plain side")')
+    const rSide = await serve(new Request('http://127.0.0.1/assets-side-app/side-app-AbCd1234.js'), { principal: { kind: 'owner' } })
+    assert.equal(rSide.status, 200)
+    assert.equal(rSide.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+    const rSidePlain = await serve(new Request('http://127.0.0.1/assets-side-app/plain.js'), { principal: { kind: 'owner' } })
+    assert.equal(rSidePlain.headers.get('cache-control'), 'no-cache')
+
     // Modifying file on disk invalidates the cached buffer immediately via stat stamp
     writeFileSync(hashedFile, 'console.log("v2-updated-content")')
     const r2 = await serve(new Request('http://127.0.0.1/assets/index-AbCd1234.js'), { principal: { kind: 'owner' } })
