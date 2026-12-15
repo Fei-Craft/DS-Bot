@@ -3,6 +3,7 @@
 // hands back. The window never holds team state of its own: without the desktop
 // bridge the panel stays where the team window draws it.
 import { useEffect, useRef, useState } from 'react'
+import { t } from '../../../ds-bot/src/client/i18n.js'
 import { sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
 import { runPanelAction, serializable } from './side-app-protocol.js'
 import { setSideAppWindowOpen, sideAppWindowOpen } from './side-app-window-state.js'
@@ -77,14 +78,14 @@ export function SideAppCoordinator({ team, actions }) {
   const surface = hooks.useSurface(value => value.mode)
   const registryVersion = hooks.useRegistry(value => value)
   const [open, setOpen] = useState(false)
-  // A window the user closed stays closed for this panel; closing the panel forgets it.
-  const [dismissed, setDismissed] = useState(null)
+  // Starts a fresh attempt to open the window after a crash or a failed open.
+  const [retry, setRetry] = useState(0)
   const pane = ui.details
     ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab }
     : null
   const subject = pane ? (roster.byId?.[pane.id] ?? roster.roomsById?.[pane.id]) : undefined
   const mode = sideAppModeOf(roster.prefs, subject)
-  const wants = Boolean(bridge) && pane !== null && mode === 'window' && dismissed !== pane.id
+  const wants = Boolean(bridge) && pane !== null && mode === 'window'
 
   const latest = useRef({})
   latest.current = {
@@ -93,13 +94,16 @@ export function SideAppCoordinator({ team, actions }) {
   }
   const generation = useRef(null)
   const epoch = useRef(0)
-  const paneId = useRef(null)
-  paneId.current = pane?.id ?? null
-  const modeRef = useRef(mode)
-  modeRef.current = mode
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const timer = useRef(0)
+
+  const reportWindowProblem = (text) => {
+    actionsRef.current.notice?.(text, {
+      tone: 'warn',
+      action: { label: t('Try again'), run: () => setRetry(value => value + 1) },
+    })
+  }
 
   const send = () => {
     const now = latest.current
@@ -126,20 +130,23 @@ export function SideAppCoordinator({ team, actions }) {
         )
         .catch(() => { /* the team window is gone; its main process settles the request */ })
     })
-    const offClosed = bridge.onClosed?.(() => {
-      // A window that went away, however it went, leaves the panel to this window.
+    const offClosed = bridge.onClosed?.((message = {}) => {
       epoch.current += 1
       generation.current = null
       setOpen(false)
       setSideAppWindowOpen(false)
-      if (modeRef.current === 'window') setDismissed(paneId.current)
+      if (message.reason === 'user-closed') {
+        // The user closed the window themselves: the panel goes with it.
+        actionsRef.current.closePanel?.()
+      } else if (message.reason === 'crash') {
+        reportWindowProblem(t('The Side App window closed unexpectedly. The panel is back in the main window.'))
+      }
     })
     return () => { offReady?.(); offAction?.(); offClosed?.() }
   }, [bridge])
 
   useEffect(() => {
     if (!bridge) return
-    if (mode !== 'window' || pane === null) setDismissed(null)
     if (!wants) {
       if (sideAppWindowOpen()) {
         setSideAppWindowOpen(false)
@@ -151,13 +158,20 @@ export function SideAppCoordinator({ team, actions }) {
     }
     if (sideAppWindowOpen()) return
     const attempt = ++epoch.current
-    void Promise.resolve(bridge.open()).then((answer) => {
-      if (epoch.current !== attempt || !Number.isSafeInteger(answer) || generation.current !== null) return
+    void Promise.resolve().then(() => bridge.open()).then((answer) => {
+      if (epoch.current !== attempt || generation.current !== null) return
+      if (!Number.isSafeInteger(answer)) {
+        reportWindowProblem(t('The Side App window could not be opened. The panel stays in the main window.'))
+        return
+      }
       generation.current = answer
       setOpen(true)
       setSideAppWindowOpen(true)
-    }).catch(() => {})
-  }, [bridge, wants, mode, pane?.id])
+    }).catch(() => {
+      if (epoch.current !== attempt) return
+      reportWindowProblem(t('The Side App window could not be opened. The panel stays in the main window.'))
+    })
+  }, [bridge, wants, mode, pane?.id, retry])
 
   useEffect(() => {
     if (!bridge || !open || !pane || timer.current) return

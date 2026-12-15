@@ -198,9 +198,12 @@ function team({ ui = {}, roster = botRoster } = {}) {
     emit(event, data) { for (const listener of [...this.listeners]) listener(event, data) },
   }
   const ran = []
+  const notices = []
   const actions = {
     ran,
-    closePanel: () => { ran.push(['closePanel']); return 'closed' },
+    notices,
+    closePanel: () => { ran.push(['closePanel']); state.ui = { ...state.ui, details: null, rightPanel: null }; return 'closed' },
+    notice: (text, options) => { notices.push([text, options]) },
     canOpenFiles: () => true,
     canOpenTerminal: () => false,
   }
@@ -280,17 +283,33 @@ function fakeMainBridge() {
   const sent = []
   const opened = []
   const answers = []
+  let nextGeneration = 1
+  let failOpens = 0
+  let throwOpens = 0
+  let closeCalls = 0
   return {
     sent,
     opened,
     answers,
-    open: () => { opened.push(true); return Promise.resolve(1) },
+    open: () => {
+      opened.push(true)
+      if (throwOpens > 0) { throwOpens -= 1; throw new Error('open threw') }
+      if (failOpens > 0) { failOpens -= 1; return Promise.reject(new Error('open failed')) }
+      const generation = nextGeneration
+      nextGeneration += 1
+      return Promise.resolve(generation)
+    },
     send: (message) => { sent.push(message); return true },
     onReady: (fn) => { ready.add(fn); return () => ready.delete(fn) },
     onAction: (fn) => { action.add(fn); return () => action.delete(fn) },
     onClosed: (fn) => { closed.add(fn); return () => closed.delete(fn) },
     answer: (id, result) => { answers.push([id, result]); return Promise.resolve(true) },
-    close: () => { for (const fn of [...closed]) fn({ reason: 'closed', generation: 1 }) },
+    close: () => { closeCalls += 1; for (const fn of [...closed]) fn({ reason: 'closed', generation: 1 }) },
+    closeCalls: () => closeCalls,
+    userClose: () => { for (const fn of [...closed]) fn({ reason: 'user-closed', generation: 1 }) },
+    crash: () => { for (const fn of [...closed]) fn({ reason: 'crash', generation: 1 }) },
+    failNextOpen: () => { failOpens += 1 },
+    throwNextOpen: () => { throwOpens += 1 },
     // What the main process tells the team window; each one changes state, so each is
     // delivered inside its own act.
     ready: (generation) => { for (const fn of [...ready]) fn({ generation }) },
@@ -354,7 +373,7 @@ test('the panel moves to its own window in window mode, and the team window says
   }
 })
 
-test('a window that closes leaves the panel to the team window, and no second one opens for it', async () => {
+test('a window the user closes closes the current panel instead of falling back to the team window', async () => {
   const main = fakeMainBridge()
   globalThis.dsBotApp = { sideApp: main }
   const view = mount()
@@ -364,10 +383,111 @@ test('a window that closes leaves the panel to the team window, and no second on
     await view.tell(() => main.ready(1))
     assert.equal(state.sideAppWindowOpen(), true)
 
-    // The user closed that window.
-    await view.tell(() => main.close())
+    // The user closed that window (the window's X, or the system did).
+    await view.tell(() => main.userClose())
+    assert.deepEqual(now.actions.ran, [['closePanel']], 'the panel is closed with the window')
+    assert.equal(now.state.ui.details, null, 'the team window does not draw the panel again')
+    assert.equal(state.sideAppWindowOpen(), false)
+    assert.equal(main.opened.length, 1, 'and no other window opens for it')
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('a layout change closes the window without closing the panel', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    await view.tell(() => main.ready(1))
+    assert.equal(state.sideAppWindowOpen(), true)
+
+    now.state.roster = { ...now.state.roster, prefs: { ...now.state.roster.prefs, sideAppLayout: 'sidebar' } }
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.closeCalls(), 1, 'the coordinator closes the window itself')
+    assert.equal(state.sideAppWindowOpen(), false)
+    assert.equal(now.state.ui.details, 'b1', 'the panel stays open in the team window')
+    assert.deepEqual(now.actions.ran, [], 'the panel is not closed')
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('a crashed window falls back to the team window with a retry notice that opens it again', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    await view.tell(() => main.ready(1))
+
+    await view.tell(() => main.crash())
     assert.equal(state.sideAppWindowOpen(), false, 'the team window draws the panel again')
-    assert.equal(main.opened.length, 1, 'and does not open another one for the same panel')
+    assert.equal(now.state.ui.details, 'b1', 'the panel stays in the team window')
+    assert.equal(now.actions.notices.length, 1)
+    const [text, options] = now.actions.notices[0]
+    assert.equal(text, 'The Side App window closed unexpectedly. The panel is back in the main window.')
+    assert.equal(options.tone, 'warn')
+    assert.equal(options.action.label, 'Try again')
+    assert.equal(main.opened.length, 1)
+
+    await view.tell(() => options.action.run())
+    assert.equal(main.opened.length, 2, 'the retry opens the window again')
+    await view.tell(() => main.ready(2))
+    assert.equal(state.sideAppWindowOpen(), true)
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('an open that fails keeps the panel and offers a retry that opens the window', async () => {
+  const main = fakeMainBridge()
+  main.failNextOpen()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.opened.length, 1)
+    assert.equal(state.sideAppWindowOpen(), false)
+    assert.equal(now.state.ui.details, 'b1', 'the panel stays in the team window')
+    assert.equal(now.actions.notices.length, 1)
+    const [text, options] = now.actions.notices[0]
+    assert.equal(text, 'The Side App window could not be opened. The panel stays in the main window.')
+    assert.equal(options.tone, 'warn')
+    assert.equal(options.action.label, 'Try again')
+
+    await view.tell(() => options.action.run())
+    assert.equal(main.opened.length, 2, 'the retry opens the window again')
+    await view.tell(() => main.ready(1))
+    assert.equal(state.sideAppWindowOpen(), true)
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('a synchronous open failure also keeps the panel and offers a retry', async () => {
+  const main = fakeMainBridge()
+  main.throwNextOpen()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(now.actions.notices.length, 1)
+    assert.equal(now.actions.notices[0][0], 'The Side App window could not be opened. The panel stays in the main window.')
+    assert.equal(state.sideAppWindowOpen(), false)
+    await view.tell(() => now.actions.notices[0][1].action.run())
+    assert.equal(main.opened.length, 2)
+    await view.tell(() => main.ready(1))
+    assert.equal(state.sideAppWindowOpen(), true)
   } finally {
     await view.unmount()
     delete globalThis.dsBotApp
