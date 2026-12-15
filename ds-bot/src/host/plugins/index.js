@@ -1276,10 +1276,10 @@ export function install(rt) {
     return { inputs, needsHashKill }
   }
 
-  // Re-verify kill-list state right before `setBundleEnabled(true)` whenever a concurrent
-  // catalog refresh bumped `killListGeneration` across an intervening `await rt.save()`.
-  async function killBlocksBeforeEnable(targetId, spec, checkedInputs, killGenAtCheck, { packageName = null, nativeId = null } = {}) {
-    if (killListGeneration === killGenAtCheck) return null
+  // Re-verify live in-memory kill-list state right before `setBundleEnabled(true)` so a
+  // concurrent catalog refresh landing a new rule during `await rt.save()` (even before
+  // `persist()` / `killListGeneration` finishes) can never slip past enablement.
+  async function killBlocksBeforeEnable(targetId, spec, checkedInputs, { packageName = null, nativeId = null } = {}) {
     let currentInputs = checkedInputs
     const isHashableKind = spec?.activationKind === 'dsh' || spec?.activationKind === 'provider'
     if (isHashableKind && packageName && !currentInputs?.contentHash && hasHashKillRuleForTarget([targetId, nativeId], packageName)) {
@@ -3954,7 +3954,6 @@ function oversizedConsentMessage(hashError) {
           const oversizedUnapproved = Boolean(inputs && inputs.kind === 'dsh'
             && (isOversizedHashError(inputs.hashError) || (!inputs.hashError && inputs.oversized === true)))
           if (inputs && inputs.kind === 'dsh' && !inputs.hashError && !oversizedUnapproved) {
-            const killGenAtCheck = killListGeneration
             const kill = killHitForInputs(targetId, inputs)
             if (!kill) {
               const store = pluginStore()
@@ -3962,7 +3961,7 @@ function oversizedConsentMessage(hashError) {
               markManagedBundle(bundle.name, updatedBundle)
               lastSyncSignature = fingerprint(store)
               await rt.save()
-              const lateBlock = await killBlocksBeforeEnable(targetId, updatedSpec, inputs, killGenAtCheck, {
+              const lateBlock = await killBlocksBeforeEnable(targetId, updatedSpec, inputs, {
                 packageName: bundle.name,
               })
               if (!lateBlock && typeof pm.setBundleEnabled === 'function') {
@@ -4231,7 +4230,6 @@ function oversizedConsentMessage(hashError) {
           { code: 'bot/refused' },
         )
       }
-      const killGenAtCheck = killListGeneration
       const kill = killHitForInputs(targetId, inputs)
       if (kill) {
         if (killListGeneration > lastReconciledKillGen && !stopped && !isReadOnly()) {
@@ -4306,7 +4304,7 @@ function oversizedConsentMessage(hashError) {
         const bundle = cachedBundles.get(inputs.packageName)
         if (pm && isBundleResolvable(bundle) && bundle.enabled === false && typeof pm.setBundleEnabled === 'function'
           && own(store.enabled, targetId) !== false) {
-          const lateBlock = await killBlocksBeforeEnable(targetId, spec, inputs, killGenAtCheck, {
+          const lateBlock = await killBlocksBeforeEnable(targetId, spec, inputs, {
             packageName: inputs.packageName,
             nativeId: spec.descriptor?.id ?? null,
           })
