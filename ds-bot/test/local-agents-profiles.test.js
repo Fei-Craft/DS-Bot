@@ -190,7 +190,8 @@ test('profile route parsing, validation, env isolation, and sign-in hints', asyn
   }))
   assert.equal(await probeSignIn('/usr/bin/agy', agySpec.signedIn, { isolated: true }), true)
   assert.throws(() => validateProfile({ baseRoute: 'local-antigravity', name: 'GlobalAgy', configDir: join(homedir(), '.gemini') }), /default global directory/)
-  assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevin', configDir: join(homedir(), '.local', 'share', 'devin') }, { platform: 'darwin', env: {} }), /default global directory/)
+  assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevin', configDir: '/srv/u/.local/share/devin' }, { platform: 'darwin', userHome: '/srv/u', env: {} }), /default global directory/)
+  assert.throws(() => validateProfile({ baseRoute: 'local-devin-cli', name: 'GlobalDevinWin', configDir: 'C:\\Users\\u\\AppData\\Roaming\\devin' }, { platform: 'win32', userHome: 'C:\\Users\\u', env: {} }), /default global directory/)
 
   // Isolated env vars per verified engine
   const dir = join(home, 'cli-profiles', 'test')

@@ -38,6 +38,85 @@ export function feedbackErrorMessage(error, fallback) {
   }
 }
 
+export async function listSessionFeedbackRpc(sessionId) {
+  try {
+    const res = await call('engine-feedback-list', { sessionId })
+    const map = new Map()
+    for (const item of Array.isArray(res?.items) ? res.items : []) {
+      if (typeof item?.messageId === 'string' && item.messageId !== '') {
+        map.set(item.messageId, item)
+      }
+    }
+    return { available: res?.available === true, items: map }
+  } catch {
+    return { available: false, items: new Map() }
+  }
+}
+
+export async function submitSessionFeedbackRpc(sessionId, messageId, { rating, category, note }, current) {
+  let res
+  try {
+    res = await call('engine-feedback-put', {
+      sessionId,
+      messageId,
+      rating,
+      ...(category ? { category } : {}),
+      ...(typeof note === 'string' && note.trim() !== '' ? { note: note.trim() } : {}),
+      ifVersion: current?.version ?? null,
+    })
+  } catch (failure) {
+    return { ok: false, code: failure?.code, message: feedbackErrorMessage(failure, t('Could not submit feedback')) }
+  }
+  if (res?.ok && res.item) {
+    return { ok: true, item: res.item }
+  }
+  if (res?.error?.code === 'version-conflict') {
+    return {
+      ok: false,
+      conflict: true,
+      code: 'version-conflict',
+      current: res.error.current ?? null,
+      message: feedbackErrorMessage(res.error, t('Could not submit feedback')),
+    }
+  }
+  return {
+    ok: false,
+    code: res?.error?.code,
+    message: feedbackErrorMessage(res?.error, t('Could not submit feedback')),
+  }
+}
+
+export async function retractSessionFeedbackRpc(sessionId, messageId, current) {
+  if (!current?.version) return { ok: true, absent: true }
+  let res
+  try {
+    res = await call('engine-feedback-delete', {
+      sessionId,
+      messageId,
+      ifVersion: current.version,
+    })
+  } catch (failure) {
+    return { ok: false, code: failure?.code, message: feedbackErrorMessage(failure, t('Could not remove feedback')) }
+  }
+  if (res?.ok) {
+    return { ok: true, absent: true }
+  }
+  if (res?.error?.code === 'version-conflict') {
+    return {
+      ok: !res.error.current,
+      conflict: Boolean(res.error.current),
+      code: 'version-conflict',
+      current: res.error.current ?? null,
+      message: feedbackErrorMessage(res.error, t('Could not remove feedback')),
+    }
+  }
+  return {
+    ok: false,
+    code: res?.error?.code,
+    message: feedbackErrorMessage(res?.error, t('Could not remove feedback')),
+  }
+}
+
 /**
  * Manages per-session classic reply feedback state, serialized CAS mutations, and
  * version-conflict reconciliation for a single Classic Agent session.
@@ -61,22 +140,11 @@ export function useSessionFeedback(sessionId, enabled) {
       return undefined
     }
     let alive = true
-    void call('engine-feedback-list', { sessionId })
-      .then((res) => {
-        if (!alive) return
-        setAvailable(res?.available === true)
-        const map = new Map()
-        for (const item of Array.isArray(res?.items) ? res.items : []) {
-          if (typeof item?.messageId === 'string' && item.messageId !== '') {
-            map.set(item.messageId, item)
-          }
-        }
-        setItems(map)
-      })
-      .catch(() => {
-        if (!alive) return
-        setAvailable(false)
-      })
+    void listSessionFeedbackRpc(sessionId).then((res) => {
+      if (!alive) return
+      setAvailable(res.available)
+      setItems(res.items)
+    })
     return () => { alive = false }
   }, [sessionId, enabled])
 
@@ -100,96 +168,46 @@ export function useSessionFeedback(sessionId, enabled) {
     return run
   }, [sessionId])
 
-  const submit = useCallback((messageId, { rating, category, note }) => enqueue(messageId, async () => {
+  const submit = useCallback((messageId, payload) => enqueue(messageId, async () => {
     const current = itemsRef.current.get(messageId) ?? null
-    let res
-    try {
-      res = await call('engine-feedback-put', {
-        sessionId,
-        messageId,
-        rating,
-        ...(category ? { category } : {}),
-        ...(typeof note === 'string' && note.trim() !== '' ? { note: note.trim() } : {}),
-        ifVersion: current?.version ?? null,
-      })
-    } catch (failure) {
-      if (sessionRef.current !== sessionId) return { ok: false, stale: true }
-      return { ok: false, code: failure?.code, message: feedbackErrorMessage(failure, t('Could not submit feedback')) }
-    }
+    const outcome = await submitSessionFeedbackRpc(sessionId, messageId, payload, current)
     if (sessionRef.current !== sessionId) return { ok: false, stale: true }
-    if (res?.ok && res.item) {
+    if (outcome.ok && outcome.item) {
       setItems((prev) => {
         const next = new Map(prev)
-        next.set(messageId, res.item)
+        next.set(messageId, outcome.item)
         return next
       })
-      return { ok: true, item: res.item }
-    }
-    if (res?.error?.code === 'version-conflict') {
+    } else if (outcome.code === 'version-conflict') {
       setItems((prev) => {
         const next = new Map(prev)
-        if (res.error.current) next.set(messageId, res.error.current)
+        if (outcome.current) next.set(messageId, outcome.current)
         else next.delete(messageId)
         return next
       })
-      return {
-        ok: false,
-        conflict: true,
-        code: 'version-conflict',
-        current: res.error.current ?? null,
-        message: feedbackErrorMessage(res.error, t('Could not submit feedback')),
-      }
     }
-    return {
-      ok: false,
-      code: res?.error?.code,
-      message: feedbackErrorMessage(res?.error, t('Could not submit feedback')),
-    }
+    return outcome
   }), [sessionId, enqueue])
 
   const retract = useCallback((messageId) => enqueue(messageId, async () => {
     const current = itemsRef.current.get(messageId) ?? null
-    if (!current?.version) return { ok: true, absent: true }
-    let res
-    try {
-      res = await call('engine-feedback-delete', {
-        sessionId,
-        messageId,
-        ifVersion: current.version,
-      })
-    } catch (failure) {
-      if (sessionRef.current !== sessionId) return { ok: false, stale: true }
-      return { ok: false, code: failure?.code, message: feedbackErrorMessage(failure, t('Could not remove feedback')) }
-    }
+    const outcome = await retractSessionFeedbackRpc(sessionId, messageId, current)
     if (sessionRef.current !== sessionId) return { ok: false, stale: true }
-    if (res?.ok) {
+    if (outcome.ok && outcome.absent) {
       setItems((prev) => {
         const next = new Map(prev)
         next.delete(messageId)
         return next
       })
-      return { ok: true, absent: true }
-    }
-    if (res?.error?.code === 'version-conflict') {
+    } else if (outcome.code === 'version-conflict') {
       setItems((prev) => {
         const next = new Map(prev)
-        if (res.error.current) next.set(messageId, res.error.current)
+        if (outcome.current) next.set(messageId, outcome.current)
         else next.delete(messageId)
         return next
       })
-      return {
-        ok: !res.error.current,
-        conflict: Boolean(res.error.current),
-        code: 'version-conflict',
-        current: res.error.current ?? null,
-        message: feedbackErrorMessage(res.error, t('Could not remove feedback')),
-      }
     }
-    return {
-      ok: false,
-      code: res?.error?.code,
-      message: feedbackErrorMessage(res?.error, t('Could not remove feedback')),
-    }
+    return outcome
   }), [sessionId, enqueue])
 
   return useMemo(

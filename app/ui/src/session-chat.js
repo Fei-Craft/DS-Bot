@@ -9,17 +9,14 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { BtwTurnTail } from '../../../ds-bot/src/client/btw.js'
 import { AgentActivityRow, Bubbles, EarlierParts, NewDivider, PartLine, ThinkingRow, ToolCell, isBotTool, unseenSince } from '../../../ds-bot/src/client/cells.js'
 import { primeEarlierPages } from '../../../ds-bot/src/client/earlier-cache.js'
-import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
 import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { JsonBlock } from './json-block.js'
-import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, FolderIcon, ImageIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
-import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-view.js'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
-import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
-import { noHover } from '../../../ds-bot/src/client/motion.js'
+import { BotMark } from '../../../ds-bot/src/client/mark.js'
+import { noHover, noteScrollTop } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
 import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
@@ -27,19 +24,17 @@ import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
 import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
-import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
-import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
-import { DeliveredImage } from './delivered-image.js'
 import { ImageContextMenu, ImageLightbox, defaultImageFilename } from './image-lightbox.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
+import { CompactionRow, ContextInjectionRow, DeliverablesRow, ModelRetryRow, SessionChangesRow, SessionEventRow, TurnErrorRow, TurnStatusRow, TurnTriggerRow } from './session-rare-rows.js'
 import { buildSessionRowParts, extractTurnFacts, groupClassicTurnRows, resolvePendingInboxUsers } from './session-transcript.js'
 import { CHAT_NODE_SLOT, SlotErrorBoundary, SlotOutlet, slots as defaultSlots, useSlotEntries } from './slots.js'
 import { UserMessageText, copyableUserText } from './user-text.js'
@@ -70,16 +65,12 @@ const PAGE_SIZE = 40
 const MAX_SESSION_LOG_CACHE = 6
 const MAX_CACHED_SESSION_EVENTS = 250
 const MAX_SESSION_LOG_CACHE_BYTES = 16 * 1024 * 1024
-const SESSION_CHANGES_CACHE_MAX = 128
 const SEPARATOR_GAP_MS = 30 * 60 * 1000
 const EMPTY_OBJ = {}
 const EMPTY_WORK = { bots: {}, approvals: [] }
 const NO_OBJECT_HOOK = selector => selector(EMPTY_OBJ)
 const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_HELD_CARDS_HOOK = () => undefined
-
-const sessionChangesCache = new Map()
-const sessionChangesInflight = new Map()
 
 function estimateValueBytes(value, depth = 0) {
   if (value === null || value === undefined) return 8
@@ -177,13 +168,13 @@ function snapshotMatchesCachedLog(cached, frame) {
 const imageCache = previewImageCache
 const imageInflight = new Map()
 
-export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview = true } = {}) {
+export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview = true, fresh = false } = {}) {
   const ancKey = Array.isArray(ancestors) && ancestors.length > 0 ? ancestors.map(a => a.sessionId).join('>') : ''
   const key = `${sessionId}:${parent ?? ''}:${mode ?? ''}:${ancKey}:${attachmentId}:${preview ? 'p' : 'f'}`
-  if (preview && imageCache.has(key)) {
+  if (preview && !fresh && imageCache.has(key)) {
     return Promise.resolve(imageCache.get(key))
   }
-  const existing = preview ? imageInflight.get(key) : null
+  const existing = preview && !fresh ? imageInflight.get(key) : null
   if (existing) return existing
   const params = {
     sessionId,
@@ -200,10 +191,11 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
       // `ImageLightbox` on close/unmount; compact previews stay in the byte-budgeted LRU cache.
       const built = buildImageUrl(res.mime, res.data, { blob: !preview })
       if (!preview) return built.url
+      if (imageInflight.get(key) !== promise) return imageCache.peek(key) ?? built.url
       return imageCache.set(key, built)
     })
     .catch(() => null)
-    .finally(() => { if (preview) imageInflight.delete(key) })
+    .finally(() => { if (preview && imageInflight.get(key) === promise) imageInflight.delete(key) })
   if (preview) imageInflight.set(key, promise)
   return promise
 }
@@ -212,15 +204,46 @@ function userMessageSummary(data) {
   const { text, attachments } = contentParts(data?.content)
   let images = 0
   let files = 0
+  const imageList = []
+  const fileList = []
   for (const block of attachments) {
-    if (block?.type === 'image') images += 1
-    else if (block?.type === 'file') files += 1
+    if (block?.type === 'image') {
+      images += 1
+      imageList.push({
+        name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
+        mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
+        bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
+      })
+    } else if (block?.type === 'file') {
+      files += 1
+      fileList.push({
+        name: typeof block.attachment?.name === 'string' ? block.attachment.name : '',
+        mediaType: block.attachment?.mediaType ?? block.attachment?.mime ?? block.attachment?.mimeType ?? '',
+        bytes: Number.isFinite(block.attachment?.bytes) ? block.attachment.bytes : null,
+      })
+    }
   }
-  return { text, images, files, id: data?.id, requestId: data?.source?.rpcId }
+  const requestId = typeof data?.source?.rpcId === 'string' && data.source.rpcId.trim() !== ''
+    ? data.source.rpcId.trim()
+    : undefined
+  return {
+    text,
+    images,
+    files,
+    imageList,
+    fileList,
+    ...(data?.id !== undefined ? { id: data.id } : {}),
+    ...(requestId ? { requestId } : {}),
+  }
 }
 
-function userSummaryOf(event) {
-  return userMessageSummary(event?.data)
+function userSummaryOf(event, sessionId) {
+  return {
+    ...userMessageSummary(event?.data),
+    ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
+    ...(Number.isSafeInteger(event?.seq) ? { seq: event.seq } : {}),
+    ...(event?.durable === true ? { durable: true } : {}),
+  }
 }
 
 function collectUserEvents(events) {
@@ -350,6 +373,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
   const openedRef = useRef(false)
   const resyncRef = useRef(false)
   const seenUserSeqsRef = useRef(new Set())
+  const seenDurableUserSeqsRef = useRef(new Set())
   const seenInboxKeysRef = useRef(new Set())
   const pendingIdsSigRef = useRef('')
   const readOnlyUpdatedAtRef = useRef(readOnlyUpdatedAt)
@@ -392,6 +416,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
     const initialThinkingAt = cached ? cached.thinkingAt : {}
     const initialQuietSeq = cached ? cached.quietSeq : -1
     seenUserSeqsRef.current = new Set()
+    seenDurableUserSeqsRef.current = new Set()
     seenInboxKeysRef.current = new Set()
     logRef.current = initialLog
     thinkingAtRef.current = initialThinkingAt
@@ -462,12 +487,23 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
     }
     syncPendingIds(cached ? resolvePendingInboxUsers(cached.log) : [])
 
-    const notifyUserEvents = (events, isInitial) => {
+    const notifyUserEvents = (events, isInitial, eventSessionId) => {
+      const sid = eventSessionId ?? logRef.current?.header?.id ?? sessionId
       for (const userEv of collectUserEvents(events)) {
-        if (seenUserSeqsRef.current.has(userEv.seq)) continue
+        const alreadySeen = seenUserSeqsRef.current.has(userEv.seq)
+        const newlyDurable = userEv.durable === true && !seenDurableUserSeqsRef.current.has(userEv.seq)
+        if (alreadySeen && !newlyDurable) continue
         seenUserSeqsRef.current.add(userEv.seq)
-        const summary = userSummaryOf(userEv)
-        onUserRef.current?.(summary.text, userEv.time, isInitial, { ...summary, committed: true })
+        if (userEv.durable === true) seenDurableUserSeqsRef.current.add(userEv.seq)
+        const summary = userSummaryOf(userEv, sid)
+        onUserRef.current?.(
+          summary.text,
+          userEv.time,
+          isInitial,
+          alreadySeen
+            ? { ...summary, committed: true, pendingAlreadyCleared: true }
+            : { ...summary, committed: true },
+        )
       }
     }
 
@@ -541,7 +577,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         flushFramesRef.current?.()
         const cur = logRef.current
         const gapEvents = pages.flat().filter(ev => ev.seq > prevLastSeq && ev.seq < openingFirstSeq)
-        notifyUserEvents(gapEvents, false)
+        notifyUserEvents(gapEvents, false, cur.header?.id ?? sessionId)
         const head = cur.events.filter(ev => ev.seq <= prevLastSeq)
         const tail = cur.events.filter(ev => ev.seq >= openingFirstSeq)
         const spliced = { ...cur, events: [...head, ...gapEvents, ...tail], revision: cur.revision + 1 }
@@ -647,11 +683,11 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           anySnapshot = true
           const initial = !openedRef.current
           openedRef.current = true
-          notifyUserEvents(data.records?.map(record => record.event), initial)
+          notifyUserEvents(data.records?.map(record => record.event), initial, data.header?.id ?? logRef.current?.header?.id ?? sessionId)
           notifyPendingInbox(next.log, initial)
         } else if (!next.reopen && data?.type === 'event') {
           const evType = data.event?.type
-          if (evType === 'user/message') notifyUserEvents([data.event], false)
+          if (evType === 'user/message') notifyUserEvents([data.event], false, logRef.current?.header?.id ?? sessionId)
           if (evType === 'agent/inbox/spliced' || pendingIdsSigRef.current !== '') notifyPendingInbox(next.log, false)
         }
         if (reloaded) anyReloaded = true
@@ -935,6 +971,8 @@ function CopyTextButton({ text, className = 'bt-tool' }) {
   }, copied ? h(CheckIcon) : h(CopyIcon))
 }
 
+const IMG_RETRY_DELAYS = [400, 1200, 3000]
+
 function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
   const name = attachment?.name || t('Image')
   const direct = attachment?.previewUrl ?? null
@@ -943,32 +981,84 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
   const cacheKey = `${sessionId}:${parent ?? ''}:${mode ?? ''}:${ancKey}:${attachmentId}:p`
   const cached = !direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null
   const [loaded, setLoaded] = useState(cached)
+  const [directFailed, setDirectFailed] = useState(false)
+  const [cycle, setCycle] = useState(0)
   const [zoomed, setZoomed] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
-  const src = direct ?? loaded
+  const src = direct ? (directFailed ? null : direct) : loaded
+
+  // A reused row (same domKey/key) must not keep a dead preview: a new cacheKey
+  // resets to its own cached URL, and failed loads or <img> decode errors share
+  // one bounded backoff budget — the host may still be inside its claim-to-commit window.
+  const retryCountRef = useRef(0)
+  const failedUrlRef = useRef(null)
+  const freshLoadRef = useRef(false)
+  const delayLoadRef = useRef(0)
+  useEffect(() => {
+    setLoaded(!direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null)
+    setDirectFailed(false)
+    setCycle(0)
+    retryCountRef.current = 0
+    failedUrlRef.current = null
+    freshLoadRef.current = false
+    delayLoadRef.current = 0
+  }, [cacheKey, direct, sessionId, attachmentId])
 
   useEffect(() => {
     if (direct || !sessionId || !attachmentId) return undefined
     let alive = true
+    let timer
     let release = () => {}
     const bind = (url) => {
       release()
       release = imageCache.acquire(cacheKey, url)
       setLoaded(url)
     }
-    const hit = imageCache.get(cacheKey)
-    if (hit) {
-      bind(hit)
-      return () => { alive = false; release() }
+    const fresh = freshLoadRef.current
+    freshLoadRef.current = false
+    const initialDelay = delayLoadRef.current
+    delayLoadRef.current = 0
+    if (!fresh) {
+      const hit = imageCache.get(cacheKey)
+      if (hit && hit !== failedUrlRef.current) {
+        bind(hit)
+        return () => { alive = false; release() }
+      }
     }
-    void loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: true }).then((url) => {
-      if (alive && url) bind(url)
-    })
-    return () => { alive = false; release() }
-  }, [direct, sessionId, parent, mode, ancestors, attachmentId, cacheKey])
+    const tryLoad = (useFresh) => {
+      void loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: true, fresh: useFresh }).then((url) => {
+        if (!alive) return
+        if (url && url !== failedUrlRef.current) { bind(url); return }
+        const n = retryCountRef.current
+        if (n < IMG_RETRY_DELAYS.length) {
+          retryCountRef.current = n + 1
+          timer = setTimeout(() => { if (alive) tryLoad(true) }, IMG_RETRY_DELAYS[n])
+        }
+      })
+    }
+    if (initialDelay > 0) {
+      timer = setTimeout(() => { if (alive) tryLoad(fresh) }, initialDelay)
+    } else {
+      tryLoad(fresh)
+    }
+    return () => { alive = false; clearTimeout(timer); release() }
+  }, [direct, sessionId, parent, mode, ancestors, attachmentId, cacheKey, cycle])
 
   if (!src) {
-    return h('span', { className: 'bt-ufile', title: name },
+    const retryable = !direct && !!sessionId && !!attachmentId
+    return h(retryable ? 'button' : 'span', {
+      ...(retryable ? {
+        type: 'button',
+        onClick: () => {
+          retryCountRef.current = 0
+          failedUrlRef.current = null
+          freshLoadRef.current = true
+          delayLoadRef.current = 0
+          setCycle(c => c + 1)
+        },
+      } : {}),
+      className: 'bt-ufile', title: name,
+    },
       h('span', { className: 'dsb-ufile-icon', 'aria-hidden': true }, h(ImageIcon)),
       h('span', { className: 'bt-ufile-text' }, h('span', { className: 'bt-ufile-name' }, name)))
   }
@@ -988,7 +1078,21 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
         event.stopPropagation()
         setCtxMenu({ x: event.clientX, y: event.clientY })
       },
-    }, h('img', { className: 'dsb-uimg', src, alt: name, loading: 'lazy' })),
+    }, h('img', {
+      className: 'dsb-uimg', src, alt: name, loading: 'lazy',
+      onError: () => {
+        if (direct) { setDirectFailed(true); return }
+        failedUrlRef.current = src
+        setLoaded(null)
+        const n = retryCountRef.current
+        if (n < IMG_RETRY_DELAYS.length) {
+          retryCountRef.current = n + 1
+          freshLoadRef.current = true
+          delayLoadRef.current = IMG_RETRY_DELAYS[n]
+          setCycle(c => c + 1)
+        }
+      },
+    })),
     h(ImageContextMenu, { menu: ctxMenu, src, loadFull, filename: downloadName, onClose: () => setCtxMenu(null) }),
     h(ImageLightbox, { open: zoomed, src, loadFull, alt: name, downloadName, onClose: () => setZoomed(false) }))
 }
@@ -1136,210 +1240,6 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
     row.via ? h(ViaTag, { via: row.via }) : null,
     metaText) : null),
   row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText })))
-})
-
-const CompactionRow = memo(function CompactionRow({ row }) {
-  const [open, setOpen] = useState(false)
-  const hasSummary = typeof row.summary === 'string' && row.summary !== ''
-  const label = Number.isInteger(row.shadowedItemCount) && row.shadowedItemCount > 0
-    ? t('{count} earlier messages compacted', { count: row.shadowedItemCount })
-    : t('Conversation compacted')
-  return h('div', { className: 'dsb-compaction', role: 'separator', 'data-open': open || undefined },
-    h('div', { className: 'dsb-compaction-bar' },
-      hasSummary
-        ? h('button', {
-          type: 'button',
-          className: 'dsb-compaction-pill',
-          'aria-expanded': open,
-          onClick: () => setOpen(value => !value),
-        },
-        h('span', null, label),
-        h('span', { className: 'dsb-compaction-chev', 'aria-hidden': true }, h(ChevronRightIcon)))
-        : h('span', { className: 'dsb-compaction-pill', 'data-static': '' }, label)),
-    open && hasSummary
-      ? h(DeepView, { settled: true, className: 'dsb-compaction-summary', ariaLabel: label },
-          h('div', { className: 'dsb-compaction-summary-text' }, row.summary))
-      : null)
-})
-
-const SessionEventRow = memo(function SessionEventRow({ row, selfId, roster, actions }) {
-  switch (row.eventKind) {
-    case 'update': return h('div', { className: 'bt-event' }, t('Profile updated'))
-    case 'resume': return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
-    case 'retry': return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
-    case 'continue': return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
-    case 'schedule': {
-      const label = row.text ? t('Scheduled task: {text}', { text: row.text }) : t('Routine started')
-      const body = typeof row.fullText === 'string' ? row.fullText.trim() : ''
-      if (body === '') return h('div', { className: 'bt-event' }, label)
-      return h('details', { className: 'dsb-trigger-row dsb-schedule-trigger', 'data-turn-trigger': 'schedule' },
-        h('summary', { className: 'dsb-trigger-head' },
-          h('span', { className: 'dsb-trigger-title' }, label),
-          Number.isFinite(row.time) ? h('span', { className: 'dsb-trigger-time', title: clockLabel(row.time) }, messageClock(row.time)) : null,
-          h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
-        h('div', { className: 'dsb-trigger-body' }, body))
-    }
-    case 'report': {
-      const room = roster.roomsById?.[row.roomId]
-      return h('div', { className: 'bt-event' },
-        h('span', null, t('Replies from')),
-        room ? h('button', { type: 'button', onClick: () => actions.openSession(room.id) }, h(RoomAvatar, { room, roster, size: 16 }), room.name) : h('span', null, t('a group chat')))
-    }
-    case 'request':
-    case 'reply':
-    case 'stopped':
-    case 'cancelled':
-    case 'note':
-    case 'ask_back':
-    case 'answer': {
-      const sender = roster.byId?.[row.botId] ?? { id: row.botId, name: row.name ?? t('a Bot'), color: 'gray' }
-      const prefix = {
-        stopped: t('Stopped by'),
-        cancelled: t('Cancelled by'),
-        note: t('Note from'),
-        ask_back: t('Question from'),
-        answer: t('Answer from'),
-        reply: t('Reply from'),
-      }[row.eventKind] ?? t('Message from')
-      return h('div', { className: 'bt-event' },
-        h('button', { type: 'button', className: 'bt-event-whole', title: sender.name, onClick: () => { if (selfId && sender.id) actions.openExchange(selfId, sender.id) } },
-          h('span', null, prefix), h(BotMark, { bot: sender, size: 16 }), h('span', { className: 'bt-event-name' }, sender.name)))
-    }
-    default: return null
-  }
-})
-
-function triggerTitle(row) {
-  switch (row.triggerKind) {
-    case 'continue': return t('Continued')
-    case 'goal': return t('Goal update')
-    case 'github': return t('GitHub event')
-    case 'webhook': return t('Webhook event')
-    case 'job': return t('Background job update')
-    case 'plugin': return t('Plugin trigger')
-    case 'team': return t('Team message')
-    case 'agent': return t('Agent message')
-    case 'subagent': {
-      switch (row.stopReason) {
-        case 'completed': return t('Subagent completed')
-        case 'aborted': return t('Subagent stopped')
-        case 'error': return t('Subagent failed')
-        case 'max-tokens': return t('Subagent reached output limit')
-        case 'refusal': return t('Subagent refused')
-        default: return t('Subagent finished')
-      }
-    }
-    default: return t('Triggered turn')
-  }
-}
-
-const TurnTriggerRow = memo(function TurnTriggerRow({ row }) {
-  const title = triggerTitle(row)
-  if (row.compact) {
-    return h('div', { className: 'dsb-trigger-compact', 'data-turn-trigger': row.triggerKind, role: 'status' }, title)
-  }
-  const body = typeof row.text === 'string' ? row.text.trim() : ''
-  const hasTime = Number.isFinite(row.time)
-  return h('details', { className: 'dsb-trigger-row', 'data-turn-trigger': row.triggerKind },
-    h('summary', { className: 'dsb-trigger-head' },
-      h('span', { className: 'dsb-trigger-title' }, title),
-      hasTime ? h('span', { className: 'dsb-trigger-time', title: clockLabel(row.time) }, messageClock(row.time)) : null,
-      h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
-    body !== '' ? h('div', { className: 'dsb-trigger-body' }, body) : null)
-})
-
-const ContextInjectionRow = memo(function ContextInjectionRow({ row }) {
-  const role = row.producer?.role === 'recall' ? 'recall' : 'inject'
-  const label = row.producer?.label || row.source?.kind || ''
-  const title = role === 'recall' ? t('Recalled context') : t('Injected context')
-  const body = typeof row.text === 'string' ? row.text.trim() : ''
-  return h('details', { className: 'dsb-ctx-row', 'data-context-role': role, 'data-context-source': label || undefined },
-    h('summary', { className: 'dsb-ctx-head' },
-      h('span', { className: 'dsb-ctx-lead', 'aria-hidden': true },
-        h('span', { className: 'dsb-ctx-ico' }, h(LayersIcon)),
-        h('span', { className: 'dsb-trigger-chev' }, h(ChevronRightIcon))),
-      h('span', { className: 'dsb-ctx-title' }, title),
-      label ? h('span', { className: 'dsb-ctx-sep', 'aria-hidden': true }) : null,
-      label ? h('span', { className: 'dsb-ctx-source' }, label) : null),
-    body !== '' ? h('div', { className: 'dsb-ctx-body' }, body) : null)
-})
-
-const TurnStatusRow = memo(function TurnStatusRow({ row }) {
-  if (row.statusKind === 'max-tokens') {
-    return h('div', { className: 'dsb-turn-status is-warn', 'data-turn-status': 'max-tokens', role: 'status' },
-      h('span', { className: 'dsb-turn-status-dot', 'aria-hidden': true }),
-      h('span', { className: 'dsb-turn-status-text' }, t('Output token limit reached — send "continue" to resume')))
-  }
-  if (row.statusKind === 'aborted') {
-    return h('div', { className: 'dsb-turn-status is-stopped', 'data-turn-status': 'aborted', role: 'status' },
-      h('span', { className: 'dsb-turn-status-dot', 'aria-hidden': true }),
-      h('span', { className: 'dsb-turn-status-text' }, t('Stopped')))
-  }
-  return null
-})
-
-function retrySeconds(ms) {
-  return Math.max(1, Math.ceil(Math.max(0, ms) / 1000))
-}
-
-function sanitizedRetryFailure(failure) {
-  if (!failure || typeof failure !== 'object') return typeof failure === 'string' ? failure : ''
-  if (failure.code === 'AUTH') return t('Authentication failed')
-  return failure.message || failure.code || ''
-}
-
-const ModelRetryRow = memo(function ModelRetryRow({ row }) {
-  const current = row.current ?? row.attempts?.[row.attempts.length - 1]
-  const delayMs = Number.isFinite(current?.delayMs) ? Math.max(0, current.delayMs) : 0
-  const active = current?.retryState === 'scheduled'
-  const deadline = useMemo(
-    () => (Number.isFinite(current?.nextAt) ? current.nextAt : Date.now() + delayMs),
-    [current?.nextAt, delayMs, current?.seq],
-  )
-  const [remainingSeconds, setRemainingSeconds] = useState(() => retrySeconds(deadline - Date.now()))
-
-  useEffect(() => {
-    setRemainingSeconds(retrySeconds(deadline - Date.now()))
-    if (!active) return undefined
-    const tickCountdown = () => {
-      const next = retrySeconds(deadline - Date.now())
-      setRemainingSeconds(prev => (prev === next ? prev : next))
-      return next
-    }
-    if (tickCountdown() <= 1) return undefined
-    const timer = setInterval(() => {
-      if (tickCountdown() <= 1) clearInterval(timer)
-    }, 250)
-    return () => clearInterval(timer)
-  }, [active, deadline])
-
-  if (!current) return null
-  const attempt = current.retry ?? 1
-  const maxLabel = current.mode === 'normal' && Number.isInteger(current.maxRetries) ? String(current.maxRetries) : '∞'
-  const seconds = active ? remainingSeconds : retrySeconds(delayMs)
-  const summaryText = active
-    ? t('Retrying ({attempt}/{max}) in {seconds}s…', { attempt, max: maxLabel, seconds })
-    : current.retryState === 'cancelled'
-      ? t('Retry cancelled ({attempt}/{max})', { attempt, max: maxLabel })
-      : t('Retried ({attempt}/{max}) after {seconds}s', { attempt, max: maxLabel, seconds })
-  const failureDetail = sanitizedRetryFailure(current.failure)
-
-  return h('details', {
-    className: 'dsb-retry-row',
-    'data-active': active ? '' : undefined,
-    'data-retry-state': current.retryState,
-  },
-  h('summary', { className: 'dsb-retry-summary' },
-    h('span', { className: 'dsb-retry-dot', 'aria-hidden': true }),
-    h('span', { className: 'dsb-retry-text', role: 'status' }, summaryText),
-    h('span', { className: 'dsb-trigger-chev', 'aria-hidden': true }, h(ChevronRightIcon))),
-  h('div', { className: 'dsb-retry-details' },
-    h('div', { className: 'dsb-retry-detail' },
-      h('span', { className: 'dsb-retry-label' }, t('Delay')),
-      h('span', null, `${Math.round(delayMs)} ms`)),
-    failureDetail ? h('div', { className: 'dsb-retry-detail' },
-      h('span', { className: 'dsb-retry-label' }, t('Reason')),
-      h('span', null, failureDetail)) : null))
 })
 
 function SpeakerHead({ bot, time }) {
@@ -1512,6 +1412,7 @@ const AssistantRow = memo(function AssistantRow({
           onOpenFile,
           onRevealFolder,
           fileMentions,
+          ...(typeof actions?.browserOpenUrl === 'function' && selfId ? { onOpenPreview: url => actions.browserOpenUrl(selfId, url) } : {}),
         }))),
       imageNodes),
       !inProcess && hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: !row.streaming }) : null,
@@ -1564,24 +1465,6 @@ const AssistantRow = memo(function AssistantRow({
         ? h('div', { className: 'bt-utime', title: clockLabel(row.time) }, messageClock(row.time))
         : null) : null)
 })
-
-const TurnErrorRow = memo(function TurnErrorRow({ row, bot, sessionId, useRoster, useTurnClock, actions }) {
-  if (typeof useRoster === 'function' && typeof useTurnClock === 'function') {
-    return h(FailureCell, {
-      node: { data: { ...row.error, turn: row.turn } },
-      sessionId,
-      useRoster,
-      useTurnClock,
-      actions,
-    })
-  }
-  const code = row.error?.code ?? ''
-  const text = failureText(code, { name: bot?.name ?? t('This Bot'), provider: t('The model service'), status: row.error?.status })
-  const title = isAuthLikeFailure(code, row.error?.status) ? code : (row.error?.message || code || undefined)
-  return h('div', { className: 'bt-fail', 'data-settled': '', role: 'status', title },
-    h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text)))
-})
-
 
 // Returns true if the tool call tree (root or any nested PTC sub-call) contains a
 // Bot-level tool rendered by DS Bot's `ToolCell`.
@@ -1697,100 +1580,6 @@ const SessionToolRow = memo(function SessionToolRow({
  * tool call cards via `tool.call.toolview` / DS Bot `ToolCell` / `GenericToolCard`,
  * compaction checkpoints, Bot/schedule events, and failed turns).
  */
-const COLLAPSED_DELIVERABLES = 4
-
-const OpenExternalDeliverableIcon = () => h('svg', {
-  width: 14, height: 14, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
-  strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
-}, h('path', { d: 'M11 4h5v5' }), h('path', { d: 'M16 4l-7 7' }), h('path', { d: 'M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 15V6.5A1.5 1.5 0 0 1 5.5 5H9' }))
-
-const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, cwd, onOpenFile, onRevealFolder, actions }) {
-  const files = Array.isArray(row.files) ? row.files : []
-  if (files.length === 0) return null
-
-  const openExternal = (filePath) => {
-    if (!sessionId || !filePath) return
-    void call('workspace-open', {
-      sessionId,
-      path: filePath,
-      action: 'open',
-      ...(cwd ? { expectedRoot: cwd } : {}),
-    }).catch(() => { actions?.notice?.(t('Could not open this file')) })
-  }
-
-  const revealInFolder = (filePath) => {
-    if (!filePath) return
-    if (sessionId) {
-      void call('workspace-open', {
-        sessionId,
-        path: filePath,
-        action: 'reveal',
-        ...(cwd ? { expectedRoot: cwd } : {}),
-      }).catch(() => {
-        if (typeof onRevealFolder === 'function') onRevealFolder(filePath)
-        else actions?.notice?.(t('Could not reveal this file'))
-      })
-      return
-    }
-    onRevealFolder?.(filePath)
-  }
-
-  const items = files.map((file, index) => {
-    const fileIndex = Number.isInteger(file.index) ? file.index : index
-    const name = String(file.path ?? '').split(/[\\/]/).filter(Boolean).at(-1) || file.path
-    const actionUrl = sessionId && Number.isInteger(row.seq)
-      ? `present://file?sessionId=${encodeURIComponent(sessionId)}&seq=${row.seq}&index=${fileIndex}`
-      : ''
-    return {
-      key: `${sessionId}:${row.seq}:${fileIndex}:${file.path}`,
-      name,
-      path: file.path,
-      description: file.description || '',
-      actionUrl,
-      image: Boolean(actionUrl && /\.(?:png|jpe?g|gif|webp)$/i.test(name)),
-    }
-  })
-
-  const rowActions = (item) => [
-    (sessionId || typeof onRevealFolder === 'function')
-      ? {
-          key: 'reveal',
-          dataAction: 'reveal',
-          label: t('Reveal in folder'),
-          icon: h(FolderIcon),
-          onClick: () => revealInFolder(item.path),
-        }
-      : null,
-    sessionId
-      ? {
-          key: 'open-external',
-          dataAction: 'open-external',
-          label: t('Open externally'),
-          icon: h(OpenExternalDeliverableIcon),
-          onClick: () => openExternal(item.path),
-        }
-      : null,
-    item.actionUrl
-      ? { key: 'save', render: () => h(SaveFileAction, { actionUrl: item.actionUrl }) }
-      : null,
-  ]
-
-  return h(DeepViewFileRows, {
-    files: items,
-    collapseAt: COLLAPSED_DELIVERABLES,
-    ariaLabel: t('Delivered files'),
-    onOpen: typeof onOpenFile === 'function' ? item => onOpenFile(item.path) : null,
-    actions: rowActions,
-    renderImage: (item, card) => h(DeliveredImage, {
-      key: item.key,
-      card,
-      actionUrl: item.actionUrl,
-      name: item.name,
-      description: item.description,
-    }),
-  })
-})
-
 function turnFactsSignature(facts) {
   if (!facts?.turns && !Array.isArray(facts?.userMessages)) return ''
   const parts = [`open:${facts.openTurn ?? ''}`]
@@ -1805,70 +1594,6 @@ function turnFactsSignature(facts) {
   }
   return parts.join('|')
 }
-
-function readCachedSessionChanges(key) {
-  if (!sessionChangesCache.has(key)) return undefined
-  const value = sessionChangesCache.get(key)
-  sessionChangesCache.delete(key)
-  sessionChangesCache.set(key, value)
-  return value
-}
-
-function writeCachedSessionChanges(key, value) {
-  if (sessionChangesCache.has(key)) sessionChangesCache.delete(key)
-  sessionChangesCache.set(key, value)
-  if (sessionChangesCache.size > SESSION_CHANGES_CACHE_MAX) {
-    const oldest = sessionChangesCache.keys().next().value
-    if (oldest !== undefined) sessionChangesCache.delete(oldest)
-  }
-}
-
-const SessionChangesRow = memo(function SessionChangesRow({ row, sessionId, actions }) {
-  const cacheKey = sessionId && Number.isInteger(row.seq) ? `${sessionId}:${row.seq}` : ''
-  const [changes, setChanges] = useState(() => (cacheKey ? (readCachedSessionChanges(cacheKey) ?? null) : null))
-  useEffect(() => {
-    if (!cacheKey) return undefined
-    const cached = readCachedSessionChanges(cacheKey)
-    if (cached !== undefined) {
-      setChanges(cached)
-      return undefined
-    }
-    let alive = true
-    let pending = sessionChangesInflight.get(cacheKey)
-    if (!pending) {
-      pending = Promise.resolve(call('workspace-changes', { sessionId, seq: row.seq }))
-        .then((res) => {
-          if (!Array.isArray(res?.files) || res.files.length === 0) return null
-          return {
-            sessionId,
-            seq: row.seq,
-            turn: res.turn,
-            total: res.total,
-            added: res.added,
-            deleted: res.deleted,
-            files: res.files.map((file, idx) => ({
-              index: Number.isInteger(file.index) ? file.index : idx,
-              path: file.display ?? file.path,
-              rawPath: file.path,
-              added: file.added,
-              deleted: file.deleted,
-              ...(file.binary === true ? { binary: true } : {}),
-              ...(file.oversized === true ? { oversized: true } : {}),
-            })),
-          }
-        })
-        .catch(() => null)
-        .finally(() => { sessionChangesInflight.delete(cacheKey) })
-      sessionChangesInflight.set(cacheKey, pending)
-    }
-    void pending.then((next) => {
-      if (next !== null) writeCachedSessionChanges(cacheKey, next)
-      if (alive && next !== null) setChanges(next)
-    })
-    return () => { alive = false }
-  }, [cacheKey, sessionId, row.seq])
-  return changes ? h(ChangesCard, { changes, actions }) : null
-})
 
 const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actions }) {
   if (typeof actions?.turnFacts !== 'function' || typeof actions?.watchTurns !== 'function') return null
@@ -1921,7 +1646,7 @@ function FastSlotFallback({ render }) {
 }
 
 function renderTranscriptRows({
-  rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, wrapVirtualRow = null, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
+  rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
   sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
   resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
   resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
@@ -1932,26 +1657,30 @@ function renderTranscriptRows({
 }) {
   const seenTurnSpeaker = new Set(initialSpeakers)
   let prevTime = initialPrevTime
+  let prevWasUser = initialPrevWasUser
   let usedStableEarlierKey = false
 
   return rows.flatMap((row) => {
-    const wrap = (children, outerKey = row.key) => wrapVirtualRow
+    const afterUser = prevWasUser
+    const wrap = (children, outerKey = row.key, isAfterUser = afterUser) => wrapVirtualRow
       ? [h('div', {
         key: outerKey,
         className: 'dsb-vrow',
         'data-bt-vrow': wrapVirtualRow === 'committed' ? row.key : undefined,
-        'data-vkind': row.kind === 'user' ? 'u' : undefined,
+        'data-vkind': row.kind === 'user' ? 'u' : (row.kind === 'part-start' ? 'earlier' : undefined),
+        'data-after-u': isAfterUser ? '' : undefined,
       }, ...children)]
       : children
 
     if (row.kind === 'part-start') {
       prevTime = undefined
+      prevWasUser = false
       const earlierKey = !usedStableEarlierKey
         ? (usedStableEarlierKey = true, `earlier-parts:${bot?.id ?? sessionId}`)
         : row.key
       return wrap([canLoadEarlierParts
         ? h(EarlierParts, { key: earlierKey, ...earlierPartsProps })
-        : h(PartLine, { key: row.key, time: row.time })], canLoadEarlierParts ? earlierKey : row.key)
+        : h(PartLine, { key: row.key, time: row.time })], canLoadEarlierParts ? earlierKey : row.key, false)
     }
 
     // A Bot condenses its conversation quietly; compaction checkpoints & system context injections belong to Classic mode.
@@ -1982,6 +1711,7 @@ function renderTranscriptRows({
 
     const pause = !classic && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
     if (!silentTool && Number.isFinite(row.time)) prevTime = row.time
+    if (!silentTool) prevWasUser = row.kind === 'user'
 
     const renderDefault = () => {
       switch (row.kind) {
@@ -2125,9 +1855,10 @@ function splitClassicTrailingOpenTurn(committed, live) {
 function scanRowMeta(rows, end, classic, showThinking) {
   const speakers = new Set()
   let prevTime
+  let prevWasUser = false
   for (let i = 0; i < end; i += 1) {
     const row = rows[i]
-    if (row.kind === 'part-start') { prevTime = undefined; continue }
+    if (row.kind === 'part-start') { prevTime = undefined; prevWasUser = false; continue }
     if ((row.kind === 'compaction' || row.kind === 'context') && !classic) continue
     let silent = false
     if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) {
@@ -2139,8 +1870,9 @@ function scanRowMeta(rows, end, classic, showThinking) {
       speakers.add(row.turn ?? row.key)
     }
     if (!silent && Number.isFinite(row.time)) prevTime = row.time
+    if (!silent) prevWasUser = row.kind === 'user'
   }
-  return { speakers, prevTime }
+  return { speakers, prevTime, prevWasUser }
 }
 
 const TAIL_MOUNT_SIZE = 16
@@ -2149,6 +1881,7 @@ const TAIL_MOUNT_THRESHOLD = 24
 const VIRTUAL_THRESHOLD = 48
 const VIRTUAL_OVERSCAN_PX = 1600
 const VIRTUAL_MIN_ROWS = 20
+const VIRTUAL_ROW_GAP_PX = 6
 
 function estimateCommittedRowHeight(row, { classic, showThinking }) {
   if (!row) return 0
@@ -2207,18 +1940,39 @@ function sameMentionBotList(a, b) {
   return true
 }
 
-function captureViewportAnchor(scroller, flow) {
+export function captureViewportAnchor(scroller, flow) {
   if (!scroller || !flow) return null
-  const scrollerTop = scroller.getBoundingClientRect().top
+  const scrollerRect = scroller.getBoundingClientRect()
+  const scrollerTop = scrollerRect.top
+  const scrollerBottom = scrollerRect.bottom
   const scrollTop = scroller.scrollTop
   for (let child = flow.firstElementChild; child; child = child.nextElementSibling) {
     if (!child.hasAttribute('data-bt-vrow')) continue
     const rect = child.getBoundingClientRect()
-    if (rect.height > 0 && rect.bottom > scrollerTop) {
-      return { el: child, docTop: scrollTop + (rect.top - scrollerTop) }
+    if (rect.height > 0 && rect.bottom > scrollerTop && rect.top < scrollerBottom) {
+      const viewportTop = rect.top - scrollerTop
+      return { el: child, docTop: scrollTop + viewportTop, viewportTop, scrollTop }
     }
   }
   return null
+}
+
+// Computes the remaining scrollTop adjustment needed to hold `anchor` visually steady.
+// Combining `docDrift` (invariant under pure user scrolling) with `visualDrift` (zero when
+// native Scroll Anchoring, `EarlierParts`, or browser clamping already shifted `scrollTop`)
+// guarantees zero double-compensation and zero interference with manual scrolling.
+export function computeAnchorDrift(anchor, scroller) {
+  if (!anchor?.el?.isConnected || !scroller) return 0
+  const scrollerTop = scroller.getBoundingClientRect().top
+  const curViewportTop = anchor.el.getBoundingClientRect().top - scrollerTop
+  const docDrift = (scroller.scrollTop + curViewportTop) - anchor.docTop
+  if (Math.abs(docDrift) <= 0.5) return 0
+  if (Number.isFinite(anchor.viewportTop)) {
+    const visualDrift = curViewportTop - anchor.viewportTop
+    if (Math.abs(visualDrift) <= 0.5 || Math.sign(visualDrift) !== Math.sign(docDrift)) return 0
+    return Math.sign(docDrift) * Math.min(Math.abs(docDrift), Math.abs(visualDrift))
+  }
+  return docDrift
 }
 
 function isVisibleSessionRow(row, { classic, showThinking }) {
@@ -2239,7 +1993,7 @@ export function SessionTranscript({
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
   thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false,
   scrollerRef, following = true,
-  onDeferState, onTailHydrated, registry = defaultSlots,
+  onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots,
 }) {
   // The memoized rows read `t()` at render time, so the language travels as a prop:
   // a switch re-renders them in the new language, and a stream chunk never changes it.
@@ -2253,11 +2007,14 @@ export function SessionTranscript({
   // anchors scroll position to the first visible DOM element before/after window slides, and
   // keeps only rows near the viewport (plus generous overscan) mounted in the DOM.
   const measuredHeightsRef = useRef({ sessionId: null, map: new Map() })
+  const heightsDirtyRef = useRef(false)
+  const anchorRef = useRef(null)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
     measuredHeightsRef.current = { sessionId, map: new Map() }
+    heightsDirtyRef.current = false
+    anchorRef.current = null
   }
   const [heightTick, setHeightTick] = useState(0)
-  const anchorRef = useRef(null)
   const earlierPartsMountedRef = useRef(null)
   const [viewportMetrics, setViewportMetrics] = useState({ sessionId: null, scrollTop: 0, height: 0, flowTop: 0 })
   const activeMetrics = viewportMetrics.sessionId === sessionId
@@ -2271,6 +2028,10 @@ export function SessionTranscript({
     && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
 
   const measureFlowRowsRef = useRef(null)
+  const scheduleSyncRef = useRef(null)
+  const onProgrammaticScrollRef = useRef(onProgrammaticScroll)
+  onProgrammaticScrollRef.current = onProgrammaticScroll
+  const wasFollowingRef = useRef(following)
   const isLiveFollowingRef = useRef(false)
   isLiveFollowingRef.current = following && rowParts.live.length > 0
   useEffect(() => {
@@ -2282,23 +2043,45 @@ export function SessionTranscript({
     const sync = () => {
       rafId = 0
       const nextHeight = scroller.clientHeight || 0
-      const nextTop = following ? 0 : (scroller.scrollTop || 0)
+      const nextTop = scroller.scrollTop || 0
       const nextFlowTop = flow ? flow.offsetTop : 0
+      const bumpHeights = heightsDirtyRef.current
+      heightsDirtyRef.current = false
       if (!following) anchorRef.current = captureViewportAnchor(scroller, flow)
       setViewportMetrics((prev) => (
         prev.sessionId === sessionId
-          && Math.abs(prev.scrollTop - nextTop) < 80
+          && (following || Math.abs(prev.scrollTop - nextTop) < 80)
           && Math.abs(prev.height - nextHeight) < 16
           && Math.abs(prev.flowTop - nextFlowTop) < 16
           ? prev
           : { sessionId, scrollTop: nextTop, height: nextHeight, flowTop: nextFlowTop }
       ))
+      if (bumpHeights) setHeightTick(tick => tick + 1)
     }
     const schedule = () => {
       if (rafId !== 0) return
       rafId = requestAnimationFrame(sync)
     }
+    scheduleSyncRef.current = schedule
     const onFlowResize = () => {
+      // Preserve viewport position if an already-mounted row above the anchor changes height
+      // (e.g. async image load) while native Scroll Anchoring is off. Skip if the scroller
+      // already rejoined the tail (parent ResizeObserver runs before this effect).
+      const atTail = scroller.getAttribute('data-bt-following-tail') === 'true'
+        || Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 1
+      if (!following && !atTail && anchorRef.current?.el?.isConnected) {
+        const drift = computeAnchorDrift(anchorRef.current, scroller)
+        if (Math.abs(drift) > 0.5) {
+          const beforeTop = scroller.scrollTop
+          scroller.scrollTop = beforeTop + drift
+          const applied = scroller.scrollTop - beforeTop
+          if (applied !== 0) {
+            noteScrollTop(scroller)
+            onProgrammaticScrollRef.current?.(applied)
+          }
+          anchorRef.current = captureViewportAnchor(scroller, flow)
+        }
+      }
       // Avoid forcing layout reads on all mounted committed rows every time a live
       // streaming tail wraps a new line while pinned to the bottom.
       if (!isLiveFollowingRef.current) measureFlowRowsRef.current?.()
@@ -2313,6 +2096,7 @@ export function SessionTranscript({
       if (flow) ro.observe(flow)
     }
     return () => {
+      if (scheduleSyncRef.current === schedule) scheduleSyncRef.current = null
       scroller.removeEventListener('scroll', schedule)
       ro?.disconnect()
       if (rafId !== 0) cancelAnimationFrame(rafId)
@@ -2320,6 +2104,12 @@ export function SessionTranscript({
   }, [canVirtualize, scrollerRef, sessionId, following])
 
   const virtualActive = canVirtualize && activeMetrics.height > 0
+  useLayoutEffect(() => {
+    const scroller = scrollerRef?.current
+    if (!scroller || !virtualActive) return undefined
+    scroller.setAttribute('data-bt-virtual', '')
+    return () => { scroller.removeAttribute('data-bt-virtual') }
+  }, [scrollerRef, virtualActive])
   const showThinkForVirtual = thinkingShown(roster?.prefs)
   const virtualLayout = useMemo(() => {
     if (!virtualActive) return null
@@ -2344,7 +2134,12 @@ export function SessionTranscript({
       start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, targetTop)))
       end = n
     } else {
-      const relScroll = Math.max(0, activeMetrics.scrollTop - activeMetrics.flowTop)
+      // On the first render after breaking follow (`true -> false`), `useEffect` has not yet
+      // flushed `viewportMetrics.scrollTop`; read the live scroller offset so we never flash top-of-log.
+      const effectiveTop = wasFollowingRef.current
+        ? (scrollerRef?.current?.scrollTop ?? Math.max(0, acc - vh))
+        : activeMetrics.scrollTop
+      const relScroll = Math.max(0, effectiveTop - activeMetrics.flowTop)
       const top = Math.max(0, relScroll - VIRTUAL_OVERSCAN_PX)
       const bottom = relScroll + vh + VIRTUAL_OVERSCAN_PX
       start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, top) - 1))
@@ -2370,7 +2165,6 @@ export function SessionTranscript({
     && mountedCount < totalCommitted
     && typeof requestAnimationFrame === 'function'
     && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
-  const heightBumpRafRef = useRef(0)
   const prevTopRef = useRef({ sessionId: null, start: 0, topPx: 0 })
   const measureMountedSlice = useCallback(() => {
     if (!virtualActive) return
@@ -2382,28 +2176,21 @@ export function SessionTranscript({
       const key = el.getAttribute('data-bt-vrow')
       if (!key) continue
       const hPx = el.getBoundingClientRect().height
-      const nextH = hPx > 0 ? hPx + 6 : 0
+      const nextH = hPx > 0 ? hPx + VIRTUAL_ROW_GAP_PX : 0
       const prevH = map.get(key)
       if (prevH === undefined || Math.abs(prevH - nextH) > 2) {
         map.set(key, nextH)
         changed = true
       }
     }
-    if (changed && heightBumpRafRef.current === 0 && typeof requestAnimationFrame === 'function') {
-      heightBumpRafRef.current = requestAnimationFrame(() => {
-        heightBumpRafRef.current = 0
-        setHeightTick(tick => tick + 1)
-      })
+    if (changed) {
+      heightsDirtyRef.current = true
+      scheduleSyncRef.current?.()
     }
   }, [virtualActive, scrollerRef])
   measureFlowRowsRef.current = measureMountedSlice
-  useEffect(() => () => {
-    if (heightBumpRafRef.current !== 0 && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(heightBumpRafRef.current)
-      heightBumpRafRef.current = 0
-    }
-  }, [])
   useLayoutEffect(() => {
+    wasFollowingRef.current = following
     if (virtualActive) {
       const scroller = scrollerRef?.current
       const flow = scroller?.querySelector?.('[data-bt-flow]')
@@ -2411,9 +2198,16 @@ export function SessionTranscript({
       const topChanged = prevTop.sessionId === sessionId
         && (prevTop.start !== virtualLayout.start || Math.abs(prevTop.topPx - virtualLayout.topPx) > 0.5)
       if (!following && topChanged && scroller && anchorRef.current?.el?.isConnected) {
-        const nextDocTop = scroller.scrollTop + (anchorRef.current.el.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
-        const drift = nextDocTop - anchorRef.current.docTop
-        if (Math.abs(drift) > 0.5) scroller.scrollTop += drift
+        const drift = computeAnchorDrift(anchorRef.current, scroller)
+        if (Math.abs(drift) > 0.5) {
+          const beforeTop = scroller.scrollTop
+          scroller.scrollTop = beforeTop + drift
+          const applied = scroller.scrollTop - beforeTop
+          if (applied !== 0) {
+            noteScrollTop(scroller)
+            onProgrammaticScrollRef.current?.(applied)
+          }
+        }
       }
       prevTopRef.current = { sessionId, start: virtualLayout.start, topPx: virtualLayout.topPx }
       measureMountedSlice()
@@ -2457,19 +2251,20 @@ export function SessionTranscript({
       if (idleId !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleId)
     }
   }, [deferHead, hydrated, rawMountedCount, sessionId, mountedCount, totalCommitted])
-  const { visibleCommitted, sliceSpeakers, slicePrevTime } = useMemo(() => {
+  const { visibleCommitted, sliceSpeakers, slicePrevTime, slicePrevWasUser } = useMemo(() => {
     const start = virtualActive
       ? virtualLayout.start
       : (deferHead ? Math.max(0, rowParts.committed.length - mountedCount) : 0)
     const end = virtualActive ? virtualLayout.end : rowParts.committed.length
     if (start === 0 && end === rowParts.committed.length) {
-      return { visibleCommitted: rowParts.committed, sliceSpeakers: EMPTY_SPEAKERS, slicePrevTime: undefined }
+      return { visibleCommitted: rowParts.committed, sliceSpeakers: EMPTY_SPEAKERS, slicePrevTime: undefined, slicePrevWasUser: false }
     }
-    const { speakers, prevTime } = scanRowMeta(rowParts.committed, start, classic, thinkingShown(roster?.prefs))
+    const { speakers, prevTime, prevWasUser } = scanRowMeta(rowParts.committed, start, classic, thinkingShown(roster?.prefs))
     return {
       visibleCommitted: rowParts.committed.slice(start, end),
       sliceSpeakers: speakers,
       slicePrevTime: prevTime,
+      slicePrevWasUser: prevWasUser,
     }
   }, [virtualActive, virtualLayout?.start, virtualLayout?.end, deferHead, rowParts.committed, mountedCount, roster?.prefs, classic])
   const subagentProjection = log?.projections?.values?.subagentCatalog
@@ -2484,7 +2279,7 @@ export function SessionTranscript({
     (attachmentId, options) => loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: options?.preview ?? true }),
     [sessionId, parent, mode, ancestors],
   )
-  const turnFacts = useMemo(() => extractTurnFacts(log?.events, { roster, sessionId }), [log?.events, roster, sessionId])
+  const turnFacts = useMemo(() => extractTurnFacts(log?.events, { roster, sessionId, classic }), [log?.events, roster, sessionId, classic])
   const turnSig = useMemo(() => turnFactsSignature(turnFacts), [turnFacts])
   const turnFactsRef = useRef(turnFacts)
   turnFactsRef.current = turnFacts
@@ -2672,7 +2467,7 @@ export function SessionTranscript({
   if (typeof onDeferState === 'function') {
     onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount, visibleRowCount, showTopEarlierParts || hasPartStart)
   }
-  const { speakers: committedSpeakers, prevTime: committedLastTime } = useMemo(
+  const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
     () => scanRowMeta(rowParts.committed, rowParts.committed.length, classic, showThinking),
     [rowParts.committed, classic, showThinking],
   )
@@ -2802,8 +2597,9 @@ export function SessionTranscript({
     rows: committedTargetRows,
     initialSpeakers: sliceSpeakers,
     initialPrevTime: slicePrevTime,
+    initialPrevWasUser: slicePrevWasUser,
     wrapVirtualRow: virtualActive ? 'committed' : null,
-  }), [baseRowProps, virtualActive, committedTargetRows, sliceSpeakers, slicePrevTime])
+  }), [baseRowProps, virtualActive, committedTargetRows, sliceSpeakers, slicePrevTime, slicePrevWasUser])
   const liveElements = classic
     ? (classicSplit.trailing.length === 0 && rowParts.live.length === 0
       ? []
@@ -2818,22 +2614,29 @@ export function SessionTranscript({
         ...rowProps,
         rows: rowParts.live,
         initialSpeakers: committedSpeakers,
+        initialPrevWasUser: committedLastWasUser,
         wrapVirtualRow: virtualActive ? 'live' : null,
       }))
-  const topSpacer = virtualActive && virtualLayout.start > 0 && virtualLayout.topPx > 0
+  const topSpacerPx = virtualActive && virtualLayout.start > 0
+    ? Math.max(0, Math.round(virtualLayout.topPx) - VIRTUAL_ROW_GAP_PX)
+    : 0
+  const topSpacer = topSpacerPx > 0
     ? [h('div', {
       key: '__vtop',
       className: 'dsb-vspacer',
       'aria-hidden': true,
-      style: { height: `${Math.round(virtualLayout.topPx)}px`, flexShrink: 0, overflowAnchor: 'none' },
+      style: { height: `${topSpacerPx}px`, flexShrink: 0, overflowAnchor: 'none' },
     })]
     : []
-  const bottomSpacer = virtualActive && virtualLayout.end < totalCommitted && virtualLayout.bottomPx > 0
+  const bottomSpacerPx = virtualActive && virtualLayout.end < totalCommitted
+    ? Math.max(0, Math.round(virtualLayout.bottomPx) - VIRTUAL_ROW_GAP_PX)
+    : 0
+  const bottomSpacer = bottomSpacerPx > 0
     ? [h('div', {
       key: '__vbot',
       className: 'dsb-vspacer',
       'aria-hidden': true,
-      style: { height: `${Math.round(virtualLayout.bottomPx)}px`, flexShrink: 0, overflowAnchor: 'none' },
+      style: { height: `${bottomSpacerPx}px`, flexShrink: 0, overflowAnchor: 'none' },
     })]
     : []
   // Memoized independently of `rowParts.live` and `thinkingAt` so streaming chunks never

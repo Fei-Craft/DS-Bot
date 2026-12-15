@@ -33,6 +33,7 @@ import {
   signedInFor,
   splitProfileRoute,
   supportsProfiles,
+  supportsSecretEnv,
   validateCustom,
   validateProfile,
   validateProfileDirUnique,
@@ -44,11 +45,9 @@ import { QuotaProbes, parseClaudeRateLimitEvent, parseCodexRateLimits, unsupport
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
 const VERSION_FAIL_TTL_MS = 30_000
-// DSH's harness-level schedule and plugin-management tools the loopback MCP may carry;
-// DS Bot's own guards (this_session target, no background-task scheduling/plugin edits,
-// and human-only plugin approval + kill-list/slot sync) still apply when bridged calls execute.
+// Bridged DSH tools still execute in the calling Session under its normal guards.
 const BRIDGED_SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']
-const BRIDGED_HARNESS_TOOLS = [...BRIDGED_SCHEDULE_TOOLS, 'plugin_manager']
+const BRIDGED_HARNESS_TOOLS = [...BRIDGED_SCHEDULE_TOOLS, 'plugin_manager', 'present']
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
 const ACCOUNT_CHANNEL_ROUTES = Object.freeze({
@@ -497,6 +496,7 @@ export function install(rt, {
     },
     prepareSecretEnvForSession: (sessionId, signal) => rt.prepareSecretEnvForSession?.(sessionId, signal),
     secretEnvForSession: sessionId => rt.secretEnvForSession?.(sessionId),
+    isGroupSession: sessionId => rt.isGroupSession?.(sessionId) === true,
     usedModels: route => usedRefs().map(ref => splitRef(ref)).filter(used => used?.provider === route).map(used => used.model),
     record: sessionId => store().sessions[sessionId],
     saveRecord: (sessionId, record) => {
@@ -716,6 +716,7 @@ export function install(rt, {
         allowForkHandoff: true,
         exclusiveWorkspace: false,
         cwdPerProcess: false,
+        supportsSecretEnv: true,
       }
     }
     const route = splitRef(ref)?.provider ?? null
@@ -737,6 +738,7 @@ export function install(rt, {
       // Kept false intentionally so multiple local CLI Bots can work concurrently in a shared folder.
       exclusiveWorkspace: false,
       cwdPerProcess: spec?.cwdPerProcess === true,
+      supportsSecretEnv: supportsSecretEnv(spec),
     }
   }
 
@@ -756,6 +758,14 @@ export function install(rt, {
     output,
     localAgentOnly: true,
     async execute(args, exec) {
+      if (exec.signal?.aborted) {
+        adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'deny')
+        return JSON.stringify({ decision: 'deny' })
+      }
+      if (rt.isFullAccessSession?.(exec.agent)) {
+        adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'allow')
+        return JSON.stringify({ decision: 'allow' })
+      }
       const approval = ctx.get?.('approval')
       if (approval === undefined || exec.agent?.session === undefined) return 'denied: approvals are not available here'
       const text = `${args.action}${args.detail ? `\n${args.detail}` : ''}`
@@ -770,7 +780,7 @@ export function install(rt, {
       const evidence = adapter.approvalEvidence(exec.agent.session.id, exec.callId)
         ?? (exec.rootCallId !== undefined ? adapter.approvalEvidence(exec.agent.session.id, exec.rootCallId) : undefined)
       const outcome = await (rt.requestActionApproval
-        ? rt.requestActionApproval(request, evidence)
+        ? rt.requestActionApproval(request, evidence, { allowFullAccess: true })
         : approval.request(request))
       // The adapter decides the CLI's option from this structured result;
       // only an explicit {"decision":"allow"} counts. Report it in-process too:
@@ -1030,10 +1040,12 @@ export function install(rt, {
       case 'local-agent-update': {
         const entry = store().custom.find(agent => agent.id === body.id)
         if (entry === undefined) throw new Error('Unknown agent')
-        const clean = validateCustom({ name: body.name ?? entry.name, command: body.command ?? entry.command, args: body.args ?? entry.args })
+        const nextSupportsSecretEnv = body.supportsSecretEnv === undefined ? entry.supportsSecretEnv : body.supportsSecretEnv
+        const clean = validateCustom({ name: body.name ?? entry.name, command: body.command ?? entry.command, args: body.args ?? entry.args, supportsSecretEnv: nextSupportsSecretEnv })
         const route = customRoute(entry.id)
         const launchChanged = clean.command !== entry.command || JSON.stringify(clean.args) !== JSON.stringify(entry.args)
         Object.assign(entry, clean)
+        if (clean.supportsSecretEnv !== false) delete entry.supportsSecretEnv
         adapter.dropModelCache(route)
         if (launchChanged) {
           dropPersistedWindows(route)

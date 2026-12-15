@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from './inks.js'
-import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, elapsedLabel, clockLabel, messageClock } from './text.js'
+import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, GoalIcon, MemoryIcon } from './icons.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
@@ -13,7 +13,7 @@ import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
-import { AnsweredReply, ClosedView, WidgetCell } from './widget-cell.js'
+import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
 import { ConnectorToolCell, MailToolCell } from './connectors.js'
 import { HandoffCall } from './handoff-card.js'
@@ -55,7 +55,7 @@ const useNullUi = () => null
 const EMPTY_PICKED = []
 const ASSISTANT_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs']
 const TRIGGER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs', 'closedCards']
-export const TOOL_ROSTER_FIELDS = ['bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
+export const TOOL_ROSTER_FIELDS = ['bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'resolvedViews', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
 
 const sameStringList = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => item === b[i]))
 const sameLegacyEntry = (a, b) => {
@@ -225,6 +225,9 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
       ? { path: target, sessionId, ...(selfId ? { botId: selfId } : {}) }
       : { ...target, sessionId: target?.sessionId ?? sessionId, ...(selfId && !target?.botId ? { botId: selfId } : {}) })
     : undefined), [actions, sessionId, selfId])
+  const openPreviewUrl = useMemo(() => (typeof actions?.browserOpenUrl === 'function' && selfId
+    ? url => actions.browserOpenUrl(selfId, url)
+    : undefined), [actions, selfId])
   const revealFolder = useMemo(() => (typeof actions?.revealFolder === 'function'
     ? target => actions.revealFolder(typeof target === 'string'
       ? { path: target, sessionId }
@@ -242,8 +245,9 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
       ...(selfId ? { botId: selfId } : {}),
       ...(openFile ? { onOpenFile: openFile } : {}),
       ...(revealFolder ? { onRevealFolder: revealFolder } : {}),
+      ...(openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}),
     })),
-    [linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder],
+    [linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl],
   )
   const row = useRef(null)
   // Touch has no hover: a tap on the bubble opens its tools, a tap elsewhere
@@ -1325,7 +1329,6 @@ const MemoRelayEvent = memo(RelayEvent, undefined, 'RelayEvent')
 // references across appends/prepends and allow `React.memo` to bail out on unchanged rows.
 const fallbackBotCache = new WeakMap()
 const wholeLoaderCache = new WeakMap()
-const viewArgsCache = new WeakMap()
 
 function stableFallbackBot(row, id, name, color) {
   let cached = fallbackBotCache.get(row)
@@ -1353,19 +1356,6 @@ function stableWhole(row, actions) {
       },
     }
     wholeLoaderCache.set(row, cached)
-  }
-  return cached.value
-}
-
-function stableViewArgs(row) {
-  let cached = viewArgsCache.get(row)
-  if (!cached || cached.title !== row.title || cached.view !== row.view) {
-    cached = {
-      title: row.title,
-      view: row.view,
-      value: { text: name => (name === 'title' ? row.title : undefined), value: name => (name === 'view' ? row.view : undefined) },
-    }
-    viewArgsCache.set(row, cached)
   }
   return cached.value
 }
@@ -1409,9 +1399,9 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     // A question or view card closed without an answer on it.
     case 'closed': return cardBoundary('closed', row.view === undefined
       ? h('div', { key, className: 'bt-q-inline' }, h(SettledQuestion, { question: row.question, closed: row.closed }))
-      : h(ClosedView, { key, title: row.title, view: row.view, closed: row.closed }))
+      : h(ClosedView, { key, title: row.title, view: row.view, closed: row.closed, sessionId: row.sessionId ?? sessionId }))
     // A display-only view replays from the blueprint the host kept on the call.
-    case 'view': return cardBoundary('view', h(WidgetCell, { key, sessionId, callId: row.callId, args: stableViewArgs(row), done: true, isError: false, roster, actions }))
+    case 'view': return cardBoundary('view', h(TranscriptView, { key, title: row.title, view: row.view, sessionId: row.sessionId ?? sessionId }))
     case 'bot': {
       const partSessionId = row.sessionId ?? sessionId
       const reactionId = hasUi
@@ -1780,6 +1770,11 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       })
     }
     if (source.kind === 'schedule') {
+      // An administrative [SCHEDULE CHANGE] sync is not a delivery of the task: the
+      // chat never renders it — not as "Routine started", not as raw framing. Genuine
+      // [SCHEDULE REMINDER] deliveries frame their prompts as JSON fields, so this
+      // first-line test can never swallow one (see text.js isScheduleChangeText).
+      if (isScheduleChangeText(contentText(data.content))) return null
       const prompts = reminderPrompts(contentText(data.content))
       return h('div', { className: 'bt-event' }, prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
     }
@@ -2223,6 +2218,9 @@ function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false
     return h('div', { className: 'bt-event' }, reply.text)
   }
   if (reply.kind === 'schedule') {
+    // Same noise rule as the turn trigger above: an administrative [SCHEDULE CHANGE]
+    // sync never draws an event line in the chat.
+    if (isScheduleChangeText(reply.text)) return null
     return h('div', { className: 'bt-event' }, reply.text ? t('Scheduled task: {text}', { text: reply.text.slice(0, 80) }) : t('Routine started'))
   }
   if (reply.kind === 'stopped') {
@@ -2406,7 +2404,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
 // The calls ToolCell draws. A PTC program (`run_code`) dispatches the real tools as
 // its sub-calls, so a call draws by its own name wherever it sits in the tree.
 const isComputerCall = name => name === 'cua' || name?.startsWith('cua_driver_native__') === true
-const DRAWN = new Set(['message_bot', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'group_relay', 'create_group', 'update_group', 'delete_group', 'post_to_group', 'ask_user', 'request_secret', 'request_connector', 'mail_send', 'ask_user_question', 'show_view', 'browser_handoff', 'computer_handoff', 'read_group_chat', 'bot_remember', 'bot_forget', 'remember', 'forget', 'open_canvas', 'open_reader', 'open_live_preview', 'wait_for_script'])
+const DRAWN = new Set(['message_bot', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'group_relay', 'create_group', 'update_group', 'delete_group', 'post_to_group', 'ask_user', 'request_secret', 'request_connector', 'mail_send', 'ask_user_question', 'show_view', 'browser_handoff', 'computer_handoff', 'read_group_chat', 'bot_remember', 'bot_forget', 'remember', 'forget', 'open_canvas', 'open_reader', 'wait_for_script'])
 // Calls whose card a dock above the composer carries when the call is not drawn.
 const CARDS = new Set(['ask_user', 'request_secret', 'request_connector', 'mail_send', 'show_view', 'browser_handoff', 'computer_handoff'])
 export const isBotTool = name => DRAWN.has(name) || isComputerCall(name)
@@ -2543,7 +2541,6 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       return h(MailToolCell, { sessionId, callId: call.callId, done, content: call.content, roster, actions, heldCards })
     case 'open_canvas':
     case 'open_reader':
-    case 'open_live_preview':
       return h(SideAppCard, { tool, done, isError: call.isError === true, content: call.content, arg, sessionId, actions })
     case 'browser_handoff':
       return h(HandoffCall, { sessionId, callId: call.callId, roster, actions, heldCards, hooks })

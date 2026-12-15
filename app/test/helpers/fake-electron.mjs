@@ -235,6 +235,7 @@ class FakeApp extends EventEmitter {
     // The app starts a tick later, so that a test has its say before the app begins.
     this.whenReady = () => new Promise((done) => { setImmediate(done) })
     this.requestSingleInstanceLock = () => true
+    this.releaseSingleInstanceLock = () => { state.lockReleased = (state.lockReleased ?? 0) + 1 }
     this.relaunch = (options) => { state.relaunches.push(options) }
     this.exit = (code) => { state.exits.push(code); this.emit('exit', code) }
     this.quit = () => {

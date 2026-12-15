@@ -11,7 +11,6 @@ import { within } from './folders.js'
 import { unquote } from './text.js'
 import { openSessions, retiredTaskSessionIds } from './threads.js'
 import { derivePrivacyLists } from './storage-manifest.js'
-import { chatMapFile } from './chat-map.js'
 
 const PRIVACY_LISTS = derivePrivacyLists()
 const joinManifestPath = (base, rel) => join(base, ...rel.split('/'))
@@ -4697,7 +4696,6 @@ export function install(rt) {
     join(rt.home, 'browser-profiles', bot.id),
     join(rt.home, 'browser-downloads', bot.id),
     join(rt.home, 'side', `${bot.id}.json`),
-    join(rt.home, 'chat-map', chatMapFile(bot.id)),
     join(rt.home, 'btw', bot.id),
     bot.archivePath,
   ].filter(Boolean).map(dir => spellings(dir, memo))).then(list => list.flat())
@@ -4949,11 +4947,13 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map() } = {}) {
+  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
-    const keys = await spellings(expanded, memo, base)
+    const keys = lexical
+      ? [fold(base === undefined ? resolve(expanded) : resolve(base, expanded))]
+      : await spellings(expanded, memo, base)
     for (const bot of bots) {
       if (bot.id === self) continue
       const needles = sessionsOf(bot).map(fold)
@@ -5362,7 +5362,12 @@ export function install(rt) {
   }
 
   // What a private Bot sends out is shown to the user first, as the user sees it.
-  async function approve(exec, { en, zh }, evidence = {}) {
+  // Cross-Bot and team-level sharing (`guardTeam`) always require explicit human approval
+  // even under Full access. Only single-session local execution (`guardFiles` local file
+  // writes / `run_code` outside the Bot's own folder fence) opts in via `allowFullAccess`.
+  async function approve(exec, { en, zh }, evidence = {}, { allowFullAccess = false } = {}) {
+    if (exec.signal?.aborted) throw new Error('The approval was cancelled, so it was not done.')
+    if (allowFullAccess && rt.isFullAccessSession?.(exec.agent)) return
     const approval = ctx.get?.('approval')
     if (approval === undefined || exec.agent?.session === undefined) throw new Error('A private Bot needs the user\'s approval for this, and there is no way to ask for it here, so it was not done.')
     const outcome = await (rt.requestActionApproval ?? (request => approval.request(request)))({
@@ -5375,7 +5380,7 @@ export function install(rt) {
       ...(exec.signal ? { signal: exec.signal } : {}),
     }, { kind: 'privacy', arguments: exec.arguments, ...evidence })
     if (outcome === 'allowed-once') return
-    throw new Error(outcome === 'rejected' ? 'The user did not allow it, so it was not done.'
+    throw new Error(outcome === 'rejected' ? 'The action was not allowed (either the user did not allow it or approval prompts are disabled in this session), so it was not done.'
       : outcome === 'cancelled' ? 'The approval was cancelled, so it was not done.'
         : 'The approval could not be answered, so it was not done.')
   }
@@ -5645,7 +5650,7 @@ export function install(rt) {
         const target = [...new Set([fold(absolute), fold(real), ...(walked ? [fold(walked)] : [])])]
         if (!target.every(key => own.some(root => within(key, root)))) {
           const effectiveReal = walked && walked !== real ? walked : real
-          await approve(exec, { en: `Let ${rt.botOf(self).name} change ${absolute}? It is outside its own folder.`, zh: `允许 ${rt.botOf(self).name} 修改 ${absolute} 吗？它在自己的文件夹之外。` }, { cwd: base, path: absolute, resolvedPath: effectiveReal })
+          await approve(exec, { en: `Let ${rt.botOf(self).name} change ${absolute}? It is outside its own folder.`, zh: `允许 ${rt.botOf(self).name} 修改 ${absolute} 吗？它在自己的文件夹之外。` }, { cwd: base, path: absolute, resolvedPath: effectiveReal }, { allowFullAccess: true })
           const currentBase = folder()
           const current = resolve(currentBase ?? '.', expanded)
           const currentWalked = (hasDotDotSegment(expanded) || hasDotDotSegment(currentBase)) ? walkRealPosixSync(expanded, currentBase) : undefined
@@ -5690,7 +5695,7 @@ export function install(rt) {
             path: outside[0].absolute,
             resolvedPath: outside[0].effectiveReal,
             ...(outside.length > 1 ? { paths: outside.map(item => item.absolute), resolvedPaths: outside.map(item => item.effectiveReal) } : {}),
-          })
+          }, { allowFullAccess: true })
           for (const item of outside) {
             const currentBase = folder()
             const current = resolve(currentBase ?? '.', item.path)
@@ -5805,7 +5810,7 @@ export function install(rt) {
             await approve(exec, {
               en: `Let ${botName} run code (${summary}) outside its own folder fence?`,
               zh: `允许 ${botName} 在自己的文件夹围栏之外运行代码（${summary}）吗？`,
-            }, { cwd: base, ...(policyMode === undefined ? {} : { sandboxMode: policyMode }) })
+            }, { cwd: base, ...(policyMode === undefined ? {} : { sandboxMode: policyMode }) }, { allowFullAccess: true })
           }
         }
         return

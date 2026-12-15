@@ -4,7 +4,14 @@ import { createElement as h, Suspense } from 'react'
 import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadMod = createChunkLoader(
-  () => import('../../../../ds-bot/src/client/deep-view-blueprint.js'),
+  async () => {
+    const [mod, impl] = await Promise.all([
+      import('../../../../ds-bot/src/client/deep-view-blueprint.js'),
+      import('./deep-view-fence-impl.js'),
+    ])
+    impl.ensureDeepViewWorkspaceImageReader()
+    return mod
+  },
   /\/deep-view-blueprint(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 

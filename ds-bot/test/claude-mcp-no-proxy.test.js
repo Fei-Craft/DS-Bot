@@ -178,19 +178,70 @@ process.stdin.on('data', (chunk) => {
   return path
 }
 
+// Waits until a spawned child's `close` event fires — the point where the OS
+// has reaped the process and released its working-directory handle. On Windows
+// the engines terminate children through an async `taskkill /T /F` spawn that
+// returns before the target tree actually exits, so any cleanup that skips
+// this wait can hit EPERM/EBUSY when removing the child's cwd under load. The
+// bounded fallback matches stopChildAndRemoveDir: it keeps cleanup moving when
+// a wedged child never closes, and it is cleared as soon as `close` lands so
+// no stray timer survives the test.
+async function waitForChildClose(child, timeoutMs = 2_000) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  await new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      child.off?.('close', finish)
+      child.off?.('error', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    child.once('close', finish)
+    child.once('error', finish)
+  })
+}
+
+async function stopChildAndRemoveDir(child, dir) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const closed = new Promise((resolve) => {
+      const timer = setTimeout(resolve, 2_000)
+      child.once('close', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+    try { child.kill() } catch {}
+    await closed
+  }
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+}
+
 async function openFixture(t, { env = {}, engineEnv, mcp, mcpReconnectTimeoutMs } = {}) {
   isolateProxyEnv(t)
   const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-mcp-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let engine
+  // ClaudeEngine.close() only fires the asynchronous termination and returns:
+  // on Windows taskkill /T /F has not even reaped the fixture child yet, so the
+  // temp dir (the child's cwd) still carries an open directory handle when this
+  // hook runs. The child is captured at open() time — session.kill() clears
+  // session.child synchronously, so tests that kill early would otherwise leave
+  // this hook with nothing to wait on — and `close` is awaited before rmSync.
+  let fixtureChild
+  t.after(async () => {
+    const closing = waitForChildClose(fixtureChild)
+    await engine?.close()
+    await closing
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
   const fixture = writeFixture(dir)
   const log = join(dir, 'fixture.log')
-  const engine = new ClaudeEngine('local-claude-code', {
+  engine = new ClaudeEngine('local-claude-code', {
     name: 'Claude Code', kind: 'claude', command: process.execPath,
     args: [fixture],
     env: { ...engineEnv, FIXTURE_LOG: log, ...env },
   }, { findExecutable: path => path, ...(mcpReconnectTimeoutMs === undefined ? {} : { mcpReconnectTimeoutMs }) })
-  t.after(() => engine.close())
   const session = await engine.open('s-mcp', { cwd: dir, mcp })
+  fixtureChild = session.child
   return { engine, session, log, dir }
 }
 
@@ -469,12 +520,13 @@ test('claude --mcp-config stays HTTP and the loopback server answers the configu
 test('control: without loopback NO_PROXY the child process routes even 127.0.0.1 through the proxy', async (t) => {
   isolateProxyEnv(t)
   const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-mcp-control-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let child
+  t.after(() => stopChildAndRemoveDir(child, dir))
   const fixture = writeFixture(dir)
   const log = join(dir, 'fixture.log')
   const proxy = await startRejectingProxy(t)
   const mcp = await openLoopbackMcp(t)
-  const child = spawn(process.execPath, [fixture], {
+  child = spawn(process.execPath, [fixture], {
     env: {
       ...process.env,
       HTTP_PROXY: proxy.url,
@@ -485,7 +537,6 @@ test('control: without loopback NO_PROXY the child process routes even 127.0.0.1
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  t.after(() => child.kill())
   // The fixture performs its proxy-aware MCP check after the first user
   // message, exactly as in the engine-driven tests.
   child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }) + '\n')
@@ -667,7 +718,8 @@ test('system/init MCP handling stays silent when no MCP server was ever configur
 test('a non-loopback target still routes through the proxy when NO_PROXY carries only narrow exemptions', async (t) => {
   isolateProxyEnv(t)
   const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-mcp-narrow-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let child
+  t.after(() => stopChildAndRemoveDir(child, dir))
   const fixture = writeFixture(dir)
   const log = join(dir, 'fixture.log')
   const proxy = await startRejectingProxy(t)
@@ -676,7 +728,7 @@ test('a non-loopback target still routes through the proxy when NO_PROXY carries
   // probe can only even reach the network THROUGH the proxy: a 502 (or the
   // proxy refusing its CONNECT) proves non-exempt traffic is still proxied,
   // while the loopback MCP check in the same child bypasses the same proxy.
-  const child = spawn(process.execPath, [fixture], {
+  child = spawn(process.execPath, [fixture], {
     env: {
       ...process.env,
       HTTP_PROXY: proxy.url,
@@ -689,7 +741,6 @@ test('a non-loopback target still routes through the proxy when NO_PROXY carries
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  t.after(() => child.kill())
   child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }) + '\n')
   const entry = await waitForEntry(log, item => item.marker === 'non_loopback_check')
   assert.ok(entry, 'the child probed the non-exempt host')
@@ -781,4 +832,84 @@ test('a child exiting mid-reconnect clears the pending wait and timer without a 
   assert.equal(session.mcpReconnectTimer, undefined, 'killing the child clears the deadline timer')
   // And no late verdict or warning can appear for a dead child.
   assert.equal(await nextEvent(session, 150), undefined, 'no events follow the kill')
+})
+
+test('waitForChildClose does not resolve before a slowly exiting child closes (cleanup ordering regression)', async (t) => {
+  // Regression pin for the Windows cleanup race: an engine kill is asynchronous
+  // there (taskkill /T /F), so cleanup that proceeds on engine.close() alone can
+  // rmSync the child's cwd while the process is still alive. The child occupies
+  // the directory as its cwd and exits on its own clock: it only starts its
+  // ~250ms exit timer AFTER stdin delivers 'exit\n' (or closes), so the parent
+  // controls the timing deterministically on every platform — no signals are
+  // involved, because child.kill() on Windows is an immediate TerminateProcess
+  // that never runs a JS handler and would end the test in ~3ms regardless of
+  // what waitForChildClose does. waitForChildClose can therefore only satisfy
+  // the ordering assertions if it truly waits for the close event.
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-mcp-cleanup-'))
+  // node:test runs t.after hooks in FIFO registration order, so splitting
+  // cleanup into an early rmSync hook plus a later close hook would remove
+  // the child's cwd BEFORE the process is reaped — the exact EPERM race this
+  // test exists to prevent. One single hook with try/finally is the only
+  // correct shape: wait for close first, remove the directory last.
+  t.after(async () => {
+    try {
+      const closing = waitForChildClose(child)
+      try { child.kill() } catch {}
+      await closing
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    }
+  })
+  const script = join(dir, 'slow-exit.mjs')
+  const readyFile = join(dir, 'slow-exit.ready')
+  writeFileSync(script, `
+    import { writeFileSync } from 'node:fs'
+    const exitAt = Number(process.env.SLOW_EXIT_MS ?? '250')
+    let started = false
+    const startTimer = () => {
+      if (started) return
+      started = true
+      setTimeout(() => process.exit(0), exitAt)
+    }
+    process.stdin.on('data', (chunk) => { if (String(chunk).includes('exit')) startTimer() })
+    process.stdin.on('end', startTimer)
+    process.stdin.resume()
+    // Keep the process alive indefinitely until the timer fires.
+    setTimeout(() => {}, 30_000)
+    // Handshake: the parent must not write 'exit\\n' before the listeners above
+    // are installed, or the cue would be lost and the child would run out its
+    // 30s lifetime instead of the scripted ~250ms.
+    writeFileSync(process.env.SLOW_EXIT_READY_FILE, 'ready')
+  `)
+  const child = spawn(process.execPath, [script], {
+    cwd: dir,
+    env: { ...process.env, SLOW_EXIT_MS: '250', SLOW_EXIT_READY_FILE: readyFile },
+    stdio: ['pipe', 'ignore', 'ignore'],
+  })
+
+  // Wait for the child's stdin listeners to be installed before signalling.
+  // Bounded so a failing child cannot hang the test.
+  const readyDeadline = Date.now() + 5_000
+  let ready = false
+  while (Date.now() < readyDeadline) {
+    try {
+      if (readFileSync(readyFile, 'utf8') === 'ready') { ready = true; break }
+    } catch {}
+    if (child.exitCode !== null || child.signalCode !== null) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(ready, 'the slow-exit child never signalled readiness — fixture broken, not the cleanup ordering')
+
+  const started = Date.now()
+  const waiting = waitForChildClose(child)
+  child.stdin.end('exit\n')
+  await waiting
+  const elapsed = Date.now() - started
+  assert.equal(child.exitCode, 0, `the child must exit cleanly on its own clock (exitCode ${child.exitCode}, signal ${child.signalCode})`)
+  assert.ok(
+    elapsed >= 100,
+    `waitForChildClose resolved after ${elapsed}ms although the child only exits at ~250ms — it did not wait for close`,
+  )
+  // The dir the child occupied as its cwd is removable once close landed, with no EPERM.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })

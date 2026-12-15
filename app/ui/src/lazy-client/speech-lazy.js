@@ -1,27 +1,42 @@
-// Desktop-only lazy wrapper for speech.js (~5.6 KB): loads microphone capture and WAV
-// encoding only when the user invokes voice dictation or speech preparation.
+// Desktop-only lazy wrapper for speech.js: defers loading WAV encoding and audio-capture
+// helpers until dictation or voice preparation is actually invoked.
 import { createChunkLoader } from '../retryable-lazy.js'
 
-const loadChunk = createChunkLoader(
+const baseLoadSpeech = createChunkLoader(
   () => import('../../../../ds-bot/src/client/speech.js'),
   /\/speech(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
-let cachedPromise = null
+let loadedMod = null
+let inFlight = null
 let attempt = 0
 
-function loadSpeech() {
-  if (cachedPromise) return cachedPromise
+const loadSpeech = () => {
+  if (loadedMod !== null) return Promise.resolve(loadedMod)
+  if (inFlight !== null) return inFlight
   const currentAttempt = attempt
-  cachedPromise = loadChunk(currentAttempt).catch((error) => {
-    attempt = currentAttempt + 1
-    cachedPromise = null
-    throw error
-  })
-  return cachedPromise
+  inFlight = baseLoadSpeech(currentAttempt).then(
+    (mod) => {
+      loadedMod = mod
+      inFlight = null
+      return mod
+    },
+    (err) => {
+      inFlight = null
+      attempt = currentAttempt + 1
+      throw err
+    },
+  )
+  return inFlight
 }
 
-export const requestPreparation = (...args) => loadSpeech().then(m => m.requestPreparation(...args))
-export const openCapture = (...args) => loadSpeech().then(m => m.openCapture(...args))
-export const speechCatalog = (...args) => loadSpeech().then(m => m.speechCatalog(...args))
-export const transcribeWave = (...args) => loadSpeech().then(m => m.transcribeWave(...args))
+export const speechCatalog = async (...args) => (await loadSpeech()).speechCatalog(...args)
+export const requestPreparation = async (...args) => {
+  try {
+    return await (await loadSpeech()).requestPreparation(...args)
+  } catch {
+    return false
+  }
+}
+export const openCapture = async (...args) => (await loadSpeech()).openCapture(...args)
+export const transcribeWave = async (...args) => (await loadSpeech()).transcribeWave(...args)
