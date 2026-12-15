@@ -213,6 +213,61 @@ function isOfficialRegistrySource(bundle) {
 // `@deepseek-ai/dsh-subagent-claude-code`) are marked `official: true` by DSH's own
 // plugin manager even when installed into the profile (`availability: 'profile'`),
 // provided their installed source is not overridden by a custom/local/alias spec.
+// Public npm registries trusted for official first-party DSH packages (matching
+// `@deepseek-ai/dsh-plugin-manager`'s `OFFICIAL_NPM_REGISTRY` and `NPMMIRROR_REGISTRY`).
+const TRUSTED_OFFICIAL_REGISTRIES = new Set([
+  'https://registry.npmjs.org/',
+  'https://registry.npmmirror.com/',
+])
+
+function isTrustedOfficialRegistryUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return false
+  try {
+    const parsed = new URL(url.trim())
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) return false
+    const normalized = parsed.pathname.endsWith('/') ? parsed.href : `${parsed.href}/`
+    return TRUSTED_OFFICIAL_REGISTRIES.has(normalized)
+  } catch {
+    return false
+  }
+}
+
+async function installedFromUntrustedRegistry(requestedRegistry, installResult, pm) {
+  const requested = typeof requestedRegistry === 'string' && requestedRegistry.trim() !== ''
+    ? requestedRegistry.trim()
+    : null
+  const attempted = Array.isArray(installResult?.registries) && installResult.registries.length > 0
+    ? installResult.registries
+    : null
+  if (attempted) {
+    const winner = attempted[attempted.length - 1]
+    if (typeof winner === 'string') return !isTrustedOfficialRegistryUrl(winner)
+    if (winner === null) {
+      if (typeof pm?.registries === 'function') {
+        try {
+          const info = await pm.registries()
+          return !isTrustedOfficialRegistryUrl(info?.resolved)
+        } catch {
+          return true
+        }
+      }
+      return true
+    }
+  }
+  if (requested !== null) return !isTrustedOfficialRegistryUrl(requested)
+  if (typeof pm?.registries === 'function') {
+    try {
+      const info = await pm.registries()
+      const effective = info?.registry ?? info?.resolved ?? null
+      if (effective !== null) return !isTrustedOfficialRegistryUrl(effective)
+      if (info?.registry === null && info?.resolved === null) return true
+    } catch {
+      return true
+    }
+  }
+  return false
+}
+
 function isOfficialDshBundle(bundle) {
   return Boolean(bundle && bundle.official === true && isOfficialRegistrySource(bundle))
 }
@@ -2110,6 +2165,14 @@ function oversizedConsentMessage(hashError) {
   // bundles and independent user-installed DSH plugins (even those that appear in the
   // catalog, retired slot list, or register native providers) untouched so DS Bot never
   // disables them or fights the host for `package.json.lock`.
+  function resolvedPackageForEntry(entry) {
+    if (!entry) return null
+    return resolveDshBundleForEntry(entry)?.name
+      ?? entry.install?.packageName
+      ?? entry.packageName
+      ?? null
+  }
+
   function isDsBotManagedBundle(bundle, catalogEntries = peekCatalog().entries) {
     if (!bundle?.name) return false
     if (isSystemBundle(bundle, catalogEntries)) return false
@@ -2118,8 +2181,8 @@ function oversizedConsentMessage(hashError) {
     const pkg = bundle.name
     const store = pluginStore()
     if (own(store.managedBundles, pkg) === true) return true
-    if (Object.values(store.custom).some(entry => bundleMatchesCatalog(pkg, entry))) return true
-    if (Object.values(store.snapshots).some(entry => bundleMatchesCatalog(pkg, entry))) return true
+    if (Object.values(store.custom).some(entry => resolvedPackageForEntry(entry) === pkg)) return true
+    if (Object.values(store.snapshots).some(entry => resolvedPackageForEntry(entry) === pkg)) return true
     if (Object.values(store.slots).some(target => packageForTarget(target, catalogEntries) === pkg)) return true
     if (own(store.enabled, `dsh:${pkg}`) !== undefined) return true
     for (const enabledId of Object.keys(store.enabled)) {
@@ -2398,7 +2461,7 @@ function oversizedConsentMessage(hashError) {
           const inputs = await targetSecurityInputs(key, spec, { allowOversized, requireDir: needsHashKill })
           if (!inputs || inputs.kind === 'builtin' || inputs.kind === 'invalid') continue
           if (inputs.packageName && inputs.packageName !== bundle.name) continue
-          evaluations.push({ key, inputs })
+          evaluations.push({ key, spec, inputs })
         } catch { /* an unresolvable target contributes no consent coverage */ }
       }
       if (stopped || isReadOnly()) return
@@ -2410,8 +2473,9 @@ function oversizedConsentMessage(hashError) {
           ?? (!hasOversizedApproval && evaluations.some(e => e.inputs.oversized === true)
             ? new Error('Plugin directory exceeds the default content hash limit.')
             : null))
-      const evaluated = evaluations.map(({ key, inputs }) => ({
+      const evaluated = evaluations.map(({ key, spec, inputs }) => ({
         key,
+        spec,
         inputs,
         fingerprint: (unverifiableError || oversizedError) ? null : consentFingerprint(inputs),
         kill: unverifiableError ? null : killHitForInputs(key, inputs),
@@ -2506,7 +2570,7 @@ function oversizedConsentMessage(hashError) {
           for (const { key, spec, inputs } of evaluated) {
             lateManagedBlock = syncKillBlockBeforeEnable(key, spec, inputs, {
               packageName: bundle.name,
-              nativeId: inputs?.nativeId ?? spec.descriptor?.id ?? null,
+              nativeId: inputs?.nativeId ?? spec?.descriptor?.id ?? null,
             })
             if (lateManagedBlock) break
           }
@@ -3750,8 +3814,8 @@ function oversizedConsentMessage(hashError) {
       }
       store.slots[desiredSlot] = activeTargetId
     }
-    if (typeof registry === 'string' && registry.trim() !== '') {
-      store.customRegistries[actualPkg] = registry.trim()
+    if (await installedFromUntrustedRegistry(registry, result, pm)) {
+      store.customRegistries[actualPkg] = true
     } else {
       delete store.customRegistries[actualPkg]
     }
@@ -3767,14 +3831,22 @@ function oversizedConsentMessage(hashError) {
       && result?.application !== 'failed' && result?.application !== 'cancelled'
       && typeof pm.setBundleEnabled === 'function') {
       try {
-        const targetEntry = findKnownEntry(activeTargetId) ?? { kind: 'dsh', install: { packageName: actualPkg } }
         const bundleNow = cachedBundles.get(actualPkg)
         if (bundleNow && bundleNow.enabled === false && isBundleAvailable(bundleNow)) {
-          const gateSpec = securitySpecForTarget(activeTargetId, desiredSlot ? { slot: desiredSlot } : {})
-            ?? { activationKind: 'dsh', entry: targetEntry, bundle: bundleNow, ...(desiredSlot ? { slot: desiredSlot } : {}) }
-          const gate = await activationSecurityCheck(activeTargetId, gateSpec)
+          // Bind security verification strictly to `actualPkg` (`bundleNow`), never to a
+          // sibling primary package when an alias package is installed alongside it.
+          const rawGateSpec = securitySpecForTarget(activeTargetId, desiredSlot ? { slot: desiredSlot } : {})
+          const rawGatePkg = rawGateSpec?.activationKind === 'provider'
+            ? (rawGateSpec.descriptor?.packageName ?? null)
+            : (rawGateSpec?.bundle?.name ?? null)
+          const matchesActualPkg = Boolean(rawGateSpec && rawGatePkg === actualPkg)
+          const gateTargetId = matchesActualPkg ? activeTargetId : `dsh:${actualPkg}`
+          const gateSpec = matchesActualPkg
+            ? rawGateSpec
+            : { activationKind: 'dsh', entry: null, bundle: bundleNow, ...(desiredSlot ? { slot: desiredSlot } : {}) }
+          const gate = await activationSecurityCheck(gateTargetId, gateSpec)
           if (gate?.blocked) {
-            runtimeStatus.set(`plugin:${activeTargetId}`, { status: gate.blocked.status, error: gate.blocked.error })
+            runtimeStatus.set(`plugin:${gateTargetId}`, { status: gate.blocked.status, error: gate.blocked.error })
           } else {
             const installPreInputs = gate?.inputs ?? {
               kind: 'dsh',
@@ -3783,32 +3855,34 @@ function oversizedConsentMessage(hashError) {
               version: bundleNow.version ?? null,
               contentHash: null,
             }
-            const finalInstallInputs = await ensureHashInputsBeforeEnable(activeTargetId, gateSpec, installPreInputs, {
+            const finalInstallInputs = await ensureHashInputsBeforeEnable(gateTargetId, gateSpec, installPreInputs, {
               packageName: actualPkg,
               nativeId: installPreInputs.nativeId ?? null,
             })
-            const lateInstallBlock = syncKillBlockBeforeEnable(activeTargetId, gateSpec, finalInstallInputs, {
-              packageName: actualPkg,
-              nativeId: finalInstallInputs?.nativeId ?? installPreInputs.nativeId ?? null,
-            })
+            const lateInstallBlock = finalInstallInputs?.packageName && finalInstallInputs.packageName !== actualPkg
+              ? { status: 'unverifiable', error: unverifiableMessage(new Error(`Verified inputs package "${finalInstallInputs.packageName}" did not match installed package "${actualPkg}".`)) }
+              : syncKillBlockBeforeEnable(gateTargetId, gateSpec, finalInstallInputs, {
+                packageName: actualPkg,
+                nativeId: finalInstallInputs?.nativeId ?? installPreInputs.nativeId ?? null,
+              })
             if (lateInstallBlock) {
-              runtimeStatus.set(`plugin:${activeTargetId}`, { status: lateInstallBlock.status, error: lateInstallBlock.error })
+              runtimeStatus.set(`plugin:${gateTargetId}`, { status: lateInstallBlock.status, error: lateInstallBlock.error })
             } else {
               const enableRes = await pm.setBundleEnabled(actualPkg, true)
               if (enableRes?.application === 'applied' || enableRes?.application === 'overridden') {
-                if (gate) recordConsentBaseline(activeTargetId, gate.fingerprint, gate.consentState)
-                clearBlockedStatusForKeys([activeTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
+                if (gate) recordConsentBaseline(gateTargetId, gate.fingerprint, gate.consentState)
+                clearBlockedStatusForKeys([gateTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
                 if (enableRes.application === 'overridden' && result?.application === 'applied') {
                   result = { ...result, application: 'overridden' }
                 }
               } else if (enableRes?.application === 'restart-required') {
-                if (gate) recordConsentBaseline(activeTargetId, gate.fingerprint, gate.consentState)
-                clearBlockedStatusForKeys([activeTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
+                if (gate) recordConsentBaseline(gateTargetId, gate.fingerprint, gate.consentState)
+                clearBlockedStatusForKeys([gateTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
                 pendingRestartPackages.set(actualPkg, { action: 'enable', reason: enableRes.restartReason ?? 'no-hmr' })
               } else {
                 // Enablement refused or cancelled: never let the install silently read
                 // as successful-but-dead — the view surfaces why it is not running.
-                runtimeStatus.set(`plugin:${activeTargetId}`, {
+                runtimeStatus.set(`plugin:${gateTargetId}`, {
                   status: 'error',
                   error: enableRes?.error?.diagnostic || enableRes?.error?.code || `Could not enable "${actualPkg}" after installation.`,
                 })
@@ -4111,6 +4185,14 @@ function oversizedConsentMessage(hashError) {
       pendingRestartPackages.delete(bundle.name)
     }
     await refreshBundles()
+    if (await installedFromUntrustedRegistry(null, res?.result, pm)) {
+      const store = pluginStore()
+      if (store.customRegistries[bundle.name] !== true) {
+        store.customRegistries[bundle.name] = true
+        lastSyncSignature = fingerprint(store)
+        await rt.save()
+      }
+    }
 
     // The user clicking update IS the approval of the new version, recorded the same
     // way the explicit consent endpoint records it: the server recomputes the live
@@ -4753,7 +4835,11 @@ function oversizedConsentMessage(hashError) {
     if (pmChangedTimer !== null) return
     pmChangedTimer = setTimeout(() => {
       pmChangedTimer = null
-      if (stopped || isReadOnly() || slotsSuspended() || hostMutationDepth > 0) return
+      if (stopped || isReadOnly() || slotsSuspended()) return
+      if (hostMutationDepth > 0) {
+        hostMutationExternalChanged = true
+        return
+      }
       pmChangedInFlight = true
       const generation = surfaceGeneration
       void refreshBundles()
