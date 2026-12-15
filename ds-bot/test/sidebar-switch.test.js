@@ -949,8 +949,11 @@ test('slide spring keeps open .bt-pane pinned before first frame, settles cleanl
     assert.ok(Math.abs((300 + afterAbortTx) - afterAbortMl) < 0.01, `aborted drag collapse stays flush (${300 + afterAbortTx} vs ${afterAbortMl})`)
     for (let i = 0; i < 40 && rafQueue.size > 0; i++) stepFrame(16)
 
-    // 4. Non-zero collapsedWidth (56px host track): docked expand keeps 56 + margin === slide once past 56px.
+    // 4. Non-zero host track (56px): docked expand keeps 56 + margin === slide once past 56px.
+    // The measured track is the column's left edge minus the inset already applied; the
+    // host track stays 56 even when the frame snapshot lags behind.
     frame.collapsedWidth = 56
+    center.getBoundingClientRect = () => ({ x: 56, y: 0, top: 0, right: 56, bottom: 0, left: 56, width: 0, height: 0, toJSON() {} })
     render('open', 300)
     for (let i = 0; i < 6; i++) {
       stepFrame(16)
@@ -1808,6 +1811,208 @@ test('aborting an active drag on hide ignores pointerup, and panelYield during s
     await new Promise(resolve => setTimeout(resolve, 600))
     const chatRoomSheet = [...document.head.querySelectorAll('style')].map(el => el.sheet?.cssRules?.[0]?.style?.marginLeft ?? '').find(Boolean)
     assert.equal(chatRoomSheet, '88px', 'stale settle timer must not overwrite yielded rail margin with 264px')
+  } finally {
+    document.head.replaceChildren()
+    for (const name of Object.keys(globals)) delete sandbox[name]
+  }
+})
+
+test('correctRoom leaves the conversation at rail width when the sidebar floats as a drawer over it', () => {
+  const dom = new JSDOM('<!doctype html><body><div class="x_centerCol" data-bt-center></div><div class="bt-leftcol"></div></body>')
+  const { document } = dom.window
+  const panel = document.querySelector('.bt-leftcol')
+  const center = document.querySelector('.x_centerCol')
+  panel.getBoundingClientRect = () => ({ left: 0, right: 280, top: 0, bottom: 800, width: 280, height: 800 })
+  center.getBoundingClientRect = () => ({ left: 88, right: 600, top: 0, bottom: 800, width: 512, height: 800 })
+
+  const frame = { viewport: 600, sidebarWidth: 280, collapsedWidth: 0, collapsed: true }
+  const roster = { bots: [], rooms: [], agents: [], byId: {}, ready: true }
+  const refs = []
+  const states = []
+  const cleanups = []
+  const observerCallbacks = []
+  const pendingTimers = []
+  const prevUseEffect = react.useEffect
+  react.useEffect = (effect) => {
+    const off = effect()
+    if (typeof off === 'function') cleanups.push(off)
+  }
+  const actions = {
+    setPanelYield() {}, setLeftDrawer() {}, toggleSidebar() {}, toggleLeftHidden() {},
+    setSidebarWidth() {}, setSidebarPref() {},
+  }
+  const findLeft = (node) => {
+    if (Array.isArray(node)) return node.map(findLeft).find(Boolean)
+    if (!node || typeof node !== 'object') return undefined
+    return node.type?.name === 'LeftColumn' ? node : findLeft(node.props?.children)
+  }
+  const globals = {
+    document,
+    performance,
+    ResizeObserver: class {
+      constructor(cb) { observerCallbacks.push(cb) }
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout: (fn) => { pendingTimers.push(fn); return pendingTimers.length },
+    clearTimeout: () => {},
+    CSS: { escape: value => value },
+  }
+  Object.assign(sandbox, globals)
+  viewport.innerWidth = 600
+  viewport.addEventListener = () => {}
+  viewport.removeEventListener = () => {}
+  try {
+    renderRefs = refs
+    refIndex = 0
+    renderStates = states
+    stateIndex = 0
+    layoutEffects = []
+    const tree = TeamSidebar({
+      wide: false, actions,
+      useRoster: pick => pick(roster),
+      useUi: pick => pick({ unread: {}, leftDrawer: true }),
+      useRegistry: pick => pick({}),
+      useSessions: pick => pick({ ids: [], byId: {} }),
+      useUpdate: () => ({}),
+      useFrame: pick => pick(frame),
+      useSidebarPref: pick => pick('open'),
+    })
+    const left = findLeft(tree)
+    assert.equal(left?.props.mode, 'drawer')
+    left.props.columnRef.current = panel
+    const effects = layoutEffects
+    layoutEffects = undefined
+    renderRefs = undefined
+    renderStates = undefined
+    effects.forEach(effect => effect())
+    for (const cb of observerCallbacks) cb()
+    for (const fn of pendingTimers) fn()
+
+    const chatRoomSheet = [...document.head.querySelectorAll('style')].map(el => el.sheet?.cssRules?.[0]?.style?.marginLeft ?? '').find(Boolean)
+    assert.equal(chatRoomSheet, '88px', 'drawer overlay must keep chat column at rail width instead of pushing by 280px')
+  } finally {
+    for (const off of cleanups.splice(0)) off()
+    react.useEffect = prevUseEffect
+    delete viewport.addEventListener
+    delete viewport.removeEventListener
+    document.head.replaceChildren()
+    for (const name of Object.keys(globals)) delete sandbox[name]
+  }
+})
+
+test('spring settle clears inline margin-left and col.style.transform before correctRoom measures and corrects overlap', () => {
+  const dom = new JSDOM('<!doctype html><body><div class="x_centerCol" data-bt-center></div><div class="bt-leftcol"></div></body>')
+  const { document } = dom.window
+  const panel = document.querySelector('.bt-leftcol')
+  const center = document.querySelector('.x_centerCol')
+
+  const measurements = []
+  const currentSheetMargin = () => {
+    const raw = [...document.head.querySelectorAll('style')].map(el => el.sheet?.cssRules?.[0]?.style?.marginLeft ?? '').find(Boolean) ?? '0px'
+    return Number.parseFloat(raw) || 0
+  }
+  panel.getBoundingClientRect = () => {
+    const inlineMargin = center.style.getPropertyValue('margin-left')
+    measurements.push({ transform: panel.style.transform, inlineMargin })
+    const match = /translate3d\(([-\d.]+)px/.exec(panel.style.transform)
+    const tx = match ? Number.parseFloat(match[1]) : 0
+    return { left: tx, right: 280 + tx, top: 0, bottom: 800, width: 280, height: 800 }
+  }
+  center.getBoundingClientRect = () => {
+    // Model a host whose 56px collapsed track folded down to 0px while chatRoom only
+    // reserved `280 - 56 = 224px`: once inline margin-left is cleared, column.left equals
+    // the sheet margin (224px < panel.right 280px), requiring a 56px correction to 280px.
+    const inlineMargin = center.style.getPropertyValue('margin-left')
+    const left = inlineMargin !== '' ? (Number.parseFloat(inlineMargin) || 0) : currentSheetMargin()
+    return { left, right: 1280, top: 0, bottom: 800, width: 1280 - left, height: 800 }
+  }
+
+  const frame = { viewport: 1280, sidebarWidth: 280, collapsedWidth: 56, collapsed: true }
+  const stored = { pref: 'hidden' }
+  const roster = { bots: [], rooms: [], agents: [], byId: {}, ready: true }
+  const refs = []
+  const states = []
+  let now = 1000
+  let nextRaf = 1
+  const rafQueue = new Map()
+  const actions = {
+    setPanelYield() {}, setLeftDrawer() {}, toggleSidebar() {}, toggleLeftHidden() {},
+    setSidebarWidth() {}, setSidebarPref() {},
+  }
+  const findLeft = (node) => {
+    if (Array.isArray(node)) return node.map(findLeft).find(Boolean)
+    if (!node || typeof node !== 'object') return undefined
+    return node.type?.name === 'LeftColumn' ? node : findLeft(node.props?.children)
+  }
+  const render = () => {
+    renderRefs = refs
+    refIndex = 0
+    renderStates = states
+    stateIndex = 0
+    layoutEffects = []
+    try {
+      const tree = TeamSidebar({
+        wide: stored.pref === 'open', actions,
+        useRoster: pick => pick(roster),
+        useUi: pick => pick({ unread: {} }),
+        useRegistry: pick => pick({}),
+        useSessions: pick => pick({ ids: [], byId: {} }),
+        useUpdate: () => ({}),
+        useFrame: pick => pick(frame),
+        useSidebarPref: pick => pick(stored.pref),
+      })
+      const left = findLeft(tree)
+      if (left) left.props.columnRef.current = panel
+      const effects = layoutEffects
+      layoutEffects = undefined
+      effects.forEach(effect => effect())
+      return tree
+    } finally {
+      renderRefs = undefined
+      renderStates = undefined
+      layoutEffects = undefined
+    }
+  }
+  const globals = {
+    document,
+    performance: { now: () => now },
+    requestAnimationFrame: (fn) => { const id = nextRaf++; rafQueue.set(id, fn); return id },
+    cancelAnimationFrame: (id) => { rafQueue.delete(id) },
+    setTimeout,
+    clearTimeout,
+    CSS: { escape: value => value },
+  }
+  Object.assign(sandbox, globals)
+  viewport.innerWidth = 1280
+  try {
+    // 1. Mount hidden, then reveal docked open so liveSprings animates hidden -> open.
+    render()
+    stored.pref = 'open'
+    render()
+    assert.ok(rafQueue.size > 0, 'revealing sidebar from hidden must start the slide spring')
+
+    // 2. Step one mid-flight frame: both inline margin-left and transform are active.
+    now += 16
+    const firstBatch = [...rafQueue.entries()]
+    rafQueue.clear()
+    for (const [, fn] of firstBatch) fn(now)
+    assert.notEqual(panel.style.transform, '', 'panel transform must be active mid-flight')
+    assert.notEqual(center.style.getPropertyValue('margin-left'), '', 'inline margin-left must be active mid-flight')
+    assert.equal(measurements.length, 0, 'correctRoom must not measure while spring is still running')
+
+    // 3. Advance spring to settle and verify correctRoom measured only after clearing inline styles.
+    for (let step = 0; step < 60 && rafQueue.size > 0; step += 1) {
+      now += 40
+      const batch = [...rafQueue.entries()]
+      rafQueue.clear()
+      for (const [, fn] of batch) fn(now)
+    }
+    assert.equal(rafQueue.size, 0, 'slide spring must settle cleanly')
+    assert.equal(measurements.length, 1, 'correctRoom must measure once on spring settle')
+    assert.equal(measurements[0].transform, '', 'col.style.transform must be cleared before correctRoom measures')
+    assert.equal(measurements[0].inlineMargin, '', 'inline margin-left must be cleared before correctRoom measures')
+    assert.equal(currentSheetMargin(), 280, 'post-settle correctRoom must widen margin from 224px to 280px to clear overlap')
   } finally {
     document.head.replaceChildren()
     for (const name of Object.keys(globals)) delete sandbox[name]

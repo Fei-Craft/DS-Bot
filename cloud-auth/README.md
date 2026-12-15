@@ -7,7 +7,7 @@ Design doc: [docs/plans/2026-11-30-cloud-auth.md](../docs/plans/2026-11-30-cloud
 ## What it does
 
 - Signs users in with **Google** (`openid email profile`), **GitHub** (`read:user user:email`, separate from the GitHub connector app), or **Zhihu** (pluggable OAuth 2.0 adapter with nullable email).
-- Uses PKCE (`S256`) and one-time authorization codes for desktop loopback (`http://127.0.0.1:<port>/callback`), mobile deep links (`dsbot://auth/callback`), and allowlisted web remote origins.
+- Uses PKCE (`S256`) and one-time authorization codes for desktop loopback (`http://127.0.0.1:<port>/callback`), remote/NAS/Docker device sign-in (`POST /v1/device/start`, `GET/POST /v1/device/verify`, and `POST /v1/token` with `urn:ietf:params:oauth:grant-type:device_code`), mobile deep links (`dsbot://auth/callback`), and allowlisted web remote origins.
 - Issues short-lived **Ed25519 (`EdDSA`) JWT** access tokens verified locally by `link/server` via `/.well-known/jwks.json`, plus rotating refresh tokens stored hashed in D1 with replay-family revocation.
 - Exposes a standard **OAuth 2.0 / OIDC Identity Provider** so external services can offer "Sign in with DS Bot":
   - `GET /.well-known/openid-configuration` (and `/.well-known/oauth-authorization-server`)
@@ -84,6 +84,6 @@ npm test
 
 5. Deploy with `wrangler deploy`.
 6. **Production rate-limiting contract (required)**: In addition to the Worker's built-in per-isolate write quota (`AUTH_RATE_LIMIT_MAX`, default `120` requests/min per IP per write group), configure Cloudflare edge Rate Limiting rules for `auth.dsbot.app`:
-   - `GET /v1/oauth/*/start`, `GET /oauth2/login/*`, and `GET /oauth/*/callback`: e.g. 30 requests / minute per IP.
+   - `GET /v1/oauth/*/start`, `POST /v1/device/start`, `POST /v1/device/verify`, `GET /oauth2/login/*`, and `GET /oauth/*/callback`: e.g. 30 requests / minute per IP.
    - `GET /oauth2/authorize` and `POST /oauth2/authorize`: e.g. 30 requests / minute per IP.
    - `POST /v1/token`, `POST /oauth2/token`, and `POST /v1/logout`: e.g. 60 requests / minute per IP.

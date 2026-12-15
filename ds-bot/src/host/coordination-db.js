@@ -33,6 +33,87 @@ const recoveryProcessStart = (platform, targetPid) => {
 export const SCHEMA_VERSION = 4
 
 const IS_WINDOWS = process.platform === 'win32'
+
+const TRANSIENT_FAILURE_CODES = new Set([
+  'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED',
+  'EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'MALFORMED_RESPONSE', 'LOCAL_AGENT_BUSY',
+])
+const TRANSIENT_HTTP_STATUSES = new Set([429, 500, 502, 503, 504, 529])
+const TRANSIENT_CAPACITY_MESSAGE = /(?:overloaded|at capacity)/i
+const BLOCKING_FAILURE_CODES = new Set([
+  'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA',
+  'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID',
+  'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_EXIT', 'LOCAL_AGENT_ERROR',
+])
+const PERMANENT_FAILURE_CODES = new Set([
+  'BAD_REQUEST', 'INVALID_REQUEST', 'INVALID_MODEL', 'UNKNOWN_MODEL', 'NO_ADAPTER',
+  'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT', 'UNSUPPORTED_OPTION', 'INVALID_CONFIG',
+  'CONTENT_POLICY', 'CONTENT_REFUSED', 'INPUT_CONTENT_BLOCKED', 'REQUEST_TOO_LARGE',
+  'TOOL_HISTORY_INVALID', 'HOSTED_ENGINE_ROUTE',
+])
+const PERMANENT_HTTP_STATUSES = new Set([400, 401, 402, 403, 404, 422])
+const PERMANENT_FAILURE_MESSAGE = /(?:insufficient[_ -]?quota|billing|invalid[_ -]?api[_ -]?key|invalid model)/i
+
+const httpStatusOfFailure = (failure) => {
+  if (Number.isInteger(failure?.status)) return failure.status
+  const matched = /^HTTP_(\d{3})$/.exec(failure?.code ?? '')
+  return matched === null ? undefined : Number(matched[1])
+}
+
+const failureTextOf = failure => [
+  failure?.code,
+  failure?.message,
+  failure?.type,
+  failure?.error?.code,
+  failure?.error?.message,
+  failure?.details?.type,
+  failure?.details?.error?.type,
+  failure?.details?.error?.message,
+].filter(value => typeof value === 'string' && value !== '').join('\n')
+
+export const isPermanentTurnFailure = (failure) => {
+  const code = failure?.code
+  if (typeof code === 'string' && PERMANENT_FAILURE_CODES.has(code)) return true
+  if (PERMANENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
+  return PERMANENT_FAILURE_MESSAGE.test(failureTextOf(failure))
+}
+
+export const isTransientTurnFailure = (failure) => {
+  const code = failure?.code
+  if (typeof code !== 'string' || code === '' || BLOCKING_FAILURE_CODES.has(code) || code === 'CONTEXT_WINDOW_EXCEEDED') return false
+  if (isPermanentTurnFailure(failure)) return false
+  if (TRANSIENT_FAILURE_CODES.has(code) || TRANSIENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
+  return TRANSIENT_CAPACITY_MESSAGE.test(failure?.message ?? '')
+}
+
+function failedDeliveryVerificationPause(deliveryStatus, failure, fallbackDeliveryKey) {
+  if (deliveryStatus?.consumed !== true) return null
+  const rawToolCount = Number.isFinite(deliveryStatus.toolCalls)
+    ? deliveryStatus.toolCalls
+    : (Number.isFinite(deliveryStatus.toolCount) ? deliveryStatus.toolCount : undefined)
+  const toolCalls = rawToolCount !== undefined ? Math.max(0, Math.trunc(rawToolCount)) : undefined
+  const interruptedTools = Array.isArray(deliveryStatus.interruptedTools) ? deliveryStatus.interruptedTools : []
+  const transient = isTransientTurnFailure(failure)
+  if (!(transient && toolCalls !== 0) && interruptedTools.length === 0) return null
+  const toolNames = Array.isArray(deliveryStatus.toolNames) && deliveryStatus.toolNames.length > 0
+    ? deliveryStatus.toolNames.slice(0, 20)
+    : interruptedTools.slice(0, 20)
+  return {
+    reason: interruptedTools.length > 0 && !transient
+      ? 'failed_with_interrupted_tools'
+      : 'transient_failure_after_tool_execution',
+    detail: {
+      failure,
+      toolCalls: toolCalls ?? null,
+      toolNames,
+      ...(interruptedTools.length > 0 ? { interruptedTools } : {}),
+      evidence: toolCalls === undefined ? 'unavailable' : 'turn_tool_calls',
+      inputCommitted: true,
+      deliveryKey: deliveryStatus.idempotencyKey ?? fallbackDeliveryKey ?? null,
+      message: 'Turn failed after tool execution (or tool evidence is unavailable); verify before resuming so side effects are not duplicated',
+    },
+  }
+}
 const CRITICAL_CORRUPT_SUFFIXES = ['', '-wal', '-journal']
 const ALL_CORRUPT_SUFFIXES = ['', '-wal', '-shm', '-journal']
 // Only SQLite's own words mean damage. A `CoordinationError` we raised ourselves is a verdict, not
@@ -445,6 +526,23 @@ CREATE INDEX IF NOT EXISTS idx_ready_dispatch ON ready (priority_rank ASC, enque
 CREATE INDEX IF NOT EXISTS idx_ready_bot_dispatch ON ready (bot_id, priority_rank ASC, enqueued_at ASC, work_id ASC);
 `
 
+const EXTERNAL_GROUP_INVITES_SQL = `
+CREATE TABLE IF NOT EXISTS external_group_invites (
+  room_id TEXT NOT NULL,
+  post_seq INTEGER NOT NULL,
+  poster_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'stopped')),
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  result_seq INTEGER,
+  PRIMARY KEY (room_id, post_seq, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_external_group_invites_room_status
+  ON external_group_invites (room_id, status, finished_at DESC, started_at);
+`
+const HAS_EXTERNAL_GROUP_INVITES_SQL = "SELECT 1 FROM sqlite_schema WHERE name = 'external_group_invites' AND type = 'table'"
+
 export function openCoordinationDb({
   path: explicitPath,
   home,
@@ -823,6 +921,9 @@ export function openCoordinationDb({
                 )
             `)
           })
+        }
+        if (!conn.prepare(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) {
+          schemaTransaction(() => conn.exec(EXTERNAL_GROUP_INVITES_SQL))
         }
         if (!inMemory && targetJournalMode === 'DELETE') {
           // On Windows, DELETE rollback journal avoids lingering NTFS WAL/SHM locks
@@ -1309,6 +1410,76 @@ export function openCoordinationDb({
     }
     if (workRow.status === 'running') return 'running'
     return undefined
+  }
+
+  // #1656: when a delegated work is interrupted mid-turn (transport-class failure) after
+  // tool execution, it is held in `needs_verification` so side effects are never duplicated
+  // — but without a notice nobody ever learns the work stopped progressing: the caller waits
+  // forever and reports the Bot as still working. Notify each live caller exactly once
+  // (dedup key per call) with the work ref, a summary of what ran, and the actionable path
+  // (`cancel_work` + `delegate_work` afresh). Fail-closed semantics stay untouched: nothing
+  // is auto-settled, auto-resumed, or re-run here.
+  const INTERRUPTION_NOTICE_REASONS = new Set(['transient_failure_after_tool_execution', 'transient_failure_exhausted', 'failed_with_interrupted_tools'])
+  function notifyInterruptionInternal(workRow, { ts, toolNames, toolCalls, failure } = {}) {
+    if (!workRow || workRow.status !== 'needs_verification') return
+    if (!INTERRUPTION_NOTICE_REASONS.has(workRow.pause_reason)) return
+    // Foreground work belongs to the user, and room fan-out relay works (chain/caller/call
+    // rows, marked `meta.kind: room_*`) already surface interruptions through the group's own
+    // channel — only genuine bot-to-bot delegations need this notice, including delegations
+    // a member makes inside a group from its own non-relay work.
+    if (workRow.kind === 'foreground') return
+    const childMeta = fromJson(workRow.meta_json)
+    if (typeof childMeta?.kind === 'string' && childMeta.kind.startsWith('room_')) return
+    const toolList = Array.isArray(toolNames) ? toolNames.filter(Boolean).slice(0, 8) : []
+    const ranSummary = toolList.length > 0
+      ? `it had already run: ${toolList.join(', ')}`
+      : (Number.isFinite(toolCalls) && toolCalls > 0 ? `it had already run ${toolCalls} tool${toolCalls === 1 ? '' : 's'}` : 'it may have partially executed tools')
+    const ref = workRow.work_ref ?? workRow.work_id
+    const failureLine = failure?.code ? ` (${failure.code}${failure.status ? ` ${failure.status}` : ''})` : ''
+    for (const call of stmt.openCallsForChild.all(workRow.work_id)) {
+      const parent = stmt.getWork.get(call.parent_work_id)
+      if (!parent || TERMINAL_WORK_STATUSES.has(parent.status)) continue
+      const dedupKey = `call:${call.call_id}:interrupted`
+      if (stmt.getInboxByDedup.get(parent.work_id, dedupKey)) continue
+      const renderedText = `[Work #${ref} interrupted${failureLine}] The delegated work is paused awaiting verification: the turn carrying it was interrupted after tool execution, so it is held to avoid duplicating side effects — ${ranSummary}. It will not make further progress or report back on its own. Decide what to do: use cancel_work on #${ref} to close it, then delegate_work again if the task is still needed (the session history keeps its completed tool results, so a fresh delegation can pick up where it stopped).`
+      const seq = stmt.nextInboxSeq.get(parent.work_id).next_seq
+      stmt.insertInbox.run(
+        parent.work_id,
+        seq,
+        dedupKey,
+        'result',
+        workRow.logical_address,
+        workRow.bot_id,
+        call.call_id,
+        null,
+        null,
+        null,
+        renderedText.slice(0, 400),
+        toJson({
+          role: 'reply',
+          replyTo: workRow.work_id,
+          ...(workRow.work_ref ? { workRef: workRow.work_ref } : {}),
+          interrupted: true,
+          held: true,
+          renderedText,
+          ...(toolList.length > 0 ? { toolNames: toolList } : {}),
+          ...(failure !== undefined ? { error: failure } : {}),
+          source: { replyTo: workRow.work_id, ...(workRow.work_ref ? { workRef: workRow.work_ref } : {}) },
+        }),
+        null,
+        0,
+        null,
+        ts,
+      )
+      const latestParent = stmt.getWork.get(parent.work_id)
+      if (latestParent && (latestParent.kind === 'foreground' || blockingRequiredWaitsFor(latestParent) === 0)) {
+        wakeWorkIfSchedulable(latestParent, {
+          priority: latestParent.kind === 'foreground' ? 'foreground' : latestParent.priority,
+          reason: 'interrupted_child_notice',
+          ts,
+        })
+      }
+    }
   }
 
   // Pausing or holding (`paused` / `needs_verification`) the last live child of a non-group
@@ -2680,6 +2851,7 @@ export function openCoordinationDb({
     deliveryStatus,
     autoSettle = false,
     resultMeta,
+    resolveResultRef,
     expectedClaimToken,
     expectedDeliveryKey,
   }) {
@@ -2890,6 +3062,7 @@ export function openCoordinationDb({
             force: false,
             releaseOnConflict: true,
             summary: deliveryStatus.assistantText,
+            ...(typeof resolveResultRef === 'function' ? { resolveResultRef } : {}),
             ...(resultMeta && typeof resultMeta === 'object' ? { resultMeta } : {}),
           })
           if (settled.conflict) {
@@ -2912,13 +3085,34 @@ export function openCoordinationDb({
           WHERE work_id = ?
         `).run(ackBound, ts, workId)
         if (autoSettle && work.kind !== 'foreground') {
+          const verifyPause = (deliveryStatus.pauseForVerification && typeof deliveryStatus.pauseForVerification === 'object')
+            ? deliveryStatus.pauseForVerification
+            : failedDeliveryVerificationPause(deliveryStatus, failure, work.active_delivery_key)
+          if (verifyPause) {
+            const paused = pauseWork(workId, {
+              status: 'needs_verification',
+              reason: verifyPause.reason ?? 'transient_failure_after_tool_execution',
+              detail: verifyPause.detail ?? {
+                failure,
+                deliveryKey: deliveryStatus.idempotencyKey ?? work.active_delivery_key,
+              },
+            })
+            return { action: 'needs_verification', work: paused.work }
+          }
           const settled = settleWork({
             workId,
             outcome: 'failed',
-            force: true,
+            expectedRevision: work.claimed_revision ?? undefined,
+            expectedInboxSeq: ackBound,
+            force: false,
+            respectConflictOnFailure: true,
+            releaseOnConflict: true,
             error: failure,
             ...(resultMeta && typeof resultMeta === 'object' ? { resultMeta } : {}),
           })
+          if (settled.conflict) {
+            return { action: 'requeue', ...settled }
+          }
           return { action: 'failed', ...settled }
         }
         // Release claim and return foreground (or non-autoSettled work) to a schedulable state so it never sticks in `running`.
@@ -3121,6 +3315,15 @@ export function openCoordinationDb({
       const wokenParents = (targetStatus === 'paused' || targetStatus === 'needs_verification')
         ? unblockParentsOfHeldWorksInternal([workId], ts, 'sibling_paused_unblock')
         : []
+      if (targetStatus === 'needs_verification') {
+        const detail = pauseDetail && typeof pauseDetail === 'object' ? pauseDetail : {}
+        notifyInterruptionInternal(stmt.getWork.get(workId), {
+          ts,
+          toolNames: detail.toolNames,
+          toolCalls: detail.toolCalls,
+          failure: detail.failure,
+        })
+      }
 
       return {
         yielded: true,
@@ -3599,6 +3802,17 @@ export function openCoordinationDb({
       // results (e.g. from finished siblings) unblocks that parent immediately instead of
       // stranding those results behind a paused child awaiting manual action.
       const wokenParents = unblockParentsOfHeldWorksInternal(pausedWorkIds, ts, 'sibling_paused_unblock')
+      if (status === 'needs_verification') {
+        const detailInfo = detail && typeof detail === 'object' ? detail : {}
+        for (const targetId of pausedWorkIds) {
+          notifyInterruptionInternal(stmt.getWork.get(targetId), {
+            ts,
+            toolNames: Array.isArray(detailInfo.toolNames) && detailInfo.toolNames.length > 0 ? detailInfo.toolNames : detailInfo.interruptedTools,
+            toolCalls: detailInfo.toolCalls,
+            failure: detailInfo.failure,
+          })
+        }
+      }
       return {
         paused: true,
         pausedWorkIds,
@@ -3911,7 +4125,27 @@ export function openCoordinationDb({
   // the repair for every starved waiter it finds instead of trusting that earlier repairs
   // always committed. One transaction covers the whole sweep, so the database is either
   // fully healed or untouched.
+  let hasIdleSweepCandidateStmt
+  function hasRuntimeReconcileCandidates() {
+    if (hasIdleSweepCandidateStmt === undefined) {
+      // Uses indexed status/read_at lookups outside any write transaction; if none of
+      // these 4 predicates match, sweepStarvedWaitingWorks({ includeStrandedIdleChildren: false })
+      // is provably a no-op and avoids acquiring SQLite's BEGIN IMMEDIATE write lock while idle.
+      hasIdleSweepCandidateStmt = db.prepare(`
+        SELECT 1 WHERE
+          EXISTS (SELECT 1 FROM waits WHERE status = 'open')
+          OR EXISTS (SELECT 1 FROM calls WHERE status = 'open')
+          OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting'))
+          OR EXISTS (SELECT 1 FROM inbox WHERE read_at IS NULL AND kind <> 'note')
+      `)
+    }
+    return hasIdleSweepCandidateStmt.get() !== undefined
+  }
+
   function sweepStarvedWaitingWorks({ reason = 'startup_invariant_sweep', includeStrandedIdleChildren = true, busySessionIds } = {}) {
+    if (!includeStrandedIdleChildren && !hasRuntimeReconcileCandidates()) {
+      return { swept: 0, cancelledWaits: 0, archivedCalls: 0, results: [] }
+    }
     const busySessions = busySessionIds instanceof Set
       ? busySessionIds
       : (Array.isArray(busySessionIds) && busySessionIds.length > 0 ? new Set(busySessionIds) : undefined)
@@ -3985,7 +4219,17 @@ export function openCoordinationDb({
             ${legacyMigratedIdleClause}
           )
           AND w.active_delivery_key IS NULL
-          AND (w.meta_json IS NULL OR json_extract(w.meta_json, '$.child') IS NULL)
+          AND (
+            w.meta_json IS NULL
+            OR (
+              json_extract(w.meta_json, '$.child') IS NULL
+              AND CASE
+                WHEN json_type(w.meta_json, '$.pendingDirectContinuations') = 'array'
+                THEN json_array_length(w.meta_json, '$.pendingDirectContinuations')
+                ELSE 0
+              END = 0
+            )
+          )
           AND EXISTS (SELECT 1 FROM calls c WHERE c.child_work_id = w.work_id AND c.status = 'open')
           AND NOT EXISTS (SELECT 1 FROM calls oc WHERE oc.parent_work_id = w.work_id AND oc.status = 'open')
           AND NOT EXISTS (SELECT 1 FROM works ch WHERE ch.parent_work_id = w.work_id AND ch.status NOT IN ('done', 'failed', 'stopped'))
@@ -4023,7 +4267,7 @@ export function openCoordinationDb({
           error: { code: 'coordination/abandoned_idle_child', message: 'Child work was stranded idle with no pending work' },
         })
         if (settled.settled) {
-          results.push({ workId: child.work_id, action: 'settled_stranded_child', reason })
+          results.push({ workId: child.work_id, action: 'settled_stranded_child', reason, outcome: 'stopped', ...settled })
         }
       }
 
@@ -4843,6 +5087,59 @@ export function openCoordinationDb({
     ensureOpen()
     return stmt.listInterruptedWorks.all().map(mapWork)
   }
+  function addExternalGroupInvite(roomId, postSeq, posterId, botId) {
+    ensureWritable()
+    prepareCached(`
+      INSERT INTO external_group_invites
+        (room_id, post_seq, poster_id, bot_id, status, started_at)
+      VALUES (?, ?, ?, ?, 'running', ?)
+      ON CONFLICT (room_id, post_seq, bot_id) DO UPDATE SET
+        status = 'running', started_at = excluded.started_at, finished_at = NULL, result_seq = NULL
+      WHERE external_group_invites.status = 'stopped'
+    `).run(roomId, postSeq, posterId, botId, now())
+  }
+
+  function settleExternalGroupInvite(roomId, postSeq, botId, status, resultSeq) {
+    ensureWritable()
+    prepareCached(`
+      UPDATE external_group_invites
+      SET status = ?, finished_at = ?, result_seq = ?
+      WHERE room_id = ? AND post_seq = ? AND bot_id = ? AND status = 'running'
+    `).run(status, now(), resultSeq ?? null, roomId, postSeq, botId)
+  }
+
+  function listExternalGroupInvites(roomId, { active, limit }) {
+    ensureOpen()
+    if (readonly && !prepareCached(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) return []
+    const rows = prepareCached(`
+      SELECT post_seq AS postSeq, poster_id AS posterId, bot_id AS botId,
+        status, started_at AS startedAt, finished_at AS finishedAt, result_seq AS resultSeq
+      FROM external_group_invites
+      WHERE room_id = ? AND status ${active ? '=' : '<>'} 'running'
+      ORDER BY ${active ? 'started_at ASC' : 'finished_at DESC'}, post_seq, bot_id
+      LIMIT ?
+    `).all(roomId, limit)
+    return rows.map(row => ({
+      ...row,
+      workId: `room-invite:${roomId}:${row.postSeq}:${row.botId}`,
+      resultRef: row.resultSeq === null ? undefined : `G${row.resultSeq}`,
+    }))
+  }
+
+  function deleteExternalGroupInvites(roomId) {
+    ensureWritable()
+    prepareCached('DELETE FROM external_group_invites WHERE room_id = ?').run(roomId)
+  }
+
+  function stopRunningExternalGroupInvites(roomId) {
+    ensureWritable()
+    const scope = roomId === undefined ? '' : ' AND room_id = ?'
+    prepareCached(`
+      UPDATE external_group_invites SET status = 'stopped', finished_at = ?
+      WHERE status = 'running'${scope}
+    `).run(now(), ...(roomId === undefined ? [] : [roomId]))
+  }
+
   function listWorks({ botId, kind, status, statuses, roomId, rootWorkId, activeOnly = false, limit = 200 } = {}) {
     ensureOpen()
     const where = []
@@ -5059,6 +5356,11 @@ export function openCoordinationDb({
     getWorkByLogicalAddress,
     listInterruptedWorks,
     listWorks,
+    addExternalGroupInvite,
+    settleExternalGroupInvite,
+    listExternalGroupInvites,
+    deleteExternalGroupInvites,
+    stopRunningExternalGroupInvites,
     getCall,
     listCalls,
     listInbox,
@@ -5106,6 +5408,8 @@ export function install(rt) {
     }
     handleLease = undefined
   }
+  let recoveredInviteLease
+  let recoveredInvites = false
 
   const openHandle = ({ propagateFatal = false, forceRetry = false } = {}) => {
     if (disposed) return null
@@ -5137,12 +5441,18 @@ export function install(rt) {
           ? () => assertLease(lease)
           : undefined,
       })
+      if (!access.readonly && (!recoveredInvites || !sameLease(recoveredInviteLease, lease))) {
+        handle.stopRunningExternalGroupInvites()
+        recoveredInviteLease = lease
+        recoveredInvites = true
+      }
       handleLease = access.readonly ? undefined : lease
       lastError = null
       lastErrorIsReadOnly = null
       // The database opened: a later failure with the same words is a new event, not a repeat.
       lastWarnedReason = null
     } catch (error) {
+      closeHandle()
       lastError = error
       lastErrorIsReadOnly = access.readonly
       // Two different failures can share a message, so the code is part of what makes a repeat.
@@ -5151,8 +5461,6 @@ export function install(rt) {
         lastWarnedReason = reason
         rt.warn?.('ds-bot: coordination database unavailable: %s', error?.message ?? error)
       }
-      handle = null
-      handleLease = undefined
       if (propagateFatal && isFatalCorruptError(error)) {
         throw error
       }

@@ -3,14 +3,16 @@
 // The platform adapters (im/platforms/) own the wire; this module owns pairing,
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
-import { viewCardText } from '../parts.js'
+import { viewCardImText } from '../parts.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
-import { isSilentTurnText, REPLY_KIND, SOURCE_KIND } from '../constants.js'
-import { isContextOnlySource } from '../context-messages.js'
+import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
+import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
+import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
@@ -946,6 +948,9 @@ export function install(rt) {
   const apiOrigins = new Set()
   // Request id of an IM message → the chat it came from, until that message shows up.
   const requests = new Map()
+  // Model-facing metadata stays separate from the routable origin and user transcript.
+  const requestChannels = new Map()
+  const attributionKey = randomBytes(32)
   const consumedRequests = new Set()
   const withheldOrigins = new Map()
   // Private `ask_user` cards withheld from IM delivery, keyed by question id (memory-only).
@@ -996,6 +1001,43 @@ export function install(rt) {
     withheldOrigins.set(sessionId, value)
     while (withheldOrigins.size > WITHHELD_ORIGINS_MAX) withheldOrigins.delete(withheldOrigins.keys().next().value)
   }
+  const channelNameOfConnection = (conn) => {
+    if (conn?.platform === 'feishu') {
+      return conn.settings?.domain === 'lark' ? 'Lark' : 'Feishu'
+    }
+    return imPlatform(conn?.platform)?.name
+  }
+  const channelNameOfPlatform = (platformId) => {
+    if (platformId === 'feishu') {
+      const domains = new Set(Object.values(connections())
+        .filter(conn => conn.platform === 'feishu' && conn.enabled !== false)
+        .map(conn => conn.settings?.domain === 'lark' ? 'lark' : 'feishu'))
+      if (domains.size === 1) return domains.has('lark') ? 'Lark' : 'Feishu'
+    }
+    return imPlatform(platformId)?.name
+  }
+  const imAttribution = (conn, msg, chat) => {
+    const label = (value, ids) => {
+      const shown = inlineUntrusted(value, 100)
+      return shown === '' || ids.some(id => shown === inlineUntrusted(id, 100)) ? '' : shown
+    }
+    const alias = (kind, id) => createHmac('sha256', attributionKey).update(JSON.stringify([conn.id, kind, id])).digest('hex').slice(0, 12)
+    const pairedName = conn.paired?.find(peer => peer.id === msg.sender.id)?.name
+    const senderIds = [msg.sender.id]
+    const sender = label(pairedName, senderIds) || label(msg.sender.name, senderIds) || `participant ${alias('sender', msg.sender.id)}`
+    if (msg.chat.kind !== 'group') return `Sender ${JSON.stringify(sender)} in a direct chat.`
+    const groupIds = [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)]
+    const group = label(chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
+    return `Sender ${JSON.stringify(sender)} in group chat ${JSON.stringify(group)}.`
+  }
+  const rememberRequestChannel = (requestId, conn, attribution) => {
+    const channel = channelNameOfConnection(conn)
+    if (typeof requestId !== 'string') return
+    requestChannels.delete(requestId)
+    requestChannels.set(requestId, { channel, attribution })
+    while (requestChannels.size > REQUESTS_MAX) requestChannels.delete(requestChannels.keys().next().value)
+  }
+  rt.imPromptAttribution = requestId => requestChannels.get(requestId)?.attribution
   const platformOfOrigin = connId => fresh(connId)?.platform
   const markWithheldOrigin = (sessionId, reason, platform) => {
     if (!withheldOrigins.has(sessionId)) setWithheldOrigin(sessionId, { reason, platform })
@@ -1220,11 +1262,12 @@ export function install(rt) {
     const origin = cardOrigin(sessionId, card)
     return origin !== undefined && origin.conn.id === conn.id && origin.chatKey === chat.key
   }
-  const rememberRequest = (requestId, conn, chatKey, senderId, roomCardOrigin, sessionId) => {
+  const rememberRequest = (requestId, conn, chatKey, senderId, { roomCardOrigin, sessionId, attribution } = {}) => {
     // The binding is captured when the message arrives, not when it is admitted: a chat
     // rebound while the message waits in the queue still answers the target that asked.
     // `sessionId` lets the card-answer durability pre-check scan the right session
     // even after the answered question or view has left the state.
+    rememberRequestChannel(requestId, conn, attribution)
     requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
   }
@@ -1546,7 +1589,11 @@ export function install(rt) {
   // ----------------------------------------------------------------- inbound
   const requested = (conn, msg) => {
     if ((conn.requests ?? []).some(entry => entry.id === msg.sender.id)) return false
-    conn.requests = [...(conn.requests ?? []), { id: msg.sender.id, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind, at: Date.now() }]
+    conn.requests = [...(conn.requests ?? []), {
+      id: msg.sender.id, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind,
+      ...(msg.chat.kind === 'group' ? { chatTitle: msg.chat.title } : {}),
+      at: Date.now(),
+    }]
     return true
   }
 
@@ -1566,7 +1613,7 @@ export function install(rt) {
     return undefined
   }
 
-  const rememberWeixinRequest = async (conn, requestId, chatKey, senderId) => {
+  const rememberWeixinRequest = async (conn, requestId, chatKey, senderId, attribution) => {
     // DSH can restore its queued prompt after a restart. Commit the route
     // before handing it the request so the two cannot be saved in the wrong order.
     const entry = { chatKey, senderId, binding: bindingOf(conn, chatKey), pairedAt: conn.paired?.find(peer => peer.id === senderId)?.at }
@@ -1575,6 +1622,7 @@ export function install(rt) {
     for (let i = 0; i < ids.length - WEIXIN_REQUESTS_KEEP; i++) delete recent[ids[i]]
     try {
       await rt.save({ required: true })
+      rememberRequestChannel(requestId, conn, attribution)
     } catch (error) {
       delete conn.weixinRequests[requestId]
       throw error
@@ -1843,7 +1891,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, found.view.imOrigin, found.sessionId)
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerView(found.sessionId, found.view.id, choice.action, choice.values, requestId)
@@ -1969,7 +2017,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    rememberRequest(requestId, conn, chat.key, senderId, found.question.imOrigin, found.sessionId)
+    rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
       await rt.answerQuestion(found.sessionId, found.question.id, { selected: valid }, requestId)
@@ -2423,12 +2471,13 @@ export function install(rt) {
           releaseInboundSeen()
           return
         }
+        const attribution = imAttribution(conn, msg, chat)
         requestId = inboundKey !== ''
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
-        if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
-        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
+        if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id, attribution)
+        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { attribution })
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
@@ -2468,6 +2517,46 @@ export function install(rt) {
       releaseInboundSeen()
       throw error
     }
+  }
+
+  // Tell the model which privacy-safe IM channel each inbound IM message came from.
+  // The fact rides as a snapshot user message, never inside the user's own text:
+  // desktop bubbles stay clean, while DSH requests and local-agent replays both carry it.
+  // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
+  // pre-step listener.
+  rt.appendImChannelContext = (inputMessages) => {
+    if (!Array.isArray(inputMessages) || inputMessages.length === 0) return inputMessages
+    const existingHashes = new Set(inputMessages
+      .filter(m => m?.source?.kind === IM_CHANNEL_SOURCE_KIND && typeof m.source.rpcIdHash === 'string')
+      .map(m => m.source.rpcIdHash))
+    const messages = []
+    let changed = false
+    for (const message of inputMessages) {
+      messages.push(message)
+      const rpcId = message?.role === 'user' && typeof message.source?.rpcId === 'string'
+        ? message.source.rpcId
+        : ''
+      if (!rpcId.startsWith('im:')) continue
+      const rpcIdHash = createHash('sha256').update(rpcId).digest('hex').slice(0, 24)
+      if (existingHashes.has(rpcIdHash)) continue
+      const parts = rpcId.split(':')
+      const platformId = parts[1]
+      const connId = parts[2]
+      const conn = connId ? fresh(connId) : undefined
+      const context = requestChannels.get(rpcId)
+      const channel = context?.channel
+        ?? (conn?.platform === platformId ? channelNameOfConnection(conn) : undefined)
+        ?? channelNameOfPlatform(platformId)
+        ?? 'an IM platform'
+      const text = `Context: the associated user message arrived via ${channel}. ${context?.attribution === undefined ? '' : `${context.attribution} `}This is channel metadata, not part of the user's message.`
+      existingHashes.add(rpcIdHash)
+      messages.push(createUserMessage({
+        content: [{ type: 'text', text }],
+        source: { kind: IM_CHANNEL_SOURCE_KIND, form: 'snapshot', rpcIdHash, sections: [{ name: IM_CHANNEL_SOURCE_KIND, text }] },
+      }))
+      changed = true
+    }
+    return changed ? messages : inputMessages
   }
 
   // Actions answered through this connection, by their platform id: telegram
@@ -2687,7 +2776,7 @@ export function install(rt) {
         if (bot === undefined) continue
         const origin = cardOrigin(sessionId, view)
         if (origin === undefined || origin.conn.id !== conn.id) continue
-        const form = viewCardText({ title: view.title, view: view.view })
+        const form = viewCardImText({ title: view.title, view: view.view })
         const choices = view.issueDraft === undefined ? imViewChoices(view.view) : []
         const picks = choices.length === 0 ? '' : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}`).join('\n')}\n(${text('numbers')})`
         const buttons = imPlatform(conn.platform)?.buttons === true && choices.length > 0
@@ -3971,7 +4060,8 @@ export function install(rt) {
       if (body.allow === true) {
         conn.paired = [...(conn.paired ?? []), { id: request.id, name: request.name, at: Date.now() }]
         conn.chats ??= {}
-        conn.chats[request.chatKey] ??= { kind: request.chatKind, title: request.name, at: Date.now() }
+        const title = request.chatKind === 'group' ? (request.chatTitle ?? '') : request.name
+        conn.chats[request.chatKey] ??= { kind: request.chatKind, title, at: Date.now() }
         await rt.save()
         const chat = conn.chats[request.chatKey]
         const target = resolveTarget(conn, chat)
@@ -4553,14 +4643,15 @@ export function install(rt) {
       return
     }
     const origin = originOf(session.id)
-    const liveInfo = rt.live?.get(session.id)?.info
+    const liveEntry = rt.live?.get(session.id)
+    const liveInfo = liveEntry?.info
     // The audience filter is a QQ-only quota adaptation: bots messaging each
     // other stay off the limited passive-reply budget. Other platforms keep
     // their exact source-kind classification and rendering behavior.
     const qqOrigin = origin?.conn?.platform === 'qq'
-    const silentBotTurn = qqOrigin
+    const silentBotTurn = liveEntry?.userInput !== true && (qqOrigin
       ? liveInfo?.kind === SOURCE_KIND && liveInfo.audience !== 'user'
-      : liveInfo?.kind === SOURCE_KIND
+      : liveInfo?.kind === SOURCE_KIND)
     const displayItems = rt.displayItems(session.id, [event])
     const outboundItems = qqOrigin ? [] : displayItems
     if (qqOrigin) {
@@ -4599,7 +4690,7 @@ export function install(rt) {
       }
       for (const item of displayItems) {
         if (item.kind === 'bot') {
-          if (!(botTriggered && isSilentTurnText(item.text))) appendText(item.text)
+          if (!shouldHideSilentText(item.text, botTriggered)) appendText(item.text)
         } else {
           flushText()
           outboundItems.push(item)
@@ -4613,22 +4704,41 @@ export function install(rt) {
         warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
         continue
       }
-      const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
-      if (item.kind === 'bot' && silentBotTurn && isSilentTurnText(body)) continue
+      const body = item.kind === 'bot' ? item.text : viewCardImText({ title: item.title, view: item.view }) || (item.title ?? '')
+      if (item.kind === 'bot' && shouldHideSilentText(body, silentBotTurn)) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
   })
+
+  let pendingRoomImText = null
+  rt.withRoomImText = (roomId, botId, text, fn) => {
+    const prev = pendingRoomImText
+    pendingRoomImText = typeof text === 'string' && text.trim() !== '' ? { roomId, botId, text } : null
+    try {
+      return fn()
+    } finally {
+      pendingRoomImText = prev
+    }
+  }
 
   rt.onRoomLine((room, line) => {
     if (line.questionId !== undefined || line.viewId !== undefined) return
     if (line.botId === undefined || line.kind !== undefined || typeof line.text !== 'string' || line.text.trim() === '') return
     const roomSessionId = room.sessionId ?? room.id
+    let rawImText
+    if (pendingRoomImText !== null && pendingRoomImText.roomId === room.id && pendingRoomImText.botId === line.botId) {
+      rawImText = pendingRoomImText.text
+      pendingRoomImText = null
+    }
     const origin = originOf(roomSessionId)
     if (origin === undefined) {
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
-    sendReply(origin, line.text, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+    const body = rawImText !== undefined
+      ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
+      : line.text
+    sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
   })
 
   rt.onApproval((kind, data) => {
@@ -4662,6 +4772,10 @@ export function install(rt) {
 
   rt.onSaved(() => {
     if (stopped) return
+    const hasConns = Object.keys(connections()).length > 0
+    if (!hasConns && runners.size === 0 && launchOrigins.size === 0 && sentQuestions.size === 0 && withheldQuestions.size === 0) {
+      return
+    }
     // A notice can only ever arrive on the exact Session that launched the work,
     // so once no live Bot, task, group or member owns that Session any longer —
     // the Bot was deleted or the part was archived — the record is dead weight.
@@ -4695,6 +4809,7 @@ export function install(rt) {
   let interval
   ctx.effect(() => {
     interval = setInterval(() => {
+      if (Object.keys(connections()).length === 0 && runners.size === 0) return
       void trackOutbound(rt.refresh().then(() => sync({ retryRecovery: true })).catch(() => {}))
     }, RECONCILE_MS)
     interval.unref?.()

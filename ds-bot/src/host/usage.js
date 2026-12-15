@@ -261,6 +261,22 @@ function memoryLedger() {
       for (const row of calls.values()) addTo(groups, row)
       return [...groups.values()]
     },
+    groupsInSlots(startSlot, endSlot) {
+      const byKey = new Map()
+      for (const row of calls.values()) {
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (slot < startSlot || slot >= endSlot) continue
+        const key = `${row.session}\n${row.provider}`
+        const acc = byKey.get(key) ?? { session: row.session, provider: row.provider, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+        acc.input += row.input
+        acc.cacheRead += row.cacheRead
+        acc.cacheWrite += row.cacheWrite
+        acc.output += row.output
+        acc.calls += row.calls ?? 1
+        byKey.set(key, acc)
+      }
+      return [...byKey.values()]
+    },
     checkpoint() { return undefined },
     close() {},
   }
@@ -348,6 +364,7 @@ export function sqliteLedger(DatabaseSync, path) {
     const allKinds = db.prepare('SELECT session, kind FROM kinds')
     const putKind = db.prepare('INSERT OR REPLACE INTO kinds (session, kind) VALUES (?, ?)')
     const grouped = db.prepare('SELECT session, provider, model, kind, slot, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, calls FROM call_slots ORDER BY session, provider, model, kind, slot')
+    const groupedInSlots = db.prepare('SELECT session, provider, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider')
     const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, callCount(row.calls))
     const decodeMark = row => ({ through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null, revision: row.revision ?? null })
     const walPath = `${path}-wal`
@@ -416,6 +433,15 @@ export function sqliteLedger(DatabaseSync, path) {
       kinds: () => new Map(allKinds.all().map(row => [row.session, row.kind])),
       setKind: (session, kind) => putKind.run(session, kind),
       groups: () => grouped.all().map(row => ({ ...row, slot: Number(row.slot) })),
+      groupsInSlots: (startSlot, endSlot) => groupedInSlots.all(startSlot, endSlot).map(row => ({
+        session: row.session,
+        provider: row.provider,
+        input: Number(row.input) || 0,
+        cacheRead: Number(row.cacheRead) || 0,
+        cacheWrite: Number(row.cacheWrite) || 0,
+        output: Number(row.output) || 0,
+        calls: Number(row.calls) || 0,
+      })),
       checkpoint: opts => checkpointWal(db, { walPath, ...opts }),
       close: () => {
         checkpointWal(db, { closing: true })
@@ -1461,8 +1487,42 @@ export function install(rt) {
     }
   })
 
+  // Read-only per-session/provider totals for one UTC calendar day, omitting model
+  // names so anonymous telemetry can aggregate coarse provider traffic safely.
+  async function usageDayRows(dayUtc) {
+    if (disposed || typeof dayUtc !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dayUtc)) return []
+    const startMs = Date.parse(`${dayUtc}T00:00:00Z`)
+    if (!Number.isFinite(startMs)) return []
+    const startSlot = Math.floor(startMs / SLOT_MS)
+    const endSlot = startSlot + Math.round(86_400_000 / SLOT_MS)
+    let book
+    try {
+      const opened = await openLedger()
+      if (disposed || opened !== ledger) return []
+      book = opened
+    } catch {
+      return []
+    }
+    const stored = book.owners()
+    const live = liveOwners(listed, stored)
+    const rows = book.groupsInSlots(startSlot, endSlot)
+    return rows.map((row) => {
+      const found = live.get(row.session) ?? stored.get(row.session)
+      return {
+        session: row.session,
+        owner: found?.owner ?? '',
+        provider: row.provider,
+        input: row.input,
+        cacheRead: row.cacheRead,
+        cacheWrite: row.cacheWrite,
+        output: row.output,
+        calls: row.calls,
+      }
+    })
+  }
+
   // A request DS Bot makes of a local agent CLI outside the model stream.
   const recordUsage = entry => record(entry)
   const checkpointUsageLedger = opts => (disposed ? undefined : ledger?.checkpoint?.(opts))
-  Object.assign(rt, { usageView, tagUsage, carryUsageTag, ownRequest, recordUsage, checkpointUsageLedger })
+  Object.assign(rt, { usageView, usageDayRows, tagUsage, carryUsageTag, ownRequest, recordUsage, checkpointUsageLedger })
 }

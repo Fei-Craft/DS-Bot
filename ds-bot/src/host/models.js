@@ -9,15 +9,20 @@ import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cach
 import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
 import { isOverloadFailure } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { displayNameOf } from './provider-presets.js'
 
 const CATALOG_TTL_MS = 10_000
+// Populated catalogs are already invalidated via dropCatalog() on settings, credential,
+// and adapter mutations; keep a 60s TTL while keeping all-failed catalogs & reasoningCache at 10s.
+const CATALOG_OK_TTL_MS = 60_000
 const ROUTE_WAIT_MS = 30_000
 // Providers register one by one at every start; a provider that was added or removed
 // re-applies the team's models once after the registrations settle (#1937).
 const ADAPTERS_SYNC_MS = 100
 // The DeepSeek account's sign-in grant (dsh-deepseek-account-platform).
 const ACCOUNT_RECORD = 'deepseek-account-platform/default'
-const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', 'MALFORMED_RESPONSE'])
+const MALFORMED_TOOL_CODES = new Set(['MALFORMED_RESPONSE', 'INVALID_TOOL_ARGUMENTS'])
+const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', ...MALFORMED_TOOL_CODES])
 const MALFORMED_RETRIES = 2
 const SCHEDULED_REQUEST_RETRIES = 2
 const GROUP_OVERLOAD_RETRIES = 3
@@ -121,7 +126,7 @@ function abortedAssembler(failure) {
 function canRetryPolicy(policy, code, retry) {
   if (policy?.mode !== 'normal' && policy?.mode !== 'always') return false
   if (NON_RETRYABLE_ALWAYS_CODES.has(code)) return false
-  if (code === 'MALFORMED_RESPONSE') return retry <= (policy.mode === 'normal' ? Math.min(MALFORMED_RETRIES, policy.maxRetries) : MALFORMED_RETRIES)
+  if (MALFORMED_TOOL_CODES.has(code)) return retry <= (policy.mode === 'normal' ? Math.min(MALFORMED_RETRIES, policy.maxRetries) : MALFORMED_RETRIES)
   if (policy.mode === 'always') return retry <= ALWAYS_AUX_RETRY_MAX
   if (policy.mode !== 'normal') return false
   return Array.isArray(policy.retryableCodes) && policy.retryableCodes.includes(code) && retry <= policy.maxRetries
@@ -466,14 +471,17 @@ export function install(rt) {
   // A retry after malformed tool-call arguments (often parallel calls fused into one) asks for
   // one tool call, whoever decided the retry.
   const askOneTool = (agent, signal, failure) => {
-    if (signal !== undefined && failure.code === 'MALFORMED_RESPONSE' && failure.message?.startsWith('Tool call "')) {
+    if (signal !== undefined && (failure.code === 'INVALID_TOOL_ARGUMENTS' || (failure.code === 'MALFORMED_RESPONSE' && failure.message?.startsWith('Tool call "')))) {
       singleToolRetries.set(signal, agent.id)
     }
   }
   ctx.on?.('agent/request-error', async (payload, next) => {
     const { agent, turn, step, signal, failure } = payload
     const code = failureCode(failure)
-    if (!signal?.aborted && (code === INPUT_CONTENT_BLOCKED || code === 'UNSUPPORTED_REASONING_EFFORT') && rt.isBotSession(agent.id)) return undefined
+    // LOCAL_AGENT_QUOTA only surfaces after LocalAgentAdapter has exhausted every
+    // healthy same-engine sibling account (or after partial output already streamed);
+    // never let a DSH retry policy spin on an exhausted pool.
+    if (!signal?.aborted && (code === INPUT_CONTENT_BLOCKED || code === 'UNSUPPORTED_REASONING_EFFORT' || code === 'LOCAL_AGENT_QUOTA') && rt.isBotSession(agent.id)) return undefined
     const policy = payload.retryPolicy ?? retryPolicyOf(ctx, payload.provider)
     const hadOutputBeforeNext = stepProducedOutput(agent, turn, step)
     const silentMs = code === 'TIMEOUT' ? attemptSilenceMs(agent, turn, step) : 0
@@ -488,13 +496,13 @@ export function install(rt) {
     // DSH's `retryPolicy.mode === 'always'` ignores both retryableCodes and maxRetries,
     // which turns fatal quota/auth errors or persistent provider failures into an endless
     // loop. Short-circuit fatal codes and cap transient retries per step for Bot sessions,
-    // while handling `MALFORMED_RESPONSE` directly below so its independent cap and
-    // `singleToolRetries` hint always stay active.
+    // while handling `MALFORMED_RESPONSE` / `INVALID_TOOL_ARGUMENTS` directly below so its
+    // independent cap and `singleToolRetries` hint always stay active.
     let decided
     const totalRetries = stepBudget(alwaysRetries, agent, turn, step)
     if (!signal?.aborted && rt.isBotSession(agent.id) && policy?.mode === 'always') {
       if (NON_RETRYABLE_ALWAYS_CODES.has(code)) return undefined
-      if (code === 'MALFORMED_RESPONSE') {
+      if (MALFORMED_TOOL_CODES.has(code)) {
         decided = undefined
       } else {
         if (totalRetries.count >= ALWAYS_RETRY_MAX) {
@@ -558,7 +566,7 @@ export function install(rt) {
         return { kind: 'retry' }
       }
     }
-    if (code !== 'MALFORMED_RESPONSE' || signal?.aborted || !rt.isBotSession(agent.id)) return decided
+    if (!MALFORMED_TOOL_CODES.has(code) || signal?.aborted || !rt.isBotSession(agent.id)) return decided
     // A retry policy may name MALFORMED_RESPONSE (DSH 0.2.2-rc.5 offers it as a choice), so
     // dsh-llm-retry may retry first.
     if (decided !== undefined) {
@@ -728,8 +736,11 @@ export function install(rt) {
   // that is about to be used asks for a `fresh` one. Entries for models a Bot uses
   // also carry their `reasoning`, so the picker can offer thinking levels.
   const catalog = async options => (await listedCatalog(options)).entries
-  const catalogReady = () => Date.now() - catalogCache.at < CATALOG_TTL_MS
-    && (catalogCache.value.length > 0 || catalogCache.failed?.size > 0)
+  const catalogReady = () => {
+    const hasEntries = catalogCache.value.length > 0
+    if (!hasEntries && !(catalogCache.failed?.size > 0)) return false
+    return Date.now() - catalogCache.at < (hasEntries ? CATALOG_OK_TTL_MS : CATALOG_TTL_MS)
+  }
   const keptCatalog = () => ({ entries: answerable(catalogCache.value), failed: catalogCache.failed ?? new Set() })
 
   // Fresh picker reads keep their own listing. Normal reads, including startup
@@ -787,11 +798,13 @@ export function install(rt) {
         rt.warn?.('ds-bot: models of %s not listed: %s', provider.id, error)
         continue
       }
+      const rawProviderName = typeof provider.name === 'string' ? provider.name.trim() : ''
+      const providerName = displayNameOf(provider.id, rawProviderName === '' ? provider.id : rawProviderName)
       for (const model of models) {
         entries.push({
           ref: `${provider.id}/${model.id}`,
           provider: provider.id,
-          providerName: provider.name ?? provider.id,
+          providerName,
           id: model.id,
           name: model.name ?? model.id,
           ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),

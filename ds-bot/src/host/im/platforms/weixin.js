@@ -26,6 +26,7 @@ const CDN_HOSTS = new Set([
 ])
 const BOT_TYPE = '3'
 const TEXT_LIMIT = 1800
+const FILE_SEND_LIMIT = 5 * 1024 * 1024
 const POLL_TIMEOUT_MS = 35_000
 const LOGIN_TIMEOUT_MS = 15_000
 // Cap JSON control-plane responses (QR login, getupdates, sends) well above
@@ -87,7 +88,7 @@ const trustedIlinkBase = (raw, configuredBases = []) => {
 }
 
 // One trust rule covers every URL the server tells this client to talk to —
-// the upload target in sendImage and the inbound media downloads alike. A
+// outbound uploads and inbound media downloads alike. A
 // configured self-hosted relay or CDN origin is trusted by exact ORIGIN match
 // (scheme + host + port together: a scanned or configured https relay must
 // never satisfy an http media URL, because URL.host strips default ports and
@@ -138,6 +139,7 @@ const fail = (reason, opts = {}) => Object.assign(new Error(String(reason)), opt
 
 export default {
   id: 'weixin',
+  fileMaxBytes: FILE_SEND_LIMIT,
 
   // This platform hands back a quoted reply's message, so the host keeps what
   // it sent here (by platform id) for a quote to name. Platforms without it do
@@ -754,6 +756,120 @@ export default {
       if (!stopped) void poll()
     }
 
+    const sendMedia = async (chat, attachment, kind) => {
+      const isFile = kind === 'file'
+      const contextTokenForSend = () => {
+        const token = contextTokens()[chat.key]
+        if (isFile && (typeof token !== 'string' || token === '')) {
+          throw fail('WeChat needs a message from this chat before it can send a file (missing context token)', { permanent: true })
+        }
+        return token
+      }
+      if (isFile) contextTokenForSend()
+      const bytes = Buffer.isBuffer(attachment?.data) ? attachment.data : Buffer.from(attachment?.data ?? [])
+      if (bytes.byteLength === 0) throw fail(`Empty ${kind}`, { permanent: true })
+      if (bytes.byteLength > (isFile ? FILE_SEND_LIMIT : IMAGE_LIMIT)) {
+        throw fail(`${isFile ? 'File' : 'Image'} too large for WeChat`, { permanent: true })
+      }
+      const fileKey = randomBytes(16).toString('hex')
+      const aesKey = randomBytes(16)
+      const padded = Math.ceil((bytes.byteLength + 1) / 16) * 16
+      const upload = await call('getuploadurl', {
+        filekey: fileKey,
+        media_type: isFile ? 3 : 1,
+        to_user_id: chat.key,
+        rawsize: bytes.byteLength,
+        rawfilemd5: createHash('md5').update(bytes).digest('hex'),
+        filesize: padded,
+        no_need_thumb: true,
+        aeskey: aesKey.toString('hex'),
+      })
+      const ticketError = (message) => fail(message, isFile ? { permanent: true, rawAnswer: upload } : { permanent: true })
+      const upCode = upload?.ret ?? upload?.errcode
+      if (upCode !== undefined && Number(upCode) !== 0) {
+        throw ticketError(`WeChat refused the ${kind} upload (${upload.errmsg ?? upCode})`)
+      }
+      const full = String(upload?.upload_full_url ?? '').trim()
+      const param = String(upload?.upload_param ?? '').trim()
+      const configuredCdn = cdnBase(env)
+      let url
+      try {
+        if (full !== '') url = new URL(full)
+        else if (param !== '') {
+          url = new URL(`${configuredCdn}/upload`)
+          url.searchParams.set('encrypted_query_param', param)
+          url.searchParams.set('filekey', fileKey)
+        } else {
+          throw ticketError('WeChat returned no upload address')
+        }
+      } catch (error) {
+        if (error?.permanent === true) throw error
+        throw ticketError('WeChat returned an invalid upload address')
+      }
+      // Uploads may legitimately land on this connection's own relay (the
+      // scanned or manually configured base), so they share the same trust
+      // bases as inbound media — exact origins only, never a host-only match.
+      if (!trustedMediaUrl(url, mediaTrustBases)) {
+        throw fail(`Untrusted upload address (${url.hostname})`, { permanent: true })
+      }
+      const cipher = createCipheriv('aes-128-ecb', aesKey, null)
+      const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()])
+      const downloadParam = await fetchWithDeadline(
+        env.fetch,
+        url,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/octet-stream', 'content-length': String(encrypted.byteLength) },
+          body: encrypted,
+          redirect: 'error',
+          signal: stopping.signal,
+        },
+        (response) => {
+          if (!response.ok) {
+            const error = fail(`WeChat ${kind} upload failed (HTTP ${response.status})`)
+            error.status = response.status
+            if (response.status === 429) {
+              const retryAfter = parseRetryAfter(response.headers)
+              if (retryAfter !== undefined) error.retryAfter = retryAfter
+            }
+            error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
+            throw error
+          }
+          return response.headers.get('x-encrypted-param')
+        },
+        fetchTimeoutOf(env, 30_000),
+      )
+      if (!downloadParam) throw fail('WeChat upload returned no download parameter', { permanent: true })
+      const clientId = `ds-bot-${randomBytes(8).toString('hex')}`
+      const contextToken = contextTokenForSend()
+      const media = {
+        encrypt_query_param: downloadParam,
+        aes_key: Buffer.from(aesKey.toString('hex')).toString('base64'),
+        encrypt_type: 1,
+      }
+      let answer
+      try {
+        answer = await call('sendmessage', {
+          msg: {
+            from_user_id: '', to_user_id: chat.key, client_id: clientId,
+            message_type: 2, message_state: 2,
+            item_list: [isFile
+            ? { type: 4, file_item: { media, file_name: attachment.name || 'file', len: String(bytes.byteLength) } }
+            : { type: 2, image_item: { media, mid_size: encrypted.byteLength } }],
+            ...(contextToken ? { context_token: contextToken } : {}),
+          },
+        })
+      } catch (error) {
+        if (error?.timeout === true || error?.afterHeaders === true || error?.overLimit === true) error.unknown = true
+        throw error
+      }
+      const sendCode = answer?.ret ?? answer?.errcode
+      if (sendCode !== undefined && Number(sendCode) !== 0) {
+        throw fail(`WeChat refused the ${kind} (${answer.errmsg ?? sendCode})`, { permanent: true })
+      }
+      return { messageId: clientId }
+    }
+
     handlers.onStatus({ state: 'connecting' })
     void startSession()
 
@@ -802,110 +918,8 @@ export default {
         }
         return { messageId, ids, parts }
       },
-      sendImage: async (chat, image) => {
-        const bytes = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
-        if (bytes.byteLength === 0) throw fail('Empty image', { permanent: true })
-        if (bytes.byteLength > IMAGE_LIMIT) throw fail('Image too large for WeChat', { permanent: true })
-        const fileKey = randomBytes(16).toString('hex')
-        const aesKey = randomBytes(16)
-        const padded = Math.ceil((bytes.byteLength + 1) / 16) * 16
-        const upload = await call('getuploadurl', {
-          filekey: fileKey,
-          media_type: 1,
-          to_user_id: chat.key,
-          rawsize: bytes.byteLength,
-          rawfilemd5: createHash('md5').update(bytes).digest('hex'),
-          filesize: padded,
-          no_need_thumb: true,
-          aeskey: aesKey.toString('hex'),
-        })
-        const upCode = upload?.ret ?? upload?.errcode
-        if (upCode !== undefined && Number(upCode) !== 0) {
-          throw fail(`WeChat refused the image upload (${upload.errmsg ?? upCode})`, { permanent: true })
-        }
-        const full = String(upload?.upload_full_url ?? '').trim()
-        const param = String(upload?.upload_param ?? '').trim()
-        const configuredCdn = String(env.config?.cdn ?? CDN_BASE).replace(/\/+$/, '')
-        let url
-        try {
-          if (full !== '') url = new URL(full)
-          else if (param !== '') {
-            url = new URL(`${configuredCdn}/upload`)
-            url.searchParams.set('encrypted_query_param', param)
-            url.searchParams.set('filekey', fileKey)
-          } else {
-            throw fail('WeChat returned no upload address', { permanent: true })
-          }
-        } catch (error) {
-          if (error?.permanent === true) throw error
-          throw fail('WeChat returned an invalid upload address', { permanent: true })
-        }
-        // Uploads may legitimately land on this connection's own relay (the
-        // scanned or manually configured base), so they share the same trust
-        // bases as inbound media — exact origins only, never a host-only match.
-        if (!trustedMediaUrl(url, mediaTrustBases)) {
-          throw fail(`Untrusted upload address (${url.hostname})`, { permanent: true })
-        }
-        const cipher = createCipheriv('aes-128-ecb', aesKey, null)
-        const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()])
-        const downloadParam = await fetchWithDeadline(
-          env.fetch,
-          url,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/octet-stream', 'content-length': String(encrypted.byteLength) },
-            body: encrypted,
-            redirect: 'error',
-            signal: stopping.signal,
-          },
-          (response) => {
-            if (!response.ok) {
-              const error = fail(`WeChat image upload failed (HTTP ${response.status})`)
-              error.status = response.status
-              if (response.status === 429) {
-                const retryAfter = parseRetryAfter(response.headers)
-                if (retryAfter !== undefined) error.retryAfter = retryAfter
-              }
-              error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
-              throw error
-            }
-            return response.headers.get('x-encrypted-param')
-          },
-          fetchTimeoutOf(env, 30_000),
-        )
-        if (!downloadParam) throw fail('WeChat upload returned no download parameter', { permanent: true })
-        const clientId = `ds-bot-${randomBytes(8).toString('hex')}`
-        const contextToken = contextTokens()[chat.key]
-        let answer
-        try {
-          answer = await call('sendmessage', {
-            msg: {
-              from_user_id: '', to_user_id: chat.key, client_id: clientId,
-              message_type: 2, message_state: 2,
-              item_list: [{
-                type: 2,
-                image_item: {
-                  media: {
-                    encrypt_query_param: downloadParam,
-                    aes_key: Buffer.from(aesKey.toString('hex')).toString('base64'),
-                    encrypt_type: 1,
-                  },
-                  mid_size: encrypted.byteLength,
-                },
-              }],
-              ...(contextToken ? { context_token: contextToken } : {}),
-            },
-          })
-        } catch (error) {
-          if (error?.timeout === true || error?.afterHeaders === true || error?.overLimit === true) error.unknown = true
-          throw error
-        }
-        const sendCode = answer?.ret ?? answer?.errcode
-        if (sendCode !== undefined && Number(sendCode) !== 0) {
-          throw fail(`WeChat refused the image (${answer.errmsg ?? sendCode})`, { permanent: true })
-        }
-        return { messageId: clientId }
-      },
+      sendImage: (chat, image) => sendMedia(chat, image, 'image'),
+      sendFile: (chat, file) => sendMedia(chat, file, 'file'),
       typing: async (chat) => {
         const answer = await call('getconfig', { ilink_user_id: chat.key }, 8_000).catch(() => undefined)
         const ticket = String(answer?.typing_ticket ?? '')

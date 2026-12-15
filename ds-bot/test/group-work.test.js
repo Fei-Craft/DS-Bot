@@ -2842,6 +2842,482 @@ test('pinned Stop leaves requests from a turn that starts during job cleanup alo
   assert.equal(await secondApproval, 'cancelled')
 })
 
+test('PR #3128 R57 P1-5: session-group-activity-stop keeps failed background inbox flush retryable on the original handle without touching another turn', async (t) => {
+  let running = [{ id: 'job-1', owner: 'gb', status: 'running' }]
+  const killed = []
+  let failFlush = true
+  let flushCalls = 0
+  let gbAgent
+  const host = await start(t, undefined, {
+    jobs: {
+      list: owner => running.filter(j => !owner || j.owner === owner),
+      kill: async (id) => { killed.push(id); running = running.filter(j => j.id !== id); return 'killed' },
+    },
+    agents: {
+      list: () => (gbAgent ? [gbAgent] : []),
+      get: id => (id === 'gb' ? gbAgent : undefined),
+    },
+  })
+  gbAgent = host.agentOf('gb')
+  const removedIds = []
+  gbAgent.inbox = {
+    nextStep: [{ id: 'notice-1', source: { kind: 'tool-jobs', jobId: 'job-1' }, content: [{ type: 'text', text: 'job-1 done' }] }],
+    nextTurn: [],
+    remove: (id) => {
+      const idx = gbAgent.inbox.nextStep.findIndex(m => m.id === id)
+      if (idx >= 0) { gbAgent.inbox.nextStep.splice(idx, 1); removedIds.push(id); return true }
+      return false
+    },
+  }
+  gbAgent.session = { id: 'gb' }
+  host.ctx.sessions.flush = async (session) => {
+    if (session?.id !== 'gb') return true
+    flushCalls += 1
+    return !failFlush
+  }
+  const scope = { roomId: 'r1', botId: 'b', sessionId: 'gb', since: 100 }
+  host.emit('gb', 'turn/start', { turn: 1 })
+  host.emit('gb', 'tool/call', { turn: 1, name: 'bash', callId: 'call-1' })
+  host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'job-1', toolCall: { callId: 'call-1' } })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  host.ctx.sessionController.events = async () => ({
+    records: [
+      { event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } },
+      { event: { type: 'turn/end', seq: 2, time: 120, data: { turn: 1, reason: { kind: 'completed' } } } },
+    ],
+  })
+  const { value } = await host.call('session-page', { groupActivity: scope })
+  assert.equal(value.canStop, true)
+
+  // First stop kills job-1 and removes notice in memory, then flush fails -> bot/refused.
+  const first = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(first.ok, false)
+  assert.equal(first.error.code, 'bot/refused')
+  assert.deepEqual(killed, ['job-1'])
+  assert.deepEqual(removedIds, ['notice-1'])
+  assert.equal(flushCalls, 1)
+
+  // Start a newer turn 2 with its own job-2 to prove retry of turn 1 never touches turn 2!
+  running.push({ id: 'job-2', owner: 'gb', status: 'running' })
+  host.emit('gb', 'turn/start', { turn: 2 })
+  host.emit('gb', 'tool/call', { turn: 2, name: 'bash', callId: 'call-2' })
+  host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'job-2', toolCall: { callId: 'call-2' } })
+
+  // Storage recovers -> retry original handle MUST flush cleanly without killing turn 2's job-2 or cancelling turn 2!
+  failFlush = false
+  const retry = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(retry.ok, true)
+  assert.equal(retry.value, true)
+  assert.equal(flushCalls, 2)
+  assert.deepEqual(killed, ['job-1'], 'retry must not kill job-2 from turn 2')
+  assert.deepEqual(gbAgent.cancelled, [], 'retry must not cancel turn 2')
+
+  // Third call after flush completed MUST now return bot/stale!
+  const after = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(after.ok, false)
+  assert.equal(after.error.code, 'bot/stale')
+})
+
+test('PR #3128 R58 P1-4: session-group-activity-stop retries exact failed Session object and clears stale job notice on swapped replacement Agent without touching newer turns', async (t) => {
+  let running = [{ id: 'job-1', owner: 'gb', status: 'running' }]
+  const killed = []
+  let activeGbAgent
+  let agent1
+  let agent2
+  const flushedSessions = []
+  let failS1 = true
+  let swapOnFirstFlush = true
+  let persistedNotices = ['notice-1']
+  const host = await start(t, undefined, {
+    jobs: {
+      list: owner => running.filter(j => !owner || j.owner === owner),
+      kill: async (id) => { killed.push(id); running = running.filter(j => j.id !== id); return 'killed' },
+    },
+    agents: {
+      list: () => (activeGbAgent ? [activeGbAgent] : []),
+      get: id => (id === 'gb' ? activeGbAgent : undefined),
+    },
+  })
+  agent1 = host.agentOf('gb')
+  activeGbAgent = agent1
+  agent1.inbox = {
+    nextStep: [{ id: 'notice-1', source: { kind: 'tool-jobs', jobId: 'job-1' }, content: [{ type: 'text', text: 'job-1 done' }] }],
+    nextTurn: [],
+    remove: (id) => {
+      const idx = agent1.inbox.nextStep.findIndex(m => m.id === id)
+      if (idx >= 0) { agent1.inbox.nextStep.splice(idx, 1); return true }
+      return false
+    },
+  }
+  agent1.session = { id: 'gb', instance: 1 }
+
+  const agent2Cancelled = []
+  agent2 = {
+    id: 'gb',
+    session: { id: 'gb', instance: 2 },
+    cancel: (r) => { agent2Cancelled.push(r) },
+    inbox: {
+      nextStep: [
+        { id: 'notice-1', source: { kind: 'tool-jobs', jobId: 'job-1' }, content: [{ type: 'text', text: 'stale persisted job-1' }] },
+        { id: 'notice-2', source: { kind: 'tool-jobs', jobId: 'job-2' }, content: [{ type: 'text', text: 'live turn-2 job-2' }] },
+      ],
+      nextTurn: [],
+      remove: (id) => {
+        const idx = agent2.inbox.nextStep.findIndex(m => m.id === id)
+        if (idx >= 0) { agent2.inbox.nextStep.splice(idx, 1); return true }
+        return false
+      },
+    },
+  }
+
+  host.ctx.sessions.flush = async (session) => {
+    if (session?.id !== 'gb') return true
+    flushedSessions.push(session.instance)
+    if (swapOnFirstFlush && session === agent1.session) {
+      swapOnFirstFlush = false
+      // Registry swaps to a brand-new Agent/Session object S2 while S1's flush is in flight!
+      activeGbAgent = agent2
+      return false
+    }
+    if (session === agent1.session && failS1) return false
+    if (session === agent1.session) persistedNotices = agent1.inbox.nextStep.map(m => m.id)
+    if (session === agent2.session) persistedNotices = agent2.inbox.nextStep.map(m => m.id)
+    return true
+  }
+
+  const scope = { roomId: 'r1', botId: 'b', sessionId: 'gb', since: 100 }
+  host.emit('gb', 'turn/start', { turn: 1 })
+  host.emit('gb', 'tool/call', { turn: 1, name: 'bash', callId: 'call-1' })
+  host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'job-1', toolCall: { callId: 'call-1' } })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  host.ctx.sessionController.events = async () => ({
+    records: [
+      { event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } },
+      { event: { type: 'turn/end', seq: 2, time: 120, data: { turn: 1, reason: { kind: 'completed' } } } },
+    ],
+  })
+  const { value } = await host.call('session-page', { groupActivity: scope })
+
+  // 1. First stop kills job-1, mutates agent1, registry swaps to agent2 mid-flush, S1 flush returns false -> bot/refused.
+  const first = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(first.ok, false)
+  assert.equal(first.error.code, 'bot/refused')
+  assert.deepEqual(flushedSessions, [1])
+  assert.deepEqual(persistedNotices, ['notice-1'])
+
+  // Start newer turn 2 with job-2 to prove turn-1 retry never touches turn 2 or job-2!
+  running.push({ id: 'job-2', owner: 'gb', status: 'running' })
+  host.emit('gb', 'turn/start', { turn: 2 })
+  host.emit('gb', 'tool/call', { turn: 2, name: 'bash', callId: 'call-2' })
+  host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'job-2', toolCall: { callId: 'call-2' } })
+
+  // 2. While S1 still fails flush, retry MUST still fail (never false-succeed on S2!).
+  const stillFailing = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(stillFailing.ok, false)
+  assert.equal(stillFailing.error.code, 'bot/refused')
+  assert.ok(flushedSessions.includes(1) && flushedSessions.filter(i => i === 1).length >= 2, 'retry must re-attempt exact failed Session S1')
+  assert.deepEqual(agent2.inbox.nextStep.map(m => m.id), ['notice-2'], 'stale job-1 notice removed from swapped agent2 without touching job-2')
+
+  // 3. Once S1 flush recovers, retry succeeds, persists clean inbox, leaves turn 2 + job-2 intact, and next call is bot/stale!
+  failS1 = false
+  const recovered = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(recovered.ok, true)
+  assert.equal(recovered.value, true)
+  assert.deepEqual(killed, ['job-1'])
+  assert.deepEqual(agent2Cancelled, [])
+  assert.deepEqual(agent2.inbox.nextStep.map(m => m.id), ['notice-2'])
+  assert.equal(persistedNotices.includes('notice-1'), false, 'persisted snapshot no longer contains stale job-1 notice')
+
+  const after = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(after.ok, false)
+  assert.equal(after.error.code, 'bot/stale')
+})
+
+test('PR #3128 R59 P1-4: real SessionStore detaching old Session mid-flush retires old handle once replacement Session cleans and flushes without touching turn 2', async (t) => {
+  const { default: SessionStore } = await import('@deepseek-ai/dsh-session')
+  const { Context } = await import('@deepseek-ai/cordis')
+  const dshCtx = new Context()
+  await dshCtx.plugin(SessionStore)
+  const store = dshCtx.sessions
+
+  let running = [{ id: 'job-1', owner: 'gb', status: 'running' }]
+  const killed = []
+  let activeGbAgent
+  let s1
+  let s2
+  let detach1
+  let detach2
+  let failS2Flush = true
+  let swapOnFirstFlush = true
+  const persistedBySession = new Map()
+  const host = await start(t, undefined, {
+    jobs: {
+      list: owner => running.filter(j => !owner || j.owner === owner),
+      kill: async (id) => { killed.push(id); running = running.filter(j => j.id !== id); return 'killed' },
+    },
+    agents: {
+      list: () => (activeGbAgent ? [activeGbAgent] : []),
+      get: id => (id === 'gb' ? activeGbAgent : undefined),
+    },
+  })
+
+  s1 = store.prepare('gb', { cwd: '/tmp' })
+  detach1 = store.enter(s1)
+  store.announce(s1)
+
+  const agent1 = host.agentOf('gb')
+  agent1.session = s1
+  agent1.inbox = {
+    nextStep: [{ id: 'notice-1', source: { kind: 'tool-jobs', jobId: 'job-1' }, content: [{ type: 'text', text: 'job-1 done' }] }],
+    nextTurn: [],
+    remove: (id) => {
+      const idx = agent1.inbox.nextStep.findIndex(m => m.id === id)
+      if (idx >= 0) { agent1.inbox.nextStep.splice(idx, 1); return true }
+      return false
+    },
+  }
+  activeGbAgent = agent1
+
+  const agent2Cancelled = []
+  const agent2 = {
+    id: 'gb',
+    session: null,
+    cancel: (r) => { agent2Cancelled.push(r) },
+    inbox: {
+      nextStep: [
+        { id: 'notice-1', source: { kind: 'tool-jobs', jobId: 'job-1' }, content: [{ type: 'text', text: 'stale job-1' }] },
+        { id: 'notice-2', source: { kind: 'tool-jobs', jobId: 'job-2' }, content: [{ type: 'text', text: 'live turn-2 job-2' }] },
+      ],
+      nextTurn: [],
+      remove: (id) => {
+        const idx = agent2.inbox.nextStep.findIndex(m => m.id === id)
+        if (idx >= 0) { agent2.inbox.nextStep.splice(idx, 1); return true }
+        return false
+      },
+    },
+  }
+
+  dshCtx.on('session/flush', async (session) => {
+    if (session === s1 && swapOnFirstFlush) {
+      swapOnFirstFlush = false
+      // Real SessionStore detaches S1 during S1's first flush and rejects!
+      detach1()
+      throw new Error('disk EIO on S1 flush')
+    }
+    if (session === s2) {
+      if (failS2Flush) throw new Error('disk EIO on S2 flush')
+      persistedBySession.set(s2, agent2.inbox.nextStep.map(m => m.id))
+    }
+  })
+  host.ctx.sessions = store
+
+  const scope = { roomId: 'r1', botId: 'b', sessionId: 'gb', since: 100 }
+  host.emit('gb', 'turn/start', { turn: 1 })
+  host.emit('gb', 'tool/call', { turn: 1, name: 'bash', callId: 'call-1' })
+  host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'job-1', toolCall: { callId: 'call-1' } })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  host.ctx.sessionController.events = async () => ({
+    records: [
+      { event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } },
+      { event: { type: 'turn/end', seq: 2, time: 120, data: { turn: 1, reason: { kind: 'completed' } } } },
+    ],
+  })
+  const { value } = await host.call('session-page', { groupActivity: scope })
+
+  // 1. First stop kills job-1, removes notice-1 from agent1, S1 detaches & flush rejects -> bot/refused!
+  const first = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(first.ok, false)
+  assert.equal(first.error.code, 'bot/refused')
+
+  // 2. While NO replacement live session exists in real SessionStore, retry MUST stay bot/refused (never falsely confirm!).
+  activeGbAgent = undefined
+  const noReplacement = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(noReplacement.ok, false)
+  assert.equal(noReplacement.error.code, 'bot/refused')
+
+  // 3. Enter replacement S2 into real SessionStore with agent2 + start newer turn 2 with job-2.
+  s2 = store.prepare('gb', { cwd: '/tmp' })
+  detach2 = store.enter(s2)
+  store.announce(s2)
+  agent2.session = s2
+  activeGbAgent = agent2
+  running.push({ id: 'job-2', owner: 'gb', status: 'running' })
+  host.emit('gb', 'turn/start', { turn: 2 })
+  host.emit('gb', 'tool/call', { turn: 2, name: 'bash', callId: 'call-2' })
+  host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'job-2', toolCall: { callId: 'call-2' } })
+
+  // 4. While S2's flush listener still rejects -> retry cleans notice-1 from agent2, keeps notice-2, and MUST still fail bot/refused!
+  const s2Fail = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(s2Fail.ok, false)
+  assert.equal(s2Fail.error.code, 'bot/refused')
+  assert.deepEqual(agent2.inbox.nextStep.map(m => m.id), ['notice-2'])
+
+  // 5. Once S2's flush listener succeeds -> retry durably flushes S2, retires detached S1, returns true, leaves turn 2 untouched, and next call is bot/stale!
+  failS2Flush = false
+  const recovered = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(recovered.ok, true)
+  assert.equal(recovered.value, true)
+  assert.deepEqual(persistedBySession.get(s2), ['notice-2'])
+  assert.deepEqual(killed, ['job-1'])
+  assert.deepEqual(agent2Cancelled, [])
+
+  const after = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(after.ok, false)
+  assert.equal(after.error.code, 'bot/stale')
+
+  detach2()
+  await dshCtx.scope?.dispose?.()
+})
+
+test('PR #3128 R60 P1-4: replacement Session S2 swapping to S3 mid-flush keeps original handle pending until S3 cleans and flushes without touching turn 2', async (t) => {
+  const { default: SessionStore } = await import('@deepseek-ai/dsh-session')
+  const { Context } = await import('@deepseek-ai/cordis')
+  const dshCtx = new Context()
+  await dshCtx.plugin(SessionStore)
+  const store = dshCtx.sessions
+
+  let running = [{ id: 'job-1', owner: 'gb', status: 'running' }]
+  const killed = []
+  let activeGbAgent
+  const persistedBySession = new Map()
+  const host = await start(t, undefined, {
+    jobs: {
+      list: owner => running.filter(j => !owner || j.owner === owner),
+      kill: async (id) => { killed.push(id); running = running.filter(j => j.id !== id); return 'killed' },
+    },
+    agents: {
+      list: () => (activeGbAgent ? [activeGbAgent] : []),
+      get: id => (id === 'gb' ? activeGbAgent : undefined),
+    },
+  })
+
+  const s1 = store.prepare('gb', { cwd: '/tmp' })
+  const detach1 = store.enter(s1)
+  store.announce(s1)
+  const agent1 = host.agentOf('gb')
+  agent1.session = s1
+  agent1.inbox = {
+    nextStep: [{ id: 'notice-1', source: { kind: 'tool-jobs', jobId: 'job-1' }, content: [{ type: 'text', text: 'job-1' }] }],
+    nextTurn: [],
+    remove: (id) => {
+      const idx = agent1.inbox.nextStep.findIndex(m => m.id === id)
+      if (idx >= 0) { agent1.inbox.nextStep.splice(idx, 1); return true }
+      return false
+    },
+  }
+  activeGbAgent = agent1
+
+  const makeReplacementAgent = (session) => {
+    const cancelled = []
+    const ag = {
+      id: 'gb',
+      session,
+      cancelled,
+      cancel: r => { cancelled.push(r) },
+      inbox: {
+        nextStep: [
+          { id: 'notice-1', source: { kind: 'tool-jobs', jobId: 'job-1' }, content: [{ type: 'text', text: 'stale job-1' }] },
+          { id: 'notice-2', source: { kind: 'tool-jobs', jobId: 'job-2' }, content: [{ type: 'text', text: 'live turn-2 job-2' }] },
+        ],
+        nextTurn: [],
+        remove: (id) => {
+          const idx = ag.inbox.nextStep.findIndex(m => m.id === id)
+          if (idx >= 0) { ag.inbox.nextStep.splice(idx, 1); return true }
+          return false
+        },
+      },
+    }
+    return ag
+  }
+
+  let s2
+  let detach2
+  let s3
+  let detach3
+  let agent3
+  let releaseS2Flush
+  let s2FlushEntered
+  const s2FlushStarted = new Promise((resolve) => { s2FlushEntered = resolve })
+
+  dshCtx.on('session/flush', async (session) => {
+    if (session === s1) {
+      detach1()
+      throw new Error('S1 flush EIO')
+    }
+    if (session === s2) {
+      s2FlushEntered()
+      await new Promise((resolve) => { releaseS2Flush = resolve })
+      return
+    }
+    if (session === s3) {
+      persistedBySession.set(s3, agent3.inbox.nextStep.map(m => m.id))
+    }
+  })
+  host.ctx.sessions = store
+
+  const scope = { roomId: 'r1', botId: 'b', sessionId: 'gb', since: 100 }
+  host.emit('gb', 'turn/start', { turn: 1 })
+  host.emit('gb', 'tool/call', { turn: 1, name: 'bash', callId: 'call-1' })
+  host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'job-1', toolCall: { callId: 'call-1' } })
+  host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  host.ctx.sessionController.events = async () => ({
+    records: [
+      { event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } },
+      { event: { type: 'turn/end', seq: 2, time: 120, data: { turn: 1, reason: { kind: 'completed' } } } },
+    ],
+  })
+  const { value } = await host.call('session-page', { groupActivity: scope })
+
+  // 1. S1 fails & detaches -> bot/refused.
+  const first = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(first.ok, false)
+  assert.equal(first.error.code, 'bot/refused')
+
+  // 2. Enter S2 + start turn 2 with job-2; call retry so S2 starts flushing and blocks inside listener.
+  s2 = store.prepare('gb', { cwd: '/tmp' })
+  detach2 = store.enter(s2)
+  store.announce(s2)
+  activeGbAgent = makeReplacementAgent(s2)
+  running.push({ id: 'job-2', owner: 'gb', status: 'running' })
+  host.emit('gb', 'turn/start', { turn: 2 })
+  host.emit('gb', 'tool/call', { turn: 2, name: 'bash', callId: 'call-2' })
+  host.emit('gb', 'job/registered', { owner: 'gb', jobId: 'job-2', toolCall: { callId: 'call-2' } })
+
+  const secondPromise = host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  await s2FlushStarted
+
+  // While S2 flush is blocked: detach S2 and mount S3 (carrying stale job-1 + live job-2), then let S2 flush resolve!
+  detach2()
+  s3 = store.prepare('gb', { cwd: '/tmp' })
+  detach3 = store.enter(s3)
+  store.announce(s3)
+  agent3 = makeReplacementAgent(s3)
+  activeGbAgent = agent3
+  releaseS2Flush()
+
+  const second = await secondPromise
+  assert.equal(second.ok, false, 'mid-flush S2->S3 swap must NOT retire handle or report ok:true')
+  assert.equal(second.error.code, 'bot/refused')
+  assert.deepEqual(agent3.inbox.nextStep.map(m => m.id), ['notice-1', 'notice-2'])
+
+  // 3. Retry original handle now cleans S3's stale job-1 notice, flushes S3 durably, leaves turn 2 + job-2 intact!
+  const third = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(third.ok, true)
+  assert.equal(third.value, true)
+  assert.deepEqual(agent3.inbox.nextStep.map(m => m.id), ['notice-2'])
+  assert.deepEqual(persistedBySession.get(s3), ['notice-2'])
+  assert.deepEqual(killed, ['job-1'])
+  assert.deepEqual(agent3.cancelled, [])
+
+  // 4. Fourth call now returns bot/stale!
+  const fourth = await host.call('session-group-activity-stop', { ...scope, handle: value.handle })
+  assert.equal(fourth.ok, false)
+  assert.equal(fourth.error.code, 'bot/stale')
+
+  detach3()
+  await dshCtx.scope?.dispose?.()
+})
+
 // #592: stopping only the round left a member the round moved on from working. The round
 // runs in DS Bot, not in the group's Session, so the Session has nothing to cancel.
 test('one press stops the group\'s round and every member at work there, and nothing elsewhere', async (t) => {
@@ -3819,6 +4295,23 @@ test('the team view says when each Session\'s running turn began, for the clock 
   host.emit('gb', 'tool/result', { callId: 'k1' })
   host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.deepEqual((await host.call('state', {})).value.work.turns, {})
+})
+
+test('running group round publishes its server start timestamp in work.turns and clears it when done (#2656)', async (t) => {
+  const host = await start(t)
+  const before = Date.now()
+  const result = host.round('c1', host.say('@Tester 帮我看看'))
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  const during = (await host.call('state', {})).value
+  assert.ok(during.work.turns.r1 >= before && during.work.turns.r1 <= Date.now(), 'active group round exposes server startedAt in work.turns')
+  const firstStartedAt = during.work.turns.r1
+  host.begin('gc')
+  const whileSpeaking = (await host.call('state', {})).value
+  assert.equal(whileSpeaking.work.turns.r1, firstStartedAt, 'round start timestamp stays anchored while member is speaking')
+  host.finish('gc', '看完了。')
+  await settle(() => result() !== undefined)
+  const after = (await host.call('state', {})).value
+  assert.equal(after.work.turns.r1, undefined, 'group round start timestamp clears once round completes')
 })
 
 // 公开#124: a Bot deleted while it worked stayed "thinking" until DSH restarted, and the
@@ -9052,4 +9545,30 @@ test('a line is watched through its own room write, not another room line', asyn
     rt.ledger.written = realWritten
   }
   void host
+})
+
+// #3481: a room restored at sequence 0 over a large on-disk ledger must recover
+// without throwing and must number its next line after the ledger, never reusing
+// an existing sequence. 150k rows exceed V8's argument limit, so a spread of the
+// recovered seqs into Math.max blows the stack; a failed recovery that still marks
+// the room reconciled then reuses seq 1 on the retry.
+test('recovering a large group ledger keeps the next message sequence unique', async (t) => {
+  const host = await start(t)
+  const room = { ...rt.roomOf('r1'), id: 'restored', seq: 0, log: [] }
+  const count = 150_000
+  const records = Array.from({ length: count }, (_, index) => JSON.stringify({
+    seq: index + 1, time: index + 1, who: 'Writer', text: 'Test entry',
+    ...(index === count - 1 ? { kind: 'working' } : {}),
+  }))
+  const dir = join(host.home, 'ledger')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'group-restored.jsonl'), `${records.join('\n')}\n`)
+
+  const appended = rt.logRoom(room, { who: 'User', text: 'New message' })
+  await rt.ledger.written('group-restored')
+  assert.equal(room.seq, count + 1)
+  assert.equal(room.log.length, 60)
+  assert.equal(room.log.at(-2).seq, count - 1)
+  assert.equal(appended.seq, count + 1)
+  assert.equal(rt.ledger.record('group-restored', 1).text, 'Test entry')
 })
