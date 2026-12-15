@@ -1276,6 +1276,26 @@ export function install(rt) {
     return { inputs, needsHashKill }
   }
 
+  // Re-verify kill-list state right before `setBundleEnabled(true)` whenever a concurrent
+  // catalog refresh bumped `killListGeneration` across an intervening `await rt.save()`.
+  async function killBlocksBeforeEnable(targetId, spec, checkedInputs, killGenAtCheck, { packageName = null, nativeId = null } = {}) {
+    if (killListGeneration === killGenAtCheck) return null
+    let currentInputs = checkedInputs
+    const isHashableKind = spec?.activationKind === 'dsh' || spec?.activationKind === 'provider'
+    if (isHashableKind && packageName && !currentInputs?.contentHash && hasHashKillRuleForTarget([targetId, nativeId], packageName)) {
+      const rechecked = await resolveSecurityInputsWithKillGuard(targetId, spec, { allowOversized: true, packageName, nativeId })
+      currentInputs = rechecked.inputs
+      if (!currentInputs || currentInputs.hashError) {
+        return { status: 'unverifiable', error: unverifiableMessage(currentInputs?.hashError ?? new Error('Plugin files could not be verified.')) }
+      }
+    }
+    const kill = killHitForInputs(targetId, currentInputs)
+    if (kill) {
+      return { status: 'killed', error: kill.reason ? `Plugin disabled by the kill list: ${kill.reason}` : 'Plugin disabled by the kill list.' }
+    }
+    return null
+  }
+
   // Full re-evaluation of a running mount's consent inputs — including a fresh content
   // hash — so byte drift that does not move the package version (mutated `link:`/dev
   // trees, tampered installs) still breaks the fast path and demands re-approval. Runs
@@ -3934,6 +3954,7 @@ function oversizedConsentMessage(hashError) {
           const oversizedUnapproved = Boolean(inputs && inputs.kind === 'dsh'
             && (isOversizedHashError(inputs.hashError) || (!inputs.hashError && inputs.oversized === true)))
           if (inputs && inputs.kind === 'dsh' && !inputs.hashError && !oversizedUnapproved) {
+            const killGenAtCheck = killListGeneration
             const kill = killHitForInputs(targetId, inputs)
             if (!kill) {
               const store = pluginStore()
@@ -3941,7 +3962,10 @@ function oversizedConsentMessage(hashError) {
               markManagedBundle(bundle.name, updatedBundle)
               lastSyncSignature = fingerprint(store)
               await rt.save()
-              if (typeof pm.setBundleEnabled === 'function') {
+              const lateBlock = await killBlocksBeforeEnable(targetId, updatedSpec, inputs, killGenAtCheck, {
+                packageName: bundle.name,
+              })
+              if (!lateBlock && typeof pm.setBundleEnabled === 'function') {
                 const enableRes = await pm.setBundleEnabled(bundle.name, true)
                 if (enableRes?.application === 'restart-required') {
                   pendingRestartPackages.set(bundle.name, { action: 'enable', reason: enableRes.restartReason ?? 'no-hmr' })
@@ -4158,6 +4182,11 @@ function oversizedConsentMessage(hashError) {
           && pm && isBundleResolvable(backingBundle) && backingBundle.enabled === false
           && typeof pm.setBundleEnabled === 'function'
           && own(store.enabled, targetId) !== false) {
+          const lateCheck = await evaluateHostTrustedKill(targetId, spec, backingBundle)
+          if (lateCheck.blocked) {
+            await reconcileAll()
+            throw Object.assign(new Error(lateCheck.blocked.error), { code: 'bot/refused' })
+          }
           try {
             const res = await pm.setBundleEnabled(pkg, true)
             if (res?.application === 'applied' || res?.application === 'overridden') {
@@ -4202,6 +4231,7 @@ function oversizedConsentMessage(hashError) {
           { code: 'bot/refused' },
         )
       }
+      const killGenAtCheck = killListGeneration
       const kill = killHitForInputs(targetId, inputs)
       if (kill) {
         if (killListGeneration > lastReconciledKillGen && !stopped && !isReadOnly()) {
@@ -4276,6 +4306,14 @@ function oversizedConsentMessage(hashError) {
         const bundle = cachedBundles.get(inputs.packageName)
         if (pm && isBundleResolvable(bundle) && bundle.enabled === false && typeof pm.setBundleEnabled === 'function'
           && own(store.enabled, targetId) !== false) {
+          const lateBlock = await killBlocksBeforeEnable(targetId, spec, inputs, killGenAtCheck, {
+            packageName: inputs.packageName,
+            nativeId: spec.descriptor?.id ?? null,
+          })
+          if (lateBlock) {
+            await reconcileAll()
+            throw Object.assign(new Error(lateBlock.error), { code: 'bot/refused' })
+          }
           try {
             const res = await pm.setBundleEnabled(bundle.name, true)
             if (res?.application === 'applied' || res?.application === 'overridden') {
