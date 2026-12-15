@@ -1103,6 +1103,116 @@ test('a group computer_handoff docks by its hold id and the answer reaches the B
   assert.equal(rt.computerLive().holds?.w1, undefined)
 })
 
+async function handoffBench(t) {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }
+  ctx.get = name => services[name]
+  withProvider(ctx, services)
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'foreground' })
+  await ctx.emitAsync('agent/created', { agent: ctx.scopeAgent('w1') })
+  const followups = []
+  ctx.sessions = { flush: async () => {} }
+  rt.resolveAgent = async () => ({ followup: message => followups.push(message), session: { id: 'w1' } })
+  rt.chatOf = () => 'w1'
+  const yields = []
+  const call = (args, callId) => ctx.registeredTools.get('computer_handoff').execute(args, { agent: { id: 'w1' }, callId, yieldTurn: reason => yields.push(reason) })
+  const jobEnds = (sessionId, jobId) => {
+    for (const listener of ctx.listeners.get('session/event') ?? []) listener({ id: sessionId }, { type: 'job/settled', data: { jobId, owner: sessionId, status: 'completed' } })
+  }
+  return { ctx, rt, followups, yields, call, jobEnds }
+}
+
+test('computer_handoff ends the turn, so the answer cannot race the rest of it', async (t) => {
+  const { rt, yields, call } = await handoffBench(t)
+  const result = await call({ reason: 'login', note: 'sign in' }, 'call-1')
+  assert.deepEqual(yields, ['waiting_handoff'])
+  assert.doesNotMatch(result, /End your turn now/)
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-1')
+  assert.equal(rt.computerLive().holds.w1.sessionId, 'w1')
+})
+
+test('a computer handoff answer only reaches the card it was drawn for, once', async (t) => {
+  const { rt, followups, call } = await handoffBench(t)
+  await call({ reason: 'other', note: 'first' }, 'call-old')
+  await call({ reason: 'other', note: 'second' }, 'call-new')
+  // a click from the replaced card neither answers nor closes the new one
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-old' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: 'call-old' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover', callId: 'call-old' }), false)
+  assert.equal(followups.length, 0)
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-new')
+  assert.equal(rt.computerLive().holds.w1.by, 'bot')
+  // a double click answers once
+  const [first, second] = await Promise.all([
+    rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-new' }),
+    rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-new' }),
+  ])
+  assert.deepEqual([first, second].sort(), [false, true])
+  assert.equal(followups.length, 1)
+  assert.equal(JSON.parse(followups[0].content[0].text).callId, 'call-new')
+})
+
+test('a failed computer handoff answer never brings back a card a newer handoff replaced', async (t) => {
+  const { rt, call } = await handoffBench(t)
+  await call({ reason: 'other' }, 'call-a')
+  let release
+  rt.resolveAgent = () => new Promise((_, reject) => { release = () => reject(new Error('offline')) })
+  const answer = rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-a' })
+  await new Promise(resolve => setImmediate(resolve))
+  await call({ reason: 'login' }, 'call-b')
+  release()
+  await assert.rejects(answer, /offline/)
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-b')
+})
+
+test('a computer handoff bound to a job closes when that job ends, without a second reply', async (t) => {
+  const { rt, followups, yields, call, jobEnds } = await handoffBench(t)
+  rt.runningJobs = sessionId => (sessionId === 'w1' ? [{ id: 'bash-auth', owner: 'w1', status: 'running' }, { id: 'bash-shared', status: 'running' }] : [])
+  // only a job this chat owns and that still runs
+  assert.match(await call({ reason: 'other', job_id: 'bash-gone' }, 'call-x'), /not running in this chat/)
+  assert.match(await call({ reason: 'other', job_id: 'bash-shared' }, 'call-x'), /not running in this chat/)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.deepEqual(yields, [])
+  await call({ reason: 'other', note: 'enter the administrator password', job_id: 'bash-auth' }, 'call-auth')
+  assert.equal(rt.computerLive().holds.w1.jobId, 'bash-auth')
+  // another job, or the same id in another chat, does not close it
+  jobEnds('w1', 'bash-other')
+  jobEnds('w1-other', 'bash-auth')
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-auth')
+  jobEnds('w1', 'bash-auth')
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(rt.computerLive().bots.w1.waitingFor, undefined)
+  // the job's own notice wakes the Bot; the card adds nothing and a late click is stale
+  assert.equal(followups.length, 0)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-auth' }), false)
+  assert.equal(followups.length, 0)
+})
+
+test('on a job-bound computer handoff, done only closes the card, skip still answers, takeover keeps the user in control', async (t) => {
+  const { rt, followups, call, jobEnds } = await handoffBench(t)
+  rt.runningJobs = () => [{ id: 'bash-auth', owner: 'w1', status: 'running' }]
+  await call({ reason: 'other', job_id: 'bash-auth' }, 'call-1')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-1' }), true)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(followups.length, 0)
+
+  await call({ reason: 'other', job_id: 'bash-auth' }, 'call-2')
+  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: 'call-2' })
+  assert.equal(JSON.parse(followups.at(-1).content[0].text).outcome, 'skipped')
+
+  await call({ reason: 'other', job_id: 'bash-auth' }, 'call-3')
+  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover', callId: 'call-3' })
+  jobEnds('w1', 'bash-auth')
+  const held = rt.computerLive().holds.w1
+  assert.equal(held.by, 'user')
+  assert.equal(held.jobId, undefined)
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+})
+
 test('cua-driver resolves a window_id or an element token to the app, and refuses what it cannot', async (t) => {
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
