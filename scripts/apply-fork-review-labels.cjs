@@ -102,8 +102,13 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
   })) return;
   if (reviews.some((other) => {
     const time = Date.parse(other.submitted_at);
-    return (time > submittedAt || (time === submittedAt && other.id > review.id)) &&
-      (other.user?.id === review.user.id || getReviewMarker(other, headSha));
+    if (!(time > submittedAt || (time === submittedAt && other.id > review.id))) return false;
+    // A later inline-thread reply is COMMENTED with an empty body and no Review:
+    // header. That is not a verdict; only a parsed marker or a native approve /
+    // request-changes submission supersedes the relayed review.
+    if (getReviewMarker(other, headSha)) return true;
+    return other.user?.id === review.user.id &&
+      (other.state === 'APPROVED' || other.state === 'CHANGES_REQUESTED');
   })) return;
   if (comments.some((comment) => {
     if (!(Date.parse(comment.created_at) >= submittedAt)) return false;

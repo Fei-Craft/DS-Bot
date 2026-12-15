@@ -346,6 +346,21 @@ describe('Fork PR review relaying', () => {
     })
   }
 
+  it('does not skip labeling after a same-author inline COMMENTED reply without a Review header', async () => {
+    const fixture = forkReviewFixture()
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    fixture.reviews.push({
+      ...fixture.review,
+      id: 42,
+      state: 'COMMENTED',
+      body: '',
+      submitted_at: '2026-12-14T05:32:36Z',
+    })
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved', 'reviewed-by/other'])
+  })
+
   it('keeps the fork producer read-only and checks out only the trusted workflow revision in the relay', () => {
     const triage = loadWorkflow('pr-triage-labels.yml')
     const producer = triage.jobs['queue-fork-review']
