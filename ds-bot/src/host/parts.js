@@ -18,12 +18,12 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
-import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isSilentTurnText, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
-import { FORWARDED_UNKNOWN_SOURCE_KIND, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
+import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
 import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
@@ -49,7 +49,8 @@ import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { findMalformedToolHistory, isCorruptSessionError } from './session-log-repair.js'
-import { checkShownView, normalizeView, readViewReply, viewCardText, viewReply, viewReplyText } from 'deep-view/core'
+import { normalizeView, readViewReply, resolveViewInput, viewCardText, viewReply, viewReplyText } from '../deep-view/core.js'
+import { viewCardImText } from '../deep-view/im-format.js'
 
 export { findMalformedToolHistory }
 
@@ -71,7 +72,7 @@ export function cardText(args) {
 }
 
 // The card text and reply format live in the shared deep-view core.
-export { viewCardText, viewReply }
+export { viewCardImText, viewCardText, viewReply }
 
 // What one event adds to a Bot's chat history: an answer of the Bot's (its text, or a
 // question card), or a message from the user (`who: 'user'`) or another Bot
@@ -176,7 +177,8 @@ export function historyEntry(event, group) {
   }
   const source = event.data?.source
   if (event.type === 'user/message' && source?.kind === REPLY_KIND) {
-    return { answer: false, who: 'user', text: replyText(textOf(event.data.content)), keepAnswers: true }
+    const via = imChannelNameOfSource(source)
+    return { answer: false, who: 'user', text: replyText(textOf(event.data.content)), keepAnswers: true, ...(via === undefined ? {} : { via }) }
   }
   if (event.type === 'user/message' && source?.kind === 'schedule') {
     const prompts = reminderPrompts(textOf(event.data.content))
@@ -188,7 +190,8 @@ export function historyEntry(event, group) {
   const ours = source.kind === SOURCE_KIND
   const skipped = (ours && (source.handoff === true || source.role === 'kickoff' || source.role === 'goal' || source.role === 'task-handoff')) || (!group && text.startsWith('[Group chat'))
   // A turn that went on after a handoff did real work, so its answers stay.
-  return { answer: false, who: ours ? 'bot' : 'user', text: skipped ? '' : text, keepAnswers: !skipped || (ours && source.resume === true) }
+  const via = ours ? undefined : imChannelNameOfSource(source)
+  return { answer: false, who: ours ? 'bot' : 'user', text: skipped ? '' : text, keepAnswers: !skipped || (ours && source.resume === true), ...(via === undefined ? {} : { via }) }
 }
 
 // Iterates Markdown lines outside CommonMark fenced code blocks (` ``` ` / `~~~`).
@@ -773,6 +776,28 @@ export function install(rt) {
   const adoptedEngines = new Set()
   // Sessions DS Bot itself is condensing right now.
   const condensing = new Set()
+  // AbortControllers for opportunistic idle compactions (`compactNow` / `condenseLocal`)
+  // so arriving user input cancels maintenance immediately instead of sitting in `next-turn`
+  // while `agent.status === 'idle'`.
+  const idleCompactions = new Map()
+  const cancelIdleCompaction = (sessionId) => {
+    const controller = idleCompactions.get(sessionId)
+    if (controller === undefined || controller.signal.aborted) return false
+    controller.abort(new Error('user input arrived during idle compaction'))
+    return true
+  }
+  ctx.on?.('agent/inbox/inserted', ({ agent, message } = {}) => {
+    const id = agent?.id ?? agent?.session?.id
+    if (id === undefined || !idleCompactions.has(id)) return
+    const kind = message?.source?.kind
+    if (kind === 'user' || kind === 'user-question-reply' || kind === 'schedule') cancelIdleCompaction(id)
+  })
+  ctx.effect?.(() => () => {
+    for (const controller of idleCompactions.values()) {
+      if (!controller.signal.aborted) controller.abort(new Error('parts unloaded'))
+    }
+    idleCompactions.clear()
+  }, 'ds-bot: idle compaction cleanup')
   // The range of a Bot Session DSH is condensing for a model switch, where the route the
   // Session used last is the one being switched away from.
   const switchRanges = new Map()
@@ -979,18 +1004,104 @@ export function install(rt) {
   const hasImageBlock = (content) => Array.isArray(content) && content.some(block => block?.type === 'image' || block?.type === 'image_url')
 
   // What was said in one part, newest first: the user, other Bots, and the Bot itself.
-  async function* partLines(sessionId, signal, { group = false, pages, read, throughSeq } = {}) {
+  // `trackExternal` opts in to turn-cluster trust tagging (`im:`, `api:`, and cross-Bot
+  // `imOrigin` relays) for background learning without adding buffering to streaming callers
+  // such as handoffs, checkpoints, steward, or search.
+  async function* partLines(sessionId, signal, { group = false, pages, read, throughSeq, trackExternal = false, sinceSeq, lookbackEvents = 200 } = {}) {
     // Read backwards, a Bot's answers come before the message they answer.
     const scan = read ?? {}
+    const userText = entry => `${entry.via === undefined ? 'User' : `User (via ${entry.via})`}: ${entry.text}`
+    const userAttachmentText = entry => `${entry.via === undefined ? 'User' : `User (via ${entry.via})`}: [attachment]`
     const bound = Number.isInteger(throughSeq) ? throughSeq : undefined
     if (bound !== undefined && bound < 0) {
       scan.complete = true
       scan.capped = false
       return
     }
+    if (trackExternal !== true) {
+      let answers = []
+      for await (const event of rt.eventsBackwards(sessionId, signal, pages, scan, bound)) {
+        if (bound !== undefined && Number.isInteger(event?.seq) && event.seq > bound) continue
+        if ((event.type === 'user/message' && hasImageBlock(event.data?.message?.content ?? event.data?.content))
+          || ((event.type === 'assistant/message' || event.type === 'tool/result') && hasImageBlock(event.data?.message?.content))) {
+          scan.hasImages = true
+        }
+        const raw = historyEntry(event, group)
+        const entry = raw === undefined || !group ? raw : { ...raw, text: rt.redactGroupVault?.(sessionId, raw.text) ?? raw.text }
+        if (entry === undefined) continue
+        if (entry.answer) {
+          answers.push({ text: `You: ${entry.text}`, time: event.time, seq: event.seq, who: 'you' })
+          continue
+        }
+        const kept = entry.keepAnswers ? answers : []
+        answers = []
+        yield* kept
+        const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
+        if (entry.text !== '') {
+          yield {
+            text: entry.who === 'user' ? userText(entry) : entry.text,
+            time: event.time,
+            seq: event.seq,
+            who: entry.who,
+            ...(attachments > 0 ? { attachments } : {}),
+          }
+        } else if (attachments > 0 && entry.who === 'user' && event.data?.source?.kind === 'user') {
+          yield { text: userAttachmentText(entry), time: event.time, seq: event.seq, who: 'user', attachments }
+        }
+      }
+      // If paging stopped at the page cap before reaching the initiating user message
+      // (for instance a long tool turn hit the cap), flush the real replies already read
+      // instead of dropping them, while never leaking a bare HANDOFF_ACK.
+      if (answers.length > 0 && scan.capped === true && scan.complete !== true) {
+        for (const item of answers) {
+          if (item.text !== `You: ${HANDOFF_ACK}`) yield item
+        }
+      }
+      return
+    }
+
+    const sinceBound = Number.isInteger(sinceSeq) ? sinceSeq : undefined
+    const maxLookback = Number.isInteger(lookbackEvents) && lookbackEvents > 0 ? lookbackEvents : 200
     let answers = []
+    let pendingTail = []
+    let pendingUsers = []
+    let pastSince = 0
+    let lookbackExceeded = false
+    const hasBuffered = () => pendingUsers.length > 0 || pendingTail.length > 0 || answers.length > 0
+    const markExternal = items => items.map(item => (item.external === true ? item : { ...item, external: true }))
+    // Flush a turn cluster: consecutive user prompts together with their direct
+    // assistant replies and any follow-up `who: 'bot'` relay/reminder turns before
+    // the next user turn. If any prompt in the cluster came from an external channel
+    // (`im:` or `api:`) or a bounded lookback/page cap truncated before proving no
+    // external prompt opened the cluster, tag replies and relays external while
+    // keeping verified owner lines.
+    function* flushCluster(forceExternal = false) {
+      if (pendingUsers.length === 0) return
+      const tainted = forceExternal || pendingUsers.some(item => item.external)
+      if (pendingTail.length > 0) {
+        yield* (tainted ? markExternal(pendingTail) : pendingTail)
+      }
+      if (answers.length > 0) {
+        yield* (tainted ? markExternal(answers) : answers)
+      }
+      for (const item of pendingUsers) {
+        if (item.line !== undefined) yield item.line
+      }
+      answers = []
+      pendingTail = []
+      pendingUsers = []
+    }
     for await (const event of rt.eventsBackwards(sessionId, signal, pages, scan, bound)) {
       if (bound !== undefined && Number.isInteger(event?.seq) && event.seq > bound) continue
+      const atOrBeforeSince = sinceBound !== undefined && Number.isInteger(event?.seq) && event.seq <= sinceBound
+      if (atOrBeforeSince) {
+        if (!hasBuffered()) break
+        pastSince += 1
+        if (pastSince > maxLookback) {
+          lookbackExceeded = true
+          break
+        }
+      }
       if ((event.type === 'user/message' && hasImageBlock(event.data?.message?.content ?? event.data?.content))
         || ((event.type === 'assistant/message' || event.type === 'tool/result') && hasImageBlock(event.data?.message?.content))) {
         scan.hasImages = true
@@ -999,31 +1110,71 @@ export function install(rt) {
       const entry = raw === undefined || !group ? raw : { ...raw, text: rt.redactGroupVault?.(sessionId, raw.text) ?? raw.text }
       if (entry === undefined) continue
       if (entry.answer) {
+        if (pendingUsers.length > 0) {
+          yield* flushCluster()
+          if (atOrBeforeSince) break
+        }
         answers.push({ text: `You: ${entry.text}`, time: event.time, seq: event.seq, who: 'you' })
         continue
       }
-      const kept = entry.keepAnswers ? answers : []
+      const rpcId = typeof event.data?.source?.rpcId === 'string' ? event.data.source.rpcId : ''
+      const externalUser = entry.who === 'user' && (rpcId.startsWith('im:') || rpcId.startsWith('api:'))
+      const externalRelay = entry.who === 'bot' && event.data?.source?.imOrigin !== undefined
+      const external = externalUser || externalRelay
+      const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
+      const line = entry.text !== ''
+        ? {
+            text: entry.who === 'user' ? userText(entry) : entry.text,
+            time: event.time,
+            seq: event.seq,
+            who: entry.who,
+            ...(external ? { external: true } : {}),
+            ...(attachments > 0 ? { attachments } : {}),
+          }
+        : (attachments > 0 && entry.who === 'user' && event.data?.source?.kind === 'user'
+            ? { text: userAttachmentText(entry), time: event.time, seq: event.seq, who: 'user', ...(external ? { external: true } : {}), attachments }
+            : undefined)
+      if (entry.who === 'user' && entry.keepAnswers) {
+        pendingUsers.push({ external: externalUser, keepAnswers: true, line })
+        continue
+      }
+      if (pendingUsers.length > 0) {
+        yield* flushCluster()
+        if (atOrBeforeSince) break
+      }
+      if (entry.who === 'bot' && entry.keepAnswers) {
+        if (externalRelay) {
+          pendingTail = markExternal(pendingTail)
+          pendingTail.push(...markExternal(answers))
+        } else {
+          pendingTail.push(...answers)
+        }
+        answers = []
+        if (line !== undefined) pendingTail.push(line)
+        if (pendingTail.length >= maxLookback) {
+          yield* markExternal(pendingTail)
+          pendingTail = []
+          if (atOrBeforeSince) break
+        }
+        continue
+      }
+      if (pendingTail.length > 0) {
+        yield* pendingTail
+        pendingTail = []
+        if (atOrBeforeSince) break
+      }
+      const kept = entry.keepAnswers ? (external ? markExternal(answers) : answers) : []
       answers = []
       yield* kept
-      const attachments = event.type === 'user/message' ? countMessageAttachments([{ content: event.data?.content }]) : 0
-      if (entry.text !== '') {
-        yield {
-          text: entry.who === 'user' ? `User: ${entry.text}` : entry.text,
-          time: event.time,
-          seq: event.seq,
-          who: entry.who,
-          ...(attachments > 0 ? { attachments } : {}),
-        }
-      } else if (attachments > 0 && entry.who === 'user' && event.data?.source?.kind === 'user') {
-        yield { text: 'User: [attachment]', time: event.time, seq: event.seq, who: 'user', attachments }
-      }
+      if (line !== undefined) yield line
+      if (atOrBeforeSince) break
     }
-    // If paging stopped at the page cap before reaching the initiating user message
-    // (for instance a long tool turn hit the cap), flush the real replies already read
-    // instead of dropping them, while never leaking a bare HANDOFF_ACK.
-    if (answers.length > 0 && scan.capped === true && scan.complete !== true) {
+    const failClosed = lookbackExceeded || (scan.capped === true && scan.complete !== true)
+    if (pendingUsers.length > 0) yield* flushCluster(failClosed)
+    if (pendingTail.length > 0) yield* (failClosed ? markExternal(pendingTail) : pendingTail)
+    if (answers.length > 0 && failClosed) {
       for (const item of answers) {
-        if (item.text !== `You: ${HANDOFF_ACK}`) yield item
+        if (item.text !== `You: ${HANDOFF_ACK}`) yield { ...item, external: true }
       }
     }
   }
@@ -2363,6 +2514,12 @@ export function install(rt) {
     const sessionId = agent.session.id
     const target = inTurn ? lines.hard : lines.check
     const formatError = error => (error?.cause ? `${error} (cause: ${error.cause?.message ?? error.cause})` : error)
+    let idleAbort
+    if (!inTurn) {
+      if ((agent.inbox?.nextTurn?.length ?? 0) > 0) return undefined
+      idleAbort = new AbortController()
+      idleCompactions.set(sessionId, idleAbort)
+    }
     condensing.add(sessionId)
     try {
       // Through the service itself, past DS Bot's own wrapper: only a call on the
@@ -2411,16 +2568,20 @@ export function install(rt) {
           result = await engine.compactIfNeeded(agent, 'context-overflow', signal)
         }
       } else {
-        result = await engine.compactNow(agent, AbortSignal.timeout(NOTE_TIMEOUT_MS))
+        const idleSignal = AbortSignal.any([idleAbort.signal, AbortSignal.timeout(NOTE_TIMEOUT_MS)])
+        result = await engine.compactNow(agent, idleSignal)
       }
       if (result === null) return false
     } catch (error) {
-      if (!inTurn && (error?.code === 'busy' || error?.code === 'cancelled')) return undefined
+      if (!inTurn && (idleAbort?.signal.aborted || error?.code === 'busy' || error?.code === 'cancelled')) return undefined
       if (outcome !== undefined && isSizeError(error)) outcome.overflow = true
       rt.warn('ds-bot: condensing %s failed: %s', agent.id, formatError(error))
       return false
     } finally {
       condensing.delete(sessionId)
+      if (idleAbort !== undefined && idleCompactions.get(sessionId) === idleAbort) {
+        idleCompactions.delete(sessionId)
+      }
     }
     // The prefix cache starts over anyway, so advance the context epoch and renew memory.
     contextRuntime.bumpEpoch(sessionId, 'dsh-checkpoint')
@@ -2442,19 +2603,33 @@ export function install(rt) {
   async function condenseLocal(agent, lines, signal) {
     const before = sizeOf(agent.session)
     const epochBefore = contextRuntime.epochOf(agent.id)
+    const sessionId = agent.session.id
+    let idleAbort
+    if (signal === undefined) {
+      if ((agent.inbox?.nextTurn?.length ?? 0) > 0) return undefined
+      idleAbort = new AbortController()
+      idleCompactions.set(sessionId, idleAbort)
+    }
+    condensing.add(sessionId)
     let result
     let requested
     try {
       // Under the agent's maintenance, so no turn starts on the CLI session meanwhile.
       result = await agent.runMaintenance(held => {
-        requested = AbortSignal.any([held, signal ?? AbortSignal.timeout(NOTE_TIMEOUT_MS)])
+        const signals = [held, signal ?? AbortSignal.timeout(NOTE_TIMEOUT_MS)]
+        if (idleAbort !== undefined) signals.push(idleAbort.signal)
+        requested = AbortSignal.any(signals)
         return rt.localAgentCompact(agent.id, requested)
       })
     } catch (error) {
-      if (requested === undefined || requested.aborted || ['LOCAL_AGENT_BUSY', 'busy', 'cancelled'].includes(error?.code)) return undefined
+      if (idleAbort?.signal.aborted || requested === undefined || requested.aborted || ['LOCAL_AGENT_BUSY', 'busy', 'cancelled'].includes(error?.code)) return undefined
       rt.warn('ds-bot: the local agent of %s did not condense: %s', agent.id, error)
       return false
     } finally {
+      condensing.delete(sessionId)
+      if (idleAbort !== undefined && idleCompactions.get(sessionId) === idleAbort) {
+        idleCompactions.delete(sessionId)
+      }
       cliCompactions.set(agent.id, rt.localAgentContext?.(agent.id)?.compactions ?? 0)
     }
     if (result === 'unsupported') {
@@ -2963,15 +3138,13 @@ export function install(rt) {
     // including prompts the target already claimed out of its inbox before flush failed.
     const { seenTransferIds, seenExchangeIds } = collectTargetSeen(agent)
     const recoveryEntry = recordToolHistoryRecovery ? toolHistoryRecovered.get(target) : undefined
-    // The source owner of a group relay Session carries a roomId and no botId (the room's
-    // own parts in state.rooms[].parts and the switching jobs they spawn). Its inbox can
-    // still hold `[SCHEDULE CHANGE]` notices persisted before schedules.js dropped them
-    // at insertion. Forwarding one would call followup() — a wake — and even though the
-    // insertion filter then removes the copy, DSH still opens the turn the wake reserved,
-    // so the fresh relay part burns a turn boundary and, whenever its clock injection is
-    // due, a whole model step on nothing. The notice is noise the relay never reads: it
-    // is dropped here, beside the working-directory skip, before it can wake anything.
-    const relaySource = owner?.roomId !== undefined && owner?.botId === undefined
+    // A `[SCHEDULE CHANGE]` notice declares itself "not a delivery of the task and needs
+    // no action", and the wake gate in schedules.js collapses any batch whose only waking
+    // input is one — so a forwarded notice can never do anything but burn a turn boundary
+    // on the fresh part. It is dropped here, beside the working-directory skip, before it
+    // can wake anything, on every Session kind: relay Sessions never read it at all, and
+    // on a Bot's own chat it only ever repeats the migration the switch itself performs.
+    // Genuine [SCHEDULE REMINDER] deliveries are never matched and always hand on.
     let flushNeeded = false
     for (const [index, message] of messages.entries()) {
       if (onForwarded && index > 0) {
@@ -2985,7 +3158,7 @@ export function install(rt) {
       // DSH's notice of a folder change is about the Session it was queued in; the part
       // that goes on has its own folder, which its handoff names.
       if (kind === 'working-directory') continue
-      if (relaySource && isScheduleChangeNotice(message)) continue
+      if (isScheduleChangeNotice(message)) continue
       if (recoveryEntry !== undefined) addToolHistoryRecoveryKeys(recoveryEntry.forwardedTransferIds, message)
       const explicitTransfer = message.source?.transferId
       const key = transferKeyOf(message)
@@ -3063,23 +3236,16 @@ export function install(rt) {
   const removeForMove = (agent, messages) => {
     for (const message of messages) removeMessageForMove(agent, message)
   }
-  const isRelayAgent = (agent) => {
-    const id = agent?.id
-    if (typeof id !== 'string' || id === '') return false
-    if (rt.roomOf(id) !== undefined) return true
-    const past = rt.pastOwners?.get?.(id)
-    return past !== undefined && past.roomId !== undefined && past.botId === undefined
-  }
   const wake = (agent, priorityIds) => {
     const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
     removeForMove(agent, pending)
-    // Drop any remaining pre-upgrade [SCHEDULE CHANGE] notices on relay sessions before
-    // choosing which remaining item receives wakeup=true; otherwise a second consecutive
-    // notice would consume wakeup=true and get deleted on insert, leaving real reminders
-    // behind it re-enqueued with wakeup=false and stranded.
-    const kept = isRelayAgent(agent)
-      ? pending.filter(message => !isScheduleChangeNotice(message))
-      : pending
+    // Drop any remaining pre-upgrade [SCHEDULE CHANGE] notices on every session before
+    // choosing which remaining item receives wakeup=true. On a relay a notice would
+    // consume wakeup=true and get deleted on insert, stranding real reminders re-enqueued
+    // behind it with wakeup=false; on a Bot's own chat the admission gate collapses it
+    // anyway, so waking on it would burn a bare turn boundary for nothing. Genuine
+    // [SCHEDULE REMINDER] deliveries are never matched.
+    const kept = pending.filter(message => !isScheduleChangeNotice(message))
     const silent = kept.filter(isSilentRelay)
     const active = kept.filter(message => !isSilentRelay(message))
     // Keep PAUSE_NOTE and rolled-back turn input ahead of newer steered follow-ups in next-step.
@@ -3100,6 +3266,15 @@ export function install(rt) {
   // agents and empty inboxes need nothing. Returns whether a wake was sent.
   function redriveInbox(agent) {
     if (agent === undefined || agent === null || agent.status !== 'idle') return false
+    if (readOnly() || ctx.fiber?.uid === null) return false
+    const agents = ctx.get?.('agents')
+    if (agents !== undefined && typeof agents.get === 'function' && agents.get(agent.id) !== agent) return false
+    if (!rt.isBotSession(agent.id) && rt.roomOf(agent.id) === undefined) return false
+    const ownerBot = rt.selfOf?.(agent.id)
+    if (ownerBot !== undefined && rt.deletingBots?.has(ownerBot)) return false
+    const ownerRoom = rt.groupOwners?.get?.(agent.id)?.roomId ?? rt.roomOf?.(agent.id)?.id
+    if (ownerRoom !== undefined && rt.deletingRooms?.has(ownerRoom)) return false
+    if (switches.has(agent.id) || rt.isHandingOff?.(agent.id) === true) return false
     if ((agent.inbox?.nextStep?.length ?? 0) === 0 && (agent.inbox?.nextTurn?.length ?? 0) === 0) return false
     try {
       return wake(agent)
@@ -4182,8 +4357,12 @@ export function install(rt) {
   // Consecutive automatic mid-turn / runtime-lost part switches per live session,
   // carried across `resume: true` handoffs and cleared on user input, Continue, or a clean turn finish.
   const autoSwitchChains = new Map()
-  const clearAutoSwitchChain = (id) => {
-    if (typeof id === 'string' && id !== '') autoSwitchChains.delete(id)
+  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false } = {}) => {
+    if (typeof id !== 'string' || id === '') return
+    const entry = autoSwitchChains.get(id)
+    if (entry === undefined) return
+    if (respectHandoffTurn && Number.isInteger(entry.minReleaseTurn) && (!Number.isInteger(turn) || turn < entry.minReleaseTurn)) return
+    autoSwitchChains.delete(id)
   }
 
   function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
@@ -4433,6 +4612,15 @@ export function install(rt) {
         }
         throw error
       }
+      // #732: register the outgoing part's owner before archiving it. indexSessions
+      // rebuilds pastOwners from the state's segments alone, so any save between the
+      // move commit and the archive could otherwise leave a lookup without an owner
+      // for the archived part — exactly the window an external gateway hits when it
+      // resolves the old Session after seeing it archived.
+      rt.pastOwners?.set?.(agent.id, {
+        ...(job.botId !== undefined ? { botId: job.botId } : {}),
+        ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
+      })
       await ctx.workspaceRegistry.archiveSession(agent.id, { stopActivity: true })
         .then(() => {
           finishMove?.()
@@ -4449,6 +4637,37 @@ export function install(rt) {
           job.kept = true
           rt.warn('ds-bot: earlier part %s not archived: %s', agent.id, error)
         })
+      // #732: the part switch itself succeeded once the fresh part exists and carries
+      // the input — even when archiving the old part failed transiently (the kept-part
+      // retry archives it later), which is exactly the degraded path where external
+      // consumers most need to know where the conversation went: they still see the
+      // blocked turn but the old Session may never appear archived. Consumers of DSH's
+      // turn stream otherwise only see a blocked turn and an archived Session; one
+      // explicit handoff event on the external API's event stream tells them where
+      // the conversation went.
+      if (job.moved) {
+        const reason = job.overflow ? 'overflow'
+          : job.contentBlocked ? 'content-blocked'
+          : job.manualClean ? 'manual-clean'
+          : job.runtimeLost ? 'runtime-lost'
+          : job.toolHistoryRepair ? 'tool-history-repair'
+          : job.folder ? 'folder'
+          : job.engine ? 'engine'
+          : job.cutoff ? 'cutoff'
+          : job.preset ? 'preset'
+          : job.failed !== undefined ? 'failure'
+          : job.hard ? 'context-full' : 'switch'
+        try {
+          rt.apiEmitGlobal?.('bot.part-switched', {
+            ...(job.botId !== undefined ? { botId: job.botId } : {}),
+            ...(job.roomId !== undefined ? { roomId: job.roomId } : {}),
+            fromSessionId: agent.id,
+            toSessionId: job.next ?? currentOf(job),
+            ...(job.partNumber !== undefined ? { part: job.partNumber } : {}),
+            reason,
+          })
+        } catch { /* event emission never aborts a switch */ }
+      }
     }
   }
 
@@ -4543,6 +4762,7 @@ export function install(rt) {
     const parts = bot === undefined ? partsOf(undefined, room.id)
       : room !== undefined ? partsOf(bot.id, room.id) : partsOfThread(bot.id, agent.id)
     const number = parts.length
+    job.partNumber = number + 1
     const taskEntry = rt.taskBySession?.(agent.id)?.task
     const taskRoom = taskEntry?.roomId !== undefined ? rt.roomOf(taskEntry.roomId) : undefined
     const effectiveRoom = room ?? taskRoom
@@ -5011,14 +5231,15 @@ export function install(rt) {
     }
     // Transfer runaway-guard and auto-switch chain state only after the move commits so
     // a rollback on save/route failure leaves the old part's counters intact.
-    if (resume) {
+    if (resume || job.overflow === true) {
       const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0 }
       autoSwitchChains.delete(agent.id)
       autoSwitchChains.set(freshId, {
         resumeSwitches: job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
+        ...(job.overflow === true ? { minReleaseTurn: 2 } : {}),
       })
-      rt.carryRunawayGuard?.(agent.id, freshId)
+      if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
     } else {
       autoSwitchChains.delete(agent.id)
     }
@@ -5566,15 +5787,18 @@ export function install(rt) {
     const current = folders.get(agent.session)
     if (current === undefined) return next()
     await rt.load()
-    // A group's own Session keeps its configured group folder (`room.workDir`) when
+    // A group's own Session works in its configured group folder (`room.workDir`) when
     // present and falls back to the team workspace only when no group folder is set
-    // or the group folder is missing on disk (#710).
+    // or the group folder is missing on disk (#710). A folder set after the Session
+    // started moves it there too: the group Session's cwd is the root the right
+    // column's file tree and terminal read, so leaving it in the team workspace shows
+    // the wrong folder (#2150).
     const room = rt.roomOf(agent.id)
     if (room !== undefined) {
       const wanted = rt.workDirOf({ roomId: room.id })
       if (wanted !== undefined) {
         if (await rt.isFolder(wanted)) {
-          if (current === wanted || await rt.isFolder(current)) return next()
+          if (current === wanted) return next()
           await folders.set(agent, wanted, context.signal)
             .catch(error => rt.warn('ds-bot: the group chat works in %s and could not change to %s: %s', current, wanted, error))
           return next()
@@ -5799,6 +6023,12 @@ export function install(rt) {
   // opened before or during room estimation are never interrupted below hard.
   async function tryIdleContextSwitch(agent, { tokens, lines, overflow = false, local = false, recordRoomFailure = true }) {
     if (switches.has(agent.id) || !isAgentIdle(agent)) return false
+    if (overflow && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
+      autoSwitchChains.delete(agent.id)
+      if (recordRoomFailure) recordNoRoom(agent, tokens, { hard: true })
+      rt.warn('ds-bot: pausing idle overflow auto-switches for %s after %d consecutive switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
+      return false
+    }
     const evaluateGuard = () => {
       const currentTokens = local ? sizeOf(agent.session) : tokensOf(agent.session)
       const effectiveHard = (currentTokens ?? tokens ?? 0) >= lines.hard || overflow
@@ -5866,6 +6096,7 @@ export function install(rt) {
         midTurnCondensed.delete(agent.id)
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
+        autoSwitchChains.delete(agent.id)
       }
       return
     }
@@ -5909,7 +6140,7 @@ export function install(rt) {
       }
       deferredPrune.delete(agent.id)
       if (!await tryMaintenanceIdle(agent)) return
-      if (!isAgentIdle(agent)) return
+      if (!isAgentIdle(agent) || (agent.inbox?.nextTurn?.length ?? 0) > 0) return
       midTurnCondensed.delete(agent.id)
       deferredSwitch.delete(agent.id)
       if (engineOf(agent) === undefined && !await canMakeRoom(agent)) {
@@ -5918,7 +6149,9 @@ export function install(rt) {
       }
       const outcome = { overflow: false }
       if (await decide(agent, { midTurn: false }) === 'compact') {
+        if (!isAgentIdle(agent) || (agent.inbox?.nextTurn?.length ?? 0) > 0) return
         const condensed = await condense(agent, lines, { inTurn: false, outcome })
+        if (condensed === undefined) return
         if (condensed !== false) {
           roomRetry.delete(agent.id)
           return
@@ -5941,7 +6174,10 @@ export function install(rt) {
     const tokens = context.used
     lowerPartBase(agent.id, tokens)
     if (tokens !== undefined && tokens < lines.hard) clearHardCooldowns(agent.id)
-    if (tokens !== undefined && tokens < lines.check) deferredSwitch.delete(agent.id)
+    if (tokens !== undefined && tokens < lines.check) {
+      deferredSwitch.delete(agent.id)
+      autoSwitchChains.delete(agent.id)
+    }
     const condensed = context.compactions > (cliCompactions.get(agent.id) ?? 0)
     cliCompactions.set(agent.id, context.compactions)
     // Condensed past the check line and still there: a checkpoint that did not make
@@ -5974,7 +6210,10 @@ export function install(rt) {
           partBase.set(agent.id, tokens ?? 0)
           return
         }
-        if (await condense(agent, lines, { inTurn: false }) !== false) {
+        if (!isAgentIdle(agent) || (agent.inbox?.nextTurn?.length ?? 0) > 0) return
+        const condensedLocal = await condense(agent, lines, { inTurn: false })
+        if (condensedLocal === undefined) return
+        if (condensedLocal !== false) {
           roomRetry.delete(agent.id)
           return
         }
@@ -6066,6 +6305,20 @@ export function install(rt) {
         // Let the old driver finish and replay any wake already latched on it.
         void Promise.resolve().then(() => wakeFailedTurnInbox(agent, end))
           .catch(error => rt.warn('ds-bot: waking queued input in %s after a failed turn failed: %s', agent.id, error))
+      } else if (end?.data?.reason?.kind === 'aborted'
+        && end.data.reason.reason?.kind === 'hook'
+        && end.data.reason.reason.reason === STEER_CUT) {
+        // A STEER_CUT abort is always meant to hand off to the steered/queued input;
+        // if its latched wake was missed, re-drive remaining inbox once the old driver settles
+        // (note: wake() sends waking items as next-turn turns, preferring progress over stranding),
+        // and fall through to preset/context checks if nothing remained to wake.
+        void Promise.resolve().then(() => {
+          if (agent.status !== 'idle' || lastTurnEnd(agent) !== end) return
+          if (redriveInbox(agent)) return
+          return followPreset(agent).then(() => {
+            if (agent.status === 'idle') return checkContext(agent)
+          })
+        }).catch(error => rt.warn('ds-bot: waking queued input in %s after steer cut failed: %s', agent.id, error))
       } else {
         void followPreset(agent).then(() => {
           if (agent.status === 'idle') return checkContext(agent)
@@ -6105,16 +6358,29 @@ export function install(rt) {
     .trim()
 
   function displayItems(partId, events, session, seedTurn, options = {}) {
+    if (!Array.isArray(events) || events.length === 0) return []
+    if (events.length === 1) {
+      const ev = events[0]
+      const et = ev?.type
+      if (
+        et !== 'user/message'
+        && et !== 'assistant/message'
+        && !(et === 'tool/call' && (ev.data?.name === 'show_view' || ev.data?.name === 'ask_user'))
+        && !(et === 'deliverables/presented' && options.deliverables === true)
+      ) return []
+    }
     const fileMetadata = file => rt.projectGroupFile?.(partId, file) ?? file
     const safeText = text => rt.redactGroupVault?.(partId, text) ?? text
     const hidden = options.taskView === true ? new Set() : new Set(state.exchangeTurns[partId] ?? [])
     // Files a turn presented, attached to its closing Bot row so the phone can save
     // them: the card shows name and type, the save action names seq and index.
     const presented = []
+    const strippedTurns = new Set()
     // Call ids of the page's group_relay calls; their tool/result events carry the
     // round's replies. A result without its call on the page (the page cut between
     // them) draws nothing rather than guessing.
     const relayCalls = new Set()
+    const viewSnapshots = new Map()
     const items = []
     // The turn/start still in effect. A steered or queued user message stays in
     // it; only another turn/start moves on. A later page does not repeat the
@@ -6123,8 +6389,11 @@ export function install(rt) {
     let turn = seedTurn ?? openTurnAt(ctx.get?.('sessionProjections'), session, events[0]?.seq)
     const isBotRelayTrigger = (src) => src?.kind === SOURCE_KIND && src.audience !== 'user' && src.silent !== true && src.handoff !== true
       && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
-    const live = options.taskView === true ? undefined : rt.live?.get(partId)
-    const liveBotTriggered = live !== undefined && isBotRelayTrigger(live.info)
+    const isClassicSession = options.classic === true
+      || (Array.isArray(state.agents) && state.agents.some(a => Array.isArray(a?.sessions) && a.sessions.includes(partId)))
+    const filterSilent = options.taskView !== true && !isClassicSession
+    const live = !filterSilent ? undefined : rt.live?.get(partId)
+    const liveBotTriggered = live !== undefined && live.userInput !== true && isBotRelayTrigger(live.info)
     let sawTurnBoundary = false
     let turnKind
     const stamp = (event, item) => {
@@ -6146,26 +6415,34 @@ export function install(rt) {
         const deliveryTurn = event.data?.turn ?? turn
         if (files.length > 0 && options.deliverables === true) {
           if (!hidden.has(deliveryTurn)) stamp(event, { kind: 'deliverables', sessionId: partId, time: event.time, files })
-        } else if (files.length > 0) {
-          presented.push({ turn: deliveryTurn, seq: event.seq, files })
+        } else if (files.length > 0 && !hidden.has(deliveryTurn)) {
+          presented.push({ turn: deliveryTurn, seq: event.seq, time: event.time, files })
         }
         continue
       }
       if (event.type === 'assistant/message') {
         if (hidden.has(event.data?.turn ?? turn)) continue
         // One entry per text block: the chat shows each block in a bubble of its own.
-        // Suppress silent [PASS]/stub replies on Bot-triggered own-chat turns immediately
-        // (before turn/end records exchangeTurns) so live feed and sidebar preview never flash [PASS].
+        // Suppress silent replies on own-chat turns immediately (before turn/end
+        // records exchangeTurns) so live feed and sidebar preview never flash them:
+        // the bracket `[PASS]` sentinel is dropped on every turn, while the wider
+        // silent vocabulary (bare `pass`, `（静默。）`, …) only drops on Bot-triggered
+        // turns — a human问答的 "pass" answer must stay visible. A mixed message keeps
+        // its reasoning/activity/images; only the sentinel text block(s) are stripped.
         const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
         const eventTurn = event.data?.turn ?? turn
         const isLiveBotTurn = !sawTurnBoundary && liveBotTriggered
           && (live.turn === undefined || eventTurn === undefined || eventTurn === live.turn)
-        if (options.taskView !== true && (turnKind === 'bot' || isLiveBotTurn) && isSilentTurnText(textOf(content))) continue
+        const botTriggered = filterSilent && (turnKind === 'bot' || isLiveBotTurn)
         const step = typeof event.data?.step === 'number' && Number.isInteger(event.data.step) ? event.data.step : undefined
         const refs = rt.assistantMentionRefs?.(partId, event.seq)
         const texts = content.filter(block => block?.type === 'text' && typeof block.text === 'string')
           .map(block => stripToolCallTags(safeText(block.text))).filter(text => text.trim() !== '')
         for (const [index, text] of texts.entries()) {
+          if (filterSilent && shouldHideSilentText(text, botTriggered)) {
+            strippedTurns.add(eventTurn)
+            continue
+          }
           stamp(event, { kind: 'bot', text, time: event.time, ...(refs === undefined ? {} : { mentionRefs: refs[index] }), ...(step !== undefined ? { step } : {}) })
         }
         continue
@@ -6187,8 +6464,17 @@ export function install(rt) {
             if (closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
-          const view = normalizeView(args?.view)
-          const shown = checkShownView(args?.title, view)
+          const savedResolved = callId === null ? undefined : rt.own(rt.own(state.resolvedViews, partId), callId)
+          const resolved = savedResolved !== undefined
+            ? { shown: savedResolved }
+            : resolveViewInput(args?.title, args?.view, typeof args?.view_id === 'string' && args?.base_revision !== undefined ? viewSnapshots.get(args.view_id.trim()) : undefined)
+          const shown = resolved.error === undefined ? resolved.shown : { error: resolved.error }
+          const view = resolved.error === undefined ? resolved.shown.view : normalizeView(args?.view)
+          if (resolved.error === undefined && typeof args?.view_id === 'string' && args.view_id.trim() !== '') {
+            const vid = args.view_id.trim()
+            const prevSnap = viewSnapshots.get(vid)
+            viewSnapshots.set(vid, { ...resolved.shown, revision: (prevSnap?.revision ?? 0) + 1, ...(resolved.source !== undefined ? { source: resolved.source } : {}) })
+          }
           const pendingView = callId === null ? undefined : rt.own(state.views, partId)
           const pendingHasSeq = typeof pendingView?.callSeq === 'number' && Number.isInteger(pendingView.callSeq)
           // Match by exact tool/call event seq + callId so providers that reuse short
@@ -6269,7 +6555,7 @@ export function install(rt) {
       if (event.type !== 'user/message') continue
       const source = event.data?.source
       if (options.taskView !== true) {
-        if (source?.kind === 'user' || source?.kind === REPLY_KIND) {
+        if (source?.kind === 'user' || source?.kind === REPLY_KIND || (source?.kind === SOURCE_KIND && source.role === 'continue')) {
           sawTurnBoundary = true
           turnKind = 'user'
         } else if (turnKind === undefined && isBotRelayTrigger(source)) {
@@ -6285,10 +6571,11 @@ export function install(rt) {
           .map(({ attachment }) => fileMetadata({ attachmentId: attachment.attachmentId, name: attachment.name, bytes: attachment.bytes }))
         const images = content.filter(block => block?.type === 'image').length
         const via = viaOf(source)
+        const requestId = typeof source.rpcId === 'string' ? source.rpcId.trim() : ''
         const mentionRefs = rt.sessionMentionRefs?.(partId, event.seq)
         const raw = textOf(content)
         const text = safeText(raw)
-        stamp(event, { kind: 'user', text, ...(mentionRefs === undefined || text !== raw ? {} : { mentionRefs }), ...(images > 0 ? { images } : {}), ...(imageRefs.length > 0 ? { imageRefs } : {}), ...(fileRefs.length > 0 ? { fileRefs } : {}), ...(via ? { via } : {}), time: event.time })
+        stamp(event, { kind: 'user', text, ...(mentionRefs === undefined || text !== raw ? {} : { mentionRefs }), ...(images > 0 ? { images } : {}), ...(imageRefs.length > 0 ? { imageRefs } : {}), ...(fileRefs.length > 0 ? { fileRefs } : {}), ...(via ? { via } : requestId !== '' ? { requestId } : {}), time: event.time })
       } else if (source?.kind === REPLY_KIND) {
         const text = textOf(event.data.content)
         const reply = readReply(text)
@@ -6312,7 +6599,12 @@ export function install(rt) {
           ...(source.changes === undefined ? {} : { changes: source.changes }),
           text: safeText(textOf(content).replace(/^\[Group post from (?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/, '')),
           ...(mentionRefs === undefined ? {} : { mentionRefs }),
-          ...(file ? { file, length: source.length, ...(source.wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs: source.wholePostMentionRefs }) } : {}),
+          ...(file ? {
+            file,
+            length: source.length,
+            ...(Number.isFinite(source.displayLength) ? { displayLength: source.displayLength } : {}),
+            ...(source.wholePostMentionRefs === undefined ? {} : { wholePostMentionRefs: source.wholePostMentionRefs }),
+          } : {}),
           ...(presented.length > 0 ? { presented } : {}),
           time: event.time,
         })
@@ -6328,19 +6620,40 @@ export function install(rt) {
       } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer'].includes(source.role)) {
         stamp(event, { kind: 'event', role: source.role, botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
       } else if (source?.kind === 'schedule') {
-        const text = textOf(rt.projectScheduleContent(partId, event.data.content))
-        const prompts = reminderPrompts(text)
-        stamp(event, { kind: 'event', role: 'schedule',
-          text: text === '[hidden until vault unlocks]' ? text : prompts.join(' · ').slice(0, 120), time: event.time })
+        // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of
+        // the task": it never earns a transcript row — the fake "Routine started" line
+        // it used to surface as is exactly the noise the wake gate now refuses to burn
+        // a model step on. Genuine [SCHEDULE REMINDER] deliveries frame their prompts
+        // as JSON fields, so this first-line test can never swallow one.
+        if (!isScheduleChangeNotice({ source, content: event.data.content })) {
+          const text = textOf(rt.projectScheduleContent(partId, event.data.content))
+          const prompts = reminderPrompts(text)
+          stamp(event, { kind: 'event', role: 'schedule',
+            text: text === '[hidden until vault unlocks]' ? text : prompts.join(' · ').slice(0, 120), time: event.time })
+        }
       }
     }
     for (const entry of presented) {
+      const mapped = entry.files.map(file => ({ name: String(file.path).split(/[\\/]/).pop() || 'file', sessionId: partId, seq: entry.seq, index: file.index }))
       const owner = [...items].reverse().find(item => item.turn === entry.turn && (item.kind === 'bot' || item.kind === 'post'))
-      if (owner === undefined) continue
-      owner.files = [
-        ...(owner.files ?? []),
-        ...entry.files.map(file => ({ name: String(file.path).split(/[\\/]/).pop() || 'file', sessionId: partId, seq: entry.seq, index: file.index })),
-      ]
+      if (owner !== undefined) {
+        owner.files = [...(owner.files ?? []), ...mapped]
+        continue
+      }
+      if (!strippedTurns.has(entry.turn)) continue
+      // If the turn's only text was stripped (e.g. a files-only `[PASS]` reply),
+      // keep a files-only bot row so mobile history still offers download chips.
+      const row = {
+        kind: 'bot',
+        text: '',
+        ...(Number.isInteger(entry.seq) ? { seq: entry.seq } : {}),
+        ...(entry.turn !== undefined ? { turn: entry.turn } : {}),
+        time: entry.time,
+        files: mapped,
+      }
+      const at = Number.isInteger(entry.seq) ? items.findIndex(item => Number.isInteger(item.seq) && item.seq > entry.seq) : -1
+      if (at >= 0) items.splice(at, 0, row)
+      else items.push(row)
     }
     return items
   }
@@ -6399,7 +6712,9 @@ export function install(rt) {
       }
     } else if (index < parts.length - 1) {
       for (const item of items) {
-        if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post' || (item.kind === 'user' && (item.imageRefs !== undefined || item.fileRefs !== undefined)))) {
+        if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post'
+          || item.view !== undefined || item.views !== undefined
+          || (item.kind === 'user' && (item.imageRefs !== undefined || item.fileRefs !== undefined)))) {
           item.sessionId = part.sessionId
         }
       }
@@ -6515,7 +6830,7 @@ export function install(rt) {
   // preview. Read once per part, then kept by session/event.
   const PREVIEWABLE = new Set(['bot', 'user', 'answer', 'post', 'view'])
   const tails = new Map()
-  const previewText = item => String(item.text || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '')).replace(/\s+/g, ' ').trim()
+  const previewText = item => String(item.text || item.title || item.texts?.join(' ') || (Array.isArray(item.presented) ? item.presented.map(file => presentedFileName(file.path)).join(', ') : '') || (Array.isArray(item.files) ? item.files.map(file => file.name).filter(Boolean).join(', ') : '')).replace(/\s+/g, ' ').trim()
   const isBotReplyItem = item => item.kind === 'bot' || (item.kind === 'view' && item.pending !== true)
   const positiveTurn = value => (typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined)
   const maxTurn = (a, b) => (a !== undefined && b !== undefined ? Math.max(a, b) : (a ?? b))
@@ -6730,7 +7045,7 @@ export function install(rt) {
     // Every Session archived: the Agent is still there, with an empty chat.
     const sessionId = agent.sessions.at(-1)
     if (sessionId === undefined) return { items: [], cursor: null }
-    return { sessionId, ...(await partPage([{ sessionId }], 0, cursor, steps)) }
+    return { sessionId, ...(await partPage([{ sessionId }], 0, cursor, steps, { classic: true })) }
   }
 
   // Opens a dedicated Session for a Bot's background task (`bot.tasks`).
@@ -7645,7 +7960,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
+  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
 }
 
 export function partsRoutes(rt) {

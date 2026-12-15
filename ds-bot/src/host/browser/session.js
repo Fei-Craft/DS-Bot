@@ -1599,6 +1599,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       const paymentField = await bounded(locator.evaluate(inspectPaymentElement))
       if (paymentField) throw new Error('Payment details are entered by the user. Call browser_handoff with reason "payment". Nothing was typed.')
       return captureAction(async () => {
+        let inputLocator = locator
         try {
           await locator.fill(String(text), { timeout: actionTimeout })
         } catch (error) {
@@ -1622,6 +1623,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
                   throw new Error('Payment details are entered by the user. Call browser_handoff with reason "payment". Nothing was typed.')
                 }
                 await inner.fill(String(text), { timeout: actionTimeout })
+                inputLocator = inner
               } catch (fallbackError) {
                 if (fallbackError instanceof Error && fallbackError.message.startsWith('Payment details are entered by the user.')) {
                   throw fallbackError
@@ -1638,10 +1640,35 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           }
         }
         if (submit) {
-          const action = await focusedAction(target)
-          const pressEnter = () => locator.press('Enter', { timeout: actionTimeout })
+          const inspectSubmit = async () => {
+            const [direct, focused, differentSubmitForm] = await Promise.all([
+              bounded(inputLocator.evaluate(inspectWriteTarget, { url: target.url(), mode: 'submit' })),
+              focusedAction(target),
+              bounded(inputLocator.evaluate(el => {
+                const active = el?.ownerDocument?.activeElement
+                if (!active || active === el) return false
+                const formOf = node => node?.form ?? node?.closest?.('form') ?? null
+                const activeForm = formOf(active)
+                return Boolean(activeForm && activeForm !== formOf(el))
+              })),
+            ])
+            if (direct?.kind === 'payment') return direct
+            if (focused?.kind === 'payment') return focused
+            if (focused && (differentSubmitForm || JSON.stringify(focused) !== JSON.stringify(direct))) {
+              throw new Error('Focus moved to a different write action while typing. Inspect the page before submitting. Nothing was submitted.')
+            }
+            return direct
+          }
+          const action = await inspectSubmit()
+          const pressEnter = async () => {
+            try {
+              await inputLocator.press('Enter', { timeout: actionTimeout })
+            } catch (error) {
+              throw compactPlaywrightError(error)
+            }
+          }
           if (action?.kind === 'payment') throw paymentError(action)
-          if (action) return performWrite(action, target, pressEnter, () => focusedAction(target))
+          if (action) return performWrite(action, target, pressEnter, inspectSubmit)
           return finishAction(pressEnter, target, true, { allowDiff: inScriptDepth === 0 })
         }
         return finishAction(async () => {}, target, false, { allowDiff: inScriptDepth === 0 })

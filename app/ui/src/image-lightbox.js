@@ -8,6 +8,8 @@ import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, ImageIcon } from '../../.
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { decodeBase64ToBytes, fileSizeText, previewImageCache, revokeBlobUrl } from './image-cache.js'
+import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
+import { LAYER } from '../../../ds-bot/src/client/ui/layers.js'
 
 const MIME_TO_EXT = {
   'image/png': 'png',
@@ -262,7 +264,7 @@ export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
     className: 'bt-menu dsb-img-menu',
     role: 'menu',
     'aria-label': t('Image actions'),
-    style: { position: 'fixed', left: `${pos.left}px`, top: `${pos.top}px`, zIndex: 110 },
+    style: { position: 'fixed', left: `${pos.left}px`, top: `${pos.top}px`, zIndex: LAYER.LIGHTBOX + 20 },
     onClick: event => event.stopPropagation(),
   },
   h('button', {
@@ -389,12 +391,13 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
     }
   }
 
-  const node = h('div', {
+  const node = h(Dialog, {
+    variant: 'lightbox',
+    portal: true,
+    registerEscape: false,
+    label,
+    onClose: () => onClose?.(),
     className: 'dsb-lightbox',
-    role: 'dialog',
-    'aria-modal': true,
-    'aria-label': label,
-    onClick: (event) => { if (event.target === event.currentTarget) onClose?.() },
   },
   h('button', {
     ref: closeBtn,
@@ -437,8 +440,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
     onClose: () => setCtxMenu(null),
   }))
 
-  const target = typeof document !== 'undefined' && document?.body ? document.body : null
-  return target ? createPortal(node, target) : node
+  return node
 }
 
 export function imageMetaLabel(attachment) {

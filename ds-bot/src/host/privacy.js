@@ -4930,11 +4930,13 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), readAttachment } = {}) {
+  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false, readAttachment } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
-    const keys = await spellings(expanded, memo, base)
+    const keys = lexical
+      ? [fold(base === undefined ? resolve(expanded) : resolve(base, expanded))]
+      : await spellings(expanded, memo, base)
     for (const bot of bots) {
       if (bot.id === self) continue
       const needles = sessionsOf(bot).map(fold)
@@ -6127,10 +6129,10 @@ export function install(rt) {
     }
   }
 
-  // Host-owned state, secret store, SQLite indexes, and DSH credential files are always
-  // off-limits to every Bot, even in teams with no private Bots. Unrelated workspace files
-  // that happen to share generic basenames (e.g. `<project>/state.json` or `secrets.json`)
-  // remain accessible unless the path resolves into `<home>` / `<dshHome>`.
+  // Host-owned state, secret store, SQLite indexes, connector credential stores, and DSH
+  // credential files are always off-limits to every Bot, even in teams with no private Bots.
+  // Unrelated workspace files that happen to share generic basenames (e.g. `<project>/state.json`
+  // or `secrets.json`) remain accessible unless the path resolves into `<home>` / `<dshHome>`.
   const hostProtectedSet = async (memo = new Map()) => {
     const dshRoots = [rt.dshHome, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
     const rawFiles = [
@@ -6138,7 +6140,10 @@ export function install(rt) {
       ...PRIVACY_LISTS.hostProtectedBotHomeFiles.map(rel => joinManifestPath(rt.home, rel)),
       ...dshRoots.flatMap(root => PRIVACY_LISTS.hostProtectedDshHomeFiles.map(rel => joinManifestPath(root, rel))),
     ].filter(Boolean)
-    const rawDirs = dshRoots.flatMap(root => PRIVACY_LISTS.hostProtectedDshHomeDirs.map(rel => joinManifestPath(root, rel)))
+    const rawDirs = [
+      ...PRIVACY_LISTS.hostProtectedBotHomeDirs.map(rel => joinManifestPath(rt.home, rel)),
+      ...dshRoots.flatMap(root => PRIVACY_LISTS.hostProtectedDshHomeDirs.map(rel => joinManifestPath(root, rel))),
+    ]
     const rawContainers = [rt.home, ...dshRoots].filter(Boolean)
     const [fileLists, dirLists, containerLists] = await Promise.all([
       Promise.all([...new Set(rawFiles)].map(file => spellings(file, memo))),
