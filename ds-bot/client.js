@@ -81238,7 +81238,12 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
         actions.openMenu({ kind: "room", id, x: event.clientX, y: event.clientY });
       }
     },
-    (0, import_react67.createElement)(RoomAvatar, { room: room2, roster, size: wide ? 36 : 44 }),
+    (0, import_react67.createElement)(
+      "span",
+      { className: "bt-mark" },
+      (0, import_react67.createElement)(RoomAvatar, { room: room2, roster, size: wide ? 36 : 44 }),
+      members.length > 0 && !approval ? (0, import_react67.createElement)("span", { className: "bt-badge bt-badge-working", "aria-hidden": true }) : null
+    ),
     pinned && !wide ? (0, import_react67.createElement)(PinMark) : null,
     wide ? (0, import_react67.createElement)(
       "span",
