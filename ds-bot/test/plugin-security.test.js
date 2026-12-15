@@ -5725,6 +5725,11 @@ test('isolated native:<pkg>:<id> unmounts on unregister, respects toggle in acti
 
   // Removing bound `shared-native` transitions native P from `native:pkg-p:shared-native` -> `shared-native`
   // cleanly (unmounting old key before mounting new key so `iso_p_ping` does not collide, and promoting consent).
+  // Also seed an unrelated `native:other-pkg:dsh:shared-native` record whose suffix matches `:shared-native`
+  // to verify exact `parseIsolatedNativeKey` matching never steals another plugin's state.
+  rt.state.plugins.consent['native:other-pkg:dsh:shared-native'] = { fingerprint: 'other-colon-fp', grantedAt: '2026-01-01T00:00:00.000Z', packageName: 'other-pkg' }
+  rt.state.plugins.offFor['native:pkg-p:shared-native'] = ['bot-1']
+  await rt.save()
   const removed = await call('plugins-remove', { id: 'shared-native' })
   assert.equal(removed.ok, true)
   const promotedItem = removed.value.plugins.find(p => p.id === 'shared-native')
@@ -5733,4 +5738,309 @@ test('isolated native:<pkg>:<id> unmounts on unregister, respects toggle in acti
   assert.equal(mountCount, 3)
   assert.ok(rt.state.plugins.consent['shared-native'], 'isolated native consent must promote to raw id on unbind')
   assert.equal(rt.state.plugins.consent['native:pkg-p:shared-native'], undefined)
+  assert.deepEqual(rt.state.plugins.offFor['shared-native'], ['bot-1'], 'offFor must promote from isolated native key on unbind')
+  assert.equal(rt.state.plugins.offFor['native:pkg-p:shared-native'], undefined)
+  assert.equal(rt.state.plugins.consent['native:other-pkg:dsh:shared-native']?.fingerprint, 'other-colon-fp', 'colon-bearing native id must not be stolen by suffix match')
+
+  // Re-bind `shared-native` to alias-pkg-a and toggle `native:pkg-p:shared-native` OFF:
+  // verify `enabled: false` unmounts it, allows disabling non-removable `pkg-p` (`isPackageNeededByActiveUse`),
+  // and survives unbinding `shared-native`.
+  bundles.set('alias-pkg-a', {
+    name: 'alias-pkg-a',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  })
+  bundles.get('pkg-p').removable = false
+  rt.state.plugins.snapshots['shared-native'] = {
+    id: 'shared-native',
+    name: 'Bound Alias A',
+    kind: 'dsh',
+    installedPackageName: 'alias-pkg-a',
+    install: { packageName: 'pkg-p', aliases: ['alias-pkg-a'], spec: 'alias-pkg-a' },
+  }
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  const toggledOff = await call('plugins-toggle', { id: 'native:pkg-p:shared-native', enabled: false })
+  assert.equal(toggledOff.ok, true)
+  assert.equal(rt.state.plugins.enabled['native:pkg-p:shared-native'], false)
+  // Removing non-removable `dsh:pkg-p` disables `pkg-p` ONLY when `isPackageNeededByActiveUse` sees `native:pkg-p:shared-native` is disabled.
+  const removedP = await call('plugins-remove', { id: 'dsh:pkg-p' })
+  assert.equal(removedP.ok, true)
+  assert.equal(bundles.get('pkg-p').enabled, false, 'isPackageNeededByActiveUse must respect enabled:false on isolated native:<pkg>:<id>')
+  const removedAliasAgain = await call('plugins-remove', { id: 'shared-native' })
+  assert.equal(removedAliasAgain.ok, true)
+  assert.equal(rt.state.plugins.enabled['shared-native'], false, 'enabled:false must promote cleanly from native:<pkg>:<id> on unbind')
+  assert.equal(rt.state.plugins.enabled['native:pkg-p:shared-native'], undefined)
+})
+
+test('catalog collision appearing and disappearing migrates consent both ways without bypassing drift', async (t) => {
+  const bundles = new Map([
+    ['foo-cat', {
+      name: 'foo-cat',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['bar-cat', {
+      name: 'bar-cat',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  let catalogPlugins = [{
+    id: 'dsh:foo-cat',
+    name: 'Vendor Foo Cat',
+    kind: 'dsh',
+    install: { packageName: '@vendor/foo-cat', spec: '@vendor/foo-cat' },
+  }]
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: catalogPlugins,
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+  assert.equal(rt.state.plugins.consent['dsh-pkg:foo-cat']?.packageName, 'foo-cat')
+  assert.equal(rt.state.plugins.consent['dsh:bar-cat']?.packageName, 'bar-cat')
+
+  // Drift BOTH packages -> both get disabled and marked consent-required.
+  bundles.get('foo-cat').version = '1.1.0'
+  bundles.get('bar-cat').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('foo-cat').enabled, false)
+  assert.equal(bundles.get('bar-cat').enabled, false)
+
+  // Flip catalog: `dsh:foo-cat` DISAPPEARS, while `dsh:bar-cat → @vendor/bar-cat` APPEARS!
+  catalogPlugins = [{
+    id: 'dsh:bar-cat',
+    name: 'Vendor Bar Cat',
+    kind: 'dsh',
+    install: { packageName: '@vendor/bar-cat', spec: '@vendor/bar-cat' },
+  }]
+  // Refresh catalog -> `reconcileAll()` migrates BOTH directions atomically before enforcement:
+  // - Direction A: `foo-cat` promotes `dsh-pkg:foo-cat` -> `dsh:foo-cat` while keeping `consent-required`.
+  // - Direction B: `bar-cat` demotes `dsh:bar-cat` -> `dsh-pkg:bar-cat`, keeps `consent-required`, and leaves `dsh:bar-cat` clean.
+  const viewAfter = await call('plugins-list', { refresh: true })
+  assert.equal(viewAfter.ok, true)
+  assert.equal(viewAfter.value.plugins.find(p => p.id === 'dsh:foo-cat')?.status, 'consent-required')
+  assert.equal(viewAfter.value.plugins.find(p => p.id === 'dsh-pkg:bar-cat')?.status, 'consent-required')
+  assert.ok(rt.state.plugins.consent['dsh:foo-cat'], 'foo-cat consent must promote to dsh:foo-cat')
+  assert.equal(rt.state.plugins.consent['dsh-pkg:foo-cat'], undefined)
+  assert.ok(rt.state.plugins.consent['dsh-pkg:bar-cat'], 'bar-cat consent must demote to dsh-pkg:bar-cat when catalog collision appears')
+  assert.equal(rt.state.plugins.consent['dsh:bar-cat'], undefined, 'dsh:bar-cat must not retain bar-cat consent once claimed by @vendor/bar-cat')
+  assert.equal(bundles.get('foo-cat').enabled, false)
+  assert.equal(bundles.get('bar-cat').enabled, false)
+
+  // Toggling `dsh:foo-cat` ON — or a stale UI action targeting `dsh-pkg:foo-cat` ON — must both refuse the drifted bundle!
+  const toggleFooStale = await call('plugins-toggle', { id: 'dsh-pkg:foo-cat', enabled: true })
+  assert.equal(toggleFooStale.ok, false, 'stale dsh-pkg:foo-cat toggle must refuse drifted bundle after catalog entry disappears')
+  const toggleFooBare = await call('plugins-toggle', { id: 'dsh:foo-cat', enabled: true })
+  assert.equal(toggleFooBare.ok, false, 'dsh:foo-cat toggle must refuse drifted bundle after catalog entry disappears')
+  assert.equal(bundles.get('foo-cat').enabled, false)
+  const toggleBarIsolated = await call('plugins-toggle', { id: 'dsh-pkg:bar-cat', enabled: true })
+  assert.equal(toggleBarIsolated.ok, false, 'demoted dsh-pkg:bar-cat toggle must refuse drifted bundle')
+  assert.equal(bundles.get('bar-cat').enabled, false)
+})
+
+test('first-time custom-save under unbound catalog collision promotes consent and slot pointer atomically', async (t) => {
+  const bundles = new Map([
+    ['custom-slot-pkg', {
+      name: 'custom-slot-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: [{
+      id: 'dsh:custom-slot-pkg',
+      name: 'Vendor Browser',
+      kind: 'dsh',
+      slot: 'browser',
+      install: { packageName: '@vendor/custom-slot-pkg', spec: '@vendor/custom-slot-pkg' },
+    }],
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+  rt.state.plugins.slots.browser = 'dsh-pkg:custom-slot-pkg'
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  assert.ok(rt.state.plugins.consent['dsh-pkg:custom-slot-pkg'])
+
+  // Drift custom-slot-pkg -> disabled.
+  bundles.get('custom-slot-pkg').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('custom-slot-pkg').enabled, false)
+
+  // First-time custom-save binding `dsh:custom-slot-pkg` to `custom-slot-pkg` (no prior snapshot binding)
+  // must promote BOTH consent and `slots.browser` so drifted bundle stays disabled.
+  const saved = await call('plugins-custom-save', {
+    kind: 'dsh',
+    name: 'Local Browser',
+    packageName: 'custom-slot-pkg',
+    spec: 'custom-slot-pkg',
+    slot: 'browser',
+  })
+  assert.equal(saved.ok, true)
+  assert.equal(rt.state.plugins.slots.browser, 'dsh:custom-slot-pkg')
+  assert.ok(rt.state.plugins.consent['dsh:custom-slot-pkg'])
+  assert.equal(rt.state.plugins.consent['dsh-pkg:custom-slot-pkg'], undefined)
+  assert.equal(bundles.get('custom-slot-pkg').enabled, false, 'drifted bundle must stay disabled after first-time custom-save promotion')
+})
+
+test('rebinding entry from native plugin own package P to Q isolates P native state and direct install of P avoids alias consent collision', async (t) => {
+  const bundles = new Map([
+    ['pkg-p', {
+      name: 'pkg-p',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['pkg-q', {
+      name: 'pkg-q',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async installBundle(spec) {
+      const name = String(spec)
+      bundles.set(name, {
+        name,
+        version: '1.0.0',
+        availability: 'profile',
+        installed: true,
+        enabled: false,
+        removable: true,
+        official: false,
+      })
+      return { application: 'applied', bundle: name }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  // Initially `dsh:pkg-p` is bound to `pkg-p` itself, and `pkg-p` registers non-slot native plugin `dsh:pkg-p`.
+  rt.state.plugins.snapshots['dsh:pkg-p'] = {
+    id: 'dsh:pkg-p',
+    name: 'Tool P',
+    kind: 'dsh',
+    installedPackageName: 'pkg-p',
+    install: { packageName: 'pkg-p', aliases: ['pkg-q'], spec: 'pkg-p' },
+  }
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  let mountsP = 0
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:pkg-p',
+    name: 'Native Tool P',
+    category: 'tools',
+    packageName: 'pkg-p',
+    mount() {
+      mountsP += 1
+      return { dispose() {} }
+    },
+  })))
+  await rt.plugins.reconcileAll()
+  assert.equal(mountsP, 1)
+  const pNativeConsentBefore = rt.state.plugins.consent['dsh:pkg-p']?.fingerprint
+  assert.ok(pNativeConsentBefore)
+
+  // User disables `dsh:pkg-p` native plugin and adds offFor.
+  assert.equal((await call('plugins-toggle', { id: 'dsh:pkg-p', enabled: false })).ok, true)
+  rt.state.plugins.offFor['dsh:pkg-p'] = ['bot-x']
+  await rt.save()
+
+  // Now rebind `dsh:pkg-p` from `pkg-p` -> `pkg-q` by installing `pkg-q` under `id: 'dsh:pkg-p'`.
+  const installedQ = await call('plugins-install', { id: 'dsh:pkg-p', spec: 'pkg-q' })
+  assert.equal(installedQ.ok, true)
+  assert.equal(rt.state.plugins.enabled['native:pkg-p:dsh:pkg-p'], false, 'enabled:false of P native plugin must isolate when entry rebinds P -> Q')
+  assert.deepEqual(rt.state.plugins.offFor['native:pkg-p:dsh:pkg-p'], ['bot-x'], 'offFor of P native plugin must isolate when entry rebinds P -> Q')
+  assert.equal(rt.state.plugins.consent['native:pkg-p:dsh:pkg-p']?.fingerprint, pNativeConsentBefore, 'P native consent must isolate under native:pkg-p:dsh:pkg-p')
+  assert.equal(mountsP, 1, 'disabled P native plugin must not be remounted after rebind P -> Q')
+
+  // Also test P2-2: when `dsh:solo-pkg` is bound to `solo-alias` with alias consent,
+  // installing `solo-pkg` directly (no id/customMeta) uses `dsh-pkg:solo-pkg` and succeeds cleanly.
+  bundles.set('solo-alias', {
+    name: 'solo-alias',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  })
+  rt.state.plugins.snapshots['dsh:solo-pkg'] = {
+    id: 'dsh:solo-pkg',
+    name: 'Solo Alias',
+    kind: 'dsh',
+    installedPackageName: 'solo-alias',
+    install: { packageName: 'solo-pkg', aliases: ['solo-alias'], spec: 'solo-alias' },
+  }
+  rt.state.plugins.consent['dsh:solo-pkg'] = { fingerprint: 'alias-only-fp', grantedAt: '2026-01-01T00:00:00.000Z', packageName: 'solo-alias' }
+  await rt.save()
+  const installedSolo = await call('plugins-install', { spec: 'solo-pkg' })
+  assert.equal(installedSolo.ok, true)
+  assert.equal(bundles.get('solo-pkg')?.enabled, true, 'direct install of primary pkg while dsh:<pkg> is bound to alias must gate under dsh-pkg:<pkg> and enable cleanly')
+  assert.equal(rt.state.plugins.consent['dsh:solo-pkg']?.fingerprint, 'alias-only-fp', 'alias consent under dsh:<pkg> must stay untouched')
+  assert.ok(rt.state.plugins.consent['dsh-pkg:solo-pkg'], 'direct install of primary pkg must baseline under dsh-pkg:<pkg>')
 })

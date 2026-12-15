@@ -1662,12 +1662,16 @@ function oversizedConsentMessage(hashError) {
   // Installing or first activating a plugin is the user's consent to exactly what the
   // plugin is at that moment: the first successful activation records the baseline
   // fingerprint. Later drift invalidates it instead of silently running upgraded code.
-  function recordConsentBaseline(targetId, fingerprintHex, consentState) {
+  function recordConsentBaseline(targetId, fingerprintHex, consentState, packageName = null) {
     if (!fingerprintHex || consentState !== 'baseline') return
     const store = pluginStore()
     const consentKey = canonicalSlotTarget(targetId)
     if (own(store.consent, consentKey)) return
-    store.consent[consentKey] = { fingerprint: fingerprintHex, grantedAt: new Date().toISOString() }
+    store.consent[consentKey] = {
+      fingerprint: fingerprintHex,
+      grantedAt: new Date().toISOString(),
+      ...(packageName ? { packageName } : {}),
+    }
     // Baseline recording mutates the store outside user mutations; keep the sync
     // signature accurate so this never re-triggers reconciliation in a loop.
     lastSyncSignature = fingerprint(store)
@@ -2004,7 +2008,7 @@ function oversizedConsentMessage(hashError) {
           if (gate) {
             mount.securityInputs = gate.inputs
             mount.securityFingerprint = gate.fingerprint ?? null
-            recordConsentBaseline(targetId, gate.fingerprint, gate.consentState)
+            recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? null)
           }
           activeMounts.set(mountKey, mount)
           runtimeStatus.set(mountKey, { status: 'ready', activeId: targetId })
@@ -2029,7 +2033,7 @@ function oversizedConsentMessage(hashError) {
           if (gate) {
             mount.securityInputs = gate.inputs
             mount.securityFingerprint = gate.fingerprint ?? null
-            recordConsentBaseline(targetId, gate.fingerprint, gate.consentState)
+            recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? null)
           }
           activeMounts.set(mountKey, mount)
           runtimeStatus.set(mountKey, { status: 'ready', activeId: targetId })
@@ -2071,7 +2075,7 @@ function oversizedConsentMessage(hashError) {
             if (gate) {
               mount.securityInputs = gate.inputs
               mount.securityFingerprint = gate.fingerprint ?? null
-              recordConsentBaseline(targetId, gate.fingerprint, gate.consentState)
+              recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? null)
             }
             activeMounts.set(mountKey, mount)
             runtimeStatus.set(mountKey, { status: 'ready', activeId: targetId })
@@ -2176,7 +2180,7 @@ function oversizedConsentMessage(hashError) {
           }
         },
       })
-      if (dshGate) recordConsentBaseline(targetId, dshGate.fingerprint, dshGate.consentState)
+      if (dshGate) recordConsentBaseline(targetId, dshGate.fingerprint, dshGate.consentState, dshGate.inputs?.packageName ?? actualPkg ?? null)
       runtimeStatus.set(mountKey, { status: 'ready', activeId: targetId })
       rt.reapplyToolMasks?.()
       return
@@ -2303,7 +2307,7 @@ function oversizedConsentMessage(hashError) {
             if (gate) {
               mount.securityInputs = gate.inputs
               mount.securityFingerprint = gate.fingerprint ?? null
-              recordConsentBaseline(stateKey, gate.fingerprint, gate.consentState)
+              recordConsentBaseline(stateKey, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? desc.packageName ?? null)
             }
             activeMounts.set(mountKey, mount)
             runtimeStatus.set(mountKey, { status: 'ready' })
@@ -2446,6 +2450,7 @@ function oversizedConsentMessage(hashError) {
     // on package-only bundles triggers reconciliation on refresh without hashing files.
     for (const bundle of cachedBundles.values()) {
       if (isSystemBundle(bundle, catalogEntries) || !isManagedBundle(bundle, catalogEntries)) continue
+      ids.add(`dsh:${bundle.name}`)
       for (const key of consentKeysForBundle(bundle.name, catalogEntries)) ids.add(key)
     }
     const items = [...ids].sort().map((id) => {
@@ -2804,7 +2809,7 @@ function oversizedConsentMessage(hashError) {
       const bareKey = fallbackBundleKeyFor(bundle.name, catalogEntries)
       const bareState = states.find(s => s.key === bareKey)
       if (bundle.enabled && bareState?.fingerprint && bareState.state === 'baseline' && !states.some(s => s.state === 'granted' || s.state === 'required')) {
-        recordConsentBaseline(bareKey, bareState.fingerprint, 'baseline')
+        recordConsentBaseline(bareKey, bareState.fingerprint, 'baseline', bundle.name)
       }
       // Auto-re-enable only what enforcement itself disabled this session, once its
       // bytes are covered by a valid approval again — and never for a slot-bound bundle
@@ -3102,7 +3107,12 @@ function oversizedConsentMessage(hashError) {
       // so later view reads know whether newer kills or catalog changes need reconcile.
       await applyCatalogKillLists(snapshot)
       const reconciledKillGen = killListGeneration
-      const catalogInputsSig = installedCatalogInputsSignature(peekCatalog().entries)
+      const liveCatalogEntries = peekCatalog().entries
+      const catalogInputsSig = installedCatalogInputsSignature(liveCatalogEntries)
+      if (reconcileIsolatedBundleKeys(liveCatalogEntries)) {
+        lastSyncSignature = fingerprint(pluginStore())
+        await rt.save()
+      }
       if (!slotsSuspended()) {
         const slots = new Set([...slotDefaults.keys(), ...Object.keys(pluginStore().slots)])
         for (const slot of slots) await reconcileSlotInner(slot)
@@ -3794,12 +3804,17 @@ function oversizedConsentMessage(hashError) {
       ensureWritable()
       const cleanSlot = String(slot ?? '').trim().toLowerCase()
       if (!SLOT_RE.test(cleanSlot)) throw Object.assign(new Error('Invalid plugin slot.'), { code: 'bot/invalid' })
-      const id = String(pluginId ?? '').trim()
+      let id = String(pluginId ?? '').trim()
       if (!id) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
 
       await rt.load()
       await Promise.all([refreshBundles(), loadCatalogFresh()])
       const store = pluginStore()
+      if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
+        lastSyncSignature = fingerprint(store)
+        await rt.save()
+      }
+      id = normalizePromotedBundleTargetId(id)
 
       const previousTarget = desiredSlotTarget(cleanSlot)
       const previousMount = activeMounts.get(`slot:${cleanSlot}`)
@@ -3810,6 +3825,7 @@ function oversizedConsentMessage(hashError) {
       const nativeDescriptor = isIsolatedPkgId ? null : resolveBoundNativeDescriptor(id, catalogEntry)
       let nextDshPkg = null
       let pmResult = null
+      let isolatedNativeOnSlot = false
       if ((id.startsWith('dsh:') || isIsolatedPkgId || catalogEntry?.kind === 'dsh' || nativeDescriptor?.packageName) && pluginManager()) {
         const boundPkg = boundSlotPkg
         const rawDshPkg = id.replace(/^dsh(?:-pkg)?:/, '')
@@ -3880,12 +3896,13 @@ function oversizedConsentMessage(hashError) {
           // First-time activation consent baselines here too (idempotent with the
           // reconcile-path recording) so a crash between enable and reconcile never
           // leaves the bundle running unbaselined.
-          if (gate) recordConsentBaseline(id, gate.fingerprint, gate.consentState)
+          if (gate) recordConsentBaseline(id, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? bundle.name)
           await refreshBundles()
         }
         if (catalogEntry && !findCustomEntry(id) && bundle?.name) {
-          if (!boundSlotPkg) isolateCollidingNativeKey(store, id, bundle.name)
+          isolatedNativeOnSlot = isolateCollidingNativeKey(store, id, bundle.name, boundSlotPkg)
           savePluginSnapshot(store, { ...catalogEntry, installedPackageName: bundle.name })
+          if (id === `dsh:${bundle.name}`) promoteIsolatedBundleId(store, bundle.name)
         }
         if (bundle || boundPkg) markManagedBundle(nextDshPkg, bundle)
       }
@@ -3899,7 +3916,8 @@ function oversizedConsentMessage(hashError) {
       store.slots[cleanSlot] = id
       lastSyncSignature = fingerprint(store)
       await rt.save()
-      await reconcileSlot(cleanSlot)
+      if (isolatedNativeOnSlot) await reconcileAll()
+      else await reconcileSlot(cleanSlot)
       return { view: await buildPluginsView(), result: pmResult }
     })
   }
@@ -3923,28 +3941,42 @@ function oversizedConsentMessage(hashError) {
   // reference (consent, slot selection, enabled, offFor, runtimeStatus) from the isolated
   // `dsh-pkg:<pkgName>` key back to `dsh:<pkgName>` atomically so slot pointers and
   // consent records never drift apart.
-  function promoteIsolatedBundleId(store, pkgName) {
-    if (!pkgName) return
+  function promoteIsolatedBundleId(store, pkgName, catalogEntries = peekCatalog().entries) {
+    if (!pkgName) return false
     const bareKey = `dsh:${pkgName}`
-    if (fallbackBundleKeyFor(pkgName) !== bareKey) return
+    if (fallbackBundleKeyFor(pkgName, catalogEntries) !== bareKey) return false
     const isolatedKey = `dsh-pkg:${pkgName}`
+    let mutated = false
     const isolatedConsent = own(store.consent, isolatedKey)
     if (isolatedConsent !== undefined) {
+      const existingBareConsent = own(store.consent, bareKey)
+      if (existingBareConsent?.packageName && existingBareConsent.packageName !== pkgName) {
+        const ownerKey = fallbackBundleKeyFor(existingBareConsent.packageName, catalogEntries)
+        if (ownerKey !== bareKey && own(store.consent, ownerKey) === undefined) {
+          store.consent[ownerKey] = existingBareConsent
+        }
+      }
       store.consent[bareKey] = isolatedConsent
       delete store.consent[isolatedKey]
+      mutated = true
     }
     for (const [slot, activeId] of Object.entries(store.slots)) {
-      if (activeId === isolatedKey) store.slots[slot] = bareKey
+      if (activeId === isolatedKey) {
+        store.slots[slot] = bareKey
+        mutated = true
+      }
     }
     const isolatedEnabled = own(store.enabled, isolatedKey)
     if (isolatedEnabled !== undefined) {
       if (own(store.enabled, bareKey) === undefined) store.enabled[bareKey] = isolatedEnabled
       delete store.enabled[isolatedKey]
+      mutated = true
     }
     const isolatedOffFor = own(store.offFor, isolatedKey)
     if (isolatedOffFor !== undefined) {
       if (own(store.offFor, bareKey) === undefined) store.offFor[bareKey] = isolatedOffFor
       delete store.offFor[isolatedKey]
+      mutated = true
     }
     const isolatedStat = runtimeStatus.get(`plugin:${isolatedKey}`)
     if (isolatedStat) {
@@ -3956,36 +3988,153 @@ function oversizedConsentMessage(hashError) {
         runtimeStatus.set(mountKey, { ...stat, desiredId: bareKey })
       }
     }
+    return mutated
   }
 
-  // When a previously unbound id gets bound to `boundPkg` and a non-slot native plugin
-  // from another package shares `nativeId`, move the native plugin's persisted state to
-  // `native:<pkg>:<nativeId>` before the binding claims `nativeId`.
-  function isolateCollidingNativeKey(store, nativeId, boundPkg) {
-    if (!nativeId || !boundPkg) return
+  // Symmetric counterpart for when a colliding catalog entry (`dsh:<pkgName>` -> another
+  // package) appears after local `pkgName` already persisted state under `dsh:<pkgName>`.
+  // Moves state cleanly when owned by `pkgName`, and fails closed by copying ambiguous
+  // legacy records without a `packageName` tag so neither package silently re-baselines.
+  function demoteBareBundleId(store, pkgName, catalogEntries = peekCatalog().entries) {
+    if (!pkgName) return false
+    const bareKey = `dsh:${pkgName}`
+    const isolatedKey = `dsh-pkg:${pkgName}`
+    if (fallbackBundleKeyFor(pkgName, catalogEntries) !== isolatedKey) return false
+    const bareBound = boundInstalledPackageOf(bareKey)
+    if (bareBound && bareBound !== pkgName) return false
+    const bareConsent = own(store.consent, bareKey)
+    const known = findKnownEntry(bareKey, catalogEntries)
+    const collidingIsDsh = Boolean(known?.kind === 'dsh')
+    const collidingInstalled = collidingIsDsh && Boolean(resolveDshBundleForEntry(known))
+    const collidingNonDsh = Boolean((known && known.kind !== 'dsh') || builtinPlugins.has(bareKey))
+    let mutated = false
+    if (bareConsent !== undefined) {
+      if (bareConsent.packageName === pkgName) {
+        if (own(store.consent, isolatedKey) === undefined) store.consent[isolatedKey] = bareConsent
+        delete store.consent[bareKey]
+        mutated = true
+      } else if (!bareConsent.packageName && !collidingNonDsh) {
+        if (!collidingInstalled) {
+          if (own(store.consent, isolatedKey) === undefined) store.consent[isolatedKey] = bareConsent
+          delete store.consent[bareKey]
+          mutated = true
+        } else if (own(store.consent, isolatedKey) === undefined) {
+          store.consent[isolatedKey] = { ...bareConsent }
+          mutated = true
+        }
+      }
+    }
+    const bareOwnedByLocal = !collidingNonDsh && (bareConsent?.packageName === pkgName || !collidingInstalled)
+    if (bareOwnedByLocal) {
+      for (const [slot, activeId] of Object.entries(store.slots)) {
+        if (activeId === bareKey) {
+          store.slots[slot] = isolatedKey
+          mutated = true
+        }
+      }
+      const bareEnabled = own(store.enabled, bareKey)
+      if (bareEnabled !== undefined) {
+        if (own(store.enabled, isolatedKey) === undefined) store.enabled[isolatedKey] = bareEnabled
+        delete store.enabled[bareKey]
+        mutated = true
+      }
+      const bareOffFor = own(store.offFor, bareKey)
+      if (bareOffFor !== undefined) {
+        if (own(store.offFor, isolatedKey) === undefined) store.offFor[isolatedKey] = bareOffFor
+        delete store.offFor[bareKey]
+        mutated = true
+      }
+      const bareStat = runtimeStatus.get(`plugin:${bareKey}`)
+      if (bareStat) {
+        if (!runtimeStatus.has(`plugin:${isolatedKey}`)) runtimeStatus.set(`plugin:${isolatedKey}`, bareStat)
+        runtimeStatus.delete(`plugin:${bareKey}`)
+      }
+      for (const [mountKey, stat] of runtimeStatus.entries()) {
+        if (mountKey.startsWith('slot:') && stat?.desiredId === bareKey) {
+          runtimeStatus.set(mountKey, { ...stat, desiredId: isolatedKey })
+        }
+      }
+    }
+    return mutated
+  }
+
+  // Keep persisted `dsh:<pkg>` / `dsh-pkg:<pkg>` keys aligned with the live catalog and
+  // bindings so catalog additions/removals never drop drift protection or strand slot pointers.
+  function reconcileIsolatedBundleKeys(catalogEntries = peekCatalog().entries) {
+    const store = pluginStore()
+    const pkgs = new Set()
+    for (const bundle of cachedBundles.values()) {
+      if (bundle?.name && !isSystemBundle(bundle, catalogEntries)) pkgs.add(bundle.name)
+    }
+    for (const map of [store.consent, store.enabled, store.offFor]) {
+      for (const k of Object.keys(map)) {
+        if (k.startsWith('dsh-pkg:')) pkgs.add(k.slice('dsh-pkg:'.length))
+      }
+    }
+    for (const activeId of Object.values(store.slots)) {
+      if (typeof activeId === 'string' && activeId.startsWith('dsh-pkg:')) {
+        pkgs.add(activeId.slice('dsh-pkg:'.length))
+      }
+    }
+    for (const mk of runtimeStatus.keys()) {
+      if (mk.startsWith('plugin:dsh-pkg:')) pkgs.add(mk.slice('plugin:dsh-pkg:'.length))
+    }
+    let mutated = false
+    for (const pkg of pkgs) {
+      if (!pkg) continue
+      const targetKey = fallbackBundleKeyFor(pkg, catalogEntries)
+      if (targetKey === `dsh:${pkg}`) {
+        if (promoteIsolatedBundleId(store, pkg, catalogEntries)) mutated = true
+      } else if (targetKey === `dsh-pkg:${pkg}`) {
+        if (demoteBareBundleId(store, pkg, catalogEntries)) mutated = true
+      }
+    }
+    return mutated
+  }
+
+  // If a stale UI action targeted `dsh-pkg:<pkg>` after its key just promoted back to
+  // `dsh:<pkg>`, rewrite the target id so it checks the promoted consent and slot state.
+  function normalizePromotedBundleTargetId(targetId, catalogEntries = peekCatalog().entries) {
+    if (typeof targetId !== 'string' || !targetId.startsWith('dsh-pkg:')) return targetId
+    const pkg = targetId.slice('dsh-pkg:'.length)
+    return pkg && fallbackBundleKeyFor(pkg, catalogEntries) === `dsh:${pkg}` ? `dsh:${pkg}` : targetId
+  }
+
+  // When an unbound id — or an id previously bound to `desc.packageName` — gets bound to a
+  // different `boundPkg` and a non-slot native plugin shares `nativeId`, move the native
+  // plugin's persisted state to `native:<pkg>:<nativeId>` before the binding claims `nativeId`.
+  function isolateCollidingNativeKey(store, nativeId, boundPkg, priorBoundPkg = null) {
+    if (!nativeId || !boundPkg) return false
     const desc = nativePlugins.get(nativeId)
-    if (!desc || desc.slot || !desc.packageName || desc.packageName === boundPkg) return
+    if (!desc || desc.slot || !desc.packageName || desc.packageName === boundPkg) return false
+    if (priorBoundPkg && priorBoundPkg !== desc.packageName) return false
     const isolatedKey = `native:${desc.packageName}:${nativeId}`
+    let moved = false
     const priorConsent = own(store.consent, nativeId)
     if (priorConsent !== undefined && own(store.consent, isolatedKey) === undefined) {
       store.consent[isolatedKey] = priorConsent
       delete store.consent[nativeId]
+      moved = true
     }
     const priorEnabled = own(store.enabled, nativeId)
     if (priorEnabled !== undefined && own(store.enabled, isolatedKey) === undefined) {
       store.enabled[isolatedKey] = priorEnabled
       delete store.enabled[nativeId]
+      moved = true
     }
     const priorOffFor = own(store.offFor, nativeId)
     if (priorOffFor !== undefined && own(store.offFor, isolatedKey) === undefined) {
       store.offFor[isolatedKey] = priorOffFor
       delete store.offFor[nativeId]
+      moved = true
     }
     const priorStat = runtimeStatus.get(`plugin:${nativeId}`)
     if (priorStat && !runtimeStatus.has(`plugin:${isolatedKey}`)) {
       runtimeStatus.set(`plugin:${isolatedKey}`, priorStat)
       runtimeStatus.delete(`plugin:${nativeId}`)
+      moved = true
     }
+    return moved
   }
 
   // When a binding on `nativeId` is removed or rebound to the native plugin's own package,
@@ -3996,21 +4145,21 @@ function oversizedConsentMessage(hashError) {
     const bound = boundInstalledPackageOf(nativeId)
     const liveDesc = nativePlugins.get(nativeId)
     if (liveDesc?.slot) return
-    const suffix = `:${nativeId}`
     const candidatePkgs = new Set()
     if (preferredPkg && (!bound || bound === preferredPkg)) candidatePkgs.add(preferredPkg)
     if (liveDesc?.packageName && (!bound || bound === liveDesc.packageName)) candidatePkgs.add(liveDesc.packageName)
     for (const map of [store.consent, store.enabled, store.offFor]) {
       for (const k of Object.keys(map)) {
-        if (!k.startsWith('native:') || !k.endsWith(suffix)) continue
-        const pkg = k.slice('native:'.length, -suffix.length)
-        if (pkg && (!bound || bound === pkg)) candidatePkgs.add(pkg)
+        const parsed = parseIsolatedNativeKey(k)
+        if (!parsed || parsed.nativeId !== nativeId) continue
+        if (parsed.packageName && (!bound || bound === parsed.packageName)) candidatePkgs.add(parsed.packageName)
       }
     }
     for (const mk of runtimeStatus.keys()) {
-      if (!mk.startsWith('plugin:native:') || !mk.endsWith(suffix)) continue
-      const pkg = mk.slice('plugin:native:'.length, -suffix.length)
-      if (pkg && (!bound || bound === pkg)) candidatePkgs.add(pkg)
+      if (!mk.startsWith('plugin:')) continue
+      const parsed = parseIsolatedNativeKey(mk.slice('plugin:'.length))
+      if (!parsed || parsed.nativeId !== nativeId) continue
+      if (parsed.packageName && (!bound || bound === parsed.packageName)) candidatePkgs.add(parsed.packageName)
     }
     const targetPkg = preferredPkg && candidatePkgs.has(preferredPkg)
       ? preferredPkg
@@ -4163,7 +4312,7 @@ function oversizedConsentMessage(hashError) {
     }
 
     const catalogInstallMatch = existingEntry ? null : findCatalogDshByPackage(actualPkg, catalogEntries)
-    let activeTargetId = existingEntry?.id ?? (!customMeta ? catalogInstallMatch?.id : null) ?? `dsh:${actualPkg}`
+    let activeTargetId = existingEntry?.id ?? (!customMeta ? catalogInstallMatch?.id : null) ?? fallbackBundleKeyFor(actualPkg, catalogEntries)
     const retiredInstallMatch = findRetiredSlotBundle(actualPkg)
     const explicitMetaSlot = customMeta && typeof customMeta === 'object'
       ? (customMeta.slot == null || customMeta.slot === '' ? null : String(customMeta.slot).trim().toLowerCase())
@@ -4190,7 +4339,7 @@ function oversizedConsentMessage(hashError) {
         remappedOldEntry = { ...customEntry }
       }
       const priorNextBound = boundInstalledPackageOf(nextId)
-      if (!priorNextBound) isolateCollidingNativeKey(store, nextId, actualPkg)
+      isolateCollidingNativeKey(store, nextId, actualPkg, priorNextBound)
       if (nextId !== customEntry.id) {
         delete store.custom[customEntry.id]
         store.custom[nextId] = { ...customEntry, id: nextId, packageName: actualPkg, installedPackageName: actualPkg, install: { spec: installSpec, packageName: actualPkg } }
@@ -4209,11 +4358,13 @@ function oversizedConsentMessage(hashError) {
       }
       if (priorNextBound && priorNextBound !== actualPkg) {
         migrateConsentOnRebind(store, nextId, priorNextBound, actualPkg)
+      } else {
+        promoteIsolatedBundleId(store, actualPkg, catalogEntries)
       }
     } else if (customMeta && typeof customMeta === 'object') {
       const nextId = `dsh:${actualPkg}`
       const priorNextBound = boundInstalledPackageOf(nextId)
-      if (!priorNextBound) isolateCollidingNativeKey(store, nextId, actualPkg)
+      isolateCollidingNativeKey(store, nextId, actualPkg, priorNextBound)
       const metaSlot = explicitMetaSlot ?? metaCatMatch?.slot ?? retiredInstallMatch?.slot ?? null
       const metaCat = String(customMeta.category ?? (metaSlot === 'browser' ? 'browser' : (metaCatMatch?.category ?? 'tools'))).trim().toLowerCase()
       const parsedPrefixes = cleanPrefixes(
@@ -4239,6 +4390,8 @@ function oversizedConsentMessage(hashError) {
       }
       if (priorNextBound && priorNextBound !== actualPkg) {
         migrateConsentOnRebind(store, nextId, priorNextBound, actualPkg)
+      } else {
+        promoteIsolatedBundleId(store, actualPkg, catalogEntries)
       }
       activeTargetId = nextId
       if (metaSlot) desiredSlot = metaSlot
@@ -4248,10 +4401,12 @@ function oversizedConsentMessage(hashError) {
     const snapshotTarget = existingEntry ?? (!customMeta ? catalogInstallMatch : null)
     if (snapshotTarget && !customEntry && !(customMeta && typeof customMeta === 'object')) {
       const priorSnapBound = boundInstalledPackageOf(snapshotTarget.id, snapshotTarget)
-      if (!priorSnapBound) isolateCollidingNativeKey(store, snapshotTarget.id, actualPkg)
+      isolateCollidingNativeKey(store, snapshotTarget.id, actualPkg, priorSnapBound)
       savePluginSnapshot(store, { ...snapshotTarget, installedPackageName: actualPkg })
       if (priorSnapBound && priorSnapBound !== actualPkg) {
         migrateConsentOnRebind(store, snapshotTarget.id, priorSnapBound, actualPkg)
+      } else if (snapshotTarget.id === `dsh:${actualPkg}`) {
+        promoteIsolatedBundleId(store, actualPkg, catalogEntries)
       }
     }
     if (remappedOldPkg) {
@@ -4304,7 +4459,7 @@ function oversizedConsentMessage(hashError) {
             ? (rawGateSpec.descriptor?.packageName ?? null)
             : (rawGateSpec?.bundle?.name ?? null)
           const matchesActualPkg = Boolean(rawGateSpec && rawGatePkg === actualPkg)
-          const gateTargetId = matchesActualPkg ? activeTargetId : `dsh:${actualPkg}`
+          const gateTargetId = matchesActualPkg ? activeTargetId : fallbackBundleKeyFor(actualPkg, catalogEntries)
           const gateSpec = matchesActualPkg
             ? rawGateSpec
             : { activationKind: 'dsh', entry: null, bundle: bundleNow, ...(desiredSlot ? { slot: desiredSlot } : {}) }
@@ -4334,13 +4489,13 @@ function oversizedConsentMessage(hashError) {
             } else {
               const enableRes = await pm.setBundleEnabled(actualPkg, true)
               if (enableRes?.application === 'applied' || enableRes?.application === 'overridden') {
-                if (gate) recordConsentBaseline(gateTargetId, gate.fingerprint, gate.consentState)
+                if (gate) recordConsentBaseline(gateTargetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? actualPkg)
                 clearBlockedStatusForKeys([gateTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
                 if (enableRes.application === 'overridden' && result?.application === 'applied') {
                   result = { ...result, application: 'overridden' }
                 }
               } else if (enableRes?.application === 'restart-required') {
-                if (gate) recordConsentBaseline(gateTargetId, gate.fingerprint, gate.consentState)
+                if (gate) recordConsentBaseline(gateTargetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? actualPkg)
                 clearBlockedStatusForKeys([gateTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
                 pendingRestartPackages.set(actualPkg, { action: 'enable', reason: enableRes.restartReason ?? 'no-hmr' })
               } else {
@@ -4370,11 +4525,16 @@ function oversizedConsentMessage(hashError) {
   async function togglePluginInternal(id, enabled) {
     return withHostMutation(async () => {
       ensureWritable()
-      const targetId = String(id ?? '').trim()
+      let targetId = String(id ?? '').trim()
       if (!targetId) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
       await rt.load()
       await Promise.all([refreshBundles(), loadCatalogFresh()])
       const store = pluginStore()
+      if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
+        lastSyncSignature = fingerprint(store)
+        await rt.save()
+      }
+      targetId = normalizePromotedBundleTargetId(targetId)
       const isIsolatedPkgId = targetId.startsWith('dsh-pkg:')
       const isolatedNative = resolveIsolatedNativeDescriptor(targetId)
       const entry = isIsolatedPkgId
@@ -4436,7 +4596,7 @@ function oversizedConsentMessage(hashError) {
           runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
           throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
         }
-        if (gate) recordConsentBaseline(targetId, gate.fingerprint, gate.consentState)
+        if (gate) recordConsentBaseline(targetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? pkgName)
         const togglePreInputs = gate?.inputs ?? {
           kind: 'dsh',
           packageName: pkgName,
@@ -4463,8 +4623,9 @@ function oversizedConsentMessage(hashError) {
       }
       if (enabled) {
         if (entry && !findCustomEntry(targetId) && bundle?.name) {
-          if (!boundPkg) isolateCollidingNativeKey(store, targetId, bundle.name)
+          isolateCollidingNativeKey(store, targetId, bundle.name, boundPkg)
           savePluginSnapshot(store, { ...entry, installedPackageName: bundle.name })
+          if (targetId === `dsh:${bundle.name}`) promoteIsolatedBundleId(store, bundle.name)
         }
         markManagedBundle(pkgName, bundle)
         lastSyncSignature = fingerprint(store)
@@ -4497,11 +4658,16 @@ function oversizedConsentMessage(hashError) {
   async function removePluginInternal(id) {
     return withHostMutation(async () => {
       ensureWritable()
-      const targetId = String(id ?? '').trim()
+      let targetId = String(id ?? '').trim()
       if (!targetId) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
       await rt.load()
       await Promise.all([refreshBundles(), hydrateCatalog()])
       const store = pluginStore()
+      if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
+        lastSyncSignature = fingerprint(store)
+        await rt.save()
+      }
+      targetId = normalizePromotedBundleTargetId(targetId)
       const isIsolatedPkgId = targetId.startsWith('dsh-pkg:')
       const custom = isIsolatedPkgId ? null : findCustomEntry(targetId)
       const entry = isIsolatedPkgId ? null : findKnownEntry(targetId)
@@ -4590,13 +4756,18 @@ function oversizedConsentMessage(hashError) {
 
   async function updatePluginInner(id, version) {
     ensureWritable()
-    const targetId = String(id ?? '').trim()
+    let targetId = String(id ?? '').trim()
     const pm = pluginManager()
     if (!pm || typeof pm.updateBundle !== 'function') {
       throw Object.assign(new Error('Plugin updates are unavailable in this environment.'), { code: 'bot/refused' })
     }
     await rt.load()
     await Promise.all([refreshBundles(), loadCatalogFresh()])
+    if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
+      lastSyncSignature = fingerprint(pluginStore())
+      await rt.save()
+    }
+    targetId = normalizePromotedBundleTargetId(targetId)
     const isIsolatedPkgId = targetId.startsWith('dsh-pkg:')
     const entry = isIsolatedPkgId ? null : findKnownEntry(targetId)
     const bundle = isIsolatedPkgId
@@ -4741,7 +4912,11 @@ function oversizedConsentMessage(hashError) {
             const kill = killHitForInputs(targetId, inputs)
             if (!kill) {
               const store = pluginStore()
-              store.consent[targetId] = { fingerprint: consentFingerprint(inputs), grantedAt: new Date().toISOString() }
+              store.consent[targetId] = {
+                fingerprint: consentFingerprint(inputs),
+                grantedAt: new Date().toISOString(),
+                packageName: bundle.name,
+              }
               markManagedBundle(bundle.name, updatedBundle)
               lastSyncSignature = fingerprint(store)
               await rt.save()
@@ -4887,13 +5062,15 @@ function oversizedConsentMessage(hashError) {
       }
       publicEntry = { ...entry }
       const priorCustomBound = boundInstalledPackageOf(id)
-      if (!priorCustomBound) isolateCollidingNativeKey(store, id, packageName)
+      isolateCollidingNativeKey(store, id, packageName, priorCustomBound)
       store.custom[id] = entry
       if (own(store.snapshots, id)?.installedPackageName && store.snapshots[id].installedPackageName !== packageName) {
         delete store.snapshots[id]
       }
       if (priorCustomBound && priorCustomBound !== packageName) {
         migrateConsentOnRebind(store, id, priorCustomBound, packageName)
+      } else {
+        promoteIsolatedBundleId(store, packageName)
       }
     }
 
@@ -4910,13 +5087,18 @@ function oversizedConsentMessage(hashError) {
   async function grantPluginConsent(id) {
     return withHostMutation(async () => {
       ensureWritable()
-      const targetId = String(id ?? '').trim()
+      let targetId = String(id ?? '').trim()
       if (!targetId) throw Object.assign(new Error('Plugin id is required.'), { code: 'bot/invalid' })
       await rt.load()
       await Promise.all([refreshBundles(), killListStore.load()])
       // Apply any newly fetched catalog kill lists BEFORE evaluating or enabling the bundle
       // so approval can never start a freshly revoked plugin.
       await loadCatalogFresh()
+      if (reconcileIsolatedBundleKeys(peekCatalog().entries)) {
+        lastSyncSignature = fingerprint(pluginStore())
+        await rt.save()
+      }
+      targetId = normalizePromotedBundleTargetId(targetId)
       const knownEntry = findKnownEntry(targetId)
       const blockedSlot = runtimeStatus.get(`plugin:${targetId}`)?.slot ?? null
       const intendedSlot = slotOfTarget(targetId) ?? knownEntry?.slot ?? blockedSlot ?? null
@@ -5046,6 +5228,7 @@ function oversizedConsentMessage(hashError) {
       store.consent[consentKey] = {
         fingerprint: fp,
         grantedAt,
+        ...(inputs.packageName ? { packageName: inputs.packageName } : {}),
         ...(inputs.oversized ? { allowOversized: true } : {}),
       }
       if (inputs.packageName) markManagedBundle(inputs.packageName)
@@ -5071,6 +5254,7 @@ function oversizedConsentMessage(hashError) {
             store.consent[nativeKey] = {
               fingerprint: consentFingerprint(nativeInputs),
               grantedAt,
+              ...(nativeInputs.packageName ? { packageName: nativeInputs.packageName } : {}),
               ...(nativeInputs.oversized ? { allowOversized: true } : {}),
             }
             clearedKeys.push(nativeKey)
@@ -5177,7 +5361,11 @@ function oversizedConsentMessage(hashError) {
     const desired = desiredSlotTarget(desc.slot)
     return desired === desc.id
       || desired === `provider:${desc.id}`
-      || Boolean(desc.packageName && (desired === `dsh:${desc.packageName}` || desired === `dsh-pkg:${desc.packageName}`))
+      || Boolean(desc.packageName && (
+        desired === `dsh:${desc.packageName}`
+        || desired === `dsh-pkg:${desc.packageName}`
+        || packageForTarget(desired) === desc.packageName
+      ))
   }
 
   function registerNativePlugin(spec) {
