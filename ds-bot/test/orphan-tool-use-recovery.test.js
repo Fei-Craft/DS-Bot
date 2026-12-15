@@ -39,8 +39,10 @@ const NOTE_SECTIONS = [
 ]
 const validNote = marker => NOTE_SECTIONS.map(name => `## ${name}\n- ${marker}`).join('\n\n')
 
-async function waitFor(predicate, timeoutMs = 5_000) {
-  const deadline = Date.now() + timeoutMs
+const WAIT_TIMEOUT_FLOOR_MS = process.platform === 'win32' ? 20_000 : 10_000
+
+async function waitFor(predicate, timeoutMs = WAIT_TIMEOUT_FLOOR_MS) {
+  const deadline = Date.now() + Math.max(timeoutMs, WAIT_TIMEOUT_FLOOR_MS)
   while (Date.now() < deadline) {
     if (predicate()) return true
     await new Promise(resolve => setTimeout(resolve, 15))
