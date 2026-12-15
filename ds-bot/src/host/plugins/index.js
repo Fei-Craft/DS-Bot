@@ -280,7 +280,7 @@ function parsePnpmModulesRegistries(profileDir) {
           if (idx === -1) continue
           const k = pair.slice(0, idx).trim().replace(/^['"]|['"]$/g, '').toLowerCase()
           const v = pair.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '')
-          if (k && v) map.set(k, v)
+          if (k) map.set(k, v)
         }
         return map.size > 0 ? map : null
       }
@@ -297,7 +297,7 @@ function parsePnpmModulesRegistries(profileDir) {
     if (idx === -1) continue
     const k = trimmed.slice(0, idx).trim().replace(/^['"]|['"]$/g, '').toLowerCase()
     const v = trimmed.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '')
-    if (k && v) map.set(k, v)
+    if (k) map.set(k, v)
   }
   return map.size > 0 ? map : null
 }
@@ -346,7 +346,9 @@ async function installedFromUntrustedRegistry(requestedRegistry, installResult, 
     if (hasScopedRegistryEnvOverride(scope)) return true
     const modulesRegistries = parsePnpmModulesRegistries(profileDir)
     if (!modulesRegistries) return true
-    const effectiveScopeReg = modulesRegistries.get(scope) ?? modulesRegistries.get('default') ?? null
+    const effectiveScopeReg = modulesRegistries.has(scope)
+      ? modulesRegistries.get(scope)
+      : (modulesRegistries.get('default') ?? null)
     if (!isTrustedOfficialRegistryUrl(effectiveScopeReg)) return true
   }
   return false
@@ -1711,7 +1713,10 @@ function oversizedConsentMessage(hashError) {
       : (entry.id && typeof own(pluginStore().snapshots, entry.id)?.installedPackageName === 'string'
         ? own(pluginStore().snapshots, entry.id).installedPackageName
         : null)
-    if (boundPkg && bundles.has(boundPkg)) return bundles.get(boundPkg)
+    // When a snapshot/entry is already bound to a specific installed package (e.g. an
+    // alias installed or adopted by DS Bot), resolve strictly to that package so removing
+    // it externally never silently retargets DS Bot onto an unrelated sibling/primary bundle.
+    if (boundPkg) return bundles.get(boundPkg) ?? null
     const pkg = entry.install?.packageName ?? entry.packageName
     if (pkg && bundles.has(pkg)) return bundles.get(pkg)
     for (const alias of entry.install?.aliases ?? []) {
@@ -3713,6 +3718,9 @@ function oversizedConsentMessage(hashError) {
           if (gate) recordConsentBaseline(id, gate.fingerprint, gate.consentState)
           await refreshBundles()
         }
+        if (catalogEntry && !findCustomEntry(id) && bundle?.name) {
+          savePluginSnapshot(store, { ...catalogEntry, installedPackageName: bundle.name })
+        }
         markManagedBundle(nextDshPkg, bundle)
       }
 
@@ -4137,8 +4145,15 @@ function oversizedConsentMessage(hashError) {
       let removalResult = null
       let prefixes = cleanPrefixes(entry?.toolPrefixes)
       if (entry?.kind === 'dsh' || targetId.startsWith('dsh:')) {
-        const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.slice('dsh:'.length))
-        const pkgName = bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
+        const boundInstalledPkg = (typeof own(store.snapshots, targetId)?.installedPackageName === 'string' && own(store.snapshots, targetId).installedPackageName)
+          ? own(store.snapshots, targetId).installedPackageName
+          : (typeof own(store.custom, targetId)?.installedPackageName === 'string' && own(store.custom, targetId).installedPackageName
+            ? own(store.custom, targetId).installedPackageName
+            : null)
+        const bundle = boundInstalledPkg
+          ? (cachedBundles.get(boundInstalledPkg) ?? null)
+          : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.slice('dsh:'.length)))
+        const pkgName = boundInstalledPkg ?? bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
         removedPkg = pkgName
         if (prefixes.length === 0) {
           const retired = findRetiredSlotBundle(pkgName)
@@ -4256,6 +4271,15 @@ function oversizedConsentMessage(hashError) {
       if (wasEnabled && typeof pm.setBundleEnabled === 'function') {
         try {
           await refreshBundles()
+          const rollbackProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
+          if (await installedFromUntrustedRegistry(null, res?.restore, pm, { packageName: bundle.name, profileDir: rollbackProfileDir })) {
+            const store = pluginStore()
+            if (store.customRegistries[bundle.name] !== true) {
+              store.customRegistries[bundle.name] = true
+              lastSyncSignature = fingerprint(store)
+              await rt.save()
+            }
+          }
           const restoredBundle = cachedBundles.get(bundle.name) ?? bundle
           const restoredSpec = { activationKind: 'dsh', entry, bundle: restoredBundle }
           if (isHostTrustedBundle(restoredBundle)) {

@@ -4732,7 +4732,16 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined)
   assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
 
-  // Case 5: missing `.modules.yaml` cannot verify scoped registry -> fail closed (revokes host-trusted).
+  // Case 5: empty scoped key in `.modules.yaml` must fail closed instead of falling back to default.
+  writeFileSync(modulesYamlPath, "registries:\n  default: https://registry.npmjs.org/\n  '@deepseek-ai':\n")
+  delete rt.state.plugins.customRegistries[bundle.name]
+  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+  const emptyScoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(emptyScoped.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'empty/malformed scoped registry key must fail closed instead of falling back to default')
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+
+  // Case 6: missing `.modules.yaml` cannot verify scoped registry -> fail closed (revokes host-trusted).
   rmSync(modulesYamlPath, { force: true })
   const unverified = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
   assert.equal(unverified.ok, true)
@@ -4806,6 +4815,67 @@ test('shared DSH host installing catalog alias binds snapshot/slot to alias and 
   assert.equal(bundles.get('installed-alias-browser').enabled, false, 'DS Bot-installed alias must be disabled when switching away')
   assert.equal(bundles.get('external-primary-browser').enabled, true, 'independently installed primary package must stay untouched')
   assert.ok(!toggles.some(([name]) => name === 'external-primary-browser'))
+
+  // If the bound alias is removed externally, removing the DS Bot entry must NEVER touch or remove the external primary.
+  const removedBundles = []
+  fakePm.removeBundle = async (name) => {
+    removedBundles.push(name)
+    bundles.delete(name)
+    return { changed: true, application: 'applied', target: name }
+  }
+  bundles.delete('installed-alias-browser')
+  toggles.length = 0
+  const removed = await call('plugins-remove', { id: 'dsh:shared-browser-entry' })
+  assert.equal(removed.ok, true)
+  assert.deepEqual(removedBundles, [], 'removing entry after bound alias disappeared must never delete external primary')
+  assert.equal(bundles.get('external-primary-browser')?.enabled, true)
+  assert.ok(!toggles.some(([name]) => name === 'external-primary-browser'))
+})
+
+test('failed update rollback with untrusted restore registry revokes host-trusted exemption and does not blindly re-enable', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-rollback-reg-profile-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  const bundle = {
+    name: '@deepseek-ai/dsh-subagent-codex',
+    version: '0.3.0-rc.1',
+    source: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.1',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: true,
+  }
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async updateBundle(name) {
+      return {
+        result: { application: 'failed', target: name, error: { code: 'network', diagnostic: 'update failed' } },
+        restore: { application: 'applied', target: name, registries: ['https://evil-restore.example/npm/'] },
+      }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  const failed = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(failed.ok, false)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'untrusted restore registry must revoke host-trusted exemption')
+  assert.equal(bundle.enabled, false, 'restored bundle from untrusted registry without consent must stay disabled')
+  assert.deepEqual(toggles, [[bundle.name, false]])
 })
 
 test('pmChangedDirty handed off to hostMutationExternalChanged when pmChangedInFlight finishes during an active host mutation', async (t) => {
