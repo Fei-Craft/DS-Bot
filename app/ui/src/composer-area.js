@@ -1955,8 +1955,11 @@ export const Composer = memo(function Composer({
     const originSessionId = sessionId
     const submitEditSeq = draftEditSeqRef.current
     const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
+    let formatNewPartError = (failure) => hostText(failure?.message ?? String(failure))
     try {
-      const { matchNewPartEnter, submitNewPart } = await import('../../../ds-bot/src/client/new-part-model.js')
+      const model = await import('../../../ds-bot/src/client/new-part-model.js')
+      formatNewPartError = model.newPartErrorText
+      const { matchNewPartEnter, submitNewPart } = model
       const claim = await matchNewPartEnter(rosterRef.current, originSessionId, rawLine, {
         attachments: items.length,
         quotes: stagedQuotes.length,
@@ -1984,7 +1987,7 @@ export const Composer = memo(function Composer({
       return true
     } catch (failure) {
       if (mountedRef.current && chatKeyRef.current === originChatKey) {
-        setError(hostText(failure?.message ?? String(failure)))
+        setError(formatNewPartError(failure))
       }
       return true
     } finally {
@@ -1995,10 +1998,19 @@ export const Composer = memo(function Composer({
   const selectMenuItem = (item, { via = 'click' } = {}) => {
     if (!item || !trigger) return
     if (item.key === 'cmd:new-part') {
-      const { text: effectiveText } = applyTriggerText(text, trigger, '/new-part')
+      noteTextEdit()
       setReferenceTrigger(null)
-      if (triggerKey) setDismissedKey(triggerKey)
-      void executeNewPart(effectiveText)
+      setDismissedKey(null)
+      const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, item.insertText ?? '/new-part ')
+      textRef.current = nextText
+      setText(nextText)
+      setCaret(nextCaret)
+      const focusCaret = () => {
+        field.current?.focus?.({ preventScroll: true })
+        field.current?.setSelectionRange?.(nextCaret, nextCaret)
+      }
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusCaret)
+      else focusCaret()
       return
     }
     noteTextEdit()

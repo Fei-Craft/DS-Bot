@@ -316,6 +316,21 @@ export function buildSlashCommands({
     const description = contrib.name === NEW_PART && room
       ? t('Start a clean part for idle Bots here, or add @Bot')
       : (typeof contrib.description === 'function' ? contrib.description() : '')
+    if (contrib.name === NEW_PART) {
+      items.push({
+        key: `cmd:${contrib.name}`,
+        kind: 'insert',
+        name: `/${contrib.name}`,
+        ...(Array.isArray(contrib.aliases) && contrib.aliases.length > 0 ? { aliases: contrib.aliases } : {}),
+        label: typeof contrib.label === 'function' ? contrib.label() : contrib.name,
+        description,
+        icon: contrib.icon ?? ClockIcon,
+        ...(room ? { hint: '@Bot' } : {}),
+        ...(hasRichCatalog ? { section: t('Commands') } : {}),
+        insertText: '/new-part ',
+      })
+      continue
+    }
     items.push({
       key: `cmd:${contrib.name}`,
       name: `/${contrib.name}`,
@@ -503,6 +518,7 @@ export function buildComposerMenuItems({
       code: cmd.section === t('Files') ? undefined : cmd.name,
       subtitle: cmd.description,
       ...(cmd.section ? { section: cmd.section } : {}),
+      ...(cmd.hint ? { hint: cmd.hint } : {}),
       ...(cmd.insertText !== undefined ? { insertText: cmd.insertText } : {}),
       ...(cmd.run ? { run: cmd.run } : {}),
     }))
@@ -553,7 +569,8 @@ export function ComposerMenu({ items, activeIndex, label, breadcrumb = '', onHov
       h('span', { className: 'dsb-cmenu-text' },
         h('span', { className: 'dsb-cmenu-title' },
           item.title,
-          item.code ? h('span', { className: 'dsb-cmenu-code' }, item.code) : null),
+          item.code ? h('span', { className: 'dsb-cmenu-code' }, item.code) : null,
+          item.hint ? h('span', { className: 'dsb-cmenu-code' }, item.hint) : null),
         item.subtitle ? h('span', { className: 'dsb-cmenu-sub' }, item.subtitle) : null)))
   }))
 }
