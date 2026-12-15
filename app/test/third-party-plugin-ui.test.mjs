@@ -47,8 +47,10 @@ const entryCode = `
     createDshClientLoader,
     createDshConnectionRpc,
     createDshRemote,
+    createDshBotCall,
     createThemeBridge,
   } from './ui/src/dsh-client-bridge.js'
+  export { createAppearanceHost, appearanceHostFor, paintMode } from './ui/src/mode.js'
   export { createDshSessionServices } from './ui/src/dsh-session-services.js'
   export { createSource } from '../ds-bot/src/client/sources.js'
   export {
@@ -169,10 +171,17 @@ function makeFakeDocument() {
     hasAttribute: k => bodyAttrs.has(k),
     setAttribute: (k, v) => bodyAttrs.set(k, String(v)),
     removeAttribute: k => bodyAttrs.delete(k),
+    toggleAttribute: (k, force) => {
+      const on = force === undefined ? !bodyAttrs.has(k) : !!force
+      if (on) bodyAttrs.set(k, '')
+      else bodyAttrs.delete(k)
+      return on
+    },
   }
   return {
     head,
     body,
+    documentElement: { dataset: {} },
     styles,
     createElement: makeEl,
     querySelectorAll: (selector) => {
@@ -839,77 +848,29 @@ test('dsh-client-bridge RPC & remote facade speaks DSH client-request / server-r
   )
 })
 
-test('external UI plugin sync awaits and retries setExternalServicePreparer before activating dsh-client plugins', async () => {
-  const { mod } = loadBundleModule()
-  mod.resetExternalUiPluginsForTest()
-  const slots = mod.createSlotRegistry()
-  const runtime = mod.createPluginRuntime({ slots })
-  const seen = []
-  let attempts = 0
-  mod.setExternalServicePreparer(runtime, async () => {
-    attempts += 1
-    if (attempts === 1) throw new Error('chunk fetch failed')
-    runtime.provide('uiSession', { id: 'svc-ui-session' })
-    runtime.provide('sessions', { id: 'svc-sessions' })
-    runtime.provide('workspaces', { id: 'svc-workspaces' })
-  })
-  const fetchImpl = async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({
-      uiPluginsDir: '/tmp/ui-plugins',
-      plugins: [{
-        id: 'dsh-sample',
-        name: 'DSH Sample',
-        kind: 'dsh-client',
-        url: '/api/ui-plugins/dsh-sample/index.js',
-        pages: [],
-        inject: [],
-      }],
-    }),
-  })
-  const dshLoader = {
-    loadDshClientPlugin: async (_desc, { runtime: rt }) => {
-      seen.push({
-        uiSession: rt.get('uiSession')?.id ?? null,
-        sessions: rt.get('sessions')?.id ?? null,
-        workspaces: rt.get('workspaces')?.id ?? null,
-      })
-      return () => {}
-    },
-  }
-
-  const first = await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
-  assert.match(first.error, /chunk fetch failed/)
-  assert.equal(seen.length, 0)
-
-  const second = await mod.reloadExternalUiPlugins(runtime, { fetchImpl, dshLoader })
-  assert.equal(second.error, '')
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(attempts, 2)
-  assert.deepEqual(seen, [{
-    uiSession: 'svc-ui-session',
-    sessions: 'svc-sessions',
-    workspaces: 'svc-workspaces',
-  }])
-  mod.resetExternalUiPluginsForTest()
-})
-
 test('dsh-client-bridge theme facade implements the DSH ThemeRuntime snapshot contract', () => {
   const { mod, sandbox } = loadBundleModule()
-
   const state = { source: 'system', dark: true }
   const doc = {
-    body: { hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark },
-    documentElement: { dataset: { get dsThemeSource() { return state.source } } },
+    body: {
+      hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
+      toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
+    },
+    documentElement: {
+      dataset: {
+        get dsThemeSource() { return state.source },
+        set dsThemeSource(value) { state.source = value },
+      },
+    },
   }
-  const observers = []
-  sandbox.MutationObserver = class {
-    constructor(callback) { this.callback = callback; this.observed = []; observers.push(this) }
-    observe(target, options) { this.observed.push([target, options]) }
-    disconnect() { this.disconnected = true }
-  }
+  let mediaListener = null
+  let systemDark = true
+  sandbox.matchMedia = () => ({
+    get matches() { return systemDark },
+    addEventListener: (type, listener) => { if (type === 'change') mediaListener = listener },
+  })
 
+  const host = mod.appearanceHostFor(doc)
   const bridge = mod.createThemeBridge(doc)
   const first = bridge.service.getTheme()
 
@@ -948,21 +909,22 @@ test('dsh-client-bridge theme facade implements the DSH ThemeRuntime snapshot co
   disposeTheme()
   assert.equal(bridge.service.getTheme().preference, 'system', 'disposing the active preference falls back to system')
 
-  assert.equal(observers.length, 1)
-  assert.equal(observers[0].observed.length, 2)
-  state.source = 'light'
-  observers[0].callback()
+  // The appearance host drives the snapshot: a mode change from the app
+  // (host.setMode) and a system-scheme change (media query) both re-resolve it.
+  host.setMode('light')
   assert.equal(bridge.service.getTheme().preference, 'light')
-  const afterSource = bridge.service.getTheme()
-
-  state.dark = false
-  observers[0].callback()
   assert.equal(bridge.service.getTheme().active.id, 'light')
-  assert.equal(bridge.service.getTheme().revision, afterSource.revision + 1)
+
+  host.setMode(undefined)
+  assert.equal(bridge.service.getTheme().preference, 'system')
+  const beforeSystem = bridge.service.getTheme()
+  systemDark = false
+  mediaListener({ matches: false })
+  assert.equal(bridge.service.getTheme().active.id, 'light')
+  assert.equal(bridge.service.getTheme().revision, beforeSystem.revision + 1)
 
   unsubscribe()
   bridge.dispose()
-  assert.equal(observers[0].disconnected, true)
 })
 
 test('dsh-client-bridge ctx.theme exposes the DSH ThemeRuntime facade and emits theme/change to plugins', async () => {
@@ -1135,20 +1097,29 @@ test('dsh-client-bridge resolves declared dshInject modules and fails loudly on 
   loader.dispose()
 })
 
-test('dsh-client-bridge maps agents/subagents onto the host session-subagents RPC', async () => {
+test('dsh-client-bridge maps agents/subagents onto the host api/bot session-subagents endpoint', async () => {
   const { mod, sandbox } = loadBundleModule()
   const requests = []
   let capturedCtx = null
-  const fetchImpl = async (route, init) => {
+  const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body)
-    requests.push({ route, body })
+    requests.push({ url, init, body })
+    if (body.payload?.sessionId === 'sess-refused') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: false,
+          error: { code: 'bot/refused', message: 'This read is available only for DS Bot Classic sessions' },
+        }),
+      }
+    }
     return {
       ok: true,
       status: 200,
       json: async () => ({
-        type: 'server-response',
-        rpcId: body.rpcId,
-        result: { ok: true, value: { sessionId: body.payload?.sessionId ?? 'sess-1', descendants: [{ id: 'agent-1', title: 'Sub', agentName: 'worker', status: 'running', depth: 1 }] } },
+        ok: true,
+        value: { sessionId: body.payload?.sessionId ?? 'sess-1', descendants: [{ id: 'agent-1', title: 'Sub', agentName: 'worker', status: 'running', depth: 1 }] },
       }),
     }
   }
@@ -1175,19 +1146,51 @@ test('dsh-client-bridge maps agents/subagents onto the host session-subagents RP
   const subValue = await subagents.list({ sessionId: 'sess-1' })
   assert.equal(subValue.descendants.length, 1)
 
-  assert.equal(requests[0].route, 'api/session-subagents')
-  assert.equal(requests[0].body.method, 'session-subagents')
-  assert.equal(requests[0].body.type, 'client-request')
+  assert.equal(requests[0].url, 'api/bot')
+  assert.equal(requests[0].init.method, 'POST')
+  assert.equal(requests[0].init.credentials, 'same-origin')
+  assert.equal(requests[0].init.headers['content-type'], 'application/json')
+  assert.deepEqual(requests[0].body, { endpoint: 'session-subagents', payload: { sessionId: 'sess-1' } })
 
   const fetched = await agents.get('agent-1', { sessionId: 'sess-1' })
   assert.equal(fetched.id, 'agent-1')
+
+  await assert.rejects(
+    () => agents.list({ sessionId: 'sess-refused' }),
+    (error) => error.code === 'bot/refused' && /only available for DS Bot Classic sessions/.test(error.message),
+  )
 
   await assert.rejects(() => agents.spawnAgent({}), /is not provided by DS Bot's bridge/)
   loader.dispose()
 })
 
+test('createDshBotCall POSTs {endpoint, payload} to api/bot and unwraps {ok, value, error}', async () => {
+  const { mod } = loadBundleModule()
+  const requests = []
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body)
+    requests.push({ url, init, body })
+    if (body.endpoint === 'boom') {
+      return { ok: true, status: 200, json: async () => ({ ok: false, error: { code: 'bot/refused', message: 'no thanks' } }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, value: { echoed: body.payload } }) }
+  }
+  const call = mod.createDshBotCall(fetchImpl)
+  assert.deepEqual(await call.call('session-subagents', { sessionId: 's1' }), { echoed: { sessionId: 's1' } })
+  assert.equal(requests[0].url, 'api/bot')
+  assert.equal(requests[0].init.method, 'POST')
+  assert.equal(requests[0].init.credentials, 'same-origin')
+  assert.equal(requests[0].init.headers['content-type'], 'application/json')
+  assert.deepEqual(requests[0].body, { endpoint: 'session-subagents', payload: { sessionId: 's1' } })
+
+  await assert.rejects(
+    () => call.call('boom', {}),
+    (error) => error.code === 'bot/refused' && error.message === 'no thanks',
+  )
+})
+
 test('dsh-client-bridge setTheme paints the real document and restores it when the plugin unloads', () => {
-  const { mod, sandbox } = loadBundleModule()
+  const { mod } = loadBundleModule()
   // A document whose <body>/<html> behave like the real ones, with an inline style map.
   const state = { dark: false }
   const tokenStore = new Map()
@@ -1200,9 +1203,8 @@ test('dsh-client-bridge setTheme paints the real document and restores it when t
         removeProperty: (name) => tokenStore.delete(name),
       },
     },
-    documentElement: { dataset: { dsThemeSource: 'system' } },
+    documentElement: { dataset: {} },
   }
-  sandbox.MutationObserver = class { constructor(cb) { this.cb = cb } observe() {} disconnect() {} }
 
   const bridge = mod.createThemeBridge(doc)
   const scope = bridge.scope('wallpaper')
@@ -1232,36 +1234,29 @@ test('dsh-client-bridge setTheme paints the real document and restores it when t
 })
 
 test('dsh-client-bridge lets a real user theme change win over a plugin override, with no restore clobber', () => {
-  const { mod, sandbox } = loadBundleModule()
-  const state = { dark: false, source: 'system' }
+  const { mod } = loadBundleModule()
+  const state = { dark: false }
   const doc = {
     body: {
       hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
       toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
       style: { setProperty: () => {}, removeProperty: () => {} },
     },
-    documentElement: {
-      dataset: {
-        get dsThemeSource() { return state.source },
-        set dsThemeSource(value) { state.source = value },
-      },
-    },
+    documentElement: { dataset: {} },
   }
-  const observers = []
-  sandbox.MutationObserver = class { constructor(cb) { this.cb = cb; observers.push(this) } observe() {} disconnect() {} }
-
+  const host = mod.appearanceHostFor(doc)
+  host.setMode('light')
   const bridge = mod.createThemeBridge(doc)
   const scope = bridge.scope('wallpaper')
   scope.setTheme('dark')
   assert.equal(bridge.service.getTheme().preference, 'dark')
   assert.equal(state.dark, true)
 
-  // The user switches back to light in DS Bot's own settings; paintMode writes the
-  // attributes and the observer fires.
-  state.source = 'light'
-  state.dark = false
-  observers[0].cb()
+  // The user switches their own appearance in DS Bot's settings: the appearance
+  // host's mode change clears the plugin preference and paints the user's choice.
+  host.setMode('light')
   assert.equal(bridge.service.getTheme().preference, 'light')
+  assert.equal(state.dark, false)
 
   // Unloading the plugin must NOT clobber the user's choice with the old baseline.
   bridge.releaseOwner('wallpaper')
@@ -1379,4 +1374,214 @@ test('dsh-client-bridge resolves a sibling subpackage the bundle registers via _
   assert.equal(typeof captured.engine.applyBackground, 'function')
   assert.equal(captured.engine.applyBackground(), 'painted')
   loader.dispose()
+})
+
+test('dsh-client-bridge keeps per-owner theme and font stacks across out-of-order unloads', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const alpha = bridge.scope('alpha')
+  const beta = bridge.scope('beta')
+
+  alpha.setTheme('dark')
+  beta.setFontSize('text', 16)
+  assert.equal(bridge.service.getTheme().preference, 'dark', 'a font-only owner does not take over the theme preference')
+  assert.equal(bridge.service.getTheme().fontSizes.text, 16)
+
+  beta.setTheme('light')
+  assert.equal(bridge.service.getTheme().preference, 'light')
+  bridge.releaseOwner('alpha')
+  assert.equal(bridge.service.getTheme().preference, 'light', 'unloading a non-top owner leaves the top in place')
+  bridge.releaseOwner('beta')
+  assert.equal(bridge.service.getTheme().preference, 'system')
+  assert.equal(bridge.service.getTheme().fontSizes.text, 14)
+
+  alpha.setTheme('dark')
+  beta.setTheme('light')
+  bridge.releaseOwner('beta')
+  assert.equal(bridge.service.getTheme().preference, 'dark', 'unloading the top falls back to the remaining stack top')
+  bridge.releaseOwner('alpha')
+
+  alpha.setFontSize('text', 16)
+  beta.setFontSize('text', 18)
+  assert.equal(bridge.service.getTheme().fontSizes.text, 18)
+  bridge.releaseOwner('alpha')
+  assert.equal(bridge.service.getTheme().fontSizes.text, 18)
+  bridge.releaseOwner('beta')
+  assert.equal(bridge.service.getTheme().fontSizes.text, 14)
+
+  bridge.dispose()
+})
+
+test("dsh-client-bridge setTheme('system') resolves against the host baseline, not a polluted scheme", () => {
+  const { mod } = loadBundleModule()
+  const state = { dark: false }
+  const doc = {
+    body: {
+      hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
+      toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
+    },
+    documentElement: { dataset: {} },
+  }
+  const host = mod.appearanceHostFor(doc)
+  const bridge = mod.createThemeBridge(doc)
+  const scope = bridge.scope('sys-theme')
+  scope.setTheme('dark')
+  assert.equal(state.dark, true)
+
+  scope.setTheme('system')
+  assert.equal(bridge.service.getTheme().preference, 'system')
+  assert.equal(bridge.service.getTheme().active.id, 'light')
+  assert.equal(state.dark, false, 'system resolves to the host baseline (light), not the plugin-painted dark')
+
+  host.setMode('dark')
+  assert.equal(bridge.service.getTheme().active.id, 'dark')
+  scope.setTheme('system')
+  assert.equal(bridge.service.getTheme().active.id, 'dark', 'system follows the host baseline in both directions')
+  bridge.dispose()
+})
+
+test('an explicit user appearance choice equal to a plugin override clears the override', () => {
+  const { mod } = loadBundleModule()
+  const state = { dark: false }
+  const doc = {
+    body: {
+      hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
+      toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
+    },
+    documentElement: { dataset: {} },
+  }
+  const host = mod.appearanceHostFor(doc)
+  host.setMode('light')
+  const bridge = mod.createThemeBridge(doc)
+  const scope = bridge.scope('user-choice')
+  scope.setTheme('dark')
+  assert.equal(host.getEffective(), 'dark')
+  assert.equal(state.dark, true)
+
+  host.setMode('dark')
+  assert.equal(state.dark, true, 'the visible scheme does not change')
+  assert.equal(host.hasOverrides(), false, 'the user setting clears the plugin override')
+  assert.equal(bridge.service.getTheme().preference, 'dark')
+
+  bridge.releaseOwner('user-choice')
+  assert.equal(bridge.service.getTheme().preference, 'dark', 'unloading the plugin leaves the user choice')
+  bridge.dispose()
+})
+
+test('dsh-client-bridge theme getSnapshot keeps the legacy light|dark string', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const scope = bridge.scope('snapshot-probe')
+  assert.equal(typeof bridge.service.getSnapshot, 'function')
+  assert.equal(bridge.service.getSnapshot(), 'light')
+  assert.equal(scope.getSnapshot(), 'light')
+  scope.setTheme('dark')
+  assert.equal(scope.getSnapshot(), 'dark')
+  assert.equal(bridge.service.getSnapshot(), 'dark')
+  bridge.releaseOwner('snapshot-probe')
+  assert.equal(scope.getSnapshot(), 'light')
+  bridge.dispose()
+})
+
+test('dsh-client-bridge invalidate evicts a sibling subpackage and reload re-materializes it', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule()
+  let captured = null
+  let engineRuns = 0
+  const pluginStyles = () => fakeDoc.styles.filter((el) => el.hasAttribute('data-plugin'))
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'dsh-wallpaper-engine',
+        factory: () => {
+          engineRuns += 1
+          const style = fakeDoc.createElement('style')
+          style.textContent = '.wp { background: url(x) }'
+          fakeDoc.head.append(style)
+          return { paint: () => 'painted' }
+        },
+      })
+      sandbox.__ModuleLoader__.load({
+        id: 'wallpaper',
+        factory: (require) => {
+          const engine = require('dsh-wallpaper-engine')
+          return { apply() { captured = engine } }
+        },
+      })
+    },
+  })
+  const install = await loader.loadDshClientPlugin({ id: 'dsh:wallpaper', packageName: 'wallpaper', url: '/api/w/client.js', kind: 'dsh-client' }, {})
+  assert.equal(engineRuns, 1)
+  assert.equal(pluginStyles().length, 1)
+  assert.equal(pluginStyles()[0].getAttribute('data-plugin'), 'wallpaper')
+  const fakeCtx = makeFakeCtx('wallpaper')
+  install(fakeCtx)
+  assert.equal(captured.paint(), 'painted')
+
+  fakeCtx.disposeAll()
+  assert.equal(pluginStyles().length, 0)
+
+  loader.invalidate('wallpaper')
+  const installAgain = await loader.loadDshClientPlugin({ id: 'dsh:wallpaper', packageName: 'wallpaper', url: '/api/w/client.js', kind: 'dsh-client' }, {})
+  assert.equal(engineRuns, 2, 'after invalidate the sibling factory runs again')
+  assert.equal(pluginStyles().length, 1)
+  installAgain(makeFakeCtx('wallpaper'))
+  assert.equal(captured.paint(), 'painted')
+  loader.dispose()
+})
+
+test('external UI plugin sync awaits and retries setExternalServicePreparer before activating dsh-client plugins', async () => {
+  const { mod } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const seen = []
+  let attempts = 0
+  mod.setExternalServicePreparer(runtime, async () => {
+    attempts += 1
+    if (attempts === 1) throw new Error('chunk fetch failed')
+    runtime.provide('uiSession', { id: 'svc-ui-session' })
+    runtime.provide('sessions', { id: 'svc-sessions' })
+    runtime.provide('workspaces', { id: 'svc-workspaces' })
+  })
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      uiPluginsDir: '/tmp/ui-plugins',
+      plugins: [{
+        id: 'dsh-sample',
+        name: 'DSH Sample',
+        kind: 'dsh-client',
+        url: '/api/ui-plugins/dsh-sample/index.js',
+        pages: [],
+        inject: [],
+      }],
+    }),
+  })
+  const dshLoader = {
+    loadDshClientPlugin: async (_desc, { runtime: rt }) => {
+      seen.push({
+        uiSession: rt.get('uiSession')?.id ?? null,
+        sessions: rt.get('sessions')?.id ?? null,
+        workspaces: rt.get('workspaces')?.id ?? null,
+      })
+      return () => {}
+    },
+  }
+
+  const first = await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  assert.match(first.error, /chunk fetch failed/)
+  assert.equal(seen.length, 0)
+
+  const second = await mod.reloadExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  assert.equal(second.error, '')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(attempts, 2)
+  assert.deepEqual(seen, [{
+    uiSession: 'svc-ui-session',
+    sessions: 'svc-sessions',
+    workspaces: 'svc-workspaces',
+  }])
+  mod.resetExternalUiPluginsForTest()
 })
