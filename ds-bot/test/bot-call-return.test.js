@@ -1581,6 +1581,13 @@ test('[PASS] sentinel never leaks from displayItems on mixed/multi-step turns; b
   ])
   assert.deepEqual(contItems.filter(item => item.kind === 'bot').map(item => item.text), ['pass'])
 
+  emit('a', 'turn/start', { turn: 18 })
+  emit('a', 'user/message', { content: textBlock('[Work completed]'), source: { kind: SOURCE_KIND, role: 'reply', senderSessionId: 'b', exchangeId: 'x18' } })
+  emit('a', 'tool/call', { name: 'present', callId: 'present-18', arguments: '{"files":[{"path":"/work/report.pdf"}]}' })
+  emit('a', 'assistant/message', assistantText('[PASS]'))
+  emit('a', 'turn/end', { turn: 18, reason: { kind: 'completed' } })
+  assert.equal((rt.state.exchangeTurns.a ?? []).includes(18), false, 'a Bot-triggered presentation turn stays visible')
+
   // A files-only `[PASS]` turn still surfaces delivered files in mobile chat history (`displayItems`).
   const filesOnly = rt.displayItems('a', [
     { type: 'turn/start', seq: 9450, time: 9450, data: { turn: 18 } },
