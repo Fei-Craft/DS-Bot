@@ -35,7 +35,9 @@ test('Back to DS Bot gets its own row only in the expanded Agent footer (#3920)'
             useRoster: select => select({ ready: false }), actions: {},
           })
           const extra = footer.id === 'shared' ? h('button', null, 'Remote') : null
-          createRoot(footer.firstElementChild ?? footer).render(h(Fragment, null, button, extra))
+          const root = createRoot(footer.firstElementChild ?? footer)
+          root.render(h(Fragment, null, button, extra))
+          if (extra) window.leaveAgent = () => root.render(extra)
         }
       `,
     },
@@ -47,13 +49,23 @@ test('Back to DS Bot gets its own row only in the expanded Agent footer (#3920)'
   const box = selector => page.locator(selector).boundingBox()
   const solo = await box('#solo .bt-return')
   assert.equal(solo.width, (await box('#solo')).width)
-  assert.ok((await box('#shared')).y > solo.y + solo.height, 'leave space before the account row')
+  assert.equal((await box('#shared')).y - solo.y - solo.height, 6, 'leave space before the account row')
   for (const width of [264, 148]) {
     await page.locator('#shared').evaluate((el, px) => { el.style.width = px + 'px' }, width)
     const button = await box('#shared .bt-return')
     assert.equal(button.width, width)
-    assert.ok((await box('#shared button:last-child')).y > button.y + button.height, 'leave space before the next plugin')
+    assert.equal((await box('#shared button:last-child')).y - button.y - button.height, 6, 'leave space before the next plugin')
   }
   assert.ok((await box('#rail .bt-return')).width < (await box('#rail')).width)
   assert.ok((await box('#desktop .bt-return')).width < (await box('#desktop')).width)
+
+  // Leaving Agent mode keeps the other plugin mounted in the same slot.
+  await page.evaluate(() => window.leaveAgent())
+  await page.locator('#shared .bt-return').waitFor({ state: 'detached' })
+  assert.equal(await page.locator('#shared button').innerText(), 'Remote')
+  const layout = await page.locator('#shared').evaluate(el => {
+    const style = getComputedStyle(el)
+    return [style.flexWrap, style.marginBottom]
+  })
+  assert.deepEqual(layout, ['nowrap', '0px'])
 })
