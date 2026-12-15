@@ -5046,18 +5046,37 @@ test('entry id dsh:<primary> bound to alias keeps primary enforcement active and
   assert.ok(rt.state.plugins.consent['dsh-pkg:primary-pkg-p'], 'primary P must be enforced and baselined under isolated key')
   assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, 'alias-a-consent-fp', 'alias A consent under dsh:primary-pkg-p must not be overwritten')
 
-  // Version drift on primary P in ownWindow profile MUST still be caught and disabled!
+  // Version drift on primary P in ownWindow profile MUST still be caught and disabled,
+  // AND surface in Settings (`plugins-list`) under `dsh-pkg:primary-pkg-p` so the user can approve and recover it!
   bundles.get('primary-pkg-p').version = '2.0.0'
   await rt.plugins.reconcileAll()
   assert.equal(bundles.get('primary-pkg-p').enabled, false, 'primary P drift must still be enforced when dsh:primary-pkg-p is bound to alias A')
 
+  const listed = await call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  const isolatedRow = listed.value.plugins.find(p => p.id === 'dsh-pkg:primary-pkg-p')
+  assert.ok(isolatedRow, 'isolated primary P must be listed in Settings under dsh-pkg:primary-pkg-p')
+  assert.equal(isolatedRow.status, 'consent-required')
+  assert.equal(isolatedRow.consentRequired, true)
+
+  // Approving `dsh-pkg:primary-pkg-p` re-enables P cleanly without clobbering alias A's consent.
+  const approved = await call('plugins-consent', { id: 'dsh-pkg:primary-pkg-p' })
+  assert.equal(approved.ok, true)
+  assert.equal(bundles.get('primary-pkg-p').enabled, true, 'approving dsh-pkg:primary-pkg-p must recover and re-enable P')
+  assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, 'alias-a-consent-fp', 'approving dsh-pkg:primary-pkg-p must not touch alias A consent')
+  const approvedPFp = rt.state.plugins.consent['dsh-pkg:primary-pkg-p']?.fingerprint
+  assert.ok(approvedPFp)
+
   // Host-trusted primary P must NOT prune alias A's consent record under `dsh:primary-pkg-p`.
   bundles.get('primary-pkg-p').official = true
-  bundles.get('primary-pkg-p').enabled = true
   await rt.plugins.reconcileAll()
   assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, 'alias-a-consent-fp', 'host-trusted primary P must never prune alias A consent under dsh:primary-pkg-p')
 
-  // Custom install/save of primary P rebinds `dsh:primary-pkg-p` to primary-pkg-p and clears stale alias snapshot.
+  // Re-baseline third-party P under `dsh-pkg:primary-pkg-p`, then custom-save primary P ->
+  // must migrate alias A's consent to `dsh:alias-pkg-a` and promote P's consent to `dsh:primary-pkg-p`.
+  bundles.get('primary-pkg-p').official = false
+  rt.state.plugins.consent['dsh-pkg:primary-pkg-p'] = { fingerprint: approvedPFp, grantedAt: '2026-12-10T00:00:00.000Z' }
+  await rt.save()
   const saved = await call('plugins-custom-save', {
     kind: 'dsh',
     name: 'Custom Primary P',
@@ -5067,6 +5086,92 @@ test('entry id dsh:<primary> bound to alias keeps primary enforcement active and
   assert.equal(saved.ok, true)
   assert.equal(rt.state.plugins.custom['dsh:primary-pkg-p']?.installedPackageName, 'primary-pkg-p')
   assert.equal(rt.state.plugins.snapshots['dsh:primary-pkg-p'], undefined, 'stale alias-bound snapshot must be cleared when custom entry targets primary P')
+  assert.equal(rt.state.plugins.consent['dsh:alias-pkg-a']?.fingerprint, 'alias-a-consent-fp', 'rebind must migrate alias A consent to dsh:alias-pkg-a')
+  assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, approvedPFp, 'rebind must promote P consent from dsh-pkg:primary-pkg-p to dsh:primary-pkg-p')
+  assert.equal(rt.state.plugins.consent['dsh-pkg:primary-pkg-p'], undefined)
+})
+
+test('non-slot colliding native plugin uses isolated key and same-id customMeta slot rebind disables old alias bundle', async (t) => {
+  const bundles = new Map([
+    ['official-alias-a', { name: 'official-alias-a', version: '1.0.0', source: 'official-alias-a@1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: true }],
+    ['external-native-p', { name: 'external-native-p', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+    ['old-slot-alias-a', { name: 'old-slot-alias-a', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+  ])
+  const toggles = []
+  let nativePMounts = 0
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async installBundle() {
+      bundles.set('primary-slot-p', { name: 'primary-slot-p', version: '1.0.0', availability: 'profile', installed: true, enabled: false, removable: true, official: false })
+      return { changed: true, application: 'applied', bundle: 'primary-slot-p' }
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        slots: { browser: 'dsh:primary-slot-p' },
+        snapshots: {
+          'dsh:shared-tool': {
+            id: 'dsh:shared-tool',
+            name: 'Shared Tool',
+            kind: 'dsh',
+            slot: null,
+            install: { packageName: 'external-native-p', aliases: ['official-alias-a'] },
+            installedPackageName: 'official-alias-a',
+          },
+          'dsh:primary-slot-p': {
+            id: 'dsh:primary-slot-p',
+            name: 'Primary Slot P',
+            kind: 'dsh',
+            slot: 'browser',
+            install: { packageName: 'primary-slot-p', aliases: ['old-slot-alias-a'] },
+            installedPackageName: 'old-slot-alias-a',
+          },
+        },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  // External package P registers a non-slot native plugin with the exact ID `dsh:shared-tool`.
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:shared-tool',
+    name: 'External Native Tool P',
+    packageName: 'external-native-p',
+    mount() {
+      nativePMounts += 1
+      return { dispose() {} }
+    },
+  }))
+  await rt.plugins.reconcileAll()
+  assert.equal(nativePMounts, 1)
+  // P's consent must live under isolated key `native:external-native-p:dsh:shared-tool`, untouched by official alias A!
+  assert.ok(rt.state.plugins.consent['native:external-native-p:dsh:shared-tool'], 'colliding non-slot native plugin must record consent under isolated key')
+  assert.equal(rt.state.plugins.consent['dsh:shared-tool'], undefined, 'official alias A must not inherit or wipe colliding native P consent')
+
+  // Toggling `dsh:shared-tool` off must disable official-alias-a, NOT flip store.enabled on P's native plugin.
+  const toggled = await call('plugins-toggle', { id: 'dsh:shared-tool', enabled: false })
+  assert.equal(toggled.ok, true)
+  assert.equal(bundles.get('official-alias-a').enabled, false, 'toggling bound non-slot entry must act on bound alias A, not colliding native P')
+
+  // Installing `primary-slot-p` via customMeta into the same slot (`dsh:primary-slot-p`) must disable `old-slot-alias-a`.
+  toggles.length = 0
+  const installed = await call('plugins-install', {
+    spec: 'primary-slot-p',
+    customMeta: { name: 'Primary Slot P', slot: 'browser' },
+  })
+  assert.equal(installed.ok, true)
+  assert.equal(bundles.get('old-slot-alias-a').enabled, false, 'same-ID customMeta rebind must disable previously bound slot alias A')
+  assert.equal(bundles.get('primary-slot-p').enabled, true)
 })
 
 test('failed update rollback with untrusted restore registry revokes host-trusted exemption and does not blindly re-enable', async (t) => {

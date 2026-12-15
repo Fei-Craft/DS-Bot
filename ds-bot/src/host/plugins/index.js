@@ -1233,6 +1233,22 @@ export function install(rt) {
   // Resolve which activation spec a target id maps to, mirroring the precedence the
   // reconcilers use: native descriptors (incl. bundle-backed) first, then MCP entries,
   // then package-only DSH bundles.
+  function parseIsolatedNativeKey(targetId) {
+    if (typeof targetId !== 'string' || !targetId.startsWith('native:')) return null
+    const rest = targetId.slice('native:'.length)
+    const sep = rest.indexOf(':')
+    if (sep <= 0 || sep === rest.length - 1) return null
+    return { packageName: rest.slice(0, sep), nativeId: rest.slice(sep + 1) }
+  }
+
+  function resolveIsolatedNativeDescriptor(targetId) {
+    const parsed = parseIsolatedNativeKey(targetId)
+    if (!parsed) return null
+    const desc = nativePlugins.get(parsed.nativeId)
+    if (!desc || desc.packageName !== parsed.packageName) return null
+    return desc
+  }
+
   function securitySpecForTarget(targetId, { slot } = {}) {
     if (builtinPlugins.has(targetId)) return { activationKind: 'builtin' }
     if (targetId.startsWith('dsh-pkg:')) {
@@ -1242,6 +1258,10 @@ export function install(rt) {
       const retired = findRetiredSlotBundle(bundle.name)
       const resolvedSlot = slot ?? retired?.slot
       return { activationKind: 'dsh', entry: null, bundle, ...(resolvedSlot ? { slot: resolvedSlot } : {}) }
+    }
+    const isolatedNative = resolveIsolatedNativeDescriptor(targetId)
+    if (isolatedNative) {
+      return { activationKind: 'provider', descriptor: isolatedNative, entry: null, ...(slot ? { slot } : {}) }
     }
     const entry = findKnownEntry(targetId)
     const boundPkg = boundInstalledPackageOf(targetId, entry)
@@ -1829,9 +1849,9 @@ function oversizedConsentMessage(hashError) {
         return { kind: 'mcp', entry, configHash: null }
       }
     }
-    if (targetId.startsWith('dsh:') || entry?.kind === 'dsh') {
-      const boundPkg = boundInstalledPackageOf(targetId, entry)
-      const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
+    if (targetId.startsWith('dsh:') || targetId.startsWith('dsh-pkg:') || entry?.kind === 'dsh') {
+      const boundPkg = targetId.startsWith('dsh-pkg:') ? null : boundInstalledPackageOf(targetId, entry)
+      const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh(?:-pkg)?:/, '')
       const bundle = boundPkg
         ? (cachedBundles.get(boundPkg) ?? null)
         : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName))
@@ -2010,10 +2030,10 @@ function oversizedConsentMessage(hashError) {
       return
     }
 
-    // 4. DSH bundle plugin (`dsh:<pkg>` or catalog entry)
-    if (targetId.startsWith('dsh:') || entry?.kind === 'dsh') {
-      const boundPkg = boundInstalledPackageOf(targetId, entry)
-      const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
+    // 4. DSH bundle plugin (`dsh:<pkg>`, `dsh-pkg:<pkg>`, or catalog entry)
+    if (targetId.startsWith('dsh:') || targetId.startsWith('dsh-pkg:') || entry?.kind === 'dsh') {
+      const boundPkg = targetId.startsWith('dsh-pkg:') ? null : boundInstalledPackageOf(targetId, entry)
+      const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh(?:-pkg)?:/, '')
       const bundle = boundPkg
         ? (cachedBundles.get(boundPkg) ?? null)
         : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName))
@@ -2220,10 +2240,13 @@ function oversizedConsentMessage(hashError) {
 
     for (const [id, desc] of nativePlugins) {
       if (desc.slot) continue
-      const enabled = own(store.enabled, id) !== false
+      const boundForId = boundInstalledPackageOf(id)
+      const collidesWithBound = Boolean(boundForId && desc.packageName && desc.packageName !== boundForId)
+      const stateKey = collidesWithBound ? `native:${desc.packageName}:${id}` : id
+      const enabled = own(store.enabled, stateKey) !== false
       if (enabled) {
-        desiredActive.add(id)
-        const mountKey = `plugin:${id}`
+        desiredActive.add(stateKey)
+        const mountKey = `plugin:${stateKey}`
         const existing = activeMounts.get(mountKey)
         // An unchanged descriptor whose backing bundle version drifted (a package
         // update underneath) is no longer the activation consent covered: force the
@@ -2231,7 +2254,7 @@ function oversizedConsentMessage(hashError) {
         const versionDrifted = existing && (existing.securityInputs?.version ?? null) !== providerVersionOf(desc)
         if (existing && existing.descriptor === desc && !versionDrifted) {
           await killListStore.load()
-          const kill = killHitForInputs(id, existing.securityInputs)
+          const kill = killHitForInputs(stateKey, existing.securityInputs)
           if (kill) {
             await unmountKey(mountKey)
             runtimeStatus.set(mountKey, {
@@ -2244,14 +2267,14 @@ function oversizedConsentMessage(hashError) {
           // breaks the fast path as surely as version drift does: fall through to the
           // remount path where the consent gate re-evaluates instead of silently
           // running unconsented bytes.
-          const live = await liveFingerprintOfMount(id)
+          const live = await liveFingerprintOfMount(stateKey)
           const drifted = Boolean(live && (live.killed || live.hashError
             || (live.fingerprint ?? null) !== (existing.securityFingerprint ?? null)))
           if (!drifted) continue
         }
         if (existing) await unmountKey(mountKey)
         if (stopped || isReadOnly()) return
-        const gate = await activationSecurityCheck(id, { activationKind: 'provider', descriptor: desc })
+        const gate = await activationSecurityCheck(stateKey, { activationKind: 'provider', descriptor: desc })
         if (gate?.blocked) {
           runtimeStatus.set(mountKey, { status: gate.blocked.status, error: gate.blocked.error })
           continue
@@ -2262,7 +2285,7 @@ function oversizedConsentMessage(hashError) {
             if (gate) {
               mount.securityInputs = gate.inputs
               mount.securityFingerprint = gate.fingerprint ?? null
-              recordConsentBaseline(id, gate.fingerprint, gate.consentState)
+              recordConsentBaseline(stateKey, gate.fingerprint, gate.consentState)
             }
             activeMounts.set(mountKey, mount)
             runtimeStatus.set(mountKey, { status: 'ready' })
@@ -2311,7 +2334,11 @@ function oversizedConsentMessage(hashError) {
       if (names.includes(pkg)) keys.push(entry.id)
     }
     for (const nativeId of nativeIdsForPackage(pkg)) {
-      if (!keys.includes(nativeId)) keys.push(nativeId)
+      const boundForNative = boundInstalledPackageOf(nativeId)
+      const effectiveNativeKey = boundForNative && boundForNative !== pkg
+        ? `native:${pkg}:${nativeId}`
+        : nativeId
+      if (!keys.includes(effectiveNativeKey)) keys.push(effectiveNativeKey)
     }
     keys.push(`dsh:${pkg}`)
     return keys
@@ -2443,10 +2470,11 @@ function oversizedConsentMessage(hashError) {
       const bareKey = `dsh:${pkgName}`
       const bareBound = boundInstalledPackageOf(bareKey)
       // When `dsh:<pkgName>` is already bound to a different alias package, use an isolated
-      // fallback key so enforcement and host-trusted cleanup for `pkgName` never read, write,
-      // or prune the alias package's consent record under `dsh:<pkgName>`.
+      // fallback key via `securitySpecForTarget` so enforcement and `grantPluginConsent`
+      // produce identical specs (incl. retired slots) without touching `dsh:<pkgName>`.
       const fallbackKey = bareBound && bareBound !== pkgName ? `dsh-pkg:${pkgName}` : bareKey
-      resolvedSpecs.push({ key: fallbackKey, spec: { activationKind: 'dsh', entry: null, bundle } })
+      const fallbackSpec = securitySpecForTarget(fallbackKey) ?? { activationKind: 'dsh', entry: null, bundle }
+      resolvedSpecs.push({ key: fallbackKey, spec: fallbackSpec })
     }
     return resolvedSpecs
   }
@@ -2795,6 +2823,10 @@ function oversizedConsentMessage(hashError) {
     if (entry?.kind === 'dsh') {
       const bundle = resolveDshBundleForEntry(entry)
       return bundle?.name ?? entry.install?.packageName ?? entry.packageName ?? null
+    }
+    if (targetId.startsWith('dsh-pkg:')) {
+      const rawPkg = targetId.slice('dsh-pkg:'.length)
+      return cachedBundles.get(rawPkg)?.name ?? rawPkg
     }
     if (targetId.startsWith('dsh:')) {
       const rawPkg = targetId.slice('dsh:'.length)
@@ -3457,18 +3489,21 @@ function oversizedConsentMessage(hashError) {
 
     // C. Standalone native third-party plugins not already merged into a catalog/custom entry
     for (const desc of nativePlugins.values()) {
-      if (seenIds.has(desc.id) || matchedNativeIds.has(desc.id)) continue
+      const boundForDesc = desc.slot ? null : boundInstalledPackageOf(desc.id)
+      const collidesWithBound = Boolean(boundForDesc && desc.packageName && desc.packageName !== boundForDesc)
+      const itemId = collidesWithBound ? `native:${desc.packageName}:${desc.id}` : desc.id
+      if (seenIds.has(itemId) || matchedNativeIds.has(desc.id)) continue
       const slot = desc.slot
-      const mountKey = slot ? `slot:${slot}` : `plugin:${desc.id}`
+      const mountKey = slot ? `slot:${slot}` : `plugin:${itemId}`
       const active = slot ? (activeSlotTarget(slot) === desc.id || activeSlotTarget(slot) === `provider:${desc.id}`) : activeMounts.has(mountKey)
-      const desired = slot ? (slotDesired(slot) === desc.id || slotDesired(slot) === `provider:${desc.id}`) : own(store.enabled, desc.id) !== false
-      const ownStatC = runtimeStatus.get(`plugin:${desc.id}`)
+      const desired = slot ? (slotDesired(slot) === desc.id || slotDesired(slot) === `provider:${desc.id}`) : own(store.enabled, itemId) !== false
+      const ownStatC = runtimeStatus.get(`plugin:${itemId}`)
       const slotEntryStatC = slot ? slotStatForEntry(slot, desc.id) : null
       const stat = slot
         ? (blockedStatInfo(slotEntryStatC) ? slotEntryStatC : (blockedStatInfo(ownStatC) ? ownStatC : (slotEntryStatC ?? ownStatC)))
         : ownStatC
       items.push({
-        id: desc.id,
+        id: itemId,
         name: desc.name,
         description: desc.description,
         author: desc.author ?? null,
@@ -3495,7 +3530,7 @@ function oversizedConsentMessage(hashError) {
         supportsPerBot: desc.supportsPerBot,
         supportsGrants: desc.supportsGrants,
         ...(slot === 'browser' ? browserSurfaceFor(desc.id, desc.controlsPane) : {}),
-        offFor: [...(own(store.offFor, desc.id) ?? [])],
+        offFor: [...(own(store.offFor, itemId) ?? [])],
         toolPrefixes: desc.toolPrefixes,
         packageName: desc.packageName ?? null,
         installSpec: null,
@@ -3507,14 +3542,18 @@ function oversizedConsentMessage(hashError) {
         locales: desc.locales ?? null,
         tags: slot ? [slot] : [],
       })
-      seenIds.add(desc.id)
+      seenIds.add(itemId)
       if (desc.packageName) matchedBundles.add(desc.packageName)
     }
 
     // D. Any remaining user-installed DSH bundles not already listed in catalog/custom/native
     for (const bundle of bundles.values()) {
       if (matchedBundles.has(bundle.name) || isSystemBundle(bundle, catalogSnapshot.entries)) continue
-      const id = `dsh:${bundle.name}`
+      const bareId = `dsh:${bundle.name}`
+      const bareBound = boundInstalledPackageOf(bareId)
+      const id = (seenIds.has(bareId) || (bareBound && bareBound !== bundle.name))
+        ? `dsh-pkg:${bundle.name}`
+        : bareId
       if (seenIds.has(id)) continue
       seenIds.add(id)
       const installed = isManagedBundle(bundle, catalogSnapshot.entries)
@@ -3711,22 +3750,24 @@ function oversizedConsentMessage(hashError) {
 
       const previousTarget = desiredSlotTarget(cleanSlot)
       const previousMount = activeMounts.get(`slot:${cleanSlot}`)
-      const catalogEntry = findKnownEntry(id)
+      const isIsolatedPkgId = id.startsWith('dsh-pkg:')
+      const catalogEntry = isIsolatedPkgId ? null : findKnownEntry(id)
       if (catalogEntry && !findCustomEntry(id)) savePluginSnapshot(store, catalogEntry)
-      const boundSlotPkg = boundInstalledPackageOf(id, catalogEntry)
-      const nativeDescriptor = resolveBoundNativeDescriptor(id, catalogEntry)
+      const boundSlotPkg = isIsolatedPkgId ? null : boundInstalledPackageOf(id, catalogEntry)
+      const nativeDescriptor = isIsolatedPkgId ? null : resolveBoundNativeDescriptor(id, catalogEntry)
       let nextDshPkg = null
       let pmResult = null
-      if ((id.startsWith('dsh:') || catalogEntry?.kind === 'dsh' || nativeDescriptor?.packageName) && pluginManager()) {
+      if ((id.startsWith('dsh:') || isIsolatedPkgId || catalogEntry?.kind === 'dsh' || nativeDescriptor?.packageName) && pluginManager()) {
         const boundPkg = boundSlotPkg
+        const rawDshPkg = id.replace(/^dsh(?:-pkg)?:/, '')
         const bundle = boundPkg
           ? (cachedBundles.get(boundPkg) ?? null)
           : (catalogEntry
             ? resolveDshBundleForEntry(catalogEntry)
             : (nativeDescriptor?.packageName
               ? cachedBundles.get(nativeDescriptor.packageName)
-              : cachedBundles.get(id.slice('dsh:'.length))))
-        nextDshPkg = boundPkg ?? bundle?.name ?? catalogEntry?.install?.packageName ?? catalogEntry?.packageName ?? nativeDescriptor?.packageName ?? id.slice('dsh:'.length)
+              : cachedBundles.get(rawDshPkg)))
+        nextDshPkg = boundPkg ?? bundle?.name ?? catalogEntry?.install?.packageName ?? catalogEntry?.packageName ?? nativeDescriptor?.packageName ?? rawDshPkg
         if (isBundleResolvable(bundle) && !bundle.enabled && typeof pluginManager().setBundleEnabled === 'function') {
           // The full activation gate rules before enablement starts the bundle's code:
           // the kill list first, then consent. A drifted or unverifiable bundle must
@@ -3822,6 +3863,33 @@ function oversizedConsentMessage(hashError) {
         || (Array.isArray(e.install?.aliases) && e.install.aliases.includes(pkg))
       ))
       ?? null
+  }
+
+  // Migrate stored consent records cleanly when an entry's bound package changes (e.g.
+  // `dsh:P` previously bound to alias `A` is rebound to `P` via custom install/save):
+  // `A`'s consent moves off `targetId` to `dsh:A`, and any isolated `dsh-pkg:P` consent
+  // promotes to `dsh:P` so neither package loses drift protection or inherits the other's.
+  function migrateConsentOnRebind(store, targetId, oldPkg, newPkg) {
+    if (!targetId || !oldPkg || oldPkg === newPkg) return
+    const oldConsent = own(store.consent, targetId)
+    if (oldConsent !== undefined) {
+      const oldHomeKey = `dsh:${oldPkg}`
+      if (oldHomeKey !== targetId && own(store.consent, oldHomeKey) === undefined) {
+        const oldHomeBound = boundInstalledPackageOf(oldHomeKey)
+        if (!oldHomeBound || oldHomeBound === oldPkg) {
+          store.consent[oldHomeKey] = oldConsent
+        }
+      }
+      delete store.consent[targetId]
+    }
+    if (newPkg && targetId === `dsh:${newPkg}`) {
+      const isolatedKey = `dsh-pkg:${newPkg}`
+      const isolatedConsent = own(store.consent, isolatedKey)
+      if (isolatedConsent !== undefined) {
+        store.consent[targetId] = isolatedConsent
+        delete store.consent[isolatedKey]
+      }
+    }
   }
 
   async function installPlugin(opts = {}) {
@@ -3933,21 +4001,23 @@ function oversizedConsentMessage(hashError) {
       : null
     let desiredSlot = existingEntry?.slot ?? explicitMetaSlot ?? catalogInstallMatch?.slot ?? metaCatMatch?.slot ?? retiredInstallMatch?.slot ?? null
 
-    // Capture prior slot ownership BEFORE mutating `store.custom` or `store.slots`, so
-    // custom package-name remaps still disable the previously active DSH bundle.
+    // Capture prior slot ownership (including the actual bound package before any snapshot
+    // deletion/rebind) so same-id rebinds still disable the previously active DSH bundle.
     const previousSlotTarget = desiredSlot ? desiredSlotTarget(desiredSlot) : null
+    const previousSlotPkg = previousSlotTarget ? packageForTarget(previousSlotTarget, catalogEntries) : null
     const previousSlotMount = desiredSlot ? activeMounts.get(`slot:${desiredSlot}`) : null
     const previousSlotEntry = previousSlotTarget ? findKnownEntry(previousSlotTarget) : null
     let remappedOldPkg = null
     let remappedOldEntry = null
 
     if (customEntry && customEntry.kind === 'dsh') {
-      const oldPkg = customEntry.packageName ?? customEntry.id.replace(/^dsh:/, '')
+      const oldPkg = customEntry.installedPackageName ?? customEntry.packageName ?? customEntry.id.replace(/^dsh:/, '')
       const nextId = `dsh:${actualPkg}`
       if (oldPkg !== actualPkg) {
         remappedOldPkg = oldPkg
         remappedOldEntry = { ...customEntry }
       }
+      const priorNextBound = boundInstalledPackageOf(nextId)
       if (nextId !== customEntry.id) {
         delete store.custom[customEntry.id]
         store.custom[nextId] = { ...customEntry, id: nextId, packageName: actualPkg, installedPackageName: actualPkg, install: { spec: installSpec, packageName: actualPkg } }
@@ -3964,8 +4034,12 @@ function oversizedConsentMessage(hashError) {
           delete store.snapshots[nextId]
         }
       }
+      if (priorNextBound && priorNextBound !== actualPkg) {
+        migrateConsentOnRebind(store, nextId, priorNextBound, actualPkg)
+      }
     } else if (customMeta && typeof customMeta === 'object') {
       const nextId = `dsh:${actualPkg}`
+      const priorNextBound = boundInstalledPackageOf(nextId)
       const metaSlot = explicitMetaSlot ?? metaCatMatch?.slot ?? retiredInstallMatch?.slot ?? null
       const metaCat = String(customMeta.category ?? (metaSlot === 'browser' ? 'browser' : (metaCatMatch?.category ?? 'tools'))).trim().toLowerCase()
       const parsedPrefixes = cleanPrefixes(
@@ -3989,6 +4063,9 @@ function oversizedConsentMessage(hashError) {
       if (own(store.snapshots, nextId)?.installedPackageName && store.snapshots[nextId].installedPackageName !== actualPkg) {
         delete store.snapshots[nextId]
       }
+      if (priorNextBound && priorNextBound !== actualPkg) {
+        migrateConsentOnRebind(store, nextId, priorNextBound, actualPkg)
+      }
       activeTargetId = nextId
       if (metaSlot) desiredSlot = metaSlot
     }
@@ -3996,7 +4073,11 @@ function oversizedConsentMessage(hashError) {
     await refreshBundles()
     const snapshotTarget = existingEntry ?? (!customMeta ? catalogInstallMatch : null)
     if (snapshotTarget && !customEntry && !(customMeta && typeof customMeta === 'object')) {
+      const priorSnapBound = boundInstalledPackageOf(snapshotTarget.id, snapshotTarget)
       savePluginSnapshot(store, { ...snapshotTarget, installedPackageName: actualPkg })
+      if (priorSnapBound && priorSnapBound !== actualPkg) {
+        migrateConsentOnRebind(store, snapshotTarget.id, priorSnapBound, actualPkg)
+      }
     }
     if (remappedOldPkg) {
       await disableDshSlotBundle(remappedOldPkg, {
@@ -4010,6 +4091,14 @@ function oversizedConsentMessage(hashError) {
     if (desiredSlot && enableAfterInstall !== false) {
       if (previousSlotTarget && previousSlotTarget !== activeTargetId) {
         await disableReplacedSlotBundle(desiredSlot, previousSlotTarget, previousSlotMount, actualPkg, { prevEntry: previousSlotEntry })
+      } else if (previousSlotTarget && previousSlotTarget === activeTargetId && previousSlotPkg && previousSlotPkg !== actualPkg) {
+        enforcementDisabled.delete(previousSlotPkg)
+        await disableDshSlotBundle(previousSlotPkg, {
+          entry: previousSlotEntry,
+          excludeSlot: desiredSlot,
+          saveStore: false,
+          forceManaged: true,
+        })
       }
       store.slots[desiredSlot] = activeTargetId
     }
@@ -4111,8 +4200,14 @@ function oversizedConsentMessage(hashError) {
       await rt.load()
       await Promise.all([refreshBundles(), loadCatalogFresh()])
       const store = pluginStore()
-      const entry = findKnownEntry(targetId) ?? nativePlugins.get(targetId) ?? builtinPlugins.get(targetId)
-      const togglePkg = entry?.install?.packageName ?? entry?.packageName ?? (targetId.startsWith('dsh:') ? targetId.slice('dsh:'.length) : null)
+      const isIsolatedPkgId = targetId.startsWith('dsh-pkg:')
+      const isolatedNative = resolveIsolatedNativeDescriptor(targetId)
+      const entry = isIsolatedPkgId
+        ? null
+        : (isolatedNative ?? findKnownEntry(targetId) ?? resolveBoundNativeDescriptor(targetId) ?? builtinPlugins.get(targetId))
+      const togglePkg = isIsolatedPkgId
+        ? targetId.slice('dsh-pkg:'.length)
+        : (entry?.install?.packageName ?? entry?.packageName ?? (targetId.startsWith('dsh:') ? targetId.slice('dsh:'.length) : null))
       const toggleSlot = entry?.slot ?? findRetiredSlotBundle(togglePkg)?.slot ?? null
 
       if (toggleSlot) {
@@ -4130,7 +4225,7 @@ function oversizedConsentMessage(hashError) {
         return { view: await buildPluginsView(), result: { changed: true, application: 'applied' } }
       }
 
-      if (entry?.kind === 'mcp' || nativePlugins.has(targetId)) {
+      if (entry?.kind === 'mcp' || isolatedNative || resolveBoundNativeDescriptor(targetId, entry)) {
         const changed = Boolean(store.enabled[targetId]) !== Boolean(enabled)
         store.enabled[targetId] = Boolean(enabled)
         lastSyncSignature = fingerprint(store)
@@ -4140,11 +4235,12 @@ function oversizedConsentMessage(hashError) {
       }
 
       const pm = pluginManager()
-      const boundPkg = boundInstalledPackageOf(targetId, entry)
+      const boundPkg = isIsolatedPkgId ? null : boundInstalledPackageOf(targetId, entry)
+      const rawTogglePkg = targetId.replace(/^dsh(?:-pkg)?:/, '')
       const bundle = boundPkg
         ? (cachedBundles.get(boundPkg) ?? null)
-        : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.replace(/^dsh:/, '')))
-      const pkgName = boundPkg ?? bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh:/, '')
+        : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(rawTogglePkg))
+      const pkgName = boundPkg ?? bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? rawTogglePkg
       if (!pm || typeof pm.setBundleEnabled !== 'function') {
         throw Object.assign(new Error('Plugin manager is unavailable in this environment.'), { code: 'bot/refused' })
       }
@@ -4230,24 +4326,22 @@ function oversizedConsentMessage(hashError) {
       await rt.load()
       await Promise.all([refreshBundles(), hydrateCatalog()])
       const store = pluginStore()
-      const custom = findCustomEntry(targetId)
-      const entry = findKnownEntry(targetId)
+      const isIsolatedPkgId = targetId.startsWith('dsh-pkg:')
+      const custom = isIsolatedPkgId ? null : findCustomEntry(targetId)
+      const entry = isIsolatedPkgId ? null : findKnownEntry(targetId)
+      const priorBoundPkg = isIsolatedPkgId ? null : boundInstalledPackageOf(targetId, entry)
 
       // Perform the external DSH bundle removal BEFORE mutating in-memory `store`,
       // so a failed removal never leaves half-mutated team state behind.
       let removedPkg = null
       let removalResult = null
       let prefixes = cleanPrefixes(entry?.toolPrefixes)
-      if (entry?.kind === 'dsh' || targetId.startsWith('dsh:')) {
-        const boundInstalledPkg = (typeof own(store.snapshots, targetId)?.installedPackageName === 'string' && own(store.snapshots, targetId).installedPackageName)
-          ? own(store.snapshots, targetId).installedPackageName
-          : (typeof own(store.custom, targetId)?.installedPackageName === 'string' && own(store.custom, targetId).installedPackageName
-            ? own(store.custom, targetId).installedPackageName
-            : null)
-        const bundle = boundInstalledPkg
-          ? (cachedBundles.get(boundInstalledPkg) ?? null)
-          : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.slice('dsh:'.length)))
-        const pkgName = boundInstalledPkg ?? bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
+      if (entry?.kind === 'dsh' || targetId.startsWith('dsh:') || isIsolatedPkgId) {
+        const rawRemovePkg = targetId.replace(/^dsh(?:-pkg)?:/, '')
+        const bundle = priorBoundPkg
+          ? (cachedBundles.get(priorBoundPkg) ?? null)
+          : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(rawRemovePkg))
+        const pkgName = priorBoundPkg ?? bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? rawRemovePkg
         removedPkg = pkgName
         if (prefixes.length === 0) {
           const retired = findRetiredSlotBundle(pkgName)
@@ -4289,6 +4383,17 @@ function oversizedConsentMessage(hashError) {
         delete store.customRegistries[removedPkg]
       }
       if (custom) delete store.custom[targetId]
+      if (targetId.startsWith('dsh:')) {
+        const primaryPkg = targetId.slice('dsh:'.length)
+        if (priorBoundPkg && priorBoundPkg !== primaryPkg) {
+          const isolatedKey = `dsh-pkg:${primaryPkg}`
+          const isolatedConsent = own(store.consent, isolatedKey)
+          if (isolatedConsent !== undefined) {
+            store.consent[targetId] = isolatedConsent
+            delete store.consent[isolatedKey]
+          }
+        }
+      }
 
       if (removedPkg && prefixes.length > 0 && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
         store.knownPrefixes[removedPkg] = prefixes
@@ -4318,8 +4423,11 @@ function oversizedConsentMessage(hashError) {
     }
     await rt.load()
     await Promise.all([refreshBundles(), loadCatalogFresh()])
-    const entry = findKnownEntry(targetId)
-    const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.replace(/^dsh:/, ''))
+    const isIsolatedPkgId = targetId.startsWith('dsh-pkg:')
+    const entry = isIsolatedPkgId ? null : findKnownEntry(targetId)
+    const bundle = isIsolatedPkgId
+      ? cachedBundles.get(targetId.slice('dsh-pkg:'.length))
+      : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(targetId.replace(/^dsh:/, '')))
     if (!bundle) throw Object.assign(new Error('Installed plugin bundle not found.'), { code: 'bot/not-found' })
 
     let targetVersion = version ? String(version).trim() : ''
@@ -4604,9 +4712,13 @@ function oversizedConsentMessage(hashError) {
         install: { spec, packageName },
       }
       publicEntry = { ...entry }
+      const priorCustomBound = boundInstalledPackageOf(id)
       store.custom[id] = entry
       if (own(store.snapshots, id)?.installedPackageName && store.snapshots[id].installedPackageName !== packageName) {
         delete store.snapshots[id]
+      }
+      if (priorCustomBound && priorCustomBound !== packageName) {
+        migrateConsentOnRebind(store, id, priorCustomBound, packageName)
       }
     }
 
