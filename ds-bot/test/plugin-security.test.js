@@ -3955,6 +3955,80 @@ test('lifting a kill-list rule does not auto-re-enable a host-trusted slot bundl
   assert.deepEqual(toggles, [])
 })
 
+test('managed reconcile, update, and failed-update rollback all fail closed on unresolvable hash-only kill targets', async (t) => {
+  const bundle = {
+    name: 'managed-hash-kill-pkg',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  }
+  let killEntries = []
+  let failUpdate = false
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+    async updateBundle(name, version) {
+      if (failUpdate) {
+        return { result: { application: 'failed', error: { diagnostic: 'simulated update failure' } } }
+      }
+      bundle.version = version
+      return { result: { application: 'applied', target: name, version } }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: { schemaVersion: 1, issuedAt: new Date(Date.now() + 2000).toISOString(), entries: killEntries },
+      }),
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-retry', {})
+  assert.ok(rt.state.plugins.consent['dsh:managed-hash-kill-pkg']?.fingerprint)
+
+  // 1. Managed reconcile disables an unresolvable bundle when a hash-only kill rule targets it.
+  killEntries = [{ id: 'dsh:managed-hash-kill-pkg', contentHashes: ['b'.repeat(64)], reason: 'hash kill' }]
+  toggles.length = 0
+  const listed = await call('plugins-list', { refresh: true })
+  assert.equal(listed.ok, true)
+  assert.deepEqual(toggles, [['managed-hash-kill-pkg', false]])
+  assert.equal(bundle.enabled, false)
+  assert.equal(listed.value.plugins.find(p => p.id === 'dsh:managed-hash-kill-pkg')?.status, 'unverifiable')
+
+  // 2. Failed-update rollback must NOT re-enable the unresolvable hash-killed bundle.
+  bundle.enabled = true
+  failUpdate = true
+  toggles.length = 0
+  const failedUpd = await call('plugins-update', { id: 'dsh:managed-hash-kill-pkg', version: '2.0.0' })
+  assert.equal(failedUpd.ok, false)
+  assert.equal(toggles.filter(c => c[1] === true).length, 0, 'rollback must not call setBundleEnabled(true) when hash-only kill cannot be verified')
+  assert.equal(bundle.enabled, false)
+
+  // 3. Successful update must NOT write consent or call setBundleEnabled(true) when hash-only kill cannot be verified.
+  const prevConsentFp = rt.state.plugins.consent['dsh:managed-hash-kill-pkg']?.fingerprint
+  bundle.enabled = true
+  failUpdate = false
+  toggles.length = 0
+  const okUpd = await call('plugins-update', { id: 'dsh:managed-hash-kill-pkg', version: '2.0.0' })
+  assert.equal(okUpd.ok, true)
+  assert.equal(toggles.filter(c => c[1] === true).length, 0, 'post-update must not call setBundleEnabled(true) when hash-only kill cannot be verified')
+  assert.equal(bundle.enabled, false)
+  assert.equal(rt.state.plugins.consent['dsh:managed-hash-kill-pkg']?.fingerprint, prevConsentFp, 'post-update must not overwrite consent with an unverified null-hash fingerprint')
+})
+
 test('disableInactiveSlotBundles and grantPluginConsent never override host-trusted bundles or manually disabled bundles', async (t) => {
   const shippedBrowser = {
     name: 'shipped-host-browser',

@@ -2259,9 +2259,13 @@ function oversizedConsentMessage(hashError) {
         continue
       }
       // If any consent key resolving to THIS bundle already holds an explicit oversized
-      // approval, hash the full tree so we verify every file/symlink, enforce hash-only
-      // kill-list rules, and detect byte drift anywhere in the tree.
-      const allowOversized = matchedKeys.some(key => Boolean(own(store.consent, key)?.allowOversized))
+      // approval — or a hash-based kill-list rule targets this bundle — hash the full
+      // tree so we verify every file/symlink, enforce hash-only kill-list rules (failing
+      // closed if the directory cannot be resolved), and detect byte drift anywhere in
+      // the tree while still requiring explicit oversized approval when unconsented.
+      const hasOversizedApproval = matchedKeys.some(key => Boolean(own(store.consent, key)?.allowOversized))
+      const needsHashKill = hasHashKillRuleForTarget(matchedKeys, bundle.name)
+      const allowOversized = hasOversizedApproval || needsHashKill
       // Each consent key is evaluated with the inputs ITS activation path computes —
       // slot and replaces differ per entry, and the fingerprint must match what the
       // gate recorded under that key. Hash cost is bounded: keys of one package share
@@ -2270,7 +2274,7 @@ function oversizedConsentMessage(hashError) {
       for (const { key, spec } of resolvedSpecs) {
         if (stopped || isReadOnly()) return
         try {
-          const inputs = await targetSecurityInputs(key, spec, { allowOversized })
+          const inputs = await targetSecurityInputs(key, spec, { allowOversized, requireDir: needsHashKill })
           if (!inputs || inputs.kind === 'builtin' || inputs.kind === 'invalid') continue
           if (inputs.packageName && inputs.packageName !== bundle.name) continue
           evaluations.push({ key, inputs })
@@ -2281,7 +2285,10 @@ function oversizedConsentMessage(hashError) {
       const unverifiableError = evaluations.map(e => e.inputs.hashError).find(err => err && !isOversizedHashError(err)) ?? null
       const oversizedError = unverifiableError
         ? null
-        : (evaluations.map(e => e.inputs.hashError).find(err => isOversizedHashError(err)) ?? null)
+        : (evaluations.map(e => e.inputs.hashError).find(err => isOversizedHashError(err))
+          ?? (!hasOversizedApproval && evaluations.some(e => e.inputs.oversized === true)
+            ? new Error('Plugin directory exceeds the default content hash limit.')
+            : null))
       const evaluated = evaluations.map(({ key, inputs }) => ({
         key,
         inputs,
@@ -3843,11 +3850,17 @@ function oversizedConsentMessage(hashError) {
         try {
           await refreshBundles()
           const restored = cachedBundles.get(bundle.name)
-          const allowOversized = Boolean(own(pluginStore().consent, targetId)?.allowOversized)
-          const inputs = await targetSecurityInputs(targetId, { activationKind: 'dsh', entry, bundle: restored ?? bundle }, { allowOversized })
           await killListStore.load()
+          const hasOversizedApproval = Boolean(own(pluginStore().consent, targetId)?.allowOversized)
+          const needsHashKill = hasHashKillRuleForTarget([targetId], bundle.name)
+          const inputs = await targetSecurityInputs(
+            targetId,
+            { activationKind: 'dsh', entry, bundle: restored ?? bundle },
+            { allowOversized: hasOversizedApproval || needsHashKill, requireDir: needsHashKill },
+          )
+          const oversizedUnapproved = Boolean(!hasOversizedApproval && inputs?.oversized === true)
           const killed = inputs && inputs.kind === 'dsh' && !inputs.hashError ? killHitForInputs(targetId, inputs) : null
-          const fp = inputs && inputs.kind === 'dsh' && !inputs.hashError ? consentFingerprint(inputs) : null
+          const fp = inputs && inputs.kind === 'dsh' && !inputs.hashError && !oversizedUnapproved ? consentFingerprint(inputs) : null
           const consentState = fp ? evaluateConsent(own(pluginStore().consent, targetId), fp).state : null
           if (fp && !killed && consentState === 'granted') await pm.setBundleEnabled(bundle.name, true)
         } catch (reenableError) {
@@ -3872,8 +3885,16 @@ function oversizedConsentMessage(hashError) {
     if (wasEnabled) {
       try {
         const updated = cachedBundles.get(bundle.name)
-        const inputs = await targetSecurityInputs(targetId, { activationKind: 'dsh', entry, bundle: updated ?? bundle })
-        if (inputs && inputs.kind === 'dsh' && !inputs.hashError) {
+        await killListStore.load()
+        const needsHashKill = hasHashKillRuleForTarget([targetId], bundle.name)
+        const inputs = await targetSecurityInputs(
+          targetId,
+          { activationKind: 'dsh', entry, bundle: updated ?? bundle },
+          { allowOversized: needsHashKill, requireDir: needsHashKill },
+        )
+        const oversizedUnapproved = Boolean(inputs && inputs.kind === 'dsh'
+          && (isOversizedHashError(inputs.hashError) || (!inputs.hashError && inputs.oversized === true)))
+        if (inputs && inputs.kind === 'dsh' && !inputs.hashError && !oversizedUnapproved) {
           const kill = killHitForInputs(targetId, inputs)
           if (!kill) {
             const store = pluginStore()
@@ -3888,12 +3909,12 @@ function oversizedConsentMessage(hashError) {
               }
             }
           }
-        } else if (inputs && inputs.kind === 'dsh' && isOversizedHashError(inputs.hashError)) {
+        } else if (oversizedUnapproved) {
           const kill = killHitForInputs(targetId, inputs)
           if (!kill) {
             runtimeStatus.set(`plugin:${targetId}`, {
               status: 'consent-required',
-              error: oversizedConsentMessage(inputs.hashError),
+              error: oversizedConsentMessage(inputs.hashError ?? new Error('Plugin directory exceeds the default content hash limit.')),
             })
           }
         }
@@ -4179,7 +4200,7 @@ function oversizedConsentMessage(hashError) {
           const nativeInputs = await targetSecurityInputs(
             nativeBacking.id,
             { activationKind: 'provider', descriptor: nativeBacking },
-            { allowOversized: true },
+            { allowOversized: true, requireDir: hasHashKillRuleForTarget([nativeBacking.id], inputs.packageName) },
           )
           if (nativeInputs && nativeInputs.kind === 'provider' && !nativeInputs.hashError && !killHitForInputs(nativeBacking.id, nativeInputs)) {
             store.consent[nativeBacking.id] = {
