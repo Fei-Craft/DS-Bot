@@ -3830,6 +3830,8 @@ export const JA = {
   "Following global: {mode}": "全体設定に従う：{mode}",
   "The Side App opens in its own window.": "サイドアプリは独立ウィンドウで開きます。",
   "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立ウィンドウには DS Bot デスクトップアプリが必要です。ここではパネルを横に置いたままです。",
+  "The Side App window closed unexpectedly. The panel is back in the main window.": "サイドアプリの独立ウィンドウが予期せず閉じられました。パネルはメインウィンドウに戻っています。",
+  "The Side App window could not be opened. The panel stays in the main window.": "サイドアプリの独立ウィンドウを開けませんでした。パネルはメインウィンドウに残ります。",
 }
 
 export const HOST_ERRORS_JA = [

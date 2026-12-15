@@ -3830,6 +3830,8 @@ export const FR = {
   "Following global: {mode}": "Suit le réglage global : {mode}",
   "The Side App opens in its own window.": "L'application latérale s'ouvre dans une fenêtre séparée.",
   "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La fenêtre séparée nécessite l'application de bureau DS Bot. Ici, le panneau reste accolé.",
+  "The Side App window closed unexpectedly. The panel is back in the main window.": "La fenêtre séparée de l'application latérale s'est fermée de façon inattendue. Le panneau est de nouveau dans la fenêtre principale.",
+  "The Side App window could not be opened. The panel stays in the main window.": "Impossible d'ouvrir la fenêtre séparée de l'application latérale. Le panneau reste dans la fenêtre principale.",
 }
 
 export const HOST_ERRORS_FR = [

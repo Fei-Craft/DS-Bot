@@ -3863,6 +3863,8 @@ export const KO = {
   "Following global: {mode}": "전체 설정 따름: {mode}",
   "The Side App opens in its own window.": "사이드 앱을 독립 창으로 엽니다.",
   "A separate window needs the DS Bot desktop app. The panel stays docked here.": "독립 창은 DS Bot 데스크톱 앱이 필요합니다. 여기서는 패널이 옆에 그대로 놓입니다.",
+  "The Side App window closed unexpectedly. The panel is back in the main window.": "사이드 앱 독립 창이 예기치 않게 닫혔습니다. 패널이 메인 창으로 돌아왔습니다.",
+  "The Side App window could not be opened. The panel stays in the main window.": "사이드 앱 독립 창을 열 수 없습니다. 패널은 메인 창에 그대로 있습니다.",
 }
 
 export const HOST_ERRORS_KO = [

@@ -3401,7 +3401,9 @@ var init_zh = __esm({
       "Follow global": "跟随全局",
       "Following global: {mode}": "跟随全局：{mode}",
       "The Side App opens in its own window.": "侧边应用在独立小窗中打开。",
-      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立小窗需要 DS Bot 桌面应用，此处面板仍停靠在侧边。"
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立小窗需要 DS Bot 桌面应用，此处面板仍停靠在侧边。",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "侧边应用独立小窗已意外关闭，面板已回到主窗口。",
+      "The Side App window could not be opened. The panel stays in the main window.": "无法打开侧边应用独立小窗，面板仍在主窗口中。"
     };
     HOST_ERRORS = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "这些外观设置只能在电脑上修改：$1"],
@@ -8019,7 +8021,9 @@ var init_ja = __esm({
       "Follow global": "全体設定に従う",
       "Following global: {mode}": "全体設定に従う：{mode}",
       "The Side App opens in its own window.": "サイドアプリは独立ウィンドウで開きます。",
-      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立ウィンドウには DS Bot デスクトップアプリが必要です。ここではパネルを横に置いたままです。"
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立ウィンドウには DS Bot デスクトップアプリが必要です。ここではパネルを横に置いたままです。",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "サイドアプリの独立ウィンドウが予期せず閉じられました。パネルはメインウィンドウに戻っています。",
+      "The Side App window could not be opened. The panel stays in the main window.": "サイドアプリの独立ウィンドウを開けませんでした。パネルはメインウィンドウに残ります。"
     };
     HOST_ERRORS_JA = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],
@@ -12644,7 +12648,9 @@ var init_ko = __esm({
       "Follow global": "전체 설정 따르기",
       "Following global: {mode}": "전체 설정 따름: {mode}",
       "The Side App opens in its own window.": "사이드 앱을 독립 창으로 엽니다.",
-      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "독립 창은 DS Bot 데스크톱 앱이 필요합니다. 여기서는 패널이 옆에 그대로 놓입니다."
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "독립 창은 DS Bot 데스크톱 앱이 필요합니다. 여기서는 패널이 옆에 그대로 놓입니다.",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "사이드 앱 독립 창이 예기치 않게 닫혔습니다. 패널이 메인 창으로 돌아왔습니다.",
+      "The Side App window could not be opened. The panel stays in the main window.": "사이드 앱 독립 창을 열 수 없습니다. 패널은 메인 창에 그대로 있습니다."
     };
     HOST_ERRORS_KO = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],
@@ -17270,7 +17276,9 @@ var init_es = __esm({
       "Follow global": "Seguir la opción global",
       "Following global: {mode}": "Sigue la opción global: {mode}",
       "The Side App opens in its own window.": "La aplicación lateral se abre en una ventana independiente.",
-      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La ventana independiente necesita la aplicación de escritorio DS Bot. Aquí el panel sigue acoplado."
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La ventana independiente necesita la aplicación de escritorio DS Bot. Aquí el panel sigue acoplado.",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "La ventana independiente de la aplicación lateral se cerró inesperadamente. El panel vuelve a la ventana principal.",
+      "The Side App window could not be opened. The panel stays in the main window.": "No se pudo abrir la ventana independiente de la aplicación lateral. El panel permanece en la ventana principal."
     };
     HOST_ERRORS_ES = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],
@@ -21852,7 +21860,9 @@ var init_fr = __esm({
       "Follow global": "Suivre le réglage global",
       "Following global: {mode}": "Suit le réglage global : {mode}",
       "The Side App opens in its own window.": "L'application latérale s'ouvre dans une fenêtre séparée.",
-      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La fenêtre séparée nécessite l'application de bureau DS Bot. Ici, le panneau reste accolé."
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La fenêtre séparée nécessite l'application de bureau DS Bot. Ici, le panneau reste accolé.",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "La fenêtre séparée de l'application latérale s'est fermée de façon inattendue. Le panneau est de nouveau dans la fenêtre principale.",
+      "The Side App window could not be opened. The panel stays in the main window.": "Impossible d'ouvrir la fenêtre séparée de l'application latérale. Le panneau reste dans la fenêtre principale."
     };
     HOST_ERRORS_FR = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],
@@ -26477,7 +26487,9 @@ var init_de = __esm({
       "Follow global": "Globaler Einstellung folgen",
       "Following global: {mode}": "Folgt der globalen Einstellung: {mode}",
       "The Side App opens in its own window.": "Die Seiten-App wird in einem eigenen Fenster geöffnet.",
-      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "Das eigene Fenster erfordert die DS Bot Desktop-App. Hier bleibt das Panel angedockt."
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "Das eigene Fenster erfordert die DS Bot Desktop-App. Hier bleibt das Panel angedockt.",
+      "The Side App window closed unexpectedly. The panel is back in the main window.": "Das eigene Fenster der Seiten-App wurde unerwartet geschlossen. Das Panel ist zurück im Hauptfenster.",
+      "The Side App window could not be opened. The panel stays in the main window.": "Das eigene Fenster der Seiten-App konnte nicht geöffnet werden. Das Panel bleibt im Hauptfenster."
     };
     HOST_ERRORS_DE = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Diese Darstellungseinstellungen können nur auf diesem Computer geändert werden: $1"],
