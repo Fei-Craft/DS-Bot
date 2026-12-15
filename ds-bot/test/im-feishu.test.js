@@ -407,6 +407,44 @@ test('a Feishu card rewrites unsupported images and escapes raw component tags o
   assert.equal(JSON.parse(patch.params.content).body.elements[0].content, expected)
 })
 
+test('oversized data: images are stripped before chunking, and post-sanitization expansion splits within TEXT_LIMIT', async (t) => {
+  const fake = await fakeFeishu()
+  const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction() {}, onStatus() {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.path === '/open-apis/bot/v3/info'))
+
+  // A >4000-code-point data: URI must be stripped intact before chunking, not torn into raw base64 chunks.
+  const hugeDataText = `Before\n![diagram](data:image/png;base64,${'A'.repeat(6000)})\nAfter`
+  const sentHuge = await handle.send({ key: 'oc_1', kind: 'direct' }, { text: hugeDataText, buttons: [{ data: 'ok', label: 'OK' }] })
+  const hugePosts = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.equal(hugePosts.length, 1, 'stripped data: image fits in a single card instead of splitting base64 chunks')
+  const hugeCard = JSON.parse(hugePosts[0].params.content)
+  assert.equal(hugeCard.body.elements[0].content, 'Before\ndiagram\nAfter')
+  assert.equal(hugeCard.config.summary.content, 'Before diagram After')
+
+  // Settling that card via edit() with raw sentLength and a raw tag in the answer keeps both clean.
+  await handle.edit({ key: 'oc_1', kind: 'direct' }, sentHuge.messageId, {
+    text: `${hugeDataText}\n— <at id="u">ok</at>`,
+    sentLength: hugeDataText.length,
+    buttons: [],
+  })
+  const hugePatch = fake.calls.findLast(call => call.method === 'PATCH' && call.path === `/open-apis/im/v1/messages/${sentHuge.messageId}`)
+  assert.equal(JSON.parse(hugePatch.params.content).body.elements[0].content, 'Before\ndiagram\nAfter\n— &lt;at id="u">ok&lt;/at>')
+
+  // Empty-alt remote images expand during sanitization; raw < 4000 that expands > 4000 must still split cleanly.
+  const beforeExpand = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).length
+  const expanding = Array.from({ length: 80 }, () => '![](https://example.com/path/to/image.png)').join('\n')
+  assert.ok(Array.from(expanding).length < 4000, 'raw text is under 4000 code points before empty-alt expansion')
+  await handle.send({ key: 'oc_1', kind: 'direct' }, { text: expanding })
+  const expandedPosts = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).slice(beforeExpand)
+  assert.ok(expandedPosts.length > 1, 'post-sanitization length over 4000 splits into multiple cards')
+  for (const post of expandedPosts) {
+    const content = JSON.parse(post.params.content).body.elements[0].content
+    assert.ok(Array.from(content).length <= 4000, 'every card stays within TEXT_LIMIT after sanitization')
+  }
+})
+
 test('a buttonless card (undefined or empty buttons) falls back to plain text on card syntax rejection, while a card with buttons throws', async (t) => {
   const fake = await fakeFeishu()
   const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction() {}, onStatus() {} })
@@ -433,7 +471,7 @@ test('a buttonless card (undefined or empty buttons) falls back to plain text on
     assert.equal(calls.length, 2)
     assert.equal(calls[0].params.msg_type, 'interactive')
     assert.equal(calls[1].params.msg_type, 'text')
-    assert.equal(calls[1].params.content, JSON.stringify({ text: '!remote (https://example.com/a.png) bold' }))
+    assert.equal(calls[1].params.content, JSON.stringify({ text: 'remote (https://example.com/a.png) bold' }))
   }
 
   const beforeButtons = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).length

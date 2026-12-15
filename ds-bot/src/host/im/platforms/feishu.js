@@ -993,8 +993,9 @@ async function resource(env, base, token, messageId, key, type, limit = FILE_LIM
 function editedBody(text, sentLength) {
   const whole = String(text ?? '')
   if (sentLength === undefined || sentLength >= whole.length) return chunkCardMarkdown(whole).at(-1) ?? ''
-  const sent = whole.slice(0, Math.max(0, sentLength))
-  const tail = whole.slice(Math.max(0, sentLength))
+  const at = Math.max(0, sentLength)
+  const sent = whole.slice(0, at)
+  const tail = toMarkdown(whole.slice(at))
   const room = TEXT_LIMIT - Array.from(tail).length
   if (room <= 0) return Array.from(tail).slice(-TEXT_LIMIT).join('')
   const head = chunkCardMarkdown(sent).at(-1) ?? ''
@@ -1036,13 +1037,14 @@ function openFence(text) {
   return start === null ? null : { start, marker: open }
 }
 
-// Single-card replies use the full TEXT_LIMIT; only multi-chunk replies reserve
-// headroom for closing and reopening fenced code blocks across chunk edges.
-// `send()` and `editedBody()` share this helper so they agree on chunk boundaries.
+// Sanitize before measuring and splitting so oversized data: image payloads are
+// stripped intact instead of torn across chunk boundaries, and tag/link expansion
+// cannot push a single card past TEXT_LIMIT.
 function chunkCardMarkdown(markdown) {
-  const single = chunkMarkdown(markdown, TEXT_LIMIT)
+  const clean = toMarkdown(markdown)
+  const single = chunkMarkdown(clean, TEXT_LIMIT)
   if (single.length < 2) return single
-  return closeFencedChunks(markdown, CARD_CHUNK_LIMIT)
+  return closeFencedChunks(clean, CARD_CHUNK_LIMIT)
 }
 
 // Feishu cards render Markdown, so a split that lands inside a fenced code block
