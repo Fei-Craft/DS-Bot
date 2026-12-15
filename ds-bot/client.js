@@ -98348,6 +98348,8 @@ function ModelsEditor({
       editable,
       onTestModel,
       modelTests,
+      fetchMissing: editable && canFetchRemote ? () => ask("remote") : void 0,
+      asking,
       onDismissTest,
       onContext: (row, value) => {
         if (value === CUSTOM_CONTEXT) {
@@ -98467,6 +98469,8 @@ function DragList({
   onContext,
   onTestModel,
   modelTests,
+  fetchMissing,
+  asking,
   onDismissTest,
   renderEditor
 }) {
@@ -98628,6 +98632,12 @@ function DragList({
           "div",
           { className: "bt-pv-model-err", role: "alert" },
           (0, import_react96.createElement)("span", { className: "bt-pv-model-err-text" }, rowTest.message),
+          rowTest.unavailable && fetchMissing ? (0, import_react96.createElement)("button", {
+            type: "button",
+            className: "bt-pv-link",
+            disabled: asking,
+            onClick: fetchMissing
+          }, asking ? t("Asking…") : t("Fetch models")) : null,
           onDismissTest ? (0, import_react96.createElement)("button", {
             type: "button",
             className: "bt-icon-btn bt-pv-err-close",
@@ -99669,6 +99679,11 @@ function Skeleton2({ rows: rows2 = 2 }) {
     Array.from({ length: rows2 }, (_, index) => (0, import_react98.createElement)("div", { key: index, className: "bt-pv-skeleton-row" }, (0, import_react98.createElement)("span"), (0, import_react98.createElement)("span")))
   );
 }
+function missingModel(result) {
+  if (result?.code === "model_not_found" || /"code"\s*:\s*"model_not_found"/i.test(result?.error ?? "")) return true;
+  if (result?.status !== 404 && result?.code !== "UNKNOWN_MODEL") return false;
+  return /\b(?:model_not_found|model (?:does not exist|not exist|not found))\b/i.test(result.error ?? "");
+}
 function ProviderPage({ route, actions, roster }) {
   if (route === "add") return (0, import_react98.createElement)(AddChooser, { actions });
   const [kind, id] = route === "custom" ? ["custom", ""] : route.split(/:(.*)/s);
@@ -100101,6 +100116,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     try {
       const result = await translated(actions.testProvider(probePayload(targetModel ? { model: targetModel } : {})));
       if (!live2.current || ticket !== testEpoch.current) return;
+      const unavailable = !result?.ok && Boolean(targetModel) && missingModel(result);
       const entry = result?.ok ? {
         status: "ok",
         mode: result.mode ?? (targetModel ? "model" : "models"),
@@ -100114,7 +100130,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
         latencyMs: result?.latencyMs,
         statusCode: result?.status,
         code: result?.code,
-        message: hostText(result?.error || t("Connection failed"))
+        unavailable,
+        message: unavailable ? t("This model is unavailable or not found. Pick another model.") : hostText(result?.error || t("Connection failed"))
       };
       if (asConnection) setConnTest(entry);
       if (targetModel) setModelTests((current2) => ({ ...current2, [targetModel]: entry }));

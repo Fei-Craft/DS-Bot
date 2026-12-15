@@ -680,6 +680,8 @@ export function ModelsEditor({
               editable,
               onTestModel,
               modelTests,
+              fetchMissing: editable && canFetchRemote ? () => ask('remote') : undefined,
+              asking,
               onDismissTest,
               onContext: (row, value) => {
                 if (value === CUSTOM_CONTEXT) { setOpen(row.id); setFocusContext(row.id); return }
@@ -743,7 +745,7 @@ function AddModel({ onAdd, onEdit, onClose, error = '' }) {
 // each other; a row opens in place to show its form.
 function DragList({
   listRef, rows, open, draggable, detail, editable, canDelete,
-  onToggle, onMove, onRemove, onContext, onTestModel, modelTests, onDismissTest, renderEditor,
+  onToggle, onMove, onRemove, onContext, onTestModel, modelTests, fetchMissing, asking, onDismissTest, renderEditor,
 }) {
   const drag = useRef(null)
   const [dragging, setDragging] = useState(null)
@@ -859,6 +861,9 @@ function DragList({
             h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': expanded || undefined }, h(ChevronDownIcon))))),
       rowTest?.status === 'error' && rowTest.message ? h('div', { className: 'bt-pv-model-err', role: 'alert' },
         h('span', { className: 'bt-pv-model-err-text' }, rowTest.message),
+        rowTest.unavailable && fetchMissing ? h('button', {
+          type: 'button', className: 'bt-pv-link', disabled: asking, onClick: fetchMissing,
+        }, asking ? t('Asking…') : t('Fetch models')) : null,
         onDismissTest ? h('button', {
           type: 'button', className: 'bt-icon-btn bt-pv-err-close',
           'aria-label': t('Dismiss'), title: t('Dismiss'),

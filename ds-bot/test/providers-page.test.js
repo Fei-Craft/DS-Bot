@@ -1344,10 +1344,10 @@ test('connection Test and per-model Test show latency and dismissible errors, an
   // Per-model test failure shows status badge and dismissible error line.
   click(byAria('Test manual'))
   await settle()
-  assert.match(textOf(byClass('bt-pv-model-err')[0]), /HTTP 404: model not found/)
+  assert.match(textOf(byClass('bt-pv-model-err')[0]), /This model is unavailable or not found/)
   assert.equal(byClass('bt-pv-test-badge').at(-1).props['data-state'], 'error')
   assert.equal(textOf(byClass('bt-pv-test-badge').at(-1)), '404')
-  click(all(byClass('bt-pv-model-err')[0]).find(node => node.type === 'button'))
+  click(all(byClass('bt-pv-model-err')[0]).find(node => node.props?.['aria-label'] === 'Dismiss'))
   assert.equal(byClass('bt-pv-model-err').length, 0)
 
   // Editing endpoint while a slow test is in flight clears results and drops the stale reply.
@@ -1566,4 +1566,41 @@ test('configured presets preserve saved models on edit and ChatGPT Plan redirect
   await assert.rejects(() => planLeaf.props.apply(Promise.reject(new Error('refresh failed'))), /refresh failed/)
   render()
   assert.equal(byClass('bt-pv-savebar').length, 0)
+})
+
+test('a missing model offers manual discovery without changing the provider (#4038)', async () => {
+  for (const failure of [
+    { code: 'UNKNOWN_MODEL', status: 404, error: 'HTTP 404: Model not exist.' },
+    { code: 'UNKNOWN_MODEL', status: 404, error: '404 {"error":{"code":"model_not_found"}}' },
+    { code: 'model_not_found', error: 'Unavailable' },
+    { code: 'SERVER', error: '{"code":"model_not_found"}' },
+  ]) {
+    const calls = await open('provider:relay', {
+      roster: teamRoster([]),
+      acts: { testProvider: async () => ({ ok: false, mode: 'model', ...failure }) },
+    })
+    click('Test')
+    await settle()
+    assert.match(textOf(byClass('bt-pv-conn-status')[0]), /This model is unavailable or not found/)
+    const row = byClass('bt-pv-model-err')[0]
+    assert.doesNotMatch(textOf(row), /model_not_found/)
+    assert.equal(calls.discover.length, 0)
+    click(all(row).find(node => node.type === 'button' && textOf(node) === 'Fetch models'))
+    await settle()
+    assert.deepEqual(plain(calls.discover), [{ provider: 'relay', baseURL: 'https://relay.example/v1', api: 'openai-completions' }])
+    assert.equal(all().filter(node => node.props?.role === 'option').length, 2)
+    assert.equal(calls.save.length, 0)
+  }
+})
+
+test('a generic endpoint 404 does not claim the selected model is missing (#4038)', async () => {
+  await open('provider:relay', {
+    roster: teamRoster([]),
+    acts: { testProvider: async () => ({ ok: false, status: 404, code: 'UNKNOWN_MODEL', error: 'HTTP 404: Route not found' }) },
+  })
+  click(byAria('Test manual'))
+  await settle()
+  const row = byClass('bt-pv-model-err')[0]
+  assert.match(textOf(row), /Route not found/)
+  assert.doesNotMatch(textOf(row), /Fetch models/)
 })

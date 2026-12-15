@@ -327,6 +327,14 @@ function Skeleton({ rows = 2 }) {
 }
 
 // ---------------------------------------------------------------------------------------
+// The host also maps a missing HTTP route to UNKNOWN_MODEL. Only offer
+// model recovery when the provider identifies a model error.
+function missingModel(result) {
+  if (result?.code === 'model_not_found' || /"code"\s*:\s*"model_not_found"/i.test(result?.error ?? '')) return true
+  if (result?.status !== 404 && result?.code !== 'UNKNOWN_MODEL') return false
+  return /\b(?:model_not_found|model (?:does not exist|not exist|not found))\b/i.test(result.error ?? '')
+}
+
 // One provider's page: `provider:<id>` edits it, `new:<id>` adds one from DSH's list,
 // `custom` declares an endpoint DSH ships nothing about, `add` chooses which.
 
@@ -719,6 +727,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     try {
       const result = await translated(actions.testProvider(probePayload(targetModel ? { model: targetModel } : {})))
       if (!live.current || ticket !== testEpoch.current) return
+      const unavailable = !result?.ok && Boolean(targetModel) && missingModel(result)
       const entry = result?.ok
         ? {
             status: 'ok',
@@ -734,7 +743,10 @@ function ProviderEditor({ kind, id, actions, roster }) {
             latencyMs: result?.latencyMs,
             statusCode: result?.status,
             code: result?.code,
-            message: hostText(result?.error || t('Connection failed')),
+            unavailable,
+            message: unavailable
+              ? t('This model is unavailable or not found. Pick another model.')
+              : hostText(result?.error || t('Connection failed')),
           }
       if (asConnection) setConnTest(entry)
       if (targetModel) setModelTests(current => ({ ...current, [targetModel]: entry }))
