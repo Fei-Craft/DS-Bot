@@ -1351,8 +1351,9 @@ export function createScriptSchedules(rt) {
       ...(exec.signal ? { signal: exec.signal } : {}),
     }, { kind: 'script-schedule', arguments: { title, when, script } })
     if (outcome === 'allowed-once') return
+    // DSH's `never` approval policy (Full access) also answers 'rejected', without asking anyone.
     throw refused(outcome === 'rejected'
-      ? 'User declined the scheduled check script.'
+      ? 'The scheduled check script was not approved, so nothing changed: either the user declined it, or this chat does not ask for approval (Full access turns approval prompts off). A script change always needs the user\'s approval; to make it, the user can switch this chat to a permission mode that asks for approval.'
       : outcome === 'cancelled'
         ? 'The approval was cancelled.'
         : 'Approval is unavailable or turned off for this session.')

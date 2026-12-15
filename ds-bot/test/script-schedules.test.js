@@ -529,6 +529,29 @@ test('schedule_script Bot tool enforces real DSH approval contract, fail-closed 
   )
 })
 
+// DSH's `never` approval policy (Full access) answers 'rejected' without showing a card,
+// so a 'rejected' outcome must not be reported as the user's own refusal.
+test('schedule_script does not blame the user when approval prompts are off (#3753)', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const { rt, approvalRequests } = setupHost(t, { ptcRuntime, approvalDecision: 'rejected' })
+  const tool = rt.teamTools.find(def => def.name === 'schedule_script')
+  const exec = { agent: { id: 'm1', session: { id: 'm1', header: { delegationDepth: 0 } } } }
+  const check = error => {
+    assert.doesNotMatch(error.message, /^User declined/)
+    assert.match(error.message, /Full access/)
+    assert.match(error.message, /permission mode that asks for approval/)
+    return true
+  }
+  await assert.rejects(tool.execute({
+    action: 'create',
+    title: 'Watch PRs',
+    script: 'return null;',
+    when: { kind: 'every', minutes: 10 },
+  }, exec), check)
+  assert.equal(approvalRequests.length, 1)
+  assert.deepEqual((await tool.execute({ action: 'list' }, exec)).items, [], 'nothing is created')
+})
+
 test('delivery failure does not commit dedup state and counts toward circuit breaker', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)
   const { home, call, agentsMap } = setupHost(t, { ptcRuntime })
