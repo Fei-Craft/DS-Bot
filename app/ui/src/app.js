@@ -193,7 +193,10 @@ function useTheme(prefs, chat, actions, registryVersion) {
     return () => setPinnedPicture(owner, undefined)
   }, [pinnedPicture])
   const mode = readAppearance(prefs?.appearance).mode
-  useEffect(() => paintMode(mode), [mode])
+  // Depend on the raw setting, not the resolved mode: re-picking an appearance
+  // that resolves to the mode a plugin override already shows must still call
+  // setMode, which drops the plugin override and makes the user's choice win.
+  useEffect(() => paintMode(mode), [prefs?.appearance])
 }
 
 // Bot mentions in rendered replies (`.bt-bubble a[href="https://bot.mention.invalid/<id>"]`)
