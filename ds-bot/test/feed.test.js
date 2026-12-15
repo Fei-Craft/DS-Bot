@@ -479,7 +479,7 @@ test('a display view is retained when its part becomes earlier history', async (
   t.after(stop)
   await call('state')
   const page = (await call('earlier', { sessionId: 'm1c' })).value
-  assert.deepEqual(page.items, [{ kind: 'view', title: 'Earlier card', view, callId: 'old-view', time: 20 }])
+  assert.deepEqual(page.items, [{ kind: 'view', title: 'Earlier card', view, callId: 'old-view', sessionId: 'm1', time: 20 }])
 })
 
 test('a question or view card closed without an answer reads back in earlier history, including hidden turns; an answered one does not', async (t) => {
@@ -504,8 +504,8 @@ test('a question or view card closed without an answer reads back in earlier his
   const page = (await call('earlier', { sessionId: 'm1c' })).value
   assert.deepEqual(page.items, [
     { kind: 'closed', closed: 'replied', question: { question: 'Which draft?', options, multiSelect: false }, callId: 'q-closed', time: 20 },
-    { kind: 'closed', closed: 'dismissed', title: 'Pick a lane', view: pick, callId: 'v-closed', time: 22 },
-    { kind: 'closed', closed: 'replied', title: 'Browser default?', view: pick, callId: 'v-hidden-closed', time: 24 },
+    { kind: 'closed', closed: 'dismissed', title: 'Pick a lane', view: pick, callId: 'v-closed', sessionId: 'm1', time: 22 },
+    { kind: 'closed', closed: 'replied', title: 'Browser default?', view: pick, callId: 'v-hidden-closed', sessionId: 'm1', time: 24 },
   ])
 })
 

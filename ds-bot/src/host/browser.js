@@ -51,6 +51,15 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
     }
     return best
   }
+  // Any window currently polling (or seen within the stale time): the desktop app is
+  // there even when no Bot has a readable page in it yet.
+  const hasPresentClient = () => {
+    for (const [id, client] of clients) {
+      if (present(client)) return true
+      if (client.queue.length === 0) clients.delete(id)
+    }
+    return false
+  }
   // Requests not handed out within the resend time, marked as handed out now.
   const due = (client) => {
     const at = now()
@@ -117,11 +126,13 @@ export function createBrowserChannel({ now = Date.now, waitMs = WAIT_MS, staleMs
 
   /**
    * Ask the window that shows this Bot's browser to read its page.
-   * @returns {Promise<{page?:any, error?:string, absent?:boolean}>}
+   * @returns {Promise<{page?:any, error?:string, absent?:boolean, clientPresent?:boolean}>}
    */
   function read(botId, request = {}) {
     const client = clientFor(botId)
-    if (client === undefined) return Promise.resolve({ absent: true })
+    // A connected window without a page for this Bot is not the same as no desktop
+    // client at all: the panel exists, it just has nothing readable yet.
+    if (client === undefined) return Promise.resolve(hasPresentClient() ? { absent: true, clientPresent: true } : { absent: true })
     const id = `read-${++nextId}`
     return new Promise((resolve) => {
       const timer = setTimeout(() => settle(id, { error: 'The Desktop app did not answer in time. Its window may be closed or busy.' }), readTimeoutMs)
@@ -269,6 +280,7 @@ export function pageText(page, { from = 0, size = TEXT_PAGE, itemsMax = ITEMS_MA
 }
 
 export const NO_BROWSER = 'Your browser panel is not open. It exists only in the desktop apps (DSH Desktop and DS Bot): ask the user to click your name at the top of your chat, open the browser from there, and load the page.'
+export const NO_READABLE_PAGE = 'The desktop app is connected, but your browser panel has no readable page yet: it may not be open, still loading, or showing a blank tab. Open a page with open_browser, or ask the user to load one.'
 
 /** The only addresses `open_browser` may open: credential-free http(s), never a metadata service. */
 export function safeOpenBrowserUrl(value) {
@@ -328,7 +340,7 @@ export function install(rt) {
       const botId = rt.selfOf(exec.agent?.id)
       if (botId === undefined || rt.botOf(botId) === undefined) return 'Only Bots on the team have a browser.'
       const result = await channel.read(botId)
-      if (result.absent) return NO_BROWSER
+      if (result.absent) return result.clientPresent === true ? NO_READABLE_PAGE : NO_BROWSER
       if (result.error) return `Your browser page could not be read: ${result.error}`
       if (!/^https?:/i.test(String(result.page?.url ?? ''))) return NO_PAGE
       return pageText(result.page, { from: Number.isInteger(args.from) ? args.from : 0 })
