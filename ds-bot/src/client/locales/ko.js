@@ -1146,6 +1146,8 @@ export const KO = {
   'Theme accent': '테마 강조 색상',
   'Custom accent': '사용자 지정 강조 색상',
   'Message layout': '메시지 레이아웃',
+  'Show Bot roles in sidebar': '사이드바에 Bot 역할 표시',
+  "Show a Bot's role next to its name.": '사이드바에서 Bot 이름 옆에 역할을 표시합니다.',
   Bubble: '말풍선',
   Flat: '플랫',
   'Bubble width': '말풍선 너비',

@@ -1151,6 +1151,8 @@ export const JA = {
   "Theme accent": "テーマのアクセント",
   "Custom accent": "カスタムアクセント",
   "Message layout": "メッセージのレイアウト",
+  "Show Bot roles in sidebar": "サイドバーに Bot の役割を表示",
+  "Show a Bot's role next to its name.": "サイドバーの Bot 名の横に役割を表示します。",
   "Bubble": "バブル",
   "Flat": "フラット",
   "Bubble width": "バブルの幅",

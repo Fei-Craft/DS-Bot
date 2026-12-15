@@ -86,6 +86,7 @@ function dropHalf(event) {
 
 const sameBotRow = (a, b) => a.bot === b.bot
   && a.wide === b.wide
+  && a.showRoleLabels === b.showRoleLabels
   && a.marked === b.marked
   && a.actions === b.actions
   && a.canDrag === b.canDrag
@@ -110,7 +111,7 @@ const sameBotRow = (a, b) => a.bot === b.bot
   && a.roster.secretRequests?.[a.bot.id] === b.roster.secretRequests?.[b.bot.id]
   && a.roster.inbox === b.roster.inbox
 
-const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
+const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, showRoleLabels, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id
   const part = currentPart(bot)
   const livePreview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
@@ -174,7 +175,10 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
   }
   const pinned = bot.pinned === true && !tile
-  const label = [bot.name, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
+  // Opt-in role label beside the name: ordinary DSH-model Bots only, so it never
+  // doubles up with the local CLI Bot badge's own role tag.
+  const roleLabel = !tile && wide && showRoleLabels === true && !bot.engine && typeof bot.role === 'string' ? bot.role.trim() : ''
+  const label = [bot.name, roleLabel, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   if (tile && wide) {
     return h('div', { className: 'bt-tile-wrap' }, h('button', {
       type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
@@ -203,7 +207,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
   pinned && !wide ? h(PinMark) : null,
   wide ? h('span', { className: 'bt-row-body' },
-    h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, pinned ? h(PinMark) : null),
+    h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), roleLabel ? h('span', { className: 'bt-tag bt-row-role-label', title: roleLabel }, roleLabel) : null, bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, pinned ? h(PinMark) : null),
     waitLine ? previewLine('bt-row-preview bt-row-preview-wait', waitLine, askTime)
       : runningLine ? h('span', { className: 'bt-row-preview' }, runningLine)
         : awayLine ? previewLine('bt-row-preview', h(Shimmer, null, awayLine), awayTime)
@@ -791,6 +795,7 @@ export function TeamSidebar(props) {
   const listRef = useRef(null)
   const onListScroll = useAutoHideScrollbar()
   const roster = useRoster(value => value)
+  const showRoleLabels = roster.prefs?.sidebarRoleLabels === true
   const markedUnread = useUi(value => value.unread)
   const leftDrawer = useUi(value => value.leftDrawer === true)
   const details = useUi(value => value.details ?? null)
@@ -1475,8 +1480,8 @@ export function TeamSidebar(props) {
   }, [actions])
   const useBotCompletions = props.useBotCompletions ?? useFalse
   const rowProps = useMemo(
-    () => ({ roster, actions: rowActions, useSessions, useUi, useBotCompletions, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }),
-    [roster, rowActions, useSessions, useUi, useBotCompletions, props.useSessionStatus, props.useSessionRetainInfo, props.useActivity, props.useWork, wideContent],
+    () => ({ roster, actions: rowActions, useSessions, useUi, useBotCompletions, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent, showRoleLabels }),
+    [roster, rowActions, useSessions, useUi, useBotCompletions, props.useSessionStatus, props.useSessionRetainInfo, props.useActivity, props.useWork, wideContent, showRoleLabels],
   )
   // Typing while the sidebar has focus starts a search.
   const typeToSearch = (event) => {

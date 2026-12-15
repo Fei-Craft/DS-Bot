@@ -347,6 +347,14 @@ test('the client channel answers from the saved state', async (t) => {
   assert.equal('enterToSend' in (await call('set-prefs', { enterToSend: true })).value, false)
   await call('set-prefs', { enterToSend: false })
   assert.equal('enterToSend' in (await call('set-prefs', { enterToSend: null })).value, false)
+  // Sidebar role labels are opt-in: only true is stored, and anything else is refused.
+  assert.equal((await call('set-prefs', { sidebarRoleLabels: true })).value.sidebarRoleLabels, true)
+  assert.equal((await call('set-prefs', { sidebarRoleLabels: false })).value.sidebarRoleLabels, undefined)
+  for (const value of ['yes', 1, {}]) {
+    assert.deepEqual((await call('set-prefs', { sidebarRoleLabels: value })).error, { code: 'bot/invalid', message: 'Show Bot roles in sidebar must be on or off', details: {} }, JSON.stringify(value))
+  }
+  await call('set-prefs', { sidebarRoleLabels: true })
+  assert.equal('sidebarRoleLabels' in (await call('set-prefs', { sidebarRoleLabels: null })).value, false)
   // A refusal from the team code keeps its message for the user.
   assert.deepEqual((await call('delete-bot', { id: 'nobody' })).error, { code: 'bot/refused', message: 'Unknown Bot', details: {} })
   // Off the Desktop profile there are no Bot browsers.

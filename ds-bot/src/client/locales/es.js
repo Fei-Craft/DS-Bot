@@ -1146,6 +1146,8 @@ export const ES = {
   'Theme accent': 'Acento del tema',
   'Custom accent': 'Acento personalizado',
   'Message layout': 'Diseño de mensajes',
+  'Show Bot roles in sidebar': 'Mostrar roles de los Bots en la barra lateral',
+  "Show a Bot's role next to its name.": 'Muestra el rol de cada Bot junto a su nombre en la barra lateral.',
   Bubble: 'Burbuja',
   Flat: 'Plano',
   'Bubble width': 'Ancho de burbuja',

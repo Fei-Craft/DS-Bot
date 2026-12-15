@@ -1151,6 +1151,8 @@ export const FR = {
   "Theme accent": "Accent du thème",
   "Custom accent": "Accent personnalisé",
   "Message layout": "Disposition des messages",
+  "Show Bot roles in sidebar": "Afficher les rôles des Bots dans la barre latérale",
+  "Show a Bot's role next to its name.": "Affiche le rôle de chaque Bot à côté de son nom dans la barre latérale.",
   "Bubble": "Bulles",
   "Flat": "Plat",
   "Bubble width": "Largeur des bulles",

@@ -1106,6 +1106,8 @@ var init_zh = __esm({
       "Theme accent": "主题强调色",
       "Custom accent": "自定义强调色",
       "Message layout": "消息布局",
+      "Show Bot roles in sidebar": "在侧栏显示 Bot 角色",
+      "Show a Bot's role next to its name.": "在侧栏的 Bot 名字旁显示其角色。",
       Bubble: "气泡",
       Flat: "平铺",
       "Bubble width": "气泡宽度",
@@ -5341,6 +5343,8 @@ var init_ja = __esm({
       "Theme accent": "テーマのアクセント",
       "Custom accent": "カスタムアクセント",
       "Message layout": "メッセージのレイアウト",
+      "Show Bot roles in sidebar": "サイドバーに Bot の役割を表示",
+      "Show a Bot's role next to its name.": "サイドバーの Bot 名の横に役割を表示します。",
       "Bubble": "バブル",
       "Flat": "フラット",
       "Bubble width": "バブルの幅",
@@ -9939,6 +9943,8 @@ var init_ko = __esm({
       "Theme accent": "테마 강조 색상",
       "Custom accent": "사용자 지정 강조 색상",
       "Message layout": "메시지 레이아웃",
+      "Show Bot roles in sidebar": "사이드바에 Bot 역할 표시",
+      "Show a Bot's role next to its name.": "사이드바에서 Bot 이름 옆에 역할을 표시합니다.",
       Bubble: "말풍선",
       Flat: "플랫",
       "Bubble width": "말풍선 너비",
@@ -14563,6 +14569,8 @@ var init_es = __esm({
       "Theme accent": "Acento del tema",
       "Custom accent": "Acento personalizado",
       "Message layout": "Diseño de mensajes",
+      "Show Bot roles in sidebar": "Mostrar roles de los Bots en la barra lateral",
+      "Show a Bot's role next to its name.": "Muestra el rol de cada Bot junto a su nombre en la barra lateral.",
       Bubble: "Burbuja",
       Flat: "Plano",
       "Bubble width": "Ancho de burbuja",
@@ -19168,6 +19176,8 @@ var init_fr = __esm({
       "Theme accent": "Accent du thème",
       "Custom accent": "Accent personnalisé",
       "Message layout": "Disposition des messages",
+      "Show Bot roles in sidebar": "Afficher les rôles des Bots dans la barre latérale",
+      "Show a Bot's role next to its name.": "Affiche le rôle de chaque Bot à côté de son nom dans la barre latérale.",
       "Bubble": "Bulles",
       "Flat": "Plat",
       "Bubble width": "Largeur des bulles",
@@ -23766,6 +23776,8 @@ var init_de = __esm({
       "Theme accent": "Design-Akzentfarbe",
       "Custom accent": "Eigene Akzentfarbe",
       "Message layout": "Nachrichtenlayout",
+      "Show Bot roles in sidebar": "Bot-Rollen in der Seitenleiste anzeigen",
+      "Show a Bot's role next to its name.": "Zeigt die Rolle jedes Bots neben seinem Namen in der Seitenleiste an.",
       Bubble: "Sprechblasen",
       Flat: "Flach",
       "Bubble width": "Blasenbreite",
@@ -43437,6 +43449,7 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-row-name{display:flex;align-items:center;gap:6px;min-width:0;font-size:14px;line-height:20px;font-weight:400}
 .bt-row-title{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-tag{flex:none;max-width:96px;font-size:12px;line-height:16px;font-weight:400;padding:1px 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-row-name .bt-row-role-label{flex:0 1000 auto;min-width:0}
 .bt-row-preview{font-size:13px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-row-line{display:flex;min-width:0}
 .bt-row-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -73340,6 +73353,15 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     ),
     (0, import_react51.createElement)(
       Section2,
+      { key: "sidebar", title: t("Sidebar"), settingId: "sidebar" },
+      (0, import_react51.createElement)(
+        Row4,
+        { label: t("Show Bot roles in sidebar"), hint: t("Show a Bot's role next to its name."), settingId: "sidebar-bot-roles" },
+        (0, import_react51.createElement)(Switch2, { label: t("Show Bot roles in sidebar"), on: prefs.sidebarRoleLabels === true, disabled: readOnly, onChange: (show2) => run2(actions.setPrefs({ sidebarRoleLabels: show2 })) })
+      )
+    ),
+    (0, import_react51.createElement)(
+      Section2,
       { key: "background", title: t("Window background"), settingId: "window-background" },
       (0, import_react51.createElement)(BackgroundEditor, { value: appearance.background, disabled: readOnly, save: (background) => set({ background }), actions, run: run2, Row: Row4, Choice: Choice3 }),
       ownWindow ? (0, import_react51.createElement)(
@@ -81087,8 +81109,8 @@ function dropHalf(event) {
   if (!rect || rect.height <= 0 || typeof event.clientY !== "number") return "before";
   return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
-var sameBotRow = (a, b2) => a.bot === b2.bot && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.canDrag === b2.canDrag && a.dragging === b2.dragging && a.dropPos === b2.dropPos && a.onDragStart === b2.onDragStart && a.onDragOverRow === b2.onDragOverRow && a.onDropRow === b2.onDropRow && a.onKeyDownRow === b2.onKeyDownRow && a.useSessions === b2.useSessions && a.useBotCompletions === b2.useBotCompletions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useActivity === b2.useActivity && a.useWork === b2.useWork && a.roster.mainBotId === b2.roster.mainBotId && a.roster.mainBotIds === b2.roster.mainBotIds && a.roster.byId === b2.roster.byId && a.roster.roomsById === b2.roster.roomsById && a.roster.exchangeTurns === b2.roster.exchangeTurns && a.roster.botTails?.[a.bot.id]?.preview === b2.roster.botTails?.[b2.bot.id]?.preview && a.roster.secretRequests?.[a.bot.id] === b2.roster.secretRequests?.[b2.bot.id] && a.roster.inbox === b2.roster.inbox;
-var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked: marked2, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
+var sameBotRow = (a, b2) => a.bot === b2.bot && a.wide === b2.wide && a.showRoleLabels === b2.showRoleLabels && a.marked === b2.marked && a.actions === b2.actions && a.canDrag === b2.canDrag && a.dragging === b2.dragging && a.dropPos === b2.dropPos && a.onDragStart === b2.onDragStart && a.onDragOverRow === b2.onDragOverRow && a.onDropRow === b2.onDropRow && a.onKeyDownRow === b2.onKeyDownRow && a.useSessions === b2.useSessions && a.useBotCompletions === b2.useBotCompletions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useActivity === b2.useActivity && a.useWork === b2.useWork && a.roster.mainBotId === b2.roster.mainBotId && a.roster.mainBotIds === b2.roster.mainBotIds && a.roster.byId === b2.roster.byId && a.roster.roomsById === b2.roster.roomsById && a.roster.exchangeTurns === b2.roster.exchangeTurns && a.roster.botTails?.[a.bot.id]?.preview === b2.roster.botTails?.[b2.bot.id]?.preview && a.roster.secretRequests?.[a.bot.id] === b2.roster.secretRequests?.[b2.bot.id] && a.roster.inbox === b2.roster.inbox;
+var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, showRoleLabels, marked: marked2, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id;
   const part = currentPart(bot);
   const livePreview = useSessions((list) => previewOf(list, part, roster.exchangeTurns[part]));
@@ -81141,7 +81163,8 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
   };
   const pinned = bot.pinned === true && !tile;
-  const label = [bot.name, main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
+  const roleLabel = !tile && wide && showRoleLabels === true && !bot.engine && typeof bot.role === "string" ? bot.role.trim() : "";
+  const label = [bot.name, roleLabel, main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   if (tile && wide) {
     return (0, import_react67.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react67.createElement)(
       "button",
@@ -81189,7 +81212,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     wide ? (0, import_react67.createElement)(
       "span",
       { className: "bt-row-body" },
-      (0, import_react67.createElement)("span", { className: "bt-row-name" }, (0, import_react67.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react67.createElement)(AgentBadge, { engine: bot.engine }) : null, pinned ? (0, import_react67.createElement)(PinMark) : null),
+      (0, import_react67.createElement)("span", { className: "bt-row-name" }, (0, import_react67.createElement)("span", { className: "bt-row-title" }, bot.name), roleLabel ? (0, import_react67.createElement)("span", { className: "bt-tag bt-row-role-label", title: roleLabel }, roleLabel) : null, bot.engine ? (0, import_react67.createElement)(AgentBadge, { engine: bot.engine }) : null, pinned ? (0, import_react67.createElement)(PinMark) : null),
       waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? (0, import_react67.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? previewLine("bt-row-preview", (0, import_react67.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react67.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
     wide && alert && !active ? (0, import_react67.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react67.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react67.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
@@ -81824,6 +81847,7 @@ function TeamSidebar(props) {
   const listRef = (0, import_react67.useRef)(null);
   const onListScroll = useAutoHideScrollbar();
   const roster = useRoster((value) => value);
+  const showRoleLabels = roster.prefs?.sidebarRoleLabels === true;
   const markedUnread = useUi((value) => value.unread);
   const leftDrawer = useUi((value) => value.leftDrawer === true);
   const details = useUi((value) => value.details ?? null);
@@ -82479,8 +82503,8 @@ function TeamSidebar(props) {
   }, [actions]);
   const useBotCompletions = props.useBotCompletions ?? useFalse2;
   const rowProps = (0, import_react67.useMemo)(
-    () => ({ roster, actions: rowActions, useSessions, useUi, useBotCompletions, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent }),
-    [roster, rowActions, useSessions, useUi, useBotCompletions, props.useSessionStatus, props.useSessionRetainInfo, props.useActivity, props.useWork, wideContent]
+    () => ({ roster, actions: rowActions, useSessions, useUi, useBotCompletions, useSessionStatus: props.useSessionStatus, useSessionRetainInfo: props.useSessionRetainInfo, useActivity: props.useActivity, useWork: props.useWork, wide: wideContent, showRoleLabels }),
+    [roster, rowActions, useSessions, useUi, useBotCompletions, props.useSessionStatus, props.useSessionRetainInfo, props.useActivity, props.useWork, wideContent, showRoleLabels]
   );
   const typeToSearch = (event) => {
     if (event.defaultPrevented || event.key.length !== 1 || event.key === " " || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
@@ -101410,6 +101434,7 @@ var SEARCH_ENTRIES = [
   { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小" },
   { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
   { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
+  { id: "sidebar-bot-roles", label: "Show Bot roles in sidebar", group: "Appearance", section: "Sidebar", page: "appearance", icon: "appearance", settingId: "sidebar-bot-roles", keywords: "sidebar bot role title label name 侧栏 侧边栏 角色 职位 标签 名字" },
   { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
   { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
   { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版" },

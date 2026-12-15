@@ -1034,6 +1034,8 @@ export const ZH = {
   'Theme accent': '主题强调色',
   'Custom accent': '自定义强调色',
   'Message layout': '消息布局',
+  'Show Bot roles in sidebar': '在侧栏显示 Bot 角色',
+  "Show a Bot's role next to its name.": '在侧栏的 Bot 名字旁显示其角色。',
   Bubble: '气泡',
   Flat: '平铺',
   'Bubble width': '气泡宽度',

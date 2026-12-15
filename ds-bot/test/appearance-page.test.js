@@ -509,3 +509,38 @@ test('the derive wells resync when the palette changes under them', async (t) =>
   assert.equal(find(tree, node => node.props?.['data-derive'] === 'accent').props.value, '#5b7bff')
   harness.unmount()
 })
+
+test('the sidebar Bot role switch is opt-in and saves its boolean', async (t) => {
+  withDocument(t)
+  const { harness, AppearancePage } = await load()
+  const sent = []
+  const actions = { setPrefs: (change) => { sent.push(change); return Promise.resolve() } }
+  const label = 'Show Bot roles in sidebar'
+  let switches = []
+  let rows = []
+  const Switch = (props) => { switches.push(props); return null }
+  const Row = (props) => { rows.push(props); return props.children }
+  const draw = (prefs) => {
+    switches = []
+    rows = []
+    harness.render(harness.React.createElement(AppearancePage, {
+      roster: { bots: [], byId: {}, mainBotIds: [], prefs },
+      actions, run: p => p.catch(() => {}), Section, Row, Choice, Switch, ownWindow: false,
+    }))
+    const matching = switches.filter(props => props.label === label)
+    assert.equal(matching.length, 1, 'exactly one sidebar role switch')
+    return matching[0]
+  }
+  const off = draw({})
+  assert.equal(off.on, false, 'off by default')
+  const row = rows.find(props => props.label === label)
+  assert.equal(row.hint, "Show a Bot's role next to its name.", 'the row explains where the role appears')
+  assert.equal(row.settingId, 'sidebar-bot-roles')
+  assert.equal(off.label, label)
+  off.onChange(true)
+  assert.deepEqual(sent, [{ sidebarRoleLabels: true }])
+  assert.equal(draw({ sidebarRoleLabels: true }).on, true)
+  draw({ sidebarRoleLabels: true }).onChange(false)
+  assert.deepEqual(sent, [{ sidebarRoleLabels: true }, { sidebarRoleLabels: false }])
+  harness.unmount()
+})

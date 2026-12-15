@@ -1146,6 +1146,8 @@ export const DE = {
   'Theme accent': 'Design-Akzentfarbe',
   'Custom accent': 'Eigene Akzentfarbe',
   'Message layout': 'Nachrichtenlayout',
+  'Show Bot roles in sidebar': 'Bot-Rollen in der Seitenleiste anzeigen',
+  "Show a Bot's role next to its name.": 'Zeigt die Rolle jedes Bots neben seinem Namen in der Seitenleiste an.',
   Bubble: 'Sprechblasen',
   Flat: 'Flach',
   'Bubble width': 'Blasenbreite',

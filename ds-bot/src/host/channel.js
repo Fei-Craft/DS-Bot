@@ -937,6 +937,11 @@ export function install(rt) {
       if (body.thinking === true) state.prefs.thinking = true
       else if (body.thinking === false || body.thinking === null) delete state.prefs.thinking
     }
+    if (body.sidebarRoleLabels !== undefined) {
+      if (body.sidebarRoleLabels === true) state.prefs.sidebarRoleLabels = true
+      else if (body.sidebarRoleLabels === false || body.sidebarRoleLabels === null) delete state.prefs.sidebarRoleLabels
+      else throw invalid('Show Bot roles in sidebar must be on or off')
+    }
     if (body.enterToSend !== undefined) {
       if (body.enterToSend === false) state.prefs.enterToSend = false
       else if (body.enterToSend === true || body.enterToSend === null) delete state.prefs.enterToSend
