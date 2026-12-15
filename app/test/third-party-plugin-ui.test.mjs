@@ -7,11 +7,13 @@
 //   - ErrorBoundary isolation for throwing third-party plugins across every surface
 //   - Clean unload & reload (style cleanup, slot disposal, factory cache invalidation)
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { readAppearance } from '../../ds-bot/src/shared/appearance.js'
 
 const appDir = fileURLToPath(new URL('..', import.meta.url))
 const appRequire = createRequire(import.meta.url)
@@ -1465,6 +1467,43 @@ test('an explicit user appearance choice equal to a plugin override clears the o
 
   bridge.releaseOwner('user-choice')
   assert.equal(bridge.service.getTheme().preference, 'dark', 'unloading the plugin leaves the user choice')
+  bridge.dispose()
+})
+
+test('the app theme effect depends on the scalar mode, not the appearance object', () => {
+  const source = readFileSync(new URL('../ui/src/app.js', import.meta.url), 'utf8')
+  assert.ok(source.includes('useEffect(() => paintMode(mode), [mode])'), 'the theme effect depends on the resolved mode')
+  assert.ok(!source.includes('useEffect(() => paintMode(mode), [prefs?.appearance])'), 'not on the appearance object')
+
+  const modeOf = prefs => readAppearance(prefs?.appearance).mode
+  const before = { appearance: { mode: 'light', fontSize: 14 } }
+  const after = { appearance: { mode: 'light', fontSize: 16 } }
+  assert.equal(modeOf(before), modeOf(after), 'another appearance field leaves the dependency unchanged')
+  assert.notEqual(modeOf(after), modeOf({ appearance: { ...after.appearance, mode: 'dark' } }), 'a real mode change moves it')
+})
+
+test('an appearance change that leaves the mode alone keeps a plugin theme override', () => {
+  const { mod } = loadBundleModule()
+  const state = { dark: false }
+  const doc = {
+    body: {
+      hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
+      toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
+    },
+    documentElement: { dataset: {} },
+  }
+  const host = mod.appearanceHostFor(doc)
+  host.setMode('light')
+  const bridge = mod.createThemeBridge(doc)
+  const scope = bridge.scope('appearance-field')
+  scope.setTheme('dark')
+  assert.equal(host.getEffective(), 'dark')
+
+  // Changing fontSize gives the app a new prefs.appearance object while the
+  // derived mode scalar stays 'light': the [mode] effect does not re-run.
+  assert.equal(readAppearance({ mode: 'light', fontSize: 16 }).mode, 'light')
+  assert.equal(host.hasOverrides(), true, 'the plugin theme override survives')
+  assert.equal(state.dark, true)
   bridge.dispose()
 })
 
