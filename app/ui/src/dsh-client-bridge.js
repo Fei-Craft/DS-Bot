@@ -792,10 +792,13 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
       observer = null
       const style = doc?.body?.style
       if (style !== undefined && style !== null && typeof style.removeProperty === 'function') {
-        for (const name of domTokens) style.removeProperty(name)
+        // Everything this bridge wrote goes back, the font aliases included: after a
+        // dispose nothing here can remember to remove them.
+        for (const name of new Set([...domTokens, ...fontDomVariables])) style.removeProperty(name)
       }
       domTokens.clear()
       fontDomVariables.clear()
+      fontWriters.clear()
       ownerWatchers.clear()
       registered.length = 0
       overrides.clear()

@@ -576,3 +576,20 @@ test('#3923 the bridge writes a token once and refuses the host tokens', async t
   assert.throws(() => theme.register({ id: 'bt', colorScheme: 'light', tokens: { [hostToken]: '1px' } }), /host inline token/)
   assert.equal(fakeDoc.inlineStyle.get(hostToken), '777px', 'the host inline token is still there')
 })
+
+test('#3923 disposing the loader removes the font variables it wrote', async t => {
+  const { fakeDoc, states, loader } = await mountPlugins(t, [{
+    id: 'dsh-font-dispose',
+    apply: (ctx, seen) => { seen.theme = ctx.theme },
+  }])
+  const theme = states.get('dsh-font-dispose').theme
+  theme.setFontSize('text', 17)
+  theme.setFontFamily('terminal', 'Fira Code')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), '17px')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-terminal-family'), 'Fira Code')
+
+  // The loader itself goes away: the variables it wrote must not outlive it.
+  loader.dispose()
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), undefined, 'the size alias is removed')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-terminal-family'), undefined, 'the family alias is removed')
+})
