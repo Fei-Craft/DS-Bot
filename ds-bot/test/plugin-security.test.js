@@ -4741,6 +4741,15 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'empty/malformed scoped registry key must fail closed instead of falling back to default')
   assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
 
+  // Case 5b: malformed inline flow mapping entry without colon must fail closed instead of falling back to default.
+  writeFileSync(modulesYamlPath, "registries: { default: 'https://registry.npmjs.org/', '@deepseek-ai' }\n")
+  delete rt.state.plugins.customRegistries[bundle.name]
+  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+  const malformedInline = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(malformedInline.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'malformed inline flow registry entry must fail closed instead of falling back to default')
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+
   // Case 6: missing `.modules.yaml` cannot verify scoped registry -> fail closed (revokes host-trusted).
   rmSync(modulesYamlPath, { force: true })
   const unverified = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
@@ -4816,7 +4825,8 @@ test('shared DSH host installing catalog alias binds snapshot/slot to alias and 
   assert.equal(bundles.get('external-primary-browser').enabled, true, 'independently installed primary package must stay untouched')
   assert.ok(!toggles.some(([name]) => name === 'external-primary-browser'))
 
-  // If the bound alias is removed externally, removing the DS Bot entry must NEVER touch or remove the external primary.
+  // If the bound alias is removed externally, re-selecting the slot must NOT mark the external primary managed,
+  // and removing the DS Bot entry must NEVER touch or remove the external primary.
   const removedBundles = []
   fakePm.removeBundle = async (name) => {
     removedBundles.push(name)
@@ -4825,11 +4835,41 @@ test('shared DSH host installing catalog alias binds snapshot/slot to alias and 
   }
   bundles.delete('installed-alias-browser')
   toggles.length = 0
+  await call('plugins-slot-set', { slot: 'browser', id: 'dsh:shared-browser-entry' })
+  assert.equal(rt.state.plugins.managedBundles['external-primary-browser'], undefined, 're-selecting slot after bound alias disappeared must never claim external primary as managed')
+  assert.equal(bundles.get('external-primary-browser')?.enabled, true)
+
   const removed = await call('plugins-remove', { id: 'dsh:shared-browser-entry' })
   assert.equal(removed.ok, true)
   assert.deepEqual(removedBundles, [], 'removing entry after bound alias disappeared must never delete external primary')
   assert.equal(bundles.get('external-primary-browser')?.enabled, true)
   assert.ok(!toggles.some(([name]) => name === 'external-primary-browser'))
+
+  // Non-slot bound alias missing: disabling the entry must refuse cleanly and never disable the external primary.
+  bundles.set('external-primary-tool', {
+    name: 'external-primary-tool',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  })
+  rt.state.plugins.snapshots['dsh:shared-tool-entry'] = {
+    id: 'dsh:shared-tool-entry',
+    name: 'Shared Tool',
+    kind: 'dsh',
+    slot: null,
+    install: { packageName: 'external-primary-tool', aliases: ['missing-alias-tool'] },
+    installedPackageName: 'missing-alias-tool',
+  }
+  await rt.save()
+  toggles.length = 0
+  const disableRes = await call('plugins-toggle', { id: 'dsh:shared-tool-entry', enabled: false })
+  assert.equal(disableRes.ok, false)
+  assert.equal(disableRes.error?.code, 'bot/not-found')
+  assert.equal(bundles.get('external-primary-tool')?.enabled, true, 'disabling non-slot entry with missing bound alias must never disable external primary')
+  assert.deepEqual(toggles, [])
 })
 
 test('failed update rollback with untrusted restore registry revokes host-trusted exemption and does not blindly re-enable', async (t) => {
@@ -4876,6 +4916,17 @@ test('failed update rollback with untrusted restore registry revokes host-truste
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'untrusted restore registry must revoke host-trusted exemption')
   assert.equal(bundle.enabled, false, 'restored bundle from untrusted registry without consent must stay disabled')
   assert.deepEqual(toggles, [[bundle.name, false]])
+
+  // Initially disabled official bundle whose failed update restores from an untrusted registry
+  // must ALSO revoke host-trusted exemption so subsequent enablement requires consent.
+  delete rt.state.plugins.customRegistries[bundle.name]
+  await rt.save()
+  toggles.length = 0
+  const failedWhileDisabled = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(failedWhileDisabled.ok, false)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'untrusted restore registry on initially disabled bundle must still revoke host-trusted exemption')
+  assert.equal(bundle.enabled, false)
+  assert.deepEqual(toggles, [])
 })
 
 test('pmChangedDirty handed off to hostMutationExternalChanged when pmChangedInFlight finishes during an active host mutation', async (t) => {
