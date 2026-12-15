@@ -15,136 +15,21 @@ import { ResetIcon } from './icons.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { HOVER_TIMING, createHoverGroup, useHoverIntent } from './ui/hover.js'
 import { useScrollFade } from './ui/scroll-fade.js'
+import {
+  notifyQuotaCacheListeners,
+  quotaCacheResult,
+  quotaInFlightAt,
+  readSharedQuota,
+  seedQuotaEntry,
+  subscribeQuotaCache,
+} from './quota-store.js'
+export { invalidateClientQuotas, warmClientQuotas } from './quota-store.js'
 
 const AUTO_REFRESH_MS = 120_000
 const RETURN_REFETCH_MS = 60_000
 const CLOCK_TICK_MS = 30_000
-const CLIENT_CACHE_TTL_MS = 55_000
-const QUOTA_WARM_DEBOUNCE_MS = 45_000
 
 const isVisiblePage = () => (typeof document === 'undefined' ? true : document.visibilityState !== 'hidden')
-
-// Shared in-memory quota cache across Settings → Models and Settings → Usage so
-// prefetched readings are immediately available on hover and across tab switches.
-// Monotonic sequence gates (`nextQuotaSeq`, `globalMinSeq`, `routeMinSeq`) prevent
-// superseded prefetches or pre-invalidation requests from backfilling stale data.
-let nextQuotaSeq = 1
-let globalMinSeq = 0
-let globalInvalidatedAt = 0
-let lastQuotaWarmAt = 0
-let quotaWarmDisabled = false
-const routeMinSeq = new Map() // route -> min valid seq
-const routeInvalidatedAt = new Map() // route -> timestamp of last explicit invalidation
-const quotaCache = new Map() // route -> { result, updatedAt }
-const quotaInFlight = new Map() // route -> { promise, refresh, seq }
-const quotaListeners = new Set()
-
-const minSeqFor = route => Math.max(globalMinSeq, routeMinSeq.get(route) ?? 0)
-
-const notifyQuotaListeners = () => {
-  for (const listener of [...quotaListeners]) listener()
-}
-
-function seedQuotaEntry(route, value) {
-  if (!route || value === null || value === undefined) return false
-  const invalidatedAt = Math.max(globalInvalidatedAt, routeInvalidatedAt.get(route) ?? 0)
-  if (invalidatedAt > 0 && (typeof value.fetchedAt !== 'number' || value.fetchedAt < invalidatedAt)) {
-    return false
-  }
-  const existing = quotaCache.get(route)?.result
-  if (existing === undefined || existing === null || ((value.fetchedAt ?? 0) > (existing.fetchedAt ?? 0))) {
-    quotaCache.set(route, { result: value, updatedAt: value.fetchedAt ?? Date.now() })
-    return true
-  }
-  return false
-}
-
-function readSharedQuota(route, { refresh = false } = {}) {
-  if (!route) return Promise.resolve(null)
-  const existingFlight = quotaInFlight.get(route)
-  // Reuse an in-flight probe unless a forced refresh needs to supersede a background prefetch.
-  if (existingFlight !== undefined && (!refresh || existingFlight.refresh)) {
-    return existingFlight.promise
-  }
-  const cached = quotaCache.get(route)
-  if (!refresh && cached !== undefined && (Date.now() - cached.updatedAt) < CLIENT_CACHE_TTL_MS) {
-    return Promise.resolve(cached.result)
-  }
-  if (refresh) routeMinSeq.set(route, nextQuotaSeq++)
-  const seq = nextQuotaSeq++
-  const promise = call('local-agent-quota', { route, ...(refresh ? { refresh: true } : {}) })
-    .then((result) => {
-      if (seq >= minSeqFor(route)) {
-        quotaCache.set(route, { result, updatedAt: Date.now() })
-      }
-      return result
-    }, () => {
-      const prev = quotaCache.get(route)?.result
-      const next = prev?.status === 'ok'
-        ? { ...prev, stale: true, staleError: 'probe-failed' }
-        : { status: 'error', fetchedAt: null, groups: [], unsupportedReason: null, error: 'probe-failed' }
-      if (seq >= minSeqFor(route)) {
-        quotaCache.set(route, { result: next, updatedAt: Date.now() })
-      }
-      return next
-    })
-    .finally(() => {
-      if (quotaInFlight.get(route)?.promise === promise) quotaInFlight.delete(route)
-      notifyQuotaListeners()
-    })
-  quotaInFlight.set(route, { promise, refresh, seq })
-  notifyQuotaListeners()
-  return promise
-}
-
-export function invalidateClientQuotas(routes = null) {
-  const now = Date.now()
-  if (routes === null) {
-    globalMinSeq = nextQuotaSeq++
-    globalInvalidatedAt = now
-    quotaCache.clear()
-    quotaInFlight.clear()
-  } else {
-    for (const route of routes) {
-      if (!route) continue
-      routeMinSeq.set(route, nextQuotaSeq++)
-      routeInvalidatedAt.set(route, now)
-      quotaCache.delete(route)
-      quotaInFlight.delete(route)
-    }
-  }
-  notifyQuotaListeners()
-}
-
-// Warms both host and client quota caches when Settings opens in a local browser session.
-// Skips headless/Node test contexts without an http(s) origin and latches off when a remote
-// host refuses COMPUTER_ONLY quota endpoints.
-export function warmClientQuotas() {
-  if (quotaWarmDisabled) return
-  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof fetch !== 'function') return
-  const origin = typeof window.location?.origin === 'string' ? window.location.origin : ''
-  if (!/^https?:/i.test(origin)) return
-  const now = Date.now()
-  if (now - lastQuotaWarmAt < QUOTA_WARM_DEBOUNCE_MS) return
-  lastQuotaWarmAt = now
-  const seq = nextQuotaSeq++
-  void call('local-agent-quotas').then((response) => {
-    const entries = response?.quotas
-    if (!entries || typeof entries !== 'object') return
-    let changed = false
-    for (const [route, value] of Object.entries(entries)) {
-      if (!route || value === null || value === undefined) continue
-      if (seq < minSeqFor(route)) continue
-      if (seedQuotaEntry(route, value)) changed = true
-    }
-    if (changed) notifyQuotaListeners()
-  }, (failure) => {
-    if (failure?.code === 'bot/refused' || failure?.code === 'bot/not-found') {
-      quotaWarmDisabled = true
-    }
-  })
-}
-
 export function formatResetCountdown(resetAt, now = Date.now()) {
   if (typeof resetAt !== 'number' || !Number.isFinite(resetAt)) return null
   const diff = resetAt - now
@@ -161,7 +46,7 @@ export function formatResetCountdown(resetAt, now = Date.now()) {
   return remHours > 0 ? t('{d}d {h}h', { d: days, h: remHours }) : t('{d}d', { d: days })
 }
 
-function windowLabel(entry) {
+export function windowLabel(entry) {
   if (typeof entry?.label === 'string' && entry.label !== '') {
     return entry.label === 'Monthly spend' ? t('Monthly spend') : entry.label
   }
@@ -171,14 +56,14 @@ function windowLabel(entry) {
   return entry?.window ?? ''
 }
 
-function quotaTone(remainingFraction, disabled) {
+export function quotaTone(remainingFraction, disabled) {
   if (disabled || remainingFraction === null) return 'muted'
   if (remainingFraction === 0) return 'danger'
   if (remainingFraction <= 0.2) return 'warn'
   return 'ok'
 }
 
-function formatPlanBadge(planType) {
+export function formatPlanBadge(planType) {
   if (typeof planType !== 'string' || planType.trim() === '') return null
   const raw = planType.trim().replace(/_/g, ' ')
   return raw.charAt(0).toUpperCase() + raw.slice(1)
@@ -207,16 +92,16 @@ export function useAutoQuotas(routes, initialByRoute = {}) {
       seededSnapshots.current.set(route, value)
       if (seedQuotaEntry(route, value)) changed = true
     }
-    if (changed) notifyQuotaListeners()
+    if (changed) notifyQuotaCacheListeners()
   }, [initialByRoute])
 
   useEffect(() => {
     mounted.current = true
     const onChange = () => { if (mounted.current) bump(n => n + 1) }
-    quotaListeners.add(onChange)
+    const off = subscribeQuotaCache(onChange)
     return () => {
       mounted.current = false
-      quotaListeners.delete(onChange)
+      off()
     }
   }, [])
 
@@ -271,9 +156,9 @@ export function useAutoQuotas(routes, initialByRoute = {}) {
   const quotas = {}
   const loadingByRoute = {}
   for (const route of routes) {
-    const cached = quotaCache.get(route)
-    if (cached !== undefined) quotas[route] = cached.result
-    if (quotaInFlight.has(route)) loadingByRoute[route] = true
+    const cached = quotaCacheResult(route)
+    if (cached !== undefined) quotas[route] = cached
+    if (quotaInFlightAt(route)) loadingByRoute[route] = true
   }
 
   return { quotas, loadingByRoute, refreshOne, refreshRoutes, refreshAll }
@@ -304,7 +189,7 @@ function MeterRow({ entry, now, datetime, percent, reserveReset = false }) {
       : reserveReset ? h('span', { className: 'bt-la-q-reset', 'aria-hidden': true }) : null)
 }
 
-export function QuotaStrip({ result, loading, onRefresh, compact = false }) {
+export function QuotaStrip({ result, loading, onRefresh, compact = false, hideMeta = false }) {
   const [now, setNow] = useState(() => Date.now())
   const hasReset = result?.status === 'ok' && result.groups?.some(g => g.windows?.some(w => w.resetAt != null))
   useEffect(() => {
@@ -380,7 +265,7 @@ export function QuotaStrip({ result, loading, onRefresh, compact = false }) {
         refreshBtn))
   }
 
-  const meta = h('div', { className: 'bt-la-q-meta' },
+  const meta = hideMeta ? null : h('div', { className: 'bt-la-q-meta' },
     plan ? h('span', { className: 'bt-la-q-plan' }, plan) : null,
     result.stale === true
       ? h('span', { className: 'bt-la-q-stale', title: t('Refresh failed — showing cached data') }, t('Cached'))
@@ -592,23 +477,22 @@ export function QuotaHoverRow({
   useEffect(() => {
     if (managed) return undefined
     const onChange = () => { if (mounted.current) bump(n => n + 1) }
-    quotaListeners.add(onChange)
-    return () => { quotaListeners.delete(onChange) }
+    return subscribeQuotaCache(onChange)
   }, [managed])
 
   useEffect(() => {
     if (managed || !supportsQuota || !route || initialQuota === null || initialQuota === undefined) return
     if (seededInitial.current === initialQuota) return
     seededInitial.current = initialQuota
-    if (seedQuotaEntry(route, initialQuota)) notifyQuotaListeners()
+    if (seedQuotaEntry(route, initialQuota)) notifyQuotaCacheListeners()
   }, [managed, supportsQuota, route, initialQuota])
 
   useEffect(() => {
     if (disabled) closeNow()
   }, [disabled, closeNow])
 
-  const result = !supportsQuota ? null : (managed ? quota : (quotaCache.get(route)?.result ?? initialQuota ?? null))
-  const loading = !supportsQuota ? false : (managed ? controlledLoading === true : quotaInFlight.has(route))
+  const result = !supportsQuota ? null : (managed ? quota : (quotaCacheResult(route) ?? initialQuota ?? null))
+  const loading = !supportsQuota ? false : (managed ? controlledLoading === true : quotaInFlightAt(route))
   const hasQuota = supportsQuota && quotaVisible(result, loading)
   const hasPaths = Array.isArray(paths) && paths.length > 0
   const canShow = hasQuota || hasPaths
