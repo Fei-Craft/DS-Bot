@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
@@ -16,10 +17,10 @@ async function waitFor(predicate, timeoutMs, label) {
   assert.fail(`timed out waiting for ${label}`)
 }
 
-function waitForObservation(ms, signal) {
+function waitForSignal(ms, signal, message = 'session evidence read aborted') {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new Error('session observation was aborted'))
+      reject(new Error(message))
       return
     }
     const timer = setTimeout(() => {
@@ -28,20 +29,20 @@ function waitForObservation(ms, signal) {
     }, ms)
     const onAbort = () => {
       clearTimeout(timer)
-      reject(new Error('session observation was aborted'))
+      reject(new Error(message))
     }
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 
 function makeHarness(t) {
-  // Keep the fake home inside the worktree instead of writing to the system temp dir.
-  const home = mkdtempSync(join(process.cwd(), '.dsbot-3784-'))
+  const home = mkdtempSync(join(tmpdir(), 'dsbot-3784-'))
   const workspaces = new Map()
   const agents = new Map()
   const sessions = new Map()
   const delivered = []
   const observationDelays = new Map()
+  const persistenceDelays = new Map()
   const memberEvents = new Map()
   let roomEvents = []
   let seqId = 0
@@ -49,7 +50,9 @@ function makeHarness(t) {
   const sessionQuery = {
     async observeSession(sessionId, options = {}) {
       const ms = observationDelays.get(sessionId)
-      if (ms !== undefined) await waitForObservation(ms, options.signal)
+      if (ms !== undefined) {
+        await waitForSignal(ms, options.signal, 'session observation was aborted')
+      }
       const events = sessionId === 'room-3784'
         ? roomEvents
         : (memberEvents.get(sessionId) ?? [])
@@ -57,7 +60,23 @@ function makeHarness(t) {
     },
   }
 
-  const ctx = fakeContext({ services: { sessionQuery } })
+  const sessionPersistence = {
+    async open(sessionId, mode, options = {}) {
+      const ms = persistenceDelays.get(sessionId)?.openMs
+      if (ms !== undefined) await waitForSignal(ms, options.signal, 'persisted session open was aborted')
+      return {
+        read: async (from, to, readOptions = {}) => {
+          const readMs = persistenceDelays.get(sessionId)?.readMs
+          if (readMs !== undefined) await waitForSignal(readMs, readOptions.signal, 'persisted session read was aborted')
+          else if (readOptions.signal?.aborted) throw new Error('persisted session read was aborted')
+          return { events: [] }
+        },
+        close: async () => {},
+      }
+    },
+  }
+
+  const ctx = fakeContext({ services: { sessionQuery, sessionPersistence } })
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
@@ -105,9 +124,6 @@ function makeHarness(t) {
       flush: async () => true,
     },
     agents,
-    sessionPersistence: {
-      open: async () => ({ read: async () => ({ events: [] }), close: async () => {} }),
-    },
   })
 
   const rt = createRuntime(ctx, { home })
@@ -127,6 +143,7 @@ function makeHarness(t) {
     rt,
     delivered,
     observationDelays,
+    persistenceDelays,
     memberEvents,
     setRoomEvents: (events) => { roomEvents = events },
     roomSid: 'room-3784',
