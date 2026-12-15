@@ -51,6 +51,15 @@ test('empty sections stay visible normally but are dropped while searching', () 
   assert.deepEqual(drawerSections([], sections), [])
 })
 
+test('a search shows the matches inside a folded group', () => {
+  const entries = [bot('a1', { sectionId: 'a' }), bot('u1')]
+  const sections = [{ id: 'a', name: 'Alpha', collapsed: true }]
+  assert.deepEqual(drawerSections(entries, sections)[1].data, [])
+  const searched = drawerSections(entries, sections, true)
+  assert.equal(searched[1].collapsed, false)
+  assert.deepEqual(ids(searched[1].data), ['a1'])
+})
+
 test('no sections is the plain flat list, and sections with no entries add nothing', () => {
   const entries = [bot('u1'), bot('u2')]
   const flat = drawerSections(entries, undefined)

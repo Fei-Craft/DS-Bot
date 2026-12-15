@@ -55,9 +55,10 @@ export function drawerSections<Entry extends { item: { sectionId?: string } }>(
   }
   for (const section of list) {
     const entries = buckets.get(section.id) ?? []
-    // While searching, an empty group header is only noise.
+    // While searching, an empty group header is only noise, and a match is shown even
+    // when its group is folded.
     if (searching && entries.length === 0) continue
-    const collapsed = section.collapsed === true
+    const collapsed = !searching && section.collapsed === true
     out.push({
       key: `section-${section.id}`,
       section,
