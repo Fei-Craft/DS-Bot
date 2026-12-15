@@ -189,11 +189,32 @@ function isInstallationShippedBundle(bundle) {
   return Boolean(bundle && bundle.availability === 'installation' && !bundle.source && bundle.removable !== true)
 }
 
+// Verify that an `official: true` profile bundle actually comes from its own official
+// registry package (or DSH's own computed `installTarget.spec`), never from a local
+// `file:`/`link:`, git/tarball URL, or `npm:` alias spoofed under an official package name.
+function isOfficialRegistrySource(bundle) {
+  if (!bundle?.source) return true
+  const source = String(bundle.source).trim()
+  if (!source) return true
+  if (bundle.installTarget?.spec && source === bundle.installTarget.spec) return true
+  if (/^(?:file|link|git|https?|ssh|npm|workspace|portal|github):/i.test(source)) return false
+  if (source.startsWith('.') || source.startsWith('/') || /^[a-z]:[\\/]/i.test(source)) return false
+  const at = source.startsWith('@') ? source.indexOf('@', 1) : source.indexOf('@')
+  const specPkg = (at === -1 ? source : source.slice(0, at)).trim()
+  if (specPkg !== bundle.name) return false
+  if (at === -1) return true
+  const specVersion = source.slice(at + 1).trim()
+  // Reject alias/URL suffixes (`@deepseek-ai/foo@npm:evil@1.0.0`, `@file:...`, `@https://...`).
+  if (!specVersion || /[:\\/\s]/.test(specVersion)) return false
+  return true
+}
+
 // Official first-party DSH bundles (e.g. `@deepseek-ai/dsh-subagent-codex`,
 // `@deepseek-ai/dsh-subagent-claude-code`) are marked `official: true` by DSH's own
-// plugin manager even when installed into the profile (`availability: 'profile'`).
+// plugin manager even when installed into the profile (`availability: 'profile'`),
+// provided their installed source is not overridden by a custom/local/alias spec.
 function isOfficialDshBundle(bundle) {
-  return Boolean(bundle && bundle.official === true)
+  return Boolean(bundle && bundle.official === true && isOfficialRegistrySource(bundle))
 }
 
 // Host-trusted bundles (installation-shipped or official first-party DSH bundles) are
@@ -445,11 +466,11 @@ export function install(rt) {
       : CONTENT_HASH_LIMITS.maxBytes,
   }
 
-  async function contentHashForPackage(packageName, spec, { allowOversized = false, requireInstalledDir = false } = {}) {
+  async function contentHashForPackage(packageName, spec, { allowOversized = false, requireInstalledDir = false, requireDir = false } = {}) {
     const installedDir = await installedBundleDirOf(packageName)
     const dir = requireInstalledDir ? installedDir : (installedDir ?? localPluginDirOf(spec))
     if (!dir) {
-      if (requireInstalledDir) {
+      if (requireInstalledDir || requireDir) {
         return {
           contentHash: null,
           hashError: new Error(`Installed bundle directory for ${packageName ?? spec ?? 'bundle'} could not be resolved for content-hash verification.`),
@@ -1127,6 +1148,18 @@ export function install(rt) {
   // When a hash-based kill rule targets the bundle, hashes the installed tree without
   // default size caps and fails closed as `unverifiable` if unreadable/unresolvable.
   async function evaluateHostTrustedKill(targetId, spec, bundle) {
+    if (spec?.activationKind === 'dsh' && spec.entry) {
+      const tier = normalizeExecutionWithImplied(spec.entry, ['entry', 'process', 'worker'])
+      if (!tier) {
+        return {
+          blocked: {
+            status: 'invalid-manifest',
+            error: `Plugin declares execution tier "${spec.entry?.execution ?? 'data'}" but a DSH package always runs trusted worker code.`,
+          },
+          inputs: { kind: 'invalid' },
+        }
+      }
+    }
     await killListStore.load()
     const pkg = bundle?.name ?? spec?.descriptor?.packageName ?? spec?.entry?.install?.packageName ?? spec?.entry?.packageName ?? null
     const nativeId = spec?.descriptor?.id ?? (pkg ? (findNativeForPackage(pkg)?.id ?? null) : null)
@@ -2104,6 +2137,7 @@ function oversizedConsentMessage(hashError) {
           const hashed = await contentHashForPackage(bundle.name, bundle.source ?? null, {
             allowOversized: true,
             requireInstalledDir: hostTrusted,
+            requireDir: !hostTrusted,
           })
           if (stopped || isReadOnly()) return
           if (hashed.hashError) {
@@ -2164,6 +2198,19 @@ function oversizedConsentMessage(hashError) {
           continue
         }
         clearBlockedStatusForKeys(matchedKeys)
+        if (hostTrusted) {
+          let prunedStaleConsent = false
+          for (const key of matchedKeys) {
+            if (own(store.consent, key) !== undefined) {
+              delete store.consent[key]
+              prunedStaleConsent = true
+            }
+          }
+          if (prunedStaleConsent) {
+            lastSyncSignature = fingerprint(store)
+            if (!isReadOnly()) void rt.save().catch(() => {})
+          }
+        }
         if (enforcementDisabled.has(bundle.name) && bundle.enabled === false && !stopped && !isReadOnly()) {
           try {
             const res = await withReconcilePmMutation(() => pm.setBundleEnabled(bundle.name, true))
@@ -2375,7 +2422,7 @@ function oversizedConsentMessage(hashError) {
     const catalogEntries = peekCatalog().entries
     const bundle = cachedBundles.get(pkgName)
     if (!bundle || !bundle.enabled) return false
-    if (isSystemBundle(bundle, catalogEntries)) return false
+    if (isSystemBundle(bundle, catalogEntries) || isHostTrustedBundle(bundle)) return false
     if (isPackageNeededByActiveUse(pkgName, { excludeSlot, catalogEntries })) return false
 
     const pending = pendingRestartPackages.get(pkgName)
@@ -3983,10 +4030,40 @@ function oversizedConsentMessage(hashError) {
           throw Object.assign(new Error(check.blocked.error), { code: 'bot/refused' })
         }
         const pkg = backingBundle.name
-        clearBlockedStatusForKeys([targetId, ...consentKeysForBundle(pkg, peekCatalog().entries)])
+        const directNativeId = nativePlugins.has(targetId)
+          ? targetId
+          : (targetId.startsWith('provider:') && nativePlugins.has(targetId.slice('provider:'.length))
+            ? targetId.slice('provider:'.length)
+            : null)
+        const effectiveSlot = intendedSlot ?? check.inputs.slot ?? null
+        const canonicalTarget = directNativeId ?? targetId
+        const desired = effectiveSlot ? desiredSlotTarget(effectiveSlot) : null
+        const shouldEnableBundle = !effectiveSlot
+          || desired === targetId
+          || desired === canonicalTarget
+          || (desired && canonicalSlotTarget(desired) === canonicalTarget)
+        const clearedKeys = [targetId, ...consentKeysForBundle(pkg, peekCatalog().entries)]
+        clearBlockedStatusForKeys(clearedKeys)
+        const store = pluginStore()
+        let prunedConsent = false
+        for (const key of clearedKeys) {
+          if (own(store.consent, key) !== undefined) {
+            delete store.consent[key]
+            prunedConsent = true
+          }
+        }
+        if (prunedConsent) {
+          lastSyncSignature = fingerprint(store)
+          await rt.save()
+        }
+        if (!shouldEnableBundle) {
+          enforcementDisabled.delete(pkg)
+        }
         const pm = pluginManager()
-        if (pm && isBundleResolvable(backingBundle) && backingBundle.enabled === false && typeof pm.setBundleEnabled === 'function'
-          && own(pluginStore().enabled, targetId) !== false) {
+        if (shouldEnableBundle && enforcementDisabled.has(pkg)
+          && pm && isBundleResolvable(backingBundle) && backingBundle.enabled === false
+          && typeof pm.setBundleEnabled === 'function'
+          && own(store.enabled, targetId) !== false) {
           try {
             const res = await pm.setBundleEnabled(pkg, true)
             if (res?.application === 'applied' || res?.application === 'overridden') {
