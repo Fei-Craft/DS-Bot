@@ -52,6 +52,8 @@ function descriptorSignature(desc, epoch) {
     theme: desc.theme ?? null,
     pages: desc.pages ?? [],
     inject: desc.inject ?? [],
+    dshInject: desc.dshInject ?? [],
+    dshExternal: desc.dshExternal ?? [],
     gateStatus: desc.gateStatus ?? null,
     consentRequired: desc.consentRequired === true,
     consentDrifted: desc.consentDrifted === true,
@@ -76,6 +78,8 @@ function registerDescriptor(runtime, desc, epoch, importer, dshLoader) {
     ...(desc.killed ? { killed: true } : {}),
     pages: Array.isArray(desc.pages) ? desc.pages : [],
     inject: Array.isArray(desc.inject) ? desc.inject : [],
+    ...(Array.isArray(desc.dshInject) ? { dshInject: desc.dshInject } : {}),
+    ...(Array.isArray(desc.dshExternal) ? { dshExternal: desc.dshExternal } : {}),
   }
 
   if (typeof desc.error === 'string' && desc.error.trim() !== '') {

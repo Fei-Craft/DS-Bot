@@ -1010,7 +1010,7 @@ test('dsh-client-bridge ctx.theme exposes the DSH ThemeRuntime facade and emits 
   assert.ok(captured, 'theme probe plugin was activated')
   assert.equal(typeof captured.theme.getTheme, 'function')
   const snapshot = captured.theme.getTheme()
-  assert.equal(snapshot.preference, 'light')
+  assert.equal(snapshot.preference, 'system')
   assert.equal(snapshot.active.id, 'light')
   assert.ok(Array.isArray(snapshot.themes))
   assert.equal(captured.theme.getTheme(), snapshot)
@@ -1022,4 +1022,166 @@ test('dsh-client-bridge ctx.theme exposes the DSH ThemeRuntime facade and emits 
   assert.notEqual(captured.theme.getTheme(), snapshot)
 
   mod.resetExternalUiPluginsForTest()
+})
+
+// A minimal DSH plugin context: effect() runs the callback immediately and keeps
+// its cleanup, matching how the bridge registers teardown.
+function makeFakeCtx(id) {
+  const cleanups = []
+  return {
+    id,
+    slots: { register: () => () => {} },
+    effect(fn) {
+      const cleanup = fn()
+      const disposer = () => { if (typeof cleanup === 'function') cleanup() }
+      cleanups.push(disposer)
+      return disposer
+    },
+    get: () => undefined,
+    has: () => false,
+    provide: () => () => {},
+    disposeAll() { for (const dispose of cleanups.splice(0)) dispose() },
+  }
+}
+
+test('dsh-client-bridge shares one ThemeRuntime across plugins and emits one change per setTheme', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const contexts = {}
+  const eventsA = []
+  const eventsB = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      const pkg = url.includes('/api/a/') ? 'alpha' : 'beta'
+      sandbox.__ModuleLoader__.load({
+        id: pkg,
+        factory: () => ({
+          apply(ctx) {
+            contexts[pkg] = ctx
+            if (pkg === 'alpha') ctx.on('theme/change', (snapshot) => eventsA.push(snapshot))
+            else ctx.on('theme/change', (snapshot) => eventsB.push(snapshot))
+          },
+        }),
+      })
+    },
+  })
+
+  const installA = await loader.loadDshClientPlugin({ id: 'dsh:alpha', packageName: 'alpha', url: '/api/a/client.js', kind: 'dsh-client' }, {})
+  const installB = await loader.loadDshClientPlugin({ id: 'dsh:beta', packageName: 'beta', url: '/api/b/client.js', kind: 'dsh-client' }, {})
+  const fakeA = makeFakeCtx('alpha')
+  const fakeB = makeFakeCtx('beta')
+  installA(fakeA)
+  installB(fakeB)
+
+  // A's setTheme is visible to B because both read the same shared runtime.
+  contexts.alpha.theme.setTheme('dark')
+  assert.equal(contexts.beta.theme.getTheme().active.id, 'dark')
+  assert.equal(eventsA.length, 1)
+  assert.equal(eventsB.length, 1, 'each plugin subscriber sees exactly one theme/change per setTheme')
+
+  // A no-op setTheme must not emit.
+  contexts.alpha.theme.setTheme('dark')
+  assert.equal(eventsA.length, 1)
+  assert.equal(eventsB.length, 1)
+
+  // A theme registered by A is visible to B, and unloading A releases it.
+  contexts.alpha.theme.register({ id: 'alpha-only', colorScheme: 'dark', tokens: {} })
+  assert.ok(contexts.beta.theme.getTheme().themes.some((theme) => theme.id === 'alpha-only'))
+  fakeA.disposeAll()
+  assert.ok(!contexts.beta.theme.getTheme().themes.some((theme) => theme.id === 'alpha-only'), 'unloaded plugin registrations are released')
+
+  const aCount = eventsA.length
+  const bCount = eventsB.length
+  contexts.beta.theme.setTheme('light')
+  assert.equal(eventsA.length, aCount, 'unloaded plugin stops receiving theme/change')
+  assert.equal(eventsB.length, bCount + 1)
+
+  loader.dispose()
+})
+
+test('dsh-client-bridge resolves declared dshInject modules and fails loudly on unknown ones', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let captured = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    seedOverrides: { '@deepseek-ai/dsh-client-ui-primitives': { Button: () => null } },
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'wallpaper',
+        factory: (require) => {
+          const themeMod = require('@deepseek-ai/dsh-client-ui-theme')
+          const localeMod = require('@deepseek-ai/dsh-client-locale')
+          let missingError = null
+          try { require('@deepseek-ai/dsh-client-ui-graphics') } catch (error) { missingError = error }
+          return { apply(ctx) { captured = { ctx, themeMod, localeMod, missingError } } }
+        },
+      })
+    },
+  })
+  const install = await loader.loadDshClientPlugin({
+    id: 'dsh:wallpaper',
+    packageName: 'wallpaper',
+    url: '/api/w/client.js',
+    kind: 'dsh-client',
+    dshInject: ['@deepseek-ai/dsh-client-ui-theme', '@deepseek-ai/dsh-client-locale', '@deepseek-ai/dsh-client-ui-graphics'],
+  }, {})
+  install(makeFakeCtx('wallpaper'))
+
+  assert.equal(typeof captured.themeMod.useTheme, 'function')
+  assert.equal(typeof captured.themeMod.getTheme, 'function')
+  assert.equal(typeof captured.localeMod.getLocale, 'function')
+  assert.match(captured.missingError.message, /declared inject "@deepseek-ai\/dsh-client-ui-graphics" but DS Bot has no provider for it/)
+  assert.equal(captured.themeMod.getTheme().active.id, 'light')
+  loader.dispose()
+})
+
+test('dsh-client-bridge maps agents/subagents onto the host session-subagents RPC', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const requests = []
+  let capturedCtx = null
+  const fetchImpl = async (route, init) => {
+    const body = JSON.parse(init.body)
+    requests.push({ route, body })
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        type: 'server-response',
+        rpcId: body.rpcId,
+        result: { ok: true, value: { sessionId: body.payload?.sessionId ?? 'sess-1', descendants: [{ id: 'agent-1', title: 'Sub', agentName: 'worker', status: 'running', depth: 1 }] } },
+      }),
+    }
+  }
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    fetchImpl,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'agent-probe',
+        factory: () => ({ apply(ctx) { capturedCtx = ctx } }),
+      })
+    },
+  })
+  const install = await loader.loadDshClientPlugin({ id: 'dsh:agent-probe', packageName: 'agent-probe', url: '/api/a/client.js', kind: 'dsh-client' }, {})
+  install(makeFakeCtx('agent-probe'))
+
+  const agents = capturedCtx.get('agents')
+  assert.equal(agents.available, true)
+  assert.equal(agents.source, 'session-subagents')
+  const value = await agents.list({ sessionId: 'sess-1' })
+  assert.equal(value.descendants[0].id, 'agent-1')
+
+  const subagents = capturedCtx.get('subagents')
+  const subValue = await subagents.list({ sessionId: 'sess-1' })
+  assert.equal(subValue.descendants.length, 1)
+
+  assert.equal(requests[0].route, 'api/session-subagents')
+  assert.equal(requests[0].body.method, 'session-subagents')
+  assert.equal(requests[0].body.type, 'client-request')
+
+  const fetched = await agents.get('agent-1', { sessionId: 'sess-1' })
+  assert.equal(fetched.id, 'agent-1')
+
+  await assert.rejects(() => agents.spawnAgent({}), /is not provided by DS Bot's bridge/)
+  loader.dispose()
 })

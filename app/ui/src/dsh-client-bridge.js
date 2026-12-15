@@ -337,16 +337,117 @@ export function createDshRemote(rpc) {
   })
 }
 
+const DSH_DEFAULT_PREFERENCE = 'system'
 const DSH_BUILTIN_THEMES = Object.freeze([
   Object.freeze({ id: 'light', colorScheme: 'light', tokens: Object.freeze({}) }),
   Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: Object.freeze({}) }),
 ])
-const DSH_FONT_LIMITS = { text: [10, 22], code: [10, 16], terminal: [10, 20] }
+const DSH_DEFAULT_FONT_SIZES = Object.freeze({ text: 14, code: 11, terminal: 13 })
+// DSH applies font sizes through its own boot-theme CSS variables
+// (content/code/terminal font-size, plus a per-role font-family variable); this
+// bridge only validates and tracks the values so a plugin UI reads a coherent
+// snapshot. It never writes DSH's private variables itself, so it must not
+// reference their names — that keeps the desktop UI off DSH-private carriers.
+const DSH_FONT_SIZE_SPECS = Object.freeze({
+  text: Object.freeze({ min: 10, max: 22 }),
+  code: Object.freeze({ min: 10, max: 16 }),
+  terminal: Object.freeze({ min: 10, max: 20 }),
+})
+const DSH_FONT_FAMILY_FIELDS = Object.freeze({ text: 'textFontFamily', code: 'codeFontFamily', terminal: 'terminalFontFamily' })
+const DSH_GENERIC_FAMILIES = new Set([
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+  'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math',
+  'fangsong', '-apple-system', 'blinkmacsystemfont',
+])
+// DSH's inspectable token catalogue; a client exposes these plus any tokens a
+// registered theme or override contributes, so a theme editor can preview them.
+const DSH_BUILTIN_INSPECT_TOKENS = Object.freeze([
+  { name: '--dsw-alias-bg-base', description: 'Application base background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-bg-base' },
+  { name: '--dsw-alias-bg-layer-1', description: 'Primary raised surface background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-bg-layer-1' },
+  { name: '--dsw-alias-bg-layer-2', description: 'Secondary nested surface background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-bg-layer-2' },
+  { name: '--dsw-alias-bg-overlay', description: 'Overlay and popover background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-bg-overlay' },
+  { name: '--dsw-alias-border-l1', description: 'Primary subtle border.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-border-l1' },
+  { name: '--dsw-alias-border-l2', description: 'Secondary stronger border.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-border-l2' },
+  { name: '--dsw-alias-brand-primary', description: 'Primary brand accent.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-brand-primary' },
+  { name: '--dsw-alias-label-primary', description: 'Primary text color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-label-primary' },
+  { name: '--dsw-alias-label-secondary', description: 'Secondary text color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-label-secondary' },
+  { name: '--dsw-alias-state-error-primary', description: 'Primary error state color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-state-error-primary' },
+  { name: '--dsw-alias-state-idle-primary', description: 'Primary inactive state color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-state-idle-primary' },
+  { name: '--dsw-alias-state-success-primary', description: 'Primary success state color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-state-success-primary' },
+  { name: '--dsw-alias-state-warn-primary', description: 'Primary warning state color.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-alias-state-warn-primary' },
+  { name: '--dsw-specific-sidebar-fill', description: 'Sidebar column and title-row background.', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: '--dsw-specific-sidebar-fill' },
+])
+
+// Mirrors DSH's normalizeFontFamily: trim quotes/control chars, collapse
+// whitespace, drop empties, and quote every concrete family while leaving the
+// CSS generic keywords bare.
+function normalizeFontFamily(value) {
+  if (typeof value !== 'string') return ''
+  return value
+    .split(',')
+    .map((name) => name.replace(/["'\\]/g, '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim())
+    .filter((name) => name !== '')
+    .map((name) => (DSH_GENERIC_FAMILIES.has(name.toLowerCase()) ? name : `"${name}"`))
+    .join(', ')
+}
+
+function dynamicInspectToken(name) {
+  return {
+    name,
+    description: 'Theme token registered by the current Client composition.',
+    valueType: 'CSS value',
+    requiresLightAndDark: true,
+    ...(name.startsWith('--') ? { cssVariable: name } : {}),
+  }
+}
+
+function validateOverrideTokens(sourceId, tokens) {
+  if (!tokens || typeof tokens !== 'object') throw new TypeError('overrideTokens: tokens must be an object')
+  const validated = {}
+  for (const [name, value] of Object.entries(tokens)) {
+    if (typeof value === 'string') {
+      throw new TypeError(`theme override "${name}" from "${sourceId}" is a bare string — pass { light: ${JSON.stringify(value)}, dark: ${JSON.stringify(value)} } (repeat the value when it is the same in both palettes); a single value goes illegible when the user switches color scheme`)
+    }
+    if (!value || typeof value !== 'object' || typeof value.light !== 'string' || typeof value.dark !== 'string') {
+      throw new TypeError(`theme override "${name}" from "${sourceId}" must map to a { light, dark } pair of strings — one value per color scheme`)
+    }
+    validated[name] = { light: value.light, dark: value.dark }
+  }
+  return validated
+}
+
+// Icon validation depends on DSH's ICON_SYMBOLS catalogue, which DS Bot does not
+// ship. When a catalogue is provided we check membership; otherwise we do the
+// structural checks DSH also does (SVG namespace, viewBox, no style/script, ids
+// namespaced to the icon) and skip only the member lookup.
+function validateThemeIcons(id, icons, iconSymbols) {
+  if (icons == null) return undefined
+  if (typeof icons !== 'object') throw new TypeError(`theme "${id}" icons must be an object`)
+  const copy = {}
+  for (const [name, markup] of Object.entries(icons)) {
+    const fail = (problem) => { throw new TypeError(`theme "${id}" icon "${name}" ${problem}`) }
+    if (iconSymbols && !Object.prototype.hasOwnProperty.call(iconSymbols, name)) fail('is not an ICON_SYMBOLS id')
+    if (typeof markup !== 'string') fail('must be an SVG document string')
+    copy[name] = markup
+    if (typeof globalThis.DOMParser === 'undefined') continue
+    const parser = new globalThis.DOMParser()
+    const root = parser.parseFromString(markup, 'image/svg+xml').documentElement
+    if (root.namespaceURI !== 'http://www.w3.org/2000/svg' || root.localName !== 'svg' || root.querySelector('parsererror') !== null) fail('is not a well-formed SVG-namespace <svg> document')
+    if (!root.hasAttribute('viewBox')) fail('needs a viewBox')
+    if (root.querySelector('style, script') !== null) fail('must not contain <style> or <script>')
+    for (const element of root.querySelectorAll('[id]')) {
+      if (!element.id.startsWith(`${name}-`)) fail(`element id "${element.id}" must start with "${name}-"`)
+    }
+  }
+  return Object.freeze(copy)
+}
 
 // DSH's ThemeRuntime service, over the appearance state DS Bot already paints on
 // <html data-ds-theme-source> / <body data-ds-dark-theme>. Snapshots keep one
 // identity until the next change so useSyncExternalStore subscribers converge.
-export function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
+// `scope(owner)` hands a plugin a facade whose register/overrideTokens entries are
+// tagged with that owner, so unloading one plugin clears only its own entries.
+export function createThemeBridge(doc = typeof document !== 'undefined' ? document : null, { iconSymbols = null } = {}) {
   const readScheme = () => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
   const readSource = () => {
     const source = doc?.documentElement?.dataset?.dsThemeSource
@@ -354,19 +455,29 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
   }
 
   let source = readSource()
-  let preference = source || readScheme()
+  let preference = source ?? DSH_DEFAULT_PREFERENCE
   let scheme = readScheme()
   let revision = 0
-  let fontSizes = Object.freeze({ text: 14, code: 11, terminal: 13 })
+  let fontSizes = DSH_DEFAULT_FONT_SIZES
   let fontFamilies = Object.freeze({ text: '', code: '', terminal: '' })
-  let registered = []
+  let registeredThemes = []
+  let themesRef = Object.freeze([...DSH_BUILTIN_THEMES])
   let overrideSeq = 0
   const overrides = new Map()
   const listeners = new Set()
   const mode = createStaticObservable(scheme)
 
-  const allThemes = () => [...DSH_BUILTIN_THEMES, ...registered]
-  const hasTheme = (id) => DSH_BUILTIN_THEMES.some((theme) => theme.id === id) || registered.some((theme) => theme.id === id)
+  const allThemes = () => themesRef
+  const hasTheme = (id) => DSH_BUILTIN_THEMES.some((theme) => theme.id === id) || registeredThemes.some((entry) => entry.theme.id === id)
+
+  const rebuildThemesRef = () => {
+    themesRef = Object.freeze([...DSH_BUILTIN_THEMES, ...registeredThemes.map((entry) => entry.theme)])
+  }
+
+  const resolveActive = () => {
+    const resolvedId = preference === 'system' ? scheme : preference
+    return allThemes().find((theme) => theme.id === resolvedId) ?? DSH_BUILTIN_THEMES[scheme === 'dark' ? 1 : 0]
+  }
 
   const composeActive = (active) => {
     if (overrides.size === 0) return active
@@ -377,25 +488,46 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
     return Object.freeze({ ...active, tokens: Object.freeze(tokens) })
   }
 
-  const buildSnapshot = () => {
-    const resolvedId = preference === 'system' ? scheme : preference
-    const active = allThemes().find((theme) => theme.id === resolvedId) ?? DSH_BUILTIN_THEMES[scheme === 'dark' ? 1 : 0]
-    return Object.freeze({
-      preference,
-      fontSizes,
-      fontFamilies,
-      active: composeActive(active),
-      themes: Object.freeze(allThemes()),
-      revision,
-    })
-  }
+  const buildSnapshot = () => Object.freeze({
+    preference,
+    fontSizes,
+    fontFamilies,
+    active: composeActive(resolveActive()),
+    themes: themesRef,
+    revision,
+  })
 
   let snapshot = buildSnapshot()
+
+  // Apply a chosen theme to the real document the way DS Bot's paintMode does,
+  // then write the active token set onto <body>. Guarded for the fake documents
+  // tests (and headless hosts) hand us. Our own writes match the source/scheme we
+  // already stored, so a following observer tick is a no-op.
+  const applyToDom = (current) => {
+    if (!doc) return
+    const body = doc.body
+    const root = doc.documentElement
+    const chosen = current.preference
+    const wantDark = chosen === 'dark' || (chosen !== 'light' && current.active?.colorScheme === 'dark')
+    try { body?.toggleAttribute?.('data-ds-dark-theme', wantDark) } catch { /* fake doc */ }
+    try {
+      const desired = chosen === 'light' || chosen === 'dark' ? chosen : 'system'
+      if (root?.dataset) root.dataset.dsThemeSource = desired
+      else if (typeof root?.setAttribute === 'function') root.setAttribute('data-ds-theme-source', desired)
+    } catch { /* dataset can be read-only on a test doc */ }
+    const style = body?.style
+    if (style && typeof style.setProperty === 'function' && current.active?.tokens) {
+      for (const [name, value] of Object.entries(current.active.tokens)) {
+        try { style.setProperty(name, value) } catch { /* skip one bad token */ }
+      }
+    }
+  }
 
   const publish = () => {
     revision += 1
     snapshot = buildSnapshot()
     mode.set(scheme)
+    applyToDom(snapshot)
     for (const listener of Array.from(listeners)) {
       try { listener(snapshot) } catch { /* one subscriber must not break the rest */ }
     }
@@ -422,19 +554,68 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
   }
 
   const setFontSize = (role, px) => {
-    const limits = DSH_FONT_LIMITS[role]
-    if (!limits) throw new Error(`unknown font role "${role}"`)
-    if (!Number.isInteger(px) || px < limits[0] || px > limits[1]) throw new Error(`${role} font size ${px} is outside ${limits[0]}..${limits[1]}`)
+    const spec = DSH_FONT_SIZE_SPECS[role]
+    if (!spec) throw new Error(`unknown font role "${role}"`)
+    if (!Number.isInteger(px) || px < spec.min || px > spec.max) throw new Error(`${role} font size ${px} is outside ${spec.min}..${spec.max}`)
     if (fontSizes[role] === px) return
     fontSizes = Object.freeze({ ...fontSizes, [role]: px })
     publish()
   }
 
   const setFontFamily = (role, value) => {
-    if (!DSH_FONT_LIMITS[role]) throw new Error(`unknown font role "${role}"`)
-    const next = typeof value === 'string' ? value : ''
+    if (!Object.prototype.hasOwnProperty.call(DSH_FONT_FAMILY_FIELDS, role)) throw new Error(`unknown font role "${role}"`)
+    const next = normalizeFontFamily(value)
     if (fontFamilies[role] === next) return
     fontFamilies = Object.freeze({ ...fontFamilies, [role]: next })
+    publish()
+  }
+
+  const registerWithOwner = (definition, owner) => {
+    if (!definition || typeof definition !== 'object') throw new TypeError('theme definition must be an object')
+    if (definition.id === 'system') throw new Error('"system" is a preference, not a registrable theme id')
+    if (typeof definition.id !== 'string' || !definition.id) throw new Error('theme definition needs a string id')
+    if (hasTheme(definition.id)) throw new Error(`theme "${definition.id}" is already registered`)
+    const icons = validateThemeIcons(definition.id, definition.icons, iconSymbols)
+    const theme = Object.freeze({
+      ...definition,
+      colorScheme: definition.colorScheme === 'dark' ? 'dark' : 'light',
+      tokens: Object.freeze({ ...(definition.tokens || {}) }),
+      ...(icons ? { icons } : {}),
+    })
+    const entry = { theme, owner }
+    registeredThemes = [...registeredThemes, entry]
+    rebuildThemesRef()
+    publish()
+    return () => {
+      if (!registeredThemes.includes(entry)) return
+      registeredThemes = registeredThemes.filter((item) => item !== entry)
+      rebuildThemesRef()
+      if (preference === definition.id) { preference = DSH_DEFAULT_PREFERENCE; scheme = readScheme() }
+      publish()
+    }
+  }
+
+  const overrideTokensWithOwner = (sourceId, tokens, owner) => {
+    if (typeof sourceId !== 'string' || !sourceId) throw new TypeError('overrideTokens: source must be a non-empty string')
+    const validated = validateOverrideTokens(sourceId, tokens)
+    overrides.delete(sourceId)
+    const layer = { seq: overrideSeq++, tokens: validated, owner }
+    overrides.set(sourceId, layer)
+    publish()
+    return () => {
+      if (overrides.get(sourceId) !== layer) return
+      overrides.delete(sourceId)
+      publish()
+    }
+  }
+
+  const setTheme = (id) => {
+    if (id !== 'system' && !hasTheme(id)) throw new Error(`theme "${id}" is not registered`)
+    if (preference === id) return
+    preference = id
+    const active = resolveActive()
+    scheme = active.colorScheme === 'dark' ? 'dark' : 'light'
+    source = id === 'light' || id === 'dark' ? id : DSH_DEFAULT_PREFERENCE
     publish()
   }
 
@@ -445,55 +626,15 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    setTheme: (id) => {
-      if (id !== 'system' && !hasTheme(id)) throw new Error(`theme "${id}" is not registered`)
-      if (preference === id) return
-      preference = id
-      publish()
-    },
-    register: (definition) => {
-      if (!definition || typeof definition !== 'object') throw new TypeError('theme definition must be an object')
-      if (definition.id === 'system') throw new Error('"system" is a preference, not a registrable theme id')
-      if (typeof definition.id !== 'string' || !definition.id) throw new Error('theme definition needs a string id')
-      if (hasTheme(definition.id)) throw new Error(`theme "${definition.id}" is already registered`)
-      const theme = Object.freeze({
-        ...definition,
-        colorScheme: definition.colorScheme === 'dark' ? 'dark' : 'light',
-        tokens: Object.freeze({ ...(definition.tokens || {}) }),
-      })
-      registered = [...registered, theme]
-      publish()
-      return () => {
-        if (!registered.includes(theme)) return
-        registered = registered.filter((item) => item !== theme)
-        if (preference === definition.id) preference = 'system'
-        publish()
-      }
-    },
-    overrideTokens: (sourceId, tokens) => {
-      if (typeof sourceId !== 'string' || !sourceId) throw new TypeError('overrideTokens: source must be a non-empty string')
-      if (!tokens || typeof tokens !== 'object') throw new TypeError('overrideTokens: tokens must be an object')
-      const layerTokens = {}
-      for (const [name, value] of Object.entries(tokens)) {
-        if (!value || typeof value !== 'object' || typeof value.light !== 'string' || typeof value.dark !== 'string') {
-          throw new TypeError(`overrideTokens: token "${name}" needs { light, dark } string values`)
-        }
-        layerTokens[name] = { light: value.light, dark: value.dark }
-      }
-      const layer = { seq: overrideSeq++, tokens: layerTokens }
-      overrides.set(sourceId, layer)
-      publish()
-      return () => {
-        if (overrides.get(sourceId) !== layer) return
-        overrides.delete(sourceId)
-        publish()
-      }
-    },
+    setTheme,
+    register: (definition) => registerWithOwner(definition, null),
+    overrideTokens: (sourceId, tokens) => overrideTokensWithOwner(sourceId, tokens, null),
     exportInspectTokens: () => {
-      const names = new Set()
-      for (const theme of allThemes()) for (const name of Object.keys(theme.tokens)) names.add(name)
-      for (const layer of overrides.values()) for (const name of Object.keys(layer.tokens)) names.add(name)
-      return [...names].sort().map((name) => ({ name, description: '', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: name }))
+      const map = new Map()
+      for (const token of DSH_BUILTIN_INSPECT_TOKENS) map.set(token.name, token)
+      for (const theme of allThemes()) for (const name of Object.keys(theme.tokens || {})) if (!map.has(name)) map.set(name, dynamicInspectToken(name))
+      for (const layer of overrides.values()) for (const name of Object.keys(layer.tokens)) if (!map.has(name)) map.set(name, dynamicInspectToken(name))
+      return [...map.values()].map((token) => ({ ...token })).sort((left, right) => left.name.localeCompare(right.name))
     },
     setFontSize,
     setFontFamily,
@@ -502,6 +643,37 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
 
   return {
     service,
+    scope(owner) {
+      return {
+        getTheme: service.getTheme,
+        subscribe: service.subscribe,
+        setTheme,
+        setFontSize,
+        setFontFamily,
+        exportInspectTokens: service.exportInspectTokens,
+        mode,
+        register: (definition) => registerWithOwner(definition, owner),
+        overrideTokens: (sourceId, tokens) => overrideTokensWithOwner(sourceId, tokens, owner),
+      }
+    },
+    releaseOwner(owner) {
+      let changed = false
+      const removed = registeredThemes.filter((entry) => entry.owner === owner)
+      if (removed.length > 0) {
+        registeredThemes = registeredThemes.filter((entry) => entry.owner !== owner)
+        rebuildThemesRef()
+        if (removed.some((entry) => entry.theme.id === preference)) {
+          preference = DSH_DEFAULT_PREFERENCE
+          scheme = readScheme()
+        }
+        changed = true
+      }
+      for (const [sourceId, layer] of Array.from(overrides.entries())) {
+        if (layer.owner === owner) { overrides.delete(sourceId); changed = true }
+      }
+      if (changed) publish()
+      return changed
+    },
     dispose() {
       observer?.disconnect()
       observer = null
@@ -572,6 +744,71 @@ export function createDshClientLoader({
   const pendingScripts = new Map()
   const materializing = new Set()
 
+  // One ThemeRuntime for the whole client composition: every plugin's ctx.theme
+  // is a facade over this shared instance, so a theme set by one plugin is seen
+  // by all of them (and reaches the real document through applyToDom).
+  const sharedThemeBridge = createThemeBridge()
+
+  // Map a plugin's declared `dsh.client.inject` specs onto what DS Bot can provide.
+  // Unknown specs are recorded so require() fails with a precise message instead
+  // of pretending the module exists.
+  let warnedSettingsShim = false
+  const makeSettingsShim = (ownerId) => {
+    const cache = new Map()
+    const component = (name) => function DshSettingsShim(props) {
+      if (!warnedSettingsShim) {
+        warnedSettingsShim = true
+        console.warn(`ds-bot: plugin "${ownerId}" required @deepseek-ai/dsh-client-ui-settings; DS Bot provides a minimal compatibility shim, not DSH's full settings UI`)
+      }
+      return React.createElement('div', { 'data-dsh-settings-shim': name, className: props?.className }, props?.children ?? null)
+    }
+    return new Proxy({}, {
+      get(_target, prop) {
+        if (typeof prop === 'symbol' || prop === 'then' || prop === '__esModule') return undefined
+        if (!cache.has(prop)) cache.set(prop, component(String(prop)))
+        return cache.get(prop)
+      },
+    })
+  }
+  const buildInjectModule = (spec, ownerId) => {
+    if (spec === '@deepseek-ai/dsh-client-locale') {
+      const locale = getAppLocale()
+      return { getLocale: () => locale, useLocale: () => locale, createLocale: () => locale, locale }
+    }
+    if (spec === '@deepseek-ai/dsh-client-ui-theme') {
+      const themeService = sharedThemeBridge.service
+      const useTheme = () => React.useSyncExternalStore(themeService.subscribe, themeService.getTheme)
+      return {
+        useTheme,
+        useThemeSnapshot: useTheme,
+        getTheme: themeService.getTheme,
+        setTheme: themeService.setTheme,
+        subscribe: themeService.subscribe,
+        exportInspectTokens: themeService.exportInspectTokens,
+        default: { useTheme },
+      }
+    }
+    if (spec === '@deepseek-ai/dsh-client-ui-settings') return makeSettingsShim(ownerId)
+    return null
+  }
+  const resolveInjectModules = (specs, ownerId, seeds) => {
+    const modules = new Map()
+    const missing = new Set()
+    for (const spec of Array.isArray(specs) ? specs : []) {
+      if (typeof spec !== 'string' || spec === '') continue
+      const normalized = stripClientSuffix(spec)
+      if (seeds.has(spec) || seeds.has(normalized)) continue
+      const mod = buildInjectModule(normalized, ownerId) || buildInjectModule(spec, ownerId)
+      if (mod) {
+        modules.set(spec, mod)
+        modules.set(normalized, mod)
+      } else {
+        missing.add(spec)
+      }
+    }
+    return { modules, missing }
+  }
+
   const installGlobalLoader = () => {
     const register = (registration) => {
       if (!registration || typeof registration.id !== 'string' || typeof registration.factory !== 'function') {
@@ -632,7 +869,7 @@ export function createDshClientLoader({
     return pending
   }
 
-  const materialize = (key, ownerId, seeds) => {
+  const materialize = (key, ownerId, seeds, inject = null) => {
     const cached = loadCache.get(key)
     if (cached !== undefined) return cached
     const registered = factories.get(key)
@@ -649,9 +886,14 @@ export function createDshClientLoader({
         if (seeds.has(spec)) return seeds.get(spec)
         const normalized = stripClientSuffix(spec)
         if (seeds.has(normalized)) return seeds.get(normalized)
+        if (inject?.modules?.has(spec)) return inject.modules.get(spec)
+        if (inject?.modules?.has(normalized)) return inject.modules.get(normalized)
+        if (inject?.missing?.has(spec) || inject?.missing?.has(normalized)) {
+          throw new Error(`dsh-bridge: plugin "${ownerId}" declared inject "${spec}" but DS Bot has no provider for it`)
+        }
         const hit = loadCache.get(normalized)
         if (hit !== undefined) return hit
-        if (factories.has(normalized)) return materialize(normalized, normalized, seeds)
+        if (factories.has(normalized)) return materialize(normalized, normalized, seeds, inject)
         throw new Error(`dsh-bridge: require("${spec}") is not available in DS Bot desktop`)
       }
       requireFn.asset = (ref) => resolvePluginAssetUrl(descriptors.get(ownerId), ref)
@@ -671,7 +913,7 @@ export function createDshClientLoader({
               throw new Error(`dsh-bridge: chunk ${chunkUrl} loaded without registering "${chunkKey}"`)
             }
           }
-          return materialize(chunkKey, ownerId, seeds)
+          return materialize(chunkKey, ownerId, seeds, inject)
         }
         return requireFn(spec)
       }
@@ -709,8 +951,41 @@ export function createDshClientLoader({
       on: () => () => {},
     }
     const remote = createDshRemote(rpc)
-    const themeBridge = createThemeBridge()
-    ctx.effect(() => () => themeBridge.dispose())
+    // Per-plugin facade over the shared ThemeRuntime; entries it registers or
+    // overrides are tagged with ownerId and cleared on unload.
+    const themeScope = sharedThemeBridge.scope(ownerId)
+    ctx.effect(() => () => sharedThemeBridge.releaseOwner(ownerId))
+
+    // Map the DSH agent/subagent services onto DS Bot's host "session-subagents"
+    // RPC. DS Bot has no full DSH AgentService, so unknown methods fail loudly
+    // instead of degrading silently.
+    const callSessionSubagents = (payload) => rpc.call('/api', 'session-subagents', payload || {}).then((result) => {
+      if (result && result.ok) return result.value
+      const message = result?.error?.message || result?.error?.code || 'session-subagents request failed'
+      throw new Error(message)
+    })
+    const capabilityProxy = (label, impl) => new Proxy(impl, {
+      get(target, prop) {
+        if (typeof prop === 'symbol' || prop === 'then' || prop === 'toJSON') return target[prop]
+        if (prop in target) return target[prop]
+        return (..._args) => Promise.reject(new Error(`dsh-bridge: "${label}.${String(prop)}" is not provided by DS Bot's bridge; DS Bot maps ${label} onto the host "session-subagents" RPC (list() returns { sessionId, descendants })`))
+      },
+    })
+    const subagentsService = capabilityProxy('subagents', {
+      available: true,
+      source: 'session-subagents',
+      list: (payload) => callSessionSubagents(payload),
+    })
+    const agentsService = capabilityProxy('agents', {
+      available: true,
+      source: 'session-subagents',
+      list: (payload) => callSessionSubagents(payload),
+      get: async (id, payload) => {
+        const value = await callSessionSubagents(payload)
+        const rows = Array.isArray(value?.descendants) ? value.descendants : []
+        return rows.find((row) => row && row.id === id)
+      },
+    })
 
     const locale = getAppLocale()
     const eventBus = new Map()
@@ -719,7 +994,9 @@ export function createDshClientLoader({
       ['locale', locale],
       ['connection', connection],
       ['remote', remote],
-      ['theme', themeBridge.service],
+      ['theme', themeScope],
+      ['agents', agentsService],
+      ['subagents', subagentsService],
     ])
 
     const fallbackLayout = {
@@ -763,7 +1040,7 @@ export function createDshClientLoader({
       locale,
       connection,
       remote,
-      theme: themeBridge.service,
+      theme: themeScope,
       get layout() { return resolveLayout() },
       get uiSession() { return resolveService('uiSession') },
       get sessions() { return resolveService('sessions') },
@@ -841,7 +1118,7 @@ export function createDshClientLoader({
       },
     }
 
-    ctx.effect(() => themeBridge.service.subscribe((snapshot) => dshCtx.emit('theme/change', snapshot)))
+    ctx.effect(() => sharedThemeBridge.service.subscribe((snapshot) => dshCtx.emit('theme/change', snapshot)))
 
     return dshCtx
   }
@@ -854,6 +1131,7 @@ export function createDshClientLoader({
     descriptors.set(ownerId, descriptor)
 
     const seeds = await getSeeds()
+    const inject = resolveInjectModules(descriptor?.dshInject, ownerId, seeds)
     if (!factories.has(ownerId) && !loadCache.has(ownerId)) {
       const targetUrl = url || descriptor.url
       if (!targetUrl) throw new Error(`dsh-bridge: plugin "${ownerId}" has no bundle URL`)
@@ -863,7 +1141,7 @@ export function createDshClientLoader({
       }
     }
 
-    const mod = materialize(ownerId, ownerId, seeds)
+    const mod = materialize(ownerId, ownerId, seeds, inject)
     const applyFn = resolvePluginApply(mod)
     if (!applyFn) {
       throw new TypeError(`DSH client plugin "${ownerId}" did not export an apply function`)
@@ -882,6 +1160,8 @@ export function createDshClientLoader({
     loadDshClientPlugin,
     invalidate,
     installGlobalLoader,
+    themeBridge: sharedThemeBridge,
+    dispose() { sharedThemeBridge.dispose() },
   }
 }
 
