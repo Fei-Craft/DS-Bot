@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { install } from '../src/host/models.js'
 
 const bundle = await build({
   stdin: {
@@ -45,9 +46,9 @@ function nodes(tree, match) {
 }
 
 // `harness`: the window has Settings and DSH's onboarding editors to send the user to.
-function dock(models, { model, ready = true, harness = true } = {}) {
+function dock(models, { model, appliedModel, ready = true, harness = true } = {}) {
   const picked = []
-  const bot = { id: 'chief', name: 'Chief', model }
+  const bot = { id: 'chief', name: 'Chief', model, appliedModel }
   const roster = { ready, byId: { chief: bot }, models, defaultModel: models[0]?.ref }
   const tree = ModelChoiceTail({
     ctx: makeTailContext({
@@ -107,7 +108,61 @@ test('providers with the same display name stay distinct, and unnamed providers 
 test('an unavailable model offers the same provider groups', () => {
   const { tree } = dock(models, { model: 'gone/flash' })
   assert.deepEqual(nodes(tree, node => node.props.className === 'bt-q-group').map(group => group.props['aria-label']), ['DeepSeek', 'Ollama'])
-  assert.ok(textOf(nodes(tree, node => node.props.className === 'bt-q-title')[0]).includes('not available anymore'))
+  assert.ok(textOf(nodes(tree, node => node.props.className === 'bt-q-title')[0]).includes('not listed'))
+})
+
+test('the missing-model card names the cross-provider selection actually applied, even for identical model ids', async () => {
+  const bot = { id: 'chief', name: 'Chief', model: 'plan/flash', appliedModel: 'plan/flash' }
+  const selected = []
+  const ctx = {
+    llm: {
+      listProviders: () => [{ id: 'plan' }, { id: 'metered' }],
+      listModels: async id => [{ id: id === 'plan' ? 'pro' : 'flash' }],
+      resolveModelInfo: async () => ({}),
+    },
+    get: name => name === 'agentDefaultModel'
+      ? { currentSelection: () => ({ provider: 'metered', model: 'flash' }), saveSelection: async () => {} }
+      : undefined,
+    sessionController: { selectModel: async ({ provider, model }) => { selected.push(`${provider}/${model}`) } },
+  }
+  const rt = { ctx, state: { bots: { chief: bot } }, chatOf: id => id, groupSessionsOf: () => [], save: async () => {}, warn: () => {} }
+  install(rt)
+  await rt.applyModel(bot)
+  assert.deepEqual(selected, ['metered/flash'])
+  assert.equal(bot.model, 'plan/flash')
+  const { tree, picked } = dock(rt.cachedCatalog(), bot)
+  const title = textOf(nodes(tree, node => node.props.className === 'bt-q-title')[0])
+  assert.match(title, /plan\/flash.*metered\/flash.*may bill separately/)
+  nodes(tree, node => node.type === 'button')[0].props.onClick()
+  assert.deepEqual(picked, [['chief', 'plan/pro']])
+
+  // A listing failure is not a reason to choose another provider.
+  ctx.llm.listModels = async id => {
+    if (id === 'plan') throw new Error('temporarily offline')
+    return [{ id: 'flash' }]
+  }
+  rt.dropCatalog()
+  assert.equal(await rt.desiredModel(bot), 'plan/flash')
+  await rt.applyModel(bot)
+  assert.equal(bot.appliedModel, 'plan/flash')
+  const retry = dock(rt.cachedCatalog(), bot)
+  const retryTitle = textOf(nodes(retry.tree, node => node.props.className === 'bt-q-title')[0])
+  assert.match(retryTitle, /not listed/)
+  assert.doesNotMatch(retryTitle, /bill separately/)
+})
+
+test('the card never guesses a billing change from the default, a stale selection or an unusable route', () => {
+  const catalog = [...models, { ref: 'locked/flash', provider: 'locked', name: 'Flash', needsKey: true }]
+  for (const appliedModel of [undefined, '', 'old/flash', 'official/pro', 'locked/flash']) {
+    const { tree } = dock(catalog, { model: 'official/retired', appliedModel })
+    assert.ok(tree)
+    assert.doesNotMatch(textOf(nodes(tree, node => node.props.className === 'bt-q-title')[0]), /bill separately/)
+  }
+  const unpinned = dock(catalog, { appliedModel: 'official/pro' })
+  assert.doesNotMatch(textOf(nodes(unpinned.tree, node => node.props.className === 'bt-q-title')[0]), /bill separately/)
+  assert.equal(dock([], { model: 'gone/flash', appliedModel: 'official/flash' }).tree, null)
+  assert.equal(dock(catalog, { model: 'local-codex-cli/gpt-5', appliedModel: 'official/flash' }).tree, null)
+  assert.equal(dock(catalog, { model: 'official/flash', appliedModel: 'local/flash' }).tree, null)
 })
 
 test('an empty catalog offers setup choices, and a ready model needs no choice dock', () => {

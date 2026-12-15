@@ -635,8 +635,14 @@ export function ModelChoiceTail({ ctx }) {
       .catch((failure) => { setError(failure?.message ?? String(failure)); void actions.refreshModels?.() })
       .finally(() => setBusy(''))
   }
+  // The Bot's last recorded route is evidence of a selection, not
+  // a receipt for a particular turn. Don't infer one from the default or a model id.
+  const crossProvider = lost && bot.appliedModel && routeOf(bot.appliedModel) !== routeOf(bot.model)
+    && usable.some(model => model.ref === bot.appliedModel)
   const text = lost
-    ? t('{model} is not available anymore. Pick another model for me.', { model: bot.model.split('/').slice(1).join('/') })
+    ? crossProvider
+      ? t('{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.', { model: bot.model, target: bot.appliedModel })
+      : t('{model} is not listed. Pick another model for me.', { model: bot.model.split('/').slice(1).join('/') })
     : keyFor
       ? t("Hi, I'm {name}. I need a {provider} API key before I can start.", { name: bot.name, provider: keyFor.providerName ?? keyFor.provider })
       : usable.length === 0

@@ -362,10 +362,56 @@ test('removing a model a Bot uses names where it goes and needs a second Save', 
   click('Remove model')
   click('Save')
   assert.equal(calls.save.length, 0)
-  assert.match(saveBar(), /Writer will switch to DeepSeek-V4\.1-Flash on its next turn\./)
+  assert.match(saveBar(), /Writer.*deepseek-official\/deepseek-flash.*may bill separately/)
   click('Save anyway')
   await settle()
   assert.deepEqual(plain(calls.save[0].patch), { models: [{ id: 'a', name: 'A' }] })
+})
+
+test('removing a model with a same-provider fallback keeps the regular confirmation', async () => {
+  await open('provider:relay', { roster: teamRoster([writer({ appliedModel: 'relay/a' })]) })
+  click(byClass('bt-pv-model-main')[1])
+  click('Remove model')
+  click('Save')
+  assert.match(saveBar(), /Writer will switch to A on its next turn\./)
+  assert.doesNotMatch(saveBar(), /bill separately/)
+})
+
+test('when removing the applied fallback, compare the next route with the provider being removed', async () => {
+  await open('provider:relay', { roster: teamRoster([writer({ model: 'deepseek-official/retired' })]) })
+  click(byClass('bt-pv-model-main')[1])
+  click('Remove model')
+  click('Save')
+  assert.match(saveBar(), /Writer.*deepseek-official\/deepseek-flash.*may bill separately/)
+})
+
+test('fallback preview accounts for a key removed or added with the pinned model', async () => {
+  const roster = teamRoster()
+  roster.profileDefaultModel = 'relay/a'
+  await open('provider:relay', { roster })
+  click('Remove')
+  click(byClass('bt-pv-model-main')[1])
+  click('Remove model')
+  click('Save')
+  assert.match(saveBar(), /Writer.*deepseek-official\/deepseek-flash.*may bill separately/)
+  assert.equal(roster.models[1].needsKey, undefined, 'the preview must not change the live catalog')
+
+  for (const entry of roster.models) if (entry.provider === 'relay') entry.needsKey = true
+  await open('provider:relay', { detail: relayDetail({ key: { configured: false, writable: true } }), roster })
+  type(input('API key'), 'test')
+  click(byClass('bt-pv-model-main')[1])
+  click('Remove model')
+  click('Save')
+  assert.match(saveBar(), /Writer will switch to A on its next turn\./)
+  assert.doesNotMatch(saveBar(), /bill separately/)
+  assert.equal(roster.models[1].needsKey, true)
+
+  // Without a key edit, keep the catalog's missing-key flag on a retained model.
+  await open('provider:relay', { roster })
+  click(byClass('bt-pv-model-main')[1])
+  click('Remove model')
+  click('Save')
+  assert.match(saveBar(), /Writer.*deepseek-official\/deepseek-flash.*may bill separately/)
 })
 
 test('a Bot with nothing left to run on is warned its next turn will fail', async () => {

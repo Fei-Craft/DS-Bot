@@ -599,7 +599,8 @@ export const ES = {
   'Bot mode': 'Modo Bot',
   'Switch': 'Cambiar',
   'Back to DS Bot': 'Volver a DS Bot',
-  '{model} is not available anymore. Pick another model for me.': '{model} ya no está disponible. Elige otro modelo para mí.',
+  '{model} is not listed. Pick another model for me.': '{model} no figura en la lista. Elige otro modelo para mí.',
+  '{model} is not listed. Last model recorded for this Bot: {target}. Its provider may bill separately.': '{model} no figura en la lista. Último modelo registrado para este Bot: {target}. Su proveedor podría facturar por separado.',
   "Hi, I'm {name}. I don't have a model yet. How do you want to set one up?": 'Hola, soy {name}. Aún no tengo un modelo. ¿Cómo quieres configurarlo?',
   "Hi, I'm {name}. Pick a model for me first. You can change it later in my details.": 'Hola, soy {name}. Elige primero un modelo para mí. Podrás cambiarlo después en mis detalles.',
   "Hi, I'm {name}. I need a {provider} API key before I can start.": 'Hola, soy {name}. Necesito una clave API de {provider} antes de empezar.',
@@ -629,6 +630,7 @@ export const ES = {
   'Save anyway': 'Guardar igualmente',
   'The endpoint lists no models.': 'El endpoint no enumera ningún modelo.',
   '{name} will switch to {model} on its next turn.': '{name} cambiará a {model} en su siguiente turno.',
+  '{name} may switch to {model} on its next turn. This provider may bill separately.': 'Es posible que {name} cambie a {model} en el próximo turno. Este proveedor podría facturar por separado.',
   '{name} has no model to fall back to; its next turn will fail.': '{name} no tiene un modelo al que recurrir; su siguiente turno fallará.',
   'Local agent, not affected: {names}': 'Agente local, sin efecto: {names}',
   // What a Bot runs on

@@ -8,7 +8,7 @@ import { ArrowUpRightIcon, BoltIcon, CheckIcon, ChevronRightIcon, CloseIcon, Eye
 import { KeyIcon, MaskedInput } from './secret-card.js'
 import { SPRING_SHAPE, SPRING_TAP, Segmented } from './motion.js'
 import { reducedMotion } from './effects.js'
-import { isLocalRoute } from './agent-routes.js'
+import { isLocalRoute, routeOf } from './agent-routes.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { SelectMenu } from './select-menu.js'
 import { Dialog } from './ui/dialog.js'
@@ -173,7 +173,13 @@ function catalogAfterSave(provider, draft, roster) {
   const replacement = draftSummary(draft).selected.map((row) => {
     const ref = `${provider.id}/${row.id}`
     const entry = known.get(ref)
-    if (entry !== undefined) return { ...entry, name: row.returned ? row.model?.name ?? row.id : entry.name }
+    // A retained row still reflects the old key. Only override its flag if the
+    // user also edited the key; provider details alone aren't a catalog refresh.
+    if (entry !== undefined) return {
+      ...entry,
+      name: row.returned ? row.model?.name ?? row.id : entry.name,
+      ...(draft.keyEdited ? { needsKey: provider.key?.configured === false } : {}),
+    }
     return {
       ref, provider: provider.id, providerName: provider.name, id: row.id,
       name: row.model?.name ?? row.id,
@@ -228,7 +234,10 @@ export function fallbacksFor(provider, draft, roster) {
     if (isLocalBot(bot)) { local.push(bot); continue }
     const target = nextModel(bot, entries, roster)
     if (target === undefined) failed.push(bot)
-    else if (target.ref !== (bot.model ?? bot.appliedModel)) switching.push({ ...bot, target })
+    else if (target.ref !== (bot.model ?? bot.appliedModel)) {
+      // It can be the already-applied fallback that this edit removes, not the pin.
+      switching.push({ ...bot, target, crossProvider: routeOf(target.ref) !== provider.id })
+    }
   }
   return { switching, failed, local }
 }
@@ -466,15 +475,15 @@ function patchOf(detail, base, draft) {
 }
 
 // What a model edit would take from the Bots that run on it.
-function impactOf(detail, draft, roster) {
+function impactOf(detail, draft, roster, keyEdited) {
   const served = detail.models?.served ?? []
   if (served.length === 0) return { switching: [], failed: [], local: [] }
   const after = new Set(modelRows(detail, draft).rows.map(row => row.id))
   const rows = served.map(model => ({ id: model.id, model: { ref: model.ref, name: model.name }, existing: true, returned: true, selected: after.has(model.id) }))
   for (const id of after) if (!served.some(model => model.id === id)) rows.push({ id, model: { id }, existing: false, returned: true, selected: true })
   // The key as this save leaves it: removed, newly typed, or as stored.
-  const key = draft.key === null ? { configured: false } : typeof draft.key === 'string' && draft.key.trim() !== '' ? { configured: true } : detail.key
-  return fallbacksFor({ id: detail.id, name: detail.name, key }, { rows }, roster)
+  const key = keyEdited ? { configured: draft.key !== null } : detail.key
+  return fallbacksFor({ id: detail.id, name: detail.name, key }, { rows, keyEdited }, roster)
 }
 
 function ProviderEditor({ kind, id, actions, roster }) {
@@ -574,7 +583,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const patch = patchOf(detail, base, draft)
   const keyChange = draft.key === null || (typeof draft.key === 'string' && draft.key.trim() !== '')
   const dirty = (creating && !isPlan) || Object.keys(patch).length > 0 || keyChange
-  const impact = !creating && (patch.models !== undefined || patch.modelOverrides !== undefined) ? impactOf(detail, draft, roster) : { switching: [], failed: [], local: [] }
+  const impact = !creating && (patch.models !== undefined || patch.modelOverrides !== undefined) ? impactOf(detail, draft, roster, keyChange) : { switching: [], failed: [], local: [] }
   const missing = []
   const typedKeyNow = typeof draft.key === 'string' && draft.key.trim() !== ''
   if (kind === 'custom') {
@@ -1000,7 +1009,9 @@ function SaveBar({ shown, creating, saving, ready, notice, error, missing, impac
   const onlyNotice = notice !== '' && !error && !creating
   if (!present && !shown) return null
   const warnings = confirmImpact ? [
-    ...impact.switching.map(bot => t('{name} will switch to {model} on its next turn.', { name: bot.name, model: bot.target.name ?? bot.target.ref })),
+    ...impact.switching.map(bot => bot.crossProvider
+      ? t('{name} may switch to {model} on its next turn. This provider may bill separately.', { name: bot.name, model: bot.target.ref })
+      : t('{name} will switch to {model} on its next turn.', { name: bot.name, model: bot.target.name ?? bot.target.ref })),
     ...impact.failed.map(bot => t('{name} has no model to fall back to; its next turn will fail.', { name: bot.name })),
   ] : []
   const message = error || (warnings.length > 0 ? warnings.join(' ') : '') || (missing.length > 0 ? t('Please enter: {fields}', { fields: missing.join(t(', ')) }) : '') || (onlyNotice ? notice : creating ? '' : t('Unsaved changes'))
@@ -1109,7 +1120,7 @@ export const PROVIDERS_CSS = `${PROVIDER_LOGO_CSS}
 .bt-pv-savebar[data-leaving]{animation:bt-pv-sink .16s ease-in forwards;pointer-events:none}
 .bt-pv-savebar-text:empty{display:none}
 .bt-pv-savebar:has(.bt-pv-savebar-text:empty){padding-left:6px}
-.bt-pv-savebar-text{display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-pv-savebar-text{display:inline-flex;overflow-wrap:anywhere;align-items:center;gap:6px;min-width:0;font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-pv-savebar-text[data-error]{color:var(--bt-danger)}
 .bt-pv-savebar-text[data-ok]{color:var(--bt-ink)}
 .bt-pv-savebar-text[data-ok] svg{color:var(--bt-green)}
