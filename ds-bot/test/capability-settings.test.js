@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
+import { DICTIONARY, loadAllLocales } from '../src/client/i18n.js'
 
 const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/capability-settings.js', import.meta.url))],
@@ -290,6 +291,98 @@ test('connection status belongs only to always-on items, not inactive catalog en
   assert.ok(!textOf(tree).includes('Ready'))
 })
 
+test('a capability a local CLI cannot reach says so instead of Connecting (#3895)', () => {
+  const extra = { roster: { capabilities: items, capabilityStatuses: { writer: { echo: { state: 'unsupported' } } } } }
+  const text = textOf(render({ capabilities: ['echo'] }, extra))
+  assert.ok(text.includes('Not available on a local CLI'), 'the row explains why ' + text)
+  assert.ok(!text.includes('Connecting…'), 'an unsupported capability is not left looking like it is still connecting')
+  assert.ok(!text.includes('Ready'))
+})
+test('an unreachable capability explains itself instead of asking for an approval that cannot help (#3895)', () => {
+  const local = { name: 'local-server', kind: 'mcp', transport: 'stdio', approved: false }
+  const extra = { roster: { capabilities: [local], capabilityStatuses: { writer: { 'local-server': { state: 'unsupported' } } } } }
+  const text = textOf(render({ capabilities: ['local-server'] }, extra))
+  assert.ok(text.includes('Not available on a local CLI'), 'the reason is shown ' + text)
+  assert.ok(!text.includes('Needs approval'), 'approving it cannot make it reachable')
+  assert.ok(!text.includes('Connecting…'))
+  // Without that status the approval hint still leads, which is the case it exists for.
+  const other = { roster: { capabilities: [local], capabilityStatuses: { writer: { 'local-server': { state: 'ready' } } } } }
+  assert.ok(textOf(render({ capabilities: ['local-server'] }, other)).includes('Needs approval'))
+})
+// A catalog entry is never mounted and a pack-inherited member may have no status of its own, so
+// neither shows up in the status map: the route alone has to say they cannot arrive (#3895).
+test('catalog and pack-inherited rows on a local CLI say so instead of asking for approval (#3895)', () => {
+  const local = { name: 'local-server', kind: 'mcp', transport: 'stdio', approved: false }
+  const pack = { name: 'research-tools', kind: 'pack', items: [local.name] }
+  const roster = { capabilities: [local, pack] }
+  // In catalog, never mounted: no status exists for it at all.
+  const catalogText = textOf(render({ engine: 'claude', packs: [local.name] }, { roster }))
+  assert.ok(catalogText.includes('Not available on a local CLI'), 'the catalog row explains why ' + catalogText)
+  assert.ok(!catalogText.includes('Needs approval'), 'approving it cannot make it reachable')
+  // Inherited from a pack that is always on while the member itself is off.
+  const inheritedText = textOf(render({ engine: 'claude', capabilities: ['research-tools'] }, { roster }))
+  assert.ok(inheritedText.includes('Not available on a local CLI'), 'the inherited row explains why ' + inheritedText)
+  assert.ok(!inheritedText.includes('Needs approval'), 'the inherited row does not ask either')
+  // The same rows on a model route keep the approval guidance they exist for.
+  const modelText = textOf(render({ packs: [local.name] }, { roster }))
+  assert.ok(modelText.includes('Needs approval'), 'a model route still asks ' + modelText)
+})
+// The row of the member itself, not the whole card: the pack row above it would satisfy a
+// card-wide assertion, which is how this gap stayed hidden (#3895).
+const rowText = (tree, name) => textOf(walk(tree).find(node => (
+  String(node?.props?.className ?? '').includes('bt-bs-row') && textOf(node).startsWith(name)
+)))
+test('an Off item inherited from a pack still says why a local CLI cannot reach it (#3895)', () => {
+  const local = { name: 'local-server', kind: 'mcp', transport: 'stdio', approved: false }
+  const pack = { name: 'research-tools', kind: 'pack', items: [local.name] }
+  const roster = { capabilities: [local, pack] }
+  const tree = render({ engine: 'claude', capabilities: ['research-tools'] }, { roster })
+  // The member itself is Off, but the Always-on pack still inherits it: being Off is not an
+  // explanation for why it can never arrive on this Bot.
+  const text = rowText(tree, 'local-server')
+  assert.ok(text.startsWith('local-server'), 'the member row was found: ' + text)
+  assert.ok(text.includes('Not available on a local CLI'), 'the Off row still explains the route: ' + text)
+  assert.ok(!text.includes('Needs approval'), 'Off does not ask for an approval: ' + text)
+  // The pack row carries the reason on its own as well: a card-wide assertion cannot tell the two
+  // rows apart, so each row is checked by itself.
+  const packRow = rowText(tree, 'research-tools')
+  assert.ok(packRow.startsWith('research-tools'), 'the pack row was found: ' + packRow)
+  assert.ok(packRow.includes('Not available on a local CLI'), 'the pack row explains the route: ' + packRow)
+  // The same row on a model route keeps the plain Off behaviour.
+  const model = rowText(render({ capabilities: ['research-tools'] }, { roster }), 'local-server')
+  assert.ok(model.startsWith('local-server'), 'the member row was found on the model route: ' + model)
+  assert.ok(!model.includes('Not available on a local CLI'), 'a model route keeps Off as it is: ' + model)
+})
+// Being Off and inherited by nothing is not "unavailable": the row is not in use, so the route has
+// nothing to explain. A row-level check, because a card-wide one cannot tell the rows apart (#3895).
+test('an Off row nothing inherits stays plain Off on a local CLI (#3895)', () => {
+  const local = { name: 'local-server', kind: 'mcp', transport: 'stdio', approved: false }
+  const pack = { name: 'research-tools', kind: 'pack', items: [local.name] }
+  const roster = { capabilities: [local, pack] }
+  const tree = render({ engine: 'claude' }, { roster })
+  const member = rowText(tree, 'local-server')
+  assert.ok(member.startsWith('local-server'), 'the member row was found: ' + member)
+  assert.ok(!member.includes('Not available on a local CLI'), 'an unused Off row does not blame the route: ' + member)
+  assert.ok(!member.includes('Needs approval'), 'and it does not ask for an approval either: ' + member)
+  // The pack is Off as well, so it inherits nothing and is equally unused.
+  const packRow = rowText(tree, 'research-tools')
+  assert.ok(packRow.startsWith('research-tools'), 'the pack row was found: ' + packRow)
+  assert.ok(!packRow.includes('Not available on a local CLI'), 'an unused Off pack does not blame the route: ' + packRow)
+  // Switching the pack on makes both rows reachable-or-not again: the reason comes back.
+  const on = render({ engine: 'claude', capabilities: ['research-tools'] }, { roster })
+  assert.ok(rowText(on, 'local-server').includes('Not available on a local CLI'), 'inherited again, the reason returns')
+})
+// The reason is a translated string, and the phone reads it through the desktop `zh` pack: a locale
+// that loses the entry falls back to the English key, which is the shape the mobile typecheck caught
+// after a merge took the locale files from the other side (#3895).
+test('every supported locale carries the local-CLI reason (#3895)', async () => {
+  await loadAllLocales()
+  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+    const text = DICTIONARY[loc]?.['Not available on a local CLI'] ?? ''
+    assert.ok(text.length > 0, `${loc} is missing the reason`)
+    assert.notEqual(text, 'Not available on a local CLI', `${loc} fell back to the English key`)
+  }
+})
 test('private and ordinary Bots keep the same user-facing attachment controls', () => {
   for (const fields of [{ private: true }, {}]) {
     const buttons = groups(render(fields)).flatMap(node => node.props.children)

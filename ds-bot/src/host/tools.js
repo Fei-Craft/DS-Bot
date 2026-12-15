@@ -191,7 +191,8 @@ const HIDDEN_SECTIONS = new Set([...HIDDEN_TOOLS.map(name => `tool:${name}`), 't
 // `bot-identity`. Shadowing it on each Bot Session's scope suppresses it in both `assemble()`
 // and `refreshContext()`; `team:identity` covers older DSH builds (#2795).
 const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
-const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
+// A local CLI Bot gets no feature-pack catalog: its packs would advertise tools the bridge never carries.
+const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
@@ -3604,12 +3605,28 @@ export function install(rt) {
       const items = rt.capabilityLibraryView()
       if (items.length === 0) return 'No shared capabilities are saved yet.'
       const statuses = rt.capabilityStatusesView()[bot.id] ?? {}
+      // An unreachable capability is unreachable whether or not it was ever mounted, so the listing
+      // must not depend on a status existing for it (#3895). A pack is unreachable too: its members
+      // and use_pack are refused for the same Bot.
+      const localUnreachable = item => rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true
+        && (item.kind === 'mcp' || item.kind === 'skill' || item.kind === 'pack')
       const lines = items.map((item) => {
-        const extra = item.kind === 'pack' ? `; includes ${(item.items ?? []).join(', ') || 'nothing'}`
-          : item.kind === 'mcp' && item.transport === 'stdio' ? `; ${item.approved ? 'allowed' : 'needs user approval'}` : ''
         const itemStatus = statuses[item.name]
-        const st = itemStatus ? ` (${itemStatus.state}${itemStatus.error ? `: ${itemStatus.error}` : ''})` : ''
-        const status = bot.capabilities?.includes(item.name) ? `; attached to you${st}` : bot.packs?.includes(item.name) ? '; in your catalog' : ''
+        const unreachable = itemStatus?.state === 'unsupported' || localUnreachable(item)
+        // Saying "needs user approval" next to "not available" contradicts itself: an approval
+        // cannot make an unreachable capability reachable. A pack's member list still informs.
+        const extra = item.kind === 'pack' ? `; includes ${(item.items ?? []).join(', ') || 'nothing'}`
+          : item.kind === 'mcp' && item.transport === 'stdio' && !unreachable
+            ? `; ${item.approved ? 'allowed' : 'needs user approval'}` : ''
+        // `unsupported` is an internal state: say what it means, not the enum name.
+        const st = unreachable
+          ? " (not available to this Bot: it runs on a local CLI, which only receives DS Bot's own tools)"
+          : itemStatus
+            ? ` (${itemStatus.state}${itemStatus.error ? `: ${itemStatus.error}` : ''})`
+            : ''
+        // A catalog entry is just as unreachable as an attached one, so it carries the same reason.
+        const status = bot.capabilities?.includes(item.name) ? `; attached to you${st}`
+          : bot.packs?.includes(item.name) ? `; in your catalog${st}` : ''
         const builtin = item.builtin ? '; built in, catalog only' : ''
         return `- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${status}`
       })

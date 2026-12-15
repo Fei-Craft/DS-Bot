@@ -402,7 +402,9 @@ test('L2: system-prompt/assemble keeps only CLI-compatible sections for local CL
     { agent: { id: 'b3', session: { id: 'b3', requestHeader: () => ({ config: { provider: 'local-codex-cli', model: 'gpt-5.1-codex' } }) } } },
     async () => sampleAssembled,
   )
-  assert.deepEqual(localOut.sections.map(s => s.name), ['bot-team-rules', 'tool:list_bots', 'bot-identity', 'bot-memory', 'feature-packs'])
+  // `feature-packs` is not CLI-compatible any more: the pack catalog and use_pack are refused for
+  // a local CLI Bot, so keeping the section would advertise what the runtime rejects (#3895).
+  assert.deepEqual(localOut.sections.map(s => s.name), ['bot-team-rules', 'tool:list_bots', 'bot-identity', 'bot-memory'])
 
   // API model Bot (b2 -> deepseek/v4): keeps DSH built-in tool sections intact.
   const modelOut = await assembleHook(
@@ -410,6 +412,7 @@ test('L2: system-prompt/assemble keeps only CLI-compatible sections for local CL
     { agent: { id: 'b2', session: { id: 'b2', requestHeader: () => ({ config: { provider: 'deepseek', model: 'v4' } }) } } },
     async () => sampleAssembled,
   )
+  assert.ok(modelOut.sections.some(s => s.name === 'feature-packs'), 'a model route still gets the pack catalog')
   assert.deepEqual(modelOut, sampleAssembled)
 })
 

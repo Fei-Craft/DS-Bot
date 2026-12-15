@@ -576,6 +576,7 @@ export const FR = {
   "Scanned — confirm on the phone": "Scanné — confirmez sur le téléphone",
   "Code expired": "Code expiré",
   "Could not connect: {error}": "Connexion impossible : {error}",
+"Not available on a local CLI": "Non disponible sur une CLI locale",
   "Bot mode could not be set up here: {error}": "Impossible de configurer le mode Bot ici : {error}",
   "Connected as {account}": "Connecté en tant que {account}",
   "Connected": "Connecté",
