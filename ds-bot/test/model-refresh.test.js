@@ -182,7 +182,13 @@ test('the route identity pins provider, endpoint, protocol and declaration', () 
 function host({ user = {}, base = {}, discover, prefs = {}, providerSync = {}, revisionStart = 0, writableSettings = true, hasLoaded = true } = {}) {
   let revision = revisionStart
   let pi = { user: structuredClone(user), base: structuredClone(base) }
-  const piValue = () => ({ providers: { ...pi.base.providers, ...pi.user.providers } })
+  const piValue = () => {
+    const providers = { ...(pi.base.providers ?? {}) }
+    for (const [id, overlay] of Object.entries(pi.user.providers ?? {})) {
+      providers[id] = { ...(providers[id] ?? {}), ...overlay }
+    }
+    return { providers }
+  }
   const mutations = []
   const listeners = new Map()
   const state = { bots: {}, prefs: { ...prefs }, providerSync: structuredClone(providerSync) }
@@ -332,6 +338,19 @@ test('a manual save that lands mid-round wins over the in-flight discovery', asy
   // The round is dropped entirely: no background write over the user's save.
   assert.deepEqual(mutations, [])
   assert.deepEqual(pi.user.providers.magpie.models, [{ id: 'a', contextWindow: 100, custom: true }])
+})
+
+test('a user layer that only stores models still discovers with the effective profile route', async () => {
+  const seen = []
+  const { rt } = host({
+    base: { providers: { anthropic: { displayName: 'Anthropic', baseURL: 'https://gw.example.com', api: 'anthropic-messages' } } },
+    user: { providers: { anthropic: { models: [{ id: 'a' }] } } },
+    discover: async request => { seen.push(request); return [{ id: 'a' }] },
+  })
+  await rt.modelRefreshRound()
+  assert.equal(seen[0]?.provider, undefined)
+  assert.equal(seen[0]?.baseURL, 'https://gw.example.com')
+  assert.equal(seen[0]?.api, 'anthropic-messages')
 })
 
 test('a catalog route pointed at a custom endpoint is asked live, not from the bundled catalog', async () => {

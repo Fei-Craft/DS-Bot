@@ -99835,6 +99835,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
     const timer3 = setTimeout(() => setNotice(""), 1600);
     return () => clearTimeout(timer3);
   }, [notice]);
+  const detailRef = (0, import_react98.useRef)(null);
+  detailRef.current = detail;
   const adopt2 = (next, keepDraft2) => {
     const start = initialDraft(next, kind);
     const remembered = lruGet(drafts, memoryKey);
@@ -99850,8 +99852,12 @@ function ProviderEditor({ kind, id, actions, roster }) {
   };
   const merge = (next) => {
     setDetail(next);
-    if (!sameProvider(detail, next)) setStale(true);
+    if (!sameProvider(detailRef.current, next)) setStale(true);
   };
+  (0, import_react98.useEffect)(() => {
+    if (dirtyRef.current || !stale || detail === null) return;
+    adopt2(detail, false);
+  });
   const load = (keepDraft2 = true, background = false) => {
     const ticket = ++loads.current;
     const editMark = edits.current;

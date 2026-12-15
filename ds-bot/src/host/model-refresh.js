@@ -42,6 +42,13 @@ export function effectiveApi(entry, profile) {
 
 // What binds a sync record to one route: the answers discovery makes depend on all
 // of these, so a change of any of them invalidates the baseline.
+// The user layer is only the overlay. Fields the user did not set (baseURL, api)
+// stay on the effective profile; user keys win where both name them.
+export function effectiveRouteLayer(profile, user) {
+  if (profile == null && user == null) return undefined
+  return { ...(profile ?? {}), ...(user ?? {}) }
+}
+
 export function routeIdentity(entry, profile) {
   return JSON.stringify({
     provider: entry.provider,
@@ -316,7 +323,8 @@ export function install(rt) {
       const beforeProfile = profileOf(entry, before)
       const beforeUser = profileOf(entry, before, 'user')
       if (!refreshableRoute(entry, beforeProfile, beforeUser) || !materializedList(beforeUser)) return
-      const identity = routeIdentity(entry, beforeUser)
+      const beforeEffective = effectiveRouteLayer(beforeProfile, beforeUser)
+      const identity = routeIdentity(entry, beforeEffective)
       const revision = before.get('llm-pi-ai')?.revision
 
       const controller = new AbortController()
@@ -332,8 +340,8 @@ export function install(rt) {
         // must omit `provider` — naming it returns the bundled catalog instead of asking
         // the live endpoint — and its stored key resolves through the same references
         // the page's manual refresh uses (derived ref and native auth hints alike).
-        const baseURL = beforeUser?.baseURL ?? beforeProfile?.baseURL
-        const api = effectiveApi(entry, beforeUser ?? beforeProfile)
+        const baseURL = typeof beforeEffective?.baseURL === 'string' ? beforeEffective.baseURL : ''
+        const api = effectiveApi(entry, beforeEffective)
         let request
         if (entry.declared === true) {
           request = { provider, ...(baseURL ? { baseURL } : {}), api }
@@ -365,7 +373,7 @@ export function install(rt) {
       const profile = profileOf(entry, map)
       const user = profileOf(entry, map, 'user')
       if (!refreshableRoute(entry, profile, user) || !materializedList(user)) return
-      if (routeIdentity(entry, user) !== identity) return
+      if (routeIdentity(entry, effectiveRouteLayer(profile, user)) !== identity) return
       const userModelsOf = layer => (Array.isArray(layer?.models) ? layer.models : []).filter(model => model && typeof model.id === 'string')
       const beforeModels = userModelsOf(beforeUser)
       const userChanged = section.revision !== revision && !sameValue(userModelsOf(user), beforeModels)
@@ -414,7 +422,8 @@ export function install(rt) {
           // blind write of the stale result.
           const reread = sections(settingsNow)
           const rereadUser = profileOf(entry, reread, 'user')
-          if (routeIdentity(entry, rereadUser) !== identity) return
+          const rereadProfile = profileOf(entry, reread)
+          if (routeIdentity(entry, effectiveRouteLayer(rereadProfile, rereadUser)) !== identity) return
           if (!sameValue(userModelsOf(rereadUser), stored)) return
         }
       }

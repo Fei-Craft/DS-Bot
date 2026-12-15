@@ -568,6 +568,8 @@ function ProviderEditor({ kind, id, actions, roster }) {
     return () => clearTimeout(timer)
   }, [notice])
 
+  const detailRef = useRef(null)
+  detailRef.current = detail
   const adopt = (next, keepDraft) => {
     const start = initialDraft(next, kind)
     const remembered = lruGet(drafts, memoryKey)
@@ -582,8 +584,14 @@ function ProviderEditor({ kind, id, actions, roster }) {
   // the provider changed underneath it.
   const merge = (next) => {
     setDetail(next)
-    if (!sameProvider(detail, next)) setStale(true)
+    if (!sameProvider(detailRef.current, next)) setStale(true)
   }
+  // A draft edited back to its old base is no longer dirty, but base/draft still
+  // describe the pre-refresh provider. Take the latest detail instead of saving over it.
+  useEffect(() => {
+    if (dirtyRef.current || !stale || detail === null) return
+    adopt(detail, false)
+  })
   // Only the newest read lands; an older one that answers late is dropped. A read that
   // answers after the user began editing keeps their draft.
   const load = (keepDraft = true, background = false) => {
