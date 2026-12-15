@@ -1437,12 +1437,17 @@ test('workspace-search respects root and nested .gitignore, searches unexpanded 
   }
   const allFound = []
   let searchId = ''
-  for (let guard = 0; guard < 100; guard += 1) {
+  let searchDone = false
+  for (let guard = 0; guard < 2000; guard += 1) {
     const page = await rt.workspaceEndpoint('search', searchId ? { sessionId: 'b1', searchId, batchMs: 10 } : { sessionId: 'b1', query: 'item-', batchMs: 10 })
     allFound.push(...page.entries)
-    if (page.done) break
+    if (page.done) {
+      searchDone = true
+      break
+    }
     searchId = page.searchId
   }
+  assert.equal(searchDone, true, 'search must complete without hitting batch guard')
   assert.equal(allFound.length, 620, 'returns all 620 matching files with no artificial count cap')
 
   // AbortSignal cancellation marks incomplete + cancelled cleanly.

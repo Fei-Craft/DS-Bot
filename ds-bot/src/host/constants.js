@@ -44,6 +44,11 @@ export const SOURCE_KIND = 'bot'
 // for the first budget, then hard-cancels initialization after the second.
 export const DISPATCH_ACTIVATION_TIMEOUT_MS = 30_000
 export const DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS = 120_000
+export const DISPATCH_FLUSH_TIMEOUT_MS = 10_000
+// Best-effort capability check budget before message injection in delivery.js:
+// slow MCP handshakes continue in the background instead of stalling inbox injection.
+export const DELIVERY_CAPABILITY_TIMEOUT_MS = 3_000
+export const DELIVERY_SLOW_LOG_MS = 1_000
 export const VAULT_SHELL_TOOL = 'vault_shell'
 // The fixed reply that opens a fresh conversation part; it is never shown or sent on.
 export const HANDOFF_ACK = 'Noted. I have my handoff note and carry on from here.'
