@@ -1,12 +1,12 @@
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, StyleSheet, Text, View, SectionList, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated'
 import { orderConversations } from '../../../ds-bot/src/shared/conversation-order.js'
 import type { Agent, Bot, Room, TeamState } from '../connection.ts'
 import { useTeam } from '../team/context.tsx'
 import { roomHasPending } from '../nav/pending.ts'
 import { botMarkState, botPreviewKind, botRunning, hasUnreadBotReply } from '../team/mark-state.ts'
 import { isUnread, seenVersion, subscribeSeen } from '../team/seen.ts'
-import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated'
 import { getLang, t } from '../ui/i18n.ts'
 import { inkColor, radius, SPRING_SHAPE, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, BotMark, RoomAvatar } from '../ui/marks.tsx'
@@ -109,7 +109,7 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
       {error || sectionError ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 20, paddingBottom: 4 }]} accessibilityRole="alert">{error || sectionError}</Text> : null}
       <SectionList<TeamEntry, DrawerSection<TeamEntry>>
         sections={listSections}
-        keyExtractor={entry => drawerKey(entry)}
+        keyExtractor={drawerKey}
         stickySectionHeadersEnabled
         onViewableItemsChanged={onViewable}
         viewabilityConfig={viewability}
@@ -191,10 +191,14 @@ function SectionHeader({ group, team, bots, hostId, current, p, dark, onToggle }
   }, [collapsed, reduced, turn])
   const chevron = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }))
   const section = group.section
+  const summary = useMemo(
+    () => section !== null && collapsed ? summarizeSection(group.entries, team, bots, hostId, current) : null,
+    [section, collapsed, group.entries, team, bots, hostId, current],
+  )
   if (section === null) return null
-  const allBots = collapsed ? botsInSection(group.entries, bots) : []
-  const faces = collapsed ? sectionFaces(group.entries, allBots, team, hostId, current) : []
-  const status = collapsed ? sectionStatus(group.entries, team, hostId, current) : null
+  const faces = summary?.faces ?? []
+  const status = summary?.status ?? null
+  const botCount = summary?.botCount ?? 0
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: !collapsed }} aria-expanded={!collapsed}
       accessibilityLabel={`${section.name ?? ''}, ${group.entries.length}`}
@@ -216,7 +220,7 @@ function SectionHeader({ group, team, bots, hostId, current, p, dark, onToggle }
                   <BotMark bot={bot} dark={dark} size={18} />
                 </View>
               ))}
-              {allBots.length > 3 ? <Text style={[typeScale.caption, { color: p.ink3, fontWeight: '600', marginLeft: 3 }]}>+{allBots.length - 3}</Text> : null}
+              {botCount > 3 ? <Text style={[typeScale.caption, { color: p.ink3, fontWeight: '600', marginLeft: 3 }]}>+{botCount - 3}</Text> : null}
             </View>
           ) : null}
           {status === 'alert'
@@ -228,36 +232,52 @@ function SectionHeader({ group, team, bots, hostId, current, p, dark, onToggle }
   )
 }
 
-// The desktop's pileFaces rank: whoever waits for you first, then who is working.
-function sectionFaces(entries: TeamEntry[], allBots: Bot[], team: TeamState | null, hostId: string, current?: string): Bot[] {
-  return allBots.map(bot => {
-    const replied = hasUnreadBotReply(bot, isUnread(hostId, bot.id, bot.lastBotAt, current === bot.id))
-    const waiting = botMarkState(team, bot, { replied }) === 'alert' || bot.blocked != null
-    return { bot, rank: waiting ? 0 : botRunning(team, bot.id) ? 1 : 2 }
-  }).sort((a, b) => a.rank - b.rank).slice(0, 3).map(face => face.bot)
+type SectionStatus = 'alert' | 'working' | 'unread'
+
+interface SectionSummary {
+  botCount: number
+  faces: Bot[]
+  status: SectionStatus | null
 }
 
-// What a collapsed section shows at its right edge, alert > working > unread (the
-// desktop's SectionBlock statusKind, read from the same team state the rows use).
-function sectionStatus(entries: TeamEntry[], team: TeamState | null, hostId: string, current?: string): 'alert' | 'working' | 'unread' | null {
+// What a collapsed section shows: up to three unique Bots by the desktop's pileFaces
+// rank (whoever waits for you first, then who is working) and its aggregate state,
+// alert > working > unread. botMarkState is read once per Bot.
+function summarizeSection(entries: TeamEntry[], team: TeamState | null, bots: Bot[], hostId: string, current?: string): SectionSummary {
+  const allBots = botsInSection(entries, bots)
+  const states = new Map<string, string>()
+  const stateOf = (bot: Bot): string => {
+    let state = states.get(bot.id)
+    if (state === undefined) {
+      const replied = hasUnreadBotReply(bot, isUnread(hostId, bot.id, bot.lastBotAt, current === bot.id))
+      state = botMarkState(team, bot, { replied })
+      states.set(bot.id, state)
+    }
+    return state
+  }
+  let alert = false
   let working = false
   let unread = false
   for (const entry of entries) {
     if (entry.kind === 'bot') {
       const bot = entry.item
-      const replied = hasUnreadBotReply(bot, isUnread(hostId, bot.id, bot.lastBotAt, current === bot.id))
-      if (botMarkState(team, bot, { replied }) === 'alert' || bot.blocked != null) return 'alert'
+      if (stateOf(bot) === 'alert' || bot.blocked != null) alert = true
       if (botRunning(team, bot.id)) working = true
       if (isUnread(hostId, bot.id, bot.lastAt, current === bot.id)) unread = true
     } else if (entry.kind === 'room') {
-      if (roomHasPending(team, entry.item)) return 'alert'
+      if (roomHasPending(team, entry.item)) alert = true
       if ((team?.work?.rooms?.[entry.item.id] ?? []).length > 0) working = true
       if (isUnread(hostId, entry.item.id, entry.item.lastAt, current === entry.item.id)) unread = true
     } else if (team?.work?.agents?.[entry.item.id] !== undefined) {
       working = true
     }
   }
-  return working ? 'working' : unread ? 'unread' : null
+  const faces = allBots
+    .map(bot => ({ bot, rank: stateOf(bot) === 'alert' || bot.blocked != null ? 0 : botRunning(team, bot.id) ? 1 : 2 }))
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, 3)
+    .map(face => face.bot)
+  return { botCount: allBots.length, faces, status: alert ? 'alert' : working ? 'working' : unread ? 'unread' : null }
 }
 
 function BotRow({ bot, p, dark, mains, state, shown, preview, unread, selected, onPress }: {

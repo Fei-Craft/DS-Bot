@@ -33,7 +33,7 @@ const team: TeamState = {
 }
 
 function harness(initial: TeamState) {
-  let current = initial
+  const current = initial
   const calls: unknown[] = []
   const atoms: any[] = []
   let cursor = 0
@@ -117,8 +117,7 @@ function harness(initial: TeamState) {
     cursor = 0
     return exports.TeamList(props) as Node
   }
-  const setTeam = (next: TeamState) => { current = next }
-  return { render, calls, setTeam, reactNative }
+  return { render, calls, reactNative }
 }
 
 function nodes(node: unknown): Node[] {
