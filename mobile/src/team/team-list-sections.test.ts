@@ -67,6 +67,7 @@ function harness(initial: TeamState) {
     'react-native-reanimated': {
       default: { View: function AnimatedView() { return null } },
       useAnimatedStyle: (updater: () => unknown) => updater(),
+      useSharedValue: (value: unknown) => ({ value }),
       useReducedMotion: () => false,
       withSpring: (value: number) => value,
     },
@@ -144,6 +145,12 @@ test('TeamList splits entries into the sidebar sections and folds one through se
   // Collapsed section keeps its count but hands no rows to the list.
   assert.deepEqual(list.props.sections[2].data, [])
   assert.equal(list.props.sections[2].entries.length, 2)
+
+  // Native SectionList passes a section as the viewable item to keyExtractor for its header.
+  const keyExtractor = list.props.keyExtractor
+  assert.equal(keyExtractor(list.props.sections[1].data[0], 2), 'bot-a1')
+  assert.equal(keyExtractor(list.props.sections[1], 0), 'section-a')
+  assert.equal(keyExtractor(list.props.sections[0], 0), 'ungrouped')
 
   // Grouped rows are indented under a guide rail and their headers pin while scrolling.
   assert.equal(list.props.stickySectionHeadersEnabled, true)

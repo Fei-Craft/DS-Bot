@@ -6,7 +6,7 @@ import { useTeam } from '../team/context.tsx'
 import { roomHasPending } from '../nav/pending.ts'
 import { botMarkState, botPreviewKind, botRunning, hasUnreadBotReply } from '../team/mark-state.ts'
 import { isUnread, seenVersion, subscribeSeen } from '../team/seen.ts'
-import Animated, { useAnimatedStyle, useReducedMotion, withSpring } from 'react-native-reanimated'
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated'
 import { getLang, t } from '../ui/i18n.ts'
 import { inkColor, radius, SPRING_SHAPE, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, BotMark, RoomAvatar } from '../ui/marks.tsx'
@@ -109,7 +109,7 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
       {error || sectionError ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 20, paddingBottom: 4 }]} accessibilityRole="alert">{error || sectionError}</Text> : null}
       <SectionList<TeamEntry, DrawerSection<TeamEntry>>
         sections={listSections}
-        keyExtractor={entry => `${entry.kind}-${entry.item.id}`}
+        keyExtractor={entry => drawerKey(entry)}
         stickySectionHeadersEnabled
         onViewableItemsChanged={onViewable}
         viewabilityConfig={viewability}
@@ -164,6 +164,12 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
   )
 }
 
+// SectionList also hands a section itself to keyExtractor when a section header becomes
+// viewable (VirtualizedSectionList._convertViewable); that item carries `key`, not `item`.
+function drawerKey(item: TeamEntry | DrawerSection<TeamEntry>): string {
+  return 'item' in item ? `${item.kind}-${item.item.id}` : item.key
+}
+
 function entryMatches(entry: TeamEntry, needle: string): boolean {
   if (entry.kind === 'agent') return agentName(entry.item).toLowerCase().includes(needle)
   if ((entry.item.name ?? '').toLowerCase().includes(needle)) return true
@@ -179,9 +185,11 @@ function SectionHeader({ group, team, bots, hostId, current, p, dark, onToggle }
 }) {
   const reduced = useReducedMotion()
   const collapsed = group.collapsed
-  const chevron = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${reduced ? (collapsed ? 0 : 90) : withSpring(collapsed ? 0 : 90, SPRING_SHAPE)}deg` }],
-  }), [collapsed, reduced])
+  const turn = useSharedValue(collapsed ? 0 : 90)
+  useEffect(() => {
+    turn.value = reduced ? (collapsed ? 0 : 90) : withSpring(collapsed ? 0 : 90, SPRING_SHAPE)
+  }, [collapsed, reduced, turn])
+  const chevron = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }))
   const section = group.section
   if (section === null) return null
   const allBots = collapsed ? botsInSection(group.entries, bots) : []
