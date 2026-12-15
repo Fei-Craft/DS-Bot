@@ -1604,3 +1604,19 @@ test('a generic endpoint 404 does not claim the selected model is missing (#4038
   assert.match(textOf(row), /Route not found/)
   assert.doesNotMatch(textOf(row), /Fetch models/)
 })
+
+test('a non-listable provider explains a missing model without offering a remote fetch (#4038)', async () => {
+  const detail = catalogDetail()
+  const calls = await open('provider:bedrock', {
+    detail: { ...detail, id: 'bedrock', name: 'Bedrock', models: { ...detail.models, listable: false, hasCatalog: true } },
+    roster: teamRoster([]),
+    acts: { testProvider: async () => ({ ok: false, code: 'model_not_found' }) },
+  })
+  click('Test')
+  await settle()
+  const row = byClass('bt-pv-model-err')[0]
+  assert.match(textOf(row), /This model is unavailable or not found/)
+  assert.doesNotMatch(textOf(row), /Fetch models/)
+  assert.ok(button('Choose models'))
+  assert.equal(calls.discover.length, 0)
+})
