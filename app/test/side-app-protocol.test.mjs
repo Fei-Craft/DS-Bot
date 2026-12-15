@@ -1,0 +1,416 @@
+// The Side App window's protocol with the team window, and the coordinator that keeps
+// the panel's state there: only the panel's own actions may cross, every request carries
+// the number of the window it comes from so a late one is refused, only plain data
+// crosses, and a window that goes away leaves the panel to the team window again.
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import React from 'react'
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { installMiniDom } from './mini-dom.mjs'
+
+const repoDir = fileURLToPath(new URL('../..', import.meta.url))
+const { MAX_ACTION_ARGS, isPanelAction, isLocalPanelAction, panelActionNames, serializable, runPanelAction, remoteActions, receivePanel } = await import('../ui/src/side-app-protocol.js')
+const state = await import('../ui/src/side-app-window-state.js')
+const { sideAppSnapshot, SideAppCoordinator } = await import('../ui/src/side-app-coordinator.js')
+
+const flush = () => React.act(async () => {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve()
+  await new Promise(done => setTimeout(done, 0))
+})
+
+// --- the two lists follow the panel's own code -------------------------------------------
+
+// The actions the panel and its workspace views call: everything `browser-pane.js` and
+// `right-panel.js` import, minus the two modules they take pure helpers from.
+function panelActions() {
+  const roots = ['ds-bot/src/client/browser-pane.js', 'app/ui/src/right-panel.js', 'app/ui/src/side-app.js']
+  const helperOnly = /(?:^|\/)(cells|btw)\.js$/
+  const seen = new Set()
+  const queue = [...roots]
+  const names = new Set()
+  while (queue.length > 0) {
+    const file = queue.shift()
+    if (seen.has(file)) continue
+    seen.add(file)
+    const text = readFileSync(resolve(repoDir, file), 'utf8')
+    for (const match of text.matchAll(/\bactions\??\.([A-Za-z][A-Za-z0-9]{1,40})\b/g)) names.add(match[1])
+    for (const match of text.matchAll(/(?:from|import)\s*\(?\s*'(\.[^']+)'/g)) {
+      const spec = match[1]
+      if (/(^|\/)(dsh-primitives|settings-entry|settings-pages)\.js$/.test(spec)) continue
+      const next = resolve(dirname(resolve(repoDir, file)), spec)
+      if (!existsSync(next) || helperOnly.test(next.replaceAll('\\', '/'))) continue
+      if (!seen.has(next)) queue.push(next)
+    }
+  }
+  return names
+}
+
+test('every action the panel calls is forwarded or answered by the window itself', () => {
+  const called = panelActions()
+  const { forwarded, local } = panelActionNames()
+  assert.deepEqual(forwarded.filter(name => !called.has(name)), [], 'forwarded but nothing calls it')
+  assert.deepEqual(local.filter(name => !called.has(name)), [], 'listed as local but nothing calls it')
+  assert.deepEqual([...called].filter(name => !forwarded.includes(name) && !local.includes(name)), [], 'the panel calls it and neither list has it')
+  assert.deepEqual(forwarded.filter(name => local.includes(name)), [], 'a name cannot be in both lists')
+  assert.equal(isPanelAction('closePanel'), true)
+  assert.equal(isPanelAction('signInEntry'), false)
+  assert.equal(isLocalPanelAction('browserShow'), true)
+})
+
+// --- plain data ----------------------------------------------------------------------------
+
+test('only plain data crosses: functions and cycles are left out, shared values stay in both', () => {
+  const shared = { id: 'b1' }
+  const value = { keep: 1, run: () => {}, mark: Symbol('x'), when: new Date('2026-01-02T03:04:05.000Z'), shared, list: [1, () => {}, shared] }
+  value.self = value
+  const out = serializable(value)
+  assert.deepEqual(Object.keys(out).sort(), ['keep', 'list', 'shared', 'when'])
+  assert.equal(out.when, '2026-01-02T03:04:05.000Z')
+  assert.deepEqual(out.list, [1, { id: 'b1' }])
+  assert.notEqual(out.shared, shared, 'the bridge copies')
+  assert.equal(serializable(undefined), undefined)
+})
+
+// --- the team window runs what the page asks for ---------------------------------------------
+
+test('an action runs only for the window that is open now, and only when it may cross', () => {
+  const ran = []
+  const actions = { closePanel: () => { ran.push('closePanel'); return 'closed' }, secret: () => 'never' }
+  assert.equal(runPanelAction(actions, { generation: 3, name: 'closePanel', args: [] }, 3), 'closed')
+  assert.deepEqual(ran, ['closePanel'])
+  for (const request of [
+    { generation: 2, name: 'closePanel', args: [] }, // a window that is gone
+    { generation: 3, name: 'secret', args: [] }, // not the panel's
+    { generation: 3, name: 'missing', args: [] }, // the team window has no such action
+    { generation: 3, name: 'closePanel', args: 'x' },
+    { generation: 3, name: 'closePanel', args: new Array(MAX_ACTION_ARGS + 1).fill(0) },
+    undefined,
+  ]) {
+    assert.throws(() => runPanelAction(actions, request, 3))
+  }
+  assert.throws(() => runPanelAction(actions, { generation: 3, name: 'closePanel', args: [] }, null))
+  assert.deepEqual(ran, ['closePanel'], 'nothing else ran')
+})
+
+// --- the page's side of the bridge ------------------------------------------------------------
+
+function fakeBridge({ ready = { generation: 5 } } = {}) {
+  const listeners = new Set()
+  const placed = []
+  const acted = []
+  return {
+    acted,
+    placed,
+    emit: (generation, message) => { for (const listener of [...listeners]) listener(generation, message) },
+    ready: async () => ready,
+    onSnapshot: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    act: (name, args) => { acted.push([name, args]); return Promise.resolve('ok') },
+    placeView: (tabId, rect, visible) => { placed.push([tabId, rect, visible]); return Promise.resolve(true) },
+  }
+}
+
+test('the page takes snapshots once it knows its number, and drops another window\'s', async () => {
+  const bridge = fakeBridge()
+  let answer
+  bridge.ready = () => new Promise(done => { answer = done })
+  const seen = []
+  const taking = receivePanel(bridge, message => seen.push(message))
+  // A snapshot that arrives before the answer to ready() waits for it.
+  bridge.emit(5, { pane: { id: 'b1' } })
+  assert.deepEqual(seen, [], 'nothing is taken before the window answers')
+  answer({ generation: 5 })
+  const off = await taking
+  assert.deepEqual(seen, [{ pane: { id: 'b1' } }])
+  bridge.emit(4, { pane: { id: 'old' } })
+  bridge.emit(5, { pane: { id: 'b2' } })
+  assert.deepEqual(seen.map(message => message.pane.id), ['b1', 'b2'])
+  off()
+  bridge.emit(5, { pane: { id: 'b3' } })
+  assert.equal(seen.length, 2)
+
+  // A window the main process does not know stops listening and says so.
+  const stranger = fakeBridge({ ready: {} })
+  let snapped = 0
+  await assert.rejects(() => receivePanel(stranger, () => { snapped += 1 }), /Missing Side App window/)
+  stranger.emit(5, { pane: { id: 'b1' } })
+  assert.equal(snapped, 0)
+})
+
+test('the page\'s actions are the team window\'s by name, with its own for what cannot cross', async () => {
+  const bridge = fakeBridge()
+  const notices = []
+  const actions = remoteActions(bridge, ['closePanel', 'draftInsert', 'signInEntry', 'browserShow'], { files: true, terminal: false }, (text, tone) => notices.push([text, tone]))
+  // Only the panel's own actions exist; what the window answers itself is its own.
+  assert.deepEqual(Object.keys(actions).sort(), ['browserShow', 'canOpenFiles', 'canOpenTerminal', 'canSignIn', 'closeOverlay', 'closePanel', 'draftInsert', 'notice', 'reportError'])
+  assert.equal(actions.canOpenFiles(), true)
+  assert.equal(actions.canOpenTerminal(), false)
+  assert.equal(actions.canSignIn(), false)
+  assert.equal(actions.signInEntry, undefined)
+
+  assert.equal(await actions.draftInsert('s1', 'text'), 'ok')
+  assert.deepEqual(bridge.acted, [['draftInsert', ['s1', 'text']]])
+  // There is no conversation and no dialog here, so closing "the overlay" closes the panel.
+  await actions.closeOverlay()
+  assert.deepEqual(bridge.acted.at(-1), ['closePanel', []])
+
+  actions.notice('Copied', { tone: 'good' })
+  actions.reportError(new Error('nope'))
+  assert.deepEqual(notices, [['Copied', 'good'], ['nope', 'error']])
+})
+
+test('the Bot browser view is placed by the main process, and one tab is never drawn twice', async () => {
+  const bridge = fakeBridge()
+  const actions = remoteActions(bridge, [], { files: false, terminal: false }, () => {})
+  const box = { left: 0, top: 52, width: 400, height: 300 }
+  await actions.browserShow('T1', box)
+  assert.deepEqual(bridge.placed, [['T1', box, true]])
+  // A second tab takes the first one's place away.
+  await actions.browserShow('T2', box)
+  assert.deepEqual(bridge.placed.at(-2), ['T1', null, false])
+  assert.deepEqual(bridge.placed.at(-1), ['T2', box, true])
+  // The view without its box is hidden, and a view that is gone hides the one that was shown.
+  await actions.browserShow('T2', null)
+  assert.deepEqual(bridge.placed.at(-1), ['T2', null, false])
+  actions.browserShow(null)
+  assert.deepEqual(bridge.placed.at(-1), ['T2', null, false])
+})
+
+// --- the coordinator -------------------------------------------------------------------------
+
+const botRoster = { byId: { b1: { id: 'b1', sessionId: 's1', parts: ['s1'] } }, roomsById: {}, prefs: { sideAppLayout: 'window' }, browser: true }
+
+function team({ ui = {}, roster = botRoster } = {}) {
+  const state = {
+    ui: { details: 'b1', view: 'details', rightPanel: { tab: 'files', tabs: ['files'] }, fileTabs: { b1: [{ key: 'reader\0tag\0a.md', app: 'reader' }] }, ...ui },
+    roster,
+    sessions: { ids: ['s1', 's2', 's9'], byId: { s1: { id: 's1' }, s2: { id: 's2' }, s9: { id: 's9' } } },
+    status: new Map([['s1', { running: true }]]),
+    activity: {}, work: {}, computer: {}, tabs: {}, pages: {}, holds: {},
+    shown: 's1', surface: 'bot', registryVersion: 7,
+  }
+  const feed = {
+    listeners: new Set(),
+    on(listener) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } },
+    emit(event, data) { for (const listener of [...this.listeners]) listener(event, data) },
+  }
+  const ran = []
+  const actions = {
+    ran,
+    closePanel: () => { ran.push(['closePanel']); return 'closed' },
+    canOpenFiles: () => true,
+    canOpenTerminal: () => false,
+  }
+  return {
+    state,
+    feed,
+    chat: feed,
+    actions,
+    now: () => ({
+      pane: { id: 'b1', view: state.ui.view },
+      roster: state.roster,
+      sessions: state.sessions,
+      status: state.status,
+      activity: state.activity,
+      work: state.work,
+      computer: state.computer,
+      tabs: state.tabs,
+      pages: state.pages,
+      holds: state.holds,
+      ui: state.ui,
+      shown: state.shown,
+      surface: state.surface,
+      registryVersion: state.registryVersion,
+      actions,
+      language: 'zh-CN',
+    }),
+    hooks: {
+      // Each hook reads the state as it stands, so a test can change it between renders.
+      useUi: () => state.ui,
+      useRoster: () => state.roster,
+      useSessions: () => state.sessions,
+      useSessionStatus: () => state.status,
+      useActivity: () => state.activity,
+      useWork: () => state.work,
+      useComputer: () => state.computer,
+      useBrowserTabs: () => state.tabs,
+      useBrowserPages: () => state.pages,
+      useBrowserHolds: () => state.holds,
+      useShown: () => state.shown,
+      useSurface: () => state.surface,
+      useRegistry: () => state.registryVersion,
+    },
+  }
+}
+
+test('a snapshot carries the panel, its subject\'s sessions, and the workspace beside it', () => {
+  installMiniDom()
+  const now = team()
+  const snapshot = sideAppSnapshot(now.now())
+  assert.deepEqual(snapshot.pane, { id: 'b1', view: 'details' })
+  assert.equal(snapshot.tab, 'files')
+  assert.equal(snapshot.sessionId, 's1')
+  assert.equal(snapshot.language, 'zh-CN')
+  assert.equal(snapshot.registryVersion, 7)
+  assert.deepEqual(snapshot.capabilities, { files: true, terminal: false })
+  // The panel's part and the parts beside it, never the rest of the team.
+  assert.deepEqual(snapshot.sources.sessions.ids, ['s1'])
+  assert.deepEqual(snapshot.sources.status, [['s1', { running: true }]])
+  assert.equal(snapshot.fileTabs.length, 1)
+  assert.equal(snapshot.browserId, null, 'a Bot chat has its own browser')
+  assert.ok(snapshot.names.includes('closePanel'))
+})
+
+test('a Classic session keeps the browser strip the team window gives it', () => {
+  installMiniDom()
+  const now = team({ ui: { details: 'classic', view: 'workspace' }, roster: { byId: {}, roomsById: {}, prefs: {}, browser: true } })
+  now.state.surface = 'agent'
+  const snapshot = sideAppSnapshot(now.now())
+  assert.equal(snapshot.browserId, 'classic')
+  assert.deepEqual(snapshot.sources.sessions.ids, [])
+})
+
+function fakeMainBridge() {
+  const ready = new Set()
+  const action = new Set()
+  const closed = new Set()
+  const sent = []
+  const opened = []
+  const answers = []
+  return {
+    sent,
+    opened,
+    answers,
+    open: () => { opened.push(true); return Promise.resolve(1) },
+    send: (message) => { sent.push(message); return true },
+    onReady: (fn) => { ready.add(fn); return () => ready.delete(fn) },
+    onAction: (fn) => { action.add(fn); return () => action.delete(fn) },
+    onClosed: (fn) => { closed.add(fn); return () => closed.delete(fn) },
+    answer: (id, result) => { answers.push([id, result]); return Promise.resolve(true) },
+    close: () => { for (const fn of [...closed]) fn({ reason: 'closed', generation: 1 }) },
+    // What the main process tells the team window; each one changes state, so each is
+    // delivered inside its own act.
+    ready: (generation) => { for (const fn of [...ready]) fn({ generation }) },
+    act: (request) => { for (const fn of [...action]) fn(request) },
+  }
+}
+
+function mount() {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  return {
+    async render(props) {
+      await React.act(async () => { root.render(h(SideAppCoordinator, props)) })
+      await flush()
+    },
+    async tell(run) {
+      await React.act(async () => { run() })
+      await flush()
+    },
+    async unmount() {
+      await React.act(async () => { root.unmount() })
+      await flush()
+    },
+  }
+}
+
+test('the panel moves to its own window in window mode, and the team window says so', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.opened.length, 1, 'the window opens for a panel whose layout asks for it')
+    assert.equal(state.sideAppWindowOpen(), true, 'so the team window draws no second panel')
+
+    await view.tell(() => main.ready(1))
+    assert.ok(main.sent.length > 0, 'the page gets what it missed while it loaded')
+    assert.equal(main.sent.at(-1).generation, 1)
+    assert.equal(main.sent.at(-1).payload.pane.id, 'b1')
+
+    // What the panel does in its own window runs the team window's action, and the page
+    // gets its answer back.
+    await view.tell(() => main.act({ id: 7, generation: 1, name: 'closePanel', args: [] }))
+    assert.deepEqual(now.actions.ran, [['closePanel']])
+    assert.deepEqual(main.answers, [[7, { ok: true, value: 'closed' }]])
+
+    // A request from a window that is gone is refused, and the page is told why.
+    await view.tell(() => main.act({ id: 8, generation: 0, name: 'closePanel', args: [] }))
+    assert.deepEqual(now.actions.ran, [['closePanel']], 'nothing else ran')
+    assert.equal(main.answers.at(-1)[0], 8)
+    assert.equal(main.answers.at(-1)[1].ok, false)
+
+    await view.unmount()
+    assert.equal(state.sideAppWindowOpen(), false)
+  } finally {
+    delete globalThis.dsBotApp
+  }
+})
+
+test('a window that closes leaves the panel to the team window, and no second one opens for it', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    await view.tell(() => main.ready(1))
+    assert.equal(state.sideAppWindowOpen(), true)
+
+    // The user closed that window.
+    await view.tell(() => main.close())
+    assert.equal(state.sideAppWindowOpen(), false, 'the team window draws the panel again')
+    assert.equal(main.opened.length, 1, 'and does not open another one for the same panel')
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('without the desktop bridge the panel stays where the team window draws it', async () => {
+  delete globalThis.dsBotApp
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(state.sideAppWindowOpen(), false)
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('terminal output crosses only while the workspace holds a terminal tab', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    await view.tell(() => main.ready(1))
+    const before = main.sent.length
+    now.feed.emit('hello', { resumed: true })
+    now.feed.emit('workspace-changed', { root: '/w' })
+    now.feed.emit('terminal', { id: 't1', chunk: 'x' })
+    now.feed.emit('message', { text: 'not for the workspace' })
+    assert.deepEqual(main.sent.slice(before).map(message => message.payload.event), ['hello', 'workspace-changed'], 'no terminal tab is open')
+
+    // With the terminal tab open its output follows.
+    now.state.ui = { ...now.state.ui, rightPanel: { tab: 'terminal', tabs: ['files', 'terminal'] } }
+    await view.render({ team: now, actions: now.actions })
+    const mark = main.sent.length
+    now.feed.emit('terminal', { id: 't1', chunk: 'x' })
+    now.feed.emit('terminal-exit', { id: 't1', code: 0, end: 3 })
+    now.feed.emit('message', { text: 'still not for the workspace' })
+    assert.deepEqual(main.sent.slice(mark).map(message => message.payload.event), ['terminal', 'terminal-exit'])
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})

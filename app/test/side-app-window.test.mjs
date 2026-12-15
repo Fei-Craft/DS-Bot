@@ -103,7 +103,31 @@ test('the window stays on its own page and opens no second window', (t) => {
   at('https://example.com/')
   at('file:///C:/Windows/system32')
   assert.equal(prevented.length, 4)
-  assert.deepEqual(win.webContents.openHandler(), { action: 'deny' })
+  assert.deepEqual(win.webContents.openHandler({ url: `${ORIGIN}/${SIDE_APP_PAGE}` }), { action: 'deny' })
+})
+
+test('a link the page opens goes to the system browser, and only an http(s) one', (t) => {
+  const outside = []
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-side-app-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const windows = []
+  const manager = createSideAppWindow({
+    BrowserWindow: class { constructor(options) { const win = fakeWindow(options); windows.push(win); return win } },
+    screen: { getAllDisplays: () => [PRIMARY], getPrimaryDisplay: () => PRIMARY },
+    boundsFile: join(dir, 'side-app-window-bounds.json'),
+    getOrigin: () => ORIGIN,
+    preloadPath: '/app/src/side-app-preload.cjs',
+    openExternal: url => outside.push(url),
+  })
+  const { window: win } = manager.open()
+  assert.deepEqual(win.webContents.openHandler({ url: 'https://example.com/docs' }), { action: 'deny' })
+  assert.deepEqual(win.webContents.openHandler({ url: 'http://example.com/' }), { action: 'deny' })
+  assert.deepEqual(outside, ['https://example.com/docs', 'http://example.com/'])
+  // Anything else the page tries to open is refused without reaching the system.
+  for (const url of ['file:///C:/Windows/system32', 'javascript:alert(1)', 'about:blank', '', undefined]) {
+    assert.deepEqual(win.webContents.openHandler({ url }), { action: 'deny' })
+  }
+  assert.equal(outside.length, 2)
 })
 
 test('the window follows the main window into the tray and back out', (t) => {

@@ -1239,7 +1239,7 @@ function handleIpc() {
     return { open: sideApp?.isOpen() === true, generation: sideApp?.generation() ?? 0 }
   })
   ipcMain.on(IPC.sideAppSnapshot, (event, snapshot) => {
-    if (fromWindow(event)) sideApp?.send(IPC.sideAppSnapshot, snapshot)
+    if (fromWindow(event) && sideApp && snapshot?.generation === sideApp.generation()) sideApp.send(IPC.sideAppSnapshot, snapshot.payload)
   })
   ipcMain.handle(IPC.sideAppReady, (event) => {
     assertSideWindow(event)
@@ -3003,7 +3003,7 @@ function fromWindow(event) {
 function assertSideWindow(event) {
   const contents = sideApp?.owns(event.sender) === true ? event.sender : undefined
   if (contents === undefined || event.senderFrame !== contents.mainFrame
-    || !event.senderFrame.url.startsWith(`${origin}/${SIDE_APP_PAGE}`)) {
+    || event.senderFrame.url.split(/[?#]/u)[0] !== `${origin}/${SIDE_APP_PAGE}`) {
     throw new Error('DS Bot: rejected IPC from an unknown Side App page')
   }
 }
@@ -3023,16 +3023,17 @@ function sideAppWindow() {
       sideAppActions.clear()
       // The tabs it held are the team window's again; it shows them when its panel is next laid out.
       botViews?.recall('side')
-      deliverToMain(IPC.sideAppClosed, { reason })
+      deliverToMain(IPC.sideAppClosed, { reason, generation: sideApp.generation() })
     },
     onAway: (away) => { botViews?.setWindowHidden(away, 'side') },
+    openExternal: openOutside,
   })
   botViews?.setSideWindow(() => sideApp.window())
   return sideApp
 }
 
 // One action from the Side App page runs in the team window, which owns the team.
-function forwardSideAppAction({ name, args }) {
+function forwardSideAppAction({ generation, name, args }) {
   const contents = mainWindow?.webContents
   if (contents === undefined) return Promise.reject(new Error('DS Bot: the team window is gone'))
   const id = ++sideAppActionId
@@ -3043,7 +3044,7 @@ function forwardSideAppAction({ name, args }) {
     }, 30_000)
     timer.unref?.()
     sideAppActions.set(id, { resolve, reject, timer })
-    if (!sendToMainFrame(contents, IPC.sideAppAction, { id, name, args })) {
+    if (!sendToMainFrame(contents, IPC.sideAppAction, { id, generation, name, args })) {
       clearTimeout(timer)
       sideAppActions.delete(id)
       reject(new Error('DS Bot: the team window is not answering'))

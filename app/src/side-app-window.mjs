@@ -21,9 +21,10 @@ export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
  *   title?: string,
  *   onClosed?: (reason: 'closed' | 'crash') => void,
  *   onAway?: (away: boolean) => void,
+ *   openExternal?: (url: string) => void,
  * }} deps
  */
-export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onClosed, onAway }) {
+export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onClosed, onAway, openExternal }) {
   let win = null
   let bounds = null
   // Every window gets a number, so a late message from one that is gone can be refused.
@@ -96,9 +97,14 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     win = created
     const contents = created.webContents
     // The window shows one page of the app's own origin and nothing else: no other top
-    // level page, no second window from the page.
+    // level page, no second window from the page. A link the page opens goes to the
+    // system browser, as in the team window.
     contents.on('will-navigate', (event, next) => { if (!pageOnly(next)) event.preventDefault() })
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.setWindowOpenHandler((details) => {
+      const url = typeof details?.url === 'string' ? details.url : ''
+      if (/^https?:\/\//iu.test(url)) openExternal?.(url)
+      return { action: 'deny' }
+    })
     contents.on('render-process-gone', () => {
       const gone = win
       win = null

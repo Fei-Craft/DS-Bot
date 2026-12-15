@@ -1,0 +1,184 @@
+// The team window's half of the Side App window. It decides when the panel moves
+// into its own window, pushes what that window shows, and runs the actions its page
+// hands back. The window never holds team state of its own: without the desktop
+// bridge the panel stays where the team window draws it.
+import { useEffect, useRef, useState } from 'react'
+import { sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
+import { runPanelAction, serializable } from './side-app-protocol.js'
+import { setSideAppWindowOpen, sideAppWindowOpen } from './side-app-window-state.js'
+
+// Snapshots are coalesced, so a busy turn sends one at most this often.
+const SEND_MS = 60
+// What the workspace panes listen for on the chat feed (right-panel.js,
+// workspace-terminal.js).
+const FEED_EVENTS = new Set(['hello', 'workspace-changed', 'lost', 'disconnect', 'error', 'reconnecting', 'terminal', 'terminal-exit'])
+// The terminal's own output only crosses while the workspace holds a terminal tab.
+const TERMINAL_EVENTS = new Set(['terminal', 'terminal-exit'])
+// The browser strip of a Classic session, which has no Bot of its own (app.js).
+const CLASSIC_BROWSER_OWNER = 'classic'
+
+const terminalOpen = panel => panel?.tab === 'terminal' || (Array.isArray(panel?.tabs) && panel.tabs.includes('terminal'))
+
+// The sessions the panel reads for one subject: the part it shows and the parts beside
+// it (details-drawer.js). The rest of the team's sessions stay in this window.
+function sessionsOf(sessions, pane, subject) {
+  const wanted = new Set([pane.id])
+  for (const id of [subject?.id, subject?.sessionId, ...(subject?.parts ?? [])]) {
+    if (typeof id === 'string' && id !== '') wanted.add(id)
+  }
+  const byId = {}
+  for (const id of wanted) {
+    if (sessions.byId?.[id] !== undefined) byId[id] = sessions.byId[id]
+  }
+  return { ids: Object.keys(byId), byId, projectionsBySession: sessions.projectionsBySession }
+}
+
+/**
+ * What the Side App window shows: the panel, the subject's data, and the workspace
+ * panel beside it, as plain data.
+ */
+export function sideAppSnapshot(now) {
+  const { pane, roster, sessions, status, activity, work, computer, tabs, pages, holds, ui, shown, surface, registryVersion, actions, language } = now
+  const subject = roster.byId?.[pane.id] ?? roster.roomsById?.[pane.id]
+  return {
+    pane: serializable(pane),
+    roster: serializable(roster),
+    sources: serializable({
+      sessions: sessionsOf(sessions, pane, subject),
+      status: typeof status?.entries === 'function' ? [...status.entries()] : [],
+      activity, work, computer, tabs, pages, holds,
+    }),
+    panel: serializable(ui.rightPanel ?? null),
+    tab: ui.rightPanel?.tab ?? null,
+    sessionId: shown ?? null,
+    fileTabs: serializable(ui.fileTabs?.[subject?.id ?? pane.id] ?? []),
+    browserId: surface === 'agent' && roster.browser !== false ? CLASSIC_BROWSER_OWNER : null,
+    registryVersion,
+    language,
+    capabilities: { files: actions.canOpenFiles?.() === true, terminal: actions.canOpenTerminal?.() === true },
+    names: Object.keys(actions),
+  }
+}
+
+export function SideAppCoordinator({ team, actions }) {
+  const bridge = globalThis.dsBotApp?.sideApp
+  const { hooks } = team
+  const ui = hooks.useUi(value => value)
+  const roster = hooks.useRoster(value => value)
+  const sessions = hooks.useSessions(value => value)
+  const status = hooks.useSessionStatus(value => value)
+  const activity = hooks.useActivity(value => value)
+  const work = hooks.useWork(value => value)
+  const computer = hooks.useComputer(value => value)
+  const tabs = hooks.useBrowserTabs(value => value)
+  const pages = hooks.useBrowserPages(value => value)
+  const holds = hooks.useBrowserHolds(value => value)
+  const shown = hooks.useShown(value => value)
+  const surface = hooks.useSurface(value => value.mode)
+  const registryVersion = hooks.useRegistry(value => value)
+  const [open, setOpen] = useState(false)
+  // A window the user closed stays closed for this panel; closing the panel forgets it.
+  const [dismissed, setDismissed] = useState(null)
+  const pane = ui.details
+    ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab }
+    : null
+  const subject = pane ? (roster.byId?.[pane.id] ?? roster.roomsById?.[pane.id]) : undefined
+  const mode = sideAppModeOf(roster.prefs, subject)
+  const wants = Boolean(bridge) && pane !== null && mode === 'window' && dismissed !== pane.id
+
+  const latest = useRef({})
+  latest.current = {
+    pane, roster, sessions, status, activity, work, computer, tabs, pages, holds, ui, shown, surface,
+    registryVersion, actions, language: document.documentElement.lang || 'en',
+  }
+  const generation = useRef(null)
+  const epoch = useRef(0)
+  const paneId = useRef(null)
+  paneId.current = pane?.id ?? null
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const actionsRef = useRef(actions)
+  actionsRef.current = actions
+  const timer = useRef(0)
+
+  const send = () => {
+    const now = latest.current
+    if (!bridge || generation.current === null || !now.pane) return
+    bridge.send({ generation: generation.current, payload: sideAppSnapshot(now) })
+  }
+
+  useEffect(() => {
+    if (!bridge) return undefined
+    const offReady = bridge.onReady?.((message = {}) => {
+      if (!Number.isSafeInteger(message.generation)) return
+      generation.current = message.generation
+      setOpen(true)
+      setSideAppWindowOpen(true)
+      // The page is listening now; whatever it missed while it loaded goes out at once.
+      send()
+    })
+    const offAction = bridge.onAction?.((request = {}) => {
+      Promise.resolve()
+        .then(() => runPanelAction(actionsRef.current, request, generation.current))
+        .then(
+          value => bridge.answer(request.id, { ok: true, value: serializable(value) }),
+          error => bridge.answer(request.id, { ok: false, error: error?.message ?? String(error) }),
+        )
+        .catch(() => { /* the team window is gone; its main process settles the request */ })
+    })
+    const offClosed = bridge.onClosed?.(() => {
+      // A window that went away, however it went, leaves the panel to this window.
+      epoch.current += 1
+      generation.current = null
+      setOpen(false)
+      setSideAppWindowOpen(false)
+      if (modeRef.current === 'window') setDismissed(paneId.current)
+    })
+    return () => { offReady?.(); offAction?.(); offClosed?.() }
+  }, [bridge])
+
+  useEffect(() => {
+    if (!bridge) return
+    if (mode !== 'window' || pane === null) setDismissed(null)
+    if (!wants) {
+      if (sideAppWindowOpen()) {
+        setSideAppWindowOpen(false)
+        generation.current = null
+        setOpen(false)
+        bridge.close()
+      }
+      return
+    }
+    if (sideAppWindowOpen()) return
+    const attempt = ++epoch.current
+    void Promise.resolve(bridge.open()).then((answer) => {
+      if (epoch.current !== attempt || !Number.isSafeInteger(answer) || generation.current !== null) return
+      generation.current = answer
+      setOpen(true)
+      setSideAppWindowOpen(true)
+    }).catch(() => {})
+  }, [bridge, wants, mode, pane?.id])
+
+  useEffect(() => {
+    if (!bridge || !open || !pane || timer.current) return
+    timer.current = setTimeout(() => { timer.current = 0; send() }, SEND_MS)
+  })
+  useEffect(() => { if (bridge && open) send() }, [open])
+  useEffect(() => () => {
+    clearTimeout(timer.current)
+    timer.current = 0
+    setSideAppWindowOpen(false)
+  }, [])
+
+  useEffect(() => {
+    const feed = team.chat
+    if (!bridge || typeof feed?.on !== 'function') return undefined
+    return feed.on((event, data) => {
+      if (!FEED_EVENTS.has(event) || generation.current === null) return
+      if (TERMINAL_EVENTS.has(event) && !terminalOpen(latest.current.ui?.rightPanel)) return
+      bridge.send({ generation: generation.current, payload: { event, data: serializable(data) } })
+    })
+  }, [bridge, team.chat])
+
+  return null
+}
