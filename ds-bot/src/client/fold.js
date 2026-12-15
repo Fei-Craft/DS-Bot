@@ -2,7 +2,7 @@ import { createElement as h, useMemo, useState } from 'react'
 import { t } from './i18n.js'
 import { sliceMentionRefs } from '../shared/mentions.js'
 import { visibleCharCount } from '../shared/text-count.js'
-import { isDeepViewFenceLanguage, isDeepViewHtmlFenceLanguage } from '../deep-view/fence-languages.js'
+import { DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES } from '../deep-view/fence-languages.js'
 
 // A message past FOLD_AT shows folded: its first lines, then "Show all". A Bot's reply in
 // its own chat is what the user reads, so it folds only past FOLD_HUGE, where rendering
@@ -13,13 +13,17 @@ const ALWAYS = { chars: -1, lines: 0 }
 const PREVIEW_LINES = 10
 const PREVIEW_CHARS = 600
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
-// A fence opener and the first info-string token, which is the language.
-const FENCE_OPEN_INFO = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)/
-// The fences the chat renders as a card (Deep View) rather than as code: `dsh-ui` and the
-// languages the Deep View renderer accepts, so a finished card is never folded into one.
-const CARD_FENCE = language => language === 'dsh-ui'
-  || isDeepViewHtmlFenceLanguage(language)
-  || isDeepViewFenceLanguage(language)
+// CommonMark 4.5: a backtick fence's info string may not contain a backtick, so a line
+// such as ```inline``` or ```deepui-html`extra is inline code, never an opener. A tilde
+// fence splits its language at whitespace, so `~` stays part of the word.
+const BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[\t ]*([^\s`]*)(?:\s[^`]*)?$/
+const TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[\t ]*(\S*)/
+// The fences both chat renderers actually register as cards (`dsh-ui` here, the Deep View
+// lists shared with app/ui and the client), so a look-alike language never inherits the
+// exemption: an unregistered variant above the threshold folds like any other code.
+const CARD_FENCE_LANGUAGES = new Set(['dsh-ui', ...DEEP_VIEW_FENCE_LANGUAGES, ...DEEP_VIEW_HTML_FENCE_LANGUAGES])
+// A fast path over the same set, so no registered language can be skipped before parsing.
+const CARD_FENCE_HINT = new RegExp([...CARD_FENCE_LANGUAGES].join('|'), 'i')
 // A closing fence is bare: a marker line carrying an info string (` ```js `) inside
 // an open block is content, never a close.
 const CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/
@@ -33,7 +37,7 @@ const closes = (line, open) => {
 // rendered card into a truncated JSON block in group chats. Unclosed/streaming/truncated
 // blocks still fold normally.
 function hasCompleteUiFence(text) {
-  if (typeof text !== 'string' || !/dsh-ui|deep[-_\s]*(?:ui|view)/i.test(text)) return false
+  if (typeof text !== 'string' || !CARD_FENCE_HINT.test(text)) return false
   // CRLF messages fold the same as LF ones.
   const lines = text.split(/\r?\n/)
   let open = null
@@ -41,10 +45,10 @@ function hasCompleteUiFence(text) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
     if (open === null) {
-      const opened = FENCE_OPEN_INFO.exec(line)
+      const opened = BACKTICK_FENCE_OPEN.exec(line) ?? TILDE_FENCE_OPEN.exec(line)
       if (opened) {
         open = opened[1]
-        isUi = CARD_FENCE((opened[2] ?? '').toLowerCase())
+        isUi = CARD_FENCE_LANGUAGES.has((opened[2] ?? '').toLowerCase())
       }
     } else if (closes(line, open)) {
       // A card fence nested in an outer code fence is content, not a card.

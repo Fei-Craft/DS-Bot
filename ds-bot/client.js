@@ -76324,25 +76324,27 @@ var ALWAYS = { chars: -1, lines: 0 };
 var PREVIEW_LINES = 10;
 var PREVIEW_CHARS = 600;
 var FENCE = /^ {0,3}(`{3,}|~{3,})/;
-var FENCE_OPEN_INFO = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)/;
-var CARD_FENCE = (language2) => language2 === "dsh-ui" || isDeepViewHtmlFenceLanguage(language2) || isDeepViewFenceLanguage(language2);
+var BACKTICK_FENCE_OPEN = /^ {0,3}(`{3,})[\t ]*([^\s`]*)(?:\s[^`]*)?$/;
+var TILDE_FENCE_OPEN = /^ {0,3}(~{3,})[\t ]*(\S*)/;
+var CARD_FENCE_LANGUAGES = /* @__PURE__ */ new Set(["dsh-ui", ...DEEP_VIEW_FENCE_LANGUAGES, ...DEEP_VIEW_HTML_FENCE_LANGUAGES]);
+var CARD_FENCE_HINT = new RegExp([...CARD_FENCE_LANGUAGES].join("|"), "i");
 var CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
 var closes = (line, open) => {
   const marker = CLOSE.exec(line)?.[1];
   return marker !== void 0 && marker[0] === open[0] && marker.length >= open.length;
 };
 function hasCompleteUiFence(text) {
-  if (typeof text !== "string" || !/dsh-ui|deep[-_\s]*(?:ui|view)/i.test(text)) return false;
+  if (typeof text !== "string" || !CARD_FENCE_HINT.test(text)) return false;
   const lines = text.split(/\r?\n/);
   let open = null;
   let isUi = false;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (open === null) {
-      const opened = FENCE_OPEN_INFO.exec(line);
+      const opened = BACKTICK_FENCE_OPEN.exec(line) ?? TILDE_FENCE_OPEN.exec(line);
       if (opened) {
         open = opened[1];
-        isUi = CARD_FENCE((opened[2] ?? "").toLowerCase());
+        isUi = CARD_FENCE_LANGUAGES.has((opened[2] ?? "").toLowerCase());
       }
     } else if (closes(line, open)) {
       if (isUi) return true;

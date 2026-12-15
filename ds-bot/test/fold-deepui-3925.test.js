@@ -160,3 +160,46 @@ test('#3925 look-alike fences, nesting and other fold paths still fold', () => {
   fresh()
   assert.equal(render(card('dsh-ui', body()), { limit: FOLD_AT, markdown: true }).folded, undefined)
 })
+
+// ---------------------------------------------------------------------------
+// CommonMark 4.5 fence openers and the exact set of registered card languages.
+// ---------------------------------------------------------------------------
+
+test('#3925 a backtick fence whose info string holds a backtick is inline code', () => {
+  const big = lines(30)
+
+  // ````inline``` at the start of a line is inline code; the card after it still renders.
+  fresh()
+  const afterInline = `\`\`\`inline\`\`\`\n${card('deepui-html', big)}`
+  assert.equal(render(afterInline, { limit: FOLD_AT, markdown: true }).folded, undefined, 'the real card after inline code is exempt')
+
+  // ````deepui-html``` is inline code too, so the plain block after it is not exempt.
+  fresh()
+  const afterCardTag = `\`\`\`deepui-html\`\`\`\n\`\`\`js\n${big}\n\`\`\``
+  assert.equal(render(afterCardTag, { limit: FOLD_AT, markdown: true }).folded, true, 'an inline card tag does not open a card fence')
+
+  // An info string with a backtick right after the language is not an opener either.
+  fresh()
+  const glued = `\`\`\`deepui-html\`extra\n${big}\n\`\`\``
+  assert.equal(render(glued, { limit: FOLD_AT, markdown: true }).folded, true)
+})
+
+test('#3925 a tilde fence splits its language at whitespace only', () => {
+  const big = lines(30)
+  fresh()
+  const glued = `~~~deepui-html~foo\n${big}\n~~~`
+  assert.equal(render(glued, { limit: FOLD_AT, markdown: true }).folded, true, 'the language is `deepui-html~foo`, not a card')
+
+  fresh()
+  const attributed = `~~~deepui-html title\n${big}\n~~~`
+  assert.equal(render(attributed, { limit: FOLD_AT, markdown: true }).folded, undefined, 'the first word is the language')
+})
+
+test('#3925 only the registered card languages skip the fold', () => {
+  for (const language of ['deepview-lang', 'deep-view-lang', 'deep-ui-lang', 'deepui_lang', 'deep--ui']) {
+    fresh()
+    const result = render(card(language, lines(30)), { limit: FOLD_AT, markdown: true })
+    assert.equal(result.folded, true, `${language} is not registered, so it folds`)
+    assert.ok(result.control)
+  }
+})
