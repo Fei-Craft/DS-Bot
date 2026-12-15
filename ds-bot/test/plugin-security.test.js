@@ -4061,9 +4061,14 @@ test('official first-party DSH profile bundle re-enables on failed-update rollba
       return { result: { application: 'applied', target: name, version } }
     },
   }
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-official-update-profile-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
   const { rt, call, stop } = startRuntime({
     config: { ownWindow: true },
-    services: { pluginManager: fakePm },
+    services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
   })
   t.after(stop)
   await rt.load()
@@ -4655,7 +4660,13 @@ test('managed non-native bundle recovers cleanly after kill-list lift without ab
   assert.equal(bundleB.enabled, false, 'subsequent bundle B must still be reconciled in the same pass')
 })
 
-test('fallback or pnpm-configured untrusted registry revokes official host-trusted exemption even without explicit registry param', async (t) => {
+test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry revokes official host-trusted exemption', async (t) => {
+  const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-scoped-reg-profile-'))
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  const modulesYamlPath = join(profileDir, 'node_modules', '.modules.yaml')
+  writeFileSync(modulesYamlPath, 'registries:\n  default: https://registry.npmjs.org/\n')
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
   let bundle = null
   let nextRegistries = ['https://registry.npmjs.org/', 'https://mirror.untrusted.example/']
   let pnpmResolved = 'https://private.corp.example/npm/'
@@ -4682,7 +4693,7 @@ test('fallback or pnpm-configured untrusted registry revokes official host-trust
   }
   const { rt, call, stop } = startRuntime({
     config: { ownWindow: true },
-    services: { pluginManager: fakePm },
+    services: { pluginManager: fakePm, profileContext: { name: 'ds-bot', dir: profileDir } },
   })
   t.after(stop)
   await rt.load()
@@ -4702,13 +4713,167 @@ test('fallback or pnpm-configured untrusted registry revokes official host-trust
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true)
   assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
 
-  // Case 3: pnpm resolved URL is official npmjs -> host-trusted exemption is restored.
+  // Case 3: default registry is official, but pnpm `.modules.yaml` has a scoped `@deepseek-ai` override.
   pnpmResolved = 'https://registry.npmjs.org/'
+  nextRegistries = ['https://registry.npmjs.org/']
+  writeFileSync(modulesYamlPath, "registries:\n  default: https://registry.npmjs.org/\n  '@deepseek-ai': https://private-scope.example/npm/\n")
+  delete rt.state.plugins.customRegistries[bundle.name]
+  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+  const scoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(scoped.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'scoped @deepseek-ai registry override in .modules.yaml must revoke host-trusted exemption')
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+
+  // Case 4: `.modules.yaml` confirms official registry with no untrusted scope override -> host-trusted restored.
+  writeFileSync(modulesYamlPath, 'registries:\n  default: https://registry.npmjs.org/\n')
   delete rt.state.plugins.consent[`dsh:${bundle.name}`]
   const third = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
   assert.equal(third.ok, true)
   assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined)
   assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
+
+  // Case 5: missing `.modules.yaml` cannot verify scoped registry -> fail closed (revokes host-trusted).
+  rmSync(modulesYamlPath, { force: true })
+  const unverified = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(unverified.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'unverifiable scoped registry must fail closed')
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+})
+
+test('shared DSH host installing catalog alias binds snapshot/slot to alias and never disables externally installed primary', async (t) => {
+  const bundles = new Map()
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async installBundle() {
+      bundles.set('installed-alias-browser', {
+        name: 'installed-alias-browser',
+        version: '1.0.0',
+        availability: 'profile',
+        installed: true,
+        enabled: false,
+        removable: true,
+        official: false,
+      })
+      return { changed: true, application: 'applied', bundle: 'installed-alias-browser' }
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          {
+            id: 'dsh:shared-browser-entry',
+            name: 'Shared Browser',
+            kind: 'dsh',
+            slot: 'browser',
+            install: { packageName: 'external-primary-browser', aliases: ['installed-alias-browser'] },
+          },
+        ],
+      }),
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+  const installed = await call('plugins-install', { id: 'dsh:shared-browser-entry', spec: 'installed-alias-browser' })
+  assert.equal(installed.ok, true)
+  assert.equal(rt.state.plugins.snapshots['dsh:shared-browser-entry']?.installedPackageName, 'installed-alias-browser')
+  assert.equal(bundles.get('installed-alias-browser').enabled, true)
+
+  // Now the user independently installs and enables the primary package in the shared DSH host.
+  bundles.set('external-primary-browser', {
+    name: 'external-primary-browser',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: false,
+  })
+  toggles.length = 0
+  // Switch DS Bot browser slot back to builtin:readonly -> must disable DS Bot's alias, NEVER external primary.
+  const switched = await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+  assert.equal(switched.ok, true)
+  assert.equal(bundles.get('installed-alias-browser').enabled, false, 'DS Bot-installed alias must be disabled when switching away')
+  assert.equal(bundles.get('external-primary-browser').enabled, true, 'independently installed primary package must stay untouched')
+  assert.ok(!toggles.some(([name]) => name === 'external-primary-browser'))
+})
+
+test('pmChangedDirty handed off to hostMutationExternalChanged when pmChangedInFlight finishes during an active host mutation', async (t) => {
+  const bundle = {
+    name: 'inflight-dirty-pkg',
+    version: '1.0.0',
+    availability: 'profile',
+    installed: true,
+    enabled: false,
+    removable: true,
+    official: false,
+  }
+  let listCalls = 0
+  let releaseInFlightList = null
+  let inFlightListStarted = null
+  const inFlightListReady = new Promise((resolve) => { inFlightListStarted = resolve })
+  let holdNextList = false
+  let releaseMutation = null
+  let mutationStarted = null
+  const mutationReady = new Promise((resolve) => { mutationStarted = resolve })
+  let holdNextToggle = false
+  const fakePm = {
+    async listBundles() {
+      listCalls += 1
+      if (holdNextList) {
+        holdNextList = false
+        inFlightListStarted()
+        await new Promise((resolve) => { releaseInFlightList = resolve })
+      }
+      return [{ ...bundle }]
+    },
+    async setBundleEnabled(name, enabled) {
+      if (holdNextToggle) {
+        holdNextToggle = false
+        mutationStarted()
+        await new Promise((resolve) => { releaseMutation = resolve })
+      }
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, ctx, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  // Trigger an in-flight pmChanged reconcile and hold it open.
+  holdNextList = true
+  ctx.emit('plugin-manager/changed', { reason: 'install' })
+  await inFlightListReady
+  // Emit a second external event while pmChangedInFlight === true -> sets pmChangedDirty = true.
+  ctx.emit('plugin-manager/changed', { reason: 'install' })
+  // Start an overlapping host mutation so hostMutationDepth > 0 when pmChangedInFlight settles.
+  holdNextToggle = true
+  const togglePromise = call('plugins-toggle', { id: `dsh:${bundle.name}`, enabled: true })
+  await mutationReady
+  // Release the in-flight pmChanged reconcile while hostMutationDepth > 0.
+  releaseInFlightList()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  // Now finish the host mutation; the handed-off compensating reconcile must run after 250ms.
+  releaseMutation()
+  assert.equal((await togglePromise).ok, true)
+  const callsRightAfter = listCalls
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.ok(listCalls > callsRightAfter, 'dirty pmChanged event must not be dropped when pmChangedInFlight settles inside a host mutation')
 })
 
 test('250ms pmChangedTimer firing during an active host mutation reschedules a compensating reconcile after the mutation finishes', async (t) => {

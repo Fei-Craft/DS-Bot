@@ -2,6 +2,7 @@
 // native DS Bot plugins (via ctx.dsBotPlugins / ctx.dsBotBrowser), and MCP plugins.
 // Supports exclusive slots (e.g. `browser` hot-swappable team backend), per-Bot toggles for
 // general plugins, remote plugin registry catalogs, and clean rollback on failed mounts.
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -232,7 +233,76 @@ function isTrustedOfficialRegistryUrl(url) {
   }
 }
 
-async function installedFromUntrustedRegistry(requestedRegistry, installResult, pm) {
+function packageScopeOf(packageName) {
+  if (typeof packageName !== 'string' || !packageName.startsWith('@')) return null
+  const slash = packageName.indexOf('/')
+  if (slash <= 1) return null
+  return packageName.slice(0, slash).toLowerCase()
+}
+
+function hasScopedRegistryEnvOverride(scope, env = process.env) {
+  if (!scope || !env || typeof env !== 'object') return false
+  const needle = `${scope}:registry`
+  for (const [key, value] of Object.entries(env)) {
+    const lower = key.toLowerCase()
+    if (!lower.startsWith('npm_config_') && !lower.startsWith('pnpm_config_')) continue
+    const suffix = lower.slice(lower.indexOf('_config_') + '_config_'.length)
+    if (suffix === needle && !isTrustedOfficialRegistryUrl(String(value ?? ''))) return true
+  }
+  return false
+}
+
+// Parse pnpm's authoritative `node_modules/.modules.yaml` `registries:` map (`default`
+// plus any `@scope` overrides actually used during install). Returns null when the file
+// is missing, unreadable, or lacks a valid `registries` section so callers fail closed.
+function parsePnpmModulesRegistries(profileDir) {
+  if (typeof profileDir !== 'string' || !profileDir.trim()) return null
+  let raw
+  try {
+    raw = readFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'utf8')
+  } catch {
+    return null
+  }
+  const lines = raw.split(/\r?\n/)
+  const map = new Map()
+  let inRegistries = false
+  let blockIndent = -1
+  for (const line of lines) {
+    if (!inRegistries) {
+      const header = line.match(/^registries:\s*(.*)$/)
+      if (!header) continue
+      const inline = header[1].trim()
+      if (inline.startsWith('{') && inline.endsWith('}')) {
+        const body = inline.slice(1, -1).trim()
+        if (!body) return null
+        for (const pair of body.split(',')) {
+          const idx = pair.indexOf(':')
+          if (idx === -1) continue
+          const k = pair.slice(0, idx).trim().replace(/^['"]|['"]$/g, '').toLowerCase()
+          const v = pair.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '')
+          if (k && v) map.set(k, v)
+        }
+        return map.size > 0 ? map : null
+      }
+      inRegistries = true
+      continue
+    }
+    if (!line.trim() || line.trim().startsWith('#')) continue
+    const indent = line.length - line.trimStart().length
+    if (indent === 0) break
+    if (blockIndent === -1) blockIndent = indent
+    if (indent < blockIndent) break
+    const trimmed = line.trim()
+    const idx = trimmed.indexOf(':')
+    if (idx === -1) continue
+    const k = trimmed.slice(0, idx).trim().replace(/^['"]|['"]$/g, '').toLowerCase()
+    const v = trimmed.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '')
+    if (k && v) map.set(k, v)
+  }
+  return map.size > 0 ? map : null
+}
+
+async function installedFromUntrustedRegistry(requestedRegistry, installResult, pm, { packageName = null, profileDir = null } = {}) {
   const requested = typeof requestedRegistry === 'string' && requestedRegistry.trim() !== ''
     ? requestedRegistry.trim()
     : null
@@ -241,29 +311,43 @@ async function installedFromUntrustedRegistry(requestedRegistry, installResult, 
     : null
   if (attempted) {
     const winner = attempted[attempted.length - 1]
-    if (typeof winner === 'string') return !isTrustedOfficialRegistryUrl(winner)
-    if (winner === null) {
+    if (typeof winner === 'string') {
+      if (!isTrustedOfficialRegistryUrl(winner)) return true
+    } else if (winner === null) {
       if (typeof pm?.registries === 'function') {
         try {
           const info = await pm.registries()
-          return !isTrustedOfficialRegistryUrl(info?.resolved)
+          if (!isTrustedOfficialRegistryUrl(info?.resolved)) return true
         } catch {
           return true
         }
+      } else {
+        return true
       }
-      return true
     }
-  }
-  if (requested !== null) return !isTrustedOfficialRegistryUrl(requested)
-  if (typeof pm?.registries === 'function') {
+  } else if (requested !== null) {
+    if (!isTrustedOfficialRegistryUrl(requested)) return true
+  } else if (typeof pm?.registries === 'function') {
     try {
       const info = await pm.registries()
       const effective = info?.registry ?? info?.resolved ?? null
-      if (effective !== null) return !isTrustedOfficialRegistryUrl(effective)
+      if (effective !== null && !isTrustedOfficialRegistryUrl(effective)) return true
       if (info?.registry === null && info?.resolved === null) return true
     } catch {
       return true
     }
+  }
+  // pnpm's scoped `@scope:registry` configuration overrides `--registry` for scoped
+  // packages (such as `@deepseek-ai/*`). Verify the scope's effective registry from
+  // environment overrides and pnpm's authoritative `.modules.yaml`, failing closed when
+  // the scoped registry cannot be verified.
+  const scope = packageScopeOf(packageName)
+  if (scope) {
+    if (hasScopedRegistryEnvOverride(scope)) return true
+    const modulesRegistries = parsePnpmModulesRegistries(profileDir)
+    if (!modulesRegistries) return true
+    const effectiveScopeReg = modulesRegistries.get(scope) ?? modulesRegistries.get('default') ?? null
+    if (!isTrustedOfficialRegistryUrl(effectiveScopeReg)) return true
   }
   return false
 }
@@ -1590,6 +1674,11 @@ function oversizedConsentMessage(hashError) {
   // succeeds offline without depending on remote discovery or an external cache file.
   function savePluginSnapshot(store, entry) {
     if (!entry?.id || entry.custom || builtinPlugins.has(entry.id)) return
+    const boundInstalledPkg = (typeof entry.installedPackageName === 'string' && entry.installedPackageName)
+      ? entry.installedPackageName
+      : (typeof own(store.snapshots, entry.id)?.installedPackageName === 'string' && own(store.snapshots, entry.id).installedPackageName
+        ? own(store.snapshots, entry.id).installedPackageName
+        : null)
     const snap = {
       id: entry.id,
       name: entry.name,
@@ -1601,6 +1690,7 @@ function oversizedConsentMessage(hashError) {
       kind: entry.kind,
       toolPrefixes: cleanPrefixes(entry.toolPrefixes),
       install: entry.install ? structuredClone(entry.install) : {},
+      ...(boundInstalledPkg ? { installedPackageName: boundInstalledPkg } : {}),
       ...(entry.execution ? { execution: entry.execution } : {}),
       ...(Array.isArray(entry.capabilities) ? { capabilities: [...entry.capabilities] } : {}),
       ...(Array.isArray(entry.replaces) && entry.replaces.length > 0 ? { replaces: [...entry.replaces] } : {}),
@@ -1616,6 +1706,12 @@ function oversizedConsentMessage(hashError) {
 
   function resolveDshBundleForEntry(entry, bundles = cachedBundles) {
     if (!entry || entry.kind !== 'dsh') return null
+    const boundPkg = (typeof entry.installedPackageName === 'string' && entry.installedPackageName)
+      ? entry.installedPackageName
+      : (entry.id && typeof own(pluginStore().snapshots, entry.id)?.installedPackageName === 'string'
+        ? own(pluginStore().snapshots, entry.id).installedPackageName
+        : null)
+    if (boundPkg && bundles.has(boundPkg)) return bundles.get(boundPkg)
     const pkg = entry.install?.packageName ?? entry.packageName
     if (pkg && bundles.has(pkg)) return bundles.get(pkg)
     for (const alias of entry.install?.aliases ?? []) {
@@ -2167,6 +2263,9 @@ function oversizedConsentMessage(hashError) {
   // disables them or fights the host for `package.json.lock`.
   function resolvedPackageForEntry(entry) {
     if (!entry) return null
+    if (typeof entry.installedPackageName === 'string' && entry.installedPackageName) {
+      return entry.installedPackageName
+    }
     return resolveDshBundleForEntry(entry)?.name
       ?? entry.install?.packageName
       ?? entry.packageName
@@ -2610,6 +2709,13 @@ function oversizedConsentMessage(hashError) {
     const nativeDesc = nativePlugins.get(targetId)
       ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
     if (nativeDesc?.packageName) return nativeDesc.packageName
+    const store = pluginStore()
+    const boundInstalledPkg = (typeof own(store.snapshots, targetId)?.installedPackageName === 'string' && own(store.snapshots, targetId).installedPackageName)
+      ? own(store.snapshots, targetId).installedPackageName
+      : (typeof own(store.custom, targetId)?.installedPackageName === 'string' && own(store.custom, targetId).installedPackageName
+        ? own(store.custom, targetId).installedPackageName
+        : null)
+    if (boundInstalledPkg) return cachedBundles.get(boundInstalledPkg)?.name ?? boundInstalledPkg
     const entry = findKnownEntry(targetId, catalogEntries)
       ?? RETIRED_CATALOG_SLOT_BUNDLES.find(e => e.id === targetId)
       ?? null
@@ -3798,7 +3904,7 @@ function oversizedConsentMessage(hashError) {
 
     await refreshBundles()
     const snapshotTarget = existingEntry ?? (!customMeta ? catalogInstallMatch : null)
-    if (snapshotTarget && !customEntry) savePluginSnapshot(store, snapshotTarget)
+    if (snapshotTarget && !customEntry) savePluginSnapshot(store, { ...snapshotTarget, installedPackageName: actualPkg })
     if (remappedOldPkg) {
       await disableDshSlotBundle(remappedOldPkg, {
         entry: remappedOldEntry,
@@ -3814,7 +3920,8 @@ function oversizedConsentMessage(hashError) {
       }
       store.slots[desiredSlot] = activeTargetId
     }
-    if (await installedFromUntrustedRegistry(registry, result, pm)) {
+    const currentProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
+    if (await installedFromUntrustedRegistry(registry, result, pm, { packageName: actualPkg, profileDir: currentProfileDir })) {
       store.customRegistries[actualPkg] = true
     } else {
       delete store.customRegistries[actualPkg]
@@ -4185,7 +4292,8 @@ function oversizedConsentMessage(hashError) {
       pendingRestartPackages.delete(bundle.name)
     }
     await refreshBundles()
-    if (await installedFromUntrustedRegistry(null, res?.result, pm)) {
+    const updateProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
+    if (await installedFromUntrustedRegistry(null, res?.result, pm, { packageName: bundle.name, profileDir: updateProfileDir })) {
       const store = pluginStore()
       if (store.customRegistries[bundle.name] !== true) {
         store.customRegistries[bundle.name] = true
@@ -4851,7 +4959,8 @@ function oversizedConsentMessage(hashError) {
           pmChangedInFlight = false
           if (pmChangedDirty) {
             pmChangedDirty = false
-            schedulePmChangedReconcile()
+            if (hostMutationDepth > 0) hostMutationExternalChanged = true
+            else schedulePmChangedReconcile()
           }
         })
     }, 250)
