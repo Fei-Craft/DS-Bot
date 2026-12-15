@@ -38,6 +38,7 @@ import {
 } from '../../../ds-bot/src/client/team-core/index.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
+import { absorbSidebarQuotaChanged, reconcileSidebarQuotas } from '../../../ds-bot/src/client/quota-store.js'
 import { registry } from '../../../ds-bot/src/client/themes.js'
 import { openFeed } from './api.js'
 import { consumeInitialStatePrefetch } from './boot-prefetch.js'
@@ -1233,6 +1234,7 @@ export function createTeam({ onPluginsChange } = {}) {
       else {
         read()
         startTimer()
+        void reconcileSidebarQuotas().catch(() => {})
       }
     }
     read()
@@ -1251,6 +1253,12 @@ export function createTeam({ onPluginsChange } = {}) {
       if (event === 'team-lock-takeover' && roster.getSnapshot().ready) {
         actions.notice(t('This window now saves changes to the team.'))
       }
+    })
+    // Sidebar quota: live changes are local-only events; a fresh (non-resumed) feed
+    // hello is its first connection after a reconnect and gets one cachedOnly reconcile.
+    const stopQuotaFeed = chat.on((event, data) => {
+      if (event === 'local-agent-quota-changed') absorbSidebarQuotaChanged(data)
+      else if (event === 'hello' && data?.resumed !== true) void reconcileSidebarQuotas().catch(() => {})
     })
     const stopFeed = feed.start()
     const stopApprovalNotices = noticeApprovals({
@@ -1328,6 +1336,7 @@ export function createTeam({ onPluginsChange } = {}) {
       resetPull()
       stopFeed()
       stopTakeoverNotice()
+      stopQuotaFeed()
       stopApprovalNotices()
       stopBrowsers()
       offConnTimer()
