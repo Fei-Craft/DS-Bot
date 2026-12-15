@@ -85,33 +85,20 @@ export function defaultUpdateChannel(currentVersion: string): UpdateChannel {
   return isPrereleaseVersion(currentVersion) ? 'alpha' : 'stable'
 }
 
-function compareCore(left: [bigint, bigint, bigint], right: [bigint, bigint, bigint]): number {
-  for (let i = 0; i < 3; i += 1) {
-    if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1
-  }
-  return 0
-}
-
 /**
- * Monotonic channel-aware update eligibility check:
- * - `stable` never offers prereleases and, when switching back from an Alpha build,
- *   waits for a strictly higher core version so it never rolls back to an earlier commit.
- * - `alpha` advances across newer prereleases and ignores same-core stable releases when
- *   already running a prerelease of that core.
+ * Monotonic channel-aware update eligibility check (standard SemVer ordering,
+ * `0.4.10-alpha.5 < 0.4.10`):
+ * - `stable` never offers prereleases; switching back from an Alpha build may land on
+ *   the same-core stable release or any higher stable release, never a lower one.
+ * - `alpha` offers any strictly newer SemVer version, including newer prereleases and
+ *   the same-core stable promotion.
  */
 export function isEligibleVersion(candidate: string, current: string, channel?: UpdateChannel): boolean {
   const cand = parseVersion(candidate)
   const cur = parseVersion(current)
   if (cand === null || cur === null) return false
   const resolved = normalizeUpdateChannel(channel) ?? defaultUpdateChannel(current)
-  if (resolved === 'stable') {
-    if (cand.pre !== null) return false
-    if (cur.pre !== null) return compareCore(cand.core, cur.core) > 0
-    return isNewerVersion(candidate, current)
-  }
-  if (cur.pre !== null && cand.pre === null) {
-    return compareCore(cand.core, cur.core) > 0
-  }
+  if (resolved === 'stable' && cand.pre !== null) return false
   return isNewerVersion(candidate, current)
 }
 

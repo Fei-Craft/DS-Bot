@@ -557,13 +557,17 @@ export class AccountManager {
         if (run.settling === undefined || run.settleCounted === true) continue
         const left = Math.max(0, deadline - this.now())
         // eslint-disable-next-line no-await-in-loop -- settlement order is serial by design: the budget is shared.
+        let timer
         const landed = left === 0 ? false : await Promise.race([
           run.settling.then(() => true),
           new Promise(resolve => {
-            const timer = setTimeout(() => resolve(false), left)
-            timer.unref?.()
+            // Keep this explicitly-awaited race timer ref'd so Node 22 does not
+            // exit the event loop while waiting on settlement, and clear it on exit.
+            timer = setTimeout(() => resolve(false), left)
           }),
-        ])
+        ]).finally(() => {
+          clearTimeout(timer)
+        })
         run.settleCounted = true
         if (!landed) remaining += 1
       }
@@ -610,10 +614,9 @@ export class AccountManager {
       if (Date.now() >= deadline) return down()
       const wait = Math.min(120, deadline - Date.now())
       if (wait <= 0) return false
-      await new Promise(resolve => {
-        const timer = setTimeout(resolve, wait)
-        timer.unref?.()
-      })
+      // Keep this explicitly-awaited short poll timer ref'd: once the child exits,
+      // an unref'd timer leaves the event loop empty on Node 22 and cancels the test.
+      await new Promise(resolve => { setTimeout(resolve, wait) })
     }
   }
 
@@ -961,13 +964,17 @@ export class AccountManager {
     }
     let settlingLanded = true
     if (run.settling !== undefined) {
+      let timer
       settlingLanded = await Promise.race([
         run.settling.then(() => true),
         new Promise(resolve => {
-          const timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs))
-          timer.unref?.()
+          // Keep this explicitly-awaited race timer ref'd for Node 22 and clear it
+          // as soon as settlement resolves so it never delays process exit.
+          timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs))
         }),
-      ])
+      ]).finally(() => {
+        clearTimeout(timer)
+      })
     }
     return childSettled && settlingLanded
   }

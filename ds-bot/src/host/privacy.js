@@ -11,7 +11,6 @@ import { within } from './folders.js'
 import { unquote } from './text.js'
 import { openSessions, retiredTaskSessionIds } from './threads.js'
 import { derivePrivacyLists } from './storage-manifest.js'
-import { chatMapFile } from './chat-map.js'
 
 const PRIVACY_LISTS = derivePrivacyLists()
 const joinManifestPath = (base, rel) => join(base, ...rel.split('/'))
@@ -4697,7 +4696,6 @@ export function install(rt) {
     join(rt.home, 'browser-profiles', bot.id),
     join(rt.home, 'browser-downloads', bot.id),
     join(rt.home, 'side', `${bot.id}.json`),
-    join(rt.home, 'chat-map', chatMapFile(bot.id)),
     join(rt.home, 'btw', bot.id),
     bot.archivePath,
   ].filter(Boolean).map(dir => spellings(dir, memo))).then(list => list.flat())
@@ -4949,11 +4947,13 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map() } = {}) {
+  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
-    const keys = await spellings(expanded, memo, base)
+    const keys = lexical
+      ? [fold(base === undefined ? resolve(expanded) : resolve(base, expanded))]
+      : await spellings(expanded, memo, base)
     for (const bot of bots) {
       if (bot.id === self) continue
       const needles = sessionsOf(bot).map(fold)

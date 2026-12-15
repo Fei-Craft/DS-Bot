@@ -507,10 +507,38 @@ export function install(rt) {
   // without waking a dormant Agent.
   async function readSessionFolder(sessionId) {
     if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    const live = service('sessions')?.get?.(sessionId) ?? liveAgent(sessionId)?.session
+    if (live !== undefined) return rt.sessionFolder?.(live)
+    const observed = await observeSession(sessionId, observation => ({
+      header: observation.header,
+      hasWorkingDirectory: Object.hasOwn(observation.projections?.values ?? {}, 'workingDirectory'),
+      workingDirectory: observation.projections?.values?.workingDirectory,
+    }), { projectionMode: 'all' })
+    const liveAfter = service('sessions')?.get?.(sessionId) ?? liveAgent(sessionId)?.session
+    if (liveAfter !== undefined) return rt.sessionFolder?.(liveAfter)
+    if (observed?.header !== undefined) {
+      return rt.sessionFolder?.(
+        { id: sessionId, header: observed.header },
+        observed.hasWorkingDirectory ? { workingDirectory: observed.workingDirectory } : undefined,
+      )
+    }
+    // Cold-observation failures fall back; sessionFolder failures must stay visible.
+    let inspected
+    let failed = false
+    let failure
     try {
-      const inspected = await inspectSession(sessionId, session => rt.sessionFolder?.(session))
-      if (inspected?.ok) return inspected.value
+      inspected = await inspectSession(sessionId, (session) => {
+        try {
+          return rt.sessionFolder?.(session)
+        } catch (error) {
+          failed = true
+          failure = error
+          return undefined
+        }
+      })
     } catch {}
+    if (failed) throw failure
+    if (inspected?.ok) return inspected.value
     const header = await readSessionHeader(sessionId)
     return rt.sessionFolder?.(header !== undefined ? { id: sessionId, header } : { id: sessionId })
   }

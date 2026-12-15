@@ -138,6 +138,7 @@ function resolvePluginTabs(pluginEntries) {
       label: typeof entry.meta?.label === 'function' ? entry.meta.label() : (entry.meta?.label ?? entry.id),
       icon: entry.meta?.icon ?? FileIcon,
       component: entry.component,
+      teamOnly: entry.meta?.teamOnly === true,
       closable: true,
     }))
 }
@@ -388,6 +389,11 @@ function TreeBranch({
 }
 
 const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:(?:\/|$)/
+const isAbsoluteFsPath = (value) => {
+  if (typeof value !== 'string') return false
+  const norm = value.trim().replace(/\\/g, '/')
+  return norm.startsWith('/') || WINDOWS_DRIVE_ABS_RE.test(norm) || /^~\//.test(norm)
+}
 const REVEAL_HIGHLIGHT_MS = 1800
 
 function hasEscapingDotDot(relPath) {
@@ -722,6 +728,7 @@ function parentRelDir(relPath) {
 }
 
 function resolvePreviewRelPath(entry, fileState, activeWatchRoot) {
+  if (fileState?.data?.outsideWorkspace === true) return ''
   const loaded = fileState?.path === entry?.path && typeof fileState?.data?.path === 'string'
     ? fileState.data.path
     : ''
@@ -733,7 +740,7 @@ function resolvePreviewRelPath(entry, fileState, activeWatchRoot) {
 }
 
 function previewMatchesChange(entry, changeData, activeWatchRoot, fileState = null) {
-  if (!entry?.path || !changeData) return false
+  if (!entry?.path || !changeData || fileState?.data?.outsideWorkspace === true) return false
   const entryRoot = fileState?.data?.root || entry.root || activeWatchRoot || ''
   if (changeData.root && entryRoot && changeData.root !== entryRoot) return false
   if (changeData.overflow === true) return true
@@ -1843,7 +1850,7 @@ function isBotOwnChat(roster, id) {
  * mounted while their tabs stay open so expanded folders, preview state, live PTY sessions,
  * and plugin state survive switching across Details, Side chat, Browser, and workspace tabs.
  */
-export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, terminalFocusNonce = 0, onConsumeTerminalFocus = null, refreshNonce = 0, closeActiveTerminalRef = null }) {
+export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSlots, readOnly = false, visible = true, hasSubjectDetails = true, terminalFocusNonce = 0, onConsumeTerminalFocus = null, refreshNonce = 0, closeActiveTerminalRef = null }) {
   const { actions, chat: feed } = team
   const useRosterHook = typeof team?.useRoster === 'function'
     ? team.useRoster
@@ -1921,13 +1928,26 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     return () => { alive = false }
   }, [sessionId, hasFiles, hasTerminal, folderScopeKey])
 
-  const pluginTabs = useMemo(() => resolvePluginTabs(pluginEntries), [pluginEntries])
+  const pluginTabs = useMemo(
+    () => resolvePluginTabs(pluginEntries).filter(plugin => !plugin.teamOnly || hasSubjectDetails),
+    [pluginEntries, hasSubjectDetails],
+  )
   const pluginById = useMemo(() => new Map(pluginTabs.map(tab => [tab.id, tab])), [pluginTabs])
   const rawTab = panel?.tab ?? openIds[0] ?? null
   const activePreview = previewEntries.find(entry => entry.id === rawTab) ?? null
-  const activeTab = isPreviewTabId(rawTab) && !activePreview
-    ? (hasFiles ? 'files' : openIds.find(id => !isPreviewTabId(id) || previewEntries.some(e => e.id === id)) ?? null)
-    : rawTab
+  const isEligibleTab = (id) => {
+    if (id === 'files') return hasFiles
+    if (id === 'changes') return hasChanges
+    if (id === 'terminal') return hasTerminal
+    if (isPreviewTabId(id)) return previewEntries.some(e => e.id === id)
+    if (typeof id === 'string' && id.startsWith('plugin:')) return pluginById.has(id)
+    return false
+  }
+  const activeTab = isEligibleTab(rawTab)
+    ? rawTab
+    : (isPreviewTabId(rawTab) && hasFiles
+      ? 'files'
+      : openIds.find(isEligibleTab) ?? null)
   const activePlugin = pluginById.get(activeTab) ?? null
   const selectedFilePath = activePreview?.path ?? panel?.file ?? null
 
@@ -2115,6 +2135,19 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       .then((res) => {
         if (fileReqsRef.current.get(entry.id) !== reqId) return
         if (res?.kind === 'dir') {
+          if (res.outsideWorkspace) {
+            const targetPath = res.path ?? entry.path
+            actions.closeWorkspaceTab?.(entry.id)
+            void call('workspace-open', {
+              sessionId: effectiveSessionId,
+              path: targetPath,
+              action: 'reveal',
+              ...(entry.botId ? { botId: entry.botId } : {}),
+            }).catch((err) => {
+              actions.notice?.(hostText(err?.message ?? String(err)))
+            })
+            return
+          }
           const revealPath = res.root
             ? (res.path ? `${res.root.replace(/[\\/]+$/, '')}/${res.path}` : res.root)
             : (res.path ?? entry.path)
@@ -2153,16 +2186,20 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
           actions.closeWorkspaceTab?.(entry.id)
           return
         }
+        // Treat all structured `bot/refused` errors as permanent permission/scope refusals
+        // (hiding Retry / Show in folder / Open in app), except transient Host shutdown.
+        const isTransientRefusal = failure?.message === 'Host is shutting down'
+          || failure?.message === hostText('Host is shutting down')
+        const refusedFence = failure?.code === 'bot/refused' && !isTransientRefusal
         setFileStates(current => ({
           ...current,
           [entry.id]: {
             key: entryKey,
             path: entry.path,
-            data: silent ? (current[entry.id]?.data ?? null) : null,
+            data: (silent && failure?.code !== 'bot/refused') ? (current[entry.id]?.data ?? null) : null,
             loading: false,
             error: hostText(failure?.message ?? String(failure)),
-            outsideWorkspace: failure?.code === 'bot/refused'
-              && (failure.message === 'Path is outside the active workspace' || failure.message === hostText('Path is outside the active workspace')),
+            outsideWorkspace: refusedFence,
             updated: false,
           },
         }))
@@ -2198,8 +2235,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     }
   }, [previewEntries, sessionId, loadPreviewEntry])
 
-  // Re-check errored preview tabs (e.g. `Path is outside the active workspace`) when the
-  // active Bot or group updates its working folder or extra folders.
+  // Re-check errored, outside-workspace, and absolute/rooted preview tabs when the
+  // active Bot or group updates its working folder or extra folders so files entering
+  // or leaving the workspace immediately update their outsideWorkspace status and watch state.
   const prevPreviewScopeRef = useRef({ sessionId, folderScopeKey })
   useEffect(() => {
     const prev = prevPreviewScopeRef.current
@@ -2210,6 +2248,8 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       const cur = fileStatesRef.current[entry.id]
       if (cur?.error) {
         loadPreviewEntryRef.current(entry, { silent: false, retry: true })
+      } else if (cur?.data?.outsideWorkspace === true || isAbsoluteFsPath(entry.path) || Boolean(entry.root)) {
+        loadPreviewEntryRef.current(entry, { silent: true, retry: true })
       }
     }
   }, [sessionId, folderScopeKey])
@@ -2223,12 +2263,14 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   const activePreviewSessionId = activePreview?.sessionId ?? sessionId
   const activePreviewBotId = activePreview?.botId ?? ''
   const activePreviewRoot = activePreviewState?.data?.root || activePreview?.root || ''
+  const activePreviewOutside = activePreviewState?.data?.outsideWorkspace === true || activePreviewState?.outsideWorkspace === true
+  const activePreviewAwaitingUnrootedAbs = !activePreviewState?.data && !activePreviewRoot && isAbsoluteFsPath(activePreviewPath)
   const activePreviewRelPath = activePreview
     ? resolvePreviewRelPath(activePreview, activePreviewState, activePreviewRoot)
     : ''
   const activePreviewWatchParent = parentRelDir(activePreviewRelPath)
   useEffect(() => {
-    if (!visible || !activePreviewId || !activePreviewPath || activePreviewVirtual) return undefined
+    if (!visible || !activePreviewId || !activePreviewPath || activePreviewVirtual || activePreviewOutside || activePreviewAwaitingUnrootedAbs) return undefined
     let alive = true
     let watchId = null
     let watchReq = 0
@@ -2340,7 +2382,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       off()
       if (watchId) void call('workspace-unwatch', { watchId }).catch(() => {})
     }
-  }, [visible, activePreviewId, activePreviewPath, activePreviewVirtual, activePreviewWatchParent, activePreviewSessionId, activePreviewBotId, activePreviewRoot, sessionId, feed])
+  }, [visible, activePreviewId, activePreviewPath, activePreviewVirtual, activePreviewOutside, activePreviewAwaitingUnrootedAbs, activePreviewWatchParent, activePreviewSessionId, activePreviewBotId, activePreviewRoot, sessionId, feed])
 
   // Lazily mount plugin tabs only once opened/activated, keep them mounted while open,
   // and unmount them as soon as their tab is closed or unregistered.
@@ -2452,7 +2494,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       const entryCanSideApp = typeof actions?.openSideApp === 'function' && isBotOwnChat(rosterSnap, entrySessionId)
       const previewPath = state.data?.path || entry.path
       const previewRoot = state.data?.root || entry.root || ''
-      const matchedSideApp = entryCanSideApp && !entry.virtual && !state.outsideWorkspace ? fileAppForPath(previewPath) : undefined
+      const isOutsideFile = state.data?.outsideWorkspace === true
+      const isFenceError = state.outsideWorkspace === true
+      const matchedSideApp = entryCanSideApp && !entry.virtual && !isFenceError && !isOutsideFile ? fileAppForPath(previewPath) : undefined
       const sideAppSpec = matchedSideApp
         ? { id: matchedSideApp.id, title: matchedSideApp.title ?? matchedSideApp.id, icon: sideAppIconOf(matchedSideApp) }
         : null
@@ -2465,6 +2509,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       h(FilePreview, {
         sessionId: entrySessionId,
         botId: entry.botId ?? null,
+        requestedPath: entry.path,
         file: state.data,
         line: entry.line ?? null,
         endLine: entry.endLine ?? null,
@@ -2476,17 +2521,17 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         onReload: entry.virtual ? null : () => loadPreviewEntry(entry, { silent: true, retry: true }),
         onLoadMore: entry.virtual ? null : () => loadMorePreviewEntry(entry),
         autoRefresh,
-        onToggleAutoRefresh: entry.virtual ? null : toggleAutoRefresh,
-        onRetry: entry.virtual || state.outsideWorkspace ? null : () => loadPreviewEntry(entry, { silent: false, retry: true }),
+        onToggleAutoRefresh: entry.virtual || isOutsideFile ? null : toggleAutoRefresh,
+        onRetry: entry.virtual || isFenceError ? null : () => loadPreviewEntry(entry, { silent: false, retry: true }),
         onOpenFile: openWorkspaceFile,
         onRevealFolder: revealWorkspaceFolder,
         sideApp: sideAppSpec,
         onOpenInSideApp: sideAppSpec ? () => openFileInSideApp(sideAppSpec.id, previewPath, previewRoot, entrySessionId) : null,
-        onOpenInDefaultApp: entry.virtual || state.outsideWorkspace ? null : () => runPreviewOpenAction(entry, state, 'open'),
-        onRevealInFolder: entry.virtual || state.outsideWorkspace ? null : () => runPreviewOpenAction(entry, state, 'reveal'),
-        openApps: !entry.virtual && entry.id === activePreviewId ? previewOpenApps : [],
-        defaultAppId: !entry.virtual && entry.id === activePreviewId ? previewDefaultAppId : null,
-        onOpenInApp: entry.virtual || state.outsideWorkspace ? null : (appId => openPreviewInApp(appId, entry, state)),
+        onOpenInDefaultApp: entry.virtual || isFenceError || isOutsideFile ? null : () => runPreviewOpenAction(entry, state, 'open'),
+        onRevealInFolder: entry.virtual || isFenceError ? null : () => runPreviewOpenAction(entry, state, 'reveal'),
+        openApps: !entry.virtual && !isOutsideFile && entry.id === activePreviewId ? previewOpenApps : [],
+        defaultAppId: !entry.virtual && !isOutsideFile && entry.id === activePreviewId ? previewDefaultAppId : null,
+        onOpenInApp: entry.virtual || isFenceError || isOutsideFile ? null : (appId => openPreviewInApp(appId, entry, state)),
       }))
     }),
     hasChanges
@@ -2520,25 +2565,28 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
             closeActiveRef: closeActiveTerminalRef,
           }))))
       : null,
-    mountedPlugins.map(plugin => h('div', {
-      key: plugin.id,
-      className: 'dsb-ws-pane',
-      'data-plugin-tab': plugin.id,
-      hidden: !visible || activeTab !== plugin.id,
-    },
-    h(SlotErrorBoundary, {
-      slotName: `${RIGHT_PANE_TAB_SLOT}:${plugin.slotId}`,
-      resetKey: `${plugin.id}:${sessionId ?? ''}`,
-      pluginId: plugin.pluginId,
-      runtime: plugin.runtime,
-      onRetry: (typeof plugin.component?.reset === 'function' || typeof plugin.onRetry === 'function')
-        ? () => {
-          plugin.component?.reset?.()
-          plugin.onRetry?.()
-        }
-        : undefined,
-    },
-    h(plugin.component, { sessionId, team, actions })))))
+    mountedPlugins.map((plugin) => {
+      const isVisible = visible && activeTab === plugin.id
+      return h('div', {
+        key: plugin.id,
+        className: 'dsb-ws-pane',
+        'data-plugin-tab': plugin.id,
+        hidden: !isVisible,
+      },
+      h(SlotErrorBoundary, {
+        slotName: `${RIGHT_PANE_TAB_SLOT}:${plugin.slotId}`,
+        resetKey: `${plugin.id}:${sessionId ?? ''}`,
+        pluginId: plugin.pluginId,
+        runtime: plugin.runtime,
+        onRetry: (typeof plugin.component?.reset === 'function' || typeof plugin.onRetry === 'function')
+          ? () => {
+            plugin.component?.reset?.()
+            plugin.onRetry?.()
+          }
+          : undefined,
+      },
+      h(plugin.component, { sessionId, team, actions, visible: isVisible, active: isVisible })))
+    }))
 }
 
 export function RightPanel(props) {

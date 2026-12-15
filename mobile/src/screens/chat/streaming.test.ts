@@ -25,6 +25,26 @@ test('hello clears all attempts before the replay rebuilds them', () => {
   assert.equal(store.getSnapshot(), '')
 })
 
+test('drops an attempt whose end was lost with the link, then follows the new one', () => {
+  const store = createStreamingStore('s1')
+  store.feed('stream', { sessionId: 's1', attemptId: 'a1', phase: 'start' })
+  store.feed('stream', { sessionId: 's1', attemptId: 'a1', text: '如果想' })
+  assert.equal(store.getSnapshot(), '如果想')
+  assert.equal(store.getActive(), true)
+  // The reply is saved while the phone's link is down, so its `end` never arrives: the new
+  // connection says hello, and what the old link left behind goes.
+  store.feed('hello', { boot: 'second' } as never)
+  assert.equal(store.getSnapshot(), '')
+  assert.equal(store.getActive(), false)
+  // A turn still streaming on the new connection builds its bubble again and ends clean.
+  store.feed('stream', { sessionId: 's1', attemptId: 'a2', phase: 'start' })
+  store.feed('stream', { sessionId: 's1', attemptId: 'a2', text: '接着写' })
+  assert.equal(store.getSnapshot(), '接着写')
+  store.feed('stream', { sessionId: 's1', attemptId: 'a2', phase: 'end' })
+  assert.equal(store.getSnapshot(), '')
+  assert.equal(store.getActive(), false)
+})
+
 test('shared stores survive a chat remount, fan in every session, and reset on hello', () => {
   const first = streamingStoreFor('shared-one')
   feedStreamingStores('stream', { sessionId: 'shared-one', attemptId: 'a1', phase: 'start' })

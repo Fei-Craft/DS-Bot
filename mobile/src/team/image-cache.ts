@@ -2,6 +2,7 @@
 // Uses Blob URLs (with automatic URL.revokeObjectURL on eviction) on Web to keep base64
 // strings out of JS heap & DOM, and bounded concurrency (max 3) to protect Relay & Host.
 import type { BinaryCall } from './context.tsx'
+import type { Photo } from './save-image-core.ts'
 import { bytesToBase64 } from './upload.ts'
 
 const MAX_CONCURRENT_FETCHES = 3
@@ -14,6 +15,8 @@ const MD_MAX_ENTRIES = 64
 
 export interface CachedImage {
   uri?: string
+  mime?: string
+  blob?: Blob
   svg?: string
   rev?: string
   isPreview?: boolean
@@ -23,6 +26,25 @@ export interface CachedImage {
   /** Active UI holders on Web so an evicted Blob URL is revoked only after unmount. */
   refCount?: number
   evicted?: boolean
+}
+
+export function photoFromCachedImage(entry: CachedImage | undefined | null, name?: string): Photo | undefined {
+  if (entry === undefined || entry === null) return undefined
+  if (typeof Blob === 'function' && entry.blob instanceof Blob && entry.blob.size > 0) {
+    const mime = entry.mime ?? (entry.blob.type || 'image/png')
+    return name === undefined ? { mime, data: '', blob: entry.blob } : { mime, data: '', blob: entry.blob, name }
+  }
+  if (typeof entry.uri === 'string') {
+    const match = /^data:([^;]+);base64,/i.exec(entry.uri)
+    if (match !== null) {
+      const data = entry.uri.slice(match[0].length)
+      if (data !== '') {
+        const mime = entry.mime ?? match[1].toLowerCase()
+        return name === undefined ? { mime, data } : { mime, data, name }
+      }
+    }
+  }
+  return undefined
 }
 
 function canUseBlobUrls(): boolean {
@@ -57,24 +79,26 @@ export function retainImageEntry(entry: CachedImage | undefined | null): () => v
   }
 }
 
-export function bytesToImageUri(bytes: Uint8Array, mime: string): { uri: string; objectUrl: boolean; bytes: number } {
+export function bytesToImageUri(bytes: Uint8Array, mime: string): { uri: string; objectUrl: boolean; bytes: number; blob?: Blob } {
   if (canUseBlobUrls()) {
     const copy = new Uint8Array(bytes.byteLength)
     copy.set(bytes)
-    const uri = URL.createObjectURL(new Blob([copy], { type: mime }))
-    return { uri, objectUrl: true, bytes: bytes.byteLength }
+    const blob = new Blob([copy], { type: mime })
+    const uri = URL.createObjectURL(blob)
+    return { uri, objectUrl: true, bytes: bytes.byteLength, blob }
   }
   const b64 = bytesToBase64(bytes)
   return { uri: `data:${mime};base64,${b64}`, objectUrl: false, bytes: b64.length }
 }
 
-export function base64ToImageUri(base64: string, mime: string): { uri: string; objectUrl: boolean; bytes: number } {
+export function base64ToImageUri(base64: string, mime: string): { uri: string; objectUrl: boolean; bytes: number; blob?: Blob } {
   if (canUseBlobUrls()) {
     const raw = atob(base64)
     const bytes = new Uint8Array(raw.length)
     for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i)
-    const uri = URL.createObjectURL(new Blob([bytes], { type: mime }))
-    return { uri, objectUrl: true, bytes: bytes.byteLength }
+    const blob = new Blob([bytes], { type: mime })
+    const uri = URL.createObjectURL(blob)
+    return { uri, objectUrl: true, bytes: bytes.byteLength, blob }
   }
   return { uri: `data:${mime};base64,${base64}`, objectUrl: false, bytes: base64.length }
 }
@@ -284,7 +308,7 @@ export function fetchChatImageEntry(
       meta = ((await call('image', basePayload)) as ChunkedImageMeta) ?? {}
     }
     const mime = meta.mime ?? 'image/png'
-    let encoded: { uri: string; objectUrl: boolean; bytes: number } | undefined
+    let encoded: { uri: string; objectUrl: boolean; bytes: number; blob?: Blob } | undefined
     if (meta.done === false && typeof meta.nextOffset === 'number') {
       const fullBytes = await readRemainingImageChunks('image', 'data', basePayload, meta, rawBinary, call, callBinary)
       if (fullBytes.byteLength > 0) encoded = bytesToImageUri(fullBytes, mime)
@@ -294,7 +318,15 @@ export function fetchChatImageEntry(
       encoded = base64ToImageUri(meta.data, mime)
     }
     if (encoded === undefined) throw new Error('Empty image response')
-    const entry: CachedImage = { uri: encoded.uri, bytes: encoded.bytes, objectUrl: encoded.objectUrl, isPreview: preview, at: Date.now() }
+    const entry: CachedImage = {
+      uri: encoded.uri,
+      mime,
+      ...(encoded.blob !== undefined ? { blob: encoded.blob } : {}),
+      bytes: encoded.bytes,
+      objectUrl: encoded.objectUrl,
+      isPreview: preview,
+      at: Date.now(),
+    }
     cache.set(cacheKey, entry)
     return entry
   }).finally(() => {
@@ -373,7 +405,7 @@ export function fetchMarkdownImage(
           ? decodeURIComponent(escape(atob(meta.bytes)))
           : undefined
       if (svg === undefined) return null
-      const entry: CachedImage = { svg, rev: meta.rev, isPreview: false, bytes: svg.length, objectUrl: false, at: Date.now() }
+      const entry: CachedImage = { svg, mime, rev: meta.rev, isPreview: false, bytes: svg.length, objectUrl: false, at: Date.now() }
       markdownImageCache.set(cacheKey, entry)
       return entry
     }
@@ -384,7 +416,7 @@ export function fetchMarkdownImage(
       return cached
     }
 
-    let encoded: { uri: string; objectUrl: boolean; bytes: number } | undefined
+    let encoded: { uri: string; objectUrl: boolean; bytes: number; blob?: Blob } | undefined
     if (meta.done === false && typeof meta.nextOffset === 'number') {
       const fullBytes = await readRemainingImageChunks('markdown-image', 'bytes', basePayload, meta, rawBinary, call, callBinary)
       if (fullBytes.byteLength > 0) encoded = bytesToImageUri(fullBytes, mime)
@@ -397,6 +429,8 @@ export function fetchMarkdownImage(
 
     const entry: CachedImage = {
       uri: encoded.uri,
+      mime,
+      ...(encoded.blob !== undefined ? { blob: encoded.blob } : {}),
       rev: meta.rev,
       isPreview: meta.preview === true,
       bytes: encoded.bytes,

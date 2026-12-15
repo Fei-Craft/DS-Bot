@@ -17,7 +17,7 @@ import {
   createSessionHistory,
   isNavigationTargetReachable,
 } from '../../../ds-bot/src/client/session-history.js'
-import { writeMode } from '../../../ds-bot/src/client/surface.js'
+import { watchPluginSurface, writeMode } from '../../../ds-bot/src/client/surface.js'
 import {
   assembleTeamActions,
   createBrowserController,
@@ -73,7 +73,7 @@ function useSelect(source, selector) {
 
 const setChanged = (source, value) => { if (!deepEqual(source.getSnapshot(), value)) source.set(value) }
 
-export function createTeam() {
+export function createTeam({ onPluginsChange } = {}) {
   const store = createTeamStore({ extraUi: { rightPanel: null }, initialViewport: 1280 })
   const {
     roster,
@@ -133,6 +133,15 @@ export function createTeam() {
     followWork,
     pruneSessions,
   } = sessionStore
+  let dshSessionServices = null
+  const attachDshSessionServices = (createServices) => {
+    if (dshSessionServices) return dshSessionServices
+    dshSessionServices = createServices({
+      shown, sessions, status, roster,
+      loadTeamWorkspace: async () => (await call('folders'))?.team,
+    })
+    return dshSessionServices
+  }
 
   // Bot browsers need a webview bridge: DSH Desktop's, or the desktop app's of the
   // same shape. Classic mode shares the same browser view plumbing under a dedicated owner key.
@@ -202,7 +211,7 @@ export function createTeam() {
     }
     return call(endpoint, payload, signal)
   }
-  const { pull, reset: resetPull } = createTeamPull({
+  const { pull: pullTeam, reset: resetPull } = createTeamPull({
     call: pullCall,
     store,
     foldWrites,
@@ -237,6 +246,11 @@ export function createTeam() {
       pruneSessions(indexed)
     },
   })
+  const pull = async () => {
+    const result = await pullTeam()
+    void dshSessionServices?.refreshWorkspaces()
+    return result
+  }
   const after = promise => promise.then(async (value) => { await pull().catch(() => {}); return value })
 
   // Reactive desktop frame and effective sidebar preference: single source of truth shared by
@@ -711,6 +725,7 @@ export function createTeam() {
       afterClosePanel: () => ui.set(state => (state.rightPanel !== null || state.panelYield ? { ...state, rightPanel: null, panelYield: false } : state)),
       afterCloseOverlay: clearClosedRightPanel,
       afterToggleDetails: clearClosedRightPanel,
+      ...(typeof onPluginsChange === 'function' ? { afterPluginsChange: onPluginsChange } : {}),
       openChanges: changes => openWorkspaceTab('changes', prev => ({ ...prev, changes }), changes.sessionId),
       steerQueued: async (sessionId, { tryBotBatch, reportSteerError }) => {
         const rows = sessionQueues.getSnapshot()[sessionId] ?? []
@@ -1234,6 +1249,7 @@ export function createTeam() {
         startTimer()
       }
     }
+    const stopPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
     read()
     const stopUpdates = updateCtrl.start()
     const stopAccountExternal = accountBridge.subscribeExternal()
@@ -1320,6 +1336,7 @@ export function createTeam() {
     if (typeof document?.addEventListener === 'function') document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
+      stopPluginSurface()
       stopUpdates()
       restartFeed = () => {}
       stopAccountExternal()
@@ -1396,5 +1413,5 @@ export function createTeam() {
     browserTabs: () => browserTabs.getSnapshot(),
     history: () => sessionHistory.snapshot(),
   }
-  return { actions, hooks, snapshots, sessionHook, chat, classic, start }
+  return { actions, hooks, snapshots, sessionHook, chat, classic, start, attachDshSessionServices }
 }

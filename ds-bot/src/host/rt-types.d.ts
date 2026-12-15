@@ -90,6 +90,8 @@ export interface HostRuntime {
   apiView: any
   /** @owner src/host/appearance.js */
   appearancePrefs: any
+  /** @owner src/host/im/index.js */
+  appendImChannelContext: any
   /** @owner src/host/parts.js */
   applyBotPreset: any
   /** @owner src/host/models.js */
@@ -178,6 +180,8 @@ export interface HostRuntime {
   browserFrame: any
   /** @owner src/host/browser.js */
   browserOpen: any
+  /** @owner src/host/browser.js */
+  browserOpenUrl: any
   /** @owner src/host/btw.js */
   btwCachedParts: any
   /** @owner src/host/btw.js */
@@ -210,6 +214,8 @@ export interface HostRuntime {
   cancelEffortReplay: any
   /** @owner src/host/secrets.js */
   cancelGroupSecretRequests: any
+  /** @owner src/host/parts.js */
+  cancelIdleCompaction: any
   /** @owner src/host/tasks.js */
   cancelMemberTasks: any
   /** @owner src/host/secrets.js */
@@ -270,10 +276,6 @@ export interface HostRuntime {
   chatgptSignOut: any
   /** @owner src/host/chatgpt.js */
   chatgptStatus: any
-  /** @owner src/host/chat-map.js */
-  chatMapDropScope: any
-  /** @owner src/host/chat-map.js */
-  chatMapEndpoint: any
   /** @owner src/host/store.js */
   chatOf: any
   /** @owner src/host/store.js */
@@ -348,8 +350,6 @@ export interface HostRuntime {
   closeComputerWaiters: any
   /** @owner src/host/handoffs.js */
   closedWorkOf: any
-  /** @owner src/host/parts.js */
-  closeFreshDelegationSession: any
   /** @owner src/host/local-agents/index.js */
   closeLocalAgentSession: any
   /** @owner src/host/handoffs.js */
@@ -441,6 +441,8 @@ export interface HostRuntime {
   /** @owner src/host/store.js */
   deleteSegmentNotes: any
   /** @owner src/host/roster.js */
+  deletingBots: any
+  /** @owner src/host/roster.js */
   deletingRooms: any
   /** @owner src/host/delivery.js */
   deliver: any
@@ -528,12 +530,8 @@ export interface HostRuntime {
   ensureRoomLog: any
   /** @owner src/host/roster.js */
   ensureWorkspace: any
-  /** @owner src/host/events/index.js */
-  events: any
   /** @owner src/host/chat-index.js */
   eventsBackwards: any
-  /** @owner src/host/events/index.js */
-  eventsIngest: any
   /** @owner src/host/session-pool.js */
   evictIdleSessions: any
   /** @owner src/host/delivery.js */
@@ -560,6 +558,8 @@ export interface HostRuntime {
   feedTap: any
   /** @owner src/host/delivery.js */
   fileText: any
+  /** @owner src/host/groups.js */
+  filterGroupLines: any
   /** @owner src/host/bot-tasks.js */
   findAdmittedForSend: any
   /** @owner src/host/store.js */
@@ -626,8 +626,6 @@ export interface HostRuntime {
   forkLocalAgentSession: any
   /** @owner src/host/session-pool.js */
   forkManagedSession: any
-  /** @owner src/host/parts.js */
-  freshDelegationSessionsOf: any
   /** @owner src/host/memory.js */
   freshMemoryView: any
   /** @owner src/host/goals.js */
@@ -763,11 +761,7 @@ export interface HostRuntime {
   /** @owner src/host/im/index.js */
   imEndpoint: any
   /** @owner src/host/im/index.js */
-  imProactiveList: any
-  /** @owner src/host/im/index.js */
-  imProactiveRoutes: any
-  /** @owner src/host/im/index.js */
-  imProactiveSet: any
+  imPromptAttribution: any
   /** @owner src/host/handoffs.js */
   imReplyOrigin: any
   /** @owner src/host/im/index.js */
@@ -820,8 +814,6 @@ export interface HostRuntime {
   isDurableProofStillValid: any
   /** @owner src/host/folders.js */
   isFolder: any
-  /** @owner src/host/parts.js */
-  isFreshDelegationSession: any
   /** @owner src/host/parts.js */
   isGroupNewPartActive: any
   /** @owner src/host/bot-tasks.js */
@@ -909,9 +901,17 @@ export interface HostRuntime {
   /** @owner src/host/handoffs.js */
   lateWork: any
   /** @owner src/host/learning.js */
+  learningAvailable: any
+  /** @owner src/host/learning.js */
+  learningChanged: any
+  /** @owner src/host/learning.js */
   learningDue: any
   /** @owner src/host/learning.js */
+  learningEnabled: any
+  /** @owner src/host/learning.js */
   learningEndpoint: any
+  /** @owner src/host/memory.js */
+  learningMemoryLines: any
   /** @owner src/host/learning.js */
   learningRun: any
   /** @owner src/host/learning.js */
@@ -1100,6 +1100,8 @@ export interface HostRuntime {
   onLocalFeedReconnected: any
   /** @owner src/host/plugins/index.js */
   onPluginsStoreSync: any
+  /** @owner src/host/roster.js */
+  onRoomDelete: any
   /** @owner src/host/groups.js */
   onRoomLine: any
   /** @owner src/host/store.js */
@@ -1118,8 +1120,6 @@ export interface HostRuntime {
   onWorkSettled: any
   /** @owner src/host/handoffs.js */
   openCall: any
-  /** @owner src/host/parts.js */
-  openFreshDelegationSession: any
   /** @owner src/host/groups.js */
   openRoomCall: any
   /** @owner src/host/room-reports.js */
@@ -1288,8 +1288,6 @@ export interface HostRuntime {
   reconcileCapabilities: any
   /** @owner src/host/bot-tasks.js */
   reconcileEndedTask: any
-  /** @owner src/host/parts.js */
-  reconcileFreshDelegations: any
   /** @owner src/host/handoffs.js */
   reconcileLostWorks: any
   /** @owner src/host/plugins/index.js */
@@ -1358,6 +1356,8 @@ export interface HostRuntime {
   remoteRpc: any
   /** @owner src/host/agents.js */
   removeAgent: any
+  /** @owner src/host/parts.js */
+  removeInboxMessageForMove: any
   /** @owner src/host/providers.js */
   removeProvider: any
   /** @owner src/host/roster.js */
@@ -1412,8 +1412,6 @@ export interface HostRuntime {
   resolveWorkspaceRoots: any
   /** @owner src/host/workspace-panel.js */
   resolveWorkspaceTarget: any
-  /** @owner src/host/parts.js */
-  restoreFreshDelegationOwners: any
   /** @owner src/host/parts.js */
   restoreStepInput: any
   /** @owner src/host/turns.js */
@@ -1858,6 +1856,8 @@ export interface HostRuntime {
   withLocalAgentWorkspaceModels: any
   /** @owner src/host/groups.js */
   withoutLocalRoomRetryEchoes: any
+  /** @owner src/host/im/index.js */
+  withRoomImText: any
   /** @owner src/host/groups.js */
   withRoomSteps: any
   /** @owner src/host/session-pool.js */
@@ -1920,6 +1920,8 @@ export interface HostRuntime {
   dispatchFlushTimeoutMs?: any
   /** @externalHook test spawn override in dsh-update.js */
   dshSpawn?: any
+  /** @externalHook optional event-driven router hook in api/routes.js */
+  eventsIngest?: any
   /** @externalHook desktop Electron host IPC bridge in workspace-panel.js */
   hostIpc?: any
   /** @externalHook test write-drain sync-point hook in im/index.js */

@@ -1,7 +1,7 @@
 // Expo config plugin that installs DS Bot's Android native modules (in-app APK
-// updater with streaming SHA-256 verification and FileProvider handoff, plus
-// native notification channels, Foreground Service, JobScheduler sync, and
-// UnifiedPush v2 connector) without affecting iOS or Web builds.
+// updater with streaming SHA-256 verification and FileProvider handoff, a MediaStore
+// gallery save, plus native notification channels, Foreground Service, JobScheduler
+// sync, and UnifiedPush v2 connector) without affecting iOS or Web builds.
 const { copyFileSync, mkdirSync } = require('node:fs')
 const { join } = require('node:path')
 const { withAndroidManifest, withDangerousMod, withMainApplication } = require('expo/config-plugins')
@@ -18,6 +18,7 @@ const KOTLIN_FILES = [
   'DsBotBackgroundService.kt',
   'DsBotBootReceiver.kt',
   'DsBotHeadlessRunner.kt',
+  'DsBotMediaModule.kt',
   'DsBotNotificationsModule.kt',
   'DsBotNotifyHelper.kt',
   'DsBotRelaySockets.kt',
