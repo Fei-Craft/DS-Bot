@@ -81,7 +81,7 @@ import {
   isSessionNavigationBlocked,
 } from './session-history.js'
 import { STORAGE } from './storage.js'
-import { freePriority, groupsFor, surfaceGroups, writeMode } from './surface.js'
+import { freePriority, groupsFor, surfaceGroups, watchPluginSurface, writeMode } from './surface.js'
 import './locales/all.js'
 import { installLocale, language, t } from './i18n.js'
 import { noteClientError, quietly } from './diagnostics.js'
@@ -703,9 +703,24 @@ export function apply(ctx) {
         if (openReview === undefined) { a.notice(t('This window cannot open the change review')); return }
         openChangesReview(changes)
       },
-      steerQueued: async (sessionId, { tryBotBatch, reportSteerError }) => {
+      steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions }) => {
         const session = ctx.sessions.binding(sessionId)?.session
         if (session === undefined) return
+        if (session.getSnapshot?.()?.running !== true) {
+          if (roster.getSnapshot().roomsById?.[sessionId] !== undefined) return
+          const queued = session.projections?.faceOf?.('inbox')?.getSnapshot?.()?.['next-turn'] ?? []
+          const ids = queued.filter(item => item?.source?.kind === 'user' && typeof item?.id === 'string').map(item => item.id)
+          if (ids.length === 0) return
+          try {
+            const res = await call('session-queue-update', { sessionId, itemIds: ids, action: { kind: 'send-all' } })
+            if (res?.accepted === false && res?.code !== 'session/queue-item-not-found') {
+              teamActions?.reportError?.(new Error(t('Couldn’t send the queued message. Try again.')), 'queue')
+            }
+          } catch {
+            teamActions?.reportError?.(new Error(t('Couldn’t send the queued message. Try again.')), 'queue')
+          }
+          return
+        }
         const steerBatch = roster.getSnapshot().byId?.[sessionId] !== undefined ? tryBotBatch : undefined
         if (await steerQueued(session, steerBatch) === 'failed') reportSteerError()
       },
@@ -977,7 +992,18 @@ export function apply(ctx) {
   const queueFace = (sessionId) => ({
     ...face(),
     hooks: { roster, sessionQueues },
-    updateQueue: async (itemId, action) => (await ctx.sessions.binding(sessionId)?.session?.updateQueue(itemId, action)) ?? { ok: false },
+    updateQueue: async (itemId, action) => {
+      if (action?.kind === 'send') {
+        try {
+          const res = await call('session-queue-update', { sessionId, itemId, action })
+          if (res?.accepted === false) return { ok: false, error: { code: res.code ?? 'session/queue-item-not-found' } }
+          return { ok: true, accepted: res?.accepted !== false }
+        } catch (error) {
+          return { ok: false, error }
+        }
+      }
+      return (await ctx.sessions.binding(sessionId)?.session?.updateQueue(itemId, action)) ?? { ok: false }
+    },
     loadImage: (attachment) => ctx.uiConversation.imageUrl(sessionId, attachment),
   })
   // Move unsubmitted question-card text back to the main composer when a pending
@@ -1558,6 +1584,7 @@ export function apply(ctx) {
   }, 'ds-bot: mouse navigation history')
 
   ctx.effect(() => {
+    const offPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {
       onError: (_group, error) => actions.reportError(new Error(t('Bot mode could not be set up here: {error}', { error: error?.message ?? String(error) })), 'surface'),
     })
@@ -1608,6 +1635,7 @@ export function apply(ctx) {
     if (surface.getSnapshot().mode === 'bot') ensureBotHome()
     const unsub = surface.subscribe(reconcile)
     return () => {
+      offPluginSurface()
       unsub()
       clearTimeout(verifyTimer)
       groups.dispose()

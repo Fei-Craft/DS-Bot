@@ -2674,7 +2674,10 @@ export class LocalAgentAdapter extends LlmAdapter {
             }
           }
           drainQueuedCalls()
-          if (!live.dead && !options.signal?.aborted) {
+          const batchWindowMs = Number.isFinite(this.deps.callBatchWindowMs) && this.deps.callBatchWindowMs >= 0
+            ? this.deps.callBatchWindowMs
+            : CALL_BATCH_WINDOW_MS
+          if (!live.dead && !options.signal?.aborted && batchWindowMs > 0) {
             await new Promise((resolve) => {
               const onEarlyAbort = () => {
                 clearTimeout(timer)
@@ -2683,7 +2686,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               const timer = setTimeout(() => {
                 options.signal?.removeEventListener('abort', onEarlyAbort)
                 resolve()
-              }, CALL_BATCH_WINDOW_MS)
+              }, batchWindowMs)
               options.signal?.addEventListener('abort', onEarlyAbort, { once: true })
             })
             if (options.signal?.aborted) {
