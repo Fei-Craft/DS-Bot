@@ -1185,3 +1185,198 @@ test('dsh-client-bridge maps agents/subagents onto the host session-subagents RP
   await assert.rejects(() => agents.spawnAgent({}), /is not provided by DS Bot's bridge/)
   loader.dispose()
 })
+
+test('dsh-client-bridge setTheme paints the real document and restores it when the plugin unloads', () => {
+  const { mod, sandbox } = loadBundleModule()
+  // A document whose <body>/<html> behave like the real ones, with an inline style map.
+  const state = { dark: false }
+  const tokenStore = new Map()
+  const doc = {
+    body: {
+      hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
+      toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
+      style: {
+        setProperty: (name, value) => tokenStore.set(name, value),
+        removeProperty: (name) => tokenStore.delete(name),
+      },
+    },
+    documentElement: { dataset: { dsThemeSource: 'system' } },
+  }
+  sandbox.MutationObserver = class { constructor(cb) { this.cb = cb } observe() {} disconnect() {} }
+
+  const bridge = mod.createThemeBridge(doc)
+  const scope = bridge.scope('wallpaper')
+  assert.equal(bridge.service.getTheme().active.id, 'light')
+
+  // The plugin registers its own dark theme, switches to it, and writes a token.
+  scope.register({ id: 'wallpaper-night', colorScheme: 'dark', tokens: {} })
+  scope.setTheme('wallpaper-night')
+  scope.overrideTokens('wallpaper-night', { '--dsw-alias-bg-base': { light: '#001', dark: '#000' } })
+
+  const afterSet = bridge.service.getTheme()
+  assert.equal(afterSet.preference, 'wallpaper-night')
+  assert.equal(afterSet.active.id, 'wallpaper-night')
+  assert.equal(afterSet.active.colorScheme, 'dark')
+  // The real document followed: dark attribute on, token written to <body>.
+  assert.equal(state.dark, true, 'real document switched to dark')
+  assert.equal(tokenStore.get('--dsw-alias-bg-base'), '#000', 'active token written to <body>')
+
+  // Unloading the plugin restores the appearance that was live before it started.
+  bridge.releaseOwner('wallpaper')
+  const restored = bridge.service.getTheme()
+  assert.equal(restored.preference, 'system')
+  assert.equal(restored.active.id, 'light')
+  assert.equal(state.dark, false, 'real document restored to light')
+  assert.equal(tokenStore.has('--dsw-alias-bg-base'), false, 'stale plugin token removed from <body>')
+  bridge.dispose()
+})
+
+test('dsh-client-bridge lets a real user theme change win over a plugin override, with no restore clobber', () => {
+  const { mod, sandbox } = loadBundleModule()
+  const state = { dark: false, source: 'system' }
+  const doc = {
+    body: {
+      hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
+      toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
+      style: { setProperty: () => {}, removeProperty: () => {} },
+    },
+    documentElement: {
+      dataset: {
+        get dsThemeSource() { return state.source },
+        set dsThemeSource(value) { state.source = value },
+      },
+    },
+  }
+  const observers = []
+  sandbox.MutationObserver = class { constructor(cb) { this.cb = cb; observers.push(this) } observe() {} disconnect() {} }
+
+  const bridge = mod.createThemeBridge(doc)
+  const scope = bridge.scope('wallpaper')
+  scope.setTheme('dark')
+  assert.equal(bridge.service.getTheme().preference, 'dark')
+  assert.equal(state.dark, true)
+
+  // The user switches back to light in DS Bot's own settings; paintMode writes the
+  // attributes and the observer fires.
+  state.source = 'light'
+  state.dark = false
+  observers[0].cb()
+  assert.equal(bridge.service.getTheme().preference, 'light')
+
+  // Unloading the plugin must NOT clobber the user's choice with the old baseline.
+  bridge.releaseOwner('wallpaper')
+  assert.equal(bridge.service.getTheme().preference, 'light')
+  assert.equal(state.dark, false)
+  bridge.dispose()
+})
+
+test('dsh-client-bridge setFontSize/setFontFamily update the snapshot, emit once, and restore on unload', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const scope = bridge.scope('font-plugin')
+  const seen = []
+  const unsubscribe = bridge.service.subscribe((snapshot) => seen.push(snapshot))
+  assert.deepEqual({ ...bridge.service.getTheme().fontSizes }, { text: 14, code: 11, terminal: 13 })
+
+  scope.setFontSize('text', 16)
+  assert.equal(seen.length, 1)
+  assert.equal(bridge.service.getTheme().fontSizes.text, 16)
+  scope.setFontSize('text', 16)
+  assert.equal(seen.length, 1, 'no-op font size emits nothing')
+  assert.throws(() => scope.setFontSize('text', 99), /text font size 99 is outside 10\.\.22/)
+  assert.throws(() => scope.setFontSize('nope', 14), /unknown font role "nope"/)
+
+  scope.setFontFamily('text', '  Inter ,  "Helvetica Neue" ')
+  assert.equal(seen.length, 2)
+  assert.equal(bridge.service.getTheme().fontFamilies.text, '"Inter", "Helvetica Neue"')
+  // Angle brackets are stripped like DSH's normalizeFontFamily.
+  scope.setFontFamily('code', 'JetBrains <Mono>')
+  assert.equal(bridge.service.getTheme().fontFamilies.code, '"JetBrains Mono"')
+
+  bridge.releaseOwner('font-plugin')
+  const restored = bridge.service.getTheme()
+  assert.equal(restored.fontSizes.text, 14, 'font size restored on unload')
+  assert.equal(restored.fontFamilies.text, '', 'font family restored on unload')
+  assert.equal(restored.fontFamilies.code, '')
+  unsubscribe()
+  bridge.dispose()
+})
+
+test('dsh-client-bridge exportInspectTokens merges builtins, registered and overrides, deduped and sorted', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const scope = bridge.scope('inspect')
+  const base = bridge.service.exportInspectTokens()
+  assert.equal(base.length, 14, 'reports DSH BUILTIN_INSPECT_TOKENS')
+  assert.ok(base.every((token) => typeof token.description === 'string'))
+  for (let i = 1; i < base.length; i++) assert.ok(base[i - 1].name.localeCompare(base[i].name) <= 0)
+
+  scope.register({ id: 'insp', colorScheme: 'dark', tokens: { '--dsw-alias-bg-base': '#000', '--dsw-custom-one': '#111' } })
+  scope.overrideTokens('insp', { '--dsw-custom-two': { light: '#1', dark: '#2' }, '--dsw-alias-bg-base': { light: '#a', dark: '#b' } })
+  const all = bridge.service.exportInspectTokens()
+  const names = all.map((token) => token.name)
+  assert.equal(names.filter((name) => name === '--dsw-alias-bg-base').length, 1, 'duplicate token reported once')
+  assert.ok(names.includes('--dsw-custom-one'), 'registered theme token included')
+  assert.ok(names.includes('--dsw-custom-two'), 'override token included')
+  assert.equal(all.length, 16, '14 builtin + 2 new dynamic tokens')
+  for (let i = 1; i < all.length; i++) assert.ok(all[i - 1].name.localeCompare(all[i].name) <= 0)
+  bridge.dispose()
+})
+
+test('dsh-client-bridge register validates theme icons', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null, { iconSymbols: { 'my-symbol': { path: 'M0 0h16v16H0z' } } })
+  assert.throws(
+    () => bridge.service.register({ id: 'bad-icon-type', colorScheme: 'light', tokens: {}, icons: { 'my-symbol': 42 } }),
+    /icon "my-symbol" must be an SVG document string/,
+  )
+  assert.throws(
+    () => bridge.service.register({ id: 'unknown-icon', colorScheme: 'light', tokens: {}, icons: { 'not-a-symbol': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>' } }),
+    /icon "not-a-symbol" is not an ICON_SYMBOLS id/,
+  )
+  const disposeIcon = bridge.service.register({
+    id: 'good-icon',
+    colorScheme: 'light',
+    tokens: {},
+    icons: { 'my-symbol': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>' },
+  })
+  const theme = bridge.service.getTheme().themes.find((entry) => entry.id === 'good-icon')
+  assert.ok(theme.icons && theme.icons['my-symbol'], 'validated icon kept on the theme')
+  disposeIcon()
+  bridge.dispose()
+})
+
+test('dsh-client-bridge resolves a sibling subpackage the bundle registers via __ModuleLoader__.load', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let captured = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      // One bundle ships both the engine subpackage and the main plugin; the main
+      // factory requires the subpackage by its package name, like a wallpaper plugin
+      // that imports its renderer as a sibling chunk.
+      sandbox.__ModuleLoader__.load({
+        id: 'dsh-wallpaper-engine',
+        factory: () => ({ applyBackground: () => 'painted' }),
+      })
+      sandbox.__ModuleLoader__.load({
+        id: 'wallpaper',
+        factory: (require) => {
+          const engine = require('dsh-wallpaper-engine')
+          return { apply(ctx) { captured = { ctx, engine } } }
+        },
+      })
+    },
+  })
+  const install = await loader.loadDshClientPlugin({
+    id: 'dsh:wallpaper',
+    packageName: 'wallpaper',
+    url: '/api/w/client.js',
+    kind: 'dsh-client',
+  }, {})
+  install(makeFakeCtx('wallpaper'))
+  assert.ok(captured, 'main plugin applied')
+  assert.equal(typeof captured.engine.applyBackground, 'function')
+  assert.equal(captured.engine.applyBackground(), 'painted')
+  loader.dispose()
+})

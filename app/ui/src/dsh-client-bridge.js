@@ -385,7 +385,7 @@ function normalizeFontFamily(value) {
   if (typeof value !== 'string') return ''
   return value
     .split(',')
-    .map((name) => name.replace(/["'\\]/g, '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim())
+    .map((name) => name.replace(/["'\\<>\u0000-\u001f\u007f]/gu, '').replace(/\s+/g, ' ').trim())
     .filter((name) => name !== '')
     .map((name) => (DSH_GENERIC_FAMILIES.has(name.toLowerCase()) ? name : `"${name}"`))
     .join(', ')
@@ -499,6 +499,24 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
 
   let snapshot = buildSnapshot()
 
+  // Tokens we last wrote onto <body>; the next applyToDom removes any of these the
+  // active theme no longer defines, so a switch to a tokenless theme (or an unload)
+  // does not leave stale --dsw-* inline values behind.
+  let writtenTokens = new Set()
+
+  // A plugin may switch the real DS Bot appearance (setTheme/setFontSize/setFontFamily).
+  // Remember the appearance that was live before the first such change so unloading
+  // the plugin restores the user's own setting instead of leaving the plugin's look
+  // behind. Single last-writer record: whichever plugin changed it last owns restore.
+  let appearance = null
+  const ensureAppearance = (owner) => {
+    if (appearance === null) {
+      appearance = { owner, baseline: { preference, scheme, source, fontSizes, fontFamilies } }
+    } else {
+      appearance.owner = owner
+    }
+  }
+
   // Apply a chosen theme to the real document the way DS Bot's paintMode does,
   // then write the active token set onto <body>. Guarded for the fake documents
   // tests (and headless hosts) hand us. Our own writes match the source/scheme we
@@ -516,10 +534,16 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
       else if (typeof root?.setAttribute === 'function') root.setAttribute('data-ds-theme-source', desired)
     } catch { /* dataset can be read-only on a test doc */ }
     const style = body?.style
-    if (style && typeof style.setProperty === 'function' && current.active?.tokens) {
-      for (const [name, value] of Object.entries(current.active.tokens)) {
-        try { style.setProperty(name, value) } catch { /* skip one bad token */ }
+    const nextTokens = current.active?.tokens || {}
+    const nextNames = new Set(Object.keys(nextTokens))
+    if (style && typeof style.setProperty === 'function') {
+      for (const name of writtenTokens) {
+        if (!nextNames.has(name)) { try { style.removeProperty(name) } catch { /* skip */ } }
       }
+      for (const name of nextNames) {
+        try { style.setProperty(name, nextTokens[name]) } catch { /* skip one bad token */ }
+      }
+      writtenTokens = nextNames
     }
   }
 
@@ -537,12 +561,19 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
   const sync = () => {
     const nextSource = readSource()
     const nextScheme = readScheme()
+    const sourceChanged = nextSource !== source
+    const schemeChanged = nextScheme !== scheme
+    if (!sourceChanged && !schemeChanged) return
+    // DS Bot's own paintMode wrote these (a real user change): it wins over any
+    // plugin override, so drop the pending restore baseline and follow the DOM.
+    if (appearance !== null) appearance = null
     let changed = false
-    if (nextSource !== source) {
+    if (sourceChanged) {
       source = nextSource
       if (nextSource !== undefined) { preference = nextSource; changed = true }
+      else if (preference !== 'light' && preference !== 'dark' && preference !== 'system') { preference = DSH_DEFAULT_PREFERENCE; changed = true }
     }
-    if (nextScheme !== scheme) { scheme = nextScheme; changed = true }
+    if (schemeChanged) { scheme = nextScheme; changed = true }
     if (changed) publish()
   }
 
@@ -553,19 +584,21 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
     if (doc?.documentElement) observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-ds-theme-source'] })
   }
 
-  const setFontSize = (role, px) => {
+  const setFontSizeWithOwner = (owner, role, px) => {
     const spec = DSH_FONT_SIZE_SPECS[role]
     if (!spec) throw new Error(`unknown font role "${role}"`)
     if (!Number.isInteger(px) || px < spec.min || px > spec.max) throw new Error(`${role} font size ${px} is outside ${spec.min}..${spec.max}`)
     if (fontSizes[role] === px) return
+    ensureAppearance(owner)
     fontSizes = Object.freeze({ ...fontSizes, [role]: px })
     publish()
   }
 
-  const setFontFamily = (role, value) => {
+  const setFontFamilyWithOwner = (owner, role, value) => {
     if (!Object.prototype.hasOwnProperty.call(DSH_FONT_FAMILY_FIELDS, role)) throw new Error(`unknown font role "${role}"`)
     const next = normalizeFontFamily(value)
     if (fontFamilies[role] === next) return
+    ensureAppearance(owner)
     fontFamilies = Object.freeze({ ...fontFamilies, [role]: next })
     publish()
   }
@@ -609,12 +642,15 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
     }
   }
 
-  const setTheme = (id) => {
+  const setThemeWithOwner = (owner, id) => {
     if (id !== 'system' && !hasTheme(id)) throw new Error(`theme "${id}" is not registered`)
-    if (preference === id) return
+    const resolvedId = id === 'system' ? scheme : id
+    const target = allThemes().find((theme) => theme.id === resolvedId)
+    const nextScheme = target?.colorScheme === 'dark' ? 'dark' : (target ? 'light' : scheme)
+    if (preference === id && scheme === nextScheme) return
+    ensureAppearance(owner)
     preference = id
-    const active = resolveActive()
-    scheme = active.colorScheme === 'dark' ? 'dark' : 'light'
+    scheme = nextScheme
     source = id === 'light' || id === 'dark' ? id : DSH_DEFAULT_PREFERENCE
     publish()
   }
@@ -626,7 +662,7 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    setTheme,
+    setTheme: (id) => setThemeWithOwner(null, id),
     register: (definition) => registerWithOwner(definition, null),
     overrideTokens: (sourceId, tokens) => overrideTokensWithOwner(sourceId, tokens, null),
     exportInspectTokens: () => {
@@ -636,20 +672,23 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
       for (const layer of overrides.values()) for (const name of Object.keys(layer.tokens)) if (!map.has(name)) map.set(name, dynamicInspectToken(name))
       return [...map.values()].map((token) => ({ ...token })).sort((left, right) => left.name.localeCompare(right.name))
     },
-    setFontSize,
-    setFontFamily,
+    setFontSize: (role, px) => setFontSizeWithOwner(null, role, px),
+    setFontFamily: (role, value) => setFontFamilyWithOwner(null, role, value),
     mode,
   }
 
   return {
     service,
+    setThemeAs: setThemeWithOwner,
+    setFontSizeAs: setFontSizeWithOwner,
+    setFontFamilyAs: setFontFamilyWithOwner,
     scope(owner) {
       return {
         getTheme: service.getTheme,
         subscribe: service.subscribe,
-        setTheme,
-        setFontSize,
-        setFontFamily,
+        setTheme: (id) => setThemeWithOwner(owner, id),
+        setFontSize: (role, px) => setFontSizeWithOwner(owner, role, px),
+        setFontFamily: (role, value) => setFontFamilyWithOwner(owner, role, value),
         exportInspectTokens: service.exportInspectTokens,
         mode,
         register: (definition) => registerWithOwner(definition, owner),
@@ -658,6 +697,16 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
     },
     releaseOwner(owner) {
       let changed = false
+      if (appearance && appearance.owner === owner) {
+        const { baseline } = appearance
+        appearance = null
+        preference = baseline.preference
+        scheme = baseline.scheme
+        source = baseline.source
+        fontSizes = baseline.fontSizes
+        fontFamilies = baseline.fontFamilies
+        changed = true
+      }
       const removed = registeredThemes.filter((entry) => entry.owner === owner)
       if (removed.length > 0) {
         registeredThemes = registeredThemes.filter((entry) => entry.owner !== owner)
@@ -678,6 +727,8 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
       observer?.disconnect()
       observer = null
       listeners.clear()
+      appearance = null
+      writtenTokens = new Set()
     },
   }
 }
@@ -782,7 +833,9 @@ export function createDshClientLoader({
         useTheme,
         useThemeSnapshot: useTheme,
         getTheme: themeService.getTheme,
-        setTheme: themeService.setTheme,
+        setTheme: (id) => sharedThemeBridge.setThemeAs(ownerId, id),
+        setFontSize: (role, px) => sharedThemeBridge.setFontSizeAs(ownerId, role, px),
+        setFontFamily: (role, value) => sharedThemeBridge.setFontFamilyAs(ownerId, role, value),
         subscribe: themeService.subscribe,
         exportInspectTokens: themeService.exportInspectTokens,
         default: { useTheme },
@@ -793,7 +846,7 @@ export function createDshClientLoader({
   }
   const resolveInjectModules = (specs, ownerId, seeds) => {
     const modules = new Map()
-    const missing = new Set()
+    const declared = new Set()
     for (const spec of Array.isArray(specs) ? specs : []) {
       if (typeof spec !== 'string' || spec === '') continue
       const normalized = stripClientSuffix(spec)
@@ -803,10 +856,14 @@ export function createDshClientLoader({
         modules.set(spec, mod)
         modules.set(normalized, mod)
       } else {
-        missing.add(spec)
+        // Remember every declared spec DS Bot does not itself provide; require()
+        // will resolve it from a sibling factory first, and only if none exists
+        // fail with a precise "declared but no provider" error.
+        declared.add(spec)
+        declared.add(normalized)
       }
     }
-    return { modules, missing }
+    return { modules, declared }
   }
 
   const installGlobalLoader = () => {
@@ -888,12 +945,17 @@ export function createDshClientLoader({
         if (seeds.has(normalized)) return seeds.get(normalized)
         if (inject?.modules?.has(spec)) return inject.modules.get(spec)
         if (inject?.modules?.has(normalized)) return inject.modules.get(normalized)
-        if (inject?.missing?.has(spec) || inject?.missing?.has(normalized)) {
-          throw new Error(`dsh-bridge: plugin "${ownerId}" declared inject "${spec}" but DS Bot has no provider for it`)
-        }
         const hit = loadCache.get(normalized)
         if (hit !== undefined) return hit
-        if (factories.has(normalized)) return materialize(normalized, normalized, seeds, inject)
+        if (factories.has(normalized)) {
+          // A sibling chunk/subpackage that registered itself via
+          // __ModuleLoader__.load is materialized here, attributed to the main
+          // plugin so its styles and assets stay scoped to it.
+          return materialize(normalized, ownerId, seeds, inject)
+        }
+        if (inject?.declared?.has(spec) || inject?.declared?.has(normalized)) {
+          throw new Error(`dsh-bridge: plugin "${ownerId}" declared inject "${spec}" but DS Bot has no provider for it`)
+        }
         throw new Error(`dsh-bridge: require("${spec}") is not available in DS Bot desktop`)
       }
       requireFn.asset = (ref) => resolvePluginAssetUrl(descriptors.get(ownerId), ref)
