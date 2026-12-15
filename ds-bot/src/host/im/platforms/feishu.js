@@ -13,6 +13,9 @@ import { retryDelay, retryWait } from './retry.js'
 import { closeOrTerminate, socketClass } from './socket.js'
 
 const TEXT_LIMIT = 4000
+const FENCE_RESERVE = 128
+const CARD_CHUNK_LIMIT = Math.max(16, TEXT_LIMIT - FENCE_RESERVE)
+const FENCE_INFO_LIMIT = 64
 const SOCKET_TIMEOUT = 30_000
 const PARTS_TTL_MS = 30_000
 const PARTS_MAX = 500
@@ -561,59 +564,35 @@ export default {
       if (!stopped) await open()
     })()
 
-    // Card 2.0 rejects remote and data image syntax outside its image_key form.
-    // Keep code blocks verbatim and turn unsupported inline images into links.
-    const MARKDOWN_IMAGE = /!\[([^\]\n]*)\]\((<[^<>\n]*>|[^\s()<>]+)(\s+"[^"\n]*")?\)/g
-    const unsupportedImageTarget = (destination) => {
-      const target = destination.startsWith('<') && destination.endsWith('>')
-        ? destination.slice(1, -1)
-        : destination
-      return /^data:/i.test(target) || /^[a-z][a-z\d+.-]*:\/\//i.test(target)
-    }
-    const cardMarkdown = (text) => {
-      let safe = ''
-      for (const [index, part] of splitMarkdownCode(String(text ?? '')).entries()) {
-        if (index % 2 === 1 || !part.includes('](')) { safe += part; continue }
-        safe += part.replace(MARKDOWN_IMAGE, (whole, alt, destination, title) => (
-          unsupportedImageTarget(destination) ? `[${alt}](${destination}${title ?? ''})` : whole
-        ))
-      }
-      return splitMarkdownCode(safe).map((part, index) => index % 2 === 1
-        ? part
-        : part.replace(/<(\s*)at\b/gi, (whole, gap) => `&lt;${gap}at`)
-          .replace(/<(\s*)person\b/gi, (whole, gap) => `&lt;${gap}person`))
-        .join('')
-    }
-
-    const card = (text, buttons) => JSON.stringify({
-      schema: '2.0',
-      config: {
-        summary: {
-          content: toPlain(cardMarkdown(text)).replace(/\s+/g, ' ').trim().slice(0, 100),
+    const card = (text, buttons) => {
+      const content = toMarkdown(text)
+      const summary = Array.from(toPlain(content).replace(/\s+/g, ' ').trim()).slice(0, 100).join('')
+      return JSON.stringify({
+        schema: '2.0',
+        ...(summary !== '' ? { config: { summary: { content: summary } } } : {}),
+        body: {
+          elements: [
+            { tag: 'markdown', content },
+            ...(buttons?.length > 0 ? [{
+              // Schema 2.0 removed the `action` container; buttons live in column_set with callback behaviors.
+              tag: 'column_set',
+              flex_mode: 'flow',
+              horizontal_spacing: '8px',
+              columns: buttons.slice(0, 5).map(button => ({
+                tag: 'column',
+                width: 'auto',
+                elements: [{
+                  tag: 'button',
+                  type: 'primary',
+                  text: { tag: 'plain_text', content: button.label.slice(0, 20) },
+                  behaviors: [{ type: 'callback', value: { v: button.data } }],
+                }],
+              })),
+            }] : []),
+          ],
         },
-      },
-      body: {
-        elements: [
-          { tag: 'markdown', content: cardMarkdown(text) },
-          ...(buttons?.length > 0 ? [{
-            // Schema 2.0 removed the `action` container; buttons live in column_set with callback behaviors.
-            tag: 'column_set',
-            flex_mode: 'flow',
-            horizontal_spacing: '8px',
-            columns: buttons.slice(0, 5).map(button => ({
-              tag: 'column',
-              width: 'auto',
-              elements: [{
-                tag: 'button',
-                type: 'primary',
-                text: { tag: 'plain_text', content: button.label.slice(0, 20) },
-                behaviors: [{ type: 'callback', value: { v: button.data } }],
-              }],
-            })),
-          }] : []),
-        ],
-      },
-    })
+      })
+    }
 
     // A buttonless card preserves Markdown; if Feishu still rejects its syntax,
     // resend that chunk as plain text so the reply is delivered instead of dropped.
@@ -624,7 +603,7 @@ export default {
           delivery: true,
         })
       } catch (error) {
-        if (buttons !== undefined || !isCardSyntaxError(error)) throw error
+        if (buttons?.length > 0 || !isCardSyntaxError(error)) throw error
         const plain = toPlain(text)
         return await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
           body: { receive_id: chat.key, msg_type: 'text', content: JSON.stringify({ text: plain }) },
@@ -636,7 +615,7 @@ export default {
     return {
       send: async (chat, { text, buttons }) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
-        const chunks = closeFencedChunks(String(text ?? ''), Math.max(16, TEXT_LIMIT - 128))
+        const chunks = chunkCardMarkdown(String(text ?? ''))
         let messageId
         try {
           for (const [index, chunk] of chunks.entries()) {
@@ -726,7 +705,7 @@ export default {
           // message POST gets.
           await rest(`/open-apis/im/v1/messages/${messageId}`, {
             method: 'PATCH',
-            body: { msg_type: 'interactive', content: card(toMarkdown(last), buttons) },
+            body: { msg_type: 'interactive', content: card(last, buttons) },
           })
         } catch (error) {
           if ((stopped || stopping.signal.aborted) && error?.permanent !== true) throw interruptedByStopError()
@@ -749,18 +728,39 @@ export default {
 }
 
 const safeJson = (text) => { try { return JSON.parse(text ?? '{}') } catch { return {} } }
-const toMarkdown = text => String(text ?? '')
+
+// Card 2.0 rejects non-image_key image syntax and raw component tags outside code.
+// Keep fenced and inline code verbatim, strip data: images to plain text, turn
+// remote images into links with a visible label, and escape bare component tags.
+const MARKDOWN_IMAGE = /!\[([^\]\n]*)\]\((<[^<>\n]*>|[^\s()<>]+(?:\([^\s()<>]*\)[^\s()<>]*)*)(\s+"[^"\n]*")?\)/g
+const RAW_CARD_TAG = /<(\/?)(at|person|text_tag|number_tag)\b/gi
+
+function toMarkdown(text) {
+  let safe = ''
+  for (const [index, part] of splitMarkdownCode(String(text ?? '')).entries()) {
+    if (index % 2 === 1) { safe += part; continue }
+    let cleaned = part
+    if (cleaned.includes('](')) {
+      cleaned = cleaned.replace(MARKDOWN_IMAGE, (whole, alt, destination, title) => {
+        const target = destination.startsWith('<') && destination.endsWith('>')
+          ? destination.slice(1, -1)
+          : destination
+        const label = alt.trim()
+        if (/^data:/i.test(target)) return label || '[image]'
+        if (/^[a-z][a-z\d+.-]*:\/\//i.test(target)) return `[${label || target}](${destination}${title ?? ''})`
+        return whole
+      })
+    }
+    if (cleaned.includes('<')) {
+      cleaned = cleaned.replace(RAW_CARD_TAG, (_whole, slash, tag) => `&lt;${slash}${tag}`)
+    }
+    safe += cleaned
+  }
+  return safe
+}
 
 const CARD_SYNTAX_ERRORS = new Set([230099, 200570, 100290])
 const isCardSyntaxError = (error) => error?.permanent === true && CARD_SYNTAX_ERRORS.has(Number(error?.code))
-const cardSyntaxError = (response, json) => {
-  if (!response.ok) return undefined
-  const error = new Error(String(json?.msg ?? 'Feishu rejected the card syntax'))
-  error.status = response.status
-  error.code = json?.code
-  error.permanent = true
-  return error
-}
 
 const TYPE_NOTES = {
   sticker: '[Feishu sticker]',
@@ -835,7 +835,8 @@ function apiError(response, json, fallback) {
   const error = new Error(String(body.msg ?? fallback ?? `Feishu answered ${response.status}`))
   error.status = response.status
   error.code = body.code
-  error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
+  error.permanent = (response.status >= 400 && response.status < 500 && response.status !== 429)
+    || CARD_SYNTAX_ERRORS.has(Number(body.code))
   if (!error.permanent) {
     const retryAfter = parseRetryAfter(response.headers)
     if (retryAfter !== undefined) error.retryAfter = retryAfter
@@ -951,11 +952,7 @@ async function api(env, base, token, path, { method = 'GET', body, signal, deliv
           throw new Error(`Feishu returned an invalid JSON response (HTTP ${response.status})`)
         }
         const json = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-        if (json.code !== undefined && json.code !== 0) {
-          const syntaxError = cardSyntaxError(response, json)
-          if (syntaxError !== undefined) throw syntaxError
-          throw apiError(response, json)
-        }
+        if (json.code !== undefined && json.code !== 0) throw apiError(response, json)
         return json
       },
       fetchTimeoutOf(env),
@@ -995,12 +992,12 @@ async function resource(env, base, token, messageId, key, type, limit = FILE_LIM
 // the card only when the answer needs the room.
 function editedBody(text, sentLength) {
   const whole = String(text ?? '')
-  if (sentLength === undefined || sentLength >= whole.length) return chunkMarkdown(whole, TEXT_LIMIT).at(-1) ?? ''
+  if (sentLength === undefined || sentLength >= whole.length) return chunkCardMarkdown(whole).at(-1) ?? ''
   const sent = whole.slice(0, Math.max(0, sentLength))
   const tail = whole.slice(Math.max(0, sentLength))
   const room = TEXT_LIMIT - Array.from(tail).length
   if (room <= 0) return Array.from(tail).slice(-TEXT_LIMIT).join('')
-  const head = chunkMarkdown(sent, TEXT_LIMIT).at(-1) ?? ''
+  const head = chunkCardMarkdown(sent).at(-1) ?? ''
   let kept = Array.from(head).slice(0, room).join('')
   // Reserving room for the answer can cut away the closing fence of a card that ends in a
   // code block. Only that case is repaired: the block has to be closed in `head` and left
@@ -1039,9 +1036,18 @@ function openFence(text) {
   return start === null ? null : { start, marker: open }
 }
 
+// Single-card replies use the full TEXT_LIMIT; only multi-chunk replies reserve
+// headroom for closing and reopening fenced code blocks across chunk edges.
+// `send()` and `editedBody()` share this helper so they agree on chunk boundaries.
+function chunkCardMarkdown(markdown) {
+  const single = chunkMarkdown(markdown, TEXT_LIMIT)
+  if (single.length < 2) return single
+  return closeFencedChunks(markdown, CARD_CHUNK_LIMIT)
+}
+
 // Feishu cards render Markdown, so a split that lands inside a fenced code block
 // cannot leave the first card open and turn the next card into code. Close the old
-// fence at a chunk edge and open the next chunk with the same fence marker.
+// fence at a chunk edge and open the next chunk with the same fence marker and info.
 function closeFencedChunks(markdown, limit) {
   const chunks = chunkMarkdown(markdown, limit)
   if (chunks.length < 2) return chunks
@@ -1052,10 +1058,15 @@ function closeFencedChunks(markdown, limit) {
     before.push(openBefore)
     let fence = openBefore
     for (const line of chunk.split(/\r?\n/)) {
-      const match = /^ {0,3}(`{3,}|~{3,})([^`\r\n]*)$/.exec(line)
+      const match = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(line)
       if (fence === null) {
-        if (match !== null && (match[1][0] === '~' || !match[2].includes('`'))) fence = match[1]
-      } else if (match !== null && match[1][0] === fence[0] && match[1].length >= fence.length && /^[ \t]*$/.test(match[2])) {
+        if (match !== null && (match[1][0] === '~' || !match[2].includes('`'))) {
+          const marker = match[1]
+          const infoBudget = Math.max(0, Math.min(FENCE_INFO_LIMIT, FENCE_RESERVE - marker.length * 2 - 2))
+          const info = infoBudget === 0 ? '' : Array.from(match[2].trim()).slice(0, infoBudget).join('')
+          fence = { marker, open: info === '' ? marker : `${marker}${info}` }
+        }
+      } else if (match !== null && match[1][0] === fence.marker[0] && match[1].length >= fence.marker.length && /^[ \t]*$/.test(match[2])) {
         fence = null
       }
     }
@@ -1064,8 +1075,8 @@ function closeFencedChunks(markdown, limit) {
   }
   return chunks.map((chunk, index) => {
     let out = chunk
-    if (before[index] !== null) out = `${before[index]}\n${out}`
-    if (after[index] !== null) out += `\n${after[index]}`
+    if (before[index] !== null) out = `${before[index].open}\n${out}`
+    if (after[index] !== null) out += `\n${after[index].marker}`
     return out
   })
 }
