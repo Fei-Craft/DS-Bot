@@ -5,6 +5,30 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.4.13] - 2026-12-15
+
+### Added
+
+- **Granular Settings search with anchor spotlight**: indexed individual settings items across Settings pages with smart CJK/English matching, automatic section expansion, and spotlight ring highlight on jump ([#3697](https://github.com/Fei-Craft/DS-Bot/pull/3697)).
+
+### Fixed
+
+- **IM table card formatting & channel origin**: rendered `show_view` tables cleanly for Feishu and other IM platforms, preserved sanitized IM channel labels in indexed history and group context, and kept group IM channel hints ephemeral with vault redaction ([#3801](https://github.com/Fei-Craft/DS-Bot/pull/3801)).
+- **Stranded running delegated work recovery**: settled completed or failed delegated child work that missed `turn/end` via D2 reconciliation (with DSH `snapshotEvents` fallback), notified callers when interrupted tool turns pause for verification, and preserved long nested deliverable metadata ([#3794](https://github.com/Fei-Craft/DS-Bot/pull/3794), fixes [#3783](https://github.com/Fei-Craft/DS-Bot/issues/3783)).
+- **Fail-closed `deliver()` logical address routing**: stopped falling back to the foreground DM when a `deliver()` `logicalAddress` cannot resolve or fails cross-Bot ownership checks ([#3800](https://github.com/Fei-Craft/DS-Bot/pull/3800), fixes [#3785](https://github.com/Fei-Craft/DS-Bot/issues/3785)).
+- **Cold session working folder preservation**: preserved original working directories for cold and archived sessions across restarts so history views and outbound file resolution keep locating session files ([#3860](https://github.com/Fei-Craft/DS-Bot/pull/3860), fixes [#3822](https://github.com/Fei-Craft/DS-Bot/issues/3822)).
+- **Cloud Auth D1 refresh reliability**: reduced unnecessary D1 writes on token refresh, dropped the legacy refresh index on schema reapply, and returned clean HTTP 503 responses instead of Worker 1101 crashes on transient D1 failures ([#3779](https://github.com/Fei-Craft/DS-Bot/pull/3779)).
+- **Group restart durability tests**: stabilized R5 restart durability barriers and exact-once checks ([#3858](https://github.com/Fei-Craft/DS-Bot/pull/3858)).
+
+
+## [0.4.12] - 2026-12-12
+
+### Fixed
+
+- **Pre-0.4.10 group chat upgrade replay storm & duplicate cleanup**: recognized settled pre-0.4.10 group turns across legacy `event: 'round'` records, persisted ID-less user ledger rows (including `v0.3.x` and vault-redacted histories), historical interrupted turns, and truncated `room.log`-reimported ledgers without swallowing modern `0.4.10+` crashes; pruned persisted `0.4.10`/`0.4.11` cold-reconstructed duplicates fail-closed when source segments are unreadable or deleted; and filtered skipped duplicates and ledger lifecycle events out of group search, `read_group_chat`, approval/memory context, and `room.log` ([#3764](https://github.com/Fei-Craft/DS-Bot/pull/3764), fixes [#3760](https://github.com/Fei-Craft/DS-Bot/issues/3760), [#3719](https://github.com/Fei-Craft/DS-Bot/issues/3719), [#3742](https://github.com/Fei-Craft/DS-Bot/issues/3742)).
+- **Group crash-recovery image & attachment preservation**: preserved images and files during legitimate cold crash recovery, isolated image-bearing rounds in FIFO order, and enriched recovered posts with full per-attachment OCR readings and file summaries ([#3764](https://github.com/Fei-Craft/DS-Bot/pull/3764), fixes [#3719](https://github.com/Fei-Craft/DS-Bot/issues/3719)).
+
+
 ## [0.4.11] - 2026-12-11
 
 ### Added
