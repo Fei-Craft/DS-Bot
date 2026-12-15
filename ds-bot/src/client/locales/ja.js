@@ -3828,7 +3828,8 @@ export const JA = {
   "Separate window": "独立ウィンドウ",
   "Follow global": "全体設定に従う",
   "Following global: {mode}": "全体設定に従う：{mode}",
-  "A separate window opens in a later update. The panel stays docked for now.": "独立ウィンドウは今後の更新で対応します。いまはパネルを横に置いたままです。",
+  "The Side App opens in its own window.": "サイドアプリは独立ウィンドウで開きます。",
+  "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立ウィンドウには DS Bot デスクトップアプリが必要です。ここではパネルを横に置いたままです。",
 }
 
 export const HOST_ERRORS_JA = [

@@ -3828,7 +3828,8 @@ export const FR = {
   "Separate window": "Fenêtre séparée",
   "Follow global": "Suivre le réglage global",
   "Following global: {mode}": "Suit le réglage global : {mode}",
-  "A separate window opens in a later update. The panel stays docked for now.": "La fenêtre séparée arrivera dans une mise à jour ultérieure. Pour l'instant, le panneau reste accolé.",
+  "The Side App opens in its own window.": "L'application latérale s'ouvre dans une fenêtre séparée.",
+  "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La fenêtre séparée nécessite l'application de bureau DS Bot. Ici, le panneau reste accolé.",
 }
 
 export const HOST_ERRORS_FR = [

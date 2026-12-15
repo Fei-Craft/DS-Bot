@@ -3861,7 +3861,8 @@ export const ES = {
   "Separate window": "Ventana independiente",
   "Follow global": "Seguir la opción global",
   "Following global: {mode}": "Sigue la opción global: {mode}",
-  "A separate window opens in a later update. The panel stays docked for now.": "La ventana independiente llegará en una actualización posterior. Por ahora el panel sigue acoplado.",
+  "The Side App opens in its own window.": "La aplicación lateral se abre en una ventana independiente.",
+  "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La ventana independiente necesita la aplicación de escritorio DS Bot. Aquí el panel sigue acoplado.",
 }
 
 export const HOST_ERRORS_ES = [

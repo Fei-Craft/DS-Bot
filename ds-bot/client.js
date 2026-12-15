@@ -3400,7 +3400,8 @@ var init_zh = __esm({
       "Separate window": "独立小窗",
       "Follow global": "跟随全局",
       "Following global: {mode}": "跟随全局：{mode}",
-      "A separate window opens in a later update. The panel stays docked for now.": "独立小窗将在后续版本提供，目前面板仍停靠在侧边。"
+      "The Side App opens in its own window.": "侧边应用在独立小窗中打开。",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立小窗需要 DS Bot 桌面应用，此处面板仍停靠在侧边。"
     };
     HOST_ERRORS = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "这些外观设置只能在电脑上修改：$1"],
@@ -8017,7 +8018,8 @@ var init_ja = __esm({
       "Separate window": "独立ウィンドウ",
       "Follow global": "全体設定に従う",
       "Following global: {mode}": "全体設定に従う：{mode}",
-      "A separate window opens in a later update. The panel stays docked for now.": "独立ウィンドウは今後の更新で対応します。いまはパネルを横に置いたままです。"
+      "The Side App opens in its own window.": "サイドアプリは独立ウィンドウで開きます。",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立ウィンドウには DS Bot デスクトップアプリが必要です。ここではパネルを横に置いたままです。"
     };
     HOST_ERRORS_JA = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],
@@ -12641,7 +12643,8 @@ var init_ko = __esm({
       "Separate window": "독립 창",
       "Follow global": "전체 설정 따르기",
       "Following global: {mode}": "전체 설정 따름: {mode}",
-      "A separate window opens in a later update. The panel stays docked for now.": "독립 창은 이후 업데이트에서 제공됩니다. 지금은 패널이 옆에 그대로 놓입니다."
+      "The Side App opens in its own window.": "사이드 앱을 독립 창으로 엽니다.",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "독립 창은 DS Bot 데스크톱 앱이 필요합니다. 여기서는 패널이 옆에 그대로 놓입니다."
     };
     HOST_ERRORS_KO = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],
@@ -17266,7 +17269,8 @@ var init_es = __esm({
       "Separate window": "Ventana independiente",
       "Follow global": "Seguir la opción global",
       "Following global: {mode}": "Sigue la opción global: {mode}",
-      "A separate window opens in a later update. The panel stays docked for now.": "La ventana independiente llegará en una actualización posterior. Por ahora el panel sigue acoplado."
+      "The Side App opens in its own window.": "La aplicación lateral se abre en una ventana independiente.",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La ventana independiente necesita la aplicación de escritorio DS Bot. Aquí el panel sigue acoplado."
     };
     HOST_ERRORS_ES = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],
@@ -21847,7 +21851,8 @@ var init_fr = __esm({
       "Separate window": "Fenêtre séparée",
       "Follow global": "Suivre le réglage global",
       "Following global: {mode}": "Suit le réglage global : {mode}",
-      "A separate window opens in a later update. The panel stays docked for now.": "La fenêtre séparée arrivera dans une mise à jour ultérieure. Pour l'instant, le panneau reste accolé."
+      "The Side App opens in its own window.": "L'application latérale s'ouvre dans une fenêtre séparée.",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "La fenêtre séparée nécessite l'application de bureau DS Bot. Ici, le panneau reste accolé."
     };
     HOST_ERRORS_FR = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],
@@ -26471,7 +26476,8 @@ var init_de = __esm({
       "Separate window": "Eigenes Fenster",
       "Follow global": "Globaler Einstellung folgen",
       "Following global: {mode}": "Folgt der globalen Einstellung: {mode}",
-      "A separate window opens in a later update. The panel stays docked for now.": "Das eigene Fenster kommt in einem späteren Update. Bis dahin bleibt das Panel angedockt."
+      "The Side App opens in its own window.": "Die Seiten-App wird in einem eigenen Fenster geöffnet.",
+      "A separate window needs the DS Bot desktop app. The panel stays docked here.": "Das eigene Fenster erfordert die DS Bot Desktop-App. Hier bleibt das Panel angedockt."
     };
     HOST_ERRORS_DE = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Diese Darstellungseinstellungen können nur auf diesem Computer geändert werden: $1"],
@@ -72501,7 +72507,8 @@ var DENSITY_LABELS = { compact: "Compact", standard: "Standard", roomy: "Roomy" 
 var SIDE_APP_LABELS = { sidebar: "Sidebar", drawer: "Drawer", workbench: "Workbench", fullscreen: "Full screen", window: "Separate window" };
 var FOLLOW_GLOBAL = "follow-global";
 var sideAppOptions = () => SIDE_APP_MODES.map((id) => ({ value: id, label: t(SIDE_APP_LABELS[id]) }));
-var sideAppHint = (mode) => mode === "window" ? t("A separate window opens in a later update. The panel stays docked for now.") : t("Where the Side App opens. A Bot or group chat can set its own.");
+var ownSideAppWindow = () => typeof globalThis !== "undefined" && Boolean(globalThis.dsBotApp);
+var sideAppHint = (mode) => mode === "window" ? ownSideAppWindow() ? t("The Side App opens in its own window.") : t("A separate window needs the DS Bot desktop app. The panel stays docked here.") : t("Where the Side App opens. A Bot or group chat can set its own.");
 var KINDS2 = [["none", "None"], ["color", "Color"], ["gradient", "Gradient"], ["image", "Picture"]];
 var FITS2 = [["cover", "Fill"], ["contain", "Fit"], ["tile", "Tile"]];
 var UI_FONT_PRESETS = ["PingFang SC", "SF Pro Text", "Inter", "Noto Sans SC", "HarmonyOS Sans SC", "Segoe UI", "Microsoft YaHei", "Helvetica Neue", "LXGW WenKai"];
@@ -73445,7 +73452,7 @@ function SideAppLayoutSection({ owner, ownerKind, actions, run: run2, Section: S
   const global = modeOf2(prefs?.sideAppLayout);
   const shown = own ?? global;
   const save = (layout) => run2(actions.setChatSideAppLayout({ [ownerKind === "room" ? "roomId" : "botId"]: owner.id, layout }));
-  const hint = shown === "window" ? t("A separate window opens in a later update. The panel stays docked for now.") : own === null ? t("Following global: {mode}", { mode: t(SIDE_APP_LABELS[global]) }) : sideAppHint(own);
+  const hint = shown === "window" ? sideAppHint("window") : own === null ? t("Following global: {mode}", { mode: t(SIDE_APP_LABELS[global]) }) : sideAppHint(own);
   return (0, import_react51.createElement)(
     Section2,
     { title: t("Side App layout") },

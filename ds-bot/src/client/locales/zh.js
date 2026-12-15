@@ -3345,7 +3345,8 @@ export const ZH = {
   "Separate window": "独立小窗",
   "Follow global": "跟随全局",
   "Following global: {mode}": "跟随全局：{mode}",
-  "A separate window opens in a later update. The panel stays docked for now.": "独立小窗将在后续版本提供，目前面板仍停靠在侧边。",
+  "The Side App opens in its own window.": "侧边应用在独立小窗中打开。",
+  "A separate window needs the DS Bot desktop app. The panel stays docked here.": "独立小窗需要 DS Bot 桌面应用，此处面板仍停靠在侧边。",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

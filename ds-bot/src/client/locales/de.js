@@ -3861,7 +3861,8 @@ export const DE = {
   "Separate window": "Eigenes Fenster",
   "Follow global": "Globaler Einstellung folgen",
   "Following global: {mode}": "Folgt der globalen Einstellung: {mode}",
-  "A separate window opens in a later update. The panel stays docked for now.": "Das eigene Fenster kommt in einem späteren Update. Bis dahin bleibt das Panel angedockt.",
+  "The Side App opens in its own window.": "Die Seiten-App wird in einem eigenen Fenster geöffnet.",
+  "A separate window needs the DS Bot desktop app. The panel stays docked here.": "Das eigene Fenster erfordert die DS Bot Desktop-App. Hier bleibt das Panel angedockt.",
 }
 
 export const HOST_ERRORS_DE = [

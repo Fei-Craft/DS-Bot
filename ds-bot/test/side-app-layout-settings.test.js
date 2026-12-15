@@ -169,7 +169,7 @@ test('a chat starts on Follow global, names what it inherits, and can clear back
   assert.deepEqual(explicit.saved.at(-1), { botId: 'writer', layout: null })
 })
 
-test('an explicit choice shows itself, and a separate window says it opens later', async (t) => {
+test('an explicit choice shows itself, and a separate window says where it opens', async (t) => {
   withWindow(t)
   const { harness, SideAppLayoutSection } = await load()
   const own = chat({ harness, SideAppLayoutSection, owner: { id: 'writer', sideAppLayout: 'window' }, ownerKind: 'bot', prefs: { sideAppLayout: 'drawer' } })
@@ -177,9 +177,15 @@ test('an explicit choice shows itself, and a separate window says it opens later
   const trigger = triggerIn(tree, 'Side App layout')
   assert.equal(trigger.props['data-value'], 'window')
   assert.equal(textOf(trigger), 'Separate window')
-  const hint = String(find(tree, node => node.props?.['data-row'] === 'Side App layout').props['data-hint'])
-  assert.match(hint, /later update/)
-  assert.doesNotMatch(hint, /Following global/, 'an explicit choice does not claim to follow the team')
+  const hintOf = () => String(find(harness.render(own.draw()), node => node.props?.['data-row'] === 'Side App layout').props['data-hint'])
+  // Everywhere but the desktop app the panel stays docked, and says so.
+  assert.match(hintOf(), /desktop app/)
+  assert.match(hintOf(), /stays docked/)
+  // The desktop app opens it in a window of its own.
+  globalThis.dsBotApp = {}
+  t.after(() => { delete globalThis.dsBotApp })
+  assert.match(hintOf(), /own window/)
+  assert.doesNotMatch(hintOf(), /Following global/, 'an explicit choice does not claim to follow the team')
 
   // A value a newer host wrote is no override here: the chat follows the team again.
   const stale = chat({ harness, SideAppLayoutSection, owner: { id: 'writer', sideAppLayout: 'floating' }, ownerKind: 'bot', prefs: { sideAppLayout: 'workbench' } })

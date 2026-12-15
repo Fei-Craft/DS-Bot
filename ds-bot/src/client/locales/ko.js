@@ -3861,7 +3861,8 @@ export const KO = {
   "Separate window": "독립 창",
   "Follow global": "전체 설정 따르기",
   "Following global: {mode}": "전체 설정 따름: {mode}",
-  "A separate window opens in a later update. The panel stays docked for now.": "독립 창은 이후 업데이트에서 제공됩니다. 지금은 패널이 옆에 그대로 놓입니다.",
+  "The Side App opens in its own window.": "사이드 앱을 독립 창으로 엽니다.",
+  "A separate window needs the DS Bot desktop app. The panel stays docked here.": "독립 창은 DS Bot 데스크톱 앱이 필요합니다. 여기서는 패널이 옆에 그대로 놓입니다.",
 }
 
 export const HOST_ERRORS_KO = [

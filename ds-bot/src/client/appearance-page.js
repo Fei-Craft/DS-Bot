@@ -37,8 +37,12 @@ const DENSITY_LABELS = { compact: 'Compact', standard: 'Standard', roomy: 'Roomy
 const SIDE_APP_LABELS = { sidebar: 'Sidebar', drawer: 'Drawer', workbench: 'Workbench', fullscreen: 'Full screen', window: 'Separate window' }
 const FOLLOW_GLOBAL = 'follow-global'
 const sideAppOptions = () => SIDE_APP_MODES.map(id => ({ value: id, label: t(SIDE_APP_LABELS[id]) }))
+// The separate window is the desktop app's own; every other host keeps the panel docked.
+const ownSideAppWindow = () => typeof globalThis !== 'undefined' && Boolean(globalThis.dsBotApp)
 const sideAppHint = (mode) => (mode === 'window'
-  ? t('A separate window opens in a later update. The panel stays docked for now.')
+  ? (ownSideAppWindow()
+    ? t('The Side App opens in its own window.')
+    : t('A separate window needs the DS Bot desktop app. The panel stays docked here.'))
   : t('Where the Side App opens. A Bot or group chat can set its own.'))
 const KINDS = [['none', 'None'], ['color', 'Color'], ['gradient', 'Gradient'], ['image', 'Picture']]
 const FITS = [['cover', 'Fill'], ['contain', 'Fit'], ['tile', 'Tile']]
@@ -819,7 +823,7 @@ export function SideAppLayoutSection({ owner, ownerKind, actions, run, Section, 
   const shown = own ?? global
   const save = layout => run(actions.setChatSideAppLayout({ [ownerKind === 'room' ? 'roomId' : 'botId']: owner.id, layout }))
   const hint = shown === 'window'
-    ? t('A separate window opens in a later update. The panel stays docked for now.')
+    ? sideAppHint('window')
     : own === null ? t('Following global: {mode}', { mode: t(SIDE_APP_LABELS[global]) }) : sideAppHint(own)
   return h(Section, { title: t('Side App layout') },
     h(Row, { label: t('Side App layout'), hint },
