@@ -434,6 +434,8 @@ export function FolderMenu({
       h('div', { className: 'bt-menu-sep', role: 'separator' }))
     : null
 
+  const limitNotice = atLimit ? h('div', { className: 'bt-folder-limit', role: 'status' },
+    t('Up to {count} extra folders.', { count: maxExtra }), ' ', t('Deselect a folder to add another.')) : null
   const defaultBlockedByLimit = multi && !defaultChecked && atLimit
   const listView = h('div', { key: 'list', className: 'bt-folder-view' },
     modeBar,
@@ -476,7 +478,7 @@ export function FolderMenu({
       ? h('button', { type: 'button', role: 'menuitem', onClick: () => browse(menuSel.workDir || (teamPath || undefined)) }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Browse folders…')))
       : null,
     h('button', { type: 'button', role: 'menuitem', disabled: atLimit, onClick: () => { setProblem(''); setTypedDraft(multi ? '' : (menuSel.workDir || '')); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, multi ? t('Enter paths…') : t('Enter a path…'))),
-    atLimit ? h('div', { className: 'bt-folder-limit' }, t('Up to {count} extra folders.', { count: maxExtra })) : null)
+    limitNotice)
 
   const typeView = h('div', { key: 'type', className: 'bt-folder-view' },
     h('button', { type: 'button', className: 'bt-folder-back', onClick: () => { setProblem(''); setView('list') } }, h(ChevronLeftIcon), h('span', { className: 'bt-menu-label' }, t('Back'))),
@@ -603,7 +605,7 @@ export function FolderMenu({
     }),
     inside.length === 0 ? h('div', { className: 'bt-model-none' }, t('No folders inside.')) : null,
     listing.truncated ? h('div', { className: 'bt-folder-path bt-folder-here' }, t('Some folders are not shown.')) : null,
-    atLimit ? h('div', { className: 'bt-folder-limit' }, t('Up to {count} extra folders.', { count: maxExtra })) : null,
+    limitNotice,
     h('div', { className: 'bt-menu-sep', role: 'separator' }),
     multi
       ? h('div', { className: 'bt-folder-browse-foot' },
@@ -786,7 +788,9 @@ export const FOLDER_CSS = `
 .bt-menu .bt-folder-use{justify-content:center;font-weight:500;color:var(--bt-accent)}
 .bt-menu .bt-folder-use:disabled{color:var(--bt-ink-3);cursor:default;background:none}
 .bt-menu .bt-folder-done{justify-content:center;color:var(--bt-ink-2);font-weight:500}
-.bt-folder-limit{padding:4px 8px 2px;font-size:11px;line-height:15px;color:var(--bt-ink-3)}
+.bt-folder-menu .bt-folder-view>button:disabled{cursor:default;color:var(--bt-ink-3);background:none;opacity:.6}
+.bt-folder-menu:has(.bt-folder-limit){scroll-padding-bottom:60px}
+.bt-folder-limit{position:sticky;bottom:-6px;padding:6px 8px 10px;font-size:12px;line-height:16px;color:var(--bt-ink-2);background:var(--bt-card);border-top:1px solid var(--bt-line-2)}
 .bt-folder-browse-head{display:flex;align-items:center;justify-content:space-between;gap:4px}
 .bt-menu .bt-folder-browse-head>.bt-folder-back{flex:none;width:auto}
 .bt-folder-browse-tools{display:inline-flex;align-items:center;gap:4px;flex:none}
