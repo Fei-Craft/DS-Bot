@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
-import { encodeUrlComponent } from './secrets.js'
+import { encodeUrlComponent, externalSecretMetaDigest } from './secrets.js'
 import { matchSecretRefs } from './secret-refs.js'
 import { serviceOf } from './services.js'
 import { own } from './store.js'
@@ -1570,18 +1570,41 @@ export function install(rt) {
       release()
     }
   }
-  const secretSnapshotFor = (item, botId) => {
+  const secretSnapshotFor = (item, botId, viewCache) => {
     const names = [...referencedSecretNames(item)].sort()
     if (names.length === 0) return null
+    const cache = viewCache ?? { map: undefined }
+    const secretViewOf = (secretName) => {
+      if (cache.map === undefined) {
+        const list = rt.secretsView?.()
+        const map = new Map()
+        if (Array.isArray(list)) {
+          for (const entry of list) {
+            if (typeof entry?.name === 'string' && entry.name !== '') map.set(entry.name, entry)
+          }
+        }
+        cache.map = map
+      }
+      return cache.map.get(secretName)
+    }
     return names.map(name => {
       try {
         const owned = Array.isArray(item?.ownedSecrets) && item.ownedSecrets.includes(name)
         const allowed = Boolean(botId && (rt.canUseSecret?.(name, botId) || owned))
-        const value = allowed ? rt.secretValue?.(name) : undefined
-        if (value === undefined) return [name, false, null]
-        return [name, true, createHash('sha256').update(String(value)).digest('hex')]
+        if (!allowed) return [name, false, null, null]
+        const value = rt.secretValue?.(name)
+        const view = secretViewOf(name)
+        const externalMeta = view?.kind === 'external'
+          ? externalSecretMetaDigest(
+              view,
+              state?.prefs?.secretProviders,
+              typeof view.providerId === 'string' ? rt.secrets?.externalRefreshVersion?.(view.providerId) : null,
+            )
+          : null
+        if (value === undefined) return [name, false, null, externalMeta]
+        return [name, true, createHash('sha256').update(String(value)).digest('hex'), externalMeta]
       } catch {
-        return [name, 'error', null]
+        return [name, 'error', null, null]
       }
     })
   }
@@ -1644,13 +1667,14 @@ export function install(rt) {
       ])
     }
     const lib = library()
+    const secretViewCache = { map: undefined }
     return canonicalJson([
       'valid',
       secretRevision,
       bot?.id ?? null,
       desired.map(name => {
         const item = own(lib, name)
-        return [name, canonicalItemForKey(item), secretSnapshotFor(item, bot?.id)]
+        return [name, canonicalItemForKey(item), secretSnapshotFor(item, bot?.id, secretViewCache)]
       }),
     ])
   }

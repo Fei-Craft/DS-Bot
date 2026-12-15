@@ -2,7 +2,7 @@
 // secrets.json (mode 600) and in this process; Bots use it as $DSH_SECRET_<NAME> in
 // their shell, tool results lose it before they are saved, and every model request
 // has it replaced by [secret:<NAME>] before it leaves.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, copyFileSync, readFileSync, statSync } from 'node:fs'
 import { chmod, mkdir, unlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
@@ -38,6 +38,40 @@ const DELIVERIES = new Set(['vault', 'ref', 'file'])
 const SHELL_ENV_TOOLS = new Set(['bash', 'pwsh', 'terminal_open', 'terminal_send', VAULT_SHELL_TOOL])
 
 export const envName = name => `${ENV_PREFIX}${name}`
+
+const canonicalMetaValue = (value) => {
+  if (Array.isArray(value)) return value.map(canonicalMetaValue)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = canonicalMetaValue(value[key])
+    return out
+  }
+  return value ?? null
+}
+
+// Non-plaintext SHA-256 digest of external secret metadata (excluding `lastUsedAt`) so
+// both `delivery.js` and `capabilities.js` invalidate cached preparations across
+// reference/config/status changes and `invalidateExternal` refreshes while the secret
+// value itself remains `undefined`.
+export function externalSecretMetaDigest(view, secretProviders, refreshVersion = null) {
+  if (view?.kind !== 'external') return null
+  const providerId = typeof view.providerId === 'string' ? view.providerId : null
+  const providerConfig = providerId !== null
+    && secretProviders !== null
+    && typeof secretProviders === 'object'
+    && Object.hasOwn(secretProviders, providerId)
+    ? secretProviders[providerId]
+    : null
+  return createHash('sha256').update(JSON.stringify([
+    providerId,
+    typeof view.reference === 'string' ? view.reference : null,
+    view.updatedAt ?? null,
+    typeof view.externalStatus === 'string' ? view.externalStatus : null,
+    typeof view.externalError === 'string' ? view.externalError : null,
+    canonicalMetaValue(providerConfig),
+    canonicalMetaValue(refreshVersion),
+  ])).digest('hex')
+}
 export const envFileName = name => `${ENV_FILE_PREFIX}${name}`
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // Injection is intentionally literal: the variable name must appear in the executed
@@ -1556,9 +1590,20 @@ export function install(rt) {
     }
     if (rt.botOf(botId) !== undefined) await resolveUncachedExternalForBot(botId, signal)
   }
+  let externalGlobalRefresh = 0
+  const externalProviderRefresh = new Map()
+  const externalRefreshVersion = (providerId) => [
+    externalGlobalRefresh,
+    typeof providerId === 'string' && providerId !== '' ? (externalProviderRefresh.get(providerId) ?? 0) : 0,
+  ]
   const invalidateExternal = (providerId) => {
     retireCachedExternals(providerId)
     resolver.invalidate(providerId)
+    if (typeof providerId === 'string' && providerId !== '') {
+      externalProviderRefresh.set(providerId, (externalProviderRefresh.get(providerId) ?? 0) + 1)
+    } else {
+      externalGlobalRefresh += 1
+    }
     if (shellMode() === 'file') secretRefs.cleanupShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
@@ -2563,6 +2608,7 @@ export function install(rt) {
     sweepExpiredFiles: opts => secretRefs.sweepExpiredFiles(opts),
     resolveExternalForBot,
     invalidateExternal,
+    externalRefreshVersion,
     listProviders: () => providerRegistry.list(),
     isExternalReference: value => providerRegistry.findForReference(value) !== undefined,
     shellMode,

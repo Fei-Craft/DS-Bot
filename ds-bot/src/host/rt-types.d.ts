@@ -474,6 +474,8 @@ export interface HostRuntime {
   displayItems: any
   /** @owner src/host/turns.js */
   doingOf: any
+  /** @owner src/host/dsh-adapter.js */
+  drainPendingNotes: any
   /** @owner src/host/delivery.js */
   dropBotLedgers: any
   /** @owner src/host/models.js */
@@ -1936,7 +1938,7 @@ export interface HostRuntime {
   // Documented external / host / test injection seams
   /** @externalHook test concurrency override in capabilities.js */
   capabilityConcurrency?: any
-  /** @externalHook test timing override in capabilities.js */
+  /** @externalHook test timing override in capabilities.js and delivery.js */
   capabilityEnsureTimeoutMs?: any
   /** @externalHook test concurrency override in capabilities.js */
   capabilityMountConcurrency?: any
@@ -1950,11 +1952,15 @@ export interface HostRuntime {
   convertOfficeToPdf?: any
   /** @externalHook test backoff override in dsh-adapter.js */
   coordinationTransientRetryBackoffMs?: any
-  /** @externalHook test timing override in dsh-adapter.js */
+  /** @externalHook test timing override in delivery.js */
+  deliveryCapabilityTimeoutMs?: any
+  /** @externalHook test timing override in delivery.js */
+  deliverySlowLogMs?: any
+  /** @externalHook test timing override in dsh-adapter.js and delivery.js */
   dispatchActivationCancelTimeoutMs?: any
-  /** @externalHook test timing override in dsh-adapter.js and resume.js */
+  /** @externalHook test timing override in dsh-adapter.js, delivery.js, and resume.js */
   dispatchActivationTimeoutMs?: any
-  /** @externalHook test timing override in dsh-adapter.js */
+  /** @externalHook test timing override in dsh-adapter.js and delivery.js */
   dispatchFlushTimeoutMs?: any
   /** @externalHook test spawn override in dsh-update.js */
   dshSpawn?: any
