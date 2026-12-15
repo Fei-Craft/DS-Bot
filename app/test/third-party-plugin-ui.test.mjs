@@ -47,6 +47,7 @@ const entryCode = `
     createDshClientLoader,
     createDshConnectionRpc,
     createDshRemote,
+    createThemeBridge,
   } from './ui/src/dsh-client-bridge.js'
   export { createDshSessionServices } from './ui/src/dsh-session-services.js'
   export { createSource } from '../ds-bot/src/client/sources.js'
@@ -891,5 +892,134 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
     sessions: 'svc-sessions',
     workspaces: 'svc-workspaces',
   }])
+  mod.resetExternalUiPluginsForTest()
+})
+
+test('dsh-client-bridge theme facade implements the DSH ThemeRuntime snapshot contract', () => {
+  const { mod, sandbox } = loadBundleModule()
+
+  const state = { source: 'system', dark: true }
+  const doc = {
+    body: { hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark },
+    documentElement: { dataset: { get dsThemeSource() { return state.source } } },
+  }
+  const observers = []
+  sandbox.MutationObserver = class {
+    constructor(callback) { this.callback = callback; this.observed = []; observers.push(this) }
+    observe(target, options) { this.observed.push([target, options]) }
+    disconnect() { this.disconnected = true }
+  }
+
+  const bridge = mod.createThemeBridge(doc)
+  const first = bridge.service.getTheme()
+
+  assert.equal(first.preference, 'system')
+  assert.equal(first.active.id, 'dark')
+  assert.equal(first.active.colorScheme, 'dark')
+  assert.deepEqual({ ...first.active.tokens }, {})
+  assert.deepEqual(Array.from(first.themes, (theme) => theme.id), ['light', 'dark'])
+  assert.deepEqual({ ...first.fontSizes }, { text: 14, code: 11, terminal: 13 })
+  assert.deepEqual({ ...first.fontFamilies }, { text: '', code: '', terminal: '' })
+  assert.equal(first.revision, 0)
+  assert.equal(bridge.service.getTheme(), first, 'getTheme keeps one snapshot identity until something changes')
+
+  const seen = []
+  const unsubscribe = bridge.service.subscribe((snapshot) => seen.push(snapshot))
+
+  bridge.service.setTheme('light')
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].preference, 'light')
+  assert.equal(seen[0].active.id, 'light')
+  assert.equal(seen[0].revision, 1)
+  assert.notEqual(bridge.service.getTheme(), first)
+
+  bridge.service.setTheme('light')
+  assert.equal(seen.length, 1, 'setting the current preference emits nothing')
+  assert.throws(() => bridge.service.setTheme('not-a-theme'), /theme "not-a-theme" is not registered/)
+
+  const disposeTheme = bridge.service.register({
+    id: 'solarized', colorScheme: 'dark', tokens: { '--dsw-alias-bg-base': '#002b36' },
+  })
+  assert.ok(bridge.service.getTheme().themes.some((theme) => theme.id === 'solarized'))
+  assert.throws(() => bridge.service.register({ id: 'solarized', colorScheme: 'dark', tokens: {} }), /already registered/)
+  assert.throws(() => bridge.service.register({ id: 'system', colorScheme: 'dark', tokens: {} }), /not a registrable theme id/)
+  bridge.service.setTheme('solarized')
+  assert.equal(bridge.service.getTheme().active.id, 'solarized')
+  disposeTheme()
+  assert.equal(bridge.service.getTheme().preference, 'system', 'disposing the active preference falls back to system')
+
+  assert.equal(observers.length, 1)
+  assert.equal(observers[0].observed.length, 2)
+  state.source = 'light'
+  observers[0].callback()
+  assert.equal(bridge.service.getTheme().preference, 'light')
+  const afterSource = bridge.service.getTheme()
+
+  state.dark = false
+  observers[0].callback()
+  assert.equal(bridge.service.getTheme().active.id, 'light')
+  assert.equal(bridge.service.getTheme().revision, afterSource.revision + 1)
+
+  unsubscribe()
+  bridge.dispose()
+  assert.equal(observers[0].disconnected, true)
+})
+
+test('dsh-client-bridge ctx.theme exposes the DSH ThemeRuntime facade and emits theme/change to plugins', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+
+  let captured = null
+  const events = []
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'theme-probe',
+        factory: () => ({
+          apply(ctx) {
+            captured = ctx
+            ctx.on('theme/change', (snapshot) => { events.push(snapshot) })
+          },
+        }),
+      })
+    },
+  })
+
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        plugins: [{
+          id: 'dsh:theme-probe',
+          name: 'Theme Probe',
+          source: 'dsh-bundle',
+          kind: 'dsh-client',
+          packageName: 'theme-probe',
+          url: '/api/ui-plugins/files/dsh%3Atheme-probe/client.js',
+          assetsBase: '/api/ui-plugins/files/dsh%3Atheme-probe/',
+        }],
+      }),
+    }),
+  })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  assert.ok(captured, 'theme probe plugin was activated')
+  assert.equal(typeof captured.theme.getTheme, 'function')
+  const snapshot = captured.theme.getTheme()
+  assert.equal(snapshot.preference, 'light')
+  assert.equal(snapshot.active.id, 'light')
+  assert.ok(Array.isArray(snapshot.themes))
+  assert.equal(captured.theme.getTheme(), snapshot)
+
+  captured.theme.setTheme('dark')
+  assert.equal(events.length, 1)
+  assert.equal(events[0].preference, 'dark')
+  assert.equal(events[0].active.id, 'dark')
+  assert.notEqual(captured.theme.getTheme(), snapshot)
+
   mod.resetExternalUiPluginsForTest()
 })

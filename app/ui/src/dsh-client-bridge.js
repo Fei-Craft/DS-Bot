@@ -337,23 +337,175 @@ export function createDshRemote(rpc) {
   })
 }
 
-function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
-  const readMode = () => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
-  const mode = createStaticObservable(readMode())
-  let observer = null
-  if (doc?.body && typeof globalThis.MutationObserver === 'function') {
-    observer = new globalThis.MutationObserver(() => { mode.set(readMode()) })
-    observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+const DSH_BUILTIN_THEMES = Object.freeze([
+  Object.freeze({ id: 'light', colorScheme: 'light', tokens: Object.freeze({}) }),
+  Object.freeze({ id: 'dark', colorScheme: 'dark', tokens: Object.freeze({}) }),
+])
+const DSH_FONT_LIMITS = { text: [10, 22], code: [10, 16], terminal: [10, 20] }
+
+// DSH's ThemeRuntime service, over the appearance state DS Bot already paints on
+// <html data-ds-theme-source> / <body data-ds-dark-theme>. Snapshots keep one
+// identity until the next change so useSyncExternalStore subscribers converge.
+export function createThemeBridge(doc = typeof document !== 'undefined' ? document : null) {
+  const readScheme = () => (doc?.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light')
+  const readSource = () => {
+    const source = doc?.documentElement?.dataset?.dsThemeSource
+    return source === 'light' || source === 'dark' || source === 'system' ? source : undefined
   }
-  return {
-    service: {
-      mode,
-      getSnapshot: mode.getSnapshot,
-      subscribe: mode.subscribe,
+
+  let source = readSource()
+  let preference = source || readScheme()
+  let scheme = readScheme()
+  let revision = 0
+  let fontSizes = Object.freeze({ text: 14, code: 11, terminal: 13 })
+  let fontFamilies = Object.freeze({ text: '', code: '', terminal: '' })
+  let registered = []
+  let overrideSeq = 0
+  const overrides = new Map()
+  const listeners = new Set()
+  const mode = createStaticObservable(scheme)
+
+  const allThemes = () => [...DSH_BUILTIN_THEMES, ...registered]
+  const hasTheme = (id) => DSH_BUILTIN_THEMES.some((theme) => theme.id === id) || registered.some((theme) => theme.id === id)
+
+  const composeActive = (active) => {
+    if (overrides.size === 0) return active
+    const tokens = { ...active.tokens }
+    for (const layer of [...overrides.values()].sort((a, b) => a.seq - b.seq)) {
+      for (const [name, modes] of Object.entries(layer.tokens)) tokens[name] = modes[active.colorScheme]
+    }
+    return Object.freeze({ ...active, tokens: Object.freeze(tokens) })
+  }
+
+  const buildSnapshot = () => {
+    const resolvedId = preference === 'system' ? scheme : preference
+    const active = allThemes().find((theme) => theme.id === resolvedId) ?? DSH_BUILTIN_THEMES[scheme === 'dark' ? 1 : 0]
+    return Object.freeze({
+      preference,
+      fontSizes,
+      fontFamilies,
+      active: composeActive(active),
+      themes: Object.freeze(allThemes()),
+      revision,
+    })
+  }
+
+  let snapshot = buildSnapshot()
+
+  const publish = () => {
+    revision += 1
+    snapshot = buildSnapshot()
+    mode.set(scheme)
+    for (const listener of Array.from(listeners)) {
+      try { listener(snapshot) } catch { /* one subscriber must not break the rest */ }
+    }
+  }
+
+  // DS Bot's paintMode writes both attributes; a change in either is a new theme state.
+  const sync = () => {
+    const nextSource = readSource()
+    const nextScheme = readScheme()
+    let changed = false
+    if (nextSource !== source) {
+      source = nextSource
+      if (nextSource !== undefined) { preference = nextSource; changed = true }
+    }
+    if (nextScheme !== scheme) { scheme = nextScheme; changed = true }
+    if (changed) publish()
+  }
+
+  let observer = null
+  if (typeof globalThis.MutationObserver === 'function' && (doc?.body || doc?.documentElement)) {
+    observer = new globalThis.MutationObserver(sync)
+    if (doc?.body) observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+    if (doc?.documentElement) observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-ds-theme-source'] })
+  }
+
+  const setFontSize = (role, px) => {
+    const limits = DSH_FONT_LIMITS[role]
+    if (!limits) throw new Error(`unknown font role "${role}"`)
+    if (!Number.isInteger(px) || px < limits[0] || px > limits[1]) throw new Error(`${role} font size ${px} is outside ${limits[0]}..${limits[1]}`)
+    if (fontSizes[role] === px) return
+    fontSizes = Object.freeze({ ...fontSizes, [role]: px })
+    publish()
+  }
+
+  const setFontFamily = (role, value) => {
+    if (!DSH_FONT_LIMITS[role]) throw new Error(`unknown font role "${role}"`)
+    const next = typeof value === 'string' ? value : ''
+    if (fontFamilies[role] === next) return
+    fontFamilies = Object.freeze({ ...fontFamilies, [role]: next })
+    publish()
+  }
+
+  const service = {
+    getTheme: () => snapshot,
+    subscribe: (listener) => {
+      if (typeof listener !== 'function') return () => {}
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
     },
+    setTheme: (id) => {
+      if (id !== 'system' && !hasTheme(id)) throw new Error(`theme "${id}" is not registered`)
+      if (preference === id) return
+      preference = id
+      publish()
+    },
+    register: (definition) => {
+      if (!definition || typeof definition !== 'object') throw new TypeError('theme definition must be an object')
+      if (definition.id === 'system') throw new Error('"system" is a preference, not a registrable theme id')
+      if (typeof definition.id !== 'string' || !definition.id) throw new Error('theme definition needs a string id')
+      if (hasTheme(definition.id)) throw new Error(`theme "${definition.id}" is already registered`)
+      const theme = Object.freeze({
+        ...definition,
+        colorScheme: definition.colorScheme === 'dark' ? 'dark' : 'light',
+        tokens: Object.freeze({ ...(definition.tokens || {}) }),
+      })
+      registered = [...registered, theme]
+      publish()
+      return () => {
+        if (!registered.includes(theme)) return
+        registered = registered.filter((item) => item !== theme)
+        if (preference === definition.id) preference = 'system'
+        publish()
+      }
+    },
+    overrideTokens: (sourceId, tokens) => {
+      if (typeof sourceId !== 'string' || !sourceId) throw new TypeError('overrideTokens: source must be a non-empty string')
+      if (!tokens || typeof tokens !== 'object') throw new TypeError('overrideTokens: tokens must be an object')
+      const layerTokens = {}
+      for (const [name, value] of Object.entries(tokens)) {
+        if (!value || typeof value !== 'object' || typeof value.light !== 'string' || typeof value.dark !== 'string') {
+          throw new TypeError(`overrideTokens: token "${name}" needs { light, dark } string values`)
+        }
+        layerTokens[name] = { light: value.light, dark: value.dark }
+      }
+      const layer = { seq: overrideSeq++, tokens: layerTokens }
+      overrides.set(sourceId, layer)
+      publish()
+      return () => {
+        if (overrides.get(sourceId) !== layer) return
+        overrides.delete(sourceId)
+        publish()
+      }
+    },
+    exportInspectTokens: () => {
+      const names = new Set()
+      for (const theme of allThemes()) for (const name of Object.keys(theme.tokens)) names.add(name)
+      for (const layer of overrides.values()) for (const name of Object.keys(layer.tokens)) names.add(name)
+      return [...names].sort().map((name) => ({ name, description: '', valueType: 'CSS color', requiresLightAndDark: true, cssVariable: name }))
+    },
+    setFontSize,
+    setFontFamily,
+    mode,
+  }
+
+  return {
+    service,
     dispose() {
       observer?.disconnect()
       observer = null
+      listeners.clear()
     },
   }
 }
@@ -688,6 +840,8 @@ export function createDshClientLoader({
         }
       },
     }
+
+    ctx.effect(() => themeBridge.service.subscribe((snapshot) => dshCtx.emit('theme/change', snapshot)))
 
     return dshCtx
   }
