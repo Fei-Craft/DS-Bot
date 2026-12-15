@@ -276,6 +276,28 @@ function parsePnpmModulesRegistries(profileDir) {
   } catch {
     return null
   }
+  // pnpm 11+ writes `.modules.yaml` via `JSON.stringify(saveModules, null, 2)` (valid
+  // YAML 1.2). Parse JSON first and fail closed on any missing, non-object, non-string,
+  // or unexpected registry entry.
+  const trimmedRaw = raw.trim()
+  if (trimmedRaw.startsWith('{')) {
+    let parsed
+    try {
+      parsed = JSON.parse(trimmedRaw)
+    } catch {
+      return null
+    }
+    const regs = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.registries : null
+    if (!regs || typeof regs !== 'object' || Array.isArray(regs)) return null
+    const map = new Map()
+    for (const [rawKey, rawVal] of Object.entries(regs)) {
+      const k = String(rawKey).trim().toLowerCase()
+      if (!k || (k !== 'default' && !k.startsWith('@'))) return null
+      if (typeof rawVal !== 'string') return null
+      map.set(k, rawVal.trim())
+    }
+    return map.size > 0 ? map : null
+  }
   const lines = raw.split(/\r?\n/)
   const map = new Map()
   let inRegistries = false
@@ -1139,7 +1161,7 @@ export function install(rt) {
       // confined tier while riding this activation kind is invalid, not trusted.
       const tier = normalizeExecutionWithImplied(entry, ['entry', 'process', 'worker'])
       if (!tier) return { kind: 'invalid', error: `Plugin declares execution tier "${entry?.execution ?? 'data'}" but a DSH package always runs trusted worker code.` }
-      const packageName = boundInstalledPackageOf(targetId, entry) ?? bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh:/, '')
+      const packageName = bundle?.name ?? boundInstalledPackageOf(targetId, entry) ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh(?:-pkg)?:/, '')
       // The exact installed version is executable truth for registry/git installs; the
       // installed tree hash binds the bytes underneath it. Hashing happens only at the
       // activation boundary (never per view render) and stays inside its caps unless
@@ -1213,13 +1235,17 @@ export function install(rt) {
   // then package-only DSH bundles.
   function securitySpecForTarget(targetId, { slot } = {}) {
     if (builtinPlugins.has(targetId)) return { activationKind: 'builtin' }
+    if (targetId.startsWith('dsh-pkg:')) {
+      const rawPkg = targetId.slice('dsh-pkg:'.length)
+      const bundle = cachedBundles.get(rawPkg) ?? null
+      if (!bundle) return null
+      const retired = findRetiredSlotBundle(bundle.name)
+      const resolvedSlot = slot ?? retired?.slot
+      return { activationKind: 'dsh', entry: null, bundle, ...(resolvedSlot ? { slot: resolvedSlot } : {}) }
+    }
     const entry = findKnownEntry(targetId)
     const boundPkg = boundInstalledPackageOf(targetId, entry)
-    const rawNativeDesc = nativePlugins.get(targetId)
-      ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
-    const nativeDesc = rawNativeDesc && (!boundPkg || !rawNativeDesc.packageName || rawNativeDesc.packageName === boundPkg)
-      ? rawNativeDesc
-      : null
+    const nativeDesc = resolveBoundNativeDescriptor(targetId, entry)
     if (nativeDesc) return { activationKind: 'provider', descriptor: nativeDesc, entry, ...(slot ? { slot } : {}) }
     if (entry?.kind === 'mcp') return { activationKind: 'mcp', entry, ...(slot ? { slot } : {}) }
     if (targetId.startsWith('dsh:') || entry?.kind === 'dsh') {
@@ -1730,11 +1756,21 @@ function oversizedConsentMessage(hashError) {
     const id = targetId ?? entry?.id ?? null
     if (!id) return null
     const store = pluginStore()
-    const snapPkg = own(store.snapshots, id)?.installedPackageName
-    if (typeof snapPkg === 'string' && snapPkg) return snapPkg
     const customPkg = own(store.custom, id)?.installedPackageName
     if (typeof customPkg === 'string' && customPkg) return customPkg
+    const snapPkg = own(store.snapshots, id)?.installedPackageName
+    if (typeof snapPkg === 'string' && snapPkg) return snapPkg
     return null
+  }
+
+  function resolveBoundNativeDescriptor(targetId, entry = null) {
+    if (!targetId) return null
+    const boundPkg = boundInstalledPackageOf(targetId, entry)
+    const rawDesc = nativePlugins.get(targetId)
+      ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
+    if (!rawDesc) return null
+    if (boundPkg && rawDesc.packageName && rawDesc.packageName !== boundPkg) return null
+    return rawDesc
   }
 
   function resolveDshBundleForEntry(entry, bundles = cachedBundles) {
@@ -1782,8 +1818,7 @@ function oversizedConsentMessage(hashError) {
     if (!targetId) return { kind: 'none' }
     const builtinDesc = builtinPlugins.get(targetId)
     if (builtinDesc) return { kind: 'builtin', descriptor: builtinDesc }
-    const nativeDesc = nativePlugins.get(targetId)
-      ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
+    const nativeDesc = resolveBoundNativeDescriptor(targetId, entry)
     if (nativeDesc) return { kind: 'provider', descriptor: nativeDesc, version: providerVersionOf(nativeDesc) }
     if (entry?.kind === 'mcp') {
       try {
@@ -1795,9 +1830,12 @@ function oversizedConsentMessage(hashError) {
       }
     }
     if (targetId.startsWith('dsh:') || entry?.kind === 'dsh') {
-      const pkgName = entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
-      const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName)
-      const actualPkg = bundle?.name ?? pkgName
+      const boundPkg = boundInstalledPackageOf(targetId, entry)
+      const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
+      const bundle = boundPkg
+        ? (cachedBundles.get(boundPkg) ?? null)
+        : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName))
+      const actualPkg = boundPkg ?? bundle?.name ?? pkgName
       const pending = pendingRestartPackages.get(actualPkg) ?? pendingRestartPackages.get(pkgName)
       if (pending) return { kind: 'pending', actualPkg, pending }
       const nativeFromBundle = findNativeForPackage(actualPkg)
@@ -1922,12 +1960,7 @@ function oversizedConsentMessage(hashError) {
     }
 
     // 2. Native third-party plugin (`provider:<id>` or direct id)
-    const boundTargetPkg = boundInstalledPackageOf(targetId, entry)
-    const rawNativeDesc = nativePlugins.get(targetId)
-      ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
-    const nativeDesc = rawNativeDesc && (!boundTargetPkg || !rawNativeDesc.packageName || rawNativeDesc.packageName === boundTargetPkg)
-      ? rawNativeDesc
-      : null
+    const nativeDesc = resolveBoundNativeDescriptor(targetId, entry)
     if (nativeDesc) {
       const gate = await activationSecurityCheck(targetId, { activationKind: 'provider', descriptor: nativeDesc, entry, slot })
       if (gate?.blocked) {
@@ -2407,7 +2440,13 @@ function oversizedConsentMessage(hashError) {
       resolvedSpecs.push({ key, spec })
     }
     if (resolvedSpecs.length === 0 && bundle) {
-      resolvedSpecs.push({ key: `dsh:${pkgName}`, spec: { activationKind: 'dsh', entry: null, bundle } })
+      const bareKey = `dsh:${pkgName}`
+      const bareBound = boundInstalledPackageOf(bareKey)
+      // When `dsh:<pkgName>` is already bound to a different alias package, use an isolated
+      // fallback key so enforcement and host-trusted cleanup for `pkgName` never read, write,
+      // or prune the alias package's consent record under `dsh:<pkgName>`.
+      const fallbackKey = bareBound && bareBound !== pkgName ? `dsh-pkg:${pkgName}` : bareKey
+      resolvedSpecs.push({ key: fallbackKey, spec: { activationKind: 'dsh', entry: null, bundle } })
     }
     return resolvedSpecs
   }
@@ -2685,7 +2724,8 @@ function oversizedConsentMessage(hashError) {
           runtimeStatus.delete(`plugin:${k}`)
         }
       }
-      const bareKey = `dsh:${bundle.name}`
+      const bareBound = boundInstalledPackageOf(`dsh:${bundle.name}`)
+      const bareKey = bareBound && bareBound !== bundle.name ? `dsh-pkg:${bundle.name}` : `dsh:${bundle.name}`
       const bareState = states.find(s => s.key === bareKey)
       if (bundle.enabled && bareState?.fingerprint && bareState.state === 'baseline' && !states.some(s => s.state === 'granted' || s.state === 'required')) {
         recordConsentBaseline(bareKey, bareState.fingerprint, 'baseline')
@@ -2745,15 +2785,9 @@ function oversizedConsentMessage(hashError) {
 
   function packageForTarget(targetId, catalogEntries = peekCatalog().entries) {
     if (!targetId || builtinPlugins.has(targetId)) return null
-    const nativeDesc = nativePlugins.get(targetId)
-      ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
+    const boundInstalledPkg = boundInstalledPackageOf(targetId)
+    const nativeDesc = resolveBoundNativeDescriptor(targetId)
     if (nativeDesc?.packageName) return nativeDesc.packageName
-    const store = pluginStore()
-    const boundInstalledPkg = (typeof own(store.snapshots, targetId)?.installedPackageName === 'string' && own(store.snapshots, targetId).installedPackageName)
-      ? own(store.snapshots, targetId).installedPackageName
-      : (typeof own(store.custom, targetId)?.installedPackageName === 'string' && own(store.custom, targetId).installedPackageName
-        ? own(store.custom, targetId).installedPackageName
-        : null)
     if (boundInstalledPkg) return cachedBundles.get(boundInstalledPkg)?.name ?? boundInstalledPkg
     const entry = findKnownEntry(targetId, catalogEntries)
       ?? RETIRED_CATALOG_SLOT_BUNDLES.find(e => e.id === targetId)
@@ -3680,11 +3714,7 @@ function oversizedConsentMessage(hashError) {
       const catalogEntry = findKnownEntry(id)
       if (catalogEntry && !findCustomEntry(id)) savePluginSnapshot(store, catalogEntry)
       const boundSlotPkg = boundInstalledPackageOf(id, catalogEntry)
-      const rawNativeDescriptor = nativePlugins.get(id)
-        ?? (id.startsWith('provider:') ? nativePlugins.get(id.slice('provider:'.length)) : null)
-      const nativeDescriptor = rawNativeDescriptor && (!boundSlotPkg || !rawNativeDescriptor.packageName || rawNativeDescriptor.packageName === boundSlotPkg)
-        ? rawNativeDescriptor
-        : null
+      const nativeDescriptor = resolveBoundNativeDescriptor(id, catalogEntry)
       let nextDshPkg = null
       let pmResult = null
       if ((id.startsWith('dsh:') || catalogEntry?.kind === 'dsh' || nativeDescriptor?.packageName) && pluginManager()) {
@@ -3920,11 +3950,19 @@ function oversizedConsentMessage(hashError) {
       }
       if (nextId !== customEntry.id) {
         delete store.custom[customEntry.id]
-        store.custom[nextId] = { ...customEntry, id: nextId, packageName: actualPkg, install: { spec: installSpec, packageName: actualPkg } }
+        store.custom[nextId] = { ...customEntry, id: nextId, packageName: actualPkg, installedPackageName: actualPkg, install: { spec: installSpec, packageName: actualPkg } }
+        if (own(store.snapshots, nextId)?.installedPackageName && store.snapshots[nextId].installedPackageName !== actualPkg) {
+          delete store.snapshots[nextId]
+        }
         if (customEntry.slot && store.slots[customEntry.slot] === customEntry.id) {
           store.slots[customEntry.slot] = nextId
         }
         activeTargetId = nextId
+      } else {
+        store.custom[nextId] = { ...customEntry, packageName: actualPkg, installedPackageName: actualPkg }
+        if (own(store.snapshots, nextId)?.installedPackageName && store.snapshots[nextId].installedPackageName !== actualPkg) {
+          delete store.snapshots[nextId]
+        }
       }
     } else if (customMeta && typeof customMeta === 'object') {
       const nextId = `dsh:${actualPkg}`
@@ -3944,8 +3982,12 @@ function oversizedConsentMessage(hashError) {
         slot: metaSlot,
         kind: 'dsh',
         packageName: actualPkg,
+        installedPackageName: actualPkg,
         toolPrefixes: metaPrefixes,
         install: { spec: installSpec, packageName: actualPkg },
+      }
+      if (own(store.snapshots, nextId)?.installedPackageName && store.snapshots[nextId].installedPackageName !== actualPkg) {
+        delete store.snapshots[nextId]
       }
       activeTargetId = nextId
       if (metaSlot) desiredSlot = metaSlot
@@ -3953,7 +3995,9 @@ function oversizedConsentMessage(hashError) {
 
     await refreshBundles()
     const snapshotTarget = existingEntry ?? (!customMeta ? catalogInstallMatch : null)
-    if (snapshotTarget && !customEntry) savePluginSnapshot(store, { ...snapshotTarget, installedPackageName: actualPkg })
+    if (snapshotTarget && !customEntry && !(customMeta && typeof customMeta === 'object')) {
+      savePluginSnapshot(store, { ...snapshotTarget, installedPackageName: actualPkg })
+    }
     if (remappedOldPkg) {
       await disableDshSlotBundle(remappedOldPkg, {
         entry: remappedOldEntry,
@@ -4555,11 +4599,15 @@ function oversizedConsentMessage(hashError) {
         ...executionFields,
         ...(replacesList.length > 0 ? { replaces: replacesList } : {}),
         packageName,
+        installedPackageName: packageName,
         toolPrefixes: toolPrefixes.length > 0 ? toolPrefixes : cleanPrefixes(retiredMatch?.toolPrefixes),
         install: { spec, packageName },
       }
       publicEntry = { ...entry }
       store.custom[id] = entry
+      if (own(store.snapshots, id)?.installedPackageName && store.snapshots[id].installedPackageName !== packageName) {
+        delete store.snapshots[id]
+      }
     }
 
     lastSyncSignature = fingerprint(store)

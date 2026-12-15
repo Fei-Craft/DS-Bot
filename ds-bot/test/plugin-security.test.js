@@ -4732,6 +4732,37 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined)
   assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
 
+  // Case 4b: real pnpm 11.7.0 JSON `.modules.yaml` format (written via JSON.stringify) verifies official
+  // default registry and catches scoped overrides & malformed non-string entries.
+  writeFileSync(modulesYamlPath, JSON.stringify({
+    hoistPattern: ['*'],
+    layoutVersion: 5,
+    packageManager: 'pnpm@11.7.0',
+    registries: {
+      default: 'https://registry.npmjs.org/',
+    },
+    virtualStoreDir: '.pnpm',
+  }, null, 2))
+  delete rt.state.plugins.customRegistries[bundle.name]
+  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+  const pnpm11Official = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(pnpm11Official.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined, 'real pnpm 11.7.0 JSON .modules.yaml with official registry must preserve host-trusted exemption')
+  assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
+
+  writeFileSync(modulesYamlPath, JSON.stringify({
+    layoutVersion: 5,
+    packageManager: 'pnpm@11.7.0',
+    registries: {
+      default: 'https://registry.npmjs.org/',
+      '@deepseek-ai': 'https://private-pnpm11.example/npm/',
+    },
+  }, null, 2))
+  const pnpm11Scoped = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+  assert.equal(pnpm11Scoped.ok, true)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'real pnpm 11.7.0 JSON .modules.yaml with scoped private registry must revoke host-trusted exemption')
+  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+
   // Case 5: empty scoped key in `.modules.yaml` must fail closed instead of falling back to default.
   writeFileSync(modulesYamlPath, "registries:\n  default: https://registry.npmjs.org/\n  '@deepseek-ai':\n")
   delete rt.state.plugins.customRegistries[bundle.name]
@@ -4894,6 +4925,148 @@ test('shared DSH host installing catalog alias binds snapshot/slot to alias and 
   assert.equal(disableRes.error?.code, 'bot/not-found')
   assert.equal(bundles.get('external-primary-tool')?.enabled, true, 'disabling non-slot entry with missing bound alias must never disable external primary')
   assert.deepEqual(toggles, [])
+})
+
+test('non-official external primary registering same native ID as bound alias is never disabled, baselined, or remounted in shared host', async (t) => {
+  const bundles = new Map([
+    ['alias-browser-a', { name: 'alias-browser-a', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+    ['external-primary-p', { name: 'external-primary-p', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+  ])
+  const toggles = []
+  let aliasMountCount = 0
+  let primaryMountCount = 0
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    state: {
+      version: 1,
+      plugins: {
+        slots: { browser: 'dsh:shared-same-id' },
+        managedBundles: { 'alias-browser-a': true },
+        snapshots: {
+          'dsh:shared-same-id': {
+            id: 'dsh:shared-same-id',
+            name: 'Shared Same Id',
+            kind: 'dsh',
+            slot: 'browser',
+            install: { packageName: 'external-primary-p', aliases: ['alias-browser-a'] },
+            installedPackageName: 'alias-browser-a',
+          },
+        },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:alias-browser-a',
+    name: 'Alias Browser A',
+    slot: 'browser',
+    packageName: 'alias-browser-a',
+    mount() {
+      aliasMountCount += 1
+      return { dispose() {} }
+    },
+  }))
+  // Non-official external primary registers a native provider with the EXACT slot entry ID.
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:shared-same-id',
+    name: 'External Primary P',
+    slot: 'browser',
+    packageName: 'external-primary-p',
+    mount() {
+      primaryMountCount += 1
+      return { dispose() {} }
+    },
+  }))
+  await rt.plugins.reconcileAll()
+  await rt.plugins.reconcileAll()
+  assert.equal(aliasMountCount, 1, 'resolveSlotDesired must reuse alias mount without thrashing against external primary')
+  assert.equal(primaryMountCount, 0)
+  assert.equal(rt.state.plugins.consent['dsh:external-primary-p'], undefined, 'non-official external primary must not be consent-baselined in shared host')
+
+  // Switching slot away must disable alias A, NEVER external primary P.
+  const switched = await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+  assert.equal(switched.ok, true)
+  assert.equal(bundles.get('alias-browser-a').enabled, false)
+  assert.equal(bundles.get('external-primary-p').enabled, true, 'non-official external primary with colliding native ID must stay enabled')
+  assert.deepEqual(toggles, [['alias-browser-a', false]])
+})
+
+test('entry id dsh:<primary> bound to alias keeps primary enforcement active and isolates consent keys from alias', async (t) => {
+  const bundles = new Map([
+    ['alias-pkg-a', { name: 'alias-pkg-a', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+    ['primary-pkg-p', { name: 'primary-pkg-p', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+  ])
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const b = bundles.get(name)
+      if (b) b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        snapshots: {
+          'dsh:primary-pkg-p': {
+            id: 'dsh:primary-pkg-p',
+            name: 'Primary Entry Bound To Alias',
+            kind: 'dsh',
+            slot: null,
+            install: { packageName: 'primary-pkg-p', aliases: ['alias-pkg-a'] },
+            installedPackageName: 'alias-pkg-a',
+          },
+        },
+        consent: {
+          'dsh:primary-pkg-p': { fingerprint: 'alias-a-consent-fp', grantedAt: '2026-12-10T00:00:00.000Z' },
+        },
+      },
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  // Primary P is baselined under its own isolated key `dsh-pkg:primary-pkg-p`, never colliding with `dsh:primary-pkg-p` (alias A).
+  assert.ok(rt.state.plugins.consent['dsh-pkg:primary-pkg-p'], 'primary P must be enforced and baselined under isolated key')
+  assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, 'alias-a-consent-fp', 'alias A consent under dsh:primary-pkg-p must not be overwritten')
+
+  // Version drift on primary P in ownWindow profile MUST still be caught and disabled!
+  bundles.get('primary-pkg-p').version = '2.0.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('primary-pkg-p').enabled, false, 'primary P drift must still be enforced when dsh:primary-pkg-p is bound to alias A')
+
+  // Host-trusted primary P must NOT prune alias A's consent record under `dsh:primary-pkg-p`.
+  bundles.get('primary-pkg-p').official = true
+  bundles.get('primary-pkg-p').enabled = true
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.state.plugins.consent['dsh:primary-pkg-p']?.fingerprint, 'alias-a-consent-fp', 'host-trusted primary P must never prune alias A consent under dsh:primary-pkg-p')
+
+  // Custom install/save of primary P rebinds `dsh:primary-pkg-p` to primary-pkg-p and clears stale alias snapshot.
+  const saved = await call('plugins-custom-save', {
+    kind: 'dsh',
+    name: 'Custom Primary P',
+    packageName: 'primary-pkg-p',
+    spec: 'primary-pkg-p',
+  })
+  assert.equal(saved.ok, true)
+  assert.equal(rt.state.plugins.custom['dsh:primary-pkg-p']?.installedPackageName, 'primary-pkg-p')
+  assert.equal(rt.state.plugins.snapshots['dsh:primary-pkg-p'], undefined, 'stale alias-bound snapshot must be cleared when custom entry targets primary P')
 })
 
 test('failed update rollback with untrusted restore registry revokes host-trusted exemption and does not blindly re-enable', async (t) => {
