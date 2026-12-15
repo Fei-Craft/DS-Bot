@@ -462,9 +462,11 @@ export function menuIcons(roster) {
 // menu, whose plan, permission, model and compact rows reach past what DS Bot keeps
 // for its Bots; "/" still opens that menu. Files go through the shell's own file
 // input beside it.
-export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, actions }) {
+export function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
   const roster = useRoster(value => value)
   const enterToSend = sendsOnEnter(roster.prefs)
+  const isRoom = Boolean(roster.roomsById?.[sessionId])
+  const running = (useSession?.(s => s.running) ?? true) === true
   const [open, setOpen] = useState(null)
   const [shown, leaving] = useLinger(open, 120)
   const button = useRef(null)
@@ -489,13 +491,13 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, act
   useEffect(() => {
     syncHostAncestors(button.current)
     const card = button.current?.closest('[data-bt-composer]')
-    if (!ready || card === null || card === undefined) return undefined
-    const next = JSON.stringify(t('Press Enter to steer queued messages'))
+    if (!ready || (!running && isRoom) || card === null || card === undefined) return undefined
+    const next = JSON.stringify(running ? t('Press Enter to steer queued messages') : t('Press Enter to send queued messages'))
     if (card.style.getPropertyValue('--bt-placeholder') !== next) card.style.setProperty('--bt-placeholder', next)
     return () => {
       if (card.style.getPropertyValue('--bt-placeholder') === next) card.style.removeProperty('--bt-placeholder')
     }
-  }, [ready, sessionId, target])
+  }, [ready, running, isRoom, sessionId, target])
   useEffect(() => {
     let steering = false
     const onKey = (event) => {
