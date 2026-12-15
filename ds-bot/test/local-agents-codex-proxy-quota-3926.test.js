@@ -342,3 +342,24 @@ test('#3926 every settings view hides a stale ChatGPT meter once the route is a 
   assert.equal(refreshedEntry?.quota, null, 'a refresh does not bring the stale meter back')
   assert.equal(refreshedEntry?.cooldown, null)
 })
+
+test('#3926 a proxy route reports no quota support and lifts an old quota block', async t => {
+  const host = await setupHost(t, {
+    turns: [{ error: 'HTTP 429 Too Many Requests: Usage limit exceeded; resets in 20m' }],
+  })
+  // The official route earns a cooldown and a persisted block on its Bot.
+  host.rt.state.bots.b1 = { id: 'b1', name: 'Builder', model: 'local-codex-cli/deepseek-v4-pro', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli' } }
+  await runTurn(host.llm, { sessionId: 's-block', text: 'first' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  // It becomes a proxy route: the next selection clears the block it no longer follows.
+  writeFileSync(join(host.codexHome, 'config.toml'), PROXY_CONFIG)
+  const detected = await host.rt.localAgentsEndpoint('local-agents', {})
+  const entry = detected.detected.find(item => item.route === 'local-codex-cli')
+  assert.equal(entry.supportsQuota, false, 'a proxy route offers no ChatGPT quota surface')
+  assert.equal(entry.quota, null)
+
+  const turn = await runTurn(host.llm, { sessionId: 's-block', text: 'second' })
+  assert.equal(turn.failure?.code ?? turn.error?.code, 'LOCAL_AGENT_QUOTA', 'the scripted second turn fails on its own')
+  assert.equal(host.rt.state.bots.b1.blocked, undefined, 'the stale quota block is lifted once the route serves its own provider')
+})

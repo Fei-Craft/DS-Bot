@@ -67,3 +67,56 @@ test('#3926 a named Codex profile reads its own directory, not the host config',
   assert.equal(isCodexCustomProvider({ kind: 'codex', profile: true, profileDir: proxyDir }, { env: { CODEX_HOME: hostHome }, home: hostHome }), true)
   assert.equal(isCodexCustomProvider({ kind: 'codex', profile: true, profileDir: officialDir }, { env: { CODEX_HOME: hostHome }, home: hostHome }), false)
 })
+
+test('#3926 a dotted quoted profile name, its own base_url and a mixed-case provider table are read', async t => {
+  // `[profiles."codex.proxy"]` names the profile `codex.proxy`, and a profile may set its
+  // own openai_base_url, which Codex applies over the provider table.
+  const dotted = configHome(t, [
+    'profile = "codex.proxy"',
+    '',
+    '[profiles."codex.proxy"]',
+    'openai_base_url = "http://127.0.0.1:8080/v1"',
+    '',
+  ].join('\n'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: dotted }, home: dotted }), true)
+
+  // A provider table written in another case is the same table.
+  const mixed = configHome(t, '[model_providers.OpenAI]\nbase_url = "https://gateway.corp.example/v1"\n')
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: mixed }, home: mixed }), true)
+})
+
+test('#3926 spec.env decides over the host environment and over the config', async t => {
+  const proxyConfig = configHome(t, 'model_provider = "openai"\n[model_providers.openai]\nbase_url = "http://127.0.0.1:8080/v1"\n')
+  // An explicit official endpoint in spec.env wins over the config's proxy base_url.
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, {
+    env: { CODEX_HOME: proxyConfig },
+    home: proxyConfig,
+  }), true)
+  assert.equal(isCodexCustomProvider({ kind: 'codex', env: { OPENAI_BASE_URL: 'https://api.openai.com/v1' } }, {
+    env: { CODEX_HOME: proxyConfig, OPENAI_BASE_URL: 'http://127.0.0.1:8080/v1' },
+    home: proxyConfig,
+  }), false, 'spec.env overrides the host variable and the config base_url')
+
+  // An empty spec.env value clears the host proxy: the config then decides.
+  const officialConfig = configHome(t, 'model_provider = "openai"\n')
+  assert.equal(isCodexCustomProvider({ kind: 'codex', env: { OPENAI_BASE_URL: '' } }, {
+    env: { CODEX_HOME: officialConfig, OPENAI_BASE_URL: 'http://127.0.0.1:8080/v1' },
+    home: officialConfig,
+  }), false, 'an empty spec.env value is not a fallback to the host variable')
+
+  // On POSIX a lower-case key is a different variable and must not mask the real one.
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, {
+    env: { CODEX_HOME: officialConfig, openai_base_url: '', OPENAI_BASE_URL: 'http://127.0.0.1:8080/v1' },
+    home: officialConfig,
+    platform: 'linux',
+  }), true)
+})
+
+test('#3926 a hot config edit is seen at once and a removed file stops counting', async t => {
+  const dir = configHome(t, 'model_provider = "local-proxy"\n')
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: dir }, home: dir }), true)
+  writeFileSync(join(dir, 'config.toml'), 'model_provider = "openai"\n')
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: dir }, home: dir }), false, 'the edit invalidates the cached parse')
+  rmSync(join(dir, 'config.toml'))
+  assert.equal(isCodexCustomProvider(CODEX_SPEC, { env: { CODEX_HOME: dir }, home: dir }), false)
+})

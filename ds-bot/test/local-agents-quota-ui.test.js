@@ -759,3 +759,40 @@ test('UsageQuotasCard auto-loads quotas, supports multi-account labels, and stay
     assert.ok(findAll(tree, node => text(node) === '65%').length > 0)
   }
 })
+
+test('a route that serves its own limits shows no quota meter and no stale reading', async () => {
+  const code = await loadClientBundle("export { QuotaStrip, QuotaHoverRow } from './src/client/quota-strip.js'")
+  const harness = makeStatefulReact()
+  const module = { exports: {} }
+  runInNewContext(code, {
+    module, exports: module.exports, setTimeout, clearTimeout,
+    document: { addEventListener() {}, removeEventListener() {}, body: null },
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
+    require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const { QuotaStrip, QuotaHoverRow } = module.exports
+
+  // A proxy-backed route reports `custom-provider`: silent, not "Quota is not supported.".
+  const silent = harness.render(harness.React.createElement(QuotaStrip, {
+    result: { status: 'unsupported', unsupportedReason: 'custom-provider' },
+    loading: false,
+  }))
+  assert.equal(text(silent), '', 'a custom provider stays silent rather than reading as unsupported')
+
+  const reading = {
+    status: 'ok',
+    fetchedAt: Date.now(),
+    groups: [{ windows: [{ window: 'weekly', remainingFraction: 0.4, resetAt: null, disabled: false }] }],
+  }
+  const row = quota => harness.render(harness.React.createElement(QuotaHoverRow, {
+    route: 'local-codex-cli',
+    supportsQuota: true,
+    initialQuota: quota,
+    loading: false,
+  }, harness.React.createElement('div', { className: 'bt-la-row' }, 'Codex CLI')))
+  row(reading)
+  // The route switches to its own provider: the row drops what it cached for it.
+  row(null)
+  const fresh = row(null)
+  assert.doesNotMatch(text(fresh), /%/, 'no stale meter comes back through the cache')
+})

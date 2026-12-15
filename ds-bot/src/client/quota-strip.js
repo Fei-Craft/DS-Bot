@@ -45,6 +45,19 @@ const notifyQuotaListeners = () => {
   for (const listener of [...quotaListeners]) listener()
 }
 
+// Reasons a quota meter stays silent: a signed-out account, an API-key account, or a
+// route that serves its own limits (a Codex CLI pointed at a proxy). None of them is an
+// error the user should read.
+const SILENT_UNSUPPORTED = new Set(['not-signed-in', 'api-key', 'custom-provider'])
+const quotaSilent = result => result?.status === 'unsupported' && SILENT_UNSUPPORTED.has(result.unsupportedReason)
+
+// Drops a route's cached reading when the route stops serving the ChatGPT quota.
+function clearQuotaEntry(route) {
+  if (!route || !quotaCache.has(route)) return false
+  quotaCache.delete(route)
+  return true
+}
+
 function seedQuotaEntry(route, value) {
   if (!route || value === null || value === undefined) return false
   const invalidatedAt = Math.max(globalInvalidatedAt, routeInvalidatedAt.get(route) ?? 0)
@@ -318,9 +331,7 @@ export function QuotaStrip({ result, loading, onRefresh, compact = false }) {
   const percent = useMemo(() => new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 }), [locale])
 
   // Signed-out or API-key accounts stay completely silent (row already indicates sign-in state).
-  if (!loading && result?.status === 'unsupported' && (result.unsupportedReason === 'not-signed-in' || result.unsupportedReason === 'api-key')) {
-    return null
-  }
+  if (!loading && quotaSilent(result)) return null
   if (!loading && (result === null || result === undefined)) return null
 
   const refreshBtn = onRefresh
@@ -496,9 +507,7 @@ export function closeActiveQuotaPopover() {
 function quotaVisible(result, loading) {
   if (loading) return true
   if (result === null || result === undefined) return false
-  if (result.status === 'unsupported' && (result.unsupportedReason === 'not-signed-in' || result.unsupportedReason === 'api-key')) {
-    return false
-  }
+  if (quotaSilent(result)) return false
   return true
 }
 
@@ -597,7 +606,13 @@ export function QuotaHoverRow({
   }, [managed])
 
   useEffect(() => {
-    if (managed || !supportsQuota || !route || initialQuota === null || initialQuota === undefined) return
+    if (managed || !route) return
+    if (!supportsQuota || initialQuota === null || initialQuota === undefined) {
+      // The parent just said this route has no ChatGPT quota (it moved to its own
+      // provider, or signed out): the meter it used to show must not linger.
+      if (clearQuotaEntry(route)) notifyQuotaListeners()
+      return
+    }
     if (seededInitial.current === initialQuota) return
     seededInitial.current = initialQuota
     if (seedQuotaEntry(route, initialQuota)) notifyQuotaListeners()
@@ -852,7 +867,7 @@ export function UsageQuotasCard() {
     const q = quotas[item.route]
     if (loadingByRoute[item.route]) return true
     if (!q) return true
-    return !(q.status === 'unsupported' && (q.unsupportedReason === 'not-signed-in' || q.unsupportedReason === 'api-key'))
+    return !quotaSilent(q)
   })
   if (visible.length === 0) return null
   const anyLoading = visible.some(item => loadingByRoute[item.route] === true)
