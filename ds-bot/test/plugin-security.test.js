@@ -3885,6 +3885,74 @@ test('external DSH bundle targeted by a hash-only kill rule fails closed as unve
   assert.deepEqual(toggles, [['external-hash-killed', false]], 'unresolvable external bundle targeted by hash-only kill must fail closed and disable')
   assert.equal(bundle.enabled, false)
   assert.equal(listed.value.plugins.find(p => p.id === 'dsh:external-hash-killed')?.status, 'unverifiable')
+
+  // Direct enable toggle and explicit consent must also fail closed instead of calling setBundleEnabled(true).
+  toggles.length = 0
+  const toggledOn = await call('plugins-toggle', { id: 'dsh:external-hash-killed', enabled: true })
+  assert.equal(toggledOn.ok, false, 'plugins-toggle must fail closed for unresolvable hash-killed bundle')
+  const consented = await call('plugins-consent', { id: 'dsh:external-hash-killed' })
+  assert.equal(consented.ok, false, 'plugins-consent must fail closed for unresolvable hash-killed bundle')
+  assert.deepEqual(toggles, [], 'setBundleEnabled(true) must never run for unresolvable hash-killed bundle')
+})
+
+test('lifting a kill-list rule does not auto-re-enable a host-trusted slot bundle after switching away, and approving a host-trusted alias never deletes a primary third-party consent record', async (t) => {
+  const primaryDir = mkdtempSync(join(tmpdir(), 'ds-bot-primary-third-'))
+  writeFileSync(join(primaryDir, 'index.js'), 'export const primary = 1\n')
+  t.after(() => rmSync(primaryDir, { recursive: true, force: true, maxRetries: 5 }))
+
+  let killEntries = [{ id: 'slot:host-browser', reason: 'temporary kill' }]
+  const bundles = new Map([
+    ['host-slot-pkg', { name: 'host-slot-pkg', version: '1.0.0', availability: 'installation', installed: false, enabled: true, removable: false, official: true }],
+    ['third-primary-pkg', { name: 'third-primary-pkg', version: '1.0.0', source: `link:${primaryDir}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false }],
+    ['host-alias-pkg', { name: 'host-alias-pkg', version: '1.0.0', availability: 'installation', installed: false, enabled: true, removable: false, official: true }],
+  ])
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const target = bundles.get(name)
+      if (target) target.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [
+          { id: 'slot:host-browser', name: 'Host Browser', kind: 'dsh', slot: 'browser', install: { packageName: 'host-slot-pkg', spec: 'host-slot-pkg' } },
+          { id: 'tools:dual-trust', name: 'Dual Trust', kind: 'dsh', install: { packageName: 'third-primary-pkg', aliases: ['host-alias-pkg'], spec: `link:${primaryDir}` } },
+        ],
+        killList: { schemaVersion: 1, issuedAt: new Date(Date.now() + 1000).toISOString(), entries: killEntries },
+      }),
+    },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+  assert.equal(bundles.get('host-slot-pkg').enabled, false, 'kill-list rule disables host-slot-pkg')
+
+  // Record explicit consent for the catalog entry (which resolves to third-primary-pkg).
+  const primaryConsent = await call('plugins-consent', { id: 'tools:dual-trust' })
+  assert.equal(primaryConsent.ok, true)
+  const savedPrimaryFp = rt.state.plugins.consent['tools:dual-trust']?.fingerprint
+  assert.ok(savedPrimaryFp)
+
+  // Approving the host-trusted fallback alias directly must NOT delete the primary package's consent record.
+  const aliasConsent = await call('plugins-consent', { id: 'dsh:host-alias-pkg' })
+  assert.equal(aliasConsent.ok, true)
+  assert.equal(rt.state.plugins.consent['tools:dual-trust']?.fingerprint, savedPrimaryFp, 'host-trusted alias cleanup must not delete primary third-party consent')
+
+  // User switches browser slot away to builtin:readonly, then the kill rule is lifted.
+  await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+  toggles.length = 0
+  killEntries = []
+  await call('plugins-list', { refresh: true })
+  assert.equal(bundles.get('host-slot-pkg').enabled, false, 'lifting kill rule must not auto-re-enable a switched-away slot bundle')
+  assert.deepEqual(toggles, [])
 })
 
 test('disableInactiveSlotBundles and grantPluginConsent never override host-trusted bundles or manually disabled bundles', async (t) => {

@@ -936,7 +936,7 @@ export function install(rt) {
   // in-process), `dsh` (package-only bundle), or `mcp` (MCP wrapper). Secret values are
   // never inputs — the stored manifest text with `$DSH_SECRET_*` references verbatim is
   // both stable across restarts and free of secret material.
-  async function targetSecurityInputs(targetId, { activationKind, descriptor, entry, bundle, slot } = {}, { allowOversized = false, requireInstalledDir = false } = {}) {
+  async function targetSecurityInputs(targetId, { activationKind, descriptor, entry, bundle, slot } = {}, { allowOversized = false, requireInstalledDir = false, requireDir = false } = {}) {
     if (activationKind === 'builtin') return { kind: 'builtin' }
     const assignedSlot = slot ?? slotOfTarget(targetId)
     if (activationKind === 'provider' && descriptor) {
@@ -955,7 +955,7 @@ export function install(rt) {
         ? (resolveDshBundleForEntry({ kind: 'dsh', install: { packageName: descriptor.packageName } }) ?? cachedBundles.get(descriptor.packageName) ?? bundle ?? null)
         : null
       const spec = backing?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized } = await contentHashForPackage(descriptor.packageName ?? null, spec, { allowOversized, requireInstalledDir })
+      const { contentHash, hashError, oversized } = await contentHashForPackage(descriptor.packageName ?? null, spec, { allowOversized, requireInstalledDir, requireDir: Boolean(requireDir && descriptor.packageName) })
       return {
         kind: 'provider',
         execution: tier.execution,
@@ -982,7 +982,7 @@ export function install(rt) {
       // activation boundary (never per view render) and stays inside its caps unless
       // the user has explicitly opted into hashing an oversized tree via approval.
       const spec = bundle?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized } = await contentHashForPackage(packageName, spec, { allowOversized, requireInstalledDir })
+      const { contentHash, hashError, oversized } = await contentHashForPackage(packageName, spec, { allowOversized, requireInstalledDir, requireDir })
       return {
         kind: 'dsh',
         execution: tier.execution,
@@ -1270,8 +1270,16 @@ export function install(rt) {
       }
       return null
     }
-    const allowOversized = consentRecordsForTarget(pluginStore(), targetId).some(r => Boolean(r?.allowOversized))
-    const inputs = await targetSecurityInputs(targetId, spec, { allowOversized })
+    await killListStore.load()
+    const specPkg = backingBundle?.name
+      ?? spec.descriptor?.packageName
+      ?? spec.entry?.install?.packageName
+      ?? spec.entry?.packageName
+      ?? (targetId?.startsWith('dsh:') ? targetId.slice('dsh:'.length) : null)
+    const needsHashKill = Boolean(specPkg && (spec.activationKind === 'dsh' || spec.activationKind === 'provider')
+      && hasHashKillRuleForTarget([targetId, spec.descriptor?.id], specPkg))
+    const allowOversized = needsHashKill || consentRecordsForTarget(pluginStore(), targetId).some(r => Boolean(r?.allowOversized))
+    const inputs = await targetSecurityInputs(targetId, spec, { allowOversized, requireDir: needsHashKill })
     if (!inputs || inputs.kind === 'builtin') return null
     return { inputs, fingerprint: inputs.hashError ? null : consentFingerprint(inputs), hashError: inputs.hashError ?? null, killed: false }
   }
@@ -1302,8 +1310,17 @@ function oversizedConsentMessage(hashError) {
     }
     const store = pluginStore()
     const consentRecords = consentRecordsForTarget(store, targetId)
-    const allowOversized = consentRecords.some(r => Boolean(r?.allowOversized))
-    const inputs = await targetSecurityInputs(targetId, spec, { allowOversized })
+    await killListStore.load()
+    const specPkg = backingBundle?.name
+      ?? spec?.descriptor?.packageName
+      ?? spec?.entry?.install?.packageName
+      ?? spec?.entry?.packageName
+      ?? (targetId?.startsWith('dsh:') ? targetId.slice('dsh:'.length) : null)
+    const needsHashKill = Boolean(specPkg && (spec?.activationKind === 'dsh' || spec?.activationKind === 'provider')
+      && hasHashKillRuleForTarget([targetId, spec?.descriptor?.id], specPkg))
+    const hasOversizedApproval = consentRecords.some(r => Boolean(r?.allowOversized))
+    const allowOversized = needsHashKill || hasOversizedApproval
+    const inputs = await targetSecurityInputs(targetId, spec, { allowOversized, requireDir: needsHashKill })
     if (!inputs || inputs.kind === 'builtin') return null
     if (inputs.kind === 'invalid') {
       return {
@@ -1314,8 +1331,8 @@ function oversizedConsentMessage(hashError) {
         inputs,
       }
     }
-    const oversized = isOversizedHashError(inputs.hashError)
-    if (inputs.hashError && !oversized) {
+    const oversized = isOversizedHashError(inputs.hashError) || (!hasOversizedApproval && inputs.oversized === true)
+    if (inputs.hashError && !isOversizedHashError(inputs.hashError)) {
       // The tree was resolved but could not be hashed — symlink escape or read failure.
       // Consent must never bind to unverifiable bytes, so this refuses activation with
       // a security status instead of falling back.
@@ -1348,7 +1365,7 @@ function oversizedConsentMessage(hashError) {
       return {
         blocked: {
           status: 'consent-required',
-          error: oversizedConsentMessage(inputs.hashError),
+          error: oversizedConsentMessage(inputs.hashError ?? new Error('Plugin directory exceeds the default content hash limit.')),
         },
         inputs,
         fingerprint: null,
@@ -2082,6 +2099,29 @@ function oversizedConsentMessage(hashError) {
     return fingerprint(items)
   }
 
+  // Resolve consent keys for `pkgName` and drop any key whose activation target points
+  // at a different installed bundle (e.g. a catalog entry whose primary package and
+  // fallback alias are both installed: the catalog entry resolves to the primary, so its
+  // consent/cleanup must never apply to or delete records belonging to the other bundle).
+  function resolvedSpecsForBundle(pkgName, bundle, catalogEntries = peekCatalog().entries) {
+    const keys = consentKeysForBundle(pkgName, catalogEntries)
+    const resolvedSpecs = []
+    for (const key of keys) {
+      const prevBlockedSlot = runtimeStatus.get(`plugin:${key}`)?.slot ?? null
+      const spec = securitySpecForTarget(key, prevBlockedSlot ? { slot: prevBlockedSlot } : {})
+      if (!spec || spec.activationKind === 'builtin') continue
+      const specPkg = spec.activationKind === 'provider'
+        ? (spec.descriptor?.packageName ?? null)
+        : (spec.bundle?.name ?? spec.entry?.install?.packageName ?? spec.entry?.packageName ?? null)
+      if (specPkg && specPkg !== pkgName) continue
+      resolvedSpecs.push({ key, spec })
+    }
+    if (resolvedSpecs.length === 0 && bundle) {
+      resolvedSpecs.push({ key: `dsh:${pkgName}`, spec: { activationKind: 'dsh', entry: null, bundle } })
+    }
+    return resolvedSpecs
+  }
+
   // Persistently enforce the gates on the DSH profile itself: a bundle whose bytes are
   // killed or whose consent no longer covers them is DISABLED in the profile, so the
   // next startup does not execute it before this host's gates even evaluate. This is
@@ -2100,25 +2140,7 @@ function oversizedConsentMessage(hashError) {
       if (stopped || isReadOnly()) return
       if (!bundle?.name || isSystemBundle(bundle, catalogEntries)) continue
       if (!isManagedBundle(bundle, catalogEntries)) continue
-      const keys = consentKeysForBundle(bundle.name, catalogEntries)
-      // Resolve each key first and drop any key whose activation target points at a
-      // different installed bundle (e.g. a catalog entry whose primary package and
-      // fallback alias are both installed: the catalog entry resolves to the primary,
-      // so its approval/allowOversized must never apply to the alias bundle).
-      const resolvedSpecs = []
-      for (const key of keys) {
-        const prevBlockedSlot = runtimeStatus.get(`plugin:${key}`)?.slot ?? null
-        const spec = securitySpecForTarget(key, prevBlockedSlot ? { slot: prevBlockedSlot } : {})
-        if (!spec || spec.activationKind === 'builtin') continue
-        const specPkg = spec.activationKind === 'provider'
-          ? (spec.descriptor?.packageName ?? null)
-          : (spec.bundle?.name ?? spec.entry?.install?.packageName ?? spec.entry?.packageName ?? null)
-        if (specPkg && specPkg !== bundle.name) continue
-        resolvedSpecs.push({ key, spec })
-      }
-      if (resolvedSpecs.length === 0) {
-        resolvedSpecs.push({ key: `dsh:${bundle.name}`, spec: { activationKind: 'dsh', entry: null, bundle } })
-      }
+      const resolvedSpecs = resolvedSpecsForBundle(bundle.name, bundle, catalogEntries)
       const matchedKeys = resolvedSpecs.map(r => r.key)
       // Host-trusted bundles (installation-shipped and official first-party DSH bundles)
       // and independent third-party DSH bundles in a shared DSH host (DSH Tauri, DSH
@@ -2212,16 +2234,26 @@ function oversizedConsentMessage(hashError) {
           }
         }
         if (enforcementDisabled.has(bundle.name) && bundle.enabled === false && !stopped && !isReadOnly()) {
-          try {
-            const res = await withReconcilePmMutation(() => pm.setBundleEnabled(bundle.name, true))
-            if (stopped || isReadOnly()) return
-            if (res?.application === 'applied' || res?.application === 'restart-required' || res?.application === 'overridden') {
-              enforcementDisabled.delete(bundle.name)
-              clearBlockedStatusForKeys(matchedKeys)
+          const slotBoundKeys = resolvedSpecs
+            .filter(({ key, spec }) => Boolean(spec?.slot || findKnownEntry(key, catalogEntries)?.slot || nativePlugins.get(key)?.slot || slotOfTarget(key)))
+            .map(({ key }) => key)
+          if (slotsSuspended() && slotBoundKeys.length > 0) continue
+          const slotAllowsAutoEnable = slotBoundKeys.length === 0
+            || slotBoundKeys.some(k => slotOfTarget(k) !== null)
+          if (!slotAllowsAutoEnable) {
+            enforcementDisabled.delete(bundle.name)
+          } else {
+            try {
+              const res = await withReconcilePmMutation(() => pm.setBundleEnabled(bundle.name, true))
+              if (stopped || isReadOnly()) return
+              if (res?.application === 'applied' || res?.application === 'restart-required' || res?.application === 'overridden') {
+                enforcementDisabled.delete(bundle.name)
+                clearBlockedStatusForKeys(matchedKeys)
+              }
+              await refreshBundles()
+            } catch (reenableError) {
+              rt.warn?.('ds-bot: could not re-enable plugin bundle %s: %s', bundle.name, reenableError?.message ?? reenableError)
             }
-            await refreshBundles()
-          } catch (reenableError) {
-            rt.warn?.('ds-bot: could not re-enable plugin bundle %s: %s', bundle.name, reenableError?.message ?? reenableError)
           }
         }
         continue
@@ -4042,7 +4074,8 @@ function oversizedConsentMessage(hashError) {
           || desired === targetId
           || desired === canonicalTarget
           || (desired && canonicalSlotTarget(desired) === canonicalTarget)
-        const clearedKeys = [targetId, ...consentKeysForBundle(pkg, peekCatalog().entries)]
+        const resolvedKeys = resolvedSpecsForBundle(pkg, backingBundle, peekCatalog().entries).map(r => r.key)
+        const clearedKeys = [...new Set([targetId, ...resolvedKeys])]
         clearBlockedStatusForKeys(clearedKeys)
         const store = pluginStore()
         let prunedConsent = false
@@ -4084,7 +4117,14 @@ function oversizedConsentMessage(hashError) {
       // are completely walked (catching any escaping symlink or unreadable file past
       // the default cap) and produce a real SHA-256 digest for hash-only kill-list
       // rules and byte-level drift detection.
-      const inputs = await targetSecurityInputs(targetId, spec, { allowOversized: true })
+      const consentSpecPkg = backingBundle?.name
+        ?? spec.descriptor?.packageName
+        ?? spec.entry?.install?.packageName
+        ?? spec.entry?.packageName
+        ?? (targetId.startsWith('dsh:') ? targetId.slice('dsh:'.length) : null)
+      const needsHashKill = Boolean(consentSpecPkg && (spec.activationKind === 'dsh' || spec.activationKind === 'provider')
+        && hasHashKillRuleForTarget([targetId, spec.descriptor?.id], consentSpecPkg))
+      const inputs = await targetSecurityInputs(targetId, spec, { allowOversized: true, requireDir: needsHashKill })
       if (!inputs || inputs.kind === 'builtin') {
         throw Object.assign(new Error(`Plugin "${targetId}" is not installed or loaded.`), { code: 'bot/not-found' })
       }
