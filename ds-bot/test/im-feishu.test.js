@@ -34,7 +34,11 @@ async function fakeFeishu() {
       const params = JSON.parse(body || '{}')
       calls.push({ method: req.method, path: req.url, params, auth: req.headers.authorization, locale: req.headers.locale, userAgent: req.headers['user-agent'] })
       const override = replies[req.url]
-      if (override !== undefined) { json(res, override.result, override); return }
+      if (override !== undefined) {
+        if (typeof override === 'function') override(req, res, { json, authorized: authorized(req), params })
+        else json(res, override.result, override)
+        return
+      }
       if (req.url === '/open-apis/auth/v3/tenant_access_token/internal') {
         if (params.app_id !== 'cli_a1' || params.app_secret !== 'sec') { json(res, { code: 10003, msg: 'invalid param' }); return }
         const token = `fs-tok-${tokens.length + 1}`
@@ -79,8 +83,14 @@ async function fakeFeishu() {
             const elements = card.body?.elements ?? []
             const badAction = elements.find(el => el?.tag === 'action')
             const badButton = elements.some(el => el?.tag === 'column_set' && (el.columns ?? []).some(col => (col.elements ?? []).some(btn => btn?.tag === 'button' && (btn.value !== undefined || !Array.isArray(btn.behaviors)))))
-            if (badAction !== undefined || badButton) {
-              json(res, { code: 200861, msg: 'cards of schema V2 no longer support this capability' })
+            const badImage = elements.some(el => el?.tag === 'markdown' && /!\[[^\]\n]*\]\((?:<[^<>\n]*>|[^\s()<>]+)(?:\s+"[^"\n]*")?\)/.test(el.content))
+            const badTag = elements.some(el => el?.tag === 'markdown' && /<(?:at|person)\b/i.test(String(el.content).replaceAll('&lt;', '<').replaceAll('&lt', '<')))
+            if (badAction !== undefined || badButton || badImage) {
+              json(res, { code: 230099, msg: 'image syntax is invalid' }, { status: 200 })
+              return
+            }
+            if (badTag) {
+              json(res, { code: 100290, msg: 'tag is invalid' })
               return
             }
           }
@@ -343,6 +353,92 @@ test('send drops blank lines at the start and end of the text', async (t) => {
   assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: 'first\n\nsecond' }])
 })
 
+test('a Feishu card rewrites unsupported images and escapes raw component tags', async (t) => {
+  const fake = await fakeFeishu()
+  const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction() {}, onStatus() {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.path === '/open-apis/bot/v3/info'))
+  await handle.send({ key: 'oc_1', kind: 'direct' }, {
+    text: [
+      '![remote](https://example.com/a.png)',
+      '```md',
+      '![kept](https://example.com/code.png)',
+      '```',
+      'Raw <at id="u"> and <person> are harmless.',
+    ].join('\n'),
+  })
+  const posts = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).filter(call => call.params.msg_type === 'interactive')
+  assert.equal(posts.length, 1)
+  const content = JSON.parse(posts[0].params.content).body.elements[0].content
+  assert.equal(content, [
+    '[remote](https://example.com/a.png)',
+    '```md',
+    '![kept](https://example.com/code.png)',
+    '```',
+    'Raw &lt;at id="u"> and &lt;person> are harmless.',
+  ].join('\n'))
+})
+
+test('a buttonless card falls back to plain text if Feishu rejects card syntax', async (t) => {
+  const fake = await fakeFeishu()
+  const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction() {}, onStatus() {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.path === '/open-apis/bot/v3/info'))
+  const messagesPath = '/open-apis/im/v1/messages?receive_id_type=chat_id'
+  const before = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).length
+  const rejectCard = (_req, res, { json, params, authorized }) => {
+    if (!authorized) { json(res, { code: 99991668, msg: 'user access token not support' }); return }
+    if (params.msg_type !== 'interactive') {
+      json(res, { code: 0, data: { message_id: 'om_x' } })
+      return
+    }
+    json(res, { code: 230099, msg: 'image syntax is invalid' }, { status: 400 })
+  }
+  // Overridden handlers must be installed while the fake server is already accepting.
+  const originalMessages = fake.replies[messagesPath]
+  fake.replies[messagesPath] = rejectCard
+  await handle.send({ key: 'oc_1', kind: 'direct' }, { text: '![remote](https://example.com/a.png) **bold**' })
+  fake.replies[messagesPath] = originalMessages
+  const calls = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).slice(before)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].params.msg_type, 'interactive')
+  assert.equal(calls[1].params.msg_type, 'text')
+  assert.equal(calls[1].params.content, JSON.stringify({ text: '!remote (https://example.com/a.png) bold' }))
+})
+
+test('Feishu cards carry a plain-text notification summary', async (t) => {
+  const fake = await fakeFeishu()
+  const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction() {}, onStatus() {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.path === '/open-apis/bot/v3/info'))
+  await handle.send({ key: 'oc_1', kind: 'direct' }, { text: '**Hello** `world`\nSecond line' })
+  const post = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?')).at(-1)
+  const card = JSON.parse(post.params.content)
+  assert.equal(card.config.summary.content, 'Hello world Second line')
+})
+
+test('Feishu cards close and reopen a code fence across chunks', async (t) => {
+  const fake = await fakeFeishu()
+  const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction() {}, onStatus() {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await until(() => fake.calls.some(call => call.path === '/open-apis/bot/v3/info'))
+  const fence = '```'
+  const text = `before\n${fence}js\n${'a'.repeat(3980)}\n${fence}\nafter`
+  await handle.send({ key: 'oc_1', kind: 'direct' }, { text })
+  const posts = fake.calls.filter(call => call.method === 'POST' && call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.ok(posts.length > 1)
+  for (const post of posts) assert.equal(post.params.msg_type, 'interactive')
+  const first = JSON.parse(posts[0].params.content).body.elements[0].content
+  const second = JSON.parse(posts[1].params.content).body.elements[0].content
+  assert.ok(first.endsWith(`\n${fence}`), 'the first chunk closes the fence')
+  assert.ok(second.startsWith(fence), 'the second chunk reopens the fence')
+  assert.ok(second.includes(`\n${fence}\nafter`), 'the second chunk closes the fence again and keeps prose after it')
+})
+
 test('a reply without buttons is a Markdown card, and a long one puts its buttons on the last card only', async (t) => {
   const fake = await fakeFeishu()
   const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
@@ -362,7 +458,7 @@ test('a reply without buttons is a Markdown card, and a long one puts its button
   for (const call of cards) assert.equal(call.params.msg_type, 'interactive')
   const tags = cards.map(call => JSON.parse(call.params.content).body.elements.map(element => element.tag))
   assert.deepEqual(tags.slice(0, -1), tags.slice(0, -1).map(() => ['markdown']))
-  assert.deepEqual(tags.at(-1), ['markdown', 'action'])
+  assert.deepEqual(tags.at(-1), ['markdown', 'column_set'])
 })
 
 test('a dropped socket rediscovers the endpoint while OpenAPI calls still renew expired tokens', async (t) => {

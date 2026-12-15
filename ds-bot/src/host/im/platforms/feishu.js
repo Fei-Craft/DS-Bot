@@ -587,6 +587,11 @@ export default {
 
     const card = (text, buttons) => JSON.stringify({
       schema: '2.0',
+      config: {
+        summary: {
+          content: toPlain(cardMarkdown(text)).replace(/\s+/g, ' ').trim().slice(0, 100),
+        },
+      },
       body: {
         elements: [
           { tag: 'markdown', content: cardMarkdown(text) },
@@ -631,7 +636,7 @@ export default {
     return {
       send: async (chat, { text, buttons }) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
-        const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
+        const chunks = closeFencedChunks(String(text ?? ''), Math.max(16, TEXT_LIMIT - 128))
         let messageId
         try {
           for (const [index, chunk] of chunks.entries()) {
@@ -1032,6 +1037,37 @@ function openFence(text) {
     offset += raw.length + 1
   }
   return start === null ? null : { start, marker: open }
+}
+
+// Feishu cards render Markdown, so a split that lands inside a fenced code block
+// cannot leave the first card open and turn the next card into code. Close the old
+// fence at a chunk edge and open the next chunk with the same fence marker.
+function closeFencedChunks(markdown, limit) {
+  const chunks = chunkMarkdown(markdown, limit)
+  if (chunks.length < 2) return chunks
+  const before = []
+  let openBefore = null
+  const after = []
+  for (const chunk of chunks) {
+    before.push(openBefore)
+    let fence = openBefore
+    for (const line of chunk.split(/\r?\n/)) {
+      const match = /^ {0,3}(`{3,}|~{3,})([^`\r\n]*)$/.exec(line)
+      if (fence === null) {
+        if (match !== null && (match[1][0] === '~' || !match[2].includes('`'))) fence = match[1]
+      } else if (match !== null && match[1][0] === fence[0] && match[1].length >= fence.length && /^[ \t]*$/.test(match[2])) {
+        fence = null
+      }
+    }
+    after.push(fence)
+    openBefore = fence
+  }
+  return chunks.map((chunk, index) => {
+    let out = chunk
+    if (before[index] !== null) out = `${before[index]}\n${out}`
+    if (after[index] !== null) out += `\n${after[index]}`
+    return out
+  })
 }
 
 // The trim cut into a block that was closed before it. The block is what the card asks
