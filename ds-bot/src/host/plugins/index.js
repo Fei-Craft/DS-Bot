@@ -1276,18 +1276,25 @@ export function install(rt) {
     return { inputs, needsHashKill }
   }
 
-  // Re-verify live in-memory kill-list state right before `setBundleEnabled(true)` so a
-  // concurrent catalog refresh landing a new rule during `await rt.save()` (even before
-  // `persist()` / `killListGeneration` finishes) can never slip past enablement.
-  async function killBlocksBeforeEnable(targetId, spec, checkedInputs, { packageName = null, nativeId = null } = {}) {
+  // Prepare hashed inputs if a hash-based kill rule targets the package, then verify
+  // synchronously in the same microtask turn right before calling `setBundleEnabled(true)`.
+  async function ensureHashInputsBeforeEnable(targetId, spec, checkedInputs, { packageName = null, nativeId = null } = {}) {
     let currentInputs = checkedInputs
     const isHashableKind = spec?.activationKind === 'dsh' || spec?.activationKind === 'provider'
     if (isHashableKind && packageName && !currentInputs?.contentHash && hasHashKillRuleForTarget([targetId, nativeId], packageName)) {
       const rechecked = await resolveSecurityInputsWithKillGuard(targetId, spec, { allowOversized: true, packageName, nativeId })
       currentInputs = rechecked.inputs
-      if (!currentInputs || currentInputs.hashError) {
-        return { status: 'unverifiable', error: unverifiableMessage(currentInputs?.hashError ?? new Error('Plugin files could not be verified.')) }
-      }
+    }
+    return currentInputs
+  }
+
+  function syncKillBlockBeforeEnable(targetId, spec, currentInputs, { packageName = null, nativeId = null } = {}) {
+    const isHashableKind = spec?.activationKind === 'dsh' || spec?.activationKind === 'provider'
+    if (isHashableKind && packageName && !currentInputs?.contentHash && hasHashKillRuleForTarget([targetId, nativeId], packageName)) {
+      return { status: 'unverifiable', error: unverifiableMessage(new Error('Plugin files could not be verified against a newly loaded hash revocation rule.')) }
+    }
+    if (!currentInputs || currentInputs.hashError) {
+      return { status: 'unverifiable', error: unverifiableMessage(currentInputs?.hashError ?? new Error('Plugin files could not be verified.')) }
     }
     const kill = killHitForInputs(targetId, currentInputs)
     if (kill) {
@@ -3961,9 +3968,8 @@ function oversizedConsentMessage(hashError) {
               markManagedBundle(bundle.name, updatedBundle)
               lastSyncSignature = fingerprint(store)
               await rt.save()
-              const lateBlock = await killBlocksBeforeEnable(targetId, updatedSpec, inputs, {
-                packageName: bundle.name,
-              })
+              const finalInputs = await ensureHashInputsBeforeEnable(targetId, updatedSpec, inputs, { packageName: bundle.name })
+              const lateBlock = syncKillBlockBeforeEnable(targetId, updatedSpec, finalInputs, { packageName: bundle.name })
               if (!lateBlock && typeof pm.setBundleEnabled === 'function') {
                 const enableRes = await pm.setBundleEnabled(bundle.name, true)
                 if (enableRes?.application === 'restart-required') {
@@ -4182,9 +4188,13 @@ function oversizedConsentMessage(hashError) {
           && typeof pm.setBundleEnabled === 'function'
           && own(store.enabled, targetId) !== false) {
           const lateCheck = await evaluateHostTrustedKill(targetId, spec, backingBundle)
-          if (lateCheck.blocked) {
+          const lateSyncBlock = lateCheck.blocked ?? syncKillBlockBeforeEnable(targetId, spec, lateCheck.inputs, {
+            packageName: pkg,
+            nativeId: lateCheck.inputs?.nativeId ?? null,
+          })
+          if (lateSyncBlock) {
             await reconcileAll()
-            throw Object.assign(new Error(lateCheck.blocked.error), { code: 'bot/refused' })
+            throw Object.assign(new Error(lateSyncBlock.error), { code: 'bot/refused' })
           }
           try {
             const res = await pm.setBundleEnabled(pkg, true)
@@ -4304,7 +4314,11 @@ function oversizedConsentMessage(hashError) {
         const bundle = cachedBundles.get(inputs.packageName)
         if (pm && isBundleResolvable(bundle) && bundle.enabled === false && typeof pm.setBundleEnabled === 'function'
           && own(store.enabled, targetId) !== false) {
-          const lateBlock = await killBlocksBeforeEnable(targetId, spec, inputs, {
+          const finalInputs = await ensureHashInputsBeforeEnable(targetId, spec, inputs, {
+            packageName: inputs.packageName,
+            nativeId: spec.descriptor?.id ?? null,
+          })
+          const lateBlock = syncKillBlockBeforeEnable(targetId, spec, finalInputs, {
             packageName: inputs.packageName,
             nativeId: spec.descriptor?.id ?? null,
           })
