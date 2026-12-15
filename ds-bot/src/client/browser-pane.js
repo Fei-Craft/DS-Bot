@@ -1189,7 +1189,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     if (!revealed || revealable) return
     setRevealed(false)
     setDismissed(true)
-    actions.closeOverlay?.()
+    ;(actions.closePanel ?? actions.closeOverlay)?.()
   }, [revealed, revealable, actions])
 
   // One shared width across every tab in the unified panel so switching tabs stays steady.
@@ -1394,8 +1394,11 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     // the panel stands in the sidebar when the room holds both, and leaves when it does not.
     if (actions.draftInsert) {
       next.draftInsert = (...args) => {
-        if (covering && !revealable) { setDismissed(true); actions.closeOverlay?.() }
-        else setRevealed(true)
+        // Only a panel that covers the conversation yields. A separate window, or a
+        // sidebar that already sits beside the chat, must not set revealed: that flag
+        // closes the panel as soon as the room is too narrow to hold both.
+        if (covering && !revealable) { setDismissed(true); (actions.closePanel ?? actions.closeOverlay)?.() }
+        else if (covering) setRevealed(true)
         return actions.draftInsert(...args)
       }
     }

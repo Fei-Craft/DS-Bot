@@ -80,7 +80,7 @@ async function withPanel(t) {
   const calls = []
   const closed = []
   const actions = {
-    closeOverlay: () => closed.push('closed'), closePanel() {}, setPanelView() {}, browserShow: () => Promise.resolve(),
+    closeOverlay: () => closed.push('overlay'), closePanel: () => closed.push('closed'), setPanelView() {}, browserShow: () => Promise.resolve(),
     draftInsert: (...args) => calls.push(args),
   }
   const draw = (mode, overlay = false, attachRefs, { room = 1000, view = 'probe' } = {}) => harness.render(harness.React.createElement(mod.exports.BotPanel, {

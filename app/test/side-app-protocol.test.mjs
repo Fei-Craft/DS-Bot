@@ -187,7 +187,14 @@ function team({ ui = {}, roster = botRoster } = {}) {
   const state = {
     ui: { details: 'b1', view: 'details', rightPanel: { tab: 'files', tabs: ['files'] }, fileTabs: { b1: [{ key: 'reader\0tag\0a.md', app: 'reader' }] }, ...ui },
     roster,
-    sessions: { ids: ['s1', 's2', 's9'], byId: { s1: { id: 's1' }, s2: { id: 's2' }, s9: { id: 's9' } } },
+    sessions: {
+      ids: ['s1', 's2', 's9'],
+      byId: { s1: { id: 's1' }, s2: { id: 's2' }, s9: { id: 's9' } },
+      projectionsBySession: {
+        s1: { values: { todos: ['keep'] } },
+        s9: { values: { todos: ['other bot'] } },
+      },
+    },
     status: new Map([['s1', { running: true }]]),
     activity: {}, work: {}, computer: {}, tabs: {}, pages: {}, holds: {},
     shown: 's1', surface: 'bot', registryVersion: 7,
@@ -261,6 +268,7 @@ test('a snapshot carries the panel, its subject\'s sessions, and the workspace b
   assert.deepEqual(snapshot.capabilities, { files: true, terminal: false })
   // The panel's part and the parts beside it, never the rest of the team.
   assert.deepEqual(snapshot.sources.sessions.ids, ['s1'])
+  assert.deepEqual(Object.keys(snapshot.sources.sessions.projectionsBySession), ['s1'])
   assert.deepEqual(snapshot.sources.status, [['s1', { running: true }]])
   assert.equal(snapshot.fileTabs.length, 1)
   assert.equal(snapshot.browserId, null, 'a Bot chat has its own browser')
@@ -503,6 +511,47 @@ test('without the desktop bridge the panel stays where the team window draws it'
     assert.equal(state.sideAppWindowOpen(), false)
   } finally {
     await view.unmount()
+  }
+})
+
+test('an open that resolves after the panel leaves window mode does not stay open', async () => {
+  const main = fakeMainBridge()
+  let releaseOpen
+  main.open = () => new Promise((resolve) => { releaseOpen = resolve })
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(typeof releaseOpen, 'function', 'the window open is still in flight')
+    assert.equal(state.sideAppWindowOpen(), false)
+    now.state.roster = { ...now.state.roster, prefs: { ...now.state.roster.prefs, sideAppLayout: 'sidebar' } }
+    await view.render({ team: now, actions: now.actions })
+    releaseOpen(3)
+    await view.tell(() => {})
+    assert.equal(state.sideAppWindowOpen(), false, 'a late open does not leave the window up')
+    assert.ok(main.closeCalls() >= 1, 'the in-flight window is closed')
+    assert.equal(now.state.ui.details, 'b1', 'the panel stays in the team window')
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('a window left open by a reloaded team window is closed when it is no longer wanted', async () => {
+  const main = fakeMainBridge()
+  main.state = async () => ({ open: true, generation: 9 })
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team({ roster: { ...botRoster, prefs: { sideAppLayout: 'sidebar' } } })
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(state.sideAppWindowOpen(), false)
+    assert.ok(main.closeCalls() >= 1, 'the leftover window is closed')
+    assert.equal(main.opened.length, 0, 'sidebar mode does not open another window')
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
   }
 })
 

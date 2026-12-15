@@ -31,7 +31,14 @@ function sessionsOf(sessions, pane, subject) {
   for (const id of wanted) {
     if (sessions.byId?.[id] !== undefined) byId[id] = sessions.byId[id]
   }
-  return { ids: Object.keys(byId), byId, projectionsBySession: sessions.projectionsBySession }
+  const projectionsBySession = {}
+  const projections = sessions.projectionsBySession
+  if (projections && typeof projections === 'object') {
+    for (const id of wanted) {
+      if (projections[id] !== undefined) projectionsBySession[id] = projections[id]
+    }
+  }
+  return { ids: Object.keys(byId), byId, projectionsBySession }
 }
 
 /**
@@ -80,12 +87,17 @@ export function SideAppCoordinator({ team, actions }) {
   const [open, setOpen] = useState(false)
   // Starts a fresh attempt to open the window after a crash or a failed open.
   const [retry, setRetry] = useState(0)
+  // Wait for the main process to say whether a window already exists before opening
+  // another. Bridges without state() (tests, older shells) are already aligned.
+  const [aligned, setAligned] = useState(() => typeof globalThis.dsBotApp?.sideApp?.state !== 'function')
   const pane = ui.details
     ? { id: ui.details, view: ui.view ?? 'details', renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, fileTab: ui.fileTab }
     : null
   const subject = pane ? (roster.byId?.[pane.id] ?? roster.roomsById?.[pane.id]) : undefined
   const mode = sideAppModeOf(roster.prefs, subject)
   const wants = Boolean(bridge) && pane !== null && mode === 'window'
+  const wantsRef = useRef(wants)
+  wantsRef.current = wants
 
   const latest = useRef({})
   latest.current = {
@@ -113,8 +125,37 @@ export function SideAppCoordinator({ team, actions }) {
 
   useEffect(() => {
     if (!bridge) return undefined
+    let cancelled = false
+    if (typeof bridge.state === 'function') {
+      void Promise.resolve(bridge.state()).then((reported) => {
+        if (cancelled) return
+        const alreadyOpen = reported?.open === true
+        const reportedGeneration = reported?.generation
+        if (alreadyOpen && !wantsRef.current) {
+          epoch.current += 1
+          generation.current = null
+          setOpen(false)
+          setSideAppWindowOpen(false)
+          bridge.close()
+        } else if (alreadyOpen && Number.isSafeInteger(reportedGeneration) && reportedGeneration > 0 && wantsRef.current) {
+          generation.current = reportedGeneration
+          setOpen(true)
+          setSideAppWindowOpen(true)
+          send()
+        }
+        setAligned(true)
+      }).catch(() => { if (!cancelled) setAligned(true) })
+    }
     const offReady = bridge.onReady?.((message = {}) => {
       if (!Number.isSafeInteger(message.generation)) return
+      if (!wantsRef.current) {
+        epoch.current += 1
+        generation.current = null
+        setOpen(false)
+        setSideAppWindowOpen(false)
+        bridge.close()
+        return
+      }
       generation.current = message.generation
       setOpen(true)
       setSideAppWindowOpen(true)
@@ -142,24 +183,32 @@ export function SideAppCoordinator({ team, actions }) {
         reportWindowProblem(t('The Side App window closed unexpectedly. The panel is back in the main window.'))
       }
     })
-    return () => { offReady?.(); offAction?.(); offClosed?.() }
+    return () => { cancelled = true; offReady?.(); offAction?.(); offClosed?.() }
   }, [bridge])
 
   useEffect(() => {
-    if (!bridge) return
+    if (!bridge || !aligned) return
     if (!wants) {
-      if (sideAppWindowOpen()) {
-        setSideAppWindowOpen(false)
-        generation.current = null
-        setOpen(false)
-        bridge.close()
-      }
+      // An open() may still be in flight: sideAppWindowOpen() is false until it
+      // resolves, so bump the epoch and close whatever the main process created.
+      epoch.current += 1
+      generation.current = null
+      setOpen(false)
+      setSideAppWindowOpen(false)
+      bridge.close()
       return
     }
     if (sideAppWindowOpen()) return
     const attempt = ++epoch.current
     void Promise.resolve().then(() => bridge.open()).then((answer) => {
-      if (epoch.current !== attempt || generation.current !== null) return
+      if (!wantsRef.current || epoch.current !== attempt) {
+        bridge.close()
+        generation.current = null
+        setOpen(false)
+        setSideAppWindowOpen(false)
+        return
+      }
+      if (generation.current !== null) return
       if (!Number.isSafeInteger(answer)) {
         reportWindowProblem(t('The Side App window could not be opened. The panel stays in the main window.'))
         return
@@ -168,10 +217,10 @@ export function SideAppCoordinator({ team, actions }) {
       setOpen(true)
       setSideAppWindowOpen(true)
     }).catch(() => {
-      if (epoch.current !== attempt) return
+      if (epoch.current !== attempt || !wantsRef.current) return
       reportWindowProblem(t('The Side App window could not be opened. The panel stays in the main window.'))
     })
-  }, [bridge, wants, mode, pane?.id, retry])
+  }, [bridge, wants, mode, pane?.id, retry, aligned])
 
   useEffect(() => {
     if (!bridge || !open || !pane || timer.current) return

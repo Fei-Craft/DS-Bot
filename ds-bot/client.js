@@ -120104,7 +120104,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
     if (!revealed || revealable) return;
     setRevealed(false);
     setDismissed(true);
-    actions.closeOverlay?.();
+    (actions.closePanel ?? actions.closeOverlay)?.();
   }, [revealed, revealable, actions]);
   const defaultWidth = defaultWidthOf(view);
   const panelWidth = placement === "drawer" ? fitWidth(drawerWidth ?? defaultWidth, coverRangeOf(view, room2)) : fitWidth(width ?? defaultWidth, widthRange(view, room2));
@@ -120307,8 +120307,8 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       next.draftInsert = (...args) => {
         if (covering && !revealable) {
           setDismissed(true);
-          actions.closeOverlay?.();
-        } else setRevealed(true);
+          (actions.closePanel ?? actions.closeOverlay)?.();
+        } else if (covering) setRevealed(true);
         return actions.draftInsert(...args);
       };
     }
