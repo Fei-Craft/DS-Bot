@@ -26,6 +26,8 @@ import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
+import { SidebarQuotaSlot, sidebarQuotaAriaLabel, useSidebarQuotaHover, useSidebarQuotaSync } from './sidebar-quota.js'
+import { isSidebarQuotaRoute } from './quota-store.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -112,6 +114,10 @@ const sameBotRow = (a, b) => a.bot === b.bot
 
 const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotCompletions, useSessionStatus, useSessionRetainInfo, useActivity, useWork, wide, marked, canDrag, dragging, dropPos, onDragStart, onDragOverRow, onDropRow, onKeyDownRow }) {
   const id = bot.id
+  const quotaRoute = isSidebarQuotaRoute(bot.engine) ? bot.engine : null
+  const quotaAnchorRef = useRef(null)
+  const quotaHover = useSidebarQuotaHover(quotaRoute, quotaAnchorRef)
+  const quotaAria = quotaRoute ? sidebarQuotaAriaLabel(quotaHover.state) : null
   const part = currentPart(bot)
   const livePreview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
   const preview = livePreview || roster.botTails?.[id]?.preview
@@ -174,22 +180,25 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
   }
   const pinned = bot.pinned === true && !tile
-  const label = [bot.name, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
+  const label = [bot.name, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : '', quotaAria].filter(Boolean).join(', ')
   if (tile && wide) {
     return h('div', { className: 'bt-tile-wrap' }, h('button', {
       type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
       'data-bot-id': id, title: [bot.name, ...(statusLines.length > 0 ? statusLines : [preview])].filter(Boolean).join('\n'), onClick: () => actions.openSession(id), onContextMenu,
+      ref: quotaAnchorRef, onMouseEnter: quotaHover.onMouseEnter, onMouseLeave: quotaHover.onMouseLeave, onFocus: quotaHover.onFocus, onBlur: quotaHover.onBlur,
     },
     h(BotAvatar, { bot, size: 60, state, main: true }),
     alert && !active && state !== 'alert' ? h('span', { className: 'bt-dot bt-dot-wait', 'aria-hidden': true }) : null,
     h('span', { className: 'bt-tile-name' }, bot.name),
-    bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null))
+    bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null,
+    quotaRoute ? h(SidebarQuotaSlot, { route: quotaRoute, variant: 'tile' }) : null,
+    quotaHover.popover))
   }
   const draggable = wide && !tile && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
   const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-    'data-bot-id': id, title: wide ? undefined : [bot.name, ...statusLines].join('\n'),
+    'data-bot-id': id, title: wide ? undefined : [bot.name, ...statusLines, quotaAria].filter(Boolean).join('\n'),
     'data-status': wide && statusLines.length > 0 ? statusLines.join('\n') : undefined,
     'data-dragging': dragging ? 'true' : undefined,
     'data-drop-pos': dropPos || undefined,
@@ -198,7 +207,11 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     onDragOver: canDropPin ? event => onDragOverRow(event, id) : undefined,
     onDrop: canDropPin ? event => onDropRow(event, id) : undefined,
     onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, id) : undefined,
-    onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
+    onMouseEnter: quotaRoute ? (event) => { quotaHover.onMouseEnter(); if (!quotaHover.canOpen) nameIfCut(event) } : (wide ? nameIfCut : undefined),
+    onMouseLeave: quotaRoute ? () => quotaHover.onMouseLeave() : undefined,
+    onFocus: quotaRoute ? quotaHover.onFocus : undefined, onBlur: quotaRoute ? quotaHover.onBlur : undefined,
+    onClick: () => actions.openSession(id), onContextMenu,
+    ref: quotaAnchorRef,
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
   pinned && !wide ? h(PinMark) : null,
@@ -210,9 +223,11 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
           : deferredWaitLine ? previewLine('bt-row-preview bt-row-preview-wait', deferredWaitLine, askTime)
             : waitsFor ? previewLine('bt-row-preview', waitsFor, waitsTime)
               : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
+  wide && quotaRoute ? h(SidebarQuotaSlot, { route: quotaRoute, variant: 'row' }) : null,
   wide && alert && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
     : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
+      : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null,
+  quotaHover.popover)
 }, sameBotRow, 'BotRow')
 
 const sameRoomRow = (a, b) => a.room === b.room
@@ -819,6 +834,11 @@ export function TeamSidebar(props) {
   const shown = mode !== 'hidden' ? mode : (heldMode ?? 'hidden')
   const leaving = mode === 'hidden' && heldMode !== null
   const wideContent = shown !== 'rail'
+  const quotaRoutes = useMemo(
+    () => [...new Set((roster.bots ?? []).map(bot => bot.engine).filter(isSidebarQuotaRoute))],
+    [roster.bots],
+  )
+  useSidebarQuotaSync(quotaRoutes, mode !== 'hidden' && wideContent)
   const updated = useSessions(list => {
     const stamps = {}
     for (const id of list.ids) {

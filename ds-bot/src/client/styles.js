@@ -1026,6 +1026,19 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 [data-bt-effects=off] .bt-la-q-refresh[data-spinning] svg,[data-bt-effects=off] .bt-la-q-skel::after,[data-bt-effects=off] .bt-us-card-btn[data-spinning] svg{animation:none!important}
 @media (prefers-reduced-motion:reduce){.bt-la-q-refresh[data-spinning] svg,.bt-la-q-skel::after,.bt-us-card-btn[data-spinning] svg{animation:none}}
 @media(max-width:600px){.bt-la-quota{padding:0 16px 12px}.bt-la-q-meters{grid-template-columns:1fr}}
+/* Sidebar quota: a fixed 52px reading after the row body / a 64px slot under the tile chip. */
+.bt-sq.bt-la-q-meter{gap:4px;flex:none;width:52px;height:16px;box-sizing:border-box;font-size:11px;line-height:16px}
+.bt-sq .bt-la-q-track{flex:0 0 20px;width:20px;min-width:0}
+.bt-sq .bt-la-q-pct{flex:none;min-width:28px;width:28px;font-size:11px;line-height:16px}
+.bt-sq-tile{width:64px;justify-content:center}
+.bt-sq-head{display:flex;align-items:center;gap:6px;min-width:0;margin-bottom:6px;font-size:11px;line-height:16px}
+.bt-sq-logo{flex:none}
+.bt-sq-engine{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink)}
+.bt-sq-account{flex:none;color:var(--bt-ink-2)}
+.bt-sq-head>.bt-la-q-meta{margin-left:auto}
+[data-bt-effects=off] .bt-sq .bt-la-q-fill{transition:none}
+[data-bt-effects=off] .bt-la-q-pop{animation-duration:.1s}
+@media (prefers-reduced-motion:reduce){.bt-la-q-fill{transition:none}.bt-sq .bt-la-q-fill{transition:none}.bt-la-q-pop{animation-duration:.1s}}
 .bt-set-form{display:flex;flex-direction:column;gap:12px;padding:14px 16px}
 .bt-set-form-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .bt-set-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}

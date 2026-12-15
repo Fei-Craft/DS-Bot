@@ -3123,6 +3123,7 @@ export const JA = {
   "Quota rate limited — try again later.": "利用枠の確認がレート制限されています。しばらくしてからお試しください。",
   "Quota is unavailable.": "利用枠は現在確認できません。",
   "Quota is not supported.": "利用枠の確認には対応していません。",
+  "Quota unavailable": "利用枠を取得できません",
   "Last checked: {time}": "最終確認：{time}",
   "Refresh quota": "利用枠を更新",
   "Could not check quota.": "利用枠を確認できませんでした。",

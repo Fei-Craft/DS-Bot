@@ -3156,6 +3156,7 @@ export const ES = {
   "Quota rate limited — try again later.": "Consulta de cuota limitada; inténtalo más tarde.",
   "Quota is unavailable.": "La cuota no está disponible.",
   "Quota is not supported.": "No se admite la consulta de cuota.",
+  "Quota unavailable": "Cuota no disponible",
   "Last checked: {time}": "Última comprobación: {time}",
   "Refresh quota": "Actualizar cuota",
   "Could not check quota.": "No se pudo comprobar la cuota.",
