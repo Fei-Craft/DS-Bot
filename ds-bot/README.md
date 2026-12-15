@@ -90,7 +90,10 @@ Options go in the profile's `cordis.patch.yml`, under the `bot` entry. All of th
     updateCheck: true               # look for a newer DS Bot when a window opens; default true
     updateRegistry: https://registry.example/   # ask only this npm registry for updates
     github: false                   # hide the GitHub connector; default shown in Connectors
+    recycleBin: false               # true moves a Bot's deletes into <home>/trash; default deletes directly
 ```
+
+**Recycle bin**: leave `recycleBin` unset, or set it to `false`, and a Bot deletes files the way it does today. Set `recycleBin: true` and restart. A Bot's `rm`, `rmdir`, `unlink`, `del`, `Remove-Item`, and an `apply_patch` line `*** Delete File:` then move the file into `<home>/trash` instead of unlinking it. Only an explicit path inside the Bot's working folder, or one of its extra folders, is moved. A wildcard, `find -delete`, `git clean`, `git rm`, a delete mixed with other commands, or a path outside those folders is refused and nothing is deleted. The folder `<home>/trash/<time>-<id>/` holds `entry.json` (the original path) and `payload/` (the file or directory). Removing that folder yourself deletes it for good. This does not change overwriting a file with `write` or `edit`, and it does not see a delete that a local-agent CLI or a program run by the Bot performs on its own.
 
 **Updates**: when a window opens, DS Bot asks where it was installed from for a newer release: the npm registry (the one the DSH plugin manager installs from, then its fallbacks), or the latest GitHub release for a `github:…#vX.Y.Z` install. A newer version shows a cloud button at the top right of the sidebar; **Update** reinstalls DS Bot through the DSH plugin manager, and the new version runs from the next DSH start. A linked or local checkout is never offered an update. Settings → About DS Bot shows the same state, with **Check for updates** to ask again at once.
 
@@ -244,6 +247,7 @@ Files in `bot/`:
 | `ocr.json` | Cache of image text; safe to delete |
 | `avatars/` | The avatar library: the profile photos you imported once, so several Bots can use the same picture. `index.json` lists them, `files/` holds the images, each named by the hash of its bytes, so the same photo is stored once. The Bots that use a photo keep their own copy. Safe to delete. |
 | `workspace` | The team workspace: the working folder of every Bot without one of its own (`config.workspace` changes it) |
+| `trash/` | Recycle bin, only when `recycleBin` is on (see [Configuration](#configuration)). Each moved file keeps its original path in `entry.json`. Safe to delete when you want it gone. |
 | `secrets.json` | Saved secrets. Treat backups of it like passwords. |
 | `logs/diagnostics.jsonl` | Recent errors and warnings, with keys, tokens, saved secrets and the home folder removed. It moves to `diagnostics.jsonl.1` past 1 MB. Safe to delete. |
 
