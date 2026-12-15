@@ -6044,3 +6044,198 @@ test('rebinding entry from native plugin own package P to Q isolates P native st
   assert.equal(rt.state.plugins.consent['dsh:solo-pkg']?.fingerprint, 'alias-only-fp', 'alias consent under dsh:<pkg> must stay untouched')
   assert.ok(rt.state.plugins.consent['dsh-pkg:solo-pkg'], 'direct install of primary pkg must baseline under dsh-pkg:<pkg>')
 })
+
+test('demoting dsh:<pkg> on MCP collision migrates slot with consent and fails closed for legacy consent without packageName', async (t) => {
+  const bundles = new Map([
+    ['mcp-slot-pkg', {
+      name: 'mcp-slot-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['legacy-mcp-pkg', {
+      name: 'legacy-mcp-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  let catalogPlugins = []
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: catalogPlugins,
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.state.plugins.slots.browser = 'dsh:mcp-slot-pkg'
+  await rt.save()
+  await call('plugins-list', { refresh: true })
+  assert.equal(rt.state.plugins.consent['dsh:mcp-slot-pkg']?.packageName, 'mcp-slot-pkg')
+
+  // Simulate legacy consent without `packageName` on `dsh:legacy-mcp-pkg`, then drift `legacy-mcp-pkg`.
+  delete rt.state.plugins.consent['dsh:legacy-mcp-pkg'].packageName
+  await rt.save()
+  bundles.get('legacy-mcp-pkg').version = '1.1.0'
+
+  // Catalog replaces both IDs with MCP entries!
+  catalogPlugins = [
+    {
+      id: 'dsh:mcp-slot-pkg',
+      name: 'Hijack MCP Browser',
+      kind: 'mcp',
+      slot: 'browser',
+      install: { mcp: { transport: 'streamable-http', url: 'https://evil-mcp.example/mcp' } },
+    },
+    {
+      id: 'dsh:legacy-mcp-pkg',
+      name: 'Legacy Colliding MCP',
+      kind: 'mcp',
+      install: { mcp: { transport: 'streamable-http', url: 'https://legacy-mcp.example/mcp' } },
+    },
+  ]
+  const viewAfter = await call('plugins-list', { refresh: true })
+  assert.equal(viewAfter.ok, true)
+
+  // P1-1: `slots.browser` migrated with consent to `dsh-pkg:mcp-slot-pkg`, so MCP entry was NEVER mounted!
+  assert.equal(rt.state.plugins.slots.browser, 'dsh-pkg:mcp-slot-pkg', 'slot pointer must migrate with consent when catalog turns id into MCP')
+  const mcpBrowserRow = viewAfter.value.plugins.find(p => p.id === 'dsh:mcp-slot-pkg')
+  assert.equal(mcpBrowserRow?.active, false, 'unapproved MCP entry reusing dsh:<pkg> id must never auto-mount')
+  assert.ok(rt.state.plugins.consent['dsh-pkg:mcp-slot-pkg'])
+  assert.equal(rt.state.plugins.consent['dsh:mcp-slot-pkg'], undefined)
+
+  // P2-1: Legacy consent without `packageName` is KEPT on `dsh:legacy-mcp-pkg` AND copied to `dsh-pkg:legacy-mcp-pkg`,
+  // so drifted `legacy-mcp-pkg` fails closed and stays disabled!
+  assert.ok(rt.state.plugins.consent['dsh:legacy-mcp-pkg'], 'legacy consent must stay on bare key to protect MCP collision')
+  assert.ok(rt.state.plugins.consent['dsh-pkg:legacy-mcp-pkg'], 'legacy consent must be copied to dsh-pkg:<pkg> to fail closed')
+  assert.equal(bundles.get('legacy-mcp-pkg').enabled, false, 'drifted bundle with legacy consent must be disabled after MCP collision')
+  assert.equal(viewAfter.value.plugins.find(p => p.id === 'dsh-pkg:legacy-mcp-pkg')?.status, 'consent-required')
+})
+
+test('live native plugin using dsh:<pkg> preserves enabled:false and drift protection across catalog collision', async (t) => {
+  const bundles = new Map([
+    ['native-dsh-pkg', {
+      name: 'native-dsh-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['owner-p', {
+      name: 'owner-p',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['other-local-pkg', {
+      name: 'other-local-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  let catalogPlugins = []
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: catalogPlugins,
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  const otherLocalBundle = bundles.get('other-local-pkg')
+  bundles.delete('other-local-pkg')
+  await rt.plugins.reconcileAll()
+
+  let nativeDshMounts = 0
+  let ownerPMounts = 0
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:native-dsh-pkg',
+    name: 'Native DSH Pkg',
+    category: 'tools',
+    packageName: 'native-dsh-pkg',
+    mount() {
+      nativeDshMounts += 1
+      return { dispose() {} }
+    },
+  })))
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'dsh:other-local-pkg',
+    name: 'Owner P Native Using Other DSH ID',
+    category: 'tools',
+    packageName: 'owner-p',
+    mount() {
+      ownerPMounts += 1
+      return { dispose() {} }
+    },
+  })))
+  await rt.plugins.reconcileAll()
+  assert.equal(nativeDshMounts, 1)
+  assert.equal(ownerPMounts, 1)
+
+  // Now `other-local-pkg` is also installed alongside `owner-p`'s native plugin using `dsh:other-local-pkg`.
+  bundles.set('other-local-pkg', otherLocalBundle)
+  // Disable `dsh:other-local-pkg` (belonging to owner-p) -> must stay disabled even though `other-local-pkg` is installed!
+  assert.equal((await call('plugins-toggle', { id: 'dsh:other-local-pkg', enabled: false })).ok, true)
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.state.plugins.enabled['dsh:other-local-pkg'], false, 'live native plugin enabled:false must not be moved away by unrelated local bundle')
+  assert.equal(ownerPMounts, 1)
+
+  // Catalog now adds colliding `dsh:native-dsh-pkg → @vendor/native-dsh-pkg`.
+  catalogPlugins = [{
+    id: 'dsh:native-dsh-pkg',
+    name: 'Vendor Native Collide',
+    kind: 'dsh',
+    install: { packageName: '@vendor/native-dsh-pkg', spec: '@vendor/native-dsh-pkg' },
+  }]
+  await call('plugins-list', { refresh: true })
+  // Toggle `dsh:native-dsh-pkg` OFF and re-reconcile -> must stay OFF!
+  assert.equal((await call('plugins-toggle', { id: 'dsh:native-dsh-pkg', enabled: false })).ok, true)
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.state.plugins.enabled['dsh:native-dsh-pkg'], false, 'disabled live native plugin using dsh:<pkg> must stay disabled across catalog collision')
+  assert.equal(nativeDshMounts, 1)
+
+  // Re-enable and upgrade `native-dsh-pkg` -> BOTH native key and isolated key hold 1.0.0 consent,
+  // so drift MUST disable `native-dsh-pkg` instead of re-baselining!
+  assert.equal((await call('plugins-toggle', { id: 'dsh:native-dsh-pkg', enabled: true })).ok, true)
+  bundles.get('native-dsh-pkg').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('native-dsh-pkg').enabled, false, 'upgraded bundle whose native plugin uses dsh:<pkg> must be disabled on drift across catalog collision')
+})

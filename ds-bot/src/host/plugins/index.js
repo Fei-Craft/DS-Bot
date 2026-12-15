@@ -3946,6 +3946,7 @@ function oversizedConsentMessage(hashError) {
     const bareKey = `dsh:${pkgName}`
     if (fallbackBundleKeyFor(pkgName, catalogEntries) !== bareKey) return false
     const isolatedKey = `dsh-pkg:${pkgName}`
+    const nativeUsingBareKey = Array.from(nativePlugins.values()).find(desc => nativeStateKey(desc) === bareKey) ?? null
     let mutated = false
     const isolatedConsent = own(store.consent, isolatedKey)
     if (isolatedConsent !== undefined) {
@@ -3955,8 +3956,11 @@ function oversizedConsentMessage(hashError) {
         if (ownerKey !== bareKey && own(store.consent, ownerKey) === undefined) {
           store.consent[ownerKey] = existingBareConsent
         }
+        store.consent[bareKey] = isolatedConsent
+      } else if (!existingBareConsent || !nativeUsingBareKey
+        || String(isolatedConsent.grantedAt ?? '') >= String(existingBareConsent.grantedAt ?? '')) {
+        store.consent[bareKey] = isolatedConsent
       }
-      store.consent[bareKey] = isolatedConsent
       delete store.consent[isolatedKey]
       mutated = true
     }
@@ -3992,9 +3996,9 @@ function oversizedConsentMessage(hashError) {
   }
 
   // Symmetric counterpart for when a colliding catalog entry (`dsh:<pkgName>` -> another
-  // package) appears after local `pkgName` already persisted state under `dsh:<pkgName>`.
-  // Moves state cleanly when owned by `pkgName`, and fails closed by copying ambiguous
-  // legacy records without a `packageName` tag so neither package silently re-baselines.
+  // package or non-DSH entry) appears after local `pkgName` already persisted state under
+  // `dsh:<pkgName>`. Moves state cleanly when owned by `pkgName`, keeps live native keys
+  // intact, and fails closed by copying ambiguous legacy records without `packageName`.
   function demoteBareBundleId(store, pkgName, catalogEntries = peekCatalog().entries) {
     if (!pkgName) return false
     const bareKey = `dsh:${pkgName}`
@@ -4002,6 +4006,7 @@ function oversizedConsentMessage(hashError) {
     if (fallbackBundleKeyFor(pkgName, catalogEntries) !== isolatedKey) return false
     const bareBound = boundInstalledPackageOf(bareKey)
     if (bareBound && bareBound !== pkgName) return false
+    const nativeUsingBareKey = Array.from(nativePlugins.values()).find(desc => nativeStateKey(desc) === bareKey) ?? null
     const bareConsent = own(store.consent, bareKey)
     const known = findKnownEntry(bareKey, catalogEntries)
     const collidingIsDsh = Boolean(known?.kind === 'dsh')
@@ -4009,22 +4014,34 @@ function oversizedConsentMessage(hashError) {
     const collidingNonDsh = Boolean((known && known.kind !== 'dsh') || builtinPlugins.has(bareKey))
     let mutated = false
     if (bareConsent !== undefined) {
-      if (bareConsent.packageName === pkgName) {
+      if (nativeUsingBareKey) {
+        // A live native plugin actively reads/writes `bareKey`: never delete its consent
+        // or state; only copy `pkgName`'s (or legacy) consent to `isolatedKey` so drift
+        // enforcement covers both keys.
+        if (own(store.consent, isolatedKey) === undefined && (!bareConsent.packageName || bareConsent.packageName === pkgName)) {
+          store.consent[isolatedKey] = { ...bareConsent }
+          mutated = true
+        }
+      } else if (bareConsent.packageName === pkgName) {
         if (own(store.consent, isolatedKey) === undefined) store.consent[isolatedKey] = bareConsent
         delete store.consent[bareKey]
         mutated = true
-      } else if (!bareConsent.packageName && !collidingNonDsh) {
-        if (!collidingInstalled) {
+      } else if (!bareConsent.packageName) {
+        if (!collidingNonDsh && !collidingInstalled) {
           if (own(store.consent, isolatedKey) === undefined) store.consent[isolatedKey] = bareConsent
           delete store.consent[bareKey]
           mutated = true
         } else if (own(store.consent, isolatedKey) === undefined) {
+          // Ambiguous legacy consent record (MCP/non-DSH collision or both DSH packages
+          // installed): keep `bareKey` and copy to `isolatedKey` so BOTH sides fail closed.
           store.consent[isolatedKey] = { ...bareConsent }
           mutated = true
         }
       }
     }
-    const bareOwnedByLocal = !collidingNonDsh && (bareConsent?.packageName === pkgName || !collidingInstalled)
+    const bareOwnedByOther = Boolean(bareConsent?.packageName && bareConsent.packageName !== pkgName)
+    const bareOwnedByLocal = !nativeUsingBareKey && !bareOwnedByOther
+      && (bareConsent?.packageName === pkgName || (!collidingNonDsh && !collidingInstalled))
     if (bareOwnedByLocal) {
       for (const [slot, activeId] of Object.entries(store.slots)) {
         if (activeId === bareKey) {
@@ -4224,8 +4241,13 @@ function oversizedConsentMessage(hashError) {
     const pm = pluginManager()
     const store = pluginStore()
     const catalogEntries = peekCatalog().entries
-    const customEntry = id ? findCustomEntry(id) : null
-    const existingEntry = customEntry ?? (id ? (findCatalogEntry(id, catalogEntries) ?? findSnapshotEntry(id)) : null)
+    if (reconcileIsolatedBundleKeys(catalogEntries)) {
+      lastSyncSignature = fingerprint(store)
+      await rt.save()
+    }
+    const targetIdParam = id ? normalizePromotedBundleTargetId(id, catalogEntries) : id
+    const customEntry = targetIdParam ? findCustomEntry(targetIdParam) : null
+    const existingEntry = customEntry ?? (targetIdParam ? (findCatalogEntry(targetIdParam, catalogEntries) ?? findSnapshotEntry(targetIdParam)) : null)
 
     if (existingEntry?.kind === 'mcp') {
       const rawMcp = existingEntry.install?.mcp ?? null
