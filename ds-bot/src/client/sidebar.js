@@ -26,8 +26,8 @@ import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
-import { SidebarQuotaSlot, sidebarQuotaSlotModel, useSidebarQuotaHover, useSidebarQuotaSync } from './sidebar-quota.js'
-import { isSidebarQuotaRoute } from './quota-store.js'
+import { SidebarQuotaSlot, useSidebarQuotaHover, useSidebarQuotaSync } from './sidebar-quota.js'
+import { isSidebarQuotaRoute } from './quota-model.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
 // stays uncollapsed never spins data-bt-collapsing and re-renders forever (#2050).
@@ -118,8 +118,8 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const quotaAnchorRef = useRef(null)
   const quotaTitleRef = useRef('')
   const quotaHover = useSidebarQuotaHover(quotaRoute, quotaAnchorRef, quotaTitleRef)
-  const quotaModel = quotaRoute ? sidebarQuotaSlotModel(quotaHover.state) : null
-  const quotaAria = quotaModel === null ? null : quotaModel.aria ?? t('Quota unavailable')
+  const quotaModel = quotaHover.state.slot ?? null
+  const quotaAria = quotaModel ? quotaModel.aria ?? t('Quota unavailable') : null
   const part = currentPart(bot)
   const livePreview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
   const preview = livePreview || roster.botTails?.[id]?.preview

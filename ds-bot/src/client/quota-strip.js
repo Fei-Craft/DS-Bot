@@ -15,8 +15,8 @@ import { ResetIcon } from './icons.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { HOVER_TIMING, createHoverGroup, useHoverIntent } from './ui/hover.js'
 import { useScrollFade } from './ui/scroll-fade.js'
-import { quotaTone, windowLabel } from './quota-model.js'
-export { quotaTone, windowLabel } from './quota-model.js'
+import { quotaTone, windowLabel } from './quota-format.js'
+export { quotaTone, windowLabel } from './quota-format.js'
 function formatPlanBadge(planType) {
   if (typeof planType !== 'string' || planType.trim() === '') return null
   const raw = planType.trim().replace(/_/g, ' ')

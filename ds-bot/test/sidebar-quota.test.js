@@ -14,7 +14,7 @@ import { absorbSidebarQuotaChanged, absorbSidebarQuotaSnapshot, absorbSidebarQuo
 import {
   sidebarQuotaSlotModel,
   tightestSidebarQuotaWindow,
-} from '../src/client/sidebar-quota.js'
+} from '../src/client/sidebar-quota-slot-model.js'
 import { sidebarQuotaPopoverPlace } from '../src/client/sidebar-quota-popover.js'
 
 const sidebarQuotaAriaLabel = state => { const model = sidebarQuotaSlotModel(state); return model === null ? null : model.aria ?? 'Quota unavailable' }
@@ -177,6 +177,10 @@ test('the popover prefers the space right of the sidebar and only falls back to 
   assert.equal(right.side, 'right')
   assert.equal(right.style.left, 268)
   assert.equal(right.style.top, 100)
+  const low = sidebarQuotaPopoverPlace({ ...rect, top: 700, bottom: 754 })
+  assert.equal(low.side, 'right')
+  assert.equal(low.style.top, 448)
+  assert.equal(low.style.maxHeight, 340)
   const tight = sidebarQuotaPopoverPlace({ ...rect, right: 1240 })
   assert.notEqual(tight.side, 'right')
 })
@@ -290,6 +294,8 @@ test('the sidebar quota hover opens the shared QuotaStrip popover without a refr
   assert.equal(latest.canOpen, true)
   latest.onMouseEnter()
   await new Promise(resolve => setTimeout(resolve, 480))
+  // The hover controller is a lazy chunk: one render mounts it, the next shows the place.
+  harness.render(harness.React.createElement(Probe))
   const tree = harness.render(harness.React.createElement(Probe))
   const text = JSON.stringify(tree)
   assert.ok(text.includes('bt-la-q-pop'))

@@ -5,9 +5,20 @@ import { createElement as h, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { AgentLogo } from './agent-cards.js'
 import { QuotaStrip } from './quota-strip.js'
-import { splitQuotaRoute } from './quota-model.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { t } from './i18n.js'
+
+const QUOTA_PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+
+function splitQuotaRoute(route) {
+  if (typeof route !== 'string') return null
+  const at = route.indexOf('@')
+  if (at <= 0 || route.indexOf('@', at + 1) !== -1) return null
+  const baseRoute = route.slice(0, at)
+  const profileId = route.slice(at + 1)
+  if (!QUOTA_PROFILE_ID_RE.test(profileId)) return null
+  return { baseRoute, profileId }
+}
 
 function formatPlanBadge(planType) {
   if (typeof planType !== 'string' || planType.trim() === '') return null
@@ -36,7 +47,9 @@ export function sidebarQuotaPopoverPlace(rect) {
   const vh = typeof window === 'undefined' ? 800 : window.innerHeight
   const width = Math.max(0, Math.min(POPOVER_MAX_WIDTH, vw - 24))
   if (vw - rect.right - 8 >= 372) {
-    return { style: { left: rect.right + 8, top: rect.top, maxHeight: Math.min(POPOVER_MAX_HEIGHT, Math.max(0, vh - rect.top - 12)) }, side: 'right' }
+    const maxHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(0, vh - 24))
+    const top = Math.max(12, Math.min(rect.top, vh - maxHeight - 12))
+    return { style: { left: rect.right + 8, top, maxHeight }, side: 'right' }
   }
   const desiredLeft = rect.right - width - 16
   const left = Math.max(12, Math.min(desiredLeft, Math.max(12, vw - width - 12)))

@@ -1,56 +1,27 @@
 // Sidebar quota store: one snapshot per route, so a BotRow subscribes with
 // useSyncExternalStore(route) and quota changes never rebuild the whole roster.
+// The read path is in quota-store-core.js; these mutation helpers load with quota-sync.
 export { isSidebarQuotaRoute } from './quota-model.js'
+export * from './quota-store-core.js'
 
-// ---------------------------------------------------------------------------
-// Sidebar quota store: one snapshot per route, so a BotRow subscribes with
-// useSyncExternalStore(route) and quota changes never rebuild the whole roster.
+import { EMPTY_SIDEBAR_QUOTA_STATE, sidebarQuotaBlocked, sidebarQuotaListeners, sidebarQuotaStates } from './quota-store-core.js'
+import { sidebarQuotaSlotModel } from './sidebar-quota-slot-model.js'
 
-export const EMPTY_SIDEBAR_QUOTA_STATE = Object.freeze({ view: null, meta: null, generation: 0 })
-
-const sidebarQuotaStates = new Map() // route -> { view, meta, generation }
-const sidebarQuotaListeners = new Map() // route -> Set<listener>
-const sidebarQuotaStamps = new Map() // route -> local mutation stamp (async snapshot ordering)
+const sidebarQuotaStamps = new Map()
 let sidebarQuotaStamp = 0
-// A remote/Web client is refused the COMPUTER_ONLY quota endpoints; once that
-// happens the whole sidebar quota affordance stays off for this window.
-let sidebarQuotaBlocked = false
-
-export function isSidebarQuotaBlocked() {
-  return sidebarQuotaBlocked
-}
 
 export function blockSidebarQuotas() {
-  if (sidebarQuotaBlocked) return
-  sidebarQuotaBlocked = true
+  if (sidebarQuotaBlocked.value) return
+  sidebarQuotaBlocked.value = true
   for (const listeners of sidebarQuotaListeners.values()) {
     for (const listener of Array.from(listeners)) listener()
   }
-}
-
-export function getSidebarQuotaState(route) {
-  if (typeof route !== 'string' || route === '') return EMPTY_SIDEBAR_QUOTA_STATE
-  return sidebarQuotaStates.get(route) ?? EMPTY_SIDEBAR_QUOTA_STATE
 }
 
 export function sidebarQuotaStampOf(route) { return sidebarQuotaStamps.get(route) ?? 0 }
 
 export function sidebarQuotaCheckpoint() {
   return sidebarQuotaStamp
-}
-
-export function subscribeSidebarQuota(route, listener) {
-  if (typeof route !== 'string' || route === '') return () => {}
-  let set = sidebarQuotaListeners.get(route)
-  if (set === undefined) {
-    set = new Set()
-    sidebarQuotaListeners.set(route, set)
-  }
-  set.add(listener)
-  return () => {
-    set.delete(listener)
-    if (set.size === 0) sidebarQuotaListeners.delete(route)
-  }
 }
 
 function sameQuotaValue(a, b) {
@@ -61,6 +32,7 @@ export function setSidebarQuotaState(route, patch) {
   const prev = sidebarQuotaStates.get(route) ?? EMPTY_SIDEBAR_QUOTA_STATE
   const next = { ...prev, ...patch }
   if (sameQuotaValue(prev.view, next.view) && sameQuotaValue(prev.meta, next.meta) && prev.generation === next.generation) return false
+  next.slot = sidebarQuotaSlotModel(next)
   sidebarQuotaStates.set(route, next)
   sidebarQuotaStamp += 1
   sidebarQuotaStamps.set(route, sidebarQuotaStamp)
@@ -74,5 +46,5 @@ export function resetSidebarQuotaStore() {
   sidebarQuotaListeners.clear()
   sidebarQuotaStamps.clear()
   sidebarQuotaStamp = 0
-  sidebarQuotaBlocked = false
+  sidebarQuotaBlocked.value = false
 }
