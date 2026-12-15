@@ -33,6 +33,87 @@ const recoveryProcessStart = (platform, targetPid) => {
 export const SCHEMA_VERSION = 4
 
 const IS_WINDOWS = process.platform === 'win32'
+
+const TRANSIENT_FAILURE_CODES = new Set([
+  'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED',
+  'EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'MALFORMED_RESPONSE', 'LOCAL_AGENT_BUSY',
+])
+const TRANSIENT_HTTP_STATUSES = new Set([429, 500, 502, 503, 504, 529])
+const TRANSIENT_CAPACITY_MESSAGE = /(?:overloaded|at capacity)/i
+const BLOCKING_FAILURE_CODES = new Set([
+  'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA',
+  'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID',
+  'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_EXIT', 'LOCAL_AGENT_ERROR',
+])
+const PERMANENT_FAILURE_CODES = new Set([
+  'BAD_REQUEST', 'INVALID_REQUEST', 'INVALID_MODEL', 'UNKNOWN_MODEL', 'NO_ADAPTER',
+  'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT', 'UNSUPPORTED_OPTION', 'INVALID_CONFIG',
+  'CONTENT_POLICY', 'CONTENT_REFUSED', 'INPUT_CONTENT_BLOCKED', 'REQUEST_TOO_LARGE',
+  'TOOL_HISTORY_INVALID', 'HOSTED_ENGINE_ROUTE',
+])
+const PERMANENT_HTTP_STATUSES = new Set([400, 401, 402, 403, 404, 422])
+const PERMANENT_FAILURE_MESSAGE = /(?:insufficient[_ -]?quota|billing|invalid[_ -]?api[_ -]?key|invalid model)/i
+
+const httpStatusOfFailure = (failure) => {
+  if (Number.isInteger(failure?.status)) return failure.status
+  const matched = /^HTTP_(\d{3})$/.exec(failure?.code ?? '')
+  return matched === null ? undefined : Number(matched[1])
+}
+
+const failureTextOf = failure => [
+  failure?.code,
+  failure?.message,
+  failure?.type,
+  failure?.error?.code,
+  failure?.error?.message,
+  failure?.details?.type,
+  failure?.details?.error?.type,
+  failure?.details?.error?.message,
+].filter(value => typeof value === 'string' && value !== '').join('\n')
+
+export const isPermanentTurnFailure = (failure) => {
+  const code = failure?.code
+  if (typeof code === 'string' && PERMANENT_FAILURE_CODES.has(code)) return true
+  if (PERMANENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
+  return PERMANENT_FAILURE_MESSAGE.test(failureTextOf(failure))
+}
+
+export const isTransientTurnFailure = (failure) => {
+  const code = failure?.code
+  if (typeof code !== 'string' || code === '' || BLOCKING_FAILURE_CODES.has(code) || code === 'CONTEXT_WINDOW_EXCEEDED') return false
+  if (isPermanentTurnFailure(failure)) return false
+  if (TRANSIENT_FAILURE_CODES.has(code) || TRANSIENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
+  return TRANSIENT_CAPACITY_MESSAGE.test(failure?.message ?? '')
+}
+
+function failedDeliveryVerificationPause(deliveryStatus, failure, fallbackDeliveryKey) {
+  if (deliveryStatus?.consumed !== true) return null
+  const rawToolCount = Number.isFinite(deliveryStatus.toolCalls)
+    ? deliveryStatus.toolCalls
+    : (Number.isFinite(deliveryStatus.toolCount) ? deliveryStatus.toolCount : undefined)
+  const toolCalls = rawToolCount !== undefined ? Math.max(0, Math.trunc(rawToolCount)) : undefined
+  const interruptedTools = Array.isArray(deliveryStatus.interruptedTools) ? deliveryStatus.interruptedTools : []
+  const transient = isTransientTurnFailure(failure)
+  if (!(transient && toolCalls !== 0) && interruptedTools.length === 0) return null
+  const toolNames = Array.isArray(deliveryStatus.toolNames) && deliveryStatus.toolNames.length > 0
+    ? deliveryStatus.toolNames.slice(0, 20)
+    : interruptedTools.slice(0, 20)
+  return {
+    reason: interruptedTools.length > 0 && !transient
+      ? 'failed_with_interrupted_tools'
+      : 'transient_failure_after_tool_execution',
+    detail: {
+      failure,
+      toolCalls: toolCalls ?? null,
+      toolNames,
+      ...(interruptedTools.length > 0 ? { interruptedTools } : {}),
+      evidence: toolCalls === undefined ? 'unavailable' : 'turn_tool_calls',
+      inputCommitted: true,
+      deliveryKey: deliveryStatus.idempotencyKey ?? fallbackDeliveryKey ?? null,
+      message: 'Turn failed after tool execution (or tool evidence is unavailable); verify before resuming so side effects are not duplicated',
+    },
+  }
+}
 const CRITICAL_CORRUPT_SUFFIXES = ['', '-wal', '-journal']
 const ALL_CORRUPT_SUFFIXES = ['', '-wal', '-shm', '-journal']
 // Only SQLite's own words mean damage. A `CoordinationError` we raised ourselves is a verdict, not
@@ -445,6 +526,23 @@ CREATE INDEX IF NOT EXISTS idx_ready_dispatch ON ready (priority_rank ASC, enque
 CREATE INDEX IF NOT EXISTS idx_ready_bot_dispatch ON ready (bot_id, priority_rank ASC, enqueued_at ASC, work_id ASC);
 `
 
+const EXTERNAL_GROUP_INVITES_SQL = `
+CREATE TABLE IF NOT EXISTS external_group_invites (
+  room_id TEXT NOT NULL,
+  post_seq INTEGER NOT NULL,
+  poster_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'stopped')),
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  result_seq INTEGER,
+  PRIMARY KEY (room_id, post_seq, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_external_group_invites_room_status
+  ON external_group_invites (room_id, status, finished_at DESC, started_at);
+`
+const HAS_EXTERNAL_GROUP_INVITES_SQL = "SELECT 1 FROM sqlite_schema WHERE name = 'external_group_invites' AND type = 'table'"
+
 export function openCoordinationDb({
   path: explicitPath,
   home,
@@ -824,6 +922,9 @@ export function openCoordinationDb({
             `)
           })
         }
+        if (!conn.prepare(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) {
+          schemaTransaction(() => conn.exec(EXTERNAL_GROUP_INVITES_SQL))
+        }
         if (!inMemory && targetJournalMode === 'DELETE') {
           // On Windows, DELETE rollback journal avoids lingering NTFS WAL/SHM locks
           // while preserving full atomic crash-safe transactions. Switch only after
@@ -952,6 +1053,11 @@ export function openCoordinationDb({
       )
   `)
 
+  // Null-safe SQL predicates (using `IS` / `IS NOT` instead of `NOT (...)` so NULL
+  // `payload_json` or absent `$.targetSessionId` never evaluates to SQL UNKNOWN).
+  const IS_SCOPED_NOTE_SQL = "(kind = 'note' AND json_type(payload_json, '$.targetSessionId') IS 'text' AND json_extract(payload_json, '$.targetSessionId') IS NOT '')"
+  const IS_UNSCOPED_ROW_SQL = "(kind <> 'note' OR json_type(payload_json, '$.targetSessionId') IS NOT 'text' OR json_extract(payload_json, '$.targetSessionId') IS '')"
+
   const stmt = {
     getWork: db.prepare('SELECT * FROM works WHERE work_id = ?'),
     getWorkByRef: db.prepare('SELECT * FROM works WHERE work_ref = ?'),
@@ -969,6 +1075,32 @@ export function openCoordinationDb({
     listActiveWorksBySession: db.prepare(
       "SELECT * FROM works WHERE session_id = ? AND status NOT IN ('done', 'failed', 'stopped') ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, updated_at DESC LIMIT ?",
     ),
+    listWorksWithUnreadNotesBySession: db.prepare(hasInboxArchived
+      ? `
+      SELECT * FROM works
+      WHERE session_id = ?
+        AND EXISTS (
+          SELECT 1 FROM inbox
+          WHERE inbox.work_id = works.work_id
+            AND inbox.read_at IS NULL
+            AND inbox.archived = 0
+            AND inbox.kind = 'note'
+        )
+      ORDER BY created_at ASC, work_id ASC
+      LIMIT ?
+    `
+      : `
+      SELECT * FROM works
+      WHERE session_id = ?
+        AND EXISTS (
+          SELECT 1 FROM inbox
+          WHERE inbox.work_id = works.work_id
+            AND inbox.read_at IS NULL
+            AND inbox.kind = 'note'
+        )
+      ORDER BY created_at ASC, work_id ASC
+      LIMIT ?
+    `),
     getWorkByAddress: db.prepare(
       "SELECT * FROM works WHERE logical_address = ? ORDER BY CASE WHEN status NOT IN ('done', 'failed', 'stopped') THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
     ),
@@ -996,22 +1128,31 @@ export function openCoordinationDb({
     nextInboxSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM inbox WHERE work_id = ?'),
     maxInboxSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM inbox WHERE work_id = ?'),
     countInboxByIdempotencyKey: db.prepare(
-      'SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND dsh_idempotency_key = ?',
+      "SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND dsh_idempotency_key = ? AND kind <> 'note'",
     ),
     ackInboxByIdempotencyKey: db.prepare(
-      'UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ?',
+      "UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ? AND kind <> 'note'",
+    ),
+    countInboxByIdempotencyKeyForSession: db.prepare(
+      `SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND dsh_idempotency_key = ? AND ${IS_SCOPED_NOTE_SQL} AND json_extract(payload_json, '$.targetSessionId') = ?`,
+    ),
+    ackInboxByIdempotencyKeyForSession: db.prepare(
+      `UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ? AND ${IS_SCOPED_NOTE_SQL} AND json_extract(payload_json, '$.targetSessionId') = ?`,
+    ),
+    minUnreadScopedNoteSeq: db.prepare(
+      `SELECT MIN(seq) AS min_seq FROM inbox WHERE work_id = ? AND read_at IS NULL AND ${IS_SCOPED_NOTE_SQL}`,
     ),
     contiguousConsumedSeq: db.prepare(hasInboxArchived
       ? `
       SELECT COALESCE(
         (SELECT MIN(seq) - 1 FROM inbox WHERE work_id = ? AND read_at IS NULL),
-        (SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE work_id = ? AND archived = 0)
+        (SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE work_id = ? AND archived = 0 AND read_at IS NOT NULL)
       ) AS contiguous_seq
     `
       : `
       SELECT COALESCE(
         (SELECT MIN(seq) - 1 FROM inbox WHERE work_id = ? AND read_at IS NULL),
-        (SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE work_id = ?)
+        (SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE work_id = ? AND read_at IS NOT NULL)
       ) AS contiguous_seq
     `),
     maxWakingInboxSeq: db.prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM inbox WHERE work_id = ? AND kind <> 'note'"),
@@ -1041,7 +1182,11 @@ export function openCoordinationDb({
     `),
     getInboxRow: db.prepare('SELECT * FROM inbox WHERE work_id = ? AND seq = ?'),
     unreadInbox: db.prepare('SELECT * FROM inbox WHERE work_id = ? AND read_at IS NULL ORDER BY seq ASC'),
-    ackInbox: db.prepare('UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ?'),
+    // Session-scoped notes carry `payload.targetSessionId` in a shared container
+    // (such as `fg:<botId>`) and are acknowledged individually via `ackInboxSeq`
+    // when their target session commits `user/message`.
+    ackInbox: db.prepare(`UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ? AND ${IS_UNSCOPED_ROW_SQL}`),
+    ackInboxWaking: db.prepare("UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ? AND kind <> 'note'"),
     ackInboxExact: db.prepare('UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq = ?'),
     bumpRevision: db.prepare('UPDATE works SET revision = revision + 1, updated_at = ? WHERE work_id = ?'),
     upsertReady: db.prepare(`
@@ -1318,7 +1463,7 @@ export function openCoordinationDb({
   // (dedup key per call) with the work ref, a summary of what ran, and the actionable path
   // (`cancel_work` + `delegate_work` afresh). Fail-closed semantics stay untouched: nothing
   // is auto-settled, auto-resumed, or re-run here.
-  const INTERRUPTION_NOTICE_REASONS = new Set(['transient_failure_after_tool_execution', 'transient_failure_exhausted'])
+  const INTERRUPTION_NOTICE_REASONS = new Set(['transient_failure_after_tool_execution', 'transient_failure_exhausted', 'failed_with_interrupted_tools'])
   function notifyInterruptionInternal(workRow, { ts, toolNames, toolCalls, failure } = {}) {
     if (!workRow || workRow.status !== 'needs_verification') return
     if (!INTERRUPTION_NOTICE_REASONS.has(workRow.pause_reason)) return
@@ -2247,6 +2392,17 @@ export function openCoordinationDb({
     return Object.keys(cleaned).length > 0 ? toJson(cleaned) : null
   }
 
+  const withClaimBatchMeta = (metaJson, priorReadSeqs) => {
+    const base = withoutRequeuedClaimMeta(metaJson)
+    const meta = fromJson(base)
+    const hasPrior = Array.isArray(priorReadSeqs) && priorReadSeqs.length > 0
+    if (!hasPrior && meta?.claimedPriorReadSeqs === undefined) return base
+    const cleaned = { ...meta }
+    if (hasPrior) cleaned.claimedPriorReadSeqs = priorReadSeqs
+    else delete cleaned.claimedPriorReadSeqs
+    return Object.keys(cleaned).length > 0 ? toJson(cleaned) : null
+  }
+
   function claimReady({
     botId,
     workId,
@@ -2282,14 +2438,29 @@ export function openCoordinationDb({
         const claimToken = `clm_${idGenerator()}`
         const maxSeq = stmt.maxInboxSeq.get(work.work_id).max_seq
         const unreadRows = stmt.unreadInbox.all(work.work_id)
+        const unread = unreadRows.map(mapInbox)
+        const unreadMessages = unread.filter(msg => msg.kind !== 'note')
+        const notes = unread.filter(msg => msg.kind === 'note')
+        const firstUnreadWakingSeq = unreadMessages[0]?.seq
+        const wakingBoundary = firstUnreadWakingSeq !== undefined
+          ? firstUnreadWakingSeq - 1
+          : stmt.maxWakingInboxSeq.get(work.work_id).max_seq
+        const claimedFromSeq = Math.max(work.last_consumed_seq ?? 0, wakingBoundary)
+        const preReadRequestSeqs = firstUnreadWakingSeq !== undefined && maxSeq > firstUnreadWakingSeq
+          ? prepareCached(
+              "SELECT seq FROM inbox WHERE work_id = ? AND seq > ? AND seq <= ? AND read_at IS NOT NULL AND kind IN ('request', 'revise') ORDER BY seq ASC",
+            ).all(work.work_id, claimedFromSeq, maxSeq).map(row => row.seq)
+          : []
 
         stmt.deleteReady.run(work.work_id)
-        // `claimed_from_seq` freezes the contiguous consumed watermark at claim time:
-        // it partitions the inbox EXACTLY — every request/revise row with `seq <=` it was
-        // consumed by an earlier turn's batch, so batch membership never has to be inferred
-        // from `read_at` timestamps (which collide within one millisecond and are absent on
-        // an unclaimed work). NULL on rows claimed before this column existed.
-        const nextMetaJson = withoutRequeuedClaimMeta(work.meta_json)
+        // `claimed_from_seq` freezes the waking claim batch boundary separately from the
+        // all-inbox `last_consumed_seq` watermark (which `capConsumedWatermark` keeps below
+        // any earlier unread session-scoped note). Every request/revise row with `seq <=` it
+        // was already consumed by an earlier batch, and any pre-read/dropped request/revise
+        // row sitting inside a non-contiguous span is recorded in `meta.claimedPriorReadSeqs`
+        // so `inflightRequestsOf` never misclassifies finished rows as in-flight. NULL on
+        // rows claimed before this column existed.
+        const nextMetaJson = withClaimBatchMeta(work.meta_json, preReadRequestSeqs)
         db.prepare(`
           UPDATE works
           SET status = 'running',
@@ -2303,16 +2474,15 @@ export function openCoordinationDb({
               meta_json = ?,
               updated_at = ?
           WHERE work_id = ?
-        `).run(claimToken, toSql(owner), ts, maxSeq, work.last_consumed_seq ?? 0, ts, nextMetaJson, ts, work.work_id)
+        `).run(claimToken, toSql(owner), ts, maxSeq, claimedFromSeq, ts, nextMetaJson, ts, work.work_id)
 
-        const unread = unreadRows.map(mapInbox)
         return {
           work: mapWork(stmt.getWork.get(work.work_id)),
           claimToken,
           claimedRevision: work.revision,
           claimedInboxSeq: maxSeq,
-          unreadMessages: unread.filter(msg => msg.kind !== 'note'),
-          notes: unread.filter(msg => msg.kind === 'note'),
+          unreadMessages,
+          notes,
         }
       }
       return undefined
@@ -2413,6 +2583,7 @@ export function openCoordinationDb({
         },
       }
       delete nextMeta.requeuedClaim
+      delete nextMeta.claimedPriorReadSeqs
       db.prepare(`
         UPDATE works
         SET status = 'running',
@@ -2556,7 +2727,14 @@ export function openCoordinationDb({
     })
   }
 
-  function ackInbox(workId, throughSeq, { claimToken, turn } = {}) {
+  // Keep `last_consumed_seq` from advancing past any unread session-scoped note skipped
+  // by range acks, while leaving watermark progression untouched when none exist.
+  const capConsumedWatermark = (workId, bound) => {
+    const minScoped = stmt.minUnreadScopedNoteSeq.get(workId)?.min_seq
+    return minScoped !== null && minScoped !== undefined ? Math.min(bound, minScoped - 1) : bound
+  }
+
+  function ackInbox(workId, throughSeq, { claimToken, turn, includeNotes = true } = {}) {
     nonEmptyString(workId, 'workId')
     return transaction(() => {
       const work = stmt.getWork.get(workId)
@@ -2566,7 +2744,9 @@ export function openCoordinationDb({
       }
       const ts = now()
       const bound = Math.max(0, Math.trunc(throughSeq))
-      stmt.ackInbox.run(ts, workId, bound)
+      if (includeNotes === false) stmt.ackInboxWaking.run(ts, workId, bound)
+      else stmt.ackInbox.run(ts, workId, bound)
+      const consumedBound = capConsumedWatermark(workId, bound)
       db.prepare(`
         UPDATE works
         SET last_consumed_seq = MAX(last_consumed_seq, ?),
@@ -2574,7 +2754,7 @@ export function openCoordinationDb({
             active_turn = COALESCE(?, active_turn),
             updated_at = ?
         WHERE work_id = ?
-      `).run(bound, bound, toSql(turn), ts, workId)
+      `).run(consumedBound, bound, toSql(turn), ts, workId)
       return mapWork(stmt.getWork.get(workId))
     })
   }
@@ -2689,7 +2869,7 @@ export function openCoordinationDb({
         db.prepare(`
           UPDATE inbox
           SET dsh_idempotency_key = COALESCE(dsh_idempotency_key, ?)
-          WHERE work_id = ? AND seq <= ? AND read_at IS NULL
+          WHERE work_id = ? AND seq <= ? AND read_at IS NULL AND kind <> 'note'
         `).run(idempotencyKey, workId, batchThroughSeq)
       }
       const meta = fromJson(work.meta_json) ?? {}
@@ -2750,8 +2930,10 @@ export function openCoordinationDb({
     deliveryStatus,
     autoSettle = false,
     resultMeta,
+    resolveResultRef,
     expectedClaimToken,
     expectedDeliveryKey,
+    targetSessionId,
   }) {
     nonEmptyString(workId, 'workId')
     if (!deliveryStatus || typeof deliveryStatus !== 'object') {
@@ -2788,17 +2970,29 @@ export function openCoordinationDb({
       const consumed = deliveryStatus.consumed === true
       const interruptedTools = Array.isArray(deliveryStatus.interruptedTools) ? deliveryStatus.interruptedTools : []
       const deliveryKey = deliveryStatus.idempotencyKey ?? work.active_delivery_key
+      const rawTargetSessionId = targetSessionId ?? deliveryStatus.targetSessionId
+      const scopedTargetSessionId = typeof rawTargetSessionId === 'string' && rawTargetSessionId !== ''
+        ? rawTargetSessionId
+        : undefined
       const hasKeyedRows = typeof deliveryKey === 'string' && deliveryKey !== ''
-        && stmt.countInboxByIdempotencyKey.get(workId, deliveryKey).n > 0
+        && (scopedTargetSessionId !== undefined
+          ? stmt.countInboxByIdempotencyKeyForSession.get(workId, deliveryKey, scopedTargetSessionId).n > 0
+          : stmt.countInboxByIdempotencyKey.get(workId, deliveryKey).n > 0)
       const consumeDelivered = () => {
         if (hasKeyedRows) {
-          // Exact key-based consumption: ONLY marks inbox rows tagged with THIS deliveryKey,
-          // and advances `last_consumed_seq` only to the contiguous consumed watermark so earlier
-          // unread `result`/`answer`/`note` rows are never swallowed or skipped.
-          stmt.ackInboxByIdempotencyKey.run(ts, workId, deliveryKey)
+          // Exact key-based consumption: ONLY marks inbox rows tagged with THIS deliveryKey
+          // (skipping `targetSessionId`-scoped notes unless matched explicitly), and advances
+          // `last_consumed_seq` only to the contiguous consumed watermark so earlier unread
+          // `result`/`answer`/`note` rows (including unread scoped notes) are never crossed.
+          if (scopedTargetSessionId !== undefined) {
+            stmt.ackInboxByIdempotencyKeyForSession.run(ts, workId, deliveryKey, scopedTargetSessionId)
+          } else {
+            stmt.ackInboxByIdempotencyKey.run(ts, workId, deliveryKey)
+          }
           const contiguous = stmt.contiguousConsumedSeq.get(workId, workId).contiguous_seq
           return Math.max(work.last_consumed_seq, contiguous)
         }
+        if (scopedTargetSessionId !== undefined) return work.last_consumed_seq
         // A card continuation consumes no inbox rows at all. Never let its completed
         // delivery reuse an older batch watermark: that would ack unread input the card
         // turn never saw. Prefer the durable shape recorded when the delivery started;
@@ -2822,9 +3016,11 @@ export function openCoordinationDb({
         if (!carriesInboxInput) return work.last_consumed_seq
         const bound = Math.max(work.last_consumed_seq, work.last_delivered_seq)
         if (bound > work.last_consumed_seq) {
-          stmt.ackInbox.run(ts, workId, bound)
+          // Waking batch deliveries never carry `note` rows; leave unread notes for
+          // their own durable commit checkpoint.
+          stmt.ackInboxWaking.run(ts, workId, bound)
         }
-        return bound
+        return Math.max(work.last_consumed_seq, capConsumedWatermark(workId, bound))
       }
 
       if (status === 'running' || status === 'queued') {
@@ -2960,6 +3156,7 @@ export function openCoordinationDb({
             force: false,
             releaseOnConflict: true,
             summary: deliveryStatus.assistantText,
+            ...(typeof resolveResultRef === 'function' ? { resolveResultRef } : {}),
             ...(resultMeta && typeof resultMeta === 'object' ? { resultMeta } : {}),
           })
           if (settled.conflict) {
@@ -2982,13 +3179,34 @@ export function openCoordinationDb({
           WHERE work_id = ?
         `).run(ackBound, ts, workId)
         if (autoSettle && work.kind !== 'foreground') {
+          const verifyPause = (deliveryStatus.pauseForVerification && typeof deliveryStatus.pauseForVerification === 'object')
+            ? deliveryStatus.pauseForVerification
+            : failedDeliveryVerificationPause(deliveryStatus, failure, work.active_delivery_key)
+          if (verifyPause) {
+            const paused = pauseWork(workId, {
+              status: 'needs_verification',
+              reason: verifyPause.reason ?? 'transient_failure_after_tool_execution',
+              detail: verifyPause.detail ?? {
+                failure,
+                deliveryKey: deliveryStatus.idempotencyKey ?? work.active_delivery_key,
+              },
+            })
+            return { action: 'needs_verification', work: paused.work }
+          }
           const settled = settleWork({
             workId,
             outcome: 'failed',
-            force: true,
+            expectedRevision: work.claimed_revision ?? undefined,
+            expectedInboxSeq: ackBound,
+            force: false,
+            respectConflictOnFailure: true,
+            releaseOnConflict: true,
             error: failure,
             ...(resultMeta && typeof resultMeta === 'object' ? { resultMeta } : {}),
           })
+          if (settled.conflict) {
+            return { action: 'requeue', ...settled }
+          }
           return { action: 'failed', ...settled }
         }
         // Release claim and return foreground (or non-autoSettled work) to a schedulable state so it never sticks in `running`.
@@ -3114,13 +3332,16 @@ export function openCoordinationDb({
 
       if (ackThroughSeq !== undefined) {
         const bound = Math.max(0, Math.trunc(ackThroughSeq))
-        stmt.ackInbox.run(ts, workId, bound)
+        // Waking turn yield never carries `note` rows; notes are acked individually
+        // after their own durable persistence checkpoint.
+        stmt.ackInboxWaking.run(ts, workId, bound)
+        const consumedBound = capConsumedWatermark(workId, bound)
         db.prepare(`
           UPDATE works
           SET last_consumed_seq = MAX(last_consumed_seq, ?),
               last_delivered_seq = MAX(last_delivered_seq, ?)
           WHERE work_id = ?
-        `).run(bound, bound, workId)
+        `).run(consumedBound, bound, workId)
       }
 
       if (!hasRequeuedClaim && (revisionChanged || unreadWaking) && nextStatus !== 'paused' && nextStatus !== 'needs_verification') {
@@ -3378,13 +3599,16 @@ export function openCoordinationDb({
 
       if (ackThroughSeq !== undefined) {
         const bound = Math.max(0, Math.trunc(ackThroughSeq))
-        stmt.ackInbox.run(ts, workId, bound)
+        // Waking turn settlement never carries `note` rows; preserve unread notes for
+        // session-level replay until their own durable persistence checkpoint succeeds.
+        stmt.ackInboxWaking.run(ts, workId, bound)
+        const consumedBound = capConsumedWatermark(workId, bound)
         db.prepare(`
           UPDATE works
           SET last_consumed_seq = MAX(last_consumed_seq, ?),
               last_delivered_seq = MAX(last_delivered_seq, ?)
           WHERE work_id = ?
-        `).run(bound, bound, workId)
+        `).run(consumedBound, bound, workId)
       }
 
       db.prepare(`
@@ -3670,6 +3894,7 @@ export function openCoordinationDb({
         const meta = fromJson(target.meta_json) ?? {}
         const nextMeta = { ...meta, pauseCount: (Number.isInteger(meta.pauseCount) ? meta.pauseCount : 0) + 1 }
         delete nextMeta.requeuedClaim
+        delete nextMeta.claimedPriorReadSeqs
         updateStmt.run(status, toSql(reason), toJson(detail), toJson(nextMeta), ts, target.work_id)
         stmt.deleteReady.run(target.work_id)
         pausedWorkIds.push(target.work_id)
@@ -3683,7 +3908,7 @@ export function openCoordinationDb({
         for (const targetId of pausedWorkIds) {
           notifyInterruptionInternal(stmt.getWork.get(targetId), {
             ts,
-            toolNames: detailInfo.toolNames,
+            toolNames: Array.isArray(detailInfo.toolNames) && detailInfo.toolNames.length > 0 ? detailInfo.toolNames : detailInfo.interruptedTools,
             toolCalls: detailInfo.toolCalls,
             failure: detailInfo.failure,
           })
@@ -4095,7 +4320,17 @@ export function openCoordinationDb({
             ${legacyMigratedIdleClause}
           )
           AND w.active_delivery_key IS NULL
-          AND (w.meta_json IS NULL OR json_extract(w.meta_json, '$.child') IS NULL)
+          AND (
+            w.meta_json IS NULL
+            OR (
+              json_extract(w.meta_json, '$.child') IS NULL
+              AND CASE
+                WHEN json_type(w.meta_json, '$.pendingDirectContinuations') = 'array'
+                THEN json_array_length(w.meta_json, '$.pendingDirectContinuations')
+                ELSE 0
+              END = 0
+            )
+          )
           AND EXISTS (SELECT 1 FROM calls c WHERE c.child_work_id = w.work_id AND c.status = 'open')
           AND NOT EXISTS (SELECT 1 FROM calls oc WHERE oc.parent_work_id = w.work_id AND oc.status = 'open')
           AND NOT EXISTS (SELECT 1 FROM works ch WHERE ch.parent_work_id = w.work_id AND ch.status NOT IN ('done', 'failed', 'stopped'))
@@ -4133,7 +4368,7 @@ export function openCoordinationDb({
           error: { code: 'coordination/abandoned_idle_child', message: 'Child work was stranded idle with no pending work' },
         })
         if (settled.settled) {
-          results.push({ workId: child.work_id, action: 'settled_stranded_child', reason })
+          results.push({ workId: child.work_id, action: 'settled_stranded_child', reason, outcome: 'stopped', ...settled })
         }
       }
 
@@ -4945,6 +5180,13 @@ export function openCoordinationDb({
       : stmt.listWorksBySession.all(sessionId, bounded)
     return rows.map(mapWork)
   }
+  function listWorksWithUnreadNotesBySessionId(sessionId, { limit = 200 } = {}) {
+    ensureOpen()
+    const bounded = limit === null
+      ? -1
+      : (typeof limit === 'number' && Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 200)
+    return stmt.listWorksWithUnreadNotesBySession.all(sessionId, bounded).map(mapWork)
+  }
   function getWorkByLogicalAddress(logicalAddress) {
     ensureOpen()
     return mapWork(stmt.getWorkByAddress.get(logicalAddress))
@@ -4953,6 +5195,59 @@ export function openCoordinationDb({
     ensureOpen()
     return stmt.listInterruptedWorks.all().map(mapWork)
   }
+  function addExternalGroupInvite(roomId, postSeq, posterId, botId) {
+    ensureWritable()
+    prepareCached(`
+      INSERT INTO external_group_invites
+        (room_id, post_seq, poster_id, bot_id, status, started_at)
+      VALUES (?, ?, ?, ?, 'running', ?)
+      ON CONFLICT (room_id, post_seq, bot_id) DO UPDATE SET
+        status = 'running', started_at = excluded.started_at, finished_at = NULL, result_seq = NULL
+      WHERE external_group_invites.status = 'stopped'
+    `).run(roomId, postSeq, posterId, botId, now())
+  }
+
+  function settleExternalGroupInvite(roomId, postSeq, botId, status, resultSeq) {
+    ensureWritable()
+    prepareCached(`
+      UPDATE external_group_invites
+      SET status = ?, finished_at = ?, result_seq = ?
+      WHERE room_id = ? AND post_seq = ? AND bot_id = ? AND status = 'running'
+    `).run(status, now(), resultSeq ?? null, roomId, postSeq, botId)
+  }
+
+  function listExternalGroupInvites(roomId, { active, limit }) {
+    ensureOpen()
+    if (readonly && !prepareCached(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) return []
+    const rows = prepareCached(`
+      SELECT post_seq AS postSeq, poster_id AS posterId, bot_id AS botId,
+        status, started_at AS startedAt, finished_at AS finishedAt, result_seq AS resultSeq
+      FROM external_group_invites
+      WHERE room_id = ? AND status ${active ? '=' : '<>'} 'running'
+      ORDER BY ${active ? 'started_at ASC' : 'finished_at DESC'}, post_seq, bot_id
+      LIMIT ?
+    `).all(roomId, limit)
+    return rows.map(row => ({
+      ...row,
+      workId: `room-invite:${roomId}:${row.postSeq}:${row.botId}`,
+      resultRef: row.resultSeq === null ? undefined : `G${row.resultSeq}`,
+    }))
+  }
+
+  function deleteExternalGroupInvites(roomId) {
+    ensureWritable()
+    prepareCached('DELETE FROM external_group_invites WHERE room_id = ?').run(roomId)
+  }
+
+  function stopRunningExternalGroupInvites(roomId) {
+    ensureWritable()
+    const scope = roomId === undefined ? '' : ' AND room_id = ?'
+    prepareCached(`
+      UPDATE external_group_invites SET status = 'stopped', finished_at = ?
+      WHERE status = 'running'${scope}
+    `).run(now(), ...(roomId === undefined ? [] : [roomId]))
+  }
+
   function listWorks({ botId, kind, status, statuses, roomId, rootWorkId, activeOnly = false, limit = 200 } = {}) {
     ensureOpen()
     const where = []
@@ -4992,20 +5287,129 @@ export function openCoordinationDb({
     if (bounded) args.push(limit)
     return prepareCached(sql).all(...args).map(mapCall)
   }
-  function listInbox(workId, { afterSeq = 0, unreadOnly = false, includeNotes = true, noteGeneration, limit = 200 } = {}) {
+  function listInbox(workId, { afterSeq = 0, unreadOnly = false, includeNotes = true, kind, noteGeneration, targetSessionId, forSessionId, limit = 200 } = {}) {
     ensureOpen()
     const where = ['work_id = ?', 'seq > ?']
     const args = [workId, Math.max(0, Math.trunc(afterSeq))]
     if (unreadOnly) where.push('read_at IS NULL')
+    if (kind !== undefined) {
+      where.push('kind = ?')
+      args.push(kind)
+    }
     if (!includeNotes) where.push("kind <> 'note'")
+    if (targetSessionId !== undefined) {
+      where.push(`(${IS_SCOPED_NOTE_SQL} AND json_extract(payload_json, '$.targetSessionId') = ?)`)
+      args.push(targetSessionId)
+    } else if (forSessionId !== undefined) {
+      where.push(`(${IS_UNSCOPED_ROW_SQL} OR json_extract(payload_json, '$.targetSessionId') = ?)`)
+      args.push(forSessionId)
+    }
     if (noteGeneration !== undefined) {
-      where.push("(kind <> 'note' OR json_extract(payload_json, '$.foregroundGeneration') = ?)")
+      where.push(`(kind <> 'note' OR ${IS_SCOPED_NOTE_SQL} OR json_extract(payload_json, '$.foregroundGeneration') = ?)`)
       args.push(noteGeneration)
     }
     const bounded = typeof limit === 'number' && Number.isFinite(limit)
     const sql = `SELECT * FROM inbox WHERE ${where.join(' AND ')} ORDER BY seq ASC${bounded ? ' LIMIT ?' : ''}`
     if (bounded) args.push(limit)
     return prepareCached(sql).all(...args).map(mapInbox)
+  }
+  function findNoteByKey({ workId, botId, sessionId, dedupKey, idempotencyKey, includeArchived = false } = {}) {
+    ensureOpen()
+    const keys = []
+    if (typeof dedupKey === 'string' && dedupKey !== '') keys.push(['inbox.dedup_key = ?', dedupKey])
+    if (typeof idempotencyKey === 'string' && idempotencyKey !== '') keys.push(['inbox.dsh_idempotency_key = ?', idempotencyKey])
+    if (keys.length === 0) return undefined
+    const keySql = `(${keys.map(([clause]) => clause).join(' OR ')})`
+    const keyArgs = keys.map(([, val]) => val)
+    const archivedSql = !includeArchived && hasInboxArchived ? ' AND inbox.archived = 0' : ''
+    if (typeof workId === 'string' && workId !== '') {
+      const row = prepareCached(
+        `SELECT * FROM inbox WHERE inbox.work_id = ? AND inbox.kind = 'note'${archivedSql} AND ${keySql} ORDER BY CASE WHEN inbox.read_at IS NOT NULL THEN 0 ELSE 1 END, inbox.seq ASC LIMIT 1`,
+      ).get(workId, ...keyArgs)
+      if (row) return mapInbox(row)
+    }
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      const hasBot = typeof botId === 'string' && botId !== ''
+      const botSql = hasBot ? ' AND works.bot_id = ?' : ''
+      const args = hasBot ? [sessionId, botId, ...keyArgs] : [sessionId, ...keyArgs]
+      const row = prepareCached(`
+        SELECT inbox.* FROM inbox
+        JOIN works ON works.work_id = inbox.work_id
+        WHERE works.session_id = ?${botSql}
+          AND works.kind <> 'foreground'
+          AND inbox.kind = 'note'${archivedSql}
+          AND ${keySql}
+        ORDER BY CASE WHEN inbox.read_at IS NOT NULL THEN 0 ELSE 1 END, inbox.created_at ASC, inbox.seq ASC
+        LIMIT 1
+      `).get(...args)
+      if (row) return mapInbox(row)
+    }
+    return undefined
+  }
+  function findUnreadNotesByKey({ workId, sessionId, idempotencyKey, exchangeId } = {}) {
+    ensureOpen()
+    const keyClauses = []
+    const keyArgs = []
+    const hasIdem = typeof idempotencyKey === 'string' && idempotencyKey !== ''
+    const hasEx = typeof exchangeId === 'string' && exchangeId !== ''
+    if (hasIdem) {
+      keyClauses.push('inbox.dsh_idempotency_key = ?')
+      keyArgs.push(idempotencyKey)
+      keyClauses.push('(inbox.dsh_idempotency_key IS NULL AND inbox.dedup_key = ?)')
+      keyArgs.push(idempotencyKey)
+    } else if (hasEx) {
+      keyClauses.push("json_extract(inbox.payload_json, '$.exchangeId') = ?")
+      keyArgs.push(exchangeId)
+    }
+    if (keyClauses.length === 0) return []
+    const keySql = `(${keyClauses.join(' OR ')})`
+    const archivedSql = hasInboxArchived ? ' AND inbox.archived = 0' : ''
+    const results = []
+    const seen = new Set()
+    const pushRow = (row) => {
+      const mapped = mapInbox(row)
+      const rowKey = `${mapped.workId}:${mapped.seq}`
+      if (seen.has(rowKey)) return
+      seen.add(rowKey)
+      results.push(mapped)
+    }
+    if (typeof workId === 'string' && workId !== '') {
+      const rows = prepareCached(`
+        SELECT inbox.* FROM inbox
+        WHERE inbox.work_id = ?
+          AND inbox.kind = 'note'
+          AND inbox.read_at IS NULL${archivedSql}
+          AND ${keySql}
+        ORDER BY inbox.seq ASC
+      `).all(workId, ...keyArgs)
+      for (const row of rows) pushRow(row)
+    }
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      const nonFgRows = prepareCached(`
+        SELECT inbox.* FROM inbox
+        JOIN works ON works.work_id = inbox.work_id
+        WHERE works.session_id = ?
+          AND works.kind <> 'foreground'
+          AND inbox.kind = 'note'
+          AND inbox.read_at IS NULL${archivedSql}
+          AND ${keySql}
+        ORDER BY inbox.created_at ASC, inbox.seq ASC
+      `).all(sessionId, ...keyArgs)
+      for (const row of nonFgRows) pushRow(row)
+      const scopedFgRows = prepareCached(`
+        SELECT inbox.* FROM inbox
+        JOIN works ON works.work_id = inbox.work_id
+        WHERE works.kind = 'foreground'
+          AND inbox.kind = 'note'
+          AND inbox.read_at IS NULL${archivedSql}
+          AND json_type(inbox.payload_json, '$.targetSessionId') IS 'text'
+          AND json_extract(inbox.payload_json, '$.targetSessionId') = ?
+          AND ${keySql}
+        ORDER BY inbox.seq ASC
+      `).all(sessionId, ...keyArgs)
+      for (const row of scopedFgRows) pushRow(row)
+    }
+    return results
   }
   function listWaits({ workId, kind, status, targetId, targetWorkId, limit = 200 } = {}) {
     ensureOpen()
@@ -5166,12 +5570,20 @@ export function openCoordinationDb({
     noteForegroundTurn,
     getWorkBySessionId,
     listWorksBySessionId,
+    listWorksWithUnreadNotesBySessionId,
     getWorkByLogicalAddress,
     listInterruptedWorks,
     listWorks,
+    addExternalGroupInvite,
+    settleExternalGroupInvite,
+    listExternalGroupInvites,
+    deleteExternalGroupInvites,
+    stopRunningExternalGroupInvites,
     getCall,
     listCalls,
     listInbox,
+    findNoteByKey,
+    findUnreadNotesByKey,
     replaceInboxDeliveryKey,
     listWaits,
     findUserQuestionWaitsByCard,
@@ -5216,6 +5628,8 @@ export function install(rt) {
     }
     handleLease = undefined
   }
+  let recoveredInviteLease
+  let recoveredInvites = false
 
   const openHandle = ({ propagateFatal = false, forceRetry = false } = {}) => {
     if (disposed) return null
@@ -5247,12 +5661,18 @@ export function install(rt) {
           ? () => assertLease(lease)
           : undefined,
       })
+      if (!access.readonly && (!recoveredInvites || !sameLease(recoveredInviteLease, lease))) {
+        handle.stopRunningExternalGroupInvites()
+        recoveredInviteLease = lease
+        recoveredInvites = true
+      }
       handleLease = access.readonly ? undefined : lease
       lastError = null
       lastErrorIsReadOnly = null
       // The database opened: a later failure with the same words is a new event, not a repeat.
       lastWarnedReason = null
     } catch (error) {
+      closeHandle()
       lastError = error
       lastErrorIsReadOnly = access.readonly
       // Two different failures can share a message, so the code is part of what makes a repeat.
@@ -5261,8 +5681,6 @@ export function install(rt) {
         lastWarnedReason = reason
         rt.warn?.('ds-bot: coordination database unavailable: %s', error?.message ?? error)
       }
-      handle = null
-      handleLease = undefined
       if (propagateFatal && isFatalCorruptError(error)) {
         throw error
       }

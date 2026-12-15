@@ -168,13 +168,13 @@ function snapshotMatchesCachedLog(cached, frame) {
 const imageCache = previewImageCache
 const imageInflight = new Map()
 
-export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview = true } = {}) {
+export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview = true, fresh = false } = {}) {
   const ancKey = Array.isArray(ancestors) && ancestors.length > 0 ? ancestors.map(a => a.sessionId).join('>') : ''
   const key = `${sessionId}:${parent ?? ''}:${mode ?? ''}:${ancKey}:${attachmentId}:${preview ? 'p' : 'f'}`
-  if (preview && imageCache.has(key)) {
+  if (preview && !fresh && imageCache.has(key)) {
     return Promise.resolve(imageCache.get(key))
   }
-  const existing = preview ? imageInflight.get(key) : null
+  const existing = preview && !fresh ? imageInflight.get(key) : null
   if (existing) return existing
   const params = {
     sessionId,
@@ -191,10 +191,11 @@ export function loadAttachmentImage(sessionId, attachmentId, { parent, mode, anc
       // `ImageLightbox` on close/unmount; compact previews stay in the byte-budgeted LRU cache.
       const built = buildImageUrl(res.mime, res.data, { blob: !preview })
       if (!preview) return built.url
+      if (imageInflight.get(key) !== promise) return imageCache.peek(key) ?? built.url
       return imageCache.set(key, built)
     })
     .catch(() => null)
-    .finally(() => { if (preview) imageInflight.delete(key) })
+    .finally(() => { if (preview && imageInflight.get(key) === promise) imageInflight.delete(key) })
   if (preview) imageInflight.set(key, promise)
   return promise
 }
@@ -970,6 +971,8 @@ function CopyTextButton({ text, className = 'bt-tool' }) {
   }, copied ? h(CheckIcon) : h(CopyIcon))
 }
 
+const IMG_RETRY_DELAYS = [400, 1200, 3000]
+
 function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
   const name = attachment?.name || t('Image')
   const direct = attachment?.previewUrl ?? null
@@ -978,32 +981,84 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
   const cacheKey = `${sessionId}:${parent ?? ''}:${mode ?? ''}:${ancKey}:${attachmentId}:p`
   const cached = !direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null
   const [loaded, setLoaded] = useState(cached)
+  const [directFailed, setDirectFailed] = useState(false)
+  const [cycle, setCycle] = useState(0)
   const [zoomed, setZoomed] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
-  const src = direct ?? loaded
+  const src = direct ? (directFailed ? null : direct) : loaded
+
+  // A reused row (same domKey/key) must not keep a dead preview: a new cacheKey
+  // resets to its own cached URL, and failed loads or <img> decode errors share
+  // one bounded backoff budget — the host may still be inside its claim-to-commit window.
+  const retryCountRef = useRef(0)
+  const failedUrlRef = useRef(null)
+  const freshLoadRef = useRef(false)
+  const delayLoadRef = useRef(0)
+  useEffect(() => {
+    setLoaded(!direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null)
+    setDirectFailed(false)
+    setCycle(0)
+    retryCountRef.current = 0
+    failedUrlRef.current = null
+    freshLoadRef.current = false
+    delayLoadRef.current = 0
+  }, [cacheKey, direct, sessionId, attachmentId])
 
   useEffect(() => {
     if (direct || !sessionId || !attachmentId) return undefined
     let alive = true
+    let timer
     let release = () => {}
     const bind = (url) => {
       release()
       release = imageCache.acquire(cacheKey, url)
       setLoaded(url)
     }
-    const hit = imageCache.get(cacheKey)
-    if (hit) {
-      bind(hit)
-      return () => { alive = false; release() }
+    const fresh = freshLoadRef.current
+    freshLoadRef.current = false
+    const initialDelay = delayLoadRef.current
+    delayLoadRef.current = 0
+    if (!fresh) {
+      const hit = imageCache.get(cacheKey)
+      if (hit && hit !== failedUrlRef.current) {
+        bind(hit)
+        return () => { alive = false; release() }
+      }
     }
-    void loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: true }).then((url) => {
-      if (alive && url) bind(url)
-    })
-    return () => { alive = false; release() }
-  }, [direct, sessionId, parent, mode, ancestors, attachmentId, cacheKey])
+    const tryLoad = (useFresh) => {
+      void loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: true, fresh: useFresh }).then((url) => {
+        if (!alive) return
+        if (url && url !== failedUrlRef.current) { bind(url); return }
+        const n = retryCountRef.current
+        if (n < IMG_RETRY_DELAYS.length) {
+          retryCountRef.current = n + 1
+          timer = setTimeout(() => { if (alive) tryLoad(true) }, IMG_RETRY_DELAYS[n])
+        }
+      })
+    }
+    if (initialDelay > 0) {
+      timer = setTimeout(() => { if (alive) tryLoad(fresh) }, initialDelay)
+    } else {
+      tryLoad(fresh)
+    }
+    return () => { alive = false; clearTimeout(timer); release() }
+  }, [direct, sessionId, parent, mode, ancestors, attachmentId, cacheKey, cycle])
 
   if (!src) {
-    return h('span', { className: 'bt-ufile', title: name },
+    const retryable = !direct && !!sessionId && !!attachmentId
+    return h(retryable ? 'button' : 'span', {
+      ...(retryable ? {
+        type: 'button',
+        onClick: () => {
+          retryCountRef.current = 0
+          failedUrlRef.current = null
+          freshLoadRef.current = true
+          delayLoadRef.current = 0
+          setCycle(c => c + 1)
+        },
+      } : {}),
+      className: 'bt-ufile', title: name,
+    },
       h('span', { className: 'dsb-ufile-icon', 'aria-hidden': true }, h(ImageIcon)),
       h('span', { className: 'bt-ufile-text' }, h('span', { className: 'bt-ufile-name' }, name)))
   }
@@ -1023,7 +1078,21 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
         event.stopPropagation()
         setCtxMenu({ x: event.clientX, y: event.clientY })
       },
-    }, h('img', { className: 'dsb-uimg', src, alt: name, loading: 'lazy' })),
+    }, h('img', {
+      className: 'dsb-uimg', src, alt: name, loading: 'lazy',
+      onError: () => {
+        if (direct) { setDirectFailed(true); return }
+        failedUrlRef.current = src
+        setLoaded(null)
+        const n = retryCountRef.current
+        if (n < IMG_RETRY_DELAYS.length) {
+          retryCountRef.current = n + 1
+          freshLoadRef.current = true
+          delayLoadRef.current = IMG_RETRY_DELAYS[n]
+          setCycle(c => c + 1)
+        }
+      },
+    })),
     h(ImageContextMenu, { menu: ctxMenu, src, loadFull, filename: downloadName, onClose: () => setCtxMenu(null) }),
     h(ImageLightbox, { open: zoomed, src, loadFull, alt: name, downloadName, onClose: () => setZoomed(false) }))
 }
@@ -1343,6 +1412,7 @@ const AssistantRow = memo(function AssistantRow({
           onOpenFile,
           onRevealFolder,
           fileMentions,
+          ...(typeof actions?.browserOpenUrl === 'function' && selfId ? { onOpenPreview: url => actions.browserOpenUrl(selfId, url) } : {}),
         }))),
       imageNodes),
       !inProcess && hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: !row.streaming }) : null,
@@ -2209,7 +2279,7 @@ export function SessionTranscript({
     (attachmentId, options) => loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: options?.preview ?? true }),
     [sessionId, parent, mode, ancestors],
   )
-  const turnFacts = useMemo(() => extractTurnFacts(log?.events, { roster, sessionId }), [log?.events, roster, sessionId])
+  const turnFacts = useMemo(() => extractTurnFacts(log?.events, { roster, sessionId, classic }), [log?.events, roster, sessionId, classic])
   const turnSig = useMemo(() => turnFactsSignature(turnFacts), [turnFacts])
   const turnFactsRef = useRef(turnFacts)
   turnFactsRef.current = turnFacts

@@ -723,6 +723,7 @@ var init_zh = __esm({
       "Message {name}": "给 {name} 发消息",
       Message: "发消息",
       "Press Enter to steer queued messages": "按 Enter 插话发送排队的消息",
+      "Press Enter to send queued messages": "按 Enter 发送排队的消息",
       "Couldn’t steer the queued messages. Try again.": "插话发送失败，请重试。",
       "{n} queued messages": "{n} 条排队消息",
       "Sending…": "发送中…",
@@ -734,10 +735,12 @@ var init_zh = __esm({
       "Cancel editing": "取消编辑",
       "Delete queued message": "删除排队消息",
       "Steer queued message": "插话发送",
+      "Send queued message": "发送排队消息",
       "Only while a turn is running": "仅运行中可插话发送",
       "Couldn’t edit the queued message — it may have started already.": "编辑失败：这条消息可能已经开始发送。",
       "Couldn’t delete the queued message — it may have started already.": "删除失败：这条消息可能已经开始发送。",
       "Couldn’t steer the queued message. Try again.": "插话发送失败，请重试。",
+      "Couldn’t send the queued message. Try again.": "发送失败，请重试。",
       "View conversation details": "查看对话详情",
       "1 new message": "1 条新消息",
       "{count} new messages": "{count} 条新消息",
@@ -3024,6 +3027,10 @@ var init_zh = __esm({
       "This window is read-only": "当前窗口为只读",
       "Message feedback is unavailable": "消息反馈功能不可用",
       "Path is outside the workspace folder: {path}": "路径不在当前工作文件夹内：{path}",
+      "Path is outside the active workspace": "路径不在当前工作区内",
+      "Path is inside protected data": "路径位于受保护的数据目录内",
+      "Outside workspace": "工作区外",
+      "This file is outside the active workspace": "此文件位于当前工作区外",
       "Could not open folder": "无法打开文件夹",
       "Stopped because you signed out of DeepSeek.": "因为你已退出 DeepSeek 账号，回复已停止。",
       "The DSH process exited before this turn finished.": "本轮完成前 DSH 进程已退出。",
@@ -3384,6 +3391,7 @@ var init_zh = __esm({
       "Send now": "立即发送",
       "Queue for next turn": "加入下一轮排队",
       "Press {shortcut} to steer queued messages": "按 {shortcut} 插话发送排队消息",
+      "Press {shortcut} to send queued messages": "按 {shortcut} 发送排队消息",
       "Waiting to continue": "等待继续",
       "Pause goal": "暂停目标",
       "Resume goal": "恢复目标",
@@ -4989,6 +4997,7 @@ var init_ja = __esm({
       "Message {name}": "{name} にメッセージを送信",
       "Message": "メッセージ",
       "Press Enter to steer queued messages": "Enter キーで待機中のメッセージを割り込み送信",
+      "Press Enter to send queued messages": "Enter キーで待機中のメッセージを送信",
       "Couldn’t steer the queued messages. Try again.": "待機中のメッセージを割り込み送信できませんでした。再試行してください。",
       "{n} queued messages": "待機中のメッセージ {n} 件",
       "Sending…": "送信中…",
@@ -5000,10 +5009,12 @@ var init_ja = __esm({
       "Cancel editing": "編集をキャンセル",
       "Delete queued message": "待機中のメッセージを削除",
       "Steer queued message": "割り込み送信",
+      "Send queued message": "待機中のメッセージを送信",
       "Only while a turn is running": "ターンの実行中のみ割り込み送信できます",
       "Couldn’t edit the queued message — it may have started already.": "待機中のメッセージを編集できませんでした — すでに送信が開始されている可能性があります。",
       "Couldn’t delete the queued message — it may have started already.": "待機中のメッセージを削除できませんでした — すでに送信が開始されている可能性があります。",
       "Couldn’t steer the queued message. Try again.": "待機中のメッセージを割り込み送信できませんでした。再試行してください。",
+      "Couldn’t send the queued message. Try again.": "待機中のメッセージを送信できませんでした。再試行してください。",
       "View conversation details": "会話の詳細を表示",
       "1 new message": "新着メッセージ 1 件",
       "{count} new messages": "新着メッセージ {count} 件",
@@ -7381,6 +7392,10 @@ var init_ja = __esm({
       "This window is read-only": "このウィンドウは読み取り専用です",
       "Message feedback is unavailable": "メッセージフィードバックは利用できません",
       "Path is outside the workspace folder: {path}": "パスはワークスペースフォルダの外にあります：{path}",
+      "Path is outside the active workspace": "パスはアクティブなワークスペースの外にあります",
+      "Path is inside protected data": "パスは保護されたデータディレクトリ内にあります",
+      "Outside workspace": "ワークスペース外",
+      "This file is outside the active workspace": "このファイルはアクティブなワークスペースの外にあります",
       "Could not open folder": "フォルダを開けませんでした",
       "Stopped because you signed out of DeepSeek.": "DeepSeek からサインアウトしたため停止しました。",
       "The DSH process exited before this turn finished.": "このターンが完了する前に DSH プロセスが終了しました。",
@@ -7921,6 +7936,7 @@ var init_ja = __esm({
       "Send now": "今すぐ送信",
       "Queue for next turn": "次のターンにキュー",
       "Press {shortcut} to steer queued messages": "{shortcut} でキュー中のメッセージを割り込み送信",
+      "Press {shortcut} to send queued messages": "{shortcut} でキュー中のメッセージを送信",
       "Waiting to continue": "続行待ち",
       "Pause goal": "目標を一時停止",
       "Resume goal": "目標を再開",
@@ -9567,6 +9583,7 @@ var init_ko = __esm({
       "Message {name}": "{name}에게 메시지 보내기",
       Message: "메시지 보내기",
       "Press Enter to steer queued messages": "Enter를 눌러 대기 중인 메시지 즉시 전송",
+      "Press Enter to send queued messages": "Enter를 눌러 대기 중인 메시지 전송",
       "Couldn’t steer the queued messages. Try again.": "대기 중인 메시지를 즉시 전송하지 못했습니다. 다시 시도하세요.",
       "{n} queued messages": "대기 중인 메시지 {n}개",
       "Sending…": "전송 중…",
@@ -9578,10 +9595,12 @@ var init_ko = __esm({
       "Cancel editing": "편집 취소",
       "Delete queued message": "대기 중인 메시지 삭제",
       "Steer queued message": "즉시 끼어들어 전송",
+      "Send queued message": "대기 중인 메시지 전송",
       "Only while a turn is running": "실행 중에만 끼어들어 전송 가능",
       "Couldn’t edit the queued message — it may have started already.": "편집 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.",
       "Couldn’t delete the queued message — it may have started already.": "삭제 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.",
       "Couldn’t steer the queued message. Try again.": "즉시 전송에 실패했습니다. 다시 시도하세요.",
+      "Couldn’t send the queued message. Try again.": "전송에 실패했습니다. 다시 시도하세요.",
       "View conversation details": "대화 상세 정보 보기",
       "1 new message": "새 메시지 1개",
       "{count} new messages": "새 메시지 {count}개",
@@ -11996,6 +12015,10 @@ var init_ko = __esm({
       "This window is read-only": "이 창은 읽기 전용입니다",
       "Message feedback is unavailable": "메시지 피드백을 사용할 수 없습니다",
       "Path is outside the workspace folder: {path}": "경로가 작업 폴더 밖에 있습니다: {path}",
+      "Path is outside the active workspace": "경로가 활성 작업 공간 밖에 있습니다",
+      "Path is inside protected data": "경로가 보호된 데이터 디렉터리 안에 있습니다",
+      "Outside workspace": "작업 공간 외부",
+      "This file is outside the active workspace": "이 파일은 활성 작업 공간 밖에 있습니다",
       "Could not open folder": "폴더를 열 수 없습니다",
       "Stopped because you signed out of DeepSeek.": "DeepSeek에서 로그아웃하여 중지되었습니다.",
       "The DSH process exited before this turn finished.": "이 턴이 끝나기 전에 DSH 프로세스가 종료되었습니다.",
@@ -12536,6 +12559,7 @@ var init_ko = __esm({
       "Send now": "지금 보내기",
       "Queue for next turn": "다음 턴 대기열에 추가",
       "Press {shortcut} to steer queued messages": "{shortcut}를 눌러 대기 중인 메시지 끼워 보내기",
+      "Press {shortcut} to send queued messages": "{shortcut}를 눌러 대기 중인 메시지 보내기",
       "Waiting to continue": "계속 대기 중",
       "Pause goal": "목표 일시 중지",
       "Resume goal": "목표 재개",
@@ -14183,6 +14207,7 @@ var init_es = __esm({
       "Message {name}": "Enviar mensaje a {name}",
       Message: "Mensaje",
       "Press Enter to steer queued messages": "Pulsa Enter para enviar ahora los mensajes en cola",
+      "Press Enter to send queued messages": "Pulsa Enter para enviar los mensajes en cola",
       "Couldn’t steer the queued messages. Try again.": "No se pudieron adelantar los mensajes en cola. Inténtalo de nuevo.",
       "{n} queued messages": "{n} mensajes en cola",
       "Sending…": "Enviando…",
@@ -14194,10 +14219,12 @@ var init_es = __esm({
       "Cancel editing": "Cancelar edición",
       "Delete queued message": "Eliminar mensaje en cola",
       "Steer queued message": "Enviar ahora",
+      "Send queued message": "Enviar mensaje en cola",
       "Only while a turn is running": "Solo mientras hay un turno en curso",
       "Couldn’t edit the queued message — it may have started already.": "No se pudo editar el mensaje en cola; puede que ya haya comenzado.",
       "Couldn’t delete the queued message — it may have started already.": "No se pudo eliminar el mensaje en cola; puede que ya haya comenzado.",
       "Couldn’t steer the queued message. Try again.": "No se pudo adelantar el mensaje en cola. Inténtalo de nuevo.",
+      "Couldn’t send the queued message. Try again.": "No se pudo enviar el mensaje en cola. Inténtalo de nuevo.",
       "View conversation details": "Ver detalles de la conversación",
       "1 new message": "1 mensaje nuevo",
       "{count} new messages": "{count} mensajes nuevos",
@@ -16612,6 +16639,10 @@ var init_es = __esm({
       "This window is read-only": "Esta ventana es de solo lectura",
       "Message feedback is unavailable": "Los comentarios sobre mensajes no están disponibles",
       "Path is outside the workspace folder: {path}": "La ruta está fuera de la carpeta de trabajo: {path}",
+      "Path is outside the active workspace": "La ruta está fuera del espacio de trabajo activo",
+      "Path is inside protected data": "La ruta está dentro de los datos protegidos",
+      "Outside workspace": "Fuera del espacio de trabajo",
+      "This file is outside the active workspace": "Este archivo está fuera del espacio de trabajo activo",
       "Could not open folder": "No se pudo abrir la carpeta",
       "Stopped because you signed out of DeepSeek.": "Se detuvo porque cerraste sesión en DeepSeek.",
       "The DSH process exited before this turn finished.": "El proceso DSH finalizó antes de que terminara este turno.",
@@ -17152,6 +17183,7 @@ var init_es = __esm({
       "Send now": "Enviar ahora",
       "Queue for next turn": "Encolar para el siguiente turno",
       "Press {shortcut} to steer queued messages": "Pulsa {shortcut} para enviar ahora los mensajes en cola",
+      "Press {shortcut} to send queued messages": "Pulsa {shortcut} para enviar los mensajes en cola",
       "Waiting to continue": "Esperando para continuar",
       "Pause goal": "Pausar objetivo",
       "Resume goal": "Reanudar objetivo",
@@ -18792,6 +18824,7 @@ var init_fr = __esm({
       "Message {name}": "Message à {name}",
       "Message": "Message",
       "Press Enter to steer queued messages": "Appuyez sur Entrée pour envoyer immédiatement les messages en file d’attente",
+      "Press Enter to send queued messages": "Appuyez sur Entrée pour envoyer les messages en file d’attente",
       "Couldn’t steer the queued messages. Try again.": "Impossible d’envoyer immédiatement les messages en file d’attente. Réessayez.",
       "{n} queued messages": "{n} messages en file d’attente",
       "Sending…": "Envoi…",
@@ -18803,10 +18836,12 @@ var init_fr = __esm({
       "Cancel editing": "Annuler la modification",
       "Delete queued message": "Supprimer le message en file d’attente",
       "Steer queued message": "Envoyer maintenant",
+      "Send queued message": "Envoyer le message en file d’attente",
       "Only while a turn is running": "Uniquement lorsqu’un tour est en cours",
       "Couldn’t edit the queued message — it may have started already.": "Impossible de modifier ce message — son envoi a peut-être déjà commencé.",
       "Couldn’t delete the queued message — it may have started already.": "Impossible de supprimer ce message — son envoi a peut-être déjà commencé.",
       "Couldn’t steer the queued message. Try again.": "Impossible d’envoyer ce message immédiatement. Réessayez.",
+      "Couldn’t send the queued message. Try again.": "Impossible d’envoyer ce message. Réessayez.",
       "View conversation details": "Voir les détails de la discussion",
       "1 new message": "1 nouveau message",
       "{count} new messages": "{count} nouveaux messages",
@@ -21184,6 +21219,10 @@ var init_fr = __esm({
       "This window is read-only": "Cette fenêtre est en lecture seule",
       "Message feedback is unavailable": "L’avis sur les messages n’est pas disponible",
       "Path is outside the workspace folder: {path}": "Le chemin est en dehors du dossier de travail : {path}",
+      "Path is outside the active workspace": "Le chemin est en dehors de l’espace de travail actif",
+      "Path is inside protected data": "Le chemin se trouve dans des données protégées",
+      "Outside workspace": "Hors espace de travail",
+      "This file is outside the active workspace": "Ce fichier se trouve en dehors de l’espace de travail actif",
       "Could not open folder": "Impossible d’ouvrir le dossier",
       "Stopped because you signed out of DeepSeek.": "Arrêté car vous vous êtes déconnecté de DeepSeek.",
       "The DSH process exited before this turn finished.": "Le processus DSH s’est arrêté avant la fin de ce tour.",
@@ -21724,6 +21763,7 @@ var init_fr = __esm({
       "Send now": "Envoyer maintenant",
       "Queue for next turn": "Mettre en file pour le tour suivant",
       "Press {shortcut} to steer queued messages": "Appuyez sur {shortcut} pour envoyer les messages en file",
+      "Press {shortcut} to send queued messages": "Appuyez sur {shortcut} pour envoyer les messages en file d’attente",
       "Waiting to continue": "En attente de reprise",
       "Pause goal": "Mettre l’objectif en pause",
       "Resume goal": "Reprendre l’objectif",
@@ -23370,6 +23410,7 @@ var init_de = __esm({
       "Message {name}": "Nachricht an {name}",
       Message: "Nachricht senden",
       "Press Enter to steer queued messages": "Drücke Enter, um eingereihte Nachrichten sofort einzuschieben",
+      "Press Enter to send queued messages": "Drücke Enter, um eingereihte Nachrichten zu senden",
       "Couldn’t steer the queued messages. Try again.": "Eingereihte Nachrichten konnten nicht eingeschoben werden. Bitte erneut versuchen.",
       "{n} queued messages": "{n} eingereihte Nachrichten",
       "Sending…": "Wird gesendet…",
@@ -23381,10 +23422,12 @@ var init_de = __esm({
       "Cancel editing": "Bearbeitung abbrechen",
       "Delete queued message": "Eingereihte Nachricht löschen",
       "Steer queued message": "Sofort einschieben",
+      "Send queued message": "Eingereihte Nachricht senden",
       "Only while a turn is running": "Nur während eines laufenden Durchgangs möglich",
       "Couldn’t edit the queued message — it may have started already.": "Bearbeiten fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.",
       "Couldn’t delete the queued message — it may have started already.": "Löschen fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.",
       "Couldn’t steer the queued message. Try again.": "Nachricht konnte nicht eingeschoben werden. Bitte erneut versuchen.",
+      "Couldn’t send the queued message. Try again.": "Eingereihte Nachricht konnte nicht gesendet werden. Bitte erneut versuchen.",
       "View conversation details": "Chat-Details anzeigen",
       "1 new message": "1 neue Nachricht",
       "{count} new messages": "{count} neue Nachrichten",
@@ -25799,6 +25842,10 @@ var init_de = __esm({
       "This window is read-only": "Dieses Fenster ist schreibgeschützt",
       "Message feedback is unavailable": "Nachrichten-Feedback ist nicht verfügbar",
       "Path is outside the workspace folder: {path}": "Pfad liegt außerhalb des Arbeitsordners: {path}",
+      "Path is outside the active workspace": "Pfad liegt außerhalb des aktiven Arbeitsbereichs",
+      "Path is inside protected data": "Pfad liegt in geschützten Daten",
+      "Outside workspace": "Außerhalb des Arbeitsbereichs",
+      "This file is outside the active workspace": "Diese Datei liegt außerhalb des aktiven Arbeitsbereichs",
       "Could not open folder": "Ordner konnte nicht geöffnet werden",
       "Stopped because you signed out of DeepSeek.": "Gestoppt, da du dich bei DeepSeek abgemeldet hast.",
       "The DSH process exited before this turn finished.": "Der DSH-Prozess wurde vor Abschluss dieser Runde beendet.",
@@ -26339,6 +26386,7 @@ var init_de = __esm({
       "Send now": "Jetzt senden",
       "Queue for next turn": "Für nächsten Zug einreihen",
       "Press {shortcut} to steer queued messages": "{shortcut} drücken, um eingereihte Nachrichten sofort zu senden",
+      "Press {shortcut} to send queued messages": "{shortcut} drücken, um eingereihte Nachrichten zu senden",
       "Waiting to continue": "Wartet auf Fortsetzung",
       "Pause goal": "Ziel pausieren",
       "Resume goal": "Ziel fortsetzen",
@@ -27178,8 +27226,8 @@ function findLocaleChunkUrl(error, chunkKey) {
   const escaped = chunkKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(`/${escaped}(?:-[^/?#]+)?\\.js(?:$|[?#])`, "i");
   const msg = String(error?.message ?? error ?? "");
-  const matches3 = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? [];
-  for (const candidate of matches3) {
+  const matches2 = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]+/gi) ?? [];
+  for (const candidate of matches2) {
     if (pattern.test(candidate)) return candidate;
   }
   try {
@@ -28152,6 +28200,352 @@ var init_text = __esm({
     stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
     relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
     formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
+  }
+});
+
+// src/client/read-page.js
+var read_page_exports = {};
+__export(read_page_exports, {
+  READ_LIMITS: () => READ_LIMITS,
+  READ_PAGE_SCRIPT: () => READ_PAGE_SCRIPT,
+  readPage: () => readPage,
+  readPageScript: () => readPageScript
+});
+function readPage(limits) {
+  const started = performance.now();
+  const SKIP2 = /* @__PURE__ */ new Set(["script", "style", "noscript", "template", "head", "title", "meta", "link", "svg", "object", "embed", "audio", "video", "source", "track", "map", "datalist", "option", "optgroup"]);
+  const ITEM = 'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=switch], [role=radio], [contenteditable=""], [contenteditable=true]';
+  const ROLES = { a: "link", button: "button", select: "select", textarea: "textbox", summary: "button" };
+  const INPUT_ROLES = { checkbox: "checkbox", radio: "radio", submit: "button", button: "button", reset: "button", image: "button", search: "searchbox", range: "slider", file: "button", color: "button" };
+  const NO_VALUE_TYPES = /* @__PURE__ */ new Set(["checkbox", "radio", "submit", "button", "reset", "image", "file", "color"]);
+  const SECRET_HINT = /(^|[-_\s])(cvv|cvc|csc|cc-?(num|number|csc|exp)|card-?(num|number)|otp|one-?time-?code|pin)([-_\s]|$)/i;
+  const BLOCK_DISPLAY = /^(block|flex|grid|list-item|table|flow-root|table-caption|table-row-group|table-header-group|table-footer-group|table-row|-webkit-box)$/;
+  const INLINE_BLOCK = /^(inline-block|inline-flex|inline-grid|inline-table|table-cell|-webkit-inline-box)$/;
+  const SEMANTIC = /^(ul|ol|table|pre|blockquote|h[1-6]|code|details)$/;
+  const items = [];
+  const stash = [];
+  const stats = { nodes: 0, frames: 0 };
+  let chars = 0;
+  let stop = "";
+  const collapse = (value) => String(value || "").replace(/\s+/g, " ").trim();
+  const isSecret = (el) => {
+    if (el.localName !== "input" && el.localName !== "textarea") return false;
+    const auto = String(el.getAttribute("autocomplete") || "").toLowerCase();
+    return el.type === "password" || /(^|\s)(cc-|one-time-code)/.test(auto) || SECRET_HINT.test(`${el.getAttribute("name") || ""} ${el.id || ""}`);
+  };
+  const keep = (text2, end = "") => {
+    if (text2 === "") return "";
+    stash.push(text2);
+    return `
+
+${stash.length - 1}${end}
+
+`;
+  };
+  const expand = (text2) => text2.replace(/\u0001(\d+)[\u0002\u0003]/g, (_, index) => expand(stash[Number(index)]));
+  const flow = (text2) => text2.split("\n").map((line) => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, " ").trim().replace(/^· /, "")).join("\n").replace(/\n{3,}/g, "\n\n").replace(/\u0003\n\n(?=\u0001\d+\u0003)/g, "\n").trim();
+  const block = (text2) => expand(flow(text2));
+  const oneLine = (text2) => block(text2).replace(/\s*\n+\s*/g, " ").trim();
+  const styleOf = (el) => (el.ownerDocument.defaultView || window).getComputedStyle(el);
+  const childrenOf = (el) => {
+    if (el.shadowRoot) return el.shadowRoot.childNodes;
+    if (el.localName === "slot" && typeof el.assignedNodes === "function") {
+      const assigned = el.assignedNodes();
+      if (assigned.length > 0) return assigned;
+    }
+    return el.childNodes;
+  };
+  const over2 = () => {
+    if (stop) return true;
+    if (chars > limits.chars) stop = `the text passed ${limits.chars} characters`;
+    else if (stats.nodes > limits.nodes) stop = `the page has more than ${limits.nodes} nodes`;
+    else if (stats.nodes % 512 === 0 && performance.now() - started > limits.ms) stop = `reading took longer than ${limits.ms} ms`;
+    return stop !== "";
+  };
+  const roleOf = (el) => el.getAttribute("role") || ROLES[el.localName] || (el.localName === "input" ? INPUT_ROLES[el.type] || "textbox" : el.isContentEditable ? "textbox" : el.localName);
+  const sized2 = (el) => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
+  };
+  const itemFor = (el, style) => {
+    if (items.length >= limits.items || style.visibility !== "visible" || !el.matches(ITEM) || !sized2(el)) return null;
+    const item = { role: roleOf(el) };
+    const secret = isSecret(el);
+    if (el.href) item.href = String(el.href);
+    if ((el.localName === "input" || el.localName === "textarea") && !secret && !NO_VALUE_TYPES.has(el.type) && el.value) item.value = String(el.value).slice(0, 120);
+    if (el.localName === "select" && el.selectedOptions?.length) item.value = collapse([...el.selectedOptions].map((option) => option.label || option.text).join(", ")).slice(0, 120);
+    if (el.checked) item.checked = true;
+    if (el.disabled) item.disabled = true;
+    items.push(item);
+    return { item, number: items.length, secret };
+  };
+  const nameOf2 = (el, text2, secret) => collapse(
+    el.getAttribute("aria-label") || text2 || (el.localName === "input" && !secret && NO_VALUE_TYPES.has(el.type) ? el.value : "") || el.getAttribute("placeholder") || el.title || el.getAttribute("alt") || el.querySelector?.("img[alt]")?.alt || el.getAttribute("name") || ""
+  ).slice(0, 80);
+  const fenced = (code, lang) => {
+    const longest = Math.max(2, ...(code.match(/`{3,}/g) || []).map((run2) => run2.length));
+    const fence = "`".repeat(longest + 1);
+    return `${fence}${lang}
+${code.replace(/\n+$/, "")}
+${fence}`;
+  };
+  const langOf = (el) => {
+    const names = `${el.className || ""} ${el.querySelector?.("code")?.className || ""}`;
+    return /(?:^|\s)(?:lang|language)-([\w+#.-]+)/.exec(names)?.[1] || "";
+  };
+  const list = (el, ctx) => {
+    const ordered = el.localName === "ol";
+    let number = ordered ? Number(el.getAttribute("start") || 1) || 1 : 1;
+    const lines = [];
+    for (const child of childrenOf(el)) {
+      if (over2()) break;
+      if (child.nodeType !== 1 || child.localName !== "li") {
+        const loose = block(render(child, ctx));
+        if (loose) lines.push(loose);
+        continue;
+      }
+      const style = styleOf(child);
+      if (style.display === "none") continue;
+      let body2 = block(children(child, { ...ctx, depth: ctx.depth + 1, shown: style.visibility === "visible" }));
+      if (!body2.includes("```")) body2 = body2.replace(/\n{2,}/g, "\n");
+      const marker = ordered ? `${number++}. ` : "- ";
+      if (body2 === "") continue;
+      const pad2 = " ".repeat(marker.length);
+      lines.push(body2.split("\n").map((line, index) => (index === 0 ? marker : line ? pad2 : "") + line).join("\n"));
+    }
+    return keep(lines.join("\n"));
+  };
+  const cellText3 = (cell, ctx) => block(children(cell, ctx)).replace(/\n+/g, " <br> ").replace(/\|/g, "\\|");
+  const layoutTable = (table, rows2) => {
+    const role = table.getAttribute("role");
+    if (role === "presentation" || role === "none") return true;
+    if (table.querySelector("table")) return true;
+    return !rows2.some((row) => row.cells.length > 1);
+  };
+  const tableMarkdown2 = (table, ctx) => {
+    const rows2 = [...table.rows].filter((row) => styleOf(row).display !== "none");
+    const caption = table.caption ? oneLine(children(table.caption, ctx)) : "";
+    if (layoutTable(table, rows2)) {
+      return rows2.map((row) => [...row.cells].map((cell) => `
+
+${children(cell, ctx)}
+
+`).join("")).join("");
+    }
+    const grid = [];
+    const carry = [];
+    let width = 0;
+    for (const row of rows2.slice(0, limits.tableRows + 1)) {
+      if (over2()) break;
+      const line = [];
+      let column = 0;
+      const place = () => {
+        while (carry[column]?.left > 0) {
+          line[column] = carry[column].text;
+          carry[column].left -= 1;
+          column += 1;
+        }
+      };
+      for (const cell of row.cells) {
+        place();
+        if (styleOf(cell).display === "none") continue;
+        const text2 = cellText3(cell, ctx);
+        const span = Math.max(1, Math.min(limits.tableCols, Number(cell.colSpan) || 1));
+        const down = Math.max(1, Math.min(limits.tableRows, Number(cell.rowSpan) || 1));
+        for (let offset = 0; offset < span; offset += 1) {
+          line[column] = offset === 0 ? text2 : "";
+          if (down > 1) carry[column] = { text: offset === 0 ? text2 : "", left: down - 1 };
+          column += 1;
+        }
+      }
+      place();
+      width = Math.max(width, line.length);
+      grid.push(line);
+    }
+    width = Math.min(width, limits.tableCols);
+    if (grid.length === 0 || width === 0) return caption ? `
+
+${caption}
+
+` : "";
+    const format = (cells) => `| ${Array.from({ length: width }, (_, index) => cells[index] ?? "").join(" | ")} |`;
+    const out = [format(grid[0]), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(format)];
+    if (rows2.length > limits.tableRows + 1) out.push(`… (table cut: ${rows2.length - limits.tableRows - 1} more rows)`);
+    return `${caption ? `
+
+Table: ${caption}` : ""}${keep(out.join("\n"))}`;
+  };
+  const frame3 = (el, ctx) => {
+    let doc = null;
+    try {
+      doc = el.contentDocument;
+    } catch {
+      doc = null;
+    }
+    const address = (() => {
+      try {
+        return doc?.location?.href || el.src || el.getAttribute("src") || "about:blank";
+      } catch {
+        return el.src || "about:blank";
+      }
+    })();
+    if (!doc) return `
+
+[iframe (cross-origin, not readable): ${address}]
+
+`;
+    if (ctx.frames >= limits.frameDepth) return `
+
+[iframe (nested too deep, not read): ${address}]
+
+`;
+    stats.frames += 1;
+    const title = collapse(el.title || doc.title);
+    const body2 = doc.body ? block(children(doc.body, { ...ctx, frames: ctx.frames + 1, depth: ctx.depth + 1, shown: true, pre: false })) : "";
+    return keep(`[iframe: ${title ? `${title} (${address})` : address}]
+${body2 || "(no text)"}
+[iframe end]`);
+  };
+  function children(el, ctx) {
+    let out = "";
+    for (const child of childrenOf(el)) {
+      if (over2()) break;
+      out += render(child, ctx);
+    }
+    return out;
+  }
+  function render(node, ctx) {
+    stats.nodes += 1;
+    if (node.nodeType === 3) {
+      if (!ctx.shown) return "";
+      const data = node.data.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+      const text2 = ctx.pre ? data : data.replace(/[\t\n\r ]+/g, " ");
+      chars += text2.length;
+      return text2;
+    }
+    if (node.nodeType !== 1) return "";
+    const el = node;
+    const tag = el.localName;
+    if (SKIP2.has(tag) || ctx.depth > limits.depth || over2()) return "";
+    const style = styleOf(el);
+    const display = style.display;
+    if (display === "none" || style.contentVisibility === "hidden") return "";
+    const shown = style.visibility === "visible";
+    const keepsSpace = String(style.whiteSpace || "").startsWith("pre") || style.whiteSpace === "break-spaces";
+    const next = { ...ctx, depth: ctx.depth + 1, shown };
+    if (display === "contents" && !SEMANTIC.test(tag) && !el.matches(ITEM)) return children(el, next);
+    if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+      const box = el.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) return "";
+    }
+    if (tag === "br") return "\n";
+    if (tag === "hr") return "\n\n---\n\n";
+    if (tag === "img") {
+      const alt = collapse(el.getAttribute("alt"));
+      return shown && alt ? `[image: ${alt}]` : "";
+    }
+    if (tag === "canvas") {
+      const box = el.getBoundingClientRect();
+      return box.width >= 200 && box.height >= 100 ? "\n\n[canvas: drawn content, not readable]\n\n" : "";
+    }
+    if (tag === "iframe" || tag === "frame") {
+      const box = el.getBoundingClientRect();
+      return tag === "iframe" && (box.width < 2 || box.height < 2) ? "" : frame3(el, next);
+    }
+    const found = itemFor(el, style);
+    const mark2 = found ? `[#${found.number}]` : "";
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      if (found) found.item.name = nameOf2(el, tag === "select" ? "" : el.labels?.[0] ? collapse(el.labels[0].textContent) : "", found.secret);
+      return mark2 ? ` ${mark2} ` : "";
+    }
+    let body2;
+    if (tag === "pre") {
+      const code = shown ? String(el.innerText || el.textContent || "") : "";
+      chars += code.length;
+      body2 = code.trim() ? keep(fenced(code, langOf(el))) : "";
+    } else if (tag === "table") {
+      body2 = tableMarkdown2(el, next);
+    } else if (tag === "ul" || tag === "ol") {
+      body2 = list(el, next);
+    } else if (tag === "details" && !el.open) {
+      const summary = [...el.children].find((child) => child.localName === "summary");
+      body2 = summary ? render(summary, next) : "";
+    } else {
+      body2 = children(el, { ...next, pre: keepsSpace });
+    }
+    if (found) found.item.name = nameOf2(el, oneLine(body2), found.secret);
+    const level = /^h([1-6])$/.exec(tag)?.[1] || (el.getAttribute("role") === "heading" ? el.getAttribute("aria-level") || "2" : "");
+    if (level) {
+      const title = oneLine(body2);
+      return title ? `
+
+${"#".repeat(Math.min(6, Number(level) || 2))} ${title}${mark2}
+
+` : mark2;
+    }
+    if (tag === "code" && !ctx.pre) {
+      const code = oneLine(body2);
+      if (!code) return mark2;
+      const ticks = code.includes("`") ? "``" : "`";
+      return `${ticks}${code}${ticks}${mark2}`;
+    }
+    if (tag === "blockquote") {
+      const quoted2 = block(body2);
+      return quoted2 ? keep(quoted2.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")) : "";
+    }
+    const end = body2.trimEnd().length;
+    const marked2 = mark2 ? `${body2.slice(0, end)}${mark2}${body2.slice(end)}` : body2;
+    if (ctx.pre && !BLOCK_DISPLAY.test(display)) return marked2;
+    if (keepsSpace && BLOCK_DISPLAY.test(display) && tag !== "pre") {
+      return keep(expand(marked2).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\s+$/g, ""), "");
+    }
+    if (BLOCK_DISPLAY.test(display)) return `
+
+${marked2}
+
+`;
+    if (INLINE_BLOCK.test(display)) return ` ${marked2} `;
+    if (tag === "li") return ` · ${marked2}`;
+    return marked2;
+  }
+  const body = document.body;
+  let text = "";
+  if (body) {
+    text = block(render(body, { depth: 0, frames: 0, shown: true, pre: false })).replace(/\u00a0/g, " ");
+  }
+  if (text.length > limits.chars) {
+    text = text.slice(0, limits.chars);
+    stop ||= `the text passed ${limits.chars} characters`;
+  }
+  const page = {
+    url: location.href,
+    title: document.title,
+    lang: document.documentElement.lang || "",
+    description: document.querySelector('meta[name="description"]')?.content || "",
+    selection: String(getSelection() || "").slice(0, 4e3),
+    format: "markdown",
+    text,
+    items,
+    stats: { ...stats, ms: Math.round(performance.now() - started) }
+  };
+  if (stop) page.truncated = stop;
+  return page;
+}
+var READ_LIMITS, readPageScript, READ_PAGE_SCRIPT;
+var init_read_page = __esm({
+  "src/client/read-page.js"() {
+    READ_LIMITS = {
+      chars: 4e5,
+      nodes: 15e4,
+      depth: 400,
+      ms: 1500,
+      items: 3e3,
+      tableRows: 5e3,
+      tableCols: 30,
+      frameDepth: 3
+    };
+    readPageScript = (limits = READ_LIMITS) => `(${readPage})(${JSON.stringify(limits)})`;
+    READ_PAGE_SCRIPT = readPageScript();
   }
 });
 
@@ -31897,6 +32291,30 @@ function noteLeft(seen, ids, now3) {
 // src/client/surface.js
 function groupsFor({ mode, plain = false }) {
   return { shell: mode === "bot", conversation: mode === "bot" && !plain };
+}
+function watchPluginSurface(surface, call2, reportError2) {
+  let mode;
+  let pending = Promise.resolve();
+  let stopped = false;
+  const sync2 = () => {
+    const next = surface.getSnapshot().mode;
+    if (mode === next) return;
+    mode = next;
+    pending = pending.then(async () => {
+      if (stopped || mode !== next) return;
+      try {
+        await call2("plugins-surface", { mode: next });
+      } catch (error) {
+        if (!stopped && error?.code !== "bot/read-only") reportError2(error);
+      }
+    });
+  };
+  sync2();
+  const off = surface.subscribe(sync2);
+  return () => {
+    stopped = true;
+    off();
+  };
 }
 var GROUPS = ["shell", "conversation"];
 function disposeAll(disposers, label) {
@@ -35919,7 +36337,7 @@ function lastTurnFailed(bot, latestTurn) {
   return !(failure.turn >= 1 && latestTurn > failure.turn);
 }
 var useFalse = () => false;
-var hasPendingRequest = (list, matches3 = () => true) => Array.isArray(list) && list.some((entry) => entry?.status === "pending" && matches3(entry));
+var hasPendingRequest = (list, matches2 = () => true) => Array.isArray(list) && list.some((entry) => entry?.status === "pending" && matches2(entry));
 function botPendingOf(roster, bot) {
   if (bot === void 0) return { learning: false, cardApproval: false, question: false };
   const id = bot.id;
@@ -38020,341 +38438,15 @@ function createFeedController({
   return { onFeed, start, restart };
 }
 
-// src/client/read-page.js
-var READ_LIMITS = {
-  chars: 4e5,
-  nodes: 15e4,
-  depth: 400,
-  ms: 1500,
-  items: 3e3,
-  tableRows: 5e3,
-  tableCols: 30,
-  frameDepth: 3
-};
-function readPage(limits) {
-  const started = performance.now();
-  const SKIP2 = /* @__PURE__ */ new Set(["script", "style", "noscript", "template", "head", "title", "meta", "link", "svg", "object", "embed", "audio", "video", "source", "track", "map", "datalist", "option", "optgroup"]);
-  const ITEM = 'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=switch], [role=radio], [contenteditable=""], [contenteditable=true]';
-  const ROLES = { a: "link", button: "button", select: "select", textarea: "textbox", summary: "button" };
-  const INPUT_ROLES = { checkbox: "checkbox", radio: "radio", submit: "button", button: "button", reset: "button", image: "button", search: "searchbox", range: "slider", file: "button", color: "button" };
-  const NO_VALUE_TYPES = /* @__PURE__ */ new Set(["checkbox", "radio", "submit", "button", "reset", "image", "file", "color"]);
-  const SECRET_HINT = /(^|[-_\s])(cvv|cvc|csc|cc-?(num|number|csc|exp)|card-?(num|number)|otp|one-?time-?code|pin)([-_\s]|$)/i;
-  const BLOCK_DISPLAY = /^(block|flex|grid|list-item|table|flow-root|table-caption|table-row-group|table-header-group|table-footer-group|table-row|-webkit-box)$/;
-  const INLINE_BLOCK = /^(inline-block|inline-flex|inline-grid|inline-table|table-cell|-webkit-inline-box)$/;
-  const SEMANTIC = /^(ul|ol|table|pre|blockquote|h[1-6]|code|details)$/;
-  const items = [];
-  const stash = [];
-  const stats = { nodes: 0, frames: 0 };
-  let chars = 0;
-  let stop = "";
-  const collapse = (value) => String(value || "").replace(/\s+/g, " ").trim();
-  const isSecret = (el) => {
-    if (el.localName !== "input" && el.localName !== "textarea") return false;
-    const auto = String(el.getAttribute("autocomplete") || "").toLowerCase();
-    return el.type === "password" || /(^|\s)(cc-|one-time-code)/.test(auto) || SECRET_HINT.test(`${el.getAttribute("name") || ""} ${el.id || ""}`);
-  };
-  const keep = (text2, end = "") => {
-    if (text2 === "") return "";
-    stash.push(text2);
-    return `
-
-${stash.length - 1}${end}
-
-`;
-  };
-  const expand = (text2) => text2.replace(/\u0001(\d+)[\u0002\u0003]/g, (_, index) => expand(stash[Number(index)]));
-  const flow = (text2) => text2.split("\n").map((line) => line.replace(/[ \t\f\v\u00a0\u2028\u2029]+/g, " ").trim().replace(/^· /, "")).join("\n").replace(/\n{3,}/g, "\n\n").replace(/\u0003\n\n(?=\u0001\d+\u0003)/g, "\n").trim();
-  const block = (text2) => expand(flow(text2));
-  const oneLine = (text2) => block(text2).replace(/\s*\n+\s*/g, " ").trim();
-  const styleOf = (el) => (el.ownerDocument.defaultView || window).getComputedStyle(el);
-  const childrenOf = (el) => {
-    if (el.shadowRoot) return el.shadowRoot.childNodes;
-    if (el.localName === "slot" && typeof el.assignedNodes === "function") {
-      const assigned = el.assignedNodes();
-      if (assigned.length > 0) return assigned;
-    }
-    return el.childNodes;
-  };
-  const over2 = () => {
-    if (stop) return true;
-    if (chars > limits.chars) stop = `the text passed ${limits.chars} characters`;
-    else if (stats.nodes > limits.nodes) stop = `the page has more than ${limits.nodes} nodes`;
-    else if (stats.nodes % 512 === 0 && performance.now() - started > limits.ms) stop = `reading took longer than ${limits.ms} ms`;
-    return stop !== "";
-  };
-  const roleOf = (el) => el.getAttribute("role") || ROLES[el.localName] || (el.localName === "input" ? INPUT_ROLES[el.type] || "textbox" : el.isContentEditable ? "textbox" : el.localName);
-  const sized2 = (el) => {
-    const box = el.getBoundingClientRect();
-    return box.width > 0 && box.height > 0;
-  };
-  const itemFor = (el, style) => {
-    if (items.length >= limits.items || style.visibility !== "visible" || !el.matches(ITEM) || !sized2(el)) return null;
-    const item = { role: roleOf(el) };
-    const secret = isSecret(el);
-    if (el.href) item.href = String(el.href);
-    if ((el.localName === "input" || el.localName === "textarea") && !secret && !NO_VALUE_TYPES.has(el.type) && el.value) item.value = String(el.value).slice(0, 120);
-    if (el.localName === "select" && el.selectedOptions?.length) item.value = collapse([...el.selectedOptions].map((option) => option.label || option.text).join(", ")).slice(0, 120);
-    if (el.checked) item.checked = true;
-    if (el.disabled) item.disabled = true;
-    items.push(item);
-    return { item, number: items.length, secret };
-  };
-  const nameOf2 = (el, text2, secret) => collapse(
-    el.getAttribute("aria-label") || text2 || (el.localName === "input" && !secret && NO_VALUE_TYPES.has(el.type) ? el.value : "") || el.getAttribute("placeholder") || el.title || el.getAttribute("alt") || el.querySelector?.("img[alt]")?.alt || el.getAttribute("name") || ""
-  ).slice(0, 80);
-  const fenced = (code, lang) => {
-    const longest = Math.max(2, ...(code.match(/`{3,}/g) || []).map((run2) => run2.length));
-    const fence = "`".repeat(longest + 1);
-    return `${fence}${lang}
-${code.replace(/\n+$/, "")}
-${fence}`;
-  };
-  const langOf = (el) => {
-    const names = `${el.className || ""} ${el.querySelector?.("code")?.className || ""}`;
-    return /(?:^|\s)(?:lang|language)-([\w+#.-]+)/.exec(names)?.[1] || "";
-  };
-  const list = (el, ctx) => {
-    const ordered = el.localName === "ol";
-    let number = ordered ? Number(el.getAttribute("start") || 1) || 1 : 1;
-    const lines = [];
-    for (const child of childrenOf(el)) {
-      if (over2()) break;
-      if (child.nodeType !== 1 || child.localName !== "li") {
-        const loose = block(render(child, ctx));
-        if (loose) lines.push(loose);
-        continue;
-      }
-      const style = styleOf(child);
-      if (style.display === "none") continue;
-      let body2 = block(children(child, { ...ctx, depth: ctx.depth + 1, shown: style.visibility === "visible" }));
-      if (!body2.includes("```")) body2 = body2.replace(/\n{2,}/g, "\n");
-      const marker = ordered ? `${number++}. ` : "- ";
-      if (body2 === "") continue;
-      const pad2 = " ".repeat(marker.length);
-      lines.push(body2.split("\n").map((line, index) => (index === 0 ? marker : line ? pad2 : "") + line).join("\n"));
-    }
-    return keep(lines.join("\n"));
-  };
-  const cellText3 = (cell, ctx) => block(children(cell, ctx)).replace(/\n+/g, " <br> ").replace(/\|/g, "\\|");
-  const layoutTable = (table, rows2) => {
-    const role = table.getAttribute("role");
-    if (role === "presentation" || role === "none") return true;
-    if (table.querySelector("table")) return true;
-    return !rows2.some((row) => row.cells.length > 1);
-  };
-  const tableMarkdown2 = (table, ctx) => {
-    const rows2 = [...table.rows].filter((row) => styleOf(row).display !== "none");
-    const caption = table.caption ? oneLine(children(table.caption, ctx)) : "";
-    if (layoutTable(table, rows2)) {
-      return rows2.map((row) => [...row.cells].map((cell) => `
-
-${children(cell, ctx)}
-
-`).join("")).join("");
-    }
-    const grid = [];
-    const carry = [];
-    let width = 0;
-    for (const row of rows2.slice(0, limits.tableRows + 1)) {
-      if (over2()) break;
-      const line = [];
-      let column = 0;
-      const place = () => {
-        while (carry[column]?.left > 0) {
-          line[column] = carry[column].text;
-          carry[column].left -= 1;
-          column += 1;
-        }
-      };
-      for (const cell of row.cells) {
-        place();
-        if (styleOf(cell).display === "none") continue;
-        const text2 = cellText3(cell, ctx);
-        const span = Math.max(1, Math.min(limits.tableCols, Number(cell.colSpan) || 1));
-        const down = Math.max(1, Math.min(limits.tableRows, Number(cell.rowSpan) || 1));
-        for (let offset = 0; offset < span; offset += 1) {
-          line[column] = offset === 0 ? text2 : "";
-          if (down > 1) carry[column] = { text: offset === 0 ? text2 : "", left: down - 1 };
-          column += 1;
-        }
-      }
-      place();
-      width = Math.max(width, line.length);
-      grid.push(line);
-    }
-    width = Math.min(width, limits.tableCols);
-    if (grid.length === 0 || width === 0) return caption ? `
-
-${caption}
-
-` : "";
-    const format = (cells) => `| ${Array.from({ length: width }, (_, index) => cells[index] ?? "").join(" | ")} |`;
-    const out = [format(grid[0]), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(format)];
-    if (rows2.length > limits.tableRows + 1) out.push(`… (table cut: ${rows2.length - limits.tableRows - 1} more rows)`);
-    return `${caption ? `
-
-Table: ${caption}` : ""}${keep(out.join("\n"))}`;
-  };
-  const frame3 = (el, ctx) => {
-    let doc = null;
-    try {
-      doc = el.contentDocument;
-    } catch {
-      doc = null;
-    }
-    const address = (() => {
-      try {
-        return doc?.location?.href || el.src || el.getAttribute("src") || "about:blank";
-      } catch {
-        return el.src || "about:blank";
-      }
-    })();
-    if (!doc) return `
-
-[iframe (cross-origin, not readable): ${address}]
-
-`;
-    if (ctx.frames >= limits.frameDepth) return `
-
-[iframe (nested too deep, not read): ${address}]
-
-`;
-    stats.frames += 1;
-    const title = collapse(el.title || doc.title);
-    const body2 = doc.body ? block(children(doc.body, { ...ctx, frames: ctx.frames + 1, depth: ctx.depth + 1, shown: true, pre: false })) : "";
-    return keep(`[iframe: ${title ? `${title} (${address})` : address}]
-${body2 || "(no text)"}
-[iframe end]`);
-  };
-  function children(el, ctx) {
-    let out = "";
-    for (const child of childrenOf(el)) {
-      if (over2()) break;
-      out += render(child, ctx);
-    }
-    return out;
-  }
-  function render(node, ctx) {
-    stats.nodes += 1;
-    if (node.nodeType === 3) {
-      if (!ctx.shown) return "";
-      const data = node.data.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
-      const text2 = ctx.pre ? data : data.replace(/[\t\n\r ]+/g, " ");
-      chars += text2.length;
-      return text2;
-    }
-    if (node.nodeType !== 1) return "";
-    const el = node;
-    const tag = el.localName;
-    if (SKIP2.has(tag) || ctx.depth > limits.depth || over2()) return "";
-    const style = styleOf(el);
-    const display = style.display;
-    if (display === "none" || style.contentVisibility === "hidden") return "";
-    const shown = style.visibility === "visible";
-    const keepsSpace = String(style.whiteSpace || "").startsWith("pre") || style.whiteSpace === "break-spaces";
-    const next = { ...ctx, depth: ctx.depth + 1, shown };
-    if (display === "contents" && !SEMANTIC.test(tag) && !el.matches(ITEM)) return children(el, next);
-    if (style.overflowX !== "visible" || style.overflowY !== "visible") {
-      const box = el.getBoundingClientRect();
-      if (box.width === 0 || box.height === 0) return "";
-    }
-    if (tag === "br") return "\n";
-    if (tag === "hr") return "\n\n---\n\n";
-    if (tag === "img") {
-      const alt = collapse(el.getAttribute("alt"));
-      return shown && alt ? `[image: ${alt}]` : "";
-    }
-    if (tag === "canvas") {
-      const box = el.getBoundingClientRect();
-      return box.width >= 200 && box.height >= 100 ? "\n\n[canvas: drawn content, not readable]\n\n" : "";
-    }
-    if (tag === "iframe" || tag === "frame") {
-      const box = el.getBoundingClientRect();
-      return tag === "iframe" && (box.width < 2 || box.height < 2) ? "" : frame3(el, next);
-    }
-    const found = itemFor(el, style);
-    const mark2 = found ? `[#${found.number}]` : "";
-    if (tag === "input" || tag === "textarea" || tag === "select") {
-      if (found) found.item.name = nameOf2(el, tag === "select" ? "" : el.labels?.[0] ? collapse(el.labels[0].textContent) : "", found.secret);
-      return mark2 ? ` ${mark2} ` : "";
-    }
-    let body2;
-    if (tag === "pre") {
-      const code = shown ? String(el.innerText || el.textContent || "") : "";
-      chars += code.length;
-      body2 = code.trim() ? keep(fenced(code, langOf(el))) : "";
-    } else if (tag === "table") {
-      body2 = tableMarkdown2(el, next);
-    } else if (tag === "ul" || tag === "ol") {
-      body2 = list(el, next);
-    } else if (tag === "details" && !el.open) {
-      const summary = [...el.children].find((child) => child.localName === "summary");
-      body2 = summary ? render(summary, next) : "";
-    } else {
-      body2 = children(el, { ...next, pre: keepsSpace });
-    }
-    if (found) found.item.name = nameOf2(el, oneLine(body2), found.secret);
-    const level = /^h([1-6])$/.exec(tag)?.[1] || (el.getAttribute("role") === "heading" ? el.getAttribute("aria-level") || "2" : "");
-    if (level) {
-      const title = oneLine(body2);
-      return title ? `
-
-${"#".repeat(Math.min(6, Number(level) || 2))} ${title}${mark2}
-
-` : mark2;
-    }
-    if (tag === "code" && !ctx.pre) {
-      const code = oneLine(body2);
-      if (!code) return mark2;
-      const ticks = code.includes("`") ? "``" : "`";
-      return `${ticks}${code}${ticks}${mark2}`;
-    }
-    if (tag === "blockquote") {
-      const quoted2 = block(body2);
-      return quoted2 ? keep(quoted2.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")) : "";
-    }
-    const end = body2.trimEnd().length;
-    const marked2 = mark2 ? `${body2.slice(0, end)}${mark2}${body2.slice(end)}` : body2;
-    if (ctx.pre && !BLOCK_DISPLAY.test(display)) return marked2;
-    if (keepsSpace && BLOCK_DISPLAY.test(display) && tag !== "pre") {
-      return keep(expand(marked2).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\s+$/g, ""), "");
-    }
-    if (BLOCK_DISPLAY.test(display)) return `
-
-${marked2}
-
-`;
-    if (INLINE_BLOCK.test(display)) return ` ${marked2} `;
-    if (tag === "li") return ` · ${marked2}`;
-    return marked2;
-  }
-  const body = document.body;
-  let text = "";
-  if (body) {
-    text = block(render(body, { depth: 0, frames: 0, shown: true, pre: false })).replace(/\u00a0/g, " ");
-  }
-  if (text.length > limits.chars) {
-    text = text.slice(0, limits.chars);
-    stop ||= `the text passed ${limits.chars} characters`;
-  }
-  const page = {
-    url: location.href,
-    title: document.title,
-    lang: document.documentElement.lang || "",
-    description: document.querySelector('meta[name="description"]')?.content || "",
-    selection: String(getSelection() || "").slice(0, 4e3),
-    format: "markdown",
-    text,
-    items,
-    stats: { ...stats, ms: Math.round(performance.now() - started) }
-  };
-  if (stop) page.truncated = stop;
-  return page;
-}
-var readPageScript = (limits = READ_LIMITS) => `(${readPage})(${JSON.stringify(limits)})`;
-var READ_PAGE_SCRIPT = readPageScript();
-
 // src/client/bot-browsers.js
+var readPageScriptPromise;
+var loadReadPageScript = () => readPageScriptPromise ??= Promise.resolve().then(() => (init_read_page(), read_page_exports)).then(
+  (mod) => mod.READ_PAGE_SCRIPT,
+  (err) => {
+    readPageScriptPromise = void 0;
+    throw err;
+  }
+);
 var STORE_KEY = STORAGE.browsers;
 var MAX_LIVE = 6;
 var READ_TIMEOUT_MS = 1e4;
@@ -38667,6 +38759,17 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       previewing.delete(tabId);
     }
   }
+  const consumePending = (entry) => {
+    if (!entry.ready || !entry.pending) return;
+    if (views.get(entry.tabId) !== entry) {
+      entry.pending = void 0;
+      return;
+    }
+    const url = entry.pending;
+    entry.pending = void 0;
+    void entry.element.loadURL(url).catch(() => {
+    });
+  };
   const observe = (entry, extra) => {
     const { element } = entry;
     if (!entry.ready) return;
@@ -38685,7 +38788,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   async function create(tabId) {
     const botId = owner.get(tabId);
     const guest = await makeGuest({ bridge: bridge3, document: doc, botId, tabId });
-    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url;
+    const pending = pages.getSnapshot()[tabId]?.url || savedTab(botId, tabId)?.url || void 0;
     const reservation = guest.appView ? void 0 : await bridge3.acquire(`bot:${botId}`);
     if (disposed) {
       if (reservation) await bridge3.release(reservation.lease).catch(() => {
@@ -38716,12 +38819,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     element.addEventListener("dom-ready", () => {
       entry.ready = true;
       observe(entry);
-      if (entry.pending) {
-        const url = entry.pending;
-        entry.pending = void 0;
-        void element.loadURL(url).catch(() => {
-        });
-      }
+      consumePending(entry);
     }, { signal });
     for (const name of ["did-navigate", "did-navigate-in-page", "did-start-loading", "did-stop-loading", "page-title-updated"]) {
       element.addEventListener(name, () => observe(entry), { signal });
@@ -38898,6 +38996,12 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     entry.usedAt = Date.now();
     place(entry);
   }
+  const NAV_SETTLE_MS = 8e3;
+  const isAbortedNavError = (error) => {
+    if (!error || typeof error !== "object") return false;
+    if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
+    return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
+  };
   async function navigate(tabId, input) {
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
@@ -38906,11 +39010,42 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     }
     const entry = await open(tabId);
     if (entry === void 0) return false;
+    const seq = entry.navSeq = (entry.navSeq ?? 0) + 1;
     publish2(tabId, { url, loading: true, error: null });
     persist(owner.get(tabId));
-    if (!entry.ready) entry.pending = url;
-    else void entry.element.loadURL(url).catch(() => {
+    if (entry.appView) {
+      const nav = Promise.resolve().then(() => entry.element.loadURL(url)).then((result) => {
+        if (result === false) {
+          if (views.get(tabId) === entry && entry.navSeq === seq) {
+            publish2(tabId, { loading: false, error: "Could not open that page." });
+          }
+          return false;
+        }
+        return true;
+      }, (error) => {
+        if (isAbortedNavError(error)) return true;
+        const message = error instanceof Error && error.message ? error.message : String(error || "Could not open that page.");
+        if (views.get(tabId) === entry && entry.navSeq === seq) {
+          publish2(tabId, { loading: false, error: message });
+        }
+        return false;
+      });
+      let timer3;
+      try {
+        return await Promise.race([
+          nav,
+          new Promise((resolve2) => {
+            timer3 = setTimeout(() => resolve2(true), NAV_SETTLE_MS);
+            timer3.unref?.();
+          })
+        ]);
+      } finally {
+        clearTimeout(timer3);
+      }
+    }
+    if (entry.ready) void entry.element.loadURL(url).catch(() => {
     });
+    else entry.pending = url;
     return true;
   }
   async function forget(botId) {
@@ -39032,7 +39167,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         timer3 = setTimeout(() => reject(new Error("The page took too long to read.")), READ_TIMEOUT_MS);
       });
       try {
-        return await Promise.race([entry.element.executeJavaScript(READ_PAGE_SCRIPT), timeout]);
+        const script = await Promise.race([loadReadPageScript(), timeout]);
+        return await Promise.race([entry.element.executeJavaScript(script), timeout]);
       } finally {
         clearTimeout(timer3);
       }
@@ -39070,11 +39206,17 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
   let stopBackoff;
   let reported = "";
   const answered = /* @__PURE__ */ new Map();
-  const answer = async ({ id, botId }) => {
+  const answer = async ({ id, botId, open: wantOpen = false, url }) => {
     let job = answered.get(id);
     if (job === void 0) {
       job = (async () => {
         try {
+          if (wantOpen) {
+            const opened = await browsers.openUrl?.(botId, url);
+            if (opened === true || opened?.ok === true) return { id, ok: true, opened: true };
+            const message = typeof opened?.error === "string" && opened.error.trim() !== "" ? opened.error.trim() : "This Bot has no browser panel here.";
+            throw new Error(message);
+          }
           const result = { id, ok: true, page: await browsers.read(botId) };
           browsers.noteRead(botId);
           return result;
@@ -39122,13 +39264,17 @@ function serveBrowserReads({ browsers, post, clientId = globalThis.crypto.random
       stopBackoff = void 0;
     }
   };
-  const offPages = browsers.pages.subscribe(() => {
+  const reReport = () => {
     if (JSON.stringify(browsers.openPages()) !== reported) poll?.abort();
+  };
+  const offPages = browsers.pages.subscribe(reReport);
+  const offTabs = browsers.tabs?.subscribe?.(reReport) ?? (() => {
   });
   void loop2();
   return () => {
     stopped = true;
     offPages();
+    offTabs();
     poll?.abort();
     stopBackoff?.();
   };
@@ -40317,6 +40463,9 @@ function createBrowserController({
       browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),
       browserNavigate: (tabId, input) => ensureBrowsers()?.navigate(tabId, input),
+      // `open_browser` (host) and a clicked local-preview link both land here: a fresh
+      // tab for that Bot, in its own strip, and the right panel switches to the browser.
+      browserOpenUrl: (botId, url) => openBrowserUrlResult(botId, url).then((result) => result.ok),
       browserCommand: (tabId, name) => ensureBrowsers()?.command(tabId, name),
       browserFocus: (tabId) => ensureBrowsers()?.focus(tabId),
       browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
@@ -40358,6 +40507,46 @@ function createBrowserController({
       } : null
     });
   }
+  async function openBrowserUrlResult(botId, url) {
+    const inst = ensureBrowsers();
+    if (!inst || typeof botId !== "string" || botId === "") return { ok: false, error: "This Bot has no browser panel here." };
+    const target = ownerOf(botId) ?? ownerOf(chatOfSession(roster.getSnapshot(), botId)?.id);
+    if (!target) return { ok: false, error: "This Bot has no browser panel here." };
+    const resolved = browserAddress(url);
+    if (resolved === null || blockedAddress(resolved)) {
+      return { ok: false, error: resolved === null ? "Only http and https addresses open here." : "Cloud metadata addresses do not open here." };
+    }
+    inst.ensureTabs(target.ownerId);
+    const prevActive = inst.tabs.getSnapshot()[target.ownerId]?.active ?? null;
+    const tabId = inst.openTab(target.ownerId);
+    if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+    let opened = false;
+    let navError;
+    try {
+      opened = await inst.navigate(tabId, resolved) === true;
+      if (!opened) navError = inst.pages.getSnapshot()[tabId]?.error;
+    } catch (error) {
+      navError = error instanceof Error ? error.message : String(error);
+    }
+    if (!opened) {
+      await inst.closeTab(target.ownerId, tabId).catch(() => {
+      });
+      if (prevActive && inst.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
+        inst.activate(target.ownerId, prevActive);
+      }
+      return { ok: false, error: navError || "Could not open that page." };
+    }
+    ui.set((state) => ({
+      ...state,
+      inbox: false,
+      details: target.detailsId,
+      view: "browser",
+      renaming: false,
+      tab: null,
+      panelYield: yieldBrowser(state)
+    }));
+    return { ok: true };
+  }
   const start = () => {
     if (!hasBrowser) return () => {
     };
@@ -40371,7 +40560,7 @@ function createBrowserController({
       const snapshot = roster.getSnapshot();
       if (!snapshot.ready) return;
       const on2 = snapshot.browser === true;
-      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: inst, post: call2 });
+      if (on2 && !stopReads) stopReads = serveBrowserReads({ browsers: { ...inst, openUrl: openBrowserUrlResult }, post: call2 });
       if (!on2 && stopReads) {
         stopReads();
         stopReads = null;
@@ -42106,9 +42295,9 @@ function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic,
   if (messageId) return preferred.find((row) => rowMatchesMessageId(row, messageId));
   if (group) return synthetic ? void 0 : preferred[0];
   const match = normalized(snippet).replace(/^…/, "");
-  const matches3 = match ? preferred.filter((row) => normalized(row.textContent).includes(match)) : [];
-  if (synthetic) return matches3.length === 1 ? matches3[0] : void 0;
-  return matches3[0] ?? (allowFallback ? preferred[0] ?? rows2[0] : void 0);
+  const matches2 = match ? preferred.filter((row) => normalized(row.textContent).includes(match)) : [];
+  if (synthetic) return matches2.length === 1 ? matches2[0] : void 0;
+  return matches2[0] ?? (allowFallback ? preferred[0] ?? rows2[0] : void 0);
 }
 var highlights = /* @__PURE__ */ new WeakMap();
 function highlightMessage(row, onClear) {
@@ -43430,7 +43619,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
    window. Where the chrome top already clears the title bar the band is 0. */
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel){--bt-caption-band:calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px));padding-top:var(--bt-caption-band)}
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::before{content:"";position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);-webkit-app-region:drag}
-html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel::before{border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
+html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel:is(:not([data-view=details]),:has(>.bt-ptabs))::before{border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel :is(.bt-drawer-top,.bt-subhead){min-height:40px;padding:6px 12px 2px}
 /* On macOS the traffic lights sit at the top-left, leaving the top-right free:
    the right side panel reaches the window's top edge cleanly with no 52px dead zone,
@@ -43632,7 +43821,8 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-set-search-hit:hover,.bt-set-search-hit[data-active]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-set-search-hit>svg{flex:none;width:14px;height:14px;color:var(--bt-ink-2)}
 .bt-set-search-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-set-search-meta{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
+.bt-set-search-mark{background:none;color:var(--bt-accent);font-weight:600}
+.bt-set-search-meta{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);max-width:44%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-set-search-empty{padding:16px 10px;font-size:12px;line-height:16px;color:var(--bt-ink-3);text-align:center}
 .bt-settings-nav{position:relative;width:var(--bt-set-nav-w);flex:none;padding:16px 12px;border-right:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:2px;background:color-mix(in srgb,var(--bt-sidebar) 88%,var(--bt-main));box-sizing:border-box}
 .bt-settings-rail>.bt-settings-nav{width:100%;flex:1;min-height:0;padding:4px 12px 20px;border-right:0;background:none}
@@ -43860,6 +44050,10 @@ body[data-ds-dark-theme] .bt-set-palette{border-color:var(--bt-line-2)}
 body[data-ds-dark-theme] .bt-tour-backdrop-dim{background:rgba(0,0,0,.56)}
 .bt-tour-spot{position:absolute;border-radius:12px;border:2px solid var(--bt-accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 22%,transparent),0 0 0 9999px rgba(0,0,0,.38);pointer-events:none;box-sizing:border-box;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_SHAPE, "top")},${spring(SPRING_SHAPE, "width")},${spring(SPRING_SHAPE, "height")};animation:bt-veil-in .18s ease-out}
 body[data-ds-dark-theme] .bt-tour-spot{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 28%,transparent),0 0 0 9999px rgba(0,0,0,.58)}
+.bt-search-spot{z-index:var(--bt-z-coach);box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 22%,transparent);transition:opacity .32s ease-out}
+body[data-ds-dark-theme] .bt-search-spot{box-shadow:0 0 0 4px color-mix(in srgb,var(--bt-accent) 28%,transparent)}
+.bt-search-spot[data-leaving]{opacity:0}
+body[data-bt-effects=off] .bt-search-spot{animation:none;transition:none}
 .bt-tour-card{position:absolute;width:304px;max-width:calc(100% - 24px);padding:14px 16px;border-radius:16px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-dialog-shadow);color:var(--bt-ink);pointer-events:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;outline:none;transition:${spring(SPRING_SHAPE, "left")},${spring(SPRING_SHAPE, "top")};animation:bt-q-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},bt-veil-in .18s ease-out}
 .bt-tour-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .bt-tour-head-end{flex:none;display:flex;align-items:center;gap:6px}
@@ -47188,12 +47382,13 @@ function Switch({ on: on2, label, disabled = false, className = "", onChange }) 
     onClick: () => onChange(!on2)
   }, (0, import_react8.createElement)("span", { className: "bt-switch-knob", "aria-hidden": true }));
 }
-function SwitchRow({ label, hint = null, on: on2, disabled = false, onChange, className = "", tour = null }) {
+function SwitchRow({ label, hint = null, on: on2, disabled = false, onChange, className = "", tour = null, settingId = null }) {
   return (0, import_react8.createElement)(
     "div",
     {
       className: className ? `bt-set-row bt-bs-row ${className}` : "bt-set-row bt-bs-row",
-      "data-tour": tour || void 0
+      "data-tour": tour || void 0,
+      "data-setting": settingId || void 0
     },
     (0, import_react8.createElement)(
       "span",
@@ -47267,12 +47462,13 @@ function InlineText({ label, value, placeholder, required = false, maxLength, mu
     }
   });
 }
-function SettingSection({ title = null, action = null, className = "", tour = null, children }) {
+function SettingSection({ title = null, action = null, className = "", tour = null, settingId = null, children }) {
   return (0, import_react8.createElement)(
     "section",
     {
       className: className ? `bt-set-section ${className}` : "bt-set-section",
-      "data-tour": tour || void 0
+      "data-tour": tour || void 0,
+      "data-setting": settingId || void 0
     },
     action ? (0, import_react8.createElement)("div", { className: "bt-la-sec-head" }, title ? (0, import_react8.createElement)("h3", null, title) : null, action) : title ? (0, import_react8.createElement)("h3", null, title) : null,
     (0, import_react8.createElement)("div", { className: "bt-set-card" }, children)
@@ -47281,13 +47477,14 @@ function SettingSection({ title = null, action = null, className = "", tour = nu
 function SettingCard({ title = null, children }) {
   return (0, import_react8.createElement)(SettingSection, { title }, children);
 }
-function SettingRow({ label, hint = null, stack = false, asLabel = false, className = "", tour = null, children = null }) {
+function SettingRow({ label, hint = null, stack = false, asLabel = false, className = "", tour = null, settingId = null, children = null }) {
   if (asLabel) {
     return (0, import_react8.createElement)(
       "label",
       {
         className: [stack ? "bt-set-row bt-bs-row bt-bs-stack" : "bt-set-row bt-bs-row", className].filter(Boolean).join(" "),
-        "data-tour": tour || void 0
+        "data-tour": tour || void 0,
+        "data-setting": settingId || void 0
       },
       (0, import_react8.createElement)(
         "span",
@@ -47302,7 +47499,8 @@ function SettingRow({ label, hint = null, stack = false, asLabel = false, classN
     "div",
     {
       className: [stack ? "bt-set-row bt-bs-stack" : "bt-set-row", className].filter(Boolean).join(" "),
-      "data-tour": tour || void 0
+      "data-tour": tour || void 0,
+      "data-setting": settingId || void 0
     },
     (0, import_react8.createElement)(
       "div",
@@ -51626,7 +51824,7 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
       { key: "switch", tour: "comp-switch" },
       (0, import_react24.createElement)(
         Row4,
-        { label: t("Let Bots use the computer") },
+        { label: t("Let Bots use the computer"), settingId: "computer-enabled" },
         Switch2 === void 0 ? null : (0, import_react24.createElement)(Switch2, { label: t("Let Bots use the computer"), on: computer.enabled === true, disabled: readOnly, onChange: (on2) => run2(actions.computerSetEnabled(on2)) })
       )
     ),
@@ -59835,14 +60033,14 @@ function parseLegacyInput(input, raw) {
     case "flow": {
       if (value === "No selection") return { ok: true, value: "" };
       const nodes = Array.isArray(input.nodes) ? input.nodes : [];
-      const matches3 = nodes.filter((item) => item.label === value);
-      return matches3.length === 1 ? { ok: true, value: matches3[0].id } : { ok: false };
+      const matches2 = nodes.filter((item) => item.label === value);
+      return matches2.length === 1 ? { ok: true, value: matches2[0].id } : { ok: false };
     }
     case "map": {
       if (value === "No selection") return { ok: true, value: "" };
       const locations = Array.isArray(input.locations) ? input.locations : [];
-      const matches3 = locations.filter((item) => item.label === value);
-      return matches3.length === 1 ? { ok: true, value: matches3[0].id } : { ok: false };
+      const matches2 = locations.filter((item) => item.label === value);
+      return matches2.length === 1 ? { ok: true, value: matches2[0].id } : { ok: false };
     }
     case "math": {
       const points = Array.isArray(input.mathPoints) ? input.mathPoints : [];
@@ -59923,9 +60121,9 @@ function legacyAnswer(card, text) {
               const parts = value.split(", ");
               const mapped = [];
               for (const part of parts) {
-                const matches3 = declared.filter((option) => option.label === part);
-                if (matches3.length === 1) mapped.push(choiceValue(matches3[0]));
-                else if (matches3.length === 0 && input.allowCustom === true) mapped.push(part);
+                const matches2 = declared.filter((option) => option.label === part);
+                if (matches2.length === 1) mapped.push(choiceValue(matches2[0]));
+                else if (matches2.length === 0 && input.allowCustom === true) mapped.push(part);
                 else {
                   valid = false;
                   break;
@@ -66620,7 +66818,11 @@ function WidgetCell({ sessionId, callId, args, done, isError, roster, actions, h
       (0, import_react40.createElement)(SettledView, { title: shown.title, view: shown.view, closed, sessionId })
     );
   }
-  return (0, import_react40.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react40.createElement)(BlueprintCard, { title: shown.title, view: shown.view, sessionId }));
+  return (0, import_react40.createElement)(TranscriptView, { cellRef, title: shown.title, view: shown.view, sessionId });
+}
+function TranscriptView({ cellRef, title, view, sessionId }) {
+  if (view === null || typeof view !== "object" || Array.isArray(view)) return (0, import_react40.createElement)(CellEmpty);
+  return (0, import_react40.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react40.createElement)(BlueprintCard, { title, view, sessionId }));
 }
 function ClosedView({ title, view, closed, sessionId }) {
   return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { title, view, closed, sessionId }));
@@ -66685,7 +66887,7 @@ function AnsweredView({ node }) {
   if (view === null || typeof view !== "object" || view.view === void 0) return (0, import_react40.createElement)(CellEmpty);
   const answers = Array.isArray(payload.answers) ? payload.answers : [];
   const answer = answers.find((entry) => entry?.id === view.id) ?? answers[0] ?? null;
-  return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { id: view.id, title: view.title ?? "", view: view.view, answer }));
+  return (0, import_react40.createElement)("div", { className: "bt-q-inline" }, (0, import_react40.createElement)(SettledView, { id: view.id, title: view.title ?? "", view: view.view, answer, sessionId: data.sessionId }));
 }
 function AnsweredReply({ node }) {
   const data = node?.data ?? {};
@@ -67304,7 +67506,7 @@ function SecretStoreCard({ store, actions, run: run2, Section: Section2, readOnl
     const why = reason === "passphrase-source" ? t("The passphrase file named by DS_BOT_SECRETS_PASSPHRASE_FILE could not be read.") : reason === "wrong-passphrase" ? t("The passphrase in the environment or the passphrase file did not unlock the secrets.") : t("No passphrase was found at startup. Enter it here, or set DS_BOT_SECRETS_PASSPHRASE_FILE for unattended starts.");
     return (0, import_react41.createElement)(
       Section2,
-      { title: t("Encryption at rest"), tour: "secret-encrypt" },
+      { title: t("Encryption at rest"), tour: "secret-encrypt", settingId: "secret-encrypt" },
       (0, import_react41.createElement)(
         "div",
         { className: "bt-set-row bt-bs-stack" },
@@ -67323,7 +67525,7 @@ function SecretStoreCard({ store, actions, run: run2, Section: Section2, readOnl
     const desc2 = t("Keys are stored encrypted. They stay decrypted in memory while DS Bot runs.");
     return (0, import_react41.createElement)(
       Section2,
-      { title: t("Encryption at rest"), tour: "secret-encrypt" },
+      { title: t("Encryption at rest"), tour: "secret-encrypt", settingId: "secret-encrypt" },
       form === "decrypt" && !readOnly ? [
         (0, import_react41.createElement)("div", { key: "hint", className: "bt-set-row" }, (0, import_react41.createElement)("span", { className: "bt-set-hint" }, desc2)),
         (0, import_react41.createElement)(
@@ -67355,7 +67557,7 @@ function SecretStoreCard({ store, actions, run: run2, Section: Section2, readOnl
   const desc = t("Keys are stored in a file only this user can read, but the values are not encrypted.");
   return (0, import_react41.createElement)(
     Section2,
-    { title: t("Encryption at rest"), tour: "secret-encrypt" },
+    { title: t("Encryption at rest"), tour: "secret-encrypt", settingId: "secret-encrypt" },
     form === "encrypt" && !readOnly ? [
       (0, import_react41.createElement)("div", { key: "hint", className: "bt-set-row" }, (0, import_react41.createElement)("span", { className: "bt-set-hint" }, desc)),
       (0, import_react41.createElement)(
@@ -67410,7 +67612,7 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run: run2, Section: Se
   };
   return (0, import_react41.createElement)(
     Section2,
-    { title: t("Shell & external providers"), tour: "secret-providers" },
+    { title: t("Shell & external providers"), tour: "secret-providers", settingId: "secret-providers" },
     (0, import_react41.createElement)(
       "div",
       { className: "bt-set-row" },
@@ -72569,14 +72771,14 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
   return (0, import_react51.createElement)(
     Section2,
     { title: t("Theme") },
-    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Color mode") }, (0, import_react51.createElement)(Choice3, { label: t("Color mode"), value: appearance.mode ?? "system", options: MODES3, disabled: readOnly, pick: (id) => {
+    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Color mode"), settingId: "color-mode" }, (0, import_react51.createElement)(Choice3, { label: t("Color mode"), value: appearance.mode ?? "system", options: MODES3, disabled: readOnly, pick: (id) => {
       triggerColorMorph();
       return run2(actions.setPrefs({ appearance: { mode: id } }));
     } })) : null,
     ownWindow ? null : dshRows.filter((row) => dshRowId(row) === "appearance"),
     (0, import_react51.createElement)(
       "div",
-      { className: "bt-look-themes", "data-tour": "theme-grid" },
+      { className: "bt-look-themes", "data-tour": "theme-grid", "data-setting": "theme-picker" },
       Object.entries(themes).map(([id, theme]) => (0, import_react51.createElement)(
         ThemeCard,
         { key: id, id, theme, current: current2, dark, pick: pick2, disabled: readOnly },
@@ -72600,7 +72802,7 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
     ),
     (0, import_react51.createElement)(
       Row4,
-      { label: t("Accent"), tour: "accent" },
+      { label: t("Accent"), tour: "accent", settingId: "accent" },
       (0, import_react51.createElement)(
         "div",
         { className: "bt-swatches" },
@@ -72637,7 +72839,7 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
     )
   );
 }
-function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, readOnly = false }) {
+function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, readOnly = false, openMore = 0 }) {
   const dark = useDarkMode();
   const themes = themesOf(prefs);
   const current2 = themes[prefs.theme] ? prefs.theme : "deepseek";
@@ -72646,7 +72848,10 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
   (0, import_react51.useEffect)(() => {
     setMode(dark ? "dark" : "light");
   }, [dark]);
-  const [more, setMore] = (0, import_react51.useState)(false);
+  const [more, setMore] = (0, import_react51.useState)(() => Boolean(openMore));
+  (0, import_react51.useEffect)(() => {
+    if (openMore) setMore(true);
+  }, [openMore]);
   const target = (0, import_react51.useRef)(null);
   const live2 = (0, import_react51.useRef)(current2);
   live2.current = current2;
@@ -72680,7 +72885,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
   const field = (key, label, value, change, extra) => {
     const ratio = READ_ON[key] === void 0 ? void 0 : contrast(colors[key], colors[READ_ON[key]]);
     const hint = ratio !== void 0 && ratio < READABLE ? t("Hard to read · {ratio}:1", { ratio: ratio.toFixed(1) }) : void 0;
-    return (0, import_react51.createElement)(Row4, { key: `${mode}-${key}`, label: t(label) }, (0, import_react51.createElement)(ColorInput, { label: t(label), value, disabled: readOnly, scope: target.current?.id === current2 ? target.current.from : current2, save: (color) => save((colors2) => change(colors2, color), extra), hint }));
+    return (0, import_react51.createElement)(Row4, { key: `${mode}-${key}`, label: t(label), settingId: `color-${key}` }, (0, import_react51.createElement)(ColorInput, { label: t(label), value, disabled: readOnly, scope: target.current?.id === current2 ? target.current.from : current2, save: (color) => save((colors2) => change(colors2, color), extra), hint }));
   };
   return (0, import_react51.createElement)(
     Section2,
@@ -72704,7 +72909,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     ),
     (0, import_react51.createElement)(
       Row4,
-      { key: `${mode}-derive`, label: t("Derive from 2 colors") },
+      { key: `${mode}-derive`, label: t("Derive from 2 colors"), settingId: "colors-derive" },
       (0, import_react51.createElement)(DeriveColors, {
         colors,
         teamAccent: accentIn(theme, mode, prefs.accent),
@@ -72982,10 +73187,10 @@ function TextSection({ prefs, actions, run: run2, Section: Section2, Row: Row4, 
   return (0, import_react51.createElement)(
     Section2,
     { title: t("Text") },
-    (0, import_react51.createElement)(Row4, { label: t("Interface font") }, (0, import_react51.createElement)(FontField, { label: t("Interface font"), kind: "ui", value: appearance.uiFont, disabled: readOnly, save: (uiFont) => set({ uiFont }), fonts, load })),
-    (0, import_react51.createElement)(Row4, { label: t("Code font") }, (0, import_react51.createElement)(FontField, { label: t("Code font"), kind: "code", value: appearance.codeFont, disabled: readOnly, save: (codeFont) => set({ codeFont }), fonts, load })),
-    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Font size") }, (0, import_react51.createElement)(Slider2, { label: t("Font size"), value: appearance.fontSize ?? FONT_SIZE.initial, min: FONT_SIZE.min, max: FONT_SIZE.max, step: 1, disabled: readOnly, save: (fontSize) => set({ fontSize }) })) : null,
-    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Line height") }, (0, import_react51.createElement)(Slider2, { label: t("Line height"), value: appearance.lineHeight ?? LINE_HEIGHT.initial, min: LINE_HEIGHT.min, max: LINE_HEIGHT.max, step: 0.05, format: (value) => value.toFixed(2), disabled: readOnly, save: (lineHeight) => set({ lineHeight }) })) : null,
+    (0, import_react51.createElement)(Row4, { label: t("Interface font"), settingId: "ui-font" }, (0, import_react51.createElement)(FontField, { label: t("Interface font"), kind: "ui", value: appearance.uiFont, disabled: readOnly, save: (uiFont) => set({ uiFont }), fonts, load })),
+    (0, import_react51.createElement)(Row4, { label: t("Code font"), settingId: "code-font" }, (0, import_react51.createElement)(FontField, { label: t("Code font"), kind: "code", value: appearance.codeFont, disabled: readOnly, save: (codeFont) => set({ codeFont }), fonts, load })),
+    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Font size"), settingId: "font-size" }, (0, import_react51.createElement)(Slider2, { label: t("Font size"), value: appearance.fontSize ?? FONT_SIZE.initial, min: FONT_SIZE.min, max: FONT_SIZE.max, step: 1, disabled: readOnly, save: (fontSize) => set({ fontSize }) })) : null,
+    ownWindow ? (0, import_react51.createElement)(Row4, { label: t("Line height"), settingId: "line-height" }, (0, import_react51.createElement)(Slider2, { label: t("Line height"), value: appearance.lineHeight ?? LINE_HEIGHT.initial, min: LINE_HEIGHT.min, max: LINE_HEIGHT.max, step: 0.05, format: (value) => value.toFixed(2), disabled: readOnly, save: (lineHeight) => set({ lineHeight }) })) : null,
     ownWindow ? null : dshRows.filter((row) => dshRowId(row) !== "appearance")
   );
 }
@@ -73082,7 +73287,7 @@ function StylesheetField({ value, save, disabled = false }) {
   const size = utf8Length(text);
   return (0, import_react51.createElement)(
     "div",
-    { className: "bt-set-row bt-look-css-row" },
+    { className: "bt-set-row bt-look-css-row", "data-setting": "custom-css" },
     (0, import_react51.createElement)(
       "div",
       { className: "bt-set-copy" },
@@ -73101,7 +73306,7 @@ function StylesheetField({ value, save, disabled = false }) {
     )
   );
 }
-function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, Switch: Switch2, ownWindow, dshRows = [] }) {
+function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, Switch: Switch2, ownWindow, dshRows = [], openMoreColors = 0 }) {
   const readOnly = Boolean(roster?.readOnly);
   const prefs = roster.prefs ?? {};
   const appearance = readAppearance(prefs.appearance);
@@ -73126,20 +73331,20 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     ) : null,
     (0, import_react51.createElement)(LookPreview, { key: "preview", roster, prefs, background: safe2 ? void 0 : appearance.background }),
     (0, import_react51.createElement)(ThemeSection, { key: "theme", prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, ownWindow, dshRows, readOnly }),
-    (0, import_react51.createElement)(ColorsSection, { key: "colors", prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, readOnly }),
+    (0, import_react51.createElement)(ColorsSection, { key: "colors", prefs, actions, run: run2, Section: Section2, Row: Row4, Choice: Choice3, readOnly, openMore: openMoreColors }),
     (0, import_react51.createElement)(TextSection, { key: "text", prefs, actions, run: run2, Section: Section2, Row: Row4, ownWindow, dshRows, readOnly }),
     (0, import_react51.createElement)(
       Section2,
       { key: "density" },
-      (0, import_react51.createElement)(Row4, { label: t("Density") }, (0, import_react51.createElement)(Choice3, { label: t("Density"), value: appearance.density ?? "standard", disabled: readOnly, options: DENSITIES.map((id) => [id, DENSITY_LABELS[id]]), pick: (density) => set({ density }) }))
+      (0, import_react51.createElement)(Row4, { label: t("Density"), settingId: "density" }, (0, import_react51.createElement)(Choice3, { label: t("Density"), value: appearance.density ?? "standard", disabled: readOnly, options: DENSITIES.map((id) => [id, DENSITY_LABELS[id]]), pick: (density) => set({ density }) }))
     ),
     (0, import_react51.createElement)(
       Section2,
-      { key: "background", title: t("Window background") },
+      { key: "background", title: t("Window background"), settingId: "window-background" },
       (0, import_react51.createElement)(BackgroundEditor, { value: appearance.background, disabled: readOnly, save: (background) => set({ background }), actions, run: run2, Row: Row4, Choice: Choice3 }),
       ownWindow ? (0, import_react51.createElement)(
         Row4,
-        { label: t("Window material") },
+        { label: t("Window material"), settingId: "window-material" },
         (0, import_react51.createElement)(Switch2, {
           label: t("Window material"),
           on: appearance.background === void 0 && appearance.material !== false,
@@ -73151,22 +73356,22 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     (0, import_react51.createElement)(
       Section2,
       { key: "messages", title: t("Messages"), tour: "layout" },
-      (0, import_react51.createElement)(Row4, { label: t("Message layout") }, (0, import_react51.createElement)(Choice3, { label: t("Message layout"), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: (id) => run2(actions.setPrefs({ layout: id })) })),
-      layoutOf(prefs) === "flat" ? (0, import_react51.createElement)(Row4, { label: t("Text width") }, (0, import_react51.createElement)(Slider2, { label: t("Text width"), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (flatWidth) => run2(actions.setPrefs({ flatWidth })) })) : null,
-      (0, import_react51.createElement)(Row4, { label: t("Bubble width") }, (0, import_react51.createElement)(Slider2, { label: t("Bubble width"), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (width) => run2(actions.setPrefs({ width })) })),
-      (0, import_react51.createElement)(Row4, { label: t("Show thinking") }, (0, import_react51.createElement)(Switch2, { label: t("Show thinking"), on: thinkingShown(prefs), disabled: readOnly, onChange: (thinking) => run2(actions.setPrefs({ thinking })) }))
+      (0, import_react51.createElement)(Row4, { label: t("Message layout"), settingId: "message-layout" }, (0, import_react51.createElement)(Choice3, { label: t("Message layout"), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: (id) => run2(actions.setPrefs({ layout: id })) })),
+      layoutOf(prefs) === "flat" ? (0, import_react51.createElement)(Row4, { label: t("Text width"), settingId: "text-width" }, (0, import_react51.createElement)(Slider2, { label: t("Text width"), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (flatWidth) => run2(actions.setPrefs({ flatWidth })) })) : null,
+      (0, import_react51.createElement)(Row4, { label: t("Bubble width"), settingId: "bubble-width" }, (0, import_react51.createElement)(Slider2, { label: t("Bubble width"), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (width) => run2(actions.setPrefs({ width })) })),
+      (0, import_react51.createElement)(Row4, { label: t("Show thinking"), settingId: "show-thinking" }, (0, import_react51.createElement)(Switch2, { label: t("Show thinking"), on: thinkingShown(prefs), disabled: readOnly, onChange: (thinking) => run2(actions.setPrefs({ thinking })) }))
     ),
     (0, import_react51.createElement)(
       Section2,
-      { key: "motion", title: t("Motion"), tour: "motion" },
-      (0, import_react51.createElement)(Row4, { label: t("Interface motion") }, (0, import_react51.createElement)(Choice3, { label: t("Interface motion"), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: (id) => run2(actions.setPrefs({ effects: id })) })),
-      (0, import_react51.createElement)(Row4, { label: t("Bot animation") }, (0, import_react51.createElement)(Choice3, { label: t("Bot animation"), value: motion, disabled: readOnly, options: MOTIONS, className: "bt-motion-seg", pick: (id) => run2(actions.setPrefs({ motion: id })) }))
+      { key: "motion", title: t("Motion"), tour: "motion", settingId: "motion-section" },
+      (0, import_react51.createElement)(Row4, { label: t("Interface motion"), settingId: "interface-motion" }, (0, import_react51.createElement)(Choice3, { label: t("Interface motion"), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: (id) => run2(actions.setPrefs({ effects: id })) })),
+      (0, import_react51.createElement)(Row4, { label: t("Bot animation"), settingId: "bot-animation" }, (0, import_react51.createElement)(Choice3, { label: t("Bot animation"), value: motion, disabled: readOnly, options: MOTIONS, className: "bt-motion-seg", pick: (id) => run2(actions.setPrefs({ motion: id })) }))
     ),
     (0, import_react51.createElement)(
       Section2,
       { key: "advanced", title: t("Advanced") },
       (0, import_react51.createElement)(StylesheetField, { value: appearance.css, disabled: readOnly, save: (css) => set({ css }) }),
-      (0, import_react51.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay.") }, (0, import_react51.createElement)(RestoreButton, { disabled: readOnly, restore: () => {
+      (0, import_react51.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay."), settingId: "restore-appearance" }, (0, import_react51.createElement)(RestoreButton, { disabled: readOnly, restore: () => {
         triggerColorMorph();
         return run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE));
       } }))
@@ -78045,6 +78250,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
   const labels2 = mdLabels();
   const linked = (0, import_react63.useMemo)(() => normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)), [shown, roster.bots, selfId, mentionTime, shownMentionRefs]);
   const openFile = (0, import_react63.useMemo)(() => typeof actions?.openFile === "function" ? (target) => actions.openFile(typeof target === "string" ? { path: target, sessionId, ...selfId ? { botId: selfId } : {} } : { ...target, sessionId: target?.sessionId ?? sessionId, ...selfId && !target?.botId ? { botId: selfId } : {} }) : void 0, [actions, sessionId, selfId]);
+  const openPreviewUrl = (0, import_react63.useMemo)(() => typeof actions?.browserOpenUrl === "function" && selfId ? (url) => actions.browserOpenUrl(selfId, url) : void 0, [actions, selfId]);
   const revealFolder = (0, import_react63.useMemo)(() => typeof actions?.revealFolder === "function" ? (target) => actions.revealFolder(typeof target === "string" ? { path: target, sessionId } : { ...target, sessionId: target?.sessionId ?? sessionId }) : void 0, [actions, sessionId]);
   const mediaSessionId = imageSessionId ?? sessionId;
   const body = (0, import_react63.useMemo)(
@@ -78057,9 +78263,10 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
       ...mediaSessionId ? { sessionId: mediaSessionId } : {},
       ...selfId ? { botId: selfId } : {},
       ...openFile ? { onOpenFile: openFile } : {},
-      ...revealFolder ? { onRevealFolder: revealFolder } : {}
+      ...revealFolder ? { onRevealFolder: revealFolder } : {},
+      ...openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}
     }),
-    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder]
+    [linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl]
   );
   const row = (0, import_react63.useRef)(null);
   const [toolsOpen, setToolsOpen] = (0, import_react63.useState)(false);
@@ -79111,7 +79318,6 @@ var MemoBubbles = memo(Bubbles, void 0, "Bubbles");
 var MemoRelayEvent = memo(RelayEvent, void 0, "RelayEvent");
 var fallbackBotCache = /* @__PURE__ */ new WeakMap();
 var wholeLoaderCache = /* @__PURE__ */ new WeakMap();
-var viewArgsCache = /* @__PURE__ */ new WeakMap();
 function stableFallbackBot(row, id, name, color) {
   let cached = fallbackBotCache.get(row);
   if (!cached || cached.id !== id || cached.name !== name || cached.color !== color) {
@@ -79137,18 +79343,6 @@ function stableWhole(row, actions) {
       }
     };
     wholeLoaderCache.set(row, cached);
-  }
-  return cached.value;
-}
-function stableViewArgs(row) {
-  let cached = viewArgsCache.get(row);
-  if (!cached || cached.title !== row.title || cached.view !== row.view) {
-    cached = {
-      title: row.title,
-      view: row.view,
-      value: { text: (name) => name === "title" ? row.title : void 0, value: (name) => name === "view" ? row.view : void 0 }
-    };
-    viewArgsCache.set(row, cached);
   }
   return cached.value;
 }
@@ -79191,10 +79385,10 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return cardBoundary("answer", (0, import_react63.createElement)(AnsweredReply, { key, node: { data: row } }));
     // A question or view card closed without an answer on it.
     case "closed":
-      return cardBoundary("closed", row.view === void 0 ? (0, import_react63.createElement)("div", { key, className: "bt-q-inline" }, (0, import_react63.createElement)(SettledQuestion, { question: row.question, closed: row.closed })) : (0, import_react63.createElement)(ClosedView, { key, title: row.title, view: row.view, closed: row.closed }));
+      return cardBoundary("closed", row.view === void 0 ? (0, import_react63.createElement)("div", { key, className: "bt-q-inline" }, (0, import_react63.createElement)(SettledQuestion, { question: row.question, closed: row.closed })) : (0, import_react63.createElement)(ClosedView, { key, title: row.title, view: row.view, closed: row.closed, sessionId: row.sessionId ?? sessionId }));
     // A display-only view replays from the blueprint the host kept on the call.
     case "view":
-      return cardBoundary("view", (0, import_react63.createElement)(WidgetCell, { key, sessionId, callId: row.callId, args: stableViewArgs(row), done: true, isError: false, roster, actions }));
+      return cardBoundary("view", (0, import_react63.createElement)(TranscriptView, { key, title: row.title, view: row.view, sessionId: row.sessionId ?? sessionId }));
     case "bot": {
       const partSessionId = row.sessionId ?? sessionId;
       const reactionId = hasUi ? botReactionIdentity({
@@ -83510,7 +83704,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
       ),
       (0, import_react70.createElement)(
         Row4,
-        { label: t("Diagnostics"), hint: t("Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.") },
+        { label: t("Diagnostics"), settingId: "feedback-diagnostics", hint: t("Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.") },
         (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setPreview(!preview), "aria-expanded": preview }, preview ? t("Hide") : t("Show")),
         (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: copyReport }, t("Copy"))
       ),
@@ -83544,7 +83738,7 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
       )),
       (0, import_react70.createElement)(
         Row4,
-        { label: t("Error log"), hint: t("Kept on this computer across restarts, up to about 1 MB.") },
+        { label: t("Error log"), settingId: "feedback-error-log", hint: t("Kept on this computer across restarts, up to about 1 MB.") },
         (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: downloadLog }, t("Download")),
         (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: clearLog, disabled: !report || total === 0 }, t("Clear"))
       )
@@ -83726,12 +83920,11 @@ function resolveStep(dialogEl, step) {
   const fallback = findTourTarget(dialogEl, step.fallback.target);
   return fallback ? { step: step.fallback, targetEl: fallback } : { step, targetEl: null };
 }
-function measureSpotlight(dialogEl, targetKey) {
-  const el = findTourTarget(dialogEl, targetKey);
-  if (!el || typeof dialogEl.getBoundingClientRect !== "function") return null;
+function measureSpotlightElement(dialogEl, el) {
+  if (!el || !dialogEl || typeof dialogEl.getBoundingClientRect !== "function" || typeof el.getBoundingClientRect !== "function") return null;
   const dialogRect = dialogEl.getBoundingClientRect();
   const rect = el.getBoundingClientRect();
-  if (dialogRect.width <= 0 || dialogRect.height <= 0) return null;
+  if (dialogRect.width <= 0 || dialogRect.height <= 0 || rect.width <= 0 || rect.height <= 0) return null;
   let left = rect.left - dialogRect.left - PAD;
   let top = rect.top - dialogRect.top - PAD;
   let right = rect.right - dialogRect.left + PAD;
@@ -83764,6 +83957,9 @@ function measureSpotlight(dialogEl, targetKey) {
     dialogW: Math.round(dialogRect.width),
     dialogH: Math.round(dialogRect.height)
   };
+}
+function measureSpotlight(dialogEl, targetKey) {
+  return measureSpotlightElement(dialogEl, findTourTarget(dialogEl, targetKey));
 }
 function placeCard(spot, cardW, cardH) {
   if (!spot) return null;
@@ -86037,16 +86233,16 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
     repo ? (0, import_react74.createElement)("p", { key: "ask", className: "bt-about-ask" }, t("If DS Bot helps you, a star on GitHub helps more people find it.")) : null,
     (0, import_react74.createElement)(
       Section2,
-      { key: "updates", title: t("Updates") },
+      { key: "updates", title: t("Updates"), settingId: "about-updates" },
       (0, import_react74.createElement)(Row4, { label: "DS Bot", hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? (0, import_react74.createElement)("a", linkProps(update.notesUrl), t("What's new")) : null),
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react74.createElement)(
         Row4,
-        { label: t("Automatic updates") },
+        { label: t("Automatic updates"), settingId: "auto-update" },
         (0, import_react74.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
       ) : null,
       ownRow !== null && typeof update.ownApp?.channel === "string" && typeof actions.setOwnAppUpdateChannel === "function" ? (0, import_react74.createElement)(
         Row4,
-        { label: t("Update channel") },
+        { label: t("Update channel"), settingId: "update-channel" },
         (0, import_react74.createElement)(SelectMenu, {
           "aria-label": t("Update channel"),
           value: update.ownApp.channel === "alpha" ? "alpha" : "stable",
@@ -86065,9 +86261,9 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
     (0, import_react74.createElement)(
       Section2,
       { key: "links", title: t("Links") },
-      onStartTour ? (0, import_react74.createElement)(Row4, { label: t("Settings guide") }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", onClick: onStartTour }, (0, import_react74.createElement)(CompassIcon), t("Start"))) : null,
+      onStartTour ? (0, import_react74.createElement)(Row4, { label: t("Settings guide"), settingId: "settings-guide" }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", onClick: onStartTour }, (0, import_react74.createElement)(CompassIcon), t("Start"))) : null,
       repo ? (0, import_react74.createElement)(Row4, { label: t("Source code"), hint: repo.replace(/^https:\/\//, "") }, (0, import_react74.createElement)("a", linkProps(repo), (0, import_react74.createElement)(GitHubMark), t("Open"))) : null,
-      typeof actions.openReleaseNotes === "function" ? (0, import_react74.createElement)(Row4, { label: t("Release notes") }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t("Open"))) : update.notesUrl ? (0, import_react74.createElement)(Row4, { label: t("Release notes") }, (0, import_react74.createElement)("a", linkProps(update.notesUrl), t("Open"))) : null,
+      typeof actions.openReleaseNotes === "function" ? (0, import_react74.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t("Open"))) : update.notesUrl ? (0, import_react74.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react74.createElement)("a", linkProps(update.notesUrl), t("Open"))) : null,
       inlineFeedback ? null : (0, import_react74.createElement)(Row4, { label: t("Report a problem") }, (0, import_react74.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("feedback") }, t("Open")))
     )
   ];
@@ -86285,6 +86481,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
         {
           label: t("Enable local API server"),
           tour: "api-switch",
+          settingId: "api-enable",
           hint: statusHint(api),
           className: api.status === "error" ? "bt-phone-warn" : ""
         },
@@ -86297,7 +86494,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
       ),
       (0, import_react75.createElement)(
         Row4,
-        { label: t("OpenAI compatibility"), hint: t("Expose /compat/openai/v1/* endpoints for existing OpenAI clients.") },
+        { label: t("OpenAI compatibility"), settingId: "api-openai-compat", hint: t("Expose /compat/openai/v1/* endpoints for existing OpenAI clients.") },
         (0, import_react75.createElement)(Switch, {
           on: api.openaiCompat !== false,
           label: t("OpenAI compatibility"),
@@ -86392,6 +86589,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
       {
         title: t("Access tokens"),
         tour: "api-add",
+        settingId: "api-tokens",
         action: !creating && !readOnly ? (0, import_react75.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setCreating(true) }, t("New token")) : null
       },
       creating ? (0, import_react75.createElement)(
@@ -86573,6 +86771,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
       Section2,
       {
         title: t("Recent API activity"),
+        settingId: "api-audit",
         action: (0, import_react75.createElement)(
           "div",
           { className: "bt-api-audit-actions" },
@@ -87982,7 +88181,8 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
         Row4,
         {
           label: t("Browser plugin"),
-          hint: activeBrowserLabel
+          hint: activeBrowserLabel,
+          settingId: "browser-plugin"
         },
         (0, import_react78.createElement)("button", {
           type: "button",
@@ -87993,7 +88193,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
     ),
     imports ? (0, import_react78.createElement)(
       Section2,
-      { title: t("Import cookies") },
+      { title: t("Import cookies"), settingId: "browser-cookies" },
       (0, import_react78.createElement)(
         "div",
         { className: "bt-browser-import-targets" },
@@ -88151,7 +88351,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
     ) : null,
     (0, import_react78.createElement)(
       Section2,
-      { title: t("Allowed actions"), action: addBtn },
+      { title: t("Allowed actions"), action: addBtn, settingId: "browser-grants" },
       grants.length === 0 ? (0, import_react78.createElement)("div", { className: "bt-set-row" }, (0, import_react78.createElement)("span", { className: "bt-set-hint" }, t("Nothing allowed yet."))) : grants.map(({ bot, grant, index, expired: expired2 }) => (0, import_react78.createElement)(
         "div",
         {
@@ -88406,7 +88606,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
     { className: "bt-cloud-account" },
     (0, import_react79.createElement)(
       Section2,
-      { title: t("DS Bot") },
+      { title: t("DS Bot"), settingId: "cloud-sign-in" },
       signedIn ? (0, import_react79.createElement)(
         "div",
         { className: "bt-set-row bt-cloud-profile" },
@@ -91380,9 +91580,9 @@ function TargetMenu({ value, roster, rooms = false, label, onPick, disabled = fa
     if (isOpen && searchable) search.current?.focus({ preventScroll: true });
   }, [isOpen, searchable]);
   const needle = query.trim().toLowerCase();
-  const matches3 = (entry) => entry.name.toLowerCase().includes(needle);
-  const visibleBots = needle === "" ? roster.bots : roster.bots.filter(matches3);
-  const visibleRooms = needle === "" ? groupChats : groupChats.filter(matches3);
+  const matches2 = (entry) => entry.name.toLowerCase().includes(needle);
+  const visibleBots = needle === "" ? roster.bots : roster.bots.filter(matches2);
+  const visibleRooms = needle === "" ? groupChats : groupChats.filter(matches2);
   const canUnbind = rooms && needle === "";
   const toggle = () => {
     if (isOpen) {
@@ -93196,7 +93396,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       { title: t("Connection") },
       (0, import_react88.createElement)(
         Row4,
-        { label: t("Phone access"), hint: statusText3(phone, mode), className: phone.error || phone.status === "offline" ? "bt-phone-warn" : "" },
+        { label: t("Phone access"), settingId: "phone-access", hint: statusText3(phone, mode), className: phone.error || phone.status === "offline" ? "bt-phone-warn" : "" },
         (0, import_react88.createElement)(Switch, {
           on: phone.on,
           label: t("Phone access"),
@@ -93213,7 +93413,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       ),
       (0, import_react88.createElement)(
         Row4,
-        { label: t("Connection mode"), stack: true, tour: "phone-server" },
+        { label: t("Connection mode"), stack: true, tour: "phone-server", settingId: "phone-mode" },
         (0, import_react88.createElement)(
           Segmented,
           { label: t("Connection mode"), value: mode },
@@ -93617,7 +93817,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     error ? (0, import_react88.createElement)("div", { className: "bt-connector-error bt-phone-error", role: "alert" }, hostText(error)) : null,
     (0, import_react88.createElement)(
       Section2,
-      { title: t("Pair a phone"), tour: "phone-pair" },
+      { title: t("Pair a phone"), tour: "phone-pair", settingId: "phone-pair" },
       phone.pairing ? (0, import_react88.createElement)(
         "div",
         { className: "bt-phone-pair" },
@@ -93664,7 +93864,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         (0, import_react88.createElement)("a", { className: "bt-soft bt-soft-sm", href: APP_DOWNLOAD, target: "_blank", rel: "noopener noreferrer" }, t("Download"))
       )
     ),
-    (0, import_react88.createElement)(Section2, { title: t("Paired devices") }, phone.phones.length === 0 ? (0, import_react88.createElement)("div", { className: "bt-set-row" }, (0, import_react88.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => (0, import_react88.createElement)(Row4, {
+    (0, import_react88.createElement)(Section2, { title: t("Paired devices"), settingId: "phone-devices" }, phone.phones.length === 0 ? (0, import_react88.createElement)("div", { className: "bt-set-row" }, (0, import_react88.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => (0, import_react88.createElement)(Row4, {
       key: entry.id,
       label: entry.kind === "browser" ? t("Web browser") : entry.name || t("Phone"),
       hint: entry.connected ? t("Connected") : t("Paired on {date}", { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) })
@@ -95183,7 +95383,8 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
       { key: "dsbot", title: t("DS Bot data") },
       (0, import_react92.createElement)(Row4, {
         label: t("Anonymous usage statistics"),
-        hint: t("Daily active count, versions, OS, built-in features, and rough token totals.")
+        hint: t("Daily active count, versions, OS, built-in features, and rough token totals."),
+        settingId: "privacy-usage"
       }, (0, import_react92.createElement)(Switch, {
         label: t("Anonymous usage statistics"),
         on: !disabled && state?.usage === true && state?.noticeAccepted === true,
@@ -95192,7 +95393,8 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
       })),
       (0, import_react92.createElement)(Row4, {
         label: t("Anonymous error reports"),
-        hint: t("Error codes and DS Bot source frames only. No messages, file paths, or chats.")
+        hint: t("Error codes and DS Bot source frames only. No messages, file paths, or chats."),
+        settingId: "privacy-errors"
       }, (0, import_react92.createElement)(Switch, {
         label: t("Anonymous error reports"),
         on: !disabled && state?.errors === true && state?.noticeAccepted === true,
@@ -95228,7 +95430,8 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
         Row4,
         {
           label: t("Upload Session Log to DeepSeek API"),
-          hint: t("Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.")
+          hint: t("Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded."),
+          settingId: "privacy-session-log"
         },
         state?.dshSessionLogOverridden === true ? (0, import_react92.createElement)("button", {
           type: "button",
@@ -95245,7 +95448,8 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
       ),
       (0, import_react92.createElement)(Row4, {
         label: t("Send feedback sessions to DeepSeek"),
-        hint: t("Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.")
+        hint: t("Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully."),
+        settingId: "privacy-feedback-sessions"
       }, (0, import_react92.createElement)(Switch, {
         label: t("Send feedback sessions to DeepSeek"),
         on: state?.dshFeedbackTelemetry === true,
@@ -100556,7 +100760,7 @@ function ServicesForm({
       ),
       (0, import_react99.createElement)(
         Row4,
-        { label: t("DeepSeek Web Search") },
+        { label: t("DeepSeek Web Search"), settingId: "svc-web-search" },
         onOpenWebSearch ? (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onOpenWebSearch }, t("Configure")) : pluginsAvailable ? (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onOpenPlugins }, t("Open Plugins")) : null
       ),
       saved || busy ? (0, import_react99.createElement)(
@@ -100570,7 +100774,7 @@ function ServicesForm({
       { key: "caps" },
       (0, import_react99.createElement)(
         Row4,
-        { label: t("Image and document reading"), tour: "svc-ocr" },
+        { label: t("Image and document reading"), tour: "svc-ocr", settingId: "svc-ocr" },
         (0, import_react99.createElement)(
           "div",
           { className: "bt-svc-actions" },
@@ -100585,7 +100789,7 @@ function ServicesForm({
       ),
       (0, import_react99.createElement)(
         Row4,
-        { label: t("Read replies aloud"), tour: "svc-tts" },
+        { label: t("Read replies aloud"), tour: "svc-tts", settingId: "svc-tts" },
         (0, import_react99.createElement)(
           "div",
           { className: "bt-svc-actions" },
@@ -100602,7 +100806,7 @@ function ServicesForm({
       ),
       prefs.tts === "deepseek" ? (0, import_react99.createElement)(
         Row4,
-        { label: t("Voice") },
+        { label: t("Voice"), settingId: "svc-voice" },
         (0, import_react99.createElement)(Choice2, {
           label: t("Voice"),
           value: prefs.voice,
@@ -100614,7 +100818,7 @@ function ServicesForm({
       ) : null,
       (0, import_react99.createElement)(
         Row4,
-        { label: t("Speech recognition"), hint: asrHint },
+        { label: t("Speech recognition"), hint: asrHint, settingId: "svc-asr" },
         (0, import_react99.createElement)(
           "div",
           { className: "bt-svc-actions" },
@@ -101157,52 +101361,165 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
 var import_react101 = require("react");
 init_i18n();
 var SEARCH_ENTRIES = [
-  { id: "overview", label: "Overview", group: "Overview", page: "overview", icon: "overview", keywords: "home status summary 概览 首页 状态" },
-  { id: "account", label: "Account", group: "Account", page: "account", icon: "account", keywords: "account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值" },
-  { id: "general", label: "General", group: "General", page: "general", icon: "general", keywords: "basics language workspace 语言 工作区" },
-  { id: "default-model", label: "Default model", group: "General", page: "general", icon: "general", keywords: "new bots model 默认模型" },
-  { id: "default-agent-preset", label: "Agent preset", group: "General", page: "general", icon: "general", keywords: "new bots team default preset 新建 默认预设" },
-  { id: "enter-send", label: "Enter sends message", group: "General", page: "general", icon: "general", keywords: "input keyboard enter 回车 发送" },
-  { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", keywords: "team workspace data location folder path 目录 位置 文件夹 总工作区 数据位置" },
-  { id: "network", label: "Proxy", group: "General", page: "general", icon: "general", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun 代理 网络 系统代理 直连 自定义" },
-  { id: "memory", label: "Memory", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "bring up related memory group bot team memory size recall limits 记忆 上限 召回 自动召回" },
-  { id: "memory-review", label: "Automatic memory review", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider 自动审查 记忆 模型" },
-  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", page: "general", icon: "general", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
-  { id: "background", label: "Background work", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "background commands after seconds timeout 后台 命令 超时 秒" },
-  { id: "notifications", label: "Notifications", group: "General", page: "general", icon: "general", expandAdvanced: true, keywords: "notify alert desktop badge mute system notifications 通知 提醒 桌面通知 角标 静音" },
-  { id: "permission", label: "Default permissions", group: "General", page: "general", icon: "general", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批" },
-  { id: "mode", label: "Classic Agent mode", group: "General", page: "general", icon: "general", requiresSurface: true, keywords: "bot mode agent mode surface 经典模式 切换" },
-  { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 浏览器 经典模式 收件箱 切换" },
-  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 窗口材质 圆角 密度 样式表" },
-  { id: "layout", label: "Message layout", group: "Appearance", page: "appearance", icon: "appearance", keywords: "bubble flat text bubble width text width show thinking 气泡 平铺 宽度 气泡宽度 正文宽度 显示思考过程 思考" },
-  { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", keywords: "interface motion bot animation quiet normal lively full reduced 界面动效 动画 安静 正常 活泼" },
-  { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", keywords: "api key openai anthropic gemini deepseek endpoint custom context window max output reasoning retry advanced settings 模型 服务商 密钥 接口 自定义 上下文 推理 重试 高级设置" },
-  { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", keywords: "cli claude codex antigravity acp 本地 代理" },
-  { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", keywords: "batch switch models 批量 切换 模型" },
-  { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", keywords: "ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档" },
-  { id: "bots", label: "Bots", group: "Team", page: "bots", icon: "bots", keywords: "main bot create private 主bot 新建 隐私" },
-  { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", keywords: "room members admin 群聊 群组 成员" },
-  { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", keywords: "cron timer automation 定时任务 周期" },
-  { id: "connectors", label: "Connectors", group: "Connect", page: "connectors", icon: "connectors", keywords: "github mail email notion figma linear slack 连接器 邮箱 应用" },
-  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 聊天软件" },
-  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", keywords: "mobile app qr relay android ios remote 手机 二维码 远控 配对" },
-  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", keywords: "token port client external agent mcp api 端口 令牌" },
-  { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能" },
-  { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
-  { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
-  { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", keywords: "shared mcp skill pack 能力 技能 包" },
-  { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", keywords: "encrypt passphrase password keys 密钥 加密 口令" },
-  { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", keywords: "plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
-  { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", keywords: "tokens cost stats chart 用量 统计 消耗" },
-  { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
-  { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
-  { id: "feedback", label: "Feedback", group: "About DS Bot", page: "feedback", icon: "feedback", keywords: "bug error log diagnostics issue 反馈 报错 日志 诊断" }
+  // Overview & Account
+  { id: "overview", label: "Overview", group: "Overview", page: "overview", icon: "overview", isPage: true, keywords: "home status summary 概览 首页 状态 总览" },
+  { id: "account", label: "Account", group: "Account", page: "account", icon: "account", isPage: true, keywords: "account profile login sign in sign out sync billing balance top up api keys deepseek 账户 账号 登录 退出 个人资料 余额 账单 充值" },
+  { id: "cloud-sign-in", label: "Sign in", group: "Account", page: "account", icon: "account", settingId: "cloud-sign-in", keywords: "login sign in sign out account sync cloud profile 登录 退出登录 账号同步 个人账号" },
+  // General
+  { id: "general", label: "General", group: "General", page: "general", icon: "general", isPage: true, keywords: "basics language workspace 通用 基础 语言 工作区" },
+  { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
+  { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
+  { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
+  { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
+  { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
+  { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
+  { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
+  { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
+  { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
+  { id: "data-location", label: "Data location", group: "General", section: "Locations", page: "general", icon: "general", settingId: "data-location", keywords: "data folder move storage directory path 数据位置 数据目录 存储路径 迁移" },
+  { id: "network", label: "Proxy", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "network proxy http https socks socks5 pac system direct custom clash tun vpn 代理 网络代理 网络 系统代理 直连 自定义 科学上网" },
+  { id: "network-proxy-address", label: "Proxy address", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy url host port http socks5 clash 代理地址 代理端口 地址" },
+  { id: "network-proxy-bypass", label: "Bypass", group: "General", section: "Network", page: "general", icon: "general", settingId: "network-proxy", requiresDesktopProxy: true, keywords: "proxy bypass no proxy localhost direct exclude 绕过代理 代理排除 直连名单" },
+  { id: "mode", label: "Classic Agent mode", group: "General", section: "Mode", page: "general", icon: "general", settingId: "surface-mode", requiresSurface: true, keywords: "bot mode agent mode surface classic switch 经典模式 经典 Agent 模式 切换模式" },
+  { id: "memory", label: "Bring up related memory", group: "General", section: "Memory", page: "general", icon: "general", settingId: "memory-recall", expandAdvanced: true, keywords: "memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限" },
+  { id: "memory-review", label: "Automatic memory review", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型" },
+  { id: "memory-review-model", label: "Automatic memory review model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review-model", expandAdvanced: true, requiresMemoryReview: true, keywords: "memory review model provider 自动记忆审查模型 记忆审查模型 模型" },
+  { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "learning", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
+  { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
+  { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
+  { id: "memory-limit-team", label: "Team memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-team", expandAdvanced: true, keywords: "team memory size limit characters 团队记忆上限 团队记忆 记忆大小 容量" },
+  { id: "background", label: "Background commands after (seconds)", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "background-after", expandAdvanced: true, keywords: "background work commands after seconds timeout 后台任务 后台命令 后台 运行 超时 秒" },
+  { id: "notifications", label: "Notifications", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "notifications", expandAdvanced: true, requiresDshItem: "notifications", keywords: "notify alert desktop badge mute sound system notifications 通知 提醒 桌面通知 角标 静音 提示音" },
+  // Shortcuts
+  { id: "shortcuts", label: "Keyboard shortcuts", group: "General", page: "shortcuts", icon: "shortcuts", isPage: true, keywords: "shortcut hotkey keybind keyboard browser inbox switch bot mode 快捷键 热键 按键 绑定 键盘" },
+  // Appearance
+  { id: "appearance", label: "Appearance", group: "Appearance", page: "appearance", icon: "appearance", isPage: true, keywords: "theme accent color dark light font size background material mica vibrancy corners density stylesheet css 外观 主题 强调色 颜色 深色 浅色 字体 字号 背景 材质 圆角 密度 样式表" },
+  { id: "color-mode", label: "Color mode", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "color-mode", requiresOwnWindowOrDshItem: "appearance", keywords: "dark light system mode night theme appearance 深色 浅色 暗黑 亮色 黑色 白色 黑夜 白天 深色模式 浅色模式 暗黑模式 亮色模式 夜间模式 黑色主题 跟随系统 颜色模式 明暗" },
+  { id: "theme-picker", label: "Theme", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "theme-picker", keywords: "theme preset fei deepseek vscode import export custom skin 主题 皮肤 预设 导入主题 导出主题 自定义主题 VS Code" },
+  { id: "accent", label: "Accent", group: "Appearance", section: "Theme", page: "appearance", icon: "appearance", settingId: "accent", keywords: "accent color highlight primary tint swatch 强调色 主题色 高亮色 配色" },
+  { id: "colors-bg", label: "Background color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bg", keywords: "background color canvas theme colors 背景颜色 背景色 底色 配色" },
+  { id: "colors-text", label: "Text color", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-text", keywords: "text color foreground font color 文字颜色 字体颜色 前景色" },
+  { id: "colors-sidebar", label: "Sidebar", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-sidebar", expandColorsMore: true, keywords: "sidebar color theme more colors 侧栏颜色 侧边栏颜色 颜色" },
+  { id: "colors-bubble", label: "Bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-bubble", expandColorsMore: true, keywords: "bubble color bot message more colors 气泡颜色 消息气泡 颜色" },
+  { id: "colors-card", label: "Card", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-card", expandColorsMore: true, keywords: "card surface color more colors 卡片颜色 颜色" },
+  { id: "colors-user-bubble", label: "Your bubble", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-user", expandColorsMore: true, keywords: "your bubble user message color more colors 你的气泡 用户气泡 颜色" },
+  { id: "colors-user-text", label: "Your bubble text", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "color-userText", expandColorsMore: true, keywords: "your bubble text user message text color 你的气泡文字 颜色" },
+  { id: "colors-derive", label: "Derive from 2 colors", group: "Appearance", section: "Colors", page: "appearance", icon: "appearance", settingId: "colors-derive", keywords: "derive palette generate 2 colors canvas accent 从两种颜色推导 自动配色 生成主题" },
+  { id: "ui-font", label: "Interface font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "ui-font", keywords: "font family typeface ui sans pingfang inter yahei 界面字体 字体 字体设置 正文字体" },
+  { id: "code-font", label: "Code font", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "code-font", keywords: "code font monospace jetbrains fira menlo consolas 代码字体 等宽字体 字体" },
+  { id: "font-size", label: "Font size", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "font-size", requiresOwnWindowOrDshItem: "font-size", keywords: "font size text size zoom scale larger smaller 字体 字号 字体大小 文字大小 字体缩放 字太小 字太大 调大 调小" },
+  { id: "line-height", label: "Line height", group: "Appearance", section: "Text", page: "appearance", icon: "appearance", settingId: "line-height", requiresOwnWindow: true, keywords: "line height spacing leading text 行高 行距 文字间距" },
+  { id: "density", label: "Density", group: "Appearance", page: "appearance", icon: "appearance", settingId: "density", keywords: "density compact standard roomy spacing layout 密度 紧凑 标准 宽松 界面间距" },
+  { id: "window-background", label: "Window background", group: "Appearance", page: "appearance", icon: "appearance", settingId: "window-background", keywords: "background wallpaper picture image gradient blur dim opacity surface 窗口背景 背景图片 壁纸 渐变 模糊 暗化 透明度" },
+  { id: "window-material", label: "Window material", group: "Appearance", section: "Window background", page: "appearance", icon: "appearance", settingId: "window-material", requiresOwnWindow: true, keywords: "window material mica vibrancy acrylic translucent glass blur 窗口材质 毛玻璃 半透明 磨砂 透明效果" },
+  { id: "layout", label: "Message layout", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "message-layout", keywords: "message layout bubble flat width 消息布局 气泡 平铺 排版" },
+  { id: "bubble-width", label: "Bubble width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "bubble-width", keywords: "bubble width message max width 气泡宽度 消息宽度 宽度" },
+  { id: "text-width", label: "Text width", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "text-width", requiresFlatLayout: true, keywords: "text width flat width reading column 正文宽度 文本宽度 平铺宽度" },
+  { id: "show-thinking", label: "Show thinking", group: "Appearance", section: "Messages", page: "appearance", icon: "appearance", settingId: "show-thinking", keywords: "show thinking reasoning chain of thought thought process 显示思考过程 思考过程 推理过程 思维链" },
+  { id: "motion", label: "Motion", group: "Appearance", page: "appearance", icon: "appearance", settingId: "motion-section", keywords: "motion animation effects reduced quiet normal lively 动效 动画 界面动效" },
+  { id: "interface-motion", label: "Interface motion", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "interface-motion", keywords: "interface motion effects full reduced none off transition 界面动效 过渡动画 减弱动态效果 关闭动画" },
+  { id: "bot-animation", label: "Bot animation", group: "Appearance", section: "Motion", page: "appearance", icon: "appearance", settingId: "bot-animation", keywords: "bot animation avatar character quiet normal lively Bot 动效 头像动画 安静 正常 活泼" },
+  { id: "custom-css", label: "Your stylesheet", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "custom-css", keywords: "stylesheet custom css style override 样式表 自定义样式 自定义 CSS" },
+  { id: "restore-appearance", label: "Restore default appearance", group: "Appearance", section: "Advanced", page: "appearance", icon: "appearance", settingId: "restore-appearance", keywords: "restore reset default appearance theme 恢复默认外观 重置外观 重置主题" },
+  // Models
+  { id: "models", label: "Providers", group: "Models", page: "models", icon: "models", isPage: true, keywords: "api key openai anthropic gemini deepseek openrouter ollama endpoint custom context window max output reasoning retry advanced settings 模型 服务商 模型提供方 密钥 接口 自定义 上下文 推理 重试 高级设置" },
+  { id: "add-provider", label: "Add provider", group: "Models", section: "Providers", page: "models", target: "add", icon: "models", keywords: "add new custom provider openai anthropic gemini deepseek api key endpoint 添加服务商 新增服务商 添加模型 自定义接口" },
+  { id: "local-agents", label: "Local agents", group: "Models", page: "local-agents", icon: "local-agents", isPage: true, keywords: "cli claude codex antigravity acp local agent custom 本地 Agent 本地代理 命令行" },
+  { id: "bot-models", label: "Bot models", group: "Models", page: "bot-models", icon: "bot-models", isPage: true, keywords: "batch switch models bots 批量切换 模型 Bot 模型" },
+  { id: "deepseek-services", label: "DeepSeek services", group: "Models", page: "deepseek-services", icon: "deepseek-services", isPage: true, keywords: "deepseek services ocr tts asr speech voice dictation document 识图 语音 朗读 听写 文档 官方服务" },
+  { id: "svc-ocr", label: "Image and document reading", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-ocr", keywords: "ocr pdf word ppt image document reading parse 识图 图片识别 文档阅读 PDF 解析" },
+  { id: "svc-tts", label: "Read replies aloud", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-tts", keywords: "tts text to speech read aloud audio speak voice 语音 朗读 朗读回复 语音朗读 语音播报 语音合成" },
+  { id: "svc-voice", label: "Voice", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-voice", keywords: "tts voice speaker timbre tone 音色 声音 朗读音色" },
+  { id: "svc-asr", label: "Speech recognition", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-asr", keywords: "asr speech recognition voice input dictation microphone stt 语音识别 语音输入 听写 麦克风 转文字" },
+  { id: "svc-web-search", label: "DeepSeek Web Search", group: "Models", section: "DeepSeek services", page: "deepseek-services", icon: "deepseek-services", settingId: "svc-web-search", keywords: "deepseek web search api official 官方联网搜索 联网搜索" },
+  // Team
+  { id: "bots", label: "Bots", group: "Team", page: "bots", icon: "bots", isPage: true, keywords: "main bot create private list 机器人 主bot 新建 隐私" },
+  { id: "main-bots", label: "Main Bots", group: "Team", section: "Bots", page: "bots", icon: "bots", settingId: "main-bots", keywords: "main bot primary tile default bot 主 Bot 主磁贴 默认机器人" },
+  { id: "new-bot", label: "New Bot", group: "Team", section: "Bots", page: "bots", target: "new", icon: "bots", keywords: "create add new bot 新建 Bot 创建机器人" },
+  { id: "groups", label: "Group chats", group: "Team", page: "groups", icon: "groups", isPage: true, keywords: "room members admin group create 群聊 群组 成员 管理员" },
+  { id: "schedules", label: "Scheduled tasks", group: "Team", page: "schedules", icon: "schedules", isPage: true, keywords: "cron timer automation schedule task 定时任务 计划任务 周期 自动执行" },
+  // Connect
+  { id: "connectors", label: "Connectors", group: "Connect", page: "connectors", icon: "connectors", isPage: true, keywords: "github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成" },
+  { id: "im", label: "IM", group: "Connect", page: "im", icon: "im", isPage: true, keywords: "wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯" },
+  { id: "phone", label: "Phone", group: "Connect", page: "phone", icon: "phone", isPage: true, keywords: "mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端" },
+  { id: "phone-access", label: "Phone access", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-access", keywords: "phone access remote enable mobile 手机访问 开启手机远控 远程访问" },
+  { id: "phone-mode", label: "Connection mode", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-mode", keywords: "connection mode relay tailscale ssh reverse tunnel custom server 连接方式 中继 服务器 反向隧道 内网穿透" },
+  { id: "phone-pair", label: "Pair a phone", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-pair", keywords: "pair phone qr code scan 配对手机 显示二维码 扫码配对" },
+  { id: "phone-devices", label: "Paired devices", group: "Connect", section: "Phone", page: "phone", icon: "phone", settingId: "phone-devices", keywords: "paired devices phones revoke disconnect 已配对设备 手机列表" },
+  { id: "api", label: "API", group: "Connect", page: "api", icon: "api", isPage: true, keywords: "token port client external agent mcp api local server 端口 令牌 本地接口" },
+  { id: "api-enable", label: "Enable local API server", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-enable", keywords: "local api server port bind host http enable 启用本地 API 服务 端口 本地服务" },
+  { id: "api-openai-compat", label: "OpenAI compatibility", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-openai-compat", keywords: "openai compat v1 chat completions endpoint OpenAI 兼容 兼容接口" },
+  { id: "api-tokens", label: "Access tokens", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-tokens", keywords: "access tokens bearer api key create revoke 访问令牌 令牌 Token" },
+  { id: "api-audit", label: "Recent API activity", group: "Connect", section: "API", page: "api", icon: "api", settingId: "api-audit", keywords: "audit log api requests activity API 活动 审计日志 请求记录" },
+  // Tools
+  { id: "computer", label: "Computer use", group: "Tools", page: "computer", icon: "computer", isPage: true, keywords: "screen accessibility mouse keyboard desktop 电脑操控 屏幕 辅助功能 键鼠" },
+  { id: "computer-enabled", label: "Let Bots use the computer", group: "Tools", section: "Computer use", page: "computer", icon: "computer", settingId: "computer-enabled", keywords: "enable computer use screen control mouse keyboard 允许 Bot 操控电脑 开启电脑操控" },
+  { id: "browser", label: "Browser", group: "Tools", page: "browser", icon: "browser", isPage: true, keywords: "grants site web interactive cookies import login 浏览器 权限 网站 导入 登录" },
+  { id: "browser-plugin", label: "Browser plugin", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-plugin", keywords: "browser plugin ego playwright chrome extension 浏览器插件 浏览器引擎" },
+  { id: "browser-cookies", label: "Import cookies", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-cookies", keywords: "import cookies chrome edge safari arc login session 导入 Cookie 登录态 同步登录" },
+  { id: "browser-grants", label: "Allowed actions", group: "Tools", section: "Browser", page: "browser", icon: "browser", settingId: "browser-grants", keywords: "allowed actions site grants permission web 已允许的操作 网站权限 授权" },
+  { id: "web-search", label: "Web search", group: "Tools", page: "web-search", icon: "web-search", isPage: true, keywords: "web search fetch provider billing deepseek search api credential 联网搜索 网页搜索 搜索引擎 抓取 计费 凭据" },
+  { id: "ws-search-provider", label: "Search provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-provider", keywords: "search provider engine tavily brave exa serper google bing deepseek 搜索提供方 搜索引擎 联网搜索" },
+  { id: "ws-results-per-search", label: "Results per search", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-results-per-search", keywords: "results per search limit count 每次搜索结果数 搜索条数" },
+  { id: "ws-rate-limit", label: "Search requests per second", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-rate-limit", keywords: "rate limit requests per second qps throttle 每秒搜索请求数 限速 频率" },
+  { id: "ws-send-original", label: "Send original question", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-send-original", keywords: "send original question query context 发送原始问题 原始查询" },
+  { id: "ws-search-billing", label: "Search billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-search-billing", keywords: "search billing account api key deepseek 搜索计费 计费方式" },
+  { id: "ws-fetch-provider", label: "Fetch provider", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-provider", keywords: "web fetch provider http scraper crawler 抓取提供方 网页抓取" },
+  { id: "ws-fetch-billing", label: "Fetch billing", group: "Tools", section: "Web search", page: "web-search", icon: "web-search", settingId: "ws-fetch-billing", keywords: "fetch billing account api key 抓取计费 网页抓取计费" },
+  { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", isPage: true, keywords: "shared mcp skill pack 能力 技能 技能包" },
+  { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", isPage: true, keywords: "encrypt passphrase password keys vault 密钥 加密 口令 密钥管理" },
+  { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
+  { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
+  // Plugins & Usage
+  { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
+  { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
+  // About, Privacy, Feedback
+  { id: "about", label: "About DS Bot", group: "About DS Bot", page: "about", icon: "about", isPage: true, keywords: "version update auto-update automatic release github guide walkthrough 关于 版本 更新 自动更新 引导" },
+  { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },
+  { id: "auto-update", label: "Automatic updates", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "auto-update", requiresOwnWindow: true, keywords: "auto update automatic download install background 自动更新 自动检查更新" },
+  { id: "update-channel", label: "Update channel", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "update-channel", requiresOwnWindow: true, keywords: "update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版" },
+  { id: "settings-guide", label: "Settings guide", group: "About DS Bot", page: "about", icon: "about", settingId: "settings-guide", keywords: "guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程" },
+  { id: "release-notes", label: "Release notes", group: "About DS Bot", page: "about", icon: "about", settingId: "release-notes", keywords: "release notes changelog what is new version history 更新日志 变更记录 新版本" },
+  { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", isPage: true, keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
+  { id: "privacy-usage", label: "Anonymous usage statistics", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-usage", keywords: "telemetry analytics usage statistics opt out 匿名使用统计 使用统计 遥测 数据收集" },
+  { id: "privacy-errors", label: "Anonymous error reports", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-errors", keywords: "error reports crash telemetry opt out 匿名错误报告 崩溃报告 错误上报" },
+  { id: "privacy-session-log", label: "Upload Session Log to DeepSeek API", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-session-log", keywords: "upload session log deepseek dsh telemetry 上传会话日志 会话日志" },
+  { id: "privacy-feedback-sessions", label: "Send feedback sessions to DeepSeek", group: "About DS Bot", section: "Privacy", page: "privacy", icon: "privacy", settingId: "privacy-feedback-sessions", keywords: "send feedback sessions deepseek telemetry 发送反馈会话 反馈数据" },
+  { id: "feedback", label: "Feedback", group: "About DS Bot", page: "feedback", icon: "feedback", isPage: true, keywords: "bug error log diagnostics issue report 反馈 报错 日志 诊断 问题反馈" },
+  { id: "feedback-diagnostics", label: "Diagnostics", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-diagnostics", keywords: "diagnostics copy report system info 诊断信息 复制诊断" },
+  { id: "feedback-error-log", label: "Error log", group: "About DS Bot", section: "Feedback", page: "feedback", icon: "feedback", settingId: "feedback-error-log", keywords: "error log recent errors open log file 错误日志 最近错误 日志文件" }
 ];
 var DSH_KEYWORDS = {
   account: "account profile login sign in sync billing balance top up 账户 账号 登录 个人资料 余额 账单 充值",
   plugins: "plugins web search shell bash agent loop extension 插件 网页搜索 命令执行 运行 扩展",
   "agent-presets": "agent presets persona prompt template standard ptc minimal creator 预设 角色 提示词 模板 标准 模式",
   "archived-sessions": "archived sessions history chats archive restore 归档 会话 历史 聊天 恢复"
+};
+var DSH_GENERAL_ITEM_META = {
+  "transcript-view": { label: "Transcript view", localeNs: "chat", localeKey: "settings.transcript.title", keywords: "transcript view compact standard detailed verbose collapse folded replies 对话视图 紧凑 详细 折叠 回复展示" },
+  "link-opening": { label: "Link opening", localeNs: "chat", localeKey: "settings.links.title", keywords: "link opening sidebar new tab browser url 链接打开方式 侧栏 新标签页" },
+  "performance-usage": { label: "Performance & usage", localeNs: "chat", localeKey: "settings.performance.title", keywords: "performance usage token speed compact detailed 性能与用量 用量显示 速度" },
+  "developer-tools": { label: "Developer tools", keywords: "developer tools devtools inspect debug console 开发者工具 调试 控制台" }
+};
+var SHORTCUT_KEYWORDS = {
+  palette: "search command palette find 搜索 命令面板",
+  "switch-surface": "classic agent bot mode surface 切换模式 经典模式",
+  inbox: "inbox notifications approvals 收件箱 通知 审批",
+  "prev-chat": "previous conversation chat 上一个对话",
+  "next-chat": "next conversation chat 下一个对话",
+  "history-back": "back history navigate 后退 历史",
+  "history-forward": "forward history navigate 前进 历史",
+  sidebar: "sidebar toggle left panel 侧边栏 切换侧边栏",
+  "right-panel": "right panel toggle inspector 右侧栏 右侧面板",
+  browser: "browser toggle bot browser 浏览器 切换浏览器",
+  terminal: "terminal shell console 终端 打开终端",
+  details: "details info panel 详情 切换详情",
+  memory: "memory panel knowledge 记忆 打开记忆",
+  "new-chat": "new chat conversation 新建对话",
+  "focus-composer": "focus message input composer 聚焦输入框 输入框",
+  "group-search": "search in group find message 群内搜索 搜索消息",
+  "stop-turn": "stop generating cancel abort 停止生成 中断",
+  settings: "open settings preferences 打开设置"
 };
 var ENGINE_PLUGIN_SEARCH_ENTRIES = [
   { id: "engine:plugins", label: "Engine plugins", page: "plugins", target: "dsh", icon: "plugins", keywords: "engine plugins bundles extensions install 引擎插件 插件 扩展 安装" },
@@ -101219,17 +101536,160 @@ var ENGINE_DIAGNOSTICS_SEARCH_ENTRIES = [
   { id: "engine:subagent", label: "Subagents", page: "plugins", target: "diagnostics:subagent", icon: "bot-models", surfaceMode: "agent", keywords: "subagents subagent max depth active models 子代理 子智能体 深度" }
 ];
 var QUICK_IDS = ["general", "appearance", "models", "bots", "plugins", "connectors", "usage"];
-var matches2 = (haystack, tokens) => tokens.every((token) => haystack.includes(token));
-var scoreSetting = (entry, raw, tokens) => {
-  const titles = [entry.title, entry.label].filter(Boolean).map((text) => text.toLowerCase());
-  const metas = [entry.meta, entry.group].filter(Boolean).map((text) => text.toLowerCase());
-  if (titles.some((title) => title === raw)) return 4;
-  if (titles.some((title) => title.startsWith(raw))) return 3;
-  if (titles.some((title) => tokens.every((token) => title.includes(token)))) return 2;
-  if (tokens.some((token) => titles.some((title) => title.includes(token)) || metas.some((meta) => meta.includes(token)))) return 1;
-  return 0;
-};
 var PER_KIND = 6;
+var MAX_SETTING_HITS = 16;
+var CJK_RE = /[\u4e00-\u9fff]/;
+var ZH_FILLER_RE = /^(?:怎么|如何|在哪儿?|哪里|请问|我想|我要|帮我|把)+|^(?:设置|修改|更改|调整|改变|切换|开启|打开|启用|关闭|禁用|取消|停用|查看|配置|换一下|换个|改一下|调一下|调大|调小|改|换)+|(?:怎么设置|在哪里|在哪|怎么改|怎么开|怎么关|调大|调小|变大|变小|大一点|小一点|开关|功能|选项|一下)$/g;
+var normalize = (text) => String(text ?? "").toLowerCase().replace(/[\s_\-/·:：›>]+/g, " ").trim();
+function stripZhFillers(raw) {
+  let out = raw.replace(/\s+/g, "");
+  let prev;
+  do {
+    prev = out;
+    out = out.replace(ZH_FILLER_RE, "");
+  } while (out !== prev && out.length >= 2);
+  return out.replace(/的/g, "");
+}
+function cjkChunks(core) {
+  if (core.length < 3) return [core];
+  const chunks = [];
+  for (let i = 0; i < core.length - 1; i += 2) chunks.push(core.slice(i, i + 2));
+  if (core.length % 2 === 1) chunks.push(core.slice(-2));
+  return [...new Set(chunks)];
+}
+function buildQueryPlan(query) {
+  const str = String(query ?? "");
+  const raw = str.trim().toLowerCase();
+  const norm3 = normalize(str);
+  const tokens = norm3.split(" ").filter(Boolean);
+  const hasCjk = CJK_RE.test(norm3);
+  const stripped = hasCjk ? stripZhFillers(norm3) : "";
+  const core = stripped && stripped !== norm3.replace(/\s+/g, "") && stripped.length >= 2 ? stripped : "";
+  const chunks = hasCjk && tokens.length === 1 && (core || norm3).length >= 4 ? cjkChunks(core || norm3) : [];
+  return { raw, norm: norm3, compact: norm3.replace(/\s+/g, ""), tokens, hasCjk, core, chunks };
+}
+var matchesTokens = (haystack, tokens) => tokens.every((token) => haystack.includes(token));
+function matchSetting(entry, plan) {
+  const { norm: norm3, compact: compact2, tokens, core, chunks } = plan;
+  const titleTexts = [entry.title, entry.label].filter(Boolean).map(normalize);
+  const titleCompacts = titleTexts.map((s) => s.replace(/\s+/g, ""));
+  const metaTexts = [entry.meta, entry.group, entry.section].filter(Boolean).map(normalize);
+  const kwText = entry.kwNorm ?? "";
+  const haystack = entry.haystack;
+  const haystackCompact = entry.haystackCompact;
+  let base = -1;
+  if (matchesTokens(haystack, tokens) || compact2.length >= 2 && haystackCompact.includes(compact2)) {
+    if (titleTexts.some((s) => s === norm3) || titleCompacts.some((s) => s === compact2)) base = 100;
+    else if (titleTexts.some((s) => s.startsWith(norm3)) || titleCompacts.some((s) => s.startsWith(compact2))) base = 86;
+    else if (titleTexts.some((s) => s.includes(norm3)) || titleCompacts.some((s) => s.includes(compact2))) base = 76;
+    else if (titleTexts.some((s) => tokens.every((tok) => s.includes(tok)))) base = 68;
+    else if (tokens.every((tok) => titleTexts.some((s) => s.includes(tok)) || metaTexts.some((s) => s.includes(tok)))) base = 52;
+    else if (entry.kwWords?.some((word) => word === norm3 || word === compact2)) base = 46;
+    else if (tokens.some((tok) => titleTexts.some((s) => s.includes(tok)))) base = 42;
+    else if (kwText.includes(norm3)) base = 36;
+    else base = 28;
+  } else if (core && (haystack.includes(core) || haystackCompact.includes(core))) {
+    if (titleCompacts.some((s) => s === core)) base = 82;
+    else if (titleCompacts.some((s) => s.includes(core))) base = 66;
+    else if (entry.kwWords?.some((word) => word === core)) base = 44;
+    else base = 30;
+  } else if (chunks.length >= 2 && chunks.every((chunk) => haystackCompact.includes(chunk))) {
+    const titleHits = chunks.filter((chunk) => titleCompacts.some((s) => s.includes(chunk))).length;
+    base = titleHits === chunks.length ? 58 : titleHits > 0 ? 38 : 24;
+  }
+  if (base < 0) return -1;
+  let bonus = 0;
+  if (entry.isShortcut) bonus -= 8;
+  else if (!entry.isPage && base < 100) bonus += 4;
+  else if (entry.isPage && base === 100) bonus += 4;
+  else if (entry.isPage && base < 60) bonus -= 4;
+  return base + bonus;
+}
+function settingMeta(entry) {
+  const groupText = entry.group ? t(entry.group) : "";
+  const sectionText = entry.section ? t(entry.section) : "";
+  const titleText = t(entry.label);
+  if (!sectionText || sectionText === groupText || sectionText === titleText) return groupText;
+  if (!groupText) return sectionText;
+  return `${groupText} › ${sectionText}`;
+}
+function buildHaystack(entry, title, meta) {
+  const kwNorm = normalize(entry.keywords ?? "");
+  const kwWords = kwNorm ? kwNorm.split(" ").filter(Boolean) : [];
+  const full2 = normalize(`${entry.label ?? ""} ${title} ${entry.group ?? ""} ${entry.section ?? ""} ${meta} ${entry.keywords ?? ""}`);
+  return {
+    kwNorm,
+    kwWords,
+    haystack: full2,
+    haystackCompact: full2.replace(/\s+/g, "")
+  };
+}
+function dynamicDshItemEntries(dsh) {
+  const items = dsh?.items ?? [];
+  if (items.length === 0) return [];
+  const handled = /* @__PURE__ */ new Set(["appearance", "font-size", "permission", "language", "composer-enter", "session-log-deepseek", "notifications"]);
+  const locale = dsh?.preferences?.locale;
+  const entries3 = [];
+  for (const row of items) {
+    const id = row?.id;
+    if (!id || handled.has(id)) continue;
+    const known = DSH_GENERAL_ITEM_META[id];
+    const hostLabel = typeof row.label === "string" && row.label.trim() !== "" && row.label !== id ? row.label.trim() : "";
+    let prefTitle = "";
+    if (!hostLabel && known?.localeNs && known?.localeKey && typeof locale?.bind === "function") {
+      try {
+        const translated2 = locale.bind(known.localeNs)(known.localeKey);
+        if (translated2 && translated2 !== known.localeKey) prefTitle = translated2;
+      } catch {
+      }
+    }
+    const label = known?.label || hostLabel || id;
+    const title = hostLabel || prefTitle || t(label);
+    const meta = `${t("General")} › ${t("Advanced")}`;
+    const keywords = known?.keywords ?? id;
+    entries3.push({
+      id: `dsh-item:${id}`,
+      kind: "setting",
+      label,
+      group: "General",
+      section: "Advanced",
+      page: "general",
+      icon: "general",
+      settingId: id,
+      expandAdvanced: true,
+      title,
+      meta,
+      ...buildHaystack({ label, group: "General", section: "Advanced", keywords }, title, meta)
+    });
+  }
+  return entries3;
+}
+function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
+  const host = ownWindow ? "desktop" : "plugin";
+  const classic = surfaceMode === "agent";
+  const defs = shortcutsForHost(host).filter((def) => def.id !== "shortcuts" && (!def.requiresSurface || hasSurface) && (!def.requiresBrowser || roster?.browser !== false) && (!classic || !def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch) && (def.slot === void 0 || def.slot === 0));
+  return defs.map((def) => {
+    const rawLabel = surfaceMode === "agent" && def.classicLabel ? def.classicLabel : def.label;
+    const title = def.slot === 0 ? t("Switch to conversation {n}", { n: "1–9" }) : t(rawLabel);
+    const meta = `${t("General")} › ${t("Keyboard shortcuts")}`;
+    const extraKw = SHORTCUT_KEYWORDS[def.id] ?? (def.slot === 0 ? "quick switch conversation bot 1 9 快速切换 切换对话" : "");
+    const keywords = `shortcut hotkey keybind 快捷键 ${extraKw}`;
+    return {
+      id: `shortcut:${def.id}`,
+      kind: "setting",
+      isShortcut: true,
+      label: rawLabel,
+      group: "General",
+      section: "Keyboard shortcuts",
+      page: "shortcuts",
+      icon: "shortcuts",
+      settingId: `shortcut:${def.id}`,
+      title,
+      meta,
+      ...buildHaystack({ label: rawLabel, group: "General", section: "Keyboard shortcuts", keywords }, title, meta)
+    };
+  });
+}
 function quickHits({ roster, pageAvailable = () => true, hasSurface = false }) {
   const settings = QUICK_IDS.map((id) => SEARCH_ENTRIES.find((entry) => entry.id === id)).filter((entry) => entry && pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface)).map((entry) => ({ ...entry, kind: "setting", title: t(entry.label), meta: t(entry.group) }));
   const bots = (roster.bots ?? []).slice(0, 4).map((bot) => ({
@@ -101244,52 +101704,80 @@ function quickHits({ roster, pageAvailable = () => true, hasSurface = false }) {
   return [...settings, ...bots];
 }
 function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () => true, hasSurface = false }) {
-  const raw = query.trim().toLowerCase();
-  const tokens = raw.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return [];
+  const plan = buildQueryPlan(query);
+  if (plan.tokens.length === 0) return [];
   const dshSections = dsh?.sections ?? [];
+  const dshItems = dsh?.items ?? [];
+  const hasDshItemList = dsh !== null && Array.isArray(dsh?.items) && dsh.items.length > 0;
+  const hasDshItem = (id) => dshItems.some((row) => row?.id === id);
   const hasDshPlugins = dshSections.some((row) => row?.id === "plugins");
   const hasWebSearch = dshSections.some((row) => row?.id === "web-search");
   const hasEngineDiagnostics = dshSections.some((row) => row?.id === "engine-diagnostics");
+  const ownWindow = dsh?.ownWindow ?? (dsh === null || dsh === void 0);
+  const flatLayout = layoutOf(roster?.prefs) === "flat";
   const supportsPluginSubTarget = Boolean(dsh?.pluginSubTarget || dsh?.ownWindow);
   const surfaceMode = dsh?.surfaceMode ?? "bot";
   const engineEntries = [
-    ...hasDshPlugins && pageAvailable("plugins") ? ENGINE_PLUGIN_SEARCH_ENTRIES.filter((entry) => (entry.target === "dsh" || supportsPluginSubTarget) && (!entry.legacyWebSearch || !hasWebSearch) && (!entry.legacyDiag || !hasEngineDiagnostics) && (!entry.surfaceMode || entry.surfaceMode === surfaceMode)).map((entry) => ({
-      ...entry,
-      kind: "setting",
-      title: t(entry.label),
-      meta: t("Engine"),
-      haystack: `${entry.label} ${t(entry.label)} dsh engine ${t("Engine")} ${entry.keywords}`.toLowerCase()
-    })) : [],
-    ...hasEngineDiagnostics && pageAvailable("plugins") ? ENGINE_DIAGNOSTICS_SEARCH_ENTRIES.filter((entry) => !entry.surfaceMode || entry.surfaceMode === surfaceMode).map((entry) => ({
-      ...entry,
-      kind: "setting",
-      title: t(entry.label),
-      meta: t("Plugins"),
-      haystack: `${entry.label} ${t(entry.label)} plugins advanced ${t("Plugins")} ${t("Advanced")} ${entry.keywords}`.toLowerCase()
-    })) : []
+    ...hasDshPlugins && pageAvailable("plugins") ? ENGINE_PLUGIN_SEARCH_ENTRIES.filter((entry) => (entry.target === "dsh" || supportsPluginSubTarget) && (!entry.legacyWebSearch || !hasWebSearch) && (!entry.legacyDiag || !hasEngineDiagnostics) && (!entry.surfaceMode || entry.surfaceMode === surfaceMode)).map((entry) => {
+      const title = t(entry.label);
+      const meta = t("Engine");
+      return {
+        ...entry,
+        kind: "setting",
+        title,
+        meta,
+        ...buildHaystack({ ...entry, keywords: `dsh engine ${t("Engine")} ${entry.keywords}` }, title, meta)
+      };
+    }) : [],
+    ...hasEngineDiagnostics && pageAvailable("plugins") ? ENGINE_DIAGNOSTICS_SEARCH_ENTRIES.filter((entry) => !entry.surfaceMode || entry.surfaceMode === surfaceMode).map((entry) => {
+      const title = t(entry.label);
+      const meta = `${t("Plugins")} › ${t("Advanced")}`;
+      return {
+        ...entry,
+        kind: "setting",
+        title,
+        meta,
+        ...buildHaystack({ ...entry, keywords: `plugins advanced ${t("Plugins")} ${t("Advanced")} ${entry.keywords}` }, title, meta)
+      };
+    }) : []
   ];
   const hasDesktopProxy = Boolean(globalThis.dsBotApp?.proxy);
-  const settings = [
-    ...SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true)).map((entry) => ({
+  const baseSettings = SEARCH_ENTRIES.filter((entry) => pageAvailable(entry.page) && (!entry.requiresSurface || hasSurface) && (!entry.requiresDesktopProxy || hasDesktopProxy) && (!entry.requiresMemoryReview || roster.memoryReviewAvailable === true) && (!entry.requiresLearning || roster.learningAvailable === true) && (!entry.requiresOwnWindow || ownWindow) && (!entry.requiresOwnWindowOrDshItem || ownWindow || hasDshItem(entry.requiresOwnWindowOrDshItem)) && (!entry.requiresDshItem || !hasDshItemList || hasDshItem(entry.requiresDshItem)) && (!entry.requiresFlatLayout || flatLayout)).map((entry) => {
+    const title = t(entry.label);
+    const meta = settingMeta(entry);
+    return {
       ...entry,
       kind: "setting",
-      title: t(entry.label),
-      meta: t(entry.group),
-      haystack: `${entry.label} ${t(entry.label)} ${entry.group} ${t(entry.group)} ${entry.keywords}`.toLowerCase()
-    })),
-    ...extra.map((row) => ({
+      title,
+      meta,
+      ...buildHaystack(entry, title, meta)
+    };
+  });
+  const dshExtraEntries = extra.map((row) => {
+    const title = row.label;
+    const meta = t("Engine");
+    return {
       id: `dsh:${row.id}`,
       kind: "setting",
-      title: row.label,
-      meta: t("Engine"),
+      isPage: true,
+      label: row.label,
+      title,
+      meta,
       page: "dsh",
       dshId: row.id,
       dshRow: row,
-      haystack: `${row.label} ${row.id} dsh engine ${t("Engine")} ${DSH_KEYWORDS[row.id] ?? ""}`.toLowerCase()
-    })),
-    ...engineEntries
-  ].filter((entry) => matches2(entry.haystack, tokens)).sort((a, b2) => scoreSetting(b2, raw, tokens) - scoreSetting(a, raw, tokens));
+      ...buildHaystack({ label: row.label, keywords: `${row.id} dsh engine ${t("Engine")} ${DSH_KEYWORDS[row.id] ?? ""}` }, title, meta)
+    };
+  });
+  const dshGeneralEntries = pageAvailable("general") ? dynamicDshItemEntries(dsh) : [];
+  const shortcutEntries = pageAvailable("shortcuts") ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) : [];
+  const scoredSettings = [
+    ...baseSettings,
+    ...dshExtraEntries,
+    ...dshGeneralEntries,
+    ...engineEntries,
+    ...shortcutEntries
+  ].map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS).map((item) => item.entry);
   const bots = (roster.bots ?? []).map((bot) => ({
     id: `bot:${bot.id}`,
     kind: "bot",
@@ -101298,8 +101786,8 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
     meta: modelLine(bot, roster),
     page: "bots",
     target: bot.id,
-    haystack: `${bot.name} ${bot.role ?? ""} ${bot.model ?? bot.appliedModel ?? ""}`.toLowerCase()
-  })).filter((entry) => matches2(entry.haystack, tokens)).slice(0, PER_KIND);
+    haystack: normalize(`${bot.name} ${bot.role ?? ""} ${bot.model ?? bot.appliedModel ?? ""}`)
+  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
   const rooms = (roster.rooms ?? []).map((room2) => ({
     id: `room:${room2.id}`,
     kind: "room",
@@ -101308,10 +101796,10 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
     meta: t("{count} members", { count: room2.members?.length ?? 0 }),
     page: "groups",
     target: room2.id,
-    haystack: `${room2.name} ${t("Group chats")}`.toLowerCase()
-  })).filter((entry) => matches2(entry.haystack, tokens)).slice(0, PER_KIND);
+    haystack: normalize(`${room2.name} ${t("Group chats")}`)
+  })).filter((entry) => matchesTokens(entry.haystack, plan.tokens)).slice(0, PER_KIND);
   const usable = (roster.models ?? []).filter((entry) => !entry.needsKey && !isLocalRoute(entry.ref));
-  const models2 = usable.filter((entry) => matches2(`${entry.name ?? ""} ${entry.ref} ${entry.providerName ?? ""}`.toLowerCase(), tokens)).slice(0, 3).flatMap((entry) => {
+  const models2 = usable.filter((entry) => matchesTokens(normalize(`${entry.name ?? ""} ${entry.ref} ${entry.providerName ?? ""}`), plan.tokens)).slice(0, 3).flatMap((entry) => {
     const name = modelName(entry, usable);
     const movers = (roster.bots ?? []).filter((bot) => !isLocalRoute(bot.model ?? bot.appliedModel) && (bot.model ?? bot.appliedModel) !== entry.ref);
     return [
@@ -101319,9 +101807,42 @@ function searchHits(query, { roster, extra = [], dsh = null, pageAvailable = () 
       movers.length > 0 ? { id: `switch:${entry.ref}`, kind: "action", title: t("Switch Bots to {model}…", { model: name }), meta: t("Bot models"), page: "bot-models", target: entry.ref } : null
     ].filter(Boolean);
   });
-  return [...settings, ...bots, ...rooms, ...models2];
+  return [...scoredSettings, ...bots, ...rooms, ...models2];
 }
 var KIND_TITLES = { setting: "Settings", bot: "Bots", room: "Group chats", model: "Models", action: "Models" };
+function highlightTitle(text, plan) {
+  if (!text || !plan || plan.tokens.length === 0) return text;
+  const needles = [...new Set([
+    ...plan.raw.length >= 1 ? [plan.raw] : [],
+    ...plan.tokens,
+    ...plan.core ? [plan.core] : [],
+    ...plan.chunks
+  ].filter((s) => s.length >= 1))].sort((a, b2) => b2.length - a.length);
+  if (needles.length === 0) return text;
+  const lower = text.toLowerCase();
+  const ranges = [];
+  for (const needle of needles) {
+    let from = 0;
+    while (from < lower.length) {
+      const at3 = lower.indexOf(needle, from);
+      if (at3 < 0) break;
+      const end = at3 + needle.length;
+      if (!ranges.some(([s, e]) => at3 < e && end > s)) ranges.push([at3, end]);
+      from = end;
+    }
+  }
+  if (ranges.length === 0) return text;
+  ranges.sort((a, b2) => a[0] - b2[0]);
+  const out = [];
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    if (start > cursor) out.push(text.slice(cursor, start));
+    out.push((0, import_react101.createElement)("mark", { key: `${start}:${end}`, className: "bt-set-search-mark" }, text.slice(start, end)));
+    cursor = end;
+  }
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return (0, import_react101.createElement)(import_react101.Fragment, null, ...out);
+}
 function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface, onPick, onClose, returnFocus = false }) {
   const [query, setQuery] = (0, import_react101.useState)("");
   const [index, setIndex] = (0, import_react101.useState)(0);
@@ -101335,9 +101856,10 @@ function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface,
     };
   }, []);
   const empty = query.trim() === "";
+  const queryPlan = (0, import_react101.useMemo)(() => empty ? null : buildQueryPlan(query), [empty, query]);
   const hits = (0, import_react101.useMemo)(
     () => empty ? quickHits({ roster, pageAvailable, hasSurface }) : searchHits(query, { roster, extra, dsh, pageAvailable, hasSurface }),
-    [empty, query, roster, extra, dsh, hasSurface]
+    [empty, query, roster, extra, dsh, pageAvailable, hasSurface]
   );
   (0, import_react101.useEffect)(() => {
     setIndex(0);
@@ -101385,7 +101907,7 @@ function SettingsPalette({ roster, extra, dsh, icons, pageAvailable, hasSurface,
         onClick: () => pick2(hit)
       },
       icon4(hit),
-      (0, import_react101.createElement)("span", { className: "bt-set-search-title" }, hit.title),
+      (0, import_react101.createElement)("span", { className: "bt-set-search-title" }, empty ? hit.title : highlightTitle(hit.title, queryPlan)),
       hit.meta && hit.meta !== hit.title ? (0, import_react101.createElement)("span", { className: "bt-set-search-meta" }, hit.meta) : null
     ));
   });
@@ -101479,7 +102001,7 @@ function labelForDef(def, classic = false) {
   const key = classic && def.classicLabel ? def.classicLabel : def.label;
   return def.labelVars ? t(key, def.labelVars) : t(key);
 }
-function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2, Row: Row4, store = shortcutsStore }) {
+function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2, Row: Row4, store = shortcutsStore, resetFilterToken = 0 }) {
   const overrides = useShortcutOverrides(store);
   const mac = isMacPlatform();
   const classic = surfaceMode === "agent";
@@ -101491,6 +102013,9 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
   const hasMemory = !classic;
   const hasGroupSearch = !classic;
   const [query, setQuery] = (0, import_react102.useState)("");
+  (0, import_react102.useEffect)(() => {
+    if (resetFilterToken) setQuery("");
+  }, [resetFilterToken]);
   const [recordingId, setRecordingId] = (0, import_react102.useState)(null);
   const [notice, setNotice] = (0, import_react102.useState)(null);
   const recordingRef = (0, import_react102.useRef)(null);
@@ -101735,7 +102260,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         const label = labelForDef(def, classic);
         return (0, import_react102.createElement)(
           "div",
-          { key: def.id, className: "bt-sc-item", "data-shortcut-row": def.id },
+          { key: def.id, className: "bt-sc-item", "data-shortcut-row": def.id, "data-setting": `shortcut:${def.id}` },
           (0, import_react102.createElement)(
             Row4,
             {
@@ -103146,7 +103671,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
     // In Agent mode, keep the way back to Bot mode visible at the top.
     inAgentMode ? (0, import_react104.createElement)(
       SettingSection,
-      { key: "mode", title: t("Mode") },
+      { key: "mode", title: t("Mode"), settingId: "surface-mode" },
       (0, import_react104.createElement)(SettingRow, { label: t("Bot mode") }, (0, import_react104.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", onClick: () => actions.setSurface("bot") }, t("Switch")))
     ) : null,
     (0, import_react104.createElement)(
@@ -103154,7 +103679,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       { key: "new-bots", title: t("New Bots") },
       (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Default model"), className: "bt-set-model", tour: "default-model" },
+        { label: t("Default model"), className: "bt-set-model", tour: "default-model", settingId: "default-model" },
         (0, import_react104.createElement)(ModelMenu, {
           bot: { id: "new-bots", name: t("New Bots"), model: isLocalRoute(prefs.defaultBotModel) ? void 0 : prefs.defaultBotModel },
           roster,
@@ -103170,7 +103695,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       ),
       (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Agent preset"), className: "bt-set-model" },
+        { label: t("Agent preset"), className: "bt-set-model", settingId: "default-agent-preset" },
         (0, import_react104.createElement)(AgentPresetMenu, {
           value: prefs.defaultBotPreset,
           presets,
@@ -103191,12 +103716,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       basicDsh.includes("language") ? dshItem(dsh, "language") : null,
       (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Enter sends message") },
+        { label: t("Enter sends message"), settingId: "enter-send" },
         (0, import_react104.createElement)(Switch, { label: t("Enter sends message"), on: prefs.enterToSend !== false, disabled: readOnly, onChange: (enterToSend) => run2(actions.setPrefs({ enterToSend })) })
       ),
       !basicDsh.includes("composer-enter") ? (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Enter while running") },
+        { label: t("Enter while running"), settingId: "enter-while-running" },
         (0, import_react104.createElement)(Choice, {
           label: t("Enter while running"),
           value: runningEnterMode(prefs),
@@ -103211,7 +103736,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       { key: "approvals", title: t("Approvals") },
       (0, import_react104.createElement)(
         SettingRow,
-        { label: t("Approval model"), className: "bt-set-model" },
+        { label: t("Approval model"), className: "bt-set-model", settingId: "approval-model" },
         (0, import_react104.createElement)(ModelMenu, {
           bot: { id: "approval-model", name: t("Approval model"), model: prefs.approvalModel || prefs.defaultBotModel || roster.defaultModel },
           roster: { ...roster, models: (roster.models ?? []).filter((model) => !isLocalRoute(model.ref)) },
@@ -103229,7 +103754,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
     (0, import_react104.createElement)(NetworkSection, { key: "network" }),
     actions.setSurface && !inAgentMode ? (0, import_react104.createElement)(
       SettingSection,
-      { key: "classic-mode", title: t("Mode") },
+      { key: "classic-mode", title: t("Mode"), settingId: "surface-mode" },
       (0, import_react104.createElement)(
         SettingRow,
         { label: t("Classic Agent mode") },
@@ -103259,12 +103784,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
       advancedOpen ? [
         (0, import_react104.createElement)(
           SettingRow,
-          { key: "recall", label: t("Bring up related memory") },
+          { key: "recall", label: t("Bring up related memory"), settingId: "memory-recall" },
           (0, import_react104.createElement)(Switch, { label: t("Bring up related memory"), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: (memoryAutoRecall) => run2(actions.setPrefs({ memoryAutoRecall })) })
         ),
         roster.memoryReviewAvailable === true ? (0, import_react104.createElement)(
           SettingRow,
-          { key: "memory-review", label: t("Automatic memory review") },
+          { key: "memory-review", label: t("Automatic memory review"), settingId: "memory-review" },
           (0, import_react104.createElement)(Switch, { label: t("Automatic memory review"), on: roster.memoryReview === true, disabled: readOnly, onChange: (memoryReview) => run2(actions.setPrefs({ memoryReview })) })
         ) : null,
         roster.memoryReviewAvailable === true ? (0, import_react104.createElement)(
@@ -103273,6 +103798,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
             key: "memory-review-model",
             label: t("Automatic memory review model"),
             className: "bt-set-model",
+            settingId: "memory-review-model",
             hint: t("Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.")
           },
           (0, import_react104.createElement)(ModelMenu, {
@@ -103289,17 +103815,17 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0 }) {
         ) : null,
         roster.learningAvailable === true ? (0, import_react104.createElement)(
           SettingRow,
-          { key: "learning", label: t("Automatic skill & AGENTS.md suggestions") },
+          { key: "learning", label: t("Automatic skill & AGENTS.md suggestions"), settingId: "learning" },
           (0, import_react104.createElement)(Switch, { label: t("Automatic skill & AGENTS.md suggestions"), on: roster.learningEnabled === true, disabled: readOnly, onChange: (learning) => run2(actions.setPrefs({ learning })) })
         ) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => (0, import_react104.createElement)(
           SettingRow,
-          { key: scope, label: t(label) },
+          { key: scope, label: t(label), settingId: `memory-limit-${scope}` },
           (0, import_react104.createElement)(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: (value) => run2(actions.setPrefs({ memoryLimits: { [scope]: value } })) })
         )),
         (0, import_react104.createElement)(
           SettingRow,
-          { key: "bg", label: t("Background commands after (seconds)") },
+          { key: "bg", label: t("Background commands after (seconds)"), settingId: "background-after" },
           (0, import_react104.createElement)(SecondsField, { label: t("Background commands after (seconds)"), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: (backgroundAfterSec) => run2(actions.setPrefs({ backgroundAfterSec })) })
         ),
         ...more.map((id) => dshItem(dsh, id))
@@ -103336,15 +103862,15 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   };
   return (0, import_react104.createElement)(
     SettingSection,
-    { title: t("Locations"), className: "bt-set-places", tour: "locations" },
+    { title: t("Locations"), className: "bt-set-places", tour: "locations", settingId: "locations" },
     (0, import_react104.createElement)(
       SettingRow,
-      { label: t("Team workspace") },
+      { label: t("Team workspace"), settingId: "team-workspace" },
       team === null ? null : (0, import_react104.createElement)(FolderMenu, { value: team, team: true, actions, run: run2, onPick: pickTeam, disabled: moving || readOnly })
     ),
     data === null ? null : (0, import_react104.createElement)(
       SettingRow,
-      { label: t("Data location"), hint: data.path },
+      { label: t("Data location"), hint: data.path, settingId: "data-location" },
       data.fixed ? null : (0, import_react104.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: moving || readOnly, onClick: () => {
         if (!busy.current && !readOnly) void run2(app.moveData(team ?? void 0));
       } }, t("Change…"))
@@ -103438,7 +103964,7 @@ function NetworkSection() {
   const dirty = saved === null || saved.mode !== "custom" || saved.url !== url.trim() || saved.bypass !== bypass.trim();
   return (0, import_react104.createElement)(
     SettingSection,
-    { title: t("Network"), className: "bt-set-network" },
+    { title: t("Network"), className: "bt-set-network", settingId: "network-proxy" },
     (0, import_react104.createElement)(
       SettingRow,
       { label: t("Proxy") },
@@ -103511,7 +104037,7 @@ function MainBotsSection({ roster, actions, run: run2 }) {
   };
   return (0, import_react104.createElement)(
     SettingSection,
-    { title: t("Main Bots"), tour: "main-bot" },
+    { title: t("Main Bots"), tour: "main-bot", settingId: "main-bots" },
     (0, import_react104.createElement)(
       "div",
       { className: "bt-main-bots", role: "group", "aria-label": t("Main Bots") },
@@ -103664,6 +104190,20 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const [palette, setPalette] = (0, import_react104.useState)(false);
   const [paletteFailures, setPaletteFailures] = (0, import_react104.useState)(0);
   const [advancedToken, setAdvancedToken] = (0, import_react104.useState)(0);
+  const [moreColorsToken, setMoreColorsToken] = (0, import_react104.useState)(0);
+  const [shortcutsResetToken, setShortcutsResetToken] = (0, import_react104.useState)(0);
+  const [settingFocusToken, setSettingFocusToken] = (0, import_react104.useState)(0);
+  const [searchSpot, setSearchSpot] = (0, import_react104.useState)(null);
+  const highlightedRef = (0, import_react104.useRef)({ el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null });
+  const clearSearchHighlight = (0, import_react104.useCallback)(() => {
+    const cur = highlightedRef.current;
+    clearTimeout(cur.fadeTimer);
+    clearTimeout(cur.clearTimer);
+    cur.stopTrack?.();
+    cur.el?.removeAttribute?.("data-search-focus");
+    highlightedRef.current = { el: null, pageKey: null, fadeTimer: 0, clearTimer: 0, stopTrack: null };
+    setSearchSpot(null);
+  }, []);
   const [tour, setTour] = (0, import_react104.useState)(() => !leaving && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const dialogRef = (0, import_react104.useRef)(null);
   const scrollRef = (0, import_react104.useRef)(null);
@@ -103717,9 +104257,10 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const startTour = (0, import_react104.useCallback)((mode) => {
     closeActiveQuotaPopover();
     setPalette(false);
+    clearSearchHighlight();
     tourNonceRef.current += 1;
     setTour({ mode, nonce: tourNonceRef.current });
-  }, []);
+  }, [clearSearchHighlight]);
   const dismissTour = (0, import_react104.useCallback)(() => {
     if (tourRef.current?.mode === "full") markTourSeen();
     setTour(null);
@@ -103727,8 +104268,9 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const openPalette = (0, import_react104.useCallback)(() => {
     closeActiveQuotaPopover();
     if (tourRef.current) dismissTour();
+    clearSearchHighlight();
     setPalette(true);
-  }, [dismissTour]);
+  }, [dismissTour, clearSearchHighlight]);
   (0, import_react104.useEffect)(() => {
     if (leaving || typeof window === "undefined") return void 0;
     const mac = isMac2();
@@ -103805,7 +104347,11 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const atHome = shown === "overview";
   const label = section ? section.label : creatingBot ? t("New Bot") : enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label);
   const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
-  const goBack = () => actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
+  const goBack = () => {
+    pendingSettingRef.current = null;
+    clearSearchHighlight();
+    actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
+  };
   const navKey = section ? `dsh:${section.id}` : activeGroup.id;
   const lookPrefs = roster?.prefs?.appearance;
   const layoutSyncKey = `${lookPrefs?.fontSize ?? ""}:${lookPrefs?.lineHeight ?? ""}:${lookPrefs?.density ?? ""}:${lookPrefs?.font ?? ""}:${t("Appearance")}`;
@@ -103824,6 +104370,14 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     if (hit.expandAdvanced) {
       pendingAdvancedScroll.current = true;
       setAdvancedToken((token) => token + 1);
+    }
+    if (hit.expandColorsMore) setMoreColorsToken((token) => token + 1);
+    if (hit.page === "shortcuts" && hit.settingId) setShortcutsResetToken((token) => token + 1);
+    if (hit.settingId) {
+      pendingSettingRef.current = { page: hit.page, settingId: hit.settingId, highlighted: false };
+      setSettingFocusToken((token) => token + 1);
+    } else {
+      pendingSettingRef.current = null;
     }
     if (hit.page === "dsh") go("dsh", hit.dshId);
     else go(hit.page, hit.target);
@@ -103854,12 +104408,21 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const request2 = (part) => requests.current.parts[part];
   (0, import_react104.useEffect)(() => {
     setError("");
-  }, [pageKey]);
+    const cur = highlightedRef.current;
+    if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight();
+  }, [pageKey, clearSearchHighlight]);
+  (0, import_react104.useEffect)(() => {
+    if (leaving) {
+      pendingSettingRef.current = null;
+      clearSearchHighlight();
+    }
+  }, [leaving, clearSearchHighlight]);
   (0, import_react104.useEffect)(() => {
     if (shown !== "general") {
       pendingAdvancedScroll.current = false;
       if (advancedToken !== 0) setAdvancedToken(0);
     }
+    if (shown !== "appearance" && moreColorsToken !== 0) setMoreColorsToken(0);
   }, [shown]);
   (0, import_react104.useEffect)(() => {
     if (!tour || tour.mode === "full") return;
@@ -103868,10 +104431,111 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   }, [tour, shown, section, depth]);
   const userScrolled = (0, import_react104.useRef)(false);
   const pendingAdvancedScroll = (0, import_react104.useRef)(false);
+  const pendingSettingRef = (0, import_react104.useRef)(null);
   const heading = (0, import_react104.useRef)(null);
   const headingTimer = (0, import_react104.useRef)(0);
-  (0, import_react104.useEffect)(() => () => clearTimeout(headingTimer.current), []);
+  (0, import_react104.useEffect)(() => () => {
+    clearTimeout(headingTimer.current);
+    const cur = highlightedRef.current;
+    clearTimeout(cur.fadeTimer);
+    clearTimeout(cur.clearTimer);
+    cur.stopTrack?.();
+    cur.el?.removeAttribute?.("data-search-focus");
+  }, []);
+  const syncSearchSpot = (el) => {
+    const dialogEl = dialogRef.current;
+    if (!el || !dialogEl || el.isConnected === false) {
+      if (highlightedRef.current.el === el) clearSearchHighlight();
+      else setSearchSpot(null);
+      return;
+    }
+    const measured = measureSpotlightElement(dialogEl, el);
+    setSearchSpot((prev) => {
+      if (!measured) return null;
+      if (prev && prev.left === measured.left && prev.top === measured.top && prev.width === measured.width && prev.height === measured.height) return prev;
+      return { ...measured, leaving: Boolean(prev?.leaving) };
+    });
+  };
+  const flashSetting = (el) => {
+    if (!el?.setAttribute) return;
+    clearSearchHighlight();
+    el.setAttribute("data-search-focus", "");
+    const dialogEl = dialogRef.current;
+    let raf = 0;
+    const track = () => {
+      if (highlightedRef.current.el !== el) return;
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      if (typeof requestAnimationFrame === "function") {
+        raf = requestAnimationFrame(() => {
+          if (highlightedRef.current.el === el) syncSearchSpot(el);
+        });
+      } else {
+        syncSearchSpot(el);
+      }
+    };
+    const onResize2 = () => track();
+    const onScroll = () => track();
+    if (typeof window !== "undefined") window.addEventListener?.("resize", onResize2);
+    dialogEl?.addEventListener?.("scroll", onScroll, true);
+    const stopTrack = () => {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      if (typeof window !== "undefined") window.removeEventListener?.("resize", onResize2);
+      dialogEl?.removeEventListener?.("scroll", onScroll, true);
+    };
+    const fadeTimer = setTimeout(() => {
+      if (highlightedRef.current.el !== el) return;
+      setSearchSpot((prev) => prev ? { ...prev, leaving: true } : null);
+    }, 1900);
+    const clearTimer = setTimeout(() => {
+      if (highlightedRef.current.el !== el) return;
+      clearSearchHighlight();
+    }, 2250);
+    highlightedRef.current = { el, pageKey, fadeTimer, clearTimer, stopTrack };
+    syncSearchSpot(el);
+    track();
+  };
+  const findSettingEl = (box, settingId) => {
+    if (!box || !settingId) return null;
+    const raw = String(settingId);
+    const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(raw) : raw.replace(/[\0-\x1f\x7f"\\]/g, (ch) => `\\${ch.codePointAt(0).toString(16)} `);
+    const safeQuery = (selector) => {
+      try {
+        return box.querySelector?.(selector) ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const direct = safeQuery(`[data-setting="${esc}"]`) ?? safeQuery(`[data-item="${esc}"]`) ?? safeQuery(`[data-diagnostic-item="${esc}"]`);
+    if (direct) return direct;
+    if (raw === "enter-while-running") return safeQuery('[data-item="composer-enter"]');
+    if (raw === "color-mode") return safeQuery('[data-item="appearance"]');
+    if (raw === "svc-voice") return safeQuery('[data-setting="svc-tts"]');
+    if (raw === "cloud-sign-in") return safeQuery(".bt-dsh-section");
+    if (raw === "ws-results-per-search" || raw === "ws-rate-limit" || raw === "ws-send-original" || raw === "ws-search-billing") {
+      return safeQuery('[data-setting="ws-search-provider"]');
+    }
+    if (raw === "ws-fetch-billing") return safeQuery('[data-setting="ws-fetch-provider"]');
+    return null;
+  };
+  const scrollToSetting = () => {
+    const req = pendingSettingRef.current;
+    if (!req) return false;
+    const box = scrollRef.current ?? dialogRef.current?.querySelector?.(".bt-settings-scroll");
+    const target = findSettingEl(box, req.settingId);
+    if (!box || !target) return false;
+    const offset = Math.min(96, Math.round((box.clientHeight || 400) * 0.22));
+    const top = target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - offset;
+    box.scrollTo?.({ top: Math.max(0, top), behavior: "auto" });
+    if (!req.highlighted) {
+      req.highlighted = true;
+      flashSetting(target);
+    } else if (highlightedRef.current.el === target) {
+      syncSearchSpot(target);
+    }
+    return true;
+  };
   const scrollToAdvanced = () => {
+    if (pendingSettingRef.current && scrollToSetting()) return true;
     const box = scrollRef.current ?? dialogRef.current?.querySelector?.(".bt-settings-scroll");
     const target = box?.querySelector?.('[data-tour="advanced"]');
     if (!box || !target) return false;
@@ -103975,6 +104639,54 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     };
   }, [shown, advancedToken]);
   (0, import_react104.useEffect)(() => {
+    if (settingFocusToken === 0 || !pendingSettingRef.current) return void 0;
+    const req = pendingSettingRef.current;
+    const inTarget = shown === req.page || parts && parts.some(([key]) => key === req.page);
+    if (!inTarget) return void 0;
+    userScrolled.current = false;
+    const settle = () => {
+      if (userScrolled.current || pendingSettingRef.current !== req) return;
+      scrollToSetting();
+    };
+    settle();
+    const frame3 = typeof requestAnimationFrame === "function" ? requestAnimationFrame(settle) : 0;
+    const later = setTimeout(settle, 380);
+    let observer2 = null;
+    let stopObserve = 0;
+    const box = scrollRef.current ?? dialogRef.current?.querySelector?.(".bt-settings-scroll");
+    if (box && typeof ResizeObserver === "function") {
+      observer2 = new ResizeObserver(() => {
+        if (userScrolled.current || pendingSettingRef.current !== req) {
+          observer2?.disconnect();
+          observer2 = null;
+          return;
+        }
+        settle();
+      });
+      const observed = [...box.querySelectorAll?.("[data-part]") ?? []];
+      const children = [...box.children ?? []];
+      if (observed.length > 0) for (const el of observed) observer2.observe(el);
+      else if (children.length > 0) for (const el of children) observer2.observe(el);
+      else if (box.firstElementChild) observer2.observe(box.firstElementChild);
+      else observer2.observe(box);
+      stopObserve = setTimeout(() => {
+        observer2?.disconnect();
+        observer2 = null;
+        if (pendingSettingRef.current === req) pendingSettingRef.current = null;
+      }, 2400);
+    } else {
+      stopObserve = setTimeout(() => {
+        if (pendingSettingRef.current === req) pendingSettingRef.current = null;
+      }, 2400);
+    }
+    return () => {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame3);
+      clearTimeout(later);
+      clearTimeout(stopObserve);
+      observer2?.disconnect();
+    };
+  }, [shown, pageKey, jump, settingFocusToken]);
+  (0, import_react104.useEffect)(() => {
     userScrolled.current = false;
     if (!parts) return void 0;
     if (anchored.current === shown) {
@@ -103986,6 +104698,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
     setSpied(shown);
     const settle = () => {
       if (userScrolled.current) return;
+      if (pendingSettingRef.current && scrollToSetting()) return;
       if (shown === "general" && pendingAdvancedScroll.current) {
         if (scrollToAdvanced()) return;
       }
@@ -104030,10 +104743,13 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   const takeOver = () => {
     userScrolled.current = true;
     pendingAdvancedScroll.current = false;
+    pendingSettingRef.current = null;
     heading.current = null;
   };
   const goPart = (key) => {
     if (tourRef.current) dismissTour();
+    pendingSettingRef.current = null;
+    clearSearchHighlight();
     if (tabbed) {
       userScrolled.current = false;
       pendingAdvancedScroll.current = false;
@@ -104114,6 +104830,8 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   };
   const goUser = (nextPage, nextId) => {
     if (tourRef.current) dismissTour();
+    pendingSettingRef.current = null;
+    clearSearchHighlight();
     go(nextPage, nextId);
   };
   const groupButton = (group) => {
@@ -104151,7 +104869,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       case "general":
         return (0, import_react104.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: advancedToken });
       case "shortcuts":
-        return (0, import_react104.createElement)(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? "bot", Section: SettingSection, Row: SettingRow });
+        return (0, import_react104.createElement)(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? "bot", Section: SettingSection, Row: SettingRow, resetFilterToken: shortcutsResetToken });
       case "models":
         return (0, import_react104.createElement)(ProvidersPage, { actions, roster, Section: SettingSection });
       case "local-agents":
@@ -104286,7 +105004,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
         shown === "account" && hasCloudAccount ? (0, import_react104.createElement)(CloudAccountPage, { roster, actions, Section: SettingSection, Row: SettingRow }) : null,
         shown === "account" && hasAccount ? (0, import_react104.createElement)("div", { className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, openModels: () => actions.openSettings("models") }, { only: "account" })) : null,
         shown === "general" ? (0, import_react104.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: advancedToken }) : null,
-        shown === "appearance" ? (0, import_react104.createElement)(AppearancePage, { roster, actions, run: run2, Section: SettingSection, Row: SettingRow, Choice, Switch, ownWindow: dsh?.ownWindow ?? dsh === void 0, dshRows: lookRows(dsh) }) : null,
+        shown === "appearance" ? (0, import_react104.createElement)(AppearancePage, { roster, actions, run: run2, Section: SettingSection, Row: SettingRow, Choice, Switch, ownWindow: dsh?.ownWindow ?? dsh === void 0, dshRows: lookRows(dsh), openMoreColors: moreColorsToken }) : null,
         shown === "plugins" && !enginePlugins ? (0, import_react104.createElement)(PluginsPage, {
           roster,
           actions,
@@ -104424,6 +105142,12 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       onClose: () => setPalette(false),
       returnFocus: true
     })) : null,
+    searchSpot && !tour && !leaving ? (0, import_react104.createElement)("div", {
+      className: "bt-tour-spot bt-search-spot",
+      "data-leaving": searchSpot.leaving ? "" : void 0,
+      "aria-hidden": true,
+      style: { left: searchSpot.left, top: searchSpot.top, width: searchSpot.width, height: searchSpot.height }
+    }) : null,
     leaving ? null : (0, import_react104.createElement)(SettingsTour, {
       tour,
       currentPage: activePart ?? shown,
@@ -104437,6 +105161,110 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
 
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
+  {
+    "version": "0.4.13",
+    "date": "2026-12-15",
+    "notes": {
+      "zh": {
+        "items": [
+          "设置页搜索支持直达具体设置项，跳转后自动高亮定位",
+          "在飞书等聊天工具中发送表格时排版更清晰完整",
+          "修复任务投递中断后长期显示运行中无法结束的问题",
+          "修复跨 Bot 投递地址失效时误发到主私聊窗口的问题",
+          "修复重启后历史会话找不到原工作文件夹的问题",
+          "优化云端登录状态刷新，减少偶发登录报错"
+        ],
+        "intro": "设置搜索更精准，修复表格展示、任务卡住与历史目录问题。"
+      },
+      "en": {
+        "items": [
+          "Settings search now jumps directly to individual options with a highlight",
+          "Tables sent to Feishu and other IM channels now render cleanly",
+          "Fixed delegated tasks staying stuck in a running state after a failed delivery",
+          "Fixed cross-Bot messages falling back to the main DM when a target address is stale",
+          "Fixed older chats losing track of their original working folder after a restart",
+          "Improved cloud sign-in token refresh to reduce transient login errors"
+        ],
+        "intro": "Smarter Settings search, clearer IM tables, and stability fixes."
+      }
+    }
+  },
+  {
+    "version": "0.4.12",
+    "date": "2026-12-12",
+    "notes": {
+      "zh": {
+        "items": [
+          "修复从 0.4.9 及更早版本升级后群聊历史消息重复重放的问题",
+          "清理升级残留的重复记录，恢复群聊搜索与记忆整理正常读取",
+          "修复崩溃恢复时偶发丢失群聊图片与文件附件的问题"
+        ],
+        "intro": "紧急修复升级后群聊历史消息重复刷屏与恢复丢图的问题。",
+        "sponsor": {
+          "title": "ModelGo 已内置",
+          "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      },
+      "en": {
+        "items": [
+          "Fixed old group chat messages replaying after upgrading from v0.4.9 or earlier",
+          "Cleaned up duplicate upgrade records so group search and memory stay clean",
+          "Preserved images and file attachments during group chat crash recovery"
+        ],
+        "intro": "Hotfix stopping old group chat messages from replaying after upgrading and preserving recovery media.",
+        "sponsor": {
+          "title": "ModelGo built in",
+          "body": "One API key for leading models. Up to $25 bonus on first top-up.",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      }
+    }
+  },
+  {
+    "version": "0.4.11",
+    "date": "2026-12-11",
+    "notes": {
+      "zh": {
+        "items": [
+          "新增 ModelGo、Step 等多家模型提供商，支持使用 SpaceXSI 订阅模型",
+          "优化了插话，本地 Agent 也能立即生效",
+          "聊天里的本地预览链接，点一下就能在右侧内置浏览器直接打开",
+          "Alpha 测试版支持直接在线升级到正式版",
+          "设置里新增自动技能与规则建议开关，不想用时可以随时关闭",
+          "自动记忆和学习更精准克制，减少无用打扰",
+          "修复长对话滚动闪烁、发图缩略图加载、插话耗时显示及偶现 [PASS] 气泡的问题"
+        ],
+        "intro": "优化插话响应、本地预览与聊天体验，支持更多模型提供商。",
+        "sponsor": {
+          "title": "ModelGo 已内置",
+          "body": "一个 API Key 畅用主流顶尖模型，首充最高赠 $25。",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      },
+      "en": {
+        "items": [
+          "Added ModelGo, Step, and other model providers, plus SpaceXSI subscription models",
+          "Improved mid-turn follow-ups so local Agents respond right away too",
+          "Click local preview links in chat to open them directly in the right-side browser",
+          "Alpha builds can now update directly to the matching stable release",
+          "Added a Settings toggle to turn automatic skill and rule suggestions on or off",
+          "Automatic memory and learning are now more accurate and less noisy",
+          "Fixed long-chat scroll flicker, missing sent image thumbnails, elapsed-time resets, and stray [PASS] bubbles"
+        ],
+        "intro": "More model providers, faster mid-turn follow-ups, built-in local previews, and chat fixes.",
+        "sponsor": {
+          "title": "ModelGo built in",
+          "body": "One API key for leading models. Up to $25 bonus on first top-up.",
+          "provider": "modelgo",
+          "url": "https://modelgo.ai/?utm_source=dsbot&utm_medium=sponsorship&utm_content=release_notes&campaign_id=dsbot&ad_group_id=release_notes"
+        }
+      }
+    }
+  },
   {
     "version": "0.4.10",
     "date": "2026-12-11",
@@ -108878,8 +109706,8 @@ function findCleanHistoryAnchor(scope, ownHost) {
   }
   const scroller = scope.querySelector("[data-bt-scroll]");
   if (!scroller) return null;
-  const column = scroller.querySelector("[data-bt-column]");
-  if (!column || hasForeignEarlier(column)) return null;
+  const column = scroller.querySelector("[data-bt-column]") ?? scroller;
+  if (hasForeignEarlier(column)) return null;
   return { parent: column, before: column.firstChild };
 }
 function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMountedChange }) {
@@ -110158,9 +110986,11 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useRoster, actions }) {
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
+  const isRoom = Boolean(roster.roomsById?.[sessionId]);
+  const running = (useSession?.((s) => s.running) ?? true) === true;
   const [open, setOpen] = (0, import_react117.useState)(null);
   const [shown, leaving] = useLinger(open, 120);
   const button = (0, import_react117.useRef)(null);
@@ -110194,13 +111024,13 @@ function ComposerPlus({ sessionId, inputActions, useInput, useRoster, actions })
   (0, import_react117.useEffect)(() => {
     syncHostAncestors(button.current);
     const card = button.current?.closest("[data-bt-composer]");
-    if (!ready || card === null || card === void 0) return void 0;
-    const next = JSON.stringify(t("Press Enter to steer queued messages"));
+    if (!ready || !running && isRoom || card === null || card === void 0) return void 0;
+    const next = JSON.stringify(running ? t("Press Enter to steer queued messages") : t("Press Enter to send queued messages"));
     if (card.style.getPropertyValue("--bt-placeholder") !== next) card.style.setProperty("--bt-placeholder", next);
     return () => {
       if (card.style.getPropertyValue("--bt-placeholder") === next) card.style.removeProperty("--bt-placeholder");
     };
-  }, [ready, sessionId, target]);
+  }, [ready, running, isRoom, sessionId, target]);
   (0, import_react117.useEffect)(() => {
     let steering = false;
     const onKey = (event) => {
@@ -111619,7 +112449,7 @@ function presentedFileTarget(actionUrl) {
 // src/client/file-save.js
 var import_react121 = require("react");
 init_i18n();
-function SaveFileAction({ actionUrl, available = true, pending = false }) {
+function SaveFileAction({ actionUrl, pending = false }) {
   const [busy, setBusy] = (0, import_react121.useState)(false);
   const [error, setError] = (0, import_react121.useState)(null);
   const target = presentedFileTarget(actionUrl);
@@ -111647,7 +112477,7 @@ function SaveFileAction({ actionUrl, available = true, pending = false }) {
     { className: "bt-file-save" },
     (0, import_react121.createElement)(
       "button",
-      { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || pending || available !== true, onClick: save },
+      { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || pending, onClick: save },
       busy ? t("Saving…") : t("Save")
     ),
     error === null ? null : (0, import_react121.createElement)("span", { className: "bt-set-hint", role: "alert" }, error)
@@ -112385,7 +113215,7 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
   const draftText = () => `${message}${pasted?.text ?? ""}`;
   const close = () => actions.closeOverlay();
   const wanted = query.trim().toLowerCase();
-  const matches3 = roster.bots.filter((bot) => !picked.includes(bot.id) && bot.id !== admin && (wanted === "" || bot.name.toLowerCase().includes(wanted) || (bot.role ?? "").toLowerCase().includes(wanted)));
+  const matches2 = roster.bots.filter((bot) => !picked.includes(bot.id) && bot.id !== admin && (wanted === "" || bot.name.toLowerCase().includes(wanted) || (bot.role ?? "").toLowerCase().includes(wanted)));
   const choosingAdmin = group && admin === null;
   const exact = roster.bots.some((bot) => bot.name.toLowerCase() === wanted);
   const pickedBots = picked.map((id) => roster.byId[id]).filter(Boolean);
@@ -112486,7 +113316,7 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
       }) });
     }
   }
-  for (const bot of matches3) {
+  for (const bot of matches2) {
     options.push({ key: bot.id, bot, label: bot.name, hint: choosingAdmin ? t("Make admin") : group || picked.length > 0 ? t("Add to group chat") : void 0, run: () => openBot(bot) });
   }
   if (wanted !== "" && !exact && mode !== "search") options.push({ key: "create", icon: (0, import_react126.createElement)(PlusIcon), label: t("Create new Bot “{name}”", { name: query.trim() }), run: createBot });
@@ -116157,12 +116987,12 @@ function emitDel(rows2, text, from) {
 function emitAdd(rows2, text, to) {
   rows2.push({ kind: "add", text, from: null, to });
 }
-function walkMatches(midA, midB, head, matches3, rows2) {
+function walkMatches(midA, midB, head, matches2, rows2) {
   let i = 0;
   let j = 0;
   let added = 0;
   let removed = 0;
-  for (const match of matches3) {
+  for (const match of matches2) {
     while (i < match.i) {
       emitDel(rows2, midA[i], head + i + 1);
       removed += 1;
@@ -116201,18 +117031,18 @@ function lcsMatches(midA, midB) {
       table[row + j2] = midA[i2] === midB[j2] ? table[next + j2 + 1] + 1 : Math.max(table[next + j2], table[row + j2 + 1]);
     }
   }
-  const matches3 = [];
+  const matches2 = [];
   let i = 0;
   let j = 0;
   while (i < n && j < m) {
     if (midA[i] === midB[j]) {
-      matches3.push({ i, j });
+      matches2.push({ i, j });
       i += 1;
       j += 1;
     } else if (table[(i + 1) * stride + j] >= table[i * stride + j + 1]) i += 1;
     else j += 1;
   }
-  return matches3;
+  return matches2;
 }
 function greedyMatches(midA, midB) {
   const at3 = /* @__PURE__ */ new Map();
@@ -116222,7 +117052,7 @@ function greedyMatches(midA, midB) {
     if (list) list.push(j);
     else at3.set(line, [j]);
   }
-  const matches3 = [];
+  const matches2 = [];
   let lastJ = -1;
   const cursor = /* @__PURE__ */ new Map();
   for (let i = 0; i < midA.length; i += 1) {
@@ -116235,9 +117065,9 @@ function greedyMatches(midA, midB) {
     const j = list[start];
     cursor.set(midA[i], start + 1);
     lastJ = j;
-    matches3.push({ i, j });
+    matches2.push({ i, j });
   }
-  return matches3;
+  return matches2;
 }
 function computeDiffLines(before, after) {
   if (String(before ?? "").length > DIFF_CHARS_MAX || String(after ?? "").length > DIFF_CHARS_MAX) return { tooLarge: true };
@@ -116254,8 +117084,8 @@ function computeDiffLines(before, after) {
   const m = midB.length;
   const rows2 = [];
   for (let i = 0; i < head; i += 1) emitSame(rows2, a[i], i + 1, i + 1);
-  const matches3 = n * m > DIFF_MATRIX_MAX ? greedyMatches(midA, midB) : lcsMatches(midA, midB);
-  const { added, removed } = walkMatches(midA, midB, head, matches3, rows2);
+  const matches2 = n * m > DIFF_MATRIX_MAX ? greedyMatches(midA, midB) : lcsMatches(midA, midB);
+  const { added, removed } = walkMatches(midA, midB, head, matches2, rows2);
   for (let k = 0; k < tail; k += 1) emitSame(rows2, a[a.length - tail + k], a.length - tail + k + 1, b2.length - tail + k + 1);
   return { rows: rows2, added, removed };
 }
@@ -116396,8 +117226,8 @@ function SourceView({ text, label }) {
 }
 var MARK = { add: "+", del: "−", same: "" };
 function chooseBase({ file, host }) {
-  const matches3 = host?.kind === "host" && host.revision === file.revision && typeof host.before === "string";
-  if (matches3 && (file.reviewed !== true || host.baseRevision === file.baseRevision)) return { text: host.before, source: "host" };
+  const matches2 = host?.kind === "host" && host.revision === file.revision && typeof host.before === "string";
+  if (matches2 && (file.reviewed !== true || host.baseRevision === file.baseRevision)) return { text: host.before, source: "host" };
   return { text: file.base, source: "snapshot" };
 }
 function DiffView({ file, host, onReviewed }) {
@@ -117193,13 +118023,8 @@ function isLocalPreviewUrl(rawUrl) {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) {
-    return true;
-  }
-  if (isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443") {
-    return true;
-  }
-  return false;
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || isLoopbackIpv4(host)) return true;
+  return isPrivateLanIpv4(host) && parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443";
 }
 var ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
   try {
@@ -119179,7 +120004,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
   beginSwitchRef.current = beginSwitch;
   const panelActions = (0, import_react138.useMemo)(() => {
     const next = { ...actions };
-    for (const name of ["openBrowser", "browserNewTab", "browserPick"]) {
+    for (const name of ["openBrowser", "browserNewTab", "browserPick", "browserOpenUrl"]) {
       if (actions[name]) next[name] = (...args) => {
         if (viewRef.current !== "browser") beginSwitchRef.current("browser");
         return actions[name](...args);
@@ -121066,6 +121891,7 @@ function QueueDockPresenter({
   queue: queue2,
   pendingQueue = EMPTY_QUEUE,
   running = false,
+  canSendIdle = true,
   queueMutable = true,
   updateQueue,
   loadImage: loadImage2,
@@ -121093,10 +121919,11 @@ function QueueDockPresenter({
     try {
       const result = await updateQueue(itemId, action);
       if (result && result.ok === false) {
-        if (result.error?.code !== "session/queue-item-not-found" && result.error?.code !== "session/steer-unavailable") {
+        const silent = result.error?.code === "session/queue-item-not-found" || action?.kind !== "send" && result.error?.code === "session/steer-unavailable";
+        if (!silent) {
           actions?.reportError?.(new Error(failure), "queue");
         }
-        return { settled: result.error?.code === "session/queue-item-not-found" || result.error?.code === "session/steer-unavailable", accepted: false };
+        return { settled: silent, accepted: false };
       }
       return { settled: true, accepted: result?.accepted !== false };
     } catch {
@@ -121172,9 +121999,18 @@ function QueueDockPresenter({
                 (0, import_react142.createElement)(RowButton, { label: t("Delete queued message"), disabled: busy !== null, onClick: () => {
                   void applyAction(row.id, { kind: "remove" }, t("Couldn’t delete the queued message — it may have started already."));
                 } }, (0, import_react142.createElement)(TrashIcon)),
-                (0, import_react142.createElement)(RowButton, { label: t("Steer queued message"), title: running ? void 0 : t("Only while a turn is running"), disabled: busy !== null || !running, onClick: () => {
-                  void applyAction(row.id, { kind: "steer" }, t("Couldn’t steer the queued message. Try again."));
-                } }, (0, import_react142.createElement)(ArrowUpIcon))
+                (0, import_react142.createElement)(RowButton, {
+                  label: running || !canSendIdle ? t("Steer queued message") : t("Send queued message"),
+                  title: running || canSendIdle ? void 0 : t("Only while a turn is running"),
+                  disabled: busy !== null || !running && !canSendIdle,
+                  onClick: () => {
+                    void applyAction(
+                      row.id,
+                      { kind: running ? "steer" : "send" },
+                      running ? t("Couldn’t steer the queued message. Try again.") : t("Couldn’t send the queued message. Try again.")
+                    );
+                  }
+                }, (0, import_react142.createElement)(ArrowUpIcon))
               )
             )
           );
@@ -121196,14 +122032,14 @@ function QueueDockPresenter({
             typeof onWithdraw === "function" && (0, import_react142.createElement)(RowButton, { label: t("Withdraw to input"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(WithdrawIcon)),
             (0, import_react142.createElement)(RowButton, { label: t("Edit queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(PencilIcon)),
             (0, import_react142.createElement)(RowButton, { label: t("Delete queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(TrashIcon)),
-            (0, import_react142.createElement)(RowButton, { label: t("Steer queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(ArrowUpIcon))
+            (0, import_react142.createElement)(RowButton, { label: running || !canSendIdle ? t("Steer queued message") : t("Send queued message"), title: t("Sending…"), disabled: true }, (0, import_react142.createElement)(ArrowUpIcon))
           )
         ))
       )
     )
   );
 }
-function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImage2, renderFactorySlot, actions }) {
+function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImage2, renderFactorySlot, actions, canSendIdle }) {
   const inbox = useProjection?.("inbox");
   const pendingSubmissions = useSession?.((s) => s.pendingSubmissions) ?? EMPTY_QUEUE;
   const queue2 = (0, import_react142.useMemo)(() => {
@@ -121216,18 +122052,23 @@ function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImag
     return pendingSubmissions.filter((submission) => submission.placement === "queued" && !admitted.has(submission.requestId));
   }, [pendingSubmissions, queue2]);
   const running = useSession?.((s) => s.running) === true;
+  const isSubagent = useSession?.((s) => s.subagent !== null && s.subagent !== void 0) === true;
   const queueMutable = useSession?.((s) => s.subagent === null || s.subagent === void 0 || s.subagent.address?.mode === "continuable") ?? true;
   if (queue2.length + pendingQueue.length === 0) return null;
   return (0, import_react142.createElement)(QueueDockPresenter, {
     queue: queue2,
     pendingQueue,
     running,
+    canSendIdle: canSendIdle ?? !isSubagent,
     queueMutable,
     updateQueue,
     loadImage: loadImage2,
     renderFactorySlot,
     actions
   });
+}
+function isTaskSession(bot, sessionId) {
+  return Boolean(bot?.tasks?.some((task) => task.sessionId === sessionId || task.parts?.includes(sessionId)));
 }
 function isPrivateQueue(roster, sessionId) {
   if (!roster.ready || !sessionId) return false;
@@ -121240,12 +122081,19 @@ function SessionQueueDock(props) {
   const { sessionId, useRoster, useSessionQueues, useSession, updateQueue, loadImage: loadImage2, renderFactorySlot, actions } = props;
   const parent = useSession((s) => s.subagent?.address?.parentSessionId);
   const privateQueue = useRoster((roster) => isPrivateQueue(roster, parent ?? sessionId));
+  const canSendIdle = useRoster((roster) => {
+    if (parent != null || !roster.ready || !sessionId) return false;
+    if (roster.agentOf?.[sessionId] !== void 0) return true;
+    const bot = roster.byId?.[sessionId];
+    if (bot === void 0 || isTaskSession(bot, sessionId)) return false;
+    return (bot.sessionId ?? bot.id) === sessionId;
+  });
   const queue2 = useSessionQueues((queues) => queues?.[sessionId]) ?? EMPTY_QUEUE;
   const running = useSession((s) => s.running) === true;
   const queueMutable = useSession((s) => s.subagent == null || s.subagent.address?.mode === "continuable");
-  if (privateQueue) return (0, import_react142.createElement)(QueueDock, props);
+  if (privateQueue) return (0, import_react142.createElement)(QueueDock, { ...props, canSendIdle });
   if (queue2.length === 0) return null;
-  return (0, import_react142.createElement)(QueueDockPresenter, { queue: queue2, running, queueMutable, updateQueue, loadImage: loadImage2, renderFactorySlot, actions });
+  return (0, import_react142.createElement)(QueueDockPresenter, { queue: queue2, running, canSendIdle: false, queueMutable, updateQueue, loadImage: loadImage2, renderFactorySlot, actions });
 }
 var QUEUE_CSS = `
 .bt-queue-dock{box-sizing:border-box;width:calc(100% - var(--bt-composer-side,0px) - var(--bt-composer-side,0px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));max-width:calc(var(--bt-composer-max-w,748px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));margin:0 auto calc(0px - var(--bt-composer-gap,8px) - 3px);padding:0 var(--bt-composer-dock-inset,0px);flex:none}
@@ -122663,9 +123511,24 @@ ${rules.join("\n")}` : rules.join("\n");
         }
         openChangesReview(changes);
       },
-      steerQueued: async (sessionId, { tryBotBatch, reportSteerError }) => {
+      steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions2 }) => {
         const session = ctx.sessions.binding(sessionId)?.session;
         if (session === void 0) return;
+        if (session.getSnapshot?.()?.running !== true) {
+          if (roster.getSnapshot().roomsById?.[sessionId] !== void 0) return;
+          const queued = session.projections?.faceOf?.("inbox")?.getSnapshot?.()?.["next-turn"] ?? [];
+          const ids = queued.filter((item) => item?.source?.kind === "user" && typeof item?.id === "string").map((item) => item.id);
+          if (ids.length === 0) return;
+          try {
+            const res = await call("session-queue-update", { sessionId, itemIds: ids, action: { kind: "send-all" } });
+            if (res?.accepted === false && res?.code !== "session/queue-item-not-found") {
+              teamActions2?.reportError?.(new Error(t("Couldn’t send the queued message. Try again.")), "queue");
+            }
+          } catch {
+            teamActions2?.reportError?.(new Error(t("Couldn’t send the queued message. Try again.")), "queue");
+          }
+          return;
+        }
         const steerBatch = roster.getSnapshot().byId?.[sessionId] !== void 0 ? tryBotBatch : void 0;
         if (await steerQueued(session, steerBatch) === "failed") reportSteerError();
       },
@@ -122925,7 +123788,18 @@ ${rules.join("\n")}` : rules.join("\n");
   const queueFace = (sessionId) => ({
     ...face(),
     hooks: { roster, sessionQueues },
-    updateQueue: async (itemId, action) => await ctx.sessions.binding(sessionId)?.session?.updateQueue(itemId, action) ?? { ok: false },
+    updateQueue: async (itemId, action) => {
+      if (action?.kind === "send") {
+        try {
+          const res = await call("session-queue-update", { sessionId, itemId, action });
+          if (res?.accepted === false) return { ok: false, error: { code: res.code ?? "session/queue-item-not-found" } };
+          return { ok: true, accepted: res?.accepted !== false };
+        } catch (error) {
+          return { ok: false, error };
+        }
+      }
+      return await ctx.sessions.binding(sessionId)?.session?.updateQueue(itemId, action) ?? { ok: false };
+    },
     loadImage: (attachment) => ctx.uiConversation.imageUrl(sessionId, attachment)
   });
   ctx.effect(() => {
@@ -123486,6 +124360,7 @@ ${rules.join("\n")}` : rules.join("\n");
     };
   }, "ds-bot: mouse navigation history");
   ctx.effect(() => {
+    const offPluginSurface = watchPluginSurface(surface, call, (error) => actions.reportError(error, "surface"));
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {
       onError: (_group, error) => actions.reportError(new Error(t("Bot mode could not be set up here: {error}", { error: error?.message ?? String(error) })), "surface")
     });
@@ -123526,6 +124401,7 @@ ${rules.join("\n")}` : rules.join("\n");
     if (surface.getSnapshot().mode === "bot") ensureBotHome();
     const unsub = surface.subscribe(reconcile);
     return () => {
+      offPluginSurface();
       unsub();
       clearTimeout(verifyTimer);
       groups.dispose();
