@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, win32 as win32Path } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { referencesApiFile } from '../src/host/privacy.js'
+import { analyzeShellFlow, collectShellPathCandidates, install as installPrivacy, mergeShellFlowEndStates, parseShellFlow, referencesApiFile } from '../src/host/privacy.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
 
@@ -4246,4 +4247,1569 @@ test('X connector credential store: inline-interpreter and run_code bypass vecto
 
   await runMatrix(false) // non-private team
   await runMatrix(true) // private team, including the private Bot itself
+})
+
+test('shell loop expansion handles exact 8 items, preserves parent bindings, and reports accurate static-analysis errors (#3639)', async (t) => {
+  const prevHome = process.env.HOME
+  const prevUserProfile = process.env.USERPROFILE
+  const prevDshHome = process.env.DSH_HOME
+  const prevBotHome = process.env.DS_BOT_HOME
+  const fakeHome = mkdtempSync(join(tmpdir(), 'ds-bot-3639-'))
+  const workRoot = join(fakeHome, 'Work')
+  const dsh = join(workRoot, 'example')
+  const home = join(dsh, 'bot')
+  const team = join(home, 'workspace')
+  const project = join(workRoot, 'myproj')
+  const diary = join(fakeHome, 'Agent', 'diary')
+  for (const dir of [dsh, home, team, project, diary, join(home, 'api-uploads'), join(home, 'secret-refs')]) {
+    mkdirSync(dir, { recursive: true })
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed({ diary, privateBot: false })))
+  writeFileSync(join(home, 'secrets.json'), JSON.stringify({ version: 1, secrets: [] }))
+  writeFileSync(join(home, 'api-tokens.json'), JSON.stringify({ tokens: [] }))
+  writeFileSync(join(home, 'secret-refs', 'ref.json'), '{}')
+  writeFileSync(join(diary, 'notes.md'), 'private diary\n')
+
+  process.env.HOME = fakeHome
+  process.env.USERPROFILE = fakeHome
+  process.env.DSH_HOME = dsh
+  process.env.DS_BOT_HOME = home
+
+  const ctx = fakeContext()
+  const agents = new Map()
+  const agentOf = (sessionId) => {
+    if (!agents.has(sessionId)) {
+      const botCwd = sessionId === P ? diary : project
+      agents.set(sessionId, {
+        id: sessionId,
+        ctx: { on: () => () => {} },
+        session: { id: sessionId, header: { cwd: botCwd } },
+        activeTurn: undefined,
+        async whenIdle() {},
+        async runMaintenance(fn) { return fn(AbortSignal.timeout(60_000)) },
+        inbox: { nextStep: [], nextTurn: [], remove() {} },
+      })
+    }
+    return agents.get(sessionId)
+  }
+  const registry = new Map([['w1', { id: 'w1', path: team, title: 'DS Bot' }]])
+  Object.assign(ctx, {
+    llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+    workspaceRegistry: {
+      get: id => registry.get(id),
+      list: () => [...registry.values()],
+      resolveByPath: async path => [...registry.values()].find(w => w.path === path),
+      create: async path => ({ id: 'w2', path, title: 'DS Bot' }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: '00000099-1111-4222-8333-444444444444' }),
+      resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
+      selectModel: async () => {},
+      page: async () => ({ records: [], hasMore: false }),
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const runtime = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  const guard = ctx.listeners.get('tools/execute')[0]
+  const run = async (name, args, { sessionId = 'b', result = { ok: true }, nextImpl } = {}) => {
+    let ran = false
+    try {
+      const returned = await guard(
+        { name, arguments: args, agent: agentOf(sessionId), callId: 'c1', signal: AbortSignal.timeout(60_000) },
+        async () => {
+          ran = true
+          if (nextImpl) return nextImpl()
+          return result
+        },
+      )
+      return { ran, returned }
+    } catch (error) {
+      return { ran, error: error.message }
+    }
+  }
+  t.after(async () => {
+    await ctx.dispose()
+    if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile
+    if (prevDshHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevDshHome
+    if (prevBotHome === undefined) delete process.env.DS_BOT_HOME; else process.env.DS_BOT_HOME = prevBotHome
+    rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await runtime.teamTools.find(d => d.name === 'list_bots').execute({}, { agent: agentOf('a'), name: 'list_bots', callId: 'c1' })
+
+  const LIMIT_RE = /static analysis limit \(8 variants \/ depth 8\)/i
+  const TILDE_RE = /~user.*could not be resolved/i
+  const OPAQUE_RE = /could not be statically resolved/i
+
+  // 1. Top-level non-empty literal `for` loops with exact 8 items expand cleanly inside the loop body
+  // AND on benign synchronous post-`done` uses (no synthetic UNSET overflow).
+  for (const cmd of [
+    'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH; do echo "$bu"; done',
+    'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH; do ls "$bu"; done',
+    'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH; do ls "/tmp/$bu"; done',
+    'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH; do echo ok > "$bu.txt"; done',
+    'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH; do echo "$bu"; done; ls "$bu"',
+    'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH\ndo\n  echo "$bu"\ndone\nls "$bu"',
+  ]) {
+    assert.equal((await run('bash', { command: cmd })).ran, true, `expected 8-item loop allowed: ${cmd}`)
+  }
+  // Conditional/ambiguous 8-item loop still preserves conservative UNSET after `done` (9th variant -> limit).
+  const condEightPost = await run('bash', {
+    command: 'if test -f foo; then for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH; do echo "$bu"; done; fi; ls "$bu"',
+  })
+  assert.equal(condEightPost.ran, false)
+  assert.match(condEightPost.error, LIMIT_RE)
+
+  // Simple body mutation of the iterator itself does not compound across widening passes.
+  assert.equal((await run('bash', { command: 'for x in a b; do x="${x}_1"; done; ls "$x"' })).ran, true)
+  const mutCands = collectShellPathCandidates('for x in a b; do x="${x}_1"; done; ls "$x"', project, { home: fakeHome })
+  assert.ok(mutCands.some(c => c.raw === 'a_1'), 'mutated iterator should retain a_1')
+  assert.ok(mutCands.some(c => c.raw === 'b_1'), 'mutated iterator should retain b_1')
+  assert.ok(!mutCands.some(c => c.raw === 'a_1_1' || c.raw === 'b_1_1'), 'mutated iterator must not compound across passes')
+  assert.ok(!mutCands.some(c => c.indeterminateReason !== undefined), 'simple iterator mutation must not widen')
+
+  // Exact 8-item loop containing a protected path on the 8th item still blocks with the specific protected-file error.
+  const eighthApi = await run('bash', {
+    command: 'for bu in A B C D E F G ../example/bot/api-tokens.json; do cat "$bu"; done',
+  })
+  assert.equal(eighthApi.ran, false)
+  assert.match(eighthApi.error, /API token/i)
+
+  const eighthHost = await run('bash', {
+    command: 'for bu in A B C D E F G ../example/bot/secrets.json; do cat "$bu"; done',
+  })
+  assert.equal(eighthHost.ran, false)
+  assert.match(eighthHost.error, /host state, secret store/i)
+
+  // 2. Parent shell bindings are conservatively retained after `done` across pipelines, async loops,
+  // failing compound redirections, skipped `{ ... }` groups, `case` patterns, and terminal persistence.
+  // Use split fragment `x=sec` + `"../example/bot/${x}rets.json"` so the assignment itself is benign
+  // and blocking proves the pre-loop value `sec` survived to the read.
+  assert.equal((await run('bash', { command: 'for x in after; do cat "../example/bot/${x}rets.json"; done' })).ran, true)
+  const parentRetentionCases = [
+    ['conditional if-wrapped for', 'x=sec; if false; then for x in after; do echo "$x"; done; fi; cat "../example/bot/${x}rets.json"'],
+    ['left-hand pipeline for', 'x=sec; for x in after; do echo "$x"; done | cat; cat "../example/bot/${x}rets.json"'],
+    ['asynchronous for', 'x=sec; for x in after; do echo "$x"; done & cat "../example/bot/${x}rets.json"'],
+    ['failing compound redirection on done', 'x=sec; for x in after; do echo "$x"; done < /nonexistent_3639; cat "../example/bot/${x}rets.json"'],
+    ['redirection on done evaluates pre-loop var', 'x=sec; for x in after; do echo hi; done > "../example/bot/${x}rets.json"'],
+    ['multiline skipped brace group after &&', 'x=sec; false && {\nfor x in after; do echo "$x"; done\n}; cat "../example/bot/${x}rets.json"'],
+    ['case pattern ) inside loop', 'x=sec; for x in after; do case y in a) echo hi;; esac; done; cat "../example/bot/${x}rets.json"'],
+    ['word list reads pre-loop iterator once', 'x=sec; for x in "$x" safe; do cat "../example/bot/${x}rets.json"; done'],
+    ['body modifies iterator', 'for x in safe1 safe2; do x=sec; done; cat "../example/bot/${x}rets.json"'],
+    ['comment with fake loop opener does not delay done restore', 'x=sec; for x in after; do\n# ; for y in z; do\necho "$x"\ndone\ncat "../example/bot/${x}rets.json"'],
+    ['unmatched for without done keeps pre-loop binding immediately', 'x=sec; for x in after; do echo "$x"; cat "../example/bot/${x}rets.json"'],
+    ['ambient HOME retained after pipelined for', 'for HOME in /tmp/safe; do echo "$HOME"; done | cat; cat "$HOME/Work/example/bot/secrets.json"'],
+    ['ambient PWD retained after async for', 'for PWD in /tmp/safe; do echo "$PWD"; done & cat "$PWD/../example/bot/secrets.json"'],
+  ]
+  for (const [label, cmd] of parentRetentionCases) {
+    const res = await run('bash', { command: cmd })
+    assert.equal(res.ran, false, `expected parent binding retained (${label}): ${cmd}`)
+    assert.match(res.error, /host state, secret store/i, label)
+  }
+
+  // Parser-level comment, escape, line-continuation, & ambient binding assertions.
+  const commentEvents = parseShellFlow('echo ok # ; for y in z; do (cat secret)')
+  assert.equal(commentEvents.length, 1, 'comment text must not emit extra structural events')
+  assert.deepEqual(commentEvents[0].tokens.map(tok => tok.value), ['echo', 'ok'])
+
+  // Escaped whitespace and line continuation keep `#` inside the current word so trailing commands still emit events.
+  for (const [label, input, expectedFirst] of [
+    ['escaped space before #', 'printf foo\\ #bar; printf baz', ['printf', 'foo #bar']],
+    ['escaped tab before #', 'printf foo\\\t#bar; printf baz', ['printf', 'foo\t#bar']],
+    ['line continuation before #', 'printf foo\\\n#bar; printf baz', ['printf', 'foo#bar']],
+  ]) {
+    const evs = parseShellFlow(input)
+    assert.equal(evs.length, 2, `${label} must preserve following command event`)
+    assert.deepEqual(evs[0].tokens.map(tok => tok.value), expectedFirst, label)
+    assert.deepEqual(evs[1].tokens.map(tok => tok.value), ['printf', 'baz'], label)
+  }
+  const escapedBsNewline = parseShellFlow('printf foo\\\\\n#bar; printf baz')
+  assert.equal(escapedBsNewline.length, 1, 'escaped backslash before real newline still allows comment on next line')
+  assert.equal((await run('bash', { command: 'printf foo\\ #bar; cat ../example/bot/secrets.json' })).ran, false)
+
+  // POSIX `\<LF>` is a line continuation, whereas `\<CR><LF>` quotes the CR and preserves LF as a command terminator.
+  const lfContEvents = parseShellFlow('printf foo\\\nprintf bar')
+  assert.equal(lfContEvents.length, 1, 'POSIX backslash-LF merges into one command')
+  assert.deepEqual(lfContEvents[0].tokens.map(tok => tok.value), ['printf', 'fooprintf', 'bar'])
+  const crlfEvents = parseShellFlow('printf foo\\\r\nprintf bar')
+  assert.equal(crlfEvents.length, 2, 'POSIX backslash-CRLF quotes CR and preserves second command after LF')
+  assert.deepEqual(crlfEvents[0].tokens.map(tok => tok.value), ['printf', 'foo\r'])
+  assert.deepEqual(crlfEvents[1].tokens.map(tok => tok.value), ['printf', 'bar'])
+  const crlfAssignCands = collectShellPathCandidates('x=safe\\\r\nx=after\nls "m_${x}"', '/synthetic/work', { home: '/synthetic/home' })
+  assert.ok(crlfAssignCands.some(c => c.raw === 'm_after'), 'second command after backslash-CRLF must apply its assignment')
+  assert.equal((await run('bash', { command: 'x=safe\\\r\nx=sec\ncat "../example/bot/${x}rets.json"' })).ran, false)
+  if (process.platform !== 'win32') {
+    const lfBash = spawnSync('bash', ['-c', "printf '%s|' foo\\\nprintf bar"], { encoding: 'utf8' })
+    const crlfBash = spawnSync('bash', ['-c', "printf '%s|' foo\\\r\nprintf '%s|' bar"], { encoding: 'utf8' })
+    if (lfBash.status === 0 && crlfBash.status === 0) {
+      assert.equal(lfBash.stdout, 'fooprintf|bar|')
+      assert.equal(crlfBash.stdout, 'foo\r|bar|')
+    }
+  }
+
+  // Terminal/cmd dialects without guaranteed hash comments must not discard commands after `#`,
+  // `cmd` treats apostrophes as literal characters (matching its continuation framer),
+  // and uncertain `auto` terminals join both hash-comment and literal-hash interpretations.
+  for (const dialect of ['cmd', 'auto']) {
+    const evs = parseShellFlow('type #tag & type next', { dialect })
+    assert.equal(evs.length, 2, `${dialect} dialect must preserve command after literal #`)
+    assert.deepEqual(evs[1].tokens.map(tok => tok.value), ['type', 'next'], dialect)
+  }
+  assert.equal(parseShellFlow('type #tag & type next', { dialect: 'auto' }).hasUncertainComment, true)
+
+  const cmdAposEvents = parseShellFlow("echo don't & echo next", { dialect: 'cmd' })
+  assert.equal(cmdAposEvents.length, 2, 'cmd lexer must treat apostrophe as literal and emit both commands')
+  assert.deepEqual(cmdAposEvents[0].tokens.map(tok => tok.value), ['echo', "don't"])
+  assert.deepEqual(cmdAposEvents[1].tokens.map(tok => tok.value), ['echo', 'next'])
+
+  const autoCommentQuoteCands = collectShellPathCandidates(
+    "# don't hide next line\nls after_comment",
+    '/synthetic/work',
+    { home: '/synthetic/home' },
+    { dialect: 'auto' },
+  )
+  assert.ok(autoCommentQuoteCands.some(c => c.raw === 'after_comment'), 'auto dialect must not let apostrophe in comment swallow next line')
+
+  const autoCommentAssignCands = collectShellPathCandidates(
+    'x=before\n# ; x=after\nls "marker_${x}"',
+    '/synthetic/work',
+    { home: '/synthetic/home' },
+    { dialect: 'auto' },
+  )
+  assert.ok(autoCommentAssignCands.some(c => c.raw === 'marker_before'), 'auto dialect must retain pre-comment value under comment interpretation')
+  assert.ok(autoCommentAssignCands.some(c => c.raw === 'marker_after'), 'auto dialect must retain comment-line assignment under literal-hash interpretation')
+
+  const autoLiteralHashCands = collectShellPathCandidates(
+    'type #tag & ls after_hash',
+    '/synthetic/work',
+    { home: '/synthetic/home' },
+    { dialect: 'auto' },
+  )
+  assert.ok(autoLiteralHashCands.some(c => c.raw === 'after_hash'), 'auto dialect must retain executable command after literal #')
+
+  // Bounded cwd/prevCwds joins must propagate uncertainty across `cd -` and refuse later relative lookups.
+  const prev16 = new Set(Array.from({ length: 16 }, (_, idx) => `/synthetic/prev_${idx}`))
+  const joinedPrevOverflow = mergeShellFlowEndStates([
+    { cwds: new Set(['/synthetic/cur_a']), prevCwds: prev16, prevCwdUncertain: false, localVars: new Map(), cwdUncertain: false },
+    { cwds: new Set(['/synthetic/cur_a']), prevCwds: new Set(['/synthetic/prev_16']), prevCwdUncertain: false, localVars: new Map(), cwdUncertain: false },
+  ], { home: '/synthetic/home' })
+  assert.equal(joinedPrevOverflow.cwdUncertain, false, 'active cwd did not overflow')
+  assert.equal(joinedPrevOverflow.prevCwdUncertain, true, 'truncated prevCwds join must record prevCwdUncertain')
+  const cdDashFromTruncPrev = analyzeShellFlow('cd -; cat relative.txt', undefined, { home: '/synthetic/home' }, {
+    initialBases: joinedPrevOverflow.cwds,
+    initialPrevBases: joinedPrevOverflow.prevCwds,
+    initialPrevUncertain: joinedPrevOverflow.prevCwdUncertain,
+    initialUncertain: joinedPrevOverflow.cwdUncertain,
+    checkUncertainCwd: true,
+  })
+  assert.equal(cdDashFromTruncPrev.endState.cwdUncertain, true, 'cd - must propagate prevCwdUncertain')
+  assert.equal(cdDashFromTruncPrev.uncertainCwdBlocked, true, 'relative lookup after uncertain cd - must be blocked')
+
+  const active16 = new Set(Array.from({ length: 16 }, (_, idx) => `/synthetic/active_${idx}`))
+  const cdDashTruncActive = analyzeShellFlow('cd -; cat relative.txt', undefined, { home: '/synthetic/home' }, {
+    initialBases: active16,
+    initialPrevBases: new Set(['/synthetic/prev_distinct']),
+    initialPrevUncertain: false,
+    initialUncertain: false,
+    checkUncertainCwd: true,
+  })
+  assert.equal(cdDashTruncActive.endState.cwdUncertain, true, 'cd - overflowing active cwdSet must mark cwdUncertain')
+  assert.equal(cdDashTruncActive.uncertainCwdBlocked, true, 'relative lookup after overflowing cd - must be blocked')
+
+  // Subshell and command substitution propagate inner cwd uncertainty while restoring the parent's known directory on exit.
+  for (const [label, cmd] of [
+    ['parenthesized subshell with truncated prevCwds', '(cd -; cat relative.txt)'],
+    ['command substitution with truncated prevCwds', 'echo $(cd -; cat relative.txt)'],
+  ]) {
+    const res = analyzeShellFlow(cmd, undefined, { home: '/synthetic/home' }, {
+      initialBases: joinedPrevOverflow.cwds,
+      initialPrevBases: joinedPrevOverflow.prevCwds,
+      initialPrevUncertain: joinedPrevOverflow.prevCwdUncertain,
+      initialUncertain: false,
+      checkUncertainCwd: true,
+    })
+    assert.equal(res.uncertainCwdBlocked, true, `${label} must refuse inner relative lookup`)
+    assert.equal(res.endState.cwdUncertain, false, `${label} must restore parent known cwd on pop`)
+    assert.deepEqual([...res.endState.cwds], ['/synthetic/cur_a'], `${label} must keep parent cwd`)
+  }
+  const subshellParentOk = analyzeShellFlow('(cd -); cat parent_ok.txt', undefined, { home: '/synthetic/home' }, {
+    initialBases: joinedPrevOverflow.cwds,
+    initialPrevBases: joinedPrevOverflow.prevCwds,
+    initialPrevUncertain: joinedPrevOverflow.prevCwdUncertain,
+    initialUncertain: false,
+    checkUncertainCwd: true,
+  })
+  assert.equal(subshellParentOk.uncertainCwdBlocked, false, 'parent lookup after subshell exit retains known parent cwd')
+
+  const subshellHitsBound = analyzeShellFlow('(cd -; cat relative.txt)', undefined, { home: '/synthetic/home' }, {
+    initialBases: active16,
+    initialPrevBases: new Set(['/synthetic/prev_distinct']),
+    initialPrevUncertain: false,
+    initialUncertain: false,
+    checkUncertainCwd: true,
+  })
+  assert.equal(subshellHitsBound.uncertainCwdBlocked, true, 'subshell overflowing cwdSet on cd - must block inner relative lookup')
+  assert.equal(subshellHitsBound.endState.cwdUncertain, false, 'subshell overflowing cwdSet must restore parent cwd on pop')
+
+  // Loop-carried `cd` widening inside a subshell must mark the child uncertain while restoring the parent directory on pop.
+  const subshellLoopWiden = analyzeShellFlow(
+    '(for i in 1 2 3 4 5; do cd sub; done; cat relative.txt); cat parent_ok.txt',
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { checkUncertainCwd: true },
+  )
+  assert.equal(subshellLoopWiden.uncertainCwdBlocked, true, 'loop-carried cd inside subshell must block inner relative lookup')
+  assert.equal(subshellLoopWiden.endState.cwdUncertain, false, 'subshell loop-carried cd must restore parent cwd on pop')
+  assert.deepEqual([...subshellLoopWiden.endState.cwds], ['/synthetic/root'])
+  assert.ok(
+    subshellLoopWiden.candidates.some(c => c.raw === 'parent_ok.txt' && c.baseDir === '/synthetic/root'),
+    'parent operand after subshell loop must resolve against original parent directory',
+  )
+  assert.ok(
+    !subshellLoopWiden.candidates.some(c => c.raw === 'parent_ok.txt' && c.baseDir !== '/synthetic/root'),
+    'parent operand after subshell loop must not inherit child loop directories',
+  )
+  const afterSubshellLoop = analyzeShellFlow(
+    'cat parent_ok.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: subshellLoopWiden.endState.cwds,
+      initialUncertain: subshellLoopWiden.endState.cwdUncertain,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.equal(afterSubshellLoop.uncertainCwdBlocked, false, 'parent lookup after subshell loop-carried cd stays valid')
+
+  // Loop-carried `cd` hitting the 16-entry bound ONLY during widening:
+  // starting from 8 distinct bases, a single `cd sub` reaches 16 (still known),
+  // whereas a repeating loop exceeds 16 on widening pass 2 and restores the parent on pop.
+  const active8 = new Set(Array.from({ length: 8 }, (_, idx) => `/synthetic/d_${idx}`))
+  const singleStepBound = analyzeShellFlow(
+    '(cd sub; cat relative.txt)',
+    undefined,
+    { home: '/synthetic/home' },
+    { initialBases: active8, checkUncertainCwd: true },
+  )
+  assert.equal(singleStepBound.uncertainCwdBlocked, false, 'single cd from 8 bases fills 16-entry cap without exceeding it')
+  assert.equal(singleStepBound.endState.cwdUncertain, false)
+  const singleIterLoopBound = analyzeShellFlow(
+    '(for k in only_one; do cd sub; done; cat relative.txt)',
+    undefined,
+    { home: '/synthetic/home' },
+    { initialBases: active8, checkUncertainCwd: true },
+  )
+  assert.equal(singleIterLoopBound.uncertainCwdBlocked, false, 'single-iteration for loop from 8 bases stays within 16-entry cap')
+  const subshellLoopBound = analyzeShellFlow(
+    '(for k in 1 2; do cd sub; done; cat relative.txt)',
+    undefined,
+    { home: '/synthetic/home' },
+    { initialBases: active8, checkUncertainCwd: true },
+  )
+  assert.equal(subshellLoopBound.uncertainCwdBlocked, true, 'subshell loop cd exceeding 16-entry bound during widening must block inner relative lookup')
+  assert.ok(subshellLoopBound.candidates.some(c => c.indeterminateReason === 'cwd'))
+  assert.equal(subshellLoopBound.endState.cwdUncertain, false, 'subshell loop bound overflow must restore parent cwd on pop')
+
+  // Enclosing loop must NOT suppress widening in a nested child subshell frame, while keeping total work O(N).
+  const enclosedChildLoop = analyzeShellFlow(
+    'for outer in a b; do (for inner in 1 2 3 4 5; do cd sub; done; cat relative.txt); done; cat parent_ok.txt',
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { checkUncertainCwd: true },
+  )
+  assert.equal(enclosedChildLoop.uncertainCwdBlocked, true, 'enclosed child loop must widen and block inner relative lookup')
+  assert.ok(enclosedChildLoop.candidates.some(c => c.indeterminateReason === 'cwd'), 'enclosed child loop must emit deferred cwd candidate')
+  assert.equal(enclosedChildLoop.endState.cwdUncertain, false, 'enclosing parent frame must remain known after child subshell exits')
+  assert.deepEqual([...enclosedChildLoop.endState.cwds], ['/synthetic/root'])
+  assert.ok(
+    enclosedChildLoop.candidates.some(c => c.raw === 'parent_ok.txt' && c.baseDir === '/synthetic/root'),
+    'parent operand after enclosed child loop must resolve against original parent directory',
+  )
+  assert.ok(
+    !enclosedChildLoop.candidates.some(c => c.raw === 'parent_ok.txt' && c.baseDir !== '/synthetic/root'),
+    'parent operand must not inherit enclosed child loop directories',
+  )
+
+  // Variable-depth scaling check across distinct iterator names (>64 tracked + >128 overflowedAll)
+  // verifies bounded overlay lookup keeps end-to-end work linear and preserves tracked/overflow semantics.
+  const makeNestedDistinctLoops = (depth) => {
+    const open = Array.from({ length: depth }, (_, idx) => `for k${idx} in a b; do (`).join(' ')
+    const probe = depth > 150 ? 'cat "$k0" "$k150"' : `cat "$k0" "$k${depth - 1}"`
+    return `${open} ${probe} ${'); done'.repeat(depth)}`
+  }
+  const nested40 = makeNestedDistinctLoops(40)
+  const nested160 = makeNestedDistinctLoops(160)
+  analyzeShellFlow(nested40, '/synthetic/root', { home: '/synthetic/home' })
+  const measureMedianMs = (script) => {
+    const times = []
+    for (let runIdx = 0; runIdx < 3; runIdx += 1) {
+      const t0 = performance.now()
+      analyzeShellFlow(script, '/synthetic/root', { home: '/synthetic/home' })
+      times.push(performance.now() - t0)
+    }
+    times.sort((a, b) => a - b)
+    return times[1]
+  }
+  const ms40 = measureMedianMs(nested40)
+  const ms160 = measureMedianMs(nested160)
+  assert.ok(ms160 < 500, `160-level distinct nested loops took ${ms160.toFixed(1)}ms`)
+  assert.ok(ms160 <= Math.max(ms40 * 10, 50), `expected linear scaling across distinct overflowing overlays (40=${ms40.toFixed(1)}ms, 160=${ms160.toFixed(1)}ms)`)
+  const nested160Res = analyzeShellFlow(nested160, '/synthetic/root', { home: '/synthetic/home' })
+  assert.ok(nested160Res.candidates.some(c => c.raw === 'a') && nested160Res.candidates.some(c => c.raw === 'b'), 'tracked var k0 must still resolve concretely inside 160 nested overlays')
+  assert.ok(nested160Res.candidates.some(c => c.indeterminateReason === 'opaque'), 'overflowed var k150 must fail closed as opaque')
+  assert.equal(nested160Res.endState.localVars.size, 1, 'only outermost parent loop var k0 should remain after popping all nested overlays')
+  assert.ok(nested160Res.endState.localVars.has('k0') && !nested160Res.endState.localVars.has('k1'))
+
+  // Loop back-edge abstract cwd propagation: opaque cwd mutations, uncertain `cd -`,
+  // and indeterminate `cd` targets placed AFTER an earlier relative operand in a repeating body
+  // must propagate across the back edge so earlier operands receive the deferred cwd result.
+  for (const [label, script, opts] of [
+    ['back-edge popd', 'for i in 1 2; do cat relative.txt; popd; done', {}],
+    ['back-edge glob cd', 'for i in 1 2; do cat relative.txt; cd *; done', {}],
+    ['back-edge dynamic cd', 'for i in 1 2; do cat relative.txt; cd "$DYNAMIC_DIR"; done', {}],
+    ['back-edge unresolved tilde cd', 'for i in 1 2; do cat relative.txt; cd ~otheruser_nonexistent_3639; done', {}],
+    ['back-edge uncertain cd -', 'for i in 1 2; do cat relative.txt; cd -; done', { initialPrevUncertain: true }],
+  ]) {
+    const flow = analyzeShellFlow(script, '/synthetic/root', { home: '/synthetic/home' }, { ...opts, checkUncertainCwd: true })
+    assert.equal(flow.uncertainCwdBlocked, true, `${label} must block earlier relative operand on iteration 2`)
+    assert.ok(flow.candidates.some(c => c.indeterminateReason === 'cwd'), `${label} must emit deferred cwd candidate`)
+  }
+  const backEdgeKnownDash = analyzeShellFlow(
+    'for i in 1 2; do cat relative.txt; cd -; done',
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { initialPrevBases: new Set(['/synthetic/prev_dir']), initialPrevUncertain: false, checkUncertainCwd: true },
+  )
+  assert.equal(backEdgeKnownDash.uncertainCwdBlocked, false, 'known cd - back edge stays bounded and known')
+  assert.ok(
+    backEdgeKnownDash.candidates.some(c => c.raw === 'relative.txt' && c.baseDir === '/synthetic/root')
+      && backEdgeKnownDash.candidates.some(c => c.raw === 'relative.txt' && c.baseDir === '/synthetic/prev_dir'),
+    'known cd - back edge must check earlier relative operand against both current and previous dirs',
+  )
+
+  // Provable single-iteration `for` loop keeps normal single-`cd` semantics (both incoming and target dirs kept, cwd known).
+  const singleIterRelCd = analyzeShellFlow(
+    'for i in only_one; do cd sub; cat relative.txt; done',
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { checkUncertainCwd: true },
+  )
+  assert.equal(singleIterRelCd.uncertainCwdBlocked, false)
+  assert.equal(singleIterRelCd.endState.cwdUncertain, false)
+  assert.ok(!singleIterRelCd.candidates.some(c => c.indeterminateReason === 'cwd'))
+  assert.ok(singleIterRelCd.endState.cwds.has('/synthetic/root') && singleIterRelCd.endState.cwds.has('/synthetic/root/sub'))
+
+  // Explicitly empty `for` headers (`for x in; do ...; done`) never execute their body,
+  // leaving incoming cwd and variable bindings intact while still checking redirections on `done`.
+  const emptyForFlow = analyzeShellFlow(
+    'x=before; for x in; do cd sub; x=after; done; cat relative.txt "post_${x}"',
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { checkUncertainCwd: true },
+  )
+  assert.equal(emptyForFlow.uncertainCwdBlocked, false)
+  assert.equal(emptyForFlow.endState.cwdUncertain, false)
+  assert.deepEqual([...emptyForFlow.endState.cwds], ['/synthetic/root'])
+  assert.deepEqual(emptyForFlow.endState.localVars.get('x'), ['before'])
+  assert.ok(
+    emptyForFlow.candidates.some(c => c.raw === 'relative.txt' && c.baseDir === '/synthetic/root')
+      && !emptyForFlow.candidates.some(c => c.raw === 'relative.txt' && c.baseDir !== '/synthetic/root'),
+    'explicitly empty for loop must not mutate cwd',
+  )
+  assert.ok(
+    emptyForFlow.candidates.some(c => c.raw === 'post_before')
+      && !emptyForFlow.candidates.some(c => c.raw === 'post_after'),
+    'explicitly empty for loop must preserve incoming variable bindings',
+  )
+
+  // Possibly failed `cd` retains both incoming previous directory and success-path previous directory,
+  // and `&&` fallback restores both current and previous directory states after the chain ends.
+  const failedCdPrevRetain = analyzeShellFlow(
+    'cd sub; cd -; cat relative.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: new Set(['/synthetic/cur']),
+      initialPrevBases: new Set(['/synthetic/prev_in']),
+      initialPrevUncertain: false,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.equal(failedCdPrevRetain.uncertainCwdBlocked, false)
+  assert.ok(
+    failedCdPrevRetain.endState.prevCwds.has('/synthetic/prev_in')
+      && failedCdPrevRetain.endState.prevCwds.has('/synthetic/cur'),
+    'possibly failed cd must retain both incoming prevCwd and success-path prevCwd',
+  )
+  assert.ok(
+    failedCdPrevRetain.candidates.some(c => c.raw === 'relative.txt' && c.baseDir === '/synthetic/prev_in')
+      && failedCdPrevRetain.candidates.some(c => c.raw === 'relative.txt' && c.baseDir === '/synthetic/cur'),
+    'cd - after possibly failed cd must check operands against both incoming and success-path prevCwds',
+  )
+  const failedCdUncertainPrev = analyzeShellFlow(
+    'cd sub; cd -; cat relative.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: new Set(['/synthetic/cur']),
+      initialPrevBases: new Set(['/synthetic/prev_in']),
+      initialPrevUncertain: true,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.equal(failedCdUncertainPrev.uncertainCwdBlocked, true, 'possibly failed cd must not clear incoming prevCwdUncertain')
+  assert.equal(failedCdUncertainPrev.endState.cwdUncertain, true)
+  const andChainPrevFallback = analyzeShellFlow(
+    'cd /tmp && cat in_and.txt; cd -; cat after_and.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: new Set(['/synthetic/cur']),
+      initialPrevBases: new Set(['/synthetic/prev_in']),
+      initialPrevUncertain: false,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.ok(
+    andChainPrevFallback.candidates.some(c => c.raw === 'in_and.txt' && c.baseDir === '/tmp')
+      && !andChainPrevFallback.candidates.some(c => c.raw === 'in_and.txt' && c.baseDir === '/synthetic/cur'),
+    'cd /abs && continuation narrows cwd to success target',
+  )
+  assert.ok(
+    andChainPrevFallback.candidates.some(c => c.raw === 'after_and.txt' && c.baseDir === '/synthetic/prev_in')
+      && andChainPrevFallback.candidates.some(c => c.raw === 'after_and.txt' && c.baseDir === '/synthetic/cur'),
+    'after && chain ends, cd - must retain both incoming prevCwd and success-path prevCwd',
+  )
+  // Parenthesized `&&` continuation must join both cwd and prevCwd fallback before the first
+  // unconditional command after `)`, while preserving narrowing when `&&` continues past `)`.
+  const parenAndFallbackCwd = analyzeShellFlow(
+    'cd /tmp && (echo ok); cat first_after_paren.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: new Set(['/synthetic/cur']),
+      initialPrevBases: new Set(['/synthetic/prev_in']),
+      initialPrevUncertain: false,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.ok(
+    parenAndFallbackCwd.candidates.some(c => c.raw === 'first_after_paren.txt' && c.baseDir === '/tmp')
+      && parenAndFallbackCwd.candidates.some(c => c.raw === 'first_after_paren.txt' && c.baseDir === '/synthetic/cur'),
+    'first unconditional command after parenthesized && continuation must see both /tmp and incoming cwd',
+  )
+  const parenAndFallbackPrev = analyzeShellFlow(
+    'cd /tmp && (echo ok); cd -; cat after_paren_dash.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: new Set(['/synthetic/cur']),
+      initialPrevBases: new Set(['/synthetic/prev_in']),
+      initialPrevUncertain: false,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.ok(
+    parenAndFallbackPrev.candidates.some(c => c.raw === 'after_paren_dash.txt' && c.baseDir === '/synthetic/prev_in')
+      && parenAndFallbackPrev.candidates.some(c => c.raw === 'after_paren_dash.txt' && c.baseDir === '/synthetic/cur'),
+    'cd - immediately after parenthesized && continuation must retain both incoming and success-path prevCwd',
+  )
+  const parenAndContinuing = analyzeShellFlow(
+    'cd /tmp && (echo ok) && cat still_in_and.txt; cat after_continued_and.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: new Set(['/synthetic/cur']),
+      initialPrevBases: new Set(['/synthetic/prev_in']),
+      initialPrevUncertain: false,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.ok(
+    parenAndContinuing.candidates.some(c => c.raw === 'still_in_and.txt' && c.baseDir === '/tmp')
+      && !parenAndContinuing.candidates.some(c => c.raw === 'still_in_and.txt' && c.baseDir === '/synthetic/cur'),
+    'continuing && chain after parenthesized subshell must stay narrowed to /tmp',
+  )
+  assert.ok(
+    parenAndContinuing.candidates.some(c => c.raw === 'after_continued_and.txt' && c.baseDir === '/tmp')
+      && parenAndContinuing.candidates.some(c => c.raw === 'after_continued_and.txt' && c.baseDir === '/synthetic/cur'),
+    'unconditional command after continued && chain must restore incoming cwd',
+  )
+
+  // Final pipeline stage (including after a parenthesized first stage) may run in the enclosing
+  // shell (zsh / bash `lastpipe`) or an isolated subshell, so conservatively join both states;
+  // non-final stages followed by `|` remain isolated.
+  const pipeFinalStage = analyzeShellFlow(
+    '(echo ok) | cd /tmp/pipe_dest; cat after_pipe.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: new Set(['/synthetic/cur']),
+      initialPrevBases: new Set(['/synthetic/prev_in']),
+      initialPrevUncertain: false,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.ok(
+    pipeFinalStage.endState.cwds.has('/synthetic/cur') && pipeFinalStage.endState.cwds.has('/tmp/pipe_dest'),
+    'final pipeline stage cd must conservatively join unchanged and changed cwd',
+  )
+  assert.ok(
+    pipeFinalStage.endState.prevCwds.has('/synthetic/prev_in') && pipeFinalStage.endState.prevCwds.has('/synthetic/cur'),
+    'final pipeline stage cd must conservatively join incoming and success-path prevCwd',
+  )
+  assert.ok(
+    pipeFinalStage.candidates.some(c => c.raw === 'after_pipe.txt' && c.baseDir === '/synthetic/cur')
+      && pipeFinalStage.candidates.some(c => c.raw === 'after_pipe.txt' && c.baseDir === '/tmp/pipe_dest'),
+    'operand after parenthesized pipeline + final cd must be checked against both interpretations',
+  )
+  const pipeMidStage = analyzeShellFlow(
+    '(echo ok) | cd /tmp/pipe_mid | cat; cat after_mid_pipe.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    { initialBases: new Set(['/synthetic/cur']), checkUncertainCwd: true },
+  )
+  assert.deepEqual([...pipeMidStage.endState.cwds], ['/synthetic/cur'], 'non-final pipeline stage cd stays isolated')
+  assert.ok(
+    pipeMidStage.candidates.some(c => c.raw === 'after_mid_pipe.txt' && c.baseDir === '/synthetic/cur')
+      && !pipeMidStage.candidates.some(c => c.raw === 'after_mid_pipe.txt' && c.baseDir === '/tmp/pipe_mid'),
+  )
+  const pipeLoopPopd = analyzeShellFlow(
+    'for i in 1 2; do cat relative.txt; (echo ok) | popd; done',
+    '/synthetic/cur',
+    { home: '/synthetic/home' },
+    { checkUncertainCwd: true },
+  )
+  assert.equal(pipeLoopPopd.uncertainCwdBlocked, true, 'final pipeline stage popd in loop body must widen across back edge')
+  assert.ok(pipeLoopPopd.candidates.some(c => c.indeterminateReason === 'cwd'))
+
+  // Negated `cd` (`! cd /abs && ...`) runs the `&&` continuation when `cd` fails,
+  // so it must never narrow away the incoming current or previous directory.
+  const negatedCdAnd = analyzeShellFlow(
+    '! cd /tmp && cat in_neg_and.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: new Set(['/synthetic/cur']),
+      initialPrevBases: new Set(['/synthetic/prev_in']),
+      initialPrevUncertain: false,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.ok(
+    negatedCdAnd.candidates.some(c => c.raw === 'in_neg_and.txt' && c.baseDir === '/synthetic/cur'),
+    'negated cd && continuation must retain incoming cwd',
+  )
+  assert.ok(
+    negatedCdAnd.endState.prevCwds.has('/synthetic/prev_in') && negatedCdAnd.endState.prevCwds.has('/synthetic/cur'),
+    'negated cd && continuation must retain incoming prevCwd',
+  )
+  const negatedCdDash = analyzeShellFlow(
+    '! cd /tmp && cd -; cat in_neg_dash.txt',
+    undefined,
+    { home: '/synthetic/home' },
+    {
+      initialBases: new Set(['/synthetic/cur']),
+      initialPrevBases: new Set(['/synthetic/prev_in']),
+      initialPrevUncertain: false,
+      checkUncertainCwd: true,
+    },
+  )
+  assert.ok(
+    negatedCdDash.candidates.some(c => c.raw === 'in_neg_dash.txt' && c.baseDir === '/synthetic/prev_in')
+      && negatedCdDash.candidates.some(c => c.raw === 'in_neg_dash.txt' && c.baseDir === '/synthetic/cur'),
+    'cd - inside negated cd && continuation must retain incoming prevCwd',
+  )
+
+  // Reassigning a case-insensitive binding across different casings must preserve the latest
+  // value across overlay compaction (>8 nested scopes) and persisted-state cloning.
+  const nestedCompactionPrefix = Array.from({ length: 10 }, (_, idx) => `(set pad${idx}=1 &`).join(' ')
+  const nestedCompactionSuffix = ')'.repeat(10)
+  const ciReassignScript = `set Foo=first.marker & set FOO=middle.marker & set Foo=latest.marker & ${nestedCompactionPrefix} type post_%Foo% post_%FOO% post_%foo% ${nestedCompactionSuffix}`
+  const ciReassignFlow = analyzeShellFlow(ciReassignScript, '/synthetic/root', { home: '/synthetic/home' }, { dialect: 'cmd' })
+  assert.ok(
+    ciReassignFlow.candidates.some(c => c.raw === 'post_latest.marker'),
+    'compacted overlay must resolve every casing to the latest assigned value',
+  )
+  assert.ok(
+    !ciReassignFlow.candidates.some(c => c.raw === 'post_middle.marker' || c.raw === 'post_first.marker'),
+    'overlay compaction must not resurrect an older case alias',
+  )
+  // Also verify persisted-state cloning across a subsequent submission and `mergeShellFlowEndStates`.
+  const ciPersisted = analyzeShellFlow(
+    'set Foo=first.marker & set FOO=middle.marker & set Foo=latest.marker',
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { dialect: 'cmd' },
+  ).endState
+  const ciCloned = analyzeShellFlow(
+    'echo ok # trigger dual-dialect clone',
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { initialLocalVars: ciPersisted.localVars, dialect: 'auto' },
+  ).endState
+  for (const query of ['type %Foo%', 'type %FOO%', 'type %foo%']) {
+    const res = analyzeShellFlow(query, '/synthetic/root', { home: '/synthetic/home' }, {
+      initialLocalVars: ciCloned.localVars,
+      dialect: 'cmd',
+    })
+    assert.ok(res.candidates.some(c => c.raw === 'latest.marker'), `${query} must resolve to latest.marker after persisted-state cloning`)
+    assert.ok(
+      !res.candidates.some(c => c.raw === 'middle.marker' || c.raw === 'first.marker'),
+      `${query} must not resurrect older aliases after persisted-state cloning`,
+    )
+  }
+  // Joining layered parent/child states when a newer spelling is assigned in a child overlay
+  // must keep the newer case-insensitive value while still preserving exact case-sensitive keys
+  // and retaining both feasible values when separate interpretations diverge.
+  const ciEarlierState = analyzeShellFlow('set Foo=earlier.marker', '/synthetic/root', { home: '/synthetic/home' }, { dialect: 'cmd' }).endState
+  const ciLaterLayered = analyzeShellFlow('set FOO=later.marker', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: ciEarlierState.localVars,
+    dialect: 'cmd',
+  }).endState
+  const ciJoinedLayered = mergeShellFlowEndStates([ciLaterLayered], { home: '/synthetic/home' })
+  for (const query of ['type %Foo%', 'type %FOO%', 'type %foo%']) {
+    const res = analyzeShellFlow(query, '/synthetic/root', { home: '/synthetic/home' }, {
+      initialLocalVars: ciJoinedLayered.localVars,
+      dialect: 'cmd',
+    })
+    assert.ok(res.candidates.some(c => c.raw === 'later.marker'), `${query} must resolve to later.marker after layered join`)
+    assert.ok(!res.candidates.some(c => c.raw === 'earlier.marker'), `${query} must not restore earlier parent alias after layered join`)
+  }
+  const ciExactPosix = analyzeShellFlow('cat "$Foo" "$FOO"', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: ciJoinedLayered.localVars,
+    dialect: 'posix',
+  })
+  assert.ok(
+    ciExactPosix.candidates.some(c => c.raw === 'earlier.marker')
+      && ciExactPosix.candidates.some(c => c.raw === 'later.marker'),
+    'exact POSIX lookup still distinguishes Foo and FOO after layered join',
+  )
+  const ciAutoBothReassign = analyzeShellFlow('set FOO=later.marker # trailing comment', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: ciEarlierState.localVars,
+    dialect: 'auto',
+  }).endState
+  for (const query of ['type %Foo%', 'type %FOO%', 'type %foo%']) {
+    const res = analyzeShellFlow(query, '/synthetic/root', { home: '/synthetic/home' }, {
+      initialLocalVars: ciAutoBothReassign.localVars,
+      dialect: 'cmd',
+    })
+    assert.ok(res.candidates.some(c => c.raw === 'later.marker'), `${query} must keep later.marker across dual-dialect join`)
+    assert.ok(!res.candidates.some(c => c.raw === 'earlier.marker'), `${query} must not restore earlier.marker across dual-dialect join`)
+  }
+  const ciAutoDivergent = analyzeShellFlow('# ; set FOO=later.marker', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: ciEarlierState.localVars,
+    dialect: 'auto',
+  }).endState
+  // Verify both feasible values survive both the initial join AND a subsequent dual-dialect clone.
+  const ciAutoDivergentAfterClone = analyzeShellFlow('echo ok # clone joined lowerMap', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: ciAutoDivergent.localVars,
+    dialect: 'auto',
+  }).endState
+  for (const query of ['type %Foo%', 'type %FOO%', 'type %foo%']) {
+    const res = analyzeShellFlow(query, '/synthetic/root', { home: '/synthetic/home' }, {
+      initialLocalVars: ciAutoDivergentAfterClone.localVars,
+      dialect: 'cmd',
+    })
+    assert.ok(
+      res.candidates.some(c => c.raw === 'earlier.marker') && res.candidates.some(c => c.raw === 'later.marker'),
+      `${query} must retain both feasible values from divergent interpretations`,
+    )
+  }
+  // An unrelated `PWD` deletion (from a verified standalone `cd`) in a child overlay must not
+  // cause `getLocalVarEntryCI` to abandon a joined `lowerMap` entry for another folded key.
+  const ciWithTrackedPwd = analyzeShellFlow(
+    'set PWD=/synthetic/old_pwd & set Foo=earlier.marker',
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { dialect: 'cmd' },
+  ).endState
+  const ciDivergentWithPwd = analyzeShellFlow('# ; set FOO=later.marker', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: ciWithTrackedPwd.localVars,
+    dialect: 'auto',
+  }).endState
+  for (const query of ['cd /tmp\ntype tag_%Foo%', 'cd /tmp\ntype tag_%FOO%', 'cd /tmp\ntype tag_%foo%']) {
+    const res = analyzeShellFlow(query, '/synthetic/root', { home: '/synthetic/home' }, {
+      initialLocalVars: ciDivergentWithPwd.localVars,
+      dialect: 'cmd',
+    })
+    assert.ok(
+      res.candidates.some(c => c.raw === 'tag_earlier.marker') && res.candidates.some(c => c.raw === 'tag_later.marker'),
+      `${query} must retain both joined concrete values after unrelated PWD refresh`,
+    )
+    assert.ok(
+      !res.candidates.some(c => c.raw === 'tag_'),
+      `${query} must not introduce an empty fallback value after unrelated PWD refresh`,
+    )
+  }
+  // When `PWD` itself is refreshed by `cd /tmp`, stale `PWD` is still cleared while any surviving
+  // non-deleted alias for `pwd` remains intact.
+  const ciPwdCleared = analyzeShellFlow('cd /tmp\ntype pwd_%PWD%', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: ciDivergentWithPwd.localVars,
+    dialect: 'cmd',
+  })
+  assert.ok(ciPwdCleared.candidates.some(c => c.raw === 'pwd_/tmp'), 'refreshed PWD resolves to new cwd /tmp')
+  assert.ok(!ciPwdCleared.candidates.some(c => c.raw === 'pwd_/synthetic/old_pwd'), 'refreshed PWD drops stale parent PWD')
+
+  // Joining a state with ambient (or uppercase) PWD and a sibling state with an explicit lowercase `pwd`
+  // alias must keep the ambient alternative symbolic so a verified `cd /tmp` resolves to BOTH `/tmp`
+  // and the surviving lowercase alias (matching every value obtained by refreshing each state separately),
+  // without retaining the former cwd.
+  for (const [label, state1Script] of [
+    ['ambient PWD vs explicit lowercase pwd', 'echo ok'],
+    ['explicit uppercase PWD vs explicit lowercase pwd', 'set PWD=/synthetic/explicit_old_pwd'],
+  ]) {
+    const s1 = analyzeShellFlow(state1Script, '/synthetic/old_cwd', { home: '/synthetic/home' }, { dialect: 'cmd' }).endState
+    const s2 = analyzeShellFlow('set pwd=explicit_lower_pwd', '/synthetic/old_cwd', { home: '/synthetic/home' }, { dialect: 'cmd' }).endState
+    const joinedPwd = mergeShellFlowEndStates([s1, s2], { home: '/synthetic/home' })
+    const r1 = analyzeShellFlow('cd /tmp\ntype p_%PWD%', undefined, { home: '/synthetic/home' }, {
+      initialBases: s1.cwds,
+      initialLocalVars: s1.localVars,
+      dialect: 'cmd',
+    })
+    const r2 = analyzeShellFlow('cd /tmp\ntype p_%PWD%', undefined, { home: '/synthetic/home' }, {
+      initialBases: s2.cwds,
+      initialLocalVars: s2.localVars,
+      dialect: 'cmd',
+    })
+    const rJoined = analyzeShellFlow('cd /tmp\ntype p_%PWD%', undefined, { home: '/synthetic/home' }, {
+      initialBases: joinedPwd.cwds,
+      initialLocalVars: joinedPwd.localVars,
+      dialect: 'cmd',
+    })
+    const separateMarkers = new Set([...r1.candidates, ...r2.candidates].map(c => c.raw).filter(r => r.startsWith('p_')))
+    const joinedMarkers = new Set(rJoined.candidates.map(c => c.raw).filter(r => r.startsWith('p_')))
+    assert.ok(separateMarkers.has('p_/tmp') && separateMarkers.has('p_explicit_lower_pwd'), `${label}: separate refresh baseline`)
+    for (const expected of separateMarkers) {
+      assert.ok(joinedMarkers.has(expected), `${label}: joined refresh must retain ${expected}`)
+    }
+    assert.ok(!joinedMarkers.has('p_/synthetic/old_cwd'), `${label}: joined refresh must not retain former ambient cwd`)
+    assert.ok(!joinedMarkers.has('p_/synthetic/explicit_old_pwd'), `${label}: joined refresh must not retain stale uppercase PWD`)
+  }
+  // A mixed binding (explicit absolute PWD + symbolic ambient PWD) under an uncertain cwd must
+  // retain uncertainty during `isAbsoluteAfterExpansion` (keeping the deferred cwd refusal),
+  // while the same binding after a verified `cd /tmp` resolves both concrete alternatives cleanly.
+  {
+    const sAmbient = analyzeShellFlow('echo ok', '/synthetic/old_cwd', { home: '/synthetic/home' }, { dialect: 'posix' }).endState
+    const sExplicitAbs = analyzeShellFlow('PWD=/synthetic/explicit_abs', '/synthetic/old_cwd', { home: '/synthetic/home' }, { dialect: 'posix' }).endState
+    const mixedPwdJoined = mergeShellFlowEndStates([sAmbient, sExplicitAbs], { home: '/synthetic/home' })
+    const underUncertainCwd = analyzeShellFlow('cat "$PWD/file.txt"', undefined, { home: '/synthetic/home' }, {
+      initialBases: mixedPwdJoined.cwds,
+      initialLocalVars: mixedPwdJoined.localVars,
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'posix',
+    })
+    assert.equal(underUncertainCwd.uncertainCwdBlocked, true, 'mixed explicit+ambient PWD under uncertain cwd must remain blocked')
+    assert.ok(underUncertainCwd.candidates.some(c => c.indeterminateReason === 'cwd'), 'mixed explicit+ambient PWD under uncertain cwd must emit deferred cwd marker')
+    const sAmbientCmd = analyzeShellFlow('echo ok', '/synthetic/old_cwd', { home: '/synthetic/home' }, { dialect: 'cmd' }).endState
+    const sLowerAbsCmd = analyzeShellFlow('set pwd=/synthetic/explicit_abs', '/synthetic/old_cwd', { home: '/synthetic/home' }, { dialect: 'cmd' }).endState
+    const mixedCmdPwd = mergeShellFlowEndStates([sAmbientCmd, sLowerAbsCmd], { home: '/synthetic/home' })
+    const cmdUncertain = analyzeShellFlow('cat "%PWD%/file.txt"', undefined, { home: '/synthetic/home' }, {
+      initialBases: mixedCmdPwd.cwds,
+      initialLocalVars: mixedCmdPwd.localVars,
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'cmd',
+    })
+    assert.equal(cmdUncertain.uncertainCwdBlocked, true, 'mixed cmd lower+ambient PWD under uncertain cwd must remain blocked')
+    assert.ok(cmdUncertain.candidates.some(c => c.indeterminateReason === 'cwd'))
+    const cmdVerified = analyzeShellFlow('cd /tmp\ncat "%PWD%/file.txt"', undefined, { home: '/synthetic/home' }, {
+      initialBases: mixedCmdPwd.cwds,
+      initialLocalVars: mixedCmdPwd.localVars,
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'cmd',
+    })
+    assert.equal(cmdVerified.uncertainCwdBlocked, false, 'verified cd /tmp clears uncertainty for mixed cmd PWD binding')
+    assert.ok(
+      cmdVerified.candidates.some(c => c.raw === '/tmp/file.txt')
+        && cmdVerified.candidates.some(c => c.raw === '/synthetic/explicit_abs/file.txt'),
+      'verified cd /tmp resolves both concrete alternatives of mixed PWD binding',
+    )
+    assert.ok(!cmdVerified.candidates.some(c => c.indeterminateReason !== undefined))
+
+    // Assignment BEFORE directory verification must carry uncertainty from an ambient PWD
+    // onto the destination variable alongside known candidate strings, while an assignment
+    // AFTER a verified `cd /tmp` captures its concrete value(s) with no uncertainty.
+    const assignBeforeVerifyPosix = analyzeShellFlow('X="$PWD"', undefined, { home: '/synthetic/home' }, {
+      initialBases: mixedPwdJoined.cwds,
+      initialLocalVars: mixedPwdJoined.localVars,
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'posix',
+    })
+    const xBeforeEntry = assignBeforeVerifyPosix.endState.localVars.get('X')
+    assert.ok(
+      xBeforeEntry?.includes('/synthetic/explicit_abs') && xBeforeEntry?.includes('/synthetic/old_cwd'),
+      'assignment under uncertain cwd retains known candidate strings',
+    )
+    assert.ok(
+      xBeforeEntry?.some(v => typeof v === 'symbol'),
+      'assignment under uncertain cwd retains uncertainty sentinel on destination variable',
+    )
+    const useAssignedBeforeVerify = analyzeShellFlow('X="$PWD"; cat "$X/file.txt"', undefined, { home: '/synthetic/home' }, {
+      initialBases: mixedPwdJoined.cwds,
+      initialLocalVars: mixedPwdJoined.localVars,
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'posix',
+    })
+    assert.equal(useAssignedBeforeVerify.uncertainCwdBlocked, true, 'using variable assigned from unverified mixed PWD stays blocked')
+    assert.ok(useAssignedBeforeVerify.candidates.some(c => c.indeterminateReason === 'cwd'))
+    const pureAmbientAssignBeforeVerify = analyzeShellFlow('X="$PWD"; cat "$X/file.txt"', '/synthetic/old_cwd', { home: '/synthetic/home' }, {
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'posix',
+    })
+    assert.equal(pureAmbientAssignBeforeVerify.uncertainCwdBlocked, true, 'using variable assigned from unverified ambient PWD stays blocked')
+    assert.ok(pureAmbientAssignBeforeVerify.candidates.some(c => c.indeterminateReason === 'cwd'))
+    const unrelatedAssignUnderUncertain = analyzeShellFlow('Y=/synthetic/safe_abs; cat "$Y/file.txt"', '/synthetic/old_cwd', { home: '/synthetic/home' }, {
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'posix',
+    })
+    assert.equal(unrelatedAssignUnderUncertain.uncertainCwdBlocked, false, 'unrelated absolute assignment under uncertain cwd stays allowed')
+    const assignAfterVerifyPosix = analyzeShellFlow('cd /tmp\nX="$PWD"\ncd /synthetic/later\ncat "$X/file.txt"', '/synthetic/old_cwd', { home: '/synthetic/home' }, {
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'posix',
+    })
+    assert.equal(assignAfterVerifyPosix.uncertainCwdBlocked, false)
+    assert.ok(assignAfterVerifyPosix.candidates.some(c => c.raw === '/tmp/file.txt'), 'assignment after verified cd /tmp captures /tmp')
+    assert.ok(!assignAfterVerifyPosix.candidates.some(c => c.raw === '/synthetic/later/file.txt'), 'captured value stays bound to assignment-time cwd')
+    assert.ok(!assignAfterVerifyPosix.candidates.some(c => c.indeterminateReason !== undefined))
+    const assignAfterVerifyCmd = analyzeShellFlow('cd /tmp\nset X=%PWD%\ncat "%X%/file.txt"', undefined, { home: '/synthetic/home' }, {
+      initialBases: mixedCmdPwd.cwds,
+      initialLocalVars: mixedCmdPwd.localVars,
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'cmd',
+    })
+    assert.equal(assignAfterVerifyCmd.uncertainCwdBlocked, false)
+    assert.ok(
+      assignAfterVerifyCmd.candidates.some(c => c.raw === '/tmp/file.txt')
+        && assignAfterVerifyCmd.candidates.some(c => c.raw === '/synthetic/explicit_abs/file.txt'),
+      'cmd assignment after verified cd /tmp captures both concrete alternatives',
+    )
+    assert.ok(!assignAfterVerifyCmd.candidates.some(c => c.indeterminateReason !== undefined))
+
+    // Absolute-path and `cd` recovery certainty checks must treat plain ambient `$PWD` as
+    // uncertain under `cwdUncertain === true`, while literal absolute paths remain allowed.
+    const absPrefixAmbientPwd = analyzeShellFlow('cat "/safe/$PWD/file.txt"', '/synthetic/old_cwd', { home: '/synthetic/home' }, {
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'posix',
+    })
+    assert.equal(absPrefixAmbientPwd.uncertainCwdBlocked, true, 'absolute prefix + plain ambient PWD under uncertain cwd must block')
+    assert.ok(absPrefixAmbientPwd.candidates.some(c => c.indeterminateReason === 'cwd'))
+    const cdAmbientDefault = analyzeShellFlow('cd "${PWD:-/tmp}"', '/synthetic/old_cwd', { home: '/synthetic/home' }, {
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'posix',
+    })
+    assert.equal(cdAmbientDefault.uncertainCwdBlocked, true, 'cd using ambient PWD default under uncertain cwd must block')
+    assert.equal(cdAmbientDefault.endState.cwdUncertain, true, 'cd using ambient PWD default must not clear cwdUncertain')
+    const literalAbsControl = analyzeShellFlow('cat /synthetic/literal/file.txt', '/synthetic/old_cwd', { home: '/synthetic/home' }, {
+      initialUncertain: true,
+      checkUncertainCwd: true,
+      dialect: 'posix',
+    })
+    assert.equal(literalAbsControl.uncertainCwdBlocked, false, 'fully literal absolute path under uncertain cwd stays allowed')
+    assert.ok(!literalAbsControl.candidates.some(c => c.indeterminateReason === 'cwd'))
+
+    // Nested parameter patterns (`#`, `%`, `/`) referencing an unverified ambient `PWD` must
+    // propagate uncertainty into assigned variables, while a verified cwd captures the concrete trim.
+    for (const [label, script] of [
+      ['prefix trim pattern', 'SRC=/synthetic/old_cwd/file.txt; X="${SRC#$PWD/}"'],
+      ['suffix trim pattern', 'SRC=prefix_/synthetic/old_cwd; X="${SRC%$PWD}"'],
+      ['replace pattern', 'SRC=/synthetic/old_cwd/file.txt; X="${SRC/$PWD/rep}"'],
+      ['replace replacement', 'SRC=old/file.txt; X="${SRC/old/$PWD}"'],
+    ]) {
+      const flow = analyzeShellFlow(`${script}; cat "/safe/$X"`, '/synthetic/old_cwd', { home: '/synthetic/home' }, {
+        initialUncertain: true,
+        checkUncertainCwd: true,
+        dialect: 'posix',
+      })
+      const entry = flow.endState.localVars.get('X')
+      assert.ok(entry?.some(v => typeof v === 'symbol'), `${label}: assignment under uncertain cwd must retain uncertainty sentinel`)
+      assert.equal(flow.uncertainCwdBlocked, true, `${label}: operand using trimmed variable under uncertain cwd must block`)
+      assert.ok(flow.candidates.some(c => c.indeterminateReason === 'cwd'))
+    }
+    const verifiedTrimControl = analyzeShellFlow(
+      'cd /tmp\nSRC=/tmp/file.txt\nX="${SRC#$PWD/}"\ncat "/safe/$X"',
+      '/synthetic/old_cwd',
+      { home: '/synthetic/home' },
+      { initialUncertain: true, checkUncertainCwd: true, dialect: 'posix' },
+    )
+    assert.equal(verifiedTrimControl.uncertainCwdBlocked, false)
+    assert.deepEqual(verifiedTrimControl.endState.localVars.get('X'), ['file.txt'])
+    assert.ok(verifiedTrimControl.candidates.some(c => c.raw === '/safe/file.txt'))
+    assert.ok(!verifiedTrimControl.candidates.some(c => c.indeterminateReason !== undefined))
+
+    // Parameter replacement must enforce output-length, variant-count, and step budgets during
+    // generation while preserving concrete alternatives within the existing limit.
+    const oversizedReplace = analyzeShellFlow(
+      `A=${'a'.repeat(500)}; B=${'b'.repeat(50)}; X="\${A//a/$B}"; cat "/safe/$X"`,
+      '/synthetic/root',
+      { home: '/synthetic/home' },
+      { dialect: 'posix' },
+    )
+    const oversizedEntry = oversizedReplace.endState.localVars.get('X')
+    assert.ok(oversizedEntry?.every(v => typeof v !== 'string' || v.length <= 4096), 'oversized global replacement must not retain strings over 4096 chars')
+    assert.ok(oversizedEntry?.some(v => typeof v === 'symbol'), 'oversized global replacement must mark uncertainty')
+    assert.ok(oversizedReplace.candidates.some(c => c.indeterminateReason === 'opaque'))
+
+    const variantCapReplace = analyzeShellFlow(
+      'SRC=a1; for s in a2 a3 a4; do SRC=$s; done; REP=r1; for r in r2 r3 r4; do REP=$r; done; X="${SRC//a/$REP}"; cat "/safe/$X"',
+      '/synthetic/root',
+      { home: '/synthetic/home' },
+      { dialect: 'posix' },
+    )
+    const variantCapStrings = (variantCapReplace.endState.localVars.get('X') ?? []).filter(v => typeof v === 'string')
+    assert.equal(variantCapStrings.length, 8, 'replacement variant cap retains up to 8 distinct values')
+    assert.ok(variantCapReplace.candidates.some(c => c.indeterminateReason === 'limit'), 'replacement exceeding 8 distinct variants reports limit')
+
+    const stepCapReplace = analyzeShellFlow(
+      'SRC=z1; for s in z2 z3 z4 z5; do SRC=$s; done; PAT=p1; for p in p2 p3 p4 p5; do PAT=$p; done; REP=r1; for r in r2 r3; do REP=$r; done; X="${SRC//$PAT/$REP}"; cat "/safe/$X"',
+      '/synthetic/root',
+      { home: '/synthetic/home' },
+      { dialect: 'posix' },
+    )
+    const stepCapStrings = (stepCapReplace.endState.localVars.get('X') ?? []).filter(v => typeof v === 'string')
+    assert.ok(stepCapStrings.length <= 5, 'deduplicated outputs stay within distinct count')
+    assert.ok(stepCapReplace.candidates.some(c => c.indeterminateReason === 'limit'), 'replacement exceeding 64 evaluation steps reports limit even when deduplicated outputs fit')
+
+    const boundedControlReplace = analyzeShellFlow(
+      'SRC=a1; true && SRC=a2; REP=x; true && REP=y; X="${SRC//a/$REP}"; cat "/safe/$X"',
+      '/synthetic/root',
+      { home: '/synthetic/home' },
+      { dialect: 'posix' },
+    )
+    const controlStrings = (boundedControlReplace.endState.localVars.get('X') ?? []).filter(v => typeof v === 'string').sort()
+    assert.deepEqual(controlStrings, ['x1', 'x2', 'y1', 'y2'], 'concrete replacement alternatives within limit are all preserved')
+    assert.ok(!boundedControlReplace.candidates.some(c => c.indeterminateReason !== undefined), 'concrete replacement within limit emits no indeterminate candidate')
+  }
+
+  // Saturated overlays (`overflowedAll`) must treat exact and case-insensitive Windows spellings
+  // identically (using a prepopulated state so lookup results are distinct from assignment operands)
+  // and retain concrete values joined with a saturated sibling state.
+  const satCmdState = analyzeShellFlow(
+    `set Foo=tracked_mixed_marker & ${Array.from({ length: 135 }, (_, idx) => `set v${idx}=1`).join(' & ')}`,
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { dialect: 'cmd' },
+  ).endState
+  assert.equal(satCmdState.localVars.overflowedAll, true, '135 distinct bindings must trigger overflowedAll saturation')
+  const satExactLookup = analyzeShellFlow('type %Foo%', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: satCmdState.localVars,
+    dialect: 'cmd',
+  })
+  const satCiLookup = analyzeShellFlow('type %FOO%', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: satCmdState.localVars,
+    dialect: 'cmd',
+  })
+  const satUnknownLookup = analyzeShellFlow('type %UNKNOWN_ALIAS%', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: satCmdState.localVars,
+    dialect: 'cmd',
+  })
+  assert.ok(satExactLookup.candidates.some(c => c.raw === 'tracked_mixed_marker'), 'exact spelling under saturation retains concrete tracked marker')
+  assert.ok(satCiLookup.candidates.some(c => c.raw === 'tracked_mixed_marker'), 'case-insensitive spelling under saturation retains concrete tracked marker')
+  assert.equal(
+    satExactLookup.candidates.some(c => c.indeterminateReason === 'opaque'),
+    satCiLookup.candidates.some(c => c.indeterminateReason === 'opaque'),
+    'exact and mixed-case cmd lookups must follow the same uncertainty rule under saturation',
+  )
+  assert.equal(satExactLookup.candidates.some(c => c.indeterminateReason === 'opaque'), true)
+  assert.ok(!satUnknownLookup.candidates.some(c => c.raw === 'tracked_mixed_marker'))
+  assert.equal(satUnknownLookup.candidates.some(c => c.indeterminateReason === 'opaque'), true, 'unknown alias under saturation remains opaque')
+  const nonSatCmdState = analyzeShellFlow('set Foo=non_sat_marker & set v0=1', '/synthetic/root', { home: '/synthetic/home' }, { dialect: 'cmd' }).endState
+  for (const query of ['type %Foo%', 'type %FOO%']) {
+    const res = analyzeShellFlow(query, '/synthetic/root', { home: '/synthetic/home' }, { initialLocalVars: nonSatCmdState.localVars, dialect: 'cmd' })
+    assert.ok(res.candidates.some(c => c.raw === 'non_sat_marker'), `${query} resolves tracked marker when unsaturated`)
+    assert.equal(res.candidates.some(c => c.indeterminateReason !== undefined), false, `${query} emits no opaque candidate when unsaturated`)
+  }
+  const knownBranchState = analyzeShellFlow('x=concrete_join_marker', '/synthetic/root', { home: '/synthetic/home' }).endState
+  const satBranchState = analyzeShellFlow(
+    Array.from({ length: 135 }, (_, idx) => `u${idx}=1`).join('; '),
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+  ).endState
+  assert.equal(satBranchState.localVars.overflowedAll, true)
+  const joinedKnownAndSat = mergeShellFlowEndStates([knownBranchState, satBranchState], { home: '/synthetic/home' })
+  const joinedLookup = analyzeShellFlow('cat "$x"', '/synthetic/root', { home: '/synthetic/home' }, {
+    initialLocalVars: joinedKnownAndSat.localVars,
+  })
+  assert.ok(
+    joinedLookup.candidates.some(c => c.raw === 'concrete_join_marker'),
+    'joining a known binding with a saturated state must retain the concrete candidate',
+  )
+  assert.ok(
+    joinedLookup.candidates.some(c => c.indeterminateReason === 'opaque'),
+    'joining a known binding with a saturated state must also retain the opaque alternative',
+  )
+  // Concrete secret match via mixed-case cmd alias under saturation still beats deferred opaque error.
+  const satCmdConcreteSecret = await run('bash', {
+    command: `cmd /c "set Foo=../example/bot/secrets.json & ${Array.from({ length: 135 }, (_, idx) => `set v${idx}=1`).join(' & ')} & type %FOO%"`,
+  })
+  assert.equal(satCmdConcreteSecret.ran, false)
+  assert.match(satCmdConcreteSecret.error, /host state, secret store/i)
+
+  // Inline shell inside an explicitly empty `for` loop must not import deferred cwd markers,
+  // while still enforcing concrete protected-path checks and `done` redirections.
+  const emptyInlineFlow = analyzeShellFlow(
+    "for i in; do sh -c 'for j in 1 2; do cd sub; done; cat relative.txt'; done; cat after_empty.txt",
+    '/synthetic/root',
+    { home: '/synthetic/home' },
+    { checkUncertainCwd: true },
+  )
+  assert.equal(emptyInlineFlow.uncertainCwdBlocked, false)
+  assert.equal(emptyInlineFlow.endState.cwdUncertain, false)
+  assert.ok(!emptyInlineFlow.candidates.some(c => c.indeterminateReason === 'cwd'), 'inline shell inside explicitly empty loop must not emit deferred cwd marker')
+  assert.deepEqual([...emptyInlineFlow.endState.cwds], ['/synthetic/root'])
+
+  // Direct shell (`bash`) and inline shell (`sh -c`) guards propagate deferred cwd uncertainty,
+  // while known-cwd / single-iteration / empty loops stay allowed and concrete protected-path hits still take precedence.
+  const CWD_RE = /working directory could not be statically resolved/i
+  for (const [label, cmd] of [
+    ['direct bash subshell loop cd', '(for i in 1 2 3 4 5; do cd sub; done; cat relative.txt)'],
+    ['direct bash enclosed child loop cd', 'for outer in a b; do (for inner in 1 2 3 4 5; do cd sub; done; cat relative.txt); done'],
+    ['inline sh -c loop cd', "sh -c 'for i in 1 2 3 4 5; do cd sub; done; cat relative.txt'"],
+    ['direct bash back-edge popd', 'for i in 1 2; do cat relative.txt; popd; done'],
+    ['direct bash back-edge glob cd', 'for i in 1 2; do cat relative.txt; cd *; done'],
+    ['direct bash glob for header relative cd', 'for i in *; do cd sub; cat relative.txt; done'],
+    ['direct bash brace-expanded for header relative cd', 'for i in {1..2}; do cd sub; cat relative.txt; done'],
+    ['direct bash repeating inner loop inside single-iter outer', 'for o in only_one; do for i in 1 2; do cd sub; done; cat relative.txt; done'],
+    ['direct bash single-iter popd before relative operand', 'for i in only_one; do popd; cat relative.txt; done'],
+  ]) {
+    const res = await run('bash', { command: cmd })
+    assert.equal(res.ran, false, `expected cwd uncertainty refusal (${label})`)
+    assert.match(res.error, CWD_RE, label)
+    assert.doesNotMatch(res.error, /API token|private Bot/i, label)
+  }
+  // Known-cwd, provable single-iteration, and explicitly empty loops remain allowed.
+  assert.equal((await run('bash', { command: 'for outer in a b; do (for inner in 1 2 3 4 5; do cd /tmp; done; cat relative.txt); done' })).ran, true)
+  assert.equal((await run('bash', { command: "sh -c 'for i in 1 2 3 4 5; do cd /tmp; done; cat relative.txt'" })).ran, true)
+  assert.equal((await run('bash', { command: 'for i in only_one; do cd sub; cat relative.txt; done' })).ran, true)
+  assert.equal((await run('bash', { command: 'for i in "only one"; do cd sub; cat relative.txt; done' })).ran, true)
+  assert.equal((await run('bash', { command: 'for i in only_one; do cat relative.txt; popd; done' })).ran, true)
+  assert.equal((await run('bash', { command: 'for i in; do cd sub; done; cat relative.txt' })).ran, true)
+  assert.equal((await run('bash', { command: 'for outer in 1 2; do for inner in; do cd sub; done; cat relative.txt; done' })).ran, true)
+  assert.equal((await run('bash', { command: "for i in; do sh -c 'for j in 1 2; do cd sub; done; cat relative.txt'; done" })).ran, true)
+  // Concrete protected-path checks inside an inline shell in an empty loop and `done` redirections remain enforced.
+  const emptyLoopInlineSecret = await run('bash', { command: "for i in; do sh -c 'cat ../example/bot/secrets.json'; done" })
+  assert.equal(emptyLoopInlineSecret.ran, false)
+  assert.match(emptyLoopInlineSecret.error, /host state, secret store/i)
+  const emptyLoopDoneRedir = await run('bash', { command: 'for i in; do echo ok; done > ../example/bot/secrets.json' })
+  assert.equal(emptyLoopDoneRedir.ran, false)
+  assert.match(emptyLoopDoneRedir.error, /host state, secret store/i)
+  // Back-edge absolute `cd` to an open parent must expose iteration-2 secret reads.
+  const backEdgeAbsSecret = await run('bash', {
+    command: 'for i in 1 2; do cat bot/secrets.json; cd ../example; done',
+  })
+  assert.equal(backEdgeAbsSecret.ran, false)
+  assert.match(backEdgeAbsSecret.error, /host state, secret store/i)
+  // Concrete protected-path match still takes precedence over deferred cwd uncertainty.
+  const cwdConcretePrecedence = await run('bash', {
+    command: '(for i in 1 2 3 4 5; do cd sub; done; cat relative.txt); cat ../example/bot/secrets.json',
+  })
+  assert.equal(cwdConcretePrecedence.ran, false)
+  assert.match(cwdConcretePrecedence.error, /host state, secret store/i)
+
+  // Synthetic two-volume layout (C:\ caller cwd vs D:\ protected roots):
+  // deferred cwd refusal must not depend on resolving `/**` against the caller's drive,
+  // while concrete protected-path hits on D:\ still take precedence over deferred cwd.
+  assert.equal(win32Path.resolve('C:\\work', '/'), 'C:\\', 'sanity: win32 root resolution scopes /** to caller drive')
+  {
+    const twoVolResolved = []
+    const twoVolCtx = fakeContext()
+    const twoVolDiaryId = 'd1a40000-2222-4222-8333-444444444444'
+    const twoVolState = {
+      version: 1,
+      mainBotIds: ['a'],
+      privateArchives: [],
+      workspaceId: 'w-tv',
+      bots: {
+        a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 },
+        b: { id: 'b', name: 'Writer', role: 'Write', sessionId: 'b', createdAt: 2 },
+        [twoVolDiaryId]: { id: twoVolDiaryId, name: 'Diary', role: 'Notes', sessionId: twoVolDiaryId, createdAt: 3, workDir: 'D:\\diary', private: true },
+      },
+      rooms: {},
+    }
+    const twoVolRt = {
+      ctx: twoVolCtx,
+      state: twoVolState,
+      home: 'D:\\dsh\\bot',
+      dshHome: 'D:\\dsh',
+      statePath: 'D:\\dsh\\bot\\state.json',
+      botOf: id => twoVolState.bots[id],
+      chatOf: id => id,
+      groupSessionsOf: () => [],
+      workDirOf: ({ botId }) => twoVolState.bots[botId]?.workDir,
+      defaultTeamFolder: () => 'D:\\dsh\\bot\\workspace',
+      teamFolder: () => 'D:\\dsh\\bot\\workspace',
+      sessionFolder: session => session?.header?.cwd ?? 'C:\\work',
+      selfOf: sessionId => (twoVolState.bots[sessionId] ? sessionId : undefined),
+      readSessionHeader: async () => undefined,
+      groupOwners: new Map(),
+      taskOwners: new Map(),
+      realBeyond: async (p) => {
+        twoVolResolved.push(p)
+        const norm = p.replace(/\\/g, '/')
+        const idx = norm.search(/[A-Za-z]:\/[^:]*$/)
+        return idx !== -1 ? norm.slice(idx) : norm
+      },
+      inData: async () => false,
+    }
+    installPrivacy(twoVolRt)
+    const twoVolGuard = twoVolCtx.listeners.get('tools/execute')[0]
+    const runTwoVol = async (command, sessionId = 'b') => {
+      twoVolResolved.length = 0
+      let ran = false
+      const agent = { id: sessionId, session: { id: sessionId, header: { cwd: 'C:\\work' } } }
+      try {
+        await twoVolGuard({ name: 'bash', arguments: { command }, agent, callId: 'tv1', signal: AbortSignal.timeout(60_000) }, async () => { ran = true })
+        return { ran }
+      } catch (error) {
+        return { ran, error: error.message }
+      }
+    }
+    const tvCwd = await runTwoVol('(for i in 1 2 3 4 5; do cd sub; done; cat relative.txt)', 'b')
+    assert.equal(tvCwd.ran, false, 'two-volume deferred cwd must block even when protected roots live on D:\\')
+    assert.match(tvCwd.error, CWD_RE)
+    assert.ok(
+      !twoVolResolved.some(p => p === '/' || /^[a-z]:[\\/]?$/i.test(p)),
+      'deferred cwd recording must not resolve volume root /**',
+    )
+    // Non-Bot caller with a private Bot on D:\ still receives deferred cwd refusal from guardFiles.
+    const tvNonBot = await runTwoVol('(for i in 1 2 3 4 5; do cd sub; done; cat relative.txt)', 'external-session')
+    assert.equal(tvNonBot.ran, false)
+    assert.match(tvNonBot.error, CWD_RE)
+    assert.ok(!twoVolResolved.some(p => p === '/' || /^[a-z]:[\\/]?$/i.test(p)))
+    // Concrete private-Bot hit on D:\ takes precedence over deferred cwd.
+    const tvConcreteBot = await runTwoVol("(for i in 1 2 3 4 5; do cd sub; done; cat relative.txt); cat 'D:\\diary\\notes.txt'", 'b')
+    assert.equal(tvConcreteBot.ran, false)
+    assert.match(tvConcreteBot.error, /Diary is a private Bot/i)
+    // With no private Bots, Bot caller still gets deferred cwd from API/host/secret guards on D:\,
+    // and concrete host-store hits on D:\ still take precedence over deferred cwd.
+    twoVolState.bots[twoVolDiaryId].private = false
+    const tvHostOnly = await runTwoVol('(for i in 1 2 3 4 5; do cd sub; done; cat relative.txt)', 'b')
+    assert.equal(tvHostOnly.ran, false)
+    assert.match(tvHostOnly.error, CWD_RE)
+    assert.ok(!twoVolResolved.some(p => p === '/' || /^[a-z]:[\\/]?$/i.test(p)))
+    const tvConcreteHost = await runTwoVol("(for i in 1 2 3 4 5; do cd sub; done; cat relative.txt); cat 'D:\\dsh\\bot\\secrets.json'", 'b')
+    assert.equal(tvConcreteHost.ran, false)
+    assert.match(tvConcreteHost.error, /host state, secret store/i)
+  }
+
+  const commentBodyCands = collectShellPathCandidates(
+    'x=before; for x in after; do\n# ; for y in z; do\necho "$x"\ndone\nls "marker_${x}"',
+    '/synthetic/work',
+    { home: '/synthetic/home' },
+  )
+  assert.ok(commentBodyCands.some(c => c.raw === 'marker_before'), 'parent marker must be present at first command after real done')
+
+  // Partly quoted globs (which can expand to zero fields under `nullglob`) must keep UNSET after `done`,
+  // while a true empty quoted literal `""` still guarantees one iteration.
+  const mixedGlobCands = collectShellPathCandidates(
+    'for x in "no_match_"*; do echo "$x"; done; cat "${x:-default_marker}"',
+    '/synthetic/work',
+    { home: '/synthetic/home' },
+  )
+  assert.ok(mixedGlobCands.some(c => c.raw === 'default_marker'), 'zero-match partly-quoted glob must retain default fallback')
+  const mixedGlobSecret = await run('bash', {
+    command: 'for x in "no_match_"*; do echo "$x"; done; cat "${x:-../example/bot/secrets.json}"',
+  })
+  assert.equal(mixedGlobSecret.ran, false)
+  assert.match(mixedGlobSecret.error, /host state, secret store/i)
+  const emptyQuotedCands = collectShellPathCandidates(
+    'for x in ""; do echo "$x"; done; cat "${x-default_marker}"',
+    '/synthetic/work',
+    { home: '/synthetic/home' },
+  )
+  assert.ok(!emptyQuotedCands.some(c => c.raw === 'default_marker'), 'true empty quoted literal guarantees a defined empty binding')
+
+  const ambientHomeCands = collectShellPathCandidates(
+    'for HOME in /tmp/safe; do echo "$HOME"; done | cat; cat "$HOME/inert.txt"',
+    '/synthetic/work',
+    { home: '/synthetic/home' },
+  )
+  assert.ok(ambientHomeCands.some(c => c.raw === '/synthetic/home/inert.txt'), 'ambient HOME candidate must survive pipelined for')
+  assert.ok(ambientHomeCands.some(c => c.raw === '/tmp/safe/inert.txt'), 'loop HOME candidate should also be modeled')
+
+  const ambientPwdCands = collectShellPathCandidates(
+    'for PWD in /tmp/safe; do echo "$PWD"; done & cat "$PWD/inert.txt"',
+    '/synthetic/work',
+    { home: '/synthetic/home' },
+  )
+  assert.ok(ambientPwdCands.some(c => c.raw === '/synthetic/work/inert.txt'), 'ambient PWD candidate must survive async for')
+
+  // Dialect-aware comment and escape handling (`pwsh` block comments/backslashes, `cmd` literal `#`).
+  assert.equal((await run('pwsh', { command: '<# comment #> Get-Content ../example/bot/secrets.json' })).ran, false)
+  assert.equal((await run('pwsh', { command: '$x = "secrets.json"; Get-Content ..\\example\\bot\\$x' })).ran, false)
+  assert.equal((await run('bash', { command: 'cmd /c "type #tag & type ../example/bot/secrets.json"' })).ran, false)
+
+  // Same parent retention invariant (including ambient HOME and PWD) across persistent `terminal_send` turns.
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'x=sec' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'for x in after; do echo "$x"; done | cat' })).ran, true)
+  const termAfter = await run('terminal_send', { sessionId: 'pty-3639', text: 'cat "../example/bot/${x}rets.json"' })
+  assert.equal(termAfter.ran, false, 'terminal persistence must retain pre-loop x after pipelined for loop')
+  assert.match(termAfter.error, /host state, secret store/i)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'for HOME in /tmp/safe; do echo "$HOME"; done | cat' })).ran, true)
+  const termHomeAfter = await run('terminal_send', { sessionId: 'pty-3639', text: 'cat "$HOME/Work/example/bot/secrets.json"' })
+  assert.equal(termHomeAfter.ran, false, 'terminal persistence must retain ambient HOME after pipelined for loop')
+  assert.match(termHomeAfter.error, /host state, secret store/i)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'for PWD in /tmp/safe; do echo "$PWD"; done &' })).ran, true)
+  const termPwdAfter = await run('terminal_send', { sessionId: 'pty-3639', text: 'cat "$PWD/../example/bot/secrets.json"' })
+  assert.equal(termPwdAfter.ran, false, 'terminal persistence must retain ambient PWD after async for loop')
+  assert.match(termPwdAfter.error, /host state, secret store/i)
+  // Uncertain/interactive and explicit `cmd` persistent terminals join both comment interpretations
+  // and apply dialect-appropriate continuation handling across submissions.
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'type #tag & cat ../example/bot/secrets.json' })).ran, false)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: "# don't hide\ncat ../example/bot/secrets.json" })).ran, false)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: "# don't linger" })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'cat ../example/bot/secrets.json' })).ran, false)
+  // Clear pending PS2 continuation across all dialect branches via SIGINT before testing subsequent commands.
+  assert.equal((await run('terminal_signal', { sessionId: 'pty-3639', signal: 'SIGINT' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'z=sec' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: '# ; z=safe' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'cat "../example/bot/${z}rets.json"' })).ran, false)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'w=safe' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'echo # ; w=sec' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639', text: 'cat "../example/bot/${w}rets.json"' })).ran, false)
+  assert.equal((await run('terminal_send', {
+    sessionId: 'pty-3639',
+    text: 'y=sec; for y in after; do\n# ; for z in w; do\necho "$y"\ndone\ncat "../example/bot/${y}rets.json"',
+  })).ran, false)
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-cd', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-cd', text: 'type #tag & cd ..' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-cd', text: 'cat example/bot/secrets.json' })).ran, false)
+  // Per-interpretation terminal framing: when `#` + continuation is complete under comment mode
+  // but stays pending under literal-hash mode, both cross-submission outcomes are enforced.
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-cont-a', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-cont-a', text: 'cat #tag ../example/bot/sec\\' })).ran, true)
+  const contLiteralRes = await run('terminal_send', { sessionId: 'pty-3639-cont-a', text: 'rets.json' })
+  assert.equal(contLiteralRes.ran, false, 'literal-hash continuation must concatenate split path across submissions')
+  assert.match(contLiteralRes.error, /host state, secret store/i)
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-cont-b', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-cont-b', text: 'echo #tag \\' })).ran, true)
+  const contCommentRes = await run('terminal_send', { sessionId: 'pty-3639-cont-b', text: 'cat ../example/bot/secrets.json' })
+  assert.equal(contCommentRes.ran, false, 'hash-comment branch must still inspect next submission as fresh command')
+  assert.match(contCommentRes.error, /host state, secret store/i)
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-quote-close', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-quote-close', text: "# don't linger" })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-quote-close', text: "'; cat ../example/bot/secrets.json" })).ran, false)
+  // Pinned `terminal_open({ type: 'shell', cwd })` contract (no shell/command metadata):
+  // PowerShell block-comment openers, PowerShell backtick continuations, and `cmd` trailing-backslash
+  // non-continuations each persist across separate `terminal_send` submissions.
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-pwsh-block', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-pwsh-block', text: 'Get-Content <# open block' })).ran, true)
+  const pwshBlockRes = await run('terminal_send', { sessionId: 'pty-3639-pwsh-block', text: 'close block #> ../example/bot/secrets.json' })
+  assert.equal(pwshBlockRes.ran, false, 'auto terminal must persist PowerShell block-comment continuation across submissions')
+  assert.match(pwshBlockRes.error, /host state, secret store/i)
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-pwsh-bt', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-pwsh-bt', text: 'Get-Content "$HOME/`' })).ran, true)
+  const pwshBtRes = await run('terminal_send', { sessionId: 'pty-3639-pwsh-bt', text: 'Work/example/bot/secrets.json"' })
+  assert.equal(pwshBtRes.ran, false, 'auto terminal must persist PowerShell backtick continuation across submissions')
+  assert.match(pwshBtRes.error, /host state, secret store/i)
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-auto-cmd', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-auto-cmd', text: 'dir C:\\tmp\\' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-auto-cmd', text: "echo don't & type ../example/bot/secrets.json" })).ran, false)
+  // A shell-like backend `type` label without effective-shell metadata must NOT collapse fallback dialect branches.
+  assert.equal((await run('terminal_open', { type: 'cmd', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-label-only', type: 'cmd', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-label-only', text: 'Get-Content <# open block' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-label-only', text: 'close #> ../example/bot/secrets.json' })).ran, false)
+  assert.equal((await run('terminal_open', { type: 'shell', command: 'cmd.exe', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-cmd', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-cmd', text: 'dir C:\\tmp\\' })).ran, true)
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-cmd', text: 'type #tag & type ../example/bot/secrets.json' })).ran, false)
+
+  // 3. Table-driven loop-word cases: plain literals, `""`, empty list, unquoted empty expansion,
+  // quoted positional/array expansions, and comment-only lists (both body and post-`done`).
+  for (const [label, cmd] of [
+    ['plain literal list post-done', 'x=sec; for x in a b; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
+    ['quoted empty literal post-done', 'x=sec; for x in ""; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
+    ['explicit empty list post-done', 'x=sec; for x in ; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
+    ['unquoted empty expansion post-done', 'EMPTY=; x=sec; for x in $EMPTY; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
+    ['quoted "$@" post-done', 'x=sec; for x in "$@"; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
+    ['quoted "${arr[@]}" post-done', 'x=sec; for x in "${arr[@]}"; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
+    ['comment-only list post-done', 'x=sec; for x in # safe\ndo echo "$x"; done\ncat "../example/bot/${x}rets.json"'],
+    ['comment-only list in body', 'x=sec; for x in # safe\ndo cat "../example/bot/${x}rets.json"; done'],
+  ]) {
+    const res = await run('bash', { command: cmd })
+    assert.equal(res.ran, false, `expected prior binding kept (${label}): ${cmd}`)
+    assert.match(res.error, /host state, secret store/i, label)
+  }
+  // Unset unknown env var expansion in `for` header also remains blocked after `done`.
+  assert.equal((await run('bash', { command: 'x=sec; for x in $UNSET_3639; do echo "$x"; done; cat "../example/bot/${x}rets.json"' })).ran, false)
+  // Quoted zero-field / unmodeled expansions fail closed with the general opaque reason inside the loop body,
+  // and opaque-only variables never fabricate a concrete `''` path candidate (unlike known-empty values).
+  for (const cmd of [
+    'for x in "$@"; do cat "$x"; done',
+    'for x in "${arr[@]}"; do cat "$x"; done',
+    'for x in \\\\$@; do cat "$x"; done',
+  ]) {
+    const res = await run('bash', { command: cmd })
+    assert.equal(res.ran, false, `expected opaque block in body: ${cmd}`)
+    assert.match(res.error, OPAQUE_RE, cmd)
+    assert.doesNotMatch(res.error, /API token|8 variants/i, cmd)
+  }
+  const opaqueSuffixCands = collectShellPathCandidates('for x in "$@"; do cat "${x}/artifact"; done', '/synthetic/work', { home: '/synthetic/home' })
+  assert.ok(!opaqueSuffixCands.some(c => c.raw === '/artifact' && !c.isGlob), 'opaque-only var must not fabricate concrete /artifact')
+  assert.ok(opaqueSuffixCands.some(c => c.raw === '/**/artifact' && c.indeterminateReason === 'opaque'), 'opaque-only var must emit opaque wildcard')
+
+  const knownEmptyCands = collectShellPathCandidates('EMPTY=; cat "${EMPTY}/artifact"', '/synthetic/work', { home: '/synthetic/home' })
+  assert.ok(knownEmptyCands.some(c => c.raw === '/artifact' && !c.isGlob), 'known-empty var must keep concrete /artifact')
+  assert.ok(!knownEmptyCands.some(c => c.indeterminateReason !== undefined), 'known-empty var must not be indeterminate')
+  const knownEmptySecret = await run('bash', { command: 'EMPTY=; cat "${EMPTY}../example/bot/secrets.json"' })
+  assert.equal(knownEmptySecret.ran, false)
+  assert.match(knownEmptySecret.error, /host state, secret store/i)
+
+  // Single-quoted and escaped `$` tokens in a `for` header are literal words, not live zero-field expansions.
+  const literalDollarCands = collectShellPathCandidates('for x in \'$@\' \\$@ "\\$@"; do ls "$x"; done', '/synthetic/work', { home: '/synthetic/home' })
+  assert.ok(literalDollarCands.some(c => c.raw === '$@'), 'single-quoted/escaped $@ must stay literal')
+  assert.ok(!literalDollarCands.some(c => c.raw === '/**'), 'literal $@ words must not produce /** wildcard')
+  assert.ok(!literalDollarCands.some(c => c.indeterminateReason !== undefined), 'literal $@ words must not produce opaque indeterminate')
+  assert.equal((await run('bash', { command: 'for x in \'$@\' \\$@ "\\$@"; do ls "$x"; done' })).ran, true)
+  // Literal hashes in quoted, escaped, or mid-word tokens remain ordinary loop words.
+  assert.equal((await run('bash', { command: 'for x in a#b "#c" \\#d e f g h i; do ls "$x"; done' })).ran, true)
+
+  // Deeply nested `for` loops and long POSIX backslash runs stay strictly O(N).
+  const nestDepth = 250
+  const nestedLoops = `${Array.from({ length: nestDepth }, (_, idx) => `for k${idx % 4} in a; do`).join(' ')} ls "$k3"; ${'done; '.repeat(nestDepth)}`
+  const nestStart = performance.now()
+  const nestedCands = collectShellPathCandidates(nestedLoops, '/synthetic/work', { home: '/synthetic/home' })
+  const nestMs = performance.now() - nestStart
+  assert.ok(nestMs < 500, `250 nested for loops should analyze in linear time, took ${nestMs.toFixed(1)}ms`)
+  assert.ok(nestedCands.some(c => c.raw === 'a'), 'nested loop body must still resolve inner iterator')
+
+  for (const [label, bsInput] of [
+    ['backslash run before ordinary char', `${'\\'.repeat(16_000)}a`],
+    ['backslash run before EOF', '\\'.repeat(16_000)],
+  ]) {
+    const bsStart = performance.now()
+    const bsEvents = parseShellFlow(bsInput)
+    const bsMs = performance.now() - bsStart
+    assert.ok(bsMs < 100, `${label} must tokenize in linear time, took ${bsMs.toFixed(1)}ms`)
+    assert.equal(bsEvents.length, 1, label)
+    assert.equal(bsEvents[0].tokens[0].value, bsInput, label)
+  }
+
+  // 4. Numeric static-analysis-limit errors (>8 variants) report the exact limit message and never accuse API tokens / private Bots.
+  for (const cmd of [
+    'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH BU9; do ls "$bu"; done',
+    'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH BU9; do sqlite3 "$bu.db" "select 1"; done',
+    'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH BU9; do echo ok > "$bu.txt"; done',
+    'if c1; then X=1; fi; if c2; then X=2; fi; if c3; then X=3; fi; if c4; then X=4; fi; if c5; then X=5; fi; if c6; then X=6; fi; if c7; then X=7; fi; if c8; then X=8; fi; if c9; then X=9; fi; ls "$X"',
+    'sh -c \'for bu in A B C D E F G H I; do ls "$bu"; done\'',
+  ]) {
+    const res = await run('bash', { command: cmd })
+    assert.equal(res.ran, false, `expected >8 expansion fail-closed: ${cmd}`)
+    assert.match(res.error, LIMIT_RE, cmd)
+    assert.match(res.error, /split the loop|script file/i, cmd)
+    assert.doesNotMatch(res.error, /API token|telemetry consent/i, cmd)
+  }
+
+  // `run_code` calling `tools.bash` propagates the same actionable limit error.
+  const runCodeBash = await run('run_code', { code: 'return await tools.bash({ command: "for bu in A B C D E F G H I; do ls \\"$bu\\"; done" })' }, {
+    nextImpl: async () => {
+      const inner = await run('bash', { command: 'for bu in A B C D E F G H I; do ls "$bu"; done' })
+      if (!inner.ran) throw new Error(inner.error)
+      return inner.returned
+    },
+  })
+  assert.equal(runCodeBash.ran, true)
+  assert.match(runCodeBash.error, LIMIT_RE)
+  assert.doesNotMatch(runCodeBash.error, /API token/i)
+
+  // Loop-carried widening reports the general static-resolution error (not the numeric 8-variant limit or API token error).
+  const widenedRes = await run('bash', { command: 'PART=; for N in 1 2 3; do PART+=x; done; ls "$PART"' })
+  assert.equal(widenedRes.ran, false)
+  assert.match(widenedRes.error, OPAQUE_RE)
+  assert.doesNotMatch(widenedRes.error, /API token|8 variants/i)
+
+  // 5. Unresolved `~user` home paths (direct, recursive bare `~user`, variable assignment, loop binding, `cd`, `glob`, `grep`)
+  // report the tilde resolution error both with and without Private Bots active.
+  const tildeCases = [
+    ['bash', { command: 'cat ~otheruser_nonexistent_3639/' }],
+    ['bash', { command: 'ls -R ~otheruser_nonexistent_3639' }],
+    ['bash', { command: 'U=~otheruser_nonexistent_3639/; ls "$U"' }],
+    ['bash', { command: 'for U in ~otheruser_nonexistent_3639/; do ls "$U"; done' }],
+    ['bash', { command: 'cd ~otheruser_nonexistent_3639/' }],
+    ['glob', { pattern: '~otheruser_nonexistent_3639/secrets.json', path: project }],
+    ['grep', { pattern: 'foo', include: '~otheruser_nonexistent_3639/secrets.json', path: project }],
+  ]
+  for (const privateActive of [false, true]) {
+    runtime.state.bots[P].private = privateActive
+    for (const [toolName, args] of tildeCases) {
+      const res = await run(toolName, args)
+      assert.equal(res.ran, false, `expected tilde refusal (private=${privateActive}): ${toolName} ${JSON.stringify(args)}`)
+      assert.match(res.error, TILDE_RE, `private=${privateActive}: ${toolName} ${JSON.stringify(args)}`)
+      assert.doesNotMatch(res.error, /API token|8 variants|Diary is a private Bot/i)
+    }
+  }
+  // Non-path tilde literals stay allowed and `cd ~user` still marks terminal cwd uncertain.
+  for (const cmd of ['echo ~backup', 'cat ~1', 'git log HEAD~1']) {
+    assert.equal((await run('bash', { command: cmd })).ran, true, `expected literal tilde allowed: ${cmd}`)
+  }
+  assert.equal((await run('terminal_open', { type: 'shell', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-tilde', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  await run('terminal_send', { sessionId: 'pty-3639-tilde', text: 'cd ~otheruser_nonexistent_3639' })
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-tilde', text: 'cat README.md' })).ran, false)
+
+  // With a Private Bot active, >8 expansion overflow reports the static-limit error for both Bots and unlinked callers.
+  runtime.state.bots[P].private = true
+  for (const sessionId of ['b', 'unlinked-session-3639']) {
+    const res = await run('bash', {
+      command: 'for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH BU9; do ls "$bu"; done',
+    }, { sessionId })
+    assert.equal(res.ran, false)
+    assert.match(res.error, LIMIT_RE)
+    assert.doesNotMatch(res.error, /Diary is a private Bot|API token/i)
+  }
+
+  // 6. Concrete protected-path violations always take precedence over deferred indeterminate refusals across all 4 guards.
+  runtime.state.bots[P].private = false
+  const hostPrecedenceCases = [
+    ['closedApi via loop + concrete path', 'for bu in A B C D E F G H I; do ls "$bu"; done; cat ../example/bot/api-tokens.json', /API token/i],
+    ['closedApi via 1st loop item', 'for bu in ../example/bot/api-tokens.json B C D E F G H I; do cat "$bu"; done', /API token/i],
+    ['closedApi via reserved-name rule under ~user', 'cat ~otheruser_nonexistent_3639/api-tokens.json', /API token/i],
+    ['closedSecret via loop + concrete path', 'for bu in A B C D E F G H I; do ls "$bu"; done; cat ../example/bot/secret-refs/ref.json', /secret reference files/i],
+    ['closedHost via loop + concrete path', 'for bu in A B C D E F G H I; do ls "$bu"; done; cat ../example/bot/secrets.json', /host state, secret store/i],
+  ]
+  for (const [label, cmd, expectedRe] of hostPrecedenceCases) {
+    const res = await run('bash', { command: cmd })
+    assert.equal(res.ran, false, `expected concrete precedence (${label}): ${cmd}`)
+    assert.match(res.error, expectedRe, label)
+  }
+  runtime.state.bots[P].private = true
+  const privatePrecedence = await run('bash', {
+    command: `for bu in A B C D E F G H I; do ls "$bu"; done; cat ${diary}/notes.md`,
+  })
+  assert.equal(privatePrecedence.ran, false)
+  assert.match(privatePrecedence.error, /Diary is a private Bot/i)
+  runtime.state.bots[P].private = false
 })
