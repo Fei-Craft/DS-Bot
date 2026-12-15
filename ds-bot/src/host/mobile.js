@@ -241,6 +241,31 @@ export function isUnreadableHistoryPartError(error, signal, sessionId) {
   return typeof error.name === 'string' && UNREADABLE_HISTORY_NAMES.has(error.name)
 }
 
+// A Session folder is only worth trusting as an image root when it is a nonblank
+// absolute path: an empty string would skip every folder fallback, and a blank or
+// relative one would resolve against the host process's own working directory.
+const validFolder = dir => (typeof dir === 'string' && dir.trim() !== '' && isAbsolute(dir) ? dir : undefined)
+
+// A Session's working folder without waking or resuming the Agent: live memory
+// first, then cold on-disk state, so archived segments keep resolving to the
+// folder they actually ran in. `resolveAgent` resumes dormant Agents and
+// refuses archived segments outright, so it is only the compatibility fallback
+// for minimal test stubs that omit `readSessionFolder`; when `readSessionFolder`
+// exists its answer (including `undefined`, invalid values, or errors) is final
+// and never falls back.
+const readFolderForSession = async (rt, sessionId) => {
+  if (typeof rt.readSessionFolder === 'function') {
+    try { return validFolder(await rt.readSessionFolder(sessionId)) } catch { return undefined }
+  }
+  if (typeof rt.resolveAgent !== 'function') return undefined
+  try {
+    const agent = await rt.resolveAgent(sessionId)
+    return validFolder(rt.sessionFolder?.(agent?.session))
+  } catch {
+    return undefined
+  }
+}
+
 const liveThroughSeqOf = (agent) => {
   const raw = agent?.session?.seq
   return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw - 1 : undefined
@@ -1560,9 +1585,7 @@ export function install(rt) {
       : (sessionId === botId && pastOwner === undefined && !rt.chatOwners.has(sessionId)
         ? rt.chatOf(botId) ?? sessionId
         : sessionId)
-    const baseDir = await (rt.readSessionFolder !== undefined
-      ? rt.readSessionFolder(targetSessionId).catch(() => undefined)
-      : rt.resolveAgent(targetSessionId).then(agent => rt.sessionFolder?.(agent?.session), () => undefined))
+    const baseDir = await readFolderForSession(rt, targetSessionId)
       ?? rt.workDirOf?.({ botId, roomId: room?.id }) ?? rt.teamFolder?.() ?? rt.defaultTeamFolder?.()
     if (!baseDir) throw Object.assign(new Error('Workspace unavailable'), { code: 'bot/not-found' })
     const realBase = await (rt.realBeyond?.(baseDir) ?? rt.real(baseDir))
@@ -1666,9 +1689,7 @@ export function install(rt) {
           ] : []),
         ])
         for (const partSessionId of partIds) {
-          const partDir = await (rt.readSessionFolder !== undefined
-            ? rt.readSessionFolder(partSessionId).catch(() => undefined)
-            : rt.resolveAgent(partSessionId).then(agent => rt.sessionFolder?.(agent?.session), () => undefined))
+          const partDir = await readFolderForSession(rt, partSessionId)
           if (partDir) {
             const realPartDir = await rt.real(partDir)
             const rooted = await rootedAccessPath(cleanPath, partDir, realPartDir)
@@ -1685,8 +1706,14 @@ export function install(rt) {
     // Same private-Bot and sensitive-directory fences as outbound-files.js: a
     // shared workspace can still hold a nested folder of a private Bot, and its
     // images must not reach other readers. In a group chat the image is read on
-    // behalf of every reader, not of its author, so no Bot is `self` there.
-    const self = room !== undefined ? undefined : authorId ?? botId
+    // behalf of every reader, not of its author, so no Bot is `self` there — and
+    // that holds for archived parts of a deleted group and for group task Sessions
+    // too, whose room is already gone or never directly resolvable.
+    const isGroup = room !== undefined
+      || groupOwner?.roomId !== undefined
+      || pastOwner?.roomId !== undefined
+      || rt.taskOwners?.get(sessionId)?.roomId !== undefined
+    const self = isGroup ? undefined : authorId ?? botId
     const privateOwnerOf = typeof rt.privateOwnerOf === 'function'
       ? async (target, base) => rt.privateOwnerOf(target, { self, base })
       : async () => undefined
