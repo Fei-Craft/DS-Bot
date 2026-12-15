@@ -79,6 +79,7 @@ const DEFAULT_CORE_TOOLS = [
   'note_bot',
   'list_bots',
   'post_to_group',
+  'present',
   'read_group_chat',
   'group_task',
   'bot_recall',
