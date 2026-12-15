@@ -669,9 +669,10 @@ export class AcpEngine {
       {
         findExecutable: this.findExecutable,
         defaultEfforts: new Map(this.defaultEfforts),
-        // Tombstoned session ids are family-wide: a refusal recorded on one worker
-        // must keep every sibling from resurrecting that CLI session.
-        ...(isolatedEfforts ? {} : { sessionEfforts: this.sessionEfforts, refusedSessions: this.refusedSessions }),
+        ...(isolatedEfforts ? {} : { sessionEfforts: this.sessionEfforts }),
+        // Tombstoned session ids are family-wide, including isolated workers:
+        // a refusal recorded on one worker must keep every sibling from resurrecting that CLI session.
+        refusedSessions: this.refusedSessions,
         cancelAckTimeoutMs: this.cancelAckTimeoutMs,
         closeTimeoutMs: this.closeTimeoutMs,
         unloadWaitTimeoutMs: this.unloadWaitTimeoutMs,
@@ -2928,9 +2929,24 @@ export class AcpEngine {
 // is still active on it and will never accept another prompt. Other refusals
 // (timeouts, rate limits, auth failures) keep their ordinary classification and
 // leave the session binding alone.
+function refusalDetailText(value, parts) {
+  if (typeof value === 'string') {
+    parts.push(value)
+    return
+  }
+  if (value === null || typeof value !== 'object') return
+  for (const key of ['message', 'detail', 'details']) {
+    if (typeof value[key] === 'string') parts.push(value[key])
+  }
+  if (value.error !== undefined && value.error !== value) refusalDetailText(value.error, parts)
+}
+
 function sessionRefusalRetiresSession(error) {
   if (typeof error?.code !== 'number') return false
-  const text = String(error?.message ?? '')
+  const parts = []
+  if (typeof error?.message === 'string') parts.push(error.message)
+  refusalDetailText(error?.data, parts)
+  const text = parts.join('\n')
   if (/already has an active turn|active turn in progress|turn already (?:active|in progress|running)/i.test(text)) return true
   if (/unknown session|no such session|session (?:not found|unknown|does not exist)/i.test(text)) return true
   return false

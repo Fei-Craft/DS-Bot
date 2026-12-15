@@ -92,6 +92,36 @@ test('retiring a refused session releases its retained MCP bridge', () => {
   assert.deepEqual(closed, ['closed'])
 })
 
+test('isolated workers share the refusal tombstone', () => {
+  const engine = makeEngine()
+  const isolated = engine.spawnIsolatedWorker(process.cwd())
+  engine.retireRefusedSession({ acpSessionId: 'cli-1', dshSessionId: 'dsh-1', dead: false })
+  assert.equal(isolated.isRefusedSession('cli-1'), true, 'an isolated worker sees the parent tombstone')
+  isolated.retireRefusedSession({ acpSessionId: 'cli-2', dshSessionId: 'dsh-2', dead: false })
+  assert.equal(engine.isRefusedSession('cli-2'), true, 'a refusal on the isolated worker stays on the parent')
+})
+
+test('a refusal carried in error.data retires the session', async () => {
+  const { engine, session, events } = promptFixture('Internal error', -32603)
+  session.dead = false
+  engine.sessions.set('dsh-1', session)
+  const peer = {
+    request: async () => {
+      throw Object.assign(new Error('Internal error'), {
+        code: -32603,
+        data: { message: 'Session already has an active Turn' },
+      })
+    },
+    notify: async () => {},
+  }
+  engine.ensure = async () => peer
+  const fresh = { acpSessionId: 'cli-data', dshSessionId: 'dsh-data', dead: false, running: false, push: event => events.push(event), drainQueue: () => [] }
+  engine.sessions.set('dsh-data', fresh)
+  await engine.prompt(fresh, [{ type: 'text', text: 'hello' }], {})
+  assert.equal(engine.isRefusedSession('cli-data'), true)
+  assert.equal(fresh.dead, true)
+})
+
 test('worker family shares the tombstone and never resumes the refused id', async () => {
   const engine = makeEngine()
   const worker = engine.spawnWorker()
