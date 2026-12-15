@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
-import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
@@ -776,6 +776,28 @@ export function install(rt) {
   const adoptedEngines = new Set()
   // Sessions DS Bot itself is condensing right now.
   const condensing = new Set()
+  // AbortControllers for opportunistic idle compactions (`compactNow` / `condenseLocal`)
+  // so arriving user input cancels maintenance immediately instead of sitting in `next-turn`
+  // while `agent.status === 'idle'`.
+  const idleCompactions = new Map()
+  const cancelIdleCompaction = (sessionId) => {
+    const controller = idleCompactions.get(sessionId)
+    if (controller === undefined || controller.signal.aborted) return false
+    controller.abort(new Error('user input arrived during idle compaction'))
+    return true
+  }
+  ctx.on?.('agent/inbox/inserted', ({ agent, message } = {}) => {
+    const id = agent?.id ?? agent?.session?.id
+    if (id === undefined || !idleCompactions.has(id)) return
+    const kind = message?.source?.kind
+    if (kind === 'user' || kind === 'user-question-reply' || kind === 'schedule') cancelIdleCompaction(id)
+  })
+  ctx.effect?.(() => () => {
+    for (const controller of idleCompactions.values()) {
+      if (!controller.signal.aborted) controller.abort(new Error('parts unloaded'))
+    }
+    idleCompactions.clear()
+  }, 'ds-bot: idle compaction cleanup')
   // The range of a Bot Session DSH is condensing for a model switch, where the route the
   // Session used last is the one being switched away from.
   const switchRanges = new Map()
@@ -2492,6 +2514,12 @@ export function install(rt) {
     const sessionId = agent.session.id
     const target = inTurn ? lines.hard : lines.check
     const formatError = error => (error?.cause ? `${error} (cause: ${error.cause?.message ?? error.cause})` : error)
+    let idleAbort
+    if (!inTurn) {
+      if ((agent.inbox?.nextTurn?.length ?? 0) > 0) return undefined
+      idleAbort = new AbortController()
+      idleCompactions.set(sessionId, idleAbort)
+    }
     condensing.add(sessionId)
     try {
       // Through the service itself, past DS Bot's own wrapper: only a call on the
@@ -2540,16 +2568,20 @@ export function install(rt) {
           result = await engine.compactIfNeeded(agent, 'context-overflow', signal)
         }
       } else {
-        result = await engine.compactNow(agent, AbortSignal.timeout(NOTE_TIMEOUT_MS))
+        const idleSignal = AbortSignal.any([idleAbort.signal, AbortSignal.timeout(NOTE_TIMEOUT_MS)])
+        result = await engine.compactNow(agent, idleSignal)
       }
       if (result === null) return false
     } catch (error) {
-      if (!inTurn && (error?.code === 'busy' || error?.code === 'cancelled')) return undefined
+      if (!inTurn && (idleAbort?.signal.aborted || error?.code === 'busy' || error?.code === 'cancelled')) return undefined
       if (outcome !== undefined && isSizeError(error)) outcome.overflow = true
       rt.warn('ds-bot: condensing %s failed: %s', agent.id, formatError(error))
       return false
     } finally {
       condensing.delete(sessionId)
+      if (idleAbort !== undefined && idleCompactions.get(sessionId) === idleAbort) {
+        idleCompactions.delete(sessionId)
+      }
     }
     // The prefix cache starts over anyway, so advance the context epoch and renew memory.
     contextRuntime.bumpEpoch(sessionId, 'dsh-checkpoint')
@@ -2571,19 +2603,33 @@ export function install(rt) {
   async function condenseLocal(agent, lines, signal) {
     const before = sizeOf(agent.session)
     const epochBefore = contextRuntime.epochOf(agent.id)
+    const sessionId = agent.session.id
+    let idleAbort
+    if (signal === undefined) {
+      if ((agent.inbox?.nextTurn?.length ?? 0) > 0) return undefined
+      idleAbort = new AbortController()
+      idleCompactions.set(sessionId, idleAbort)
+    }
+    condensing.add(sessionId)
     let result
     let requested
     try {
       // Under the agent's maintenance, so no turn starts on the CLI session meanwhile.
       result = await agent.runMaintenance(held => {
-        requested = AbortSignal.any([held, signal ?? AbortSignal.timeout(NOTE_TIMEOUT_MS)])
+        const signals = [held, signal ?? AbortSignal.timeout(NOTE_TIMEOUT_MS)]
+        if (idleAbort !== undefined) signals.push(idleAbort.signal)
+        requested = AbortSignal.any(signals)
         return rt.localAgentCompact(agent.id, requested)
       })
     } catch (error) {
-      if (requested === undefined || requested.aborted || ['LOCAL_AGENT_BUSY', 'busy', 'cancelled'].includes(error?.code)) return undefined
+      if (idleAbort?.signal.aborted || requested === undefined || requested.aborted || ['LOCAL_AGENT_BUSY', 'busy', 'cancelled'].includes(error?.code)) return undefined
       rt.warn('ds-bot: the local agent of %s did not condense: %s', agent.id, error)
       return false
     } finally {
+      condensing.delete(sessionId)
+      if (idleAbort !== undefined && idleCompactions.get(sessionId) === idleAbort) {
+        idleCompactions.delete(sessionId)
+      }
       cliCompactions.set(agent.id, rt.localAgentContext?.(agent.id)?.compactions ?? 0)
     }
     if (result === 'unsupported') {
@@ -3220,6 +3266,15 @@ export function install(rt) {
   // agents and empty inboxes need nothing. Returns whether a wake was sent.
   function redriveInbox(agent) {
     if (agent === undefined || agent === null || agent.status !== 'idle') return false
+    if (readOnly() || ctx.fiber?.uid === null) return false
+    const agents = ctx.get?.('agents')
+    if (agents !== undefined && typeof agents.get === 'function' && agents.get(agent.id) !== agent) return false
+    if (!rt.isBotSession(agent.id) && rt.roomOf(agent.id) === undefined) return false
+    const ownerBot = rt.selfOf?.(agent.id)
+    if (ownerBot !== undefined && rt.deletingBots?.has(ownerBot)) return false
+    const ownerRoom = rt.groupOwners?.get?.(agent.id)?.roomId ?? rt.roomOf?.(agent.id)?.id
+    if (ownerRoom !== undefined && rt.deletingRooms?.has(ownerRoom)) return false
+    if (switches.has(agent.id) || rt.isHandingOff?.(agent.id) === true) return false
     if ((agent.inbox?.nextStep?.length ?? 0) === 0 && (agent.inbox?.nextTurn?.length ?? 0) === 0) return false
     try {
       return wake(agent)
@@ -6085,7 +6140,7 @@ export function install(rt) {
       }
       deferredPrune.delete(agent.id)
       if (!await tryMaintenanceIdle(agent)) return
-      if (!isAgentIdle(agent)) return
+      if (!isAgentIdle(agent) || (agent.inbox?.nextTurn?.length ?? 0) > 0) return
       midTurnCondensed.delete(agent.id)
       deferredSwitch.delete(agent.id)
       if (engineOf(agent) === undefined && !await canMakeRoom(agent)) {
@@ -6094,7 +6149,9 @@ export function install(rt) {
       }
       const outcome = { overflow: false }
       if (await decide(agent, { midTurn: false }) === 'compact') {
+        if (!isAgentIdle(agent) || (agent.inbox?.nextTurn?.length ?? 0) > 0) return
         const condensed = await condense(agent, lines, { inTurn: false, outcome })
+        if (condensed === undefined) return
         if (condensed !== false) {
           roomRetry.delete(agent.id)
           return
@@ -6153,7 +6210,10 @@ export function install(rt) {
           partBase.set(agent.id, tokens ?? 0)
           return
         }
-        if (await condense(agent, lines, { inTurn: false }) !== false) {
+        if (!isAgentIdle(agent) || (agent.inbox?.nextTurn?.length ?? 0) > 0) return
+        const condensedLocal = await condense(agent, lines, { inTurn: false })
+        if (condensedLocal === undefined) return
+        if (condensedLocal !== false) {
           roomRetry.delete(agent.id)
           return
         }
@@ -6245,6 +6305,20 @@ export function install(rt) {
         // Let the old driver finish and replay any wake already latched on it.
         void Promise.resolve().then(() => wakeFailedTurnInbox(agent, end))
           .catch(error => rt.warn('ds-bot: waking queued input in %s after a failed turn failed: %s', agent.id, error))
+      } else if (end?.data?.reason?.kind === 'aborted'
+        && end.data.reason.reason?.kind === 'hook'
+        && end.data.reason.reason.reason === STEER_CUT) {
+        // A STEER_CUT abort is always meant to hand off to the steered/queued input;
+        // if its latched wake was missed, re-drive remaining inbox once the old driver settles
+        // (note: wake() sends waking items as next-turn turns, preferring progress over stranding),
+        // and fall through to preset/context checks if nothing remained to wake.
+        void Promise.resolve().then(() => {
+          if (agent.status !== 'idle' || lastTurnEnd(agent) !== end) return
+          if (redriveInbox(agent)) return
+          return followPreset(agent).then(() => {
+            if (agent.status === 'idle') return checkContext(agent)
+          })
+        }).catch(error => rt.warn('ds-bot: waking queued input in %s after steer cut failed: %s', agent.id, error))
       } else {
         void followPreset(agent).then(() => {
           if (agent.status === 'idle') return checkContext(agent)
@@ -6497,10 +6571,11 @@ export function install(rt) {
           .map(({ attachment }) => fileMetadata({ attachmentId: attachment.attachmentId, name: attachment.name, bytes: attachment.bytes }))
         const images = content.filter(block => block?.type === 'image').length
         const via = viaOf(source)
+        const requestId = typeof source.rpcId === 'string' ? source.rpcId.trim() : ''
         const mentionRefs = rt.sessionMentionRefs?.(partId, event.seq)
         const raw = textOf(content)
         const text = safeText(raw)
-        stamp(event, { kind: 'user', text, ...(mentionRefs === undefined || text !== raw ? {} : { mentionRefs }), ...(images > 0 ? { images } : {}), ...(imageRefs.length > 0 ? { imageRefs } : {}), ...(fileRefs.length > 0 ? { fileRefs } : {}), ...(via ? { via } : {}), time: event.time })
+        stamp(event, { kind: 'user', text, ...(mentionRefs === undefined || text !== raw ? {} : { mentionRefs }), ...(images > 0 ? { images } : {}), ...(imageRefs.length > 0 ? { imageRefs } : {}), ...(fileRefs.length > 0 ? { fileRefs } : {}), ...(via ? { via } : requestId !== '' ? { requestId } : {}), time: event.time })
       } else if (source?.kind === REPLY_KIND) {
         const text = textOf(event.data.content)
         const reply = readReply(text)
@@ -6637,7 +6712,9 @@ export function install(rt) {
       }
     } else if (index < parts.length - 1) {
       for (const item of items) {
-        if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post' || (item.kind === 'user' && (item.imageRefs !== undefined || item.fileRefs !== undefined)))) {
+        if (item.sessionId === undefined && (item.kind === 'bot' || item.kind === 'post'
+          || item.view !== undefined || item.views !== undefined
+          || (item.kind === 'user' && (item.imageRefs !== undefined || item.fileRefs !== undefined)))) {
           item.sessionId = part.sessionId
         }
       }
@@ -7883,7 +7960,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
+  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearToolHistoryRecovery })
 }
 
 export function partsRoutes(rt) {

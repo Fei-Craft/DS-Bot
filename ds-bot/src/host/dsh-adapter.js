@@ -861,7 +861,15 @@ export function install(rt) {
     // messages at all: it must pass through untouched, exactly like a reject from next().
     if (decision?.kind === 'reject' || step !== 1 || id === undefined) return decision
     const gated = gateCoordinationStep(id, step, messages, decision)
-    if (gated !== undefined) return gated
+    if (gated !== undefined) {
+      if (gated.kind === 'enter' && Array.isArray(gated.messages) && gated.messages.length === 0
+        && typeof rt.redriveInbox === 'function'
+        && ((agent?.inbox?.nextTurn?.length ?? 0) > 0 || (agent?.inbox?.nextStep?.length ?? 0) > 0)) {
+        const redrive = rt.redriveInbox
+        void agent.whenIdle?.().then(() => { redrive(agent) }).catch(() => {})
+      }
+      return gated
+    }
     if (!decision.messages.some(isWakingPreStepMessage) || (Array.isArray(messages) && !messages.some(isWakingPreStepMessage))) {
       return decision
     }
@@ -4577,10 +4585,12 @@ export function install(rt) {
         if (agent) {
           // A turn can commit or be replaced while subagents stop or the session loads.
           const stillOwnsExecutionOnSession = directAuthority || ownsLiveCommittedTurn()
+          let cancelledAgent = false
           if (stillOwnsExecutionOnSession && agent.status === 'running' && typeof agent.cancel === 'function') {
             const turn = rt.live?.get?.(sessionId)?.turn
             try {
               agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
+              cancelledAgent = true
               if (Number.isInteger(turn)) cancelledTurns.push({ sessionId, turn })
             } catch {}
           }
@@ -4592,6 +4602,12 @@ export function install(rt) {
             }
             if (hydrated && removed) await ctx.sessions?.flush?.(agent.session)
           } catch {}
+          if (cancelledAgent && typeof rt.redriveInbox === 'function'
+            && !(typeof by === 'string' && by.startsWith('roster:'))
+            && ((agent.inbox?.nextTurn?.length ?? 0) > 0 || (agent.inbox?.nextStep?.length ?? 0) > 0)) {
+            const redrive = rt.redriveInbox
+            void agent.whenIdle?.().then(() => { redrive(agent) }).catch(() => {})
+          }
         }
       }
     } finally {

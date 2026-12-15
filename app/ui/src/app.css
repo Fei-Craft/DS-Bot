@@ -594,6 +594,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .d
 .dsb-rp-empty p{margin:0}
 .dsb-rp-error{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin:12px;padding:10px 12px;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-danger) 35%,transparent);color:var(--bt-danger);font-size:13px;line-height:18px}
 .dsb-rp-error p{margin:0;overflow-wrap:anywhere}
+.dsb-rp-error-path{max-width:100%;font-family:var(--bt-mono);font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 
 /* Workspace File Tree. */
 .dsb-ft{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
@@ -658,9 +659,11 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .d
 /* Document Previewer. */
 .dsb-pv{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
 .dsb-pv-bar{display:flex;align-items:center;flex-wrap:wrap;flex:none;gap:4px 6px;padding:5px 10px 5px 12px;border-bottom:1px solid var(--bt-line)}
-.dsb-pv-path{flex:1 1 110px;min-width:80px;font-family:var(--bt-mono);font-size:12px;line-height:16px;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsb-pv-path{display:flex;align-items:center;flex:1 1 180px;min-width:min(180px,100%);font-family:var(--bt-mono);font-size:12px;line-height:16px;color:var(--bt-ink);overflow:hidden}
+.dsb-pv-path .bt-mid-ellipsis{max-width:100%}
 .dsb-pv-meta{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:11px;line-height:14px;color:var(--bt-ink-3)}
 .dsb-pv-badge{padding:1px 6px;border-radius:6px;background:var(--bt-hover);font-family:var(--bt-mono);font-size:11px;line-height:16px;color:var(--bt-ink-2)}
+.dsb-pv-badge-outside{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn);font-family:var(--bt-font);font-weight:500;white-space:nowrap}
 .dsb-pv-seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--bt-hover);gap:2px;flex:none}
 .dsb-pv-seg-btn{min-height:28px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:11px;line-height:16px;font-weight:500;cursor:pointer}
 .dsb-pv-seg-btn[aria-pressed=true]{background:var(--bt-card);color:var(--bt-ink);box-shadow:0 1px 2px rgba(0,0,0,.08)}

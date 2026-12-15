@@ -227,12 +227,17 @@ async function stdioMcpCall(server, name, args) {
   }
 }
 
-async function mcpCall(server, name, args) {
+async function mcpCall(server, name, args, { requireListed = false } = {}) {
   if (server === undefined) throw new Error('Not connected')
   if (server?.command !== undefined) return stdioMcpCall(server, name, args)
   const headers = { 'content-type': 'application/json', authorization: `Bearer ${server.token}` }
   const post = (body) => fetch(server.url, { method: 'POST', headers, body: JSON.stringify(body) })
   await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fake', version: '1' } } })
+  if (requireListed) {
+    const response = await post({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} })
+    const list = await response.json()
+    if (!list.result.tools.some(tool => tool.name === name)) return { isError: true }
+  }
   const response = await post({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } })
   const text = await response.text()
   const line = text.split('\n').map(row => row.trim()).find(row => row.startsWith('data: ') && row.includes('"result"'))
@@ -494,6 +499,11 @@ async function runPrompt(session, prompt, requestId) {
     update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'work-1', title: 'scheduler_create', name: 'scheduler_create', rawInput: { title: 'standup' }, status: 'in_progress' })
     update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'work-1', status: 'completed' })
     finish('meta tools done')
+    return
+  }
+  if (text.includes('present-report')) {
+    const result = await mcpCall(session.mcp, 'present', { files: [{ path: 'report.md' }] }, { requireListed: true })
+    finish(result.isError ? 'present unavailable' : result.content[0].text)
     return
   }
   if (text.includes('call-tool') || text.includes('two-calls')) {
