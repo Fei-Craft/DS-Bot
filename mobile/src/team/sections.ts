@@ -71,8 +71,8 @@ export function drawerSections<Entry extends { item: { sectionId?: string } }>(
 }
 
 // The desktop's collapsed "pile": up to three unique Bots of the group, from its own
-// Bot entries and the members of its group chats (sidebar.js botsInSec). A room's
-// members come first only once, in the order they appear.
+// Bot entries and the members of its group chats (sidebar.js botsInSec). A Bot is
+// listed once, in the order it first appears.
 export function botsInSection(entries: readonly TeamEntry[], bots: readonly Bot[]): Bot[] {
   const byId = new Map(bots.map(bot => [bot.id, bot]))
   const seen = new Set<string>()
