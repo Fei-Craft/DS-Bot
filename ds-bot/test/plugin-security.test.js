@@ -4029,6 +4029,60 @@ test('managed reconcile, update, and failed-update rollback all fail closed on u
   assert.equal(rt.state.plugins.consent['dsh:managed-hash-kill-pkg']?.fingerprint, prevConsentFp, 'post-update must not overwrite consent with an unverified null-hash fingerprint')
 })
 
+test('official first-party DSH profile bundle re-enables on failed-update rollback and successful update without requiring consent', async (t) => {
+  const bundle = {
+    name: '@deepseek-ai/dsh-subagent-codex',
+    version: '0.3.0-rc.1',
+    source: '@deepseek-ai/dsh-subagent-codex@0.3.0-rc.1',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: true,
+  }
+  let failUpdate = true
+  const toggles = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+    async updateBundle(name, version) {
+      if (failUpdate) {
+        return { result: { application: 'failed', error: { diagnostic: 'network failure' } } }
+      }
+      bundle.version = version
+      bundle.source = `${name}@${version}`
+      return { result: { application: 'applied', target: name, version } }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-retry', {})
+  assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
+
+  // Failed update pre-disables then restores: official bundle must re-enable cleanly without a consent record.
+  const failed = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(failed.ok, false)
+  assert.deepEqual(toggles, [[bundle.name, false], [bundle.name, true]])
+  assert.equal(bundle.enabled, true)
+
+  // Successful update re-enables cleanly without writing a consent baseline.
+  failUpdate = false
+  toggles.length = 0
+  const ok = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(ok.ok, true)
+  assert.deepEqual(toggles, [[bundle.name, false], [bundle.name, true]])
+  assert.equal(bundle.enabled, true)
+  assert.equal(rt.state.plugins.consent[`dsh:${bundle.name}`], undefined)
+})
+
 test('disableInactiveSlotBundles and grantPluginConsent never override host-trusted bundles or manually disabled bundles', async (t) => {
   const shippedBrowser = {
     name: 'shipped-host-browser',
