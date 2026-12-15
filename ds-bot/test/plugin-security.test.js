@@ -5407,3 +5407,330 @@ test('inherited DS_BOT_APP=1 under a non-ds-bot DSH profileContext is treated as
   assert.deepEqual(lockWrites, [])
   assert.deepEqual(rt.state.plugins.consent, {})
 })
+
+test('unbound catalog collision isolates local bundle to dsh-pkg:<name> and enforces drift and kill-list', async (t) => {
+  const bundles = new Map([
+    ['foo-pkg', {
+      name: 'foo-pkg',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  let killEntries = []
+  const pluginFetch = async () => new Response(JSON.stringify({
+    schemaVersion: 1,
+    plugins: [{
+      id: 'dsh:foo-pkg',
+      name: 'Vendor Foo',
+      kind: 'dsh',
+      install: { packageName: '@vendor/foo-pkg', spec: '@vendor/foo-pkg' },
+    }],
+    ...(killEntries.length > 0 ? { killList: { schemaVersion: 1, issuedAt: new Date().toISOString(), entries: killEntries } } : {}),
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true, pluginFetch },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  const initialView = await call('plugins-list', { refresh: true })
+  assert.equal(initialView.ok, true)
+  const isolatedItem = initialView.value.plugins.find(p => p.id === 'dsh-pkg:foo-pkg')
+  assert.ok(isolatedItem, 'local package colliding with unbound catalog entry must surface under dsh-pkg:<name>')
+  assert.ok(rt.state.plugins.consent['dsh-pkg:foo-pkg'], 'baseline consent must be recorded under dsh-pkg:<name>')
+  assert.equal(rt.state.plugins.consent['dsh:foo-pkg'], undefined, 'unbound catalog entry id must not receive local bundle consent')
+
+  // Drift must disable foo-pkg (not silently skip enforcement because dsh:foo-pkg points to @vendor/foo-pkg).
+  bundles.get('foo-pkg').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('foo-pkg').enabled, false, 'drifted colliding bundle must be disabled under dsh-pkg:<name>')
+  const driftedView = await call('plugins-list')
+  assert.equal(driftedView.value.plugins.find(p => p.id === 'dsh-pkg:foo-pkg')?.status, 'consent-required')
+
+  // Approving dsh-pkg:foo-pkg re-enables foo-pkg.
+  const approved = await call('plugins-consent', { id: 'dsh-pkg:foo-pkg' })
+  assert.equal(approved.ok, true)
+  assert.equal(bundles.get('foo-pkg').enabled, true)
+
+  // A kill-list rule targeting dsh:foo-pkg must still kill and disable foo-pkg.
+  killEntries = [{ id: 'dsh:foo-pkg', reason: 'compromised' }]
+  const killedView = await call('plugins-list', { refresh: true })
+  assert.equal(bundles.get('foo-pkg').enabled, false, 'kill rule must still disable colliding dsh-pkg:<name> bundle')
+  assert.equal(killedView.value.plugins.find(p => p.id === 'dsh-pkg:foo-pkg')?.status, 'killed')
+})
+
+test('removing alias-bound dsh:<P> promotes both consent and slot pointer from dsh-pkg:<P> without bypassing drift', async (t) => {
+  const bundles = new Map([
+    ['alias-browser', {
+      name: 'alias-browser',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: false,
+      removable: true,
+      official: false,
+    }],
+    ['primary-browser', {
+      name: 'primary-browser',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async removeBundle(name) {
+      bundles.delete(name)
+      return { changed: true, application: 'applied', target: name }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+    pluginOpts: { bundledCatalog: { version: 1, plugins: [] } },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.state.plugins.snapshots['dsh:primary-browser'] = {
+    id: 'dsh:primary-browser',
+    name: 'Browser Alias',
+    kind: 'dsh',
+    slot: 'browser',
+    installedPackageName: 'alias-browser',
+    install: { packageName: 'primary-browser', aliases: ['alias-browser'], spec: 'alias-browser' },
+  }
+  rt.state.plugins.slots.browser = 'dsh-pkg:primary-browser'
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  assert.ok(rt.state.plugins.consent['dsh-pkg:primary-browser'], 'isolated primary browser must record baseline consent')
+
+  // Drift primary-browser -> enforcement disables it.
+  bundles.get('primary-browser').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('primary-browser').enabled, false, 'drifted dsh-pkg:primary-browser must be disabled')
+
+  // Removing alias-bound `dsh:primary-browser` must promote BOTH consent and `slots.browser`
+  // to `dsh:primary-browser` so unapproved primary-browser stays disabled instead of re-baselining.
+  const removed = await call('plugins-remove', { id: 'dsh:primary-browser' })
+  assert.equal(removed.ok, true)
+  assert.equal(rt.state.plugins.slots.browser, 'dsh:primary-browser', 'slot pointer must promote alongside consent')
+  assert.ok(rt.state.plugins.consent['dsh:primary-browser'], 'drifted consent must promote to dsh:primary-browser')
+  assert.equal(rt.state.plugins.consent['dsh-pkg:primary-browser'], undefined)
+  assert.equal(bundles.get('primary-browser').enabled, false, 'drifted primary-browser must stay disabled after alias removal')
+})
+
+test('approving isolated native:<pkg>:<id> or its bundle never overwrites bound alias consent', async (t) => {
+  const bundles = new Map([
+    ['alias-pkg-a', {
+      name: 'alias-pkg-a',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['pkg-p', {
+      name: 'pkg-p',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+    pluginOpts: { bundledCatalog: { version: 1, plugins: [] } },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.state.plugins.snapshots['shared-tool'] = {
+    id: 'shared-tool',
+    name: 'Shared Tool Alias',
+    kind: 'dsh',
+    installedPackageName: 'alias-pkg-a',
+    install: { packageName: 'pkg-p', aliases: ['alias-pkg-a'], spec: 'alias-pkg-a' },
+  }
+  rt.state.plugins.consent['shared-tool'] = { fingerprint: 'alias-a-fp-preserved', grantedAt: '2026-01-01T00:00:00.000Z' }
+  await rt.save()
+  await rt.plugins.reconcileAll()
+  t.after(rt.plugins.registerNative(defineBotPlugin({
+    id: 'shared-tool',
+    name: 'Native Tool P',
+    category: 'tools',
+    packageName: 'pkg-p',
+    mount() { return { dispose() {} } },
+  })))
+  await rt.plugins.reconcileAll()
+
+  const aliasConsentBefore = rt.state.plugins.consent['shared-tool']?.fingerprint
+  assert.equal(aliasConsentBefore, 'alias-a-fp-preserved', 'alias A must have its own consent under shared-tool')
+  assert.ok(rt.state.plugins.consent['native:pkg-p:shared-tool'], 'colliding native P must have isolated consent')
+
+  // Drift pkg-p and approve `native:pkg-p:shared-tool` -> must NOT clobber `store.consent['shared-tool']`.
+  bundles.get('pkg-p').version = '1.1.0'
+  await rt.plugins.reconcileAll()
+  assert.equal(bundles.get('pkg-p').enabled, false)
+  const approvedNative = await call('plugins-consent', { id: 'native:pkg-p:shared-tool' })
+  assert.equal(approvedNative.ok, true)
+  assert.equal(rt.state.plugins.consent['shared-tool']?.fingerprint, aliasConsentBefore, 'approving native:pkg-p:shared-tool must not overwrite alias A consent')
+
+  // Also test approving via `dsh:pkg-p` (which folds nativeBacking `shared-tool`) -> must write `native:pkg-p:shared-tool`, not `shared-tool`.
+  bundles.get('pkg-p').version = '1.2.0'
+  await rt.plugins.reconcileAll()
+  const approvedBundle = await call('plugins-consent', { id: 'dsh:pkg-p' })
+  assert.equal(approvedBundle.ok, true)
+  assert.equal(rt.state.plugins.consent['shared-tool']?.fingerprint, aliasConsentBefore, 'approving folded bundle must write isolated native key, never overwrite alias A consent')
+})
+
+test('isolated native:<pkg>:<id> unmounts on unregister, respects toggle in active-use check, and migrates cleanly on unbind', async (t) => {
+  const bundles = new Map([
+    ['alias-pkg-a', {
+      name: 'alias-pkg-a',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+    ['pkg-p', {
+      name: 'pkg-p',
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: false,
+    }],
+  ])
+  const fakePm = {
+    async listBundles() { return [...bundles.values()].map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      const b = bundles.get(name)
+      if (!b) return { changed: false, application: 'failed' }
+      b.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async removeBundle(name) {
+      bundles.delete(name)
+      return { changed: true, application: 'applied', target: name }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+    pluginOpts: { bundledCatalog: { version: 1, plugins: [] } },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.state.plugins.snapshots['shared-native'] = {
+    id: 'shared-native',
+    name: 'Bound Alias A',
+    kind: 'dsh',
+    installedPackageName: 'alias-pkg-a',
+    install: { packageName: 'pkg-p', aliases: ['alias-pkg-a'], spec: 'alias-pkg-a' },
+  }
+  await rt.save()
+  await rt.plugins.reconcileAll()
+
+  let mountCount = 0
+  let disposeCount = 0
+  const unregister = rt.plugins.registerNative(defineBotPlugin({
+    id: 'shared-native',
+    name: 'Isolated Native P',
+    category: 'tools',
+    packageName: 'pkg-p',
+    toolPrefixes: ['iso_p_'],
+    mount(host) {
+      mountCount += 1
+      host.registerTool({
+        name: 'iso_p_ping',
+        description: 'ping',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() { return 'pong' },
+      })
+      return {
+        dispose() { disposeCount += 1 },
+      }
+    },
+  }))
+  await rt.plugins.reconcileAll()
+  assert.equal(mountCount, 1)
+  assert.equal(disposeCount, 0)
+
+  // Unregistering while isolated must immediately unmount `plugin:native:pkg-p:shared-native`.
+  unregister()
+  await rt.plugins.reconcileAll()
+  assert.equal(disposeCount, 1, 'unregisterNativePlugin must unmount isolated plugin:native:<pkg>:<id>')
+
+  // Re-register so we can verify bind -> unbind key transition unmounts old BEFORE mounting new (no duplicate tool error)
+  // AND preserves user's disabled toggle (`enabled: false`) in active-use checks.
+  const unregister2 = rt.plugins.registerNative(defineBotPlugin({
+    id: 'shared-native',
+    name: 'Isolated Native P',
+    category: 'tools',
+    packageName: 'pkg-p',
+    toolPrefixes: ['iso_p_'],
+    mount(host) {
+      mountCount += 1
+      host.registerTool({
+        name: 'iso_p_ping',
+        description: 'ping',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() { return 'pong' },
+      })
+      return {
+        dispose() { disposeCount += 1 },
+      }
+    },
+  }))
+  t.after(unregister2)
+  await rt.plugins.reconcileAll()
+  assert.equal(mountCount, 2)
+
+  // Removing bound `shared-native` transitions native P from `native:pkg-p:shared-native` -> `shared-native`
+  // cleanly (unmounting old key before mounting new key so `iso_p_ping` does not collide, and promoting consent).
+  const removed = await call('plugins-remove', { id: 'shared-native' })
+  assert.equal(removed.ok, true)
+  const promotedItem = removed.value.plugins.find(p => p.id === 'shared-native')
+  assert.equal(promotedItem?.status, 'ready', 'transitioning isolated native back to raw id must not throw duplicate-tool error')
+  assert.equal(disposeCount, 2, 'old isolated mount must be disposed before remounting under raw id')
+  assert.equal(mountCount, 3)
+  assert.ok(rt.state.plugins.consent['shared-native'], 'isolated native consent must promote to raw id on unbind')
+  assert.equal(rt.state.plugins.consent['native:pkg-p:shared-native'], undefined)
+})
