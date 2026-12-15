@@ -241,6 +241,8 @@ test('the Settings form shows Label and Instructions directly without helper not
   const notes = collect(n => n.type === 'span' && n.props.className === 'bt-note').map(n => (n.props.children ?? []).join(''))
   assert.equal(notes.includes('Optional. Shown under the name.'), false)
   assert.equal(notes.includes("Its job on the team. Part of the Bot's system prompt."), false)
+  assert.equal(notes.includes('The Bot runs on this model. You can change it later in its details.'), false)
+  assert.equal(notes.includes('The Bot runs on the default agent preset.'), false)
   field('Label').props.onChange({ target: { value: ' Research ' } })
   field('Instructions').props.onChange({ target: { value: 'Find sources.' } })
   // Enter in the instructions writes a new line; it does not create.

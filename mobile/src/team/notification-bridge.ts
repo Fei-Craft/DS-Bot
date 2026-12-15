@@ -21,6 +21,7 @@ import {
 import { recordNoticeSeen } from './notice-cursor-store.ts'
 
 const onlineHosts = new Set<string>()
+const dialingHosts = new Set<string>()
 const hostPushStates = new Map<string, 'unknown' | 'synced' | 'failed'>()
 const pushSyncListeners = new Set<() => void>()
 const hostDeliveryQueues = new Map<string, Promise<unknown>>()
@@ -60,8 +61,14 @@ export function setForegroundLinkOnline(hostId: string, online: boolean): void {
   else onlineHosts.delete(hostId)
 }
 
+export function setForegroundLinkDialing(hostId: string, dialing: boolean): void {
+  if (!hostId) return
+  if (dialing) dialingHosts.add(hostId)
+  else dialingHosts.delete(hostId)
+}
+
 export function isForegroundLinkOnline(): boolean {
-  return onlineHosts.size > 0
+  return onlineHosts.size > 0 || dialingHosts.size > 0
 }
 
 export function getHostPushSyncState(hostId?: string): 'unknown' | 'synced' | 'failed' {

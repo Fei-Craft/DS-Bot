@@ -496,19 +496,22 @@ test('B1: idle checkContext skips pruning when savings cannot drop below check l
 //     tool outputs already brings the session below hard line.
 // -----------------------------------------------------------------------------
 test('B2: mid-turn pruning prunes older oversized tool results first and leaves current turn tool output intact', async (t) => {
-  const oldHugeOutput = 'OLD_BUILD_LOG_CHUNK '.repeat(5_000) // ~100,000 chars (~25k tokens)
+  // ~98,000 chars (~24.5k tokens). With the show_view schema in the tool header the
+  // next pre-step stays under the check line (36.8k). A larger result crosses the
+  // hard line (43.7k) before this turn ends, so the second turn never gets to prune.
+  const oldHugeOutput = 'OLD_BUILD_LOG_CHUNK '.repeat(4_900)
   const freshOutput = `FRESH_HEAD ${'FRESH_MIDDLE_KEEP '.repeat(600)} FRESH_TAIL` // ~10,800 chars (>8192)
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
-    contextWindow: 50_000,
+    contextWindow: 60_000,
     defaultMaxTokens: 4_000,
-    checkRatio: 0.8, // usable=46k, check=36.8k, hard=43.7k
+    checkRatio: 0.8, // usable=56k, check=44.8k, hard=53.2k
     withPruner: true,
     toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : freshOutput),
     onTurn: (step) => {
       if (step === 1) return { toolCall: { id: 'tc-old', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
-      if (step === 2) return { text: 'Checked old.log', usage: { inputTokens: 28_000, outputTokens: 100 } } // below check=36.8k
-      if (step === 3) return { toolCall: { id: 'tc-fresh', name: 'inspect_file', args: { path: 'fresh.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
-      return { text: 'USED_FRESH_LOG_INTACT', usage: { inputTokens: 20_000, outputTokens: 100 } }
+      if (step === 2) return { text: 'Checked old.log', usage: { inputTokens: 38_000, outputTokens: 100 } } // below check=44.8k
+      if (step === 3) return { toolCall: { id: 'tc-fresh', name: 'inspect_file', args: { path: 'fresh.log' } }, usage: { inputTokens: 54_000, outputTokens: 100 } }
+      return { text: 'USED_FRESH_LOG_INTACT', usage: { inputTokens: 25_000, outputTokens: 100 } }
     },
   })
 

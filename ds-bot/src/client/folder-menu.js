@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, FolderIcon, PencilIcon, PlusIcon } from './icons.js'
 import { Caret, useAnchoredMenu } from './model-menu.js'
-import { Switch } from './ui/controls.js'
+import { MiddleEllipsis, Switch } from './ui/controls.js'
 import { t } from './i18n.js'
 
 export const MAX_EXTRA_DIRS = 8
@@ -447,7 +447,7 @@ export function FolderMenu({
     },
     h('span', { className: 'bt-folder-copy' },
       h('span', { className: 'bt-menu-label' }, fallback),
-      !group && info?.team ? h('span', { className: 'bt-folder-path' }, info.team) : null),
+      !group && info?.team ? h('span', { className: 'bt-folder-path' }, h(MiddleEllipsis, { text: info.team, kind: 'path', title: null })) : null),
     h(Tick, { on: defaultChecked })),
     folders.length > 0 ? h('div', { className: 'bt-model-group', role: 'presentation' }, t('Folders')) : null,
     folders.map((folder) => {
@@ -463,11 +463,11 @@ export function FolderMenu({
           title: blockedByLimit ? t('Up to {count} extra folders.', { count: maxExtra }) : folder.path,
           onClick: () => toggleMulti(folder.path),
         },
-        h('span', { className: 'bt-folder-copy' }, h('span', { className: 'bt-menu-label' }, folder.title), h('span', { className: 'bt-folder-path' }, folder.path)),
+        h('span', { className: 'bt-folder-copy' }, h('span', { className: 'bt-menu-label' }, folder.title), h('span', { className: 'bt-folder-path' }, h(MiddleEllipsis, { text: folder.path, kind: 'path', title: null }))),
         h(Tick, { on: isPicked }))
       }
       return h('button', { key: folder.path, type: 'button', role: 'menuitemradio', 'aria-checked': folder.path === menuSel.workDir, title: folder.path, onClick: () => commitSingle(folder.path) },
-        h('span', { className: 'bt-folder-copy' }, h('span', { className: 'bt-menu-label' }, folder.title), h('span', { className: 'bt-folder-path' }, folder.path)),
+        h('span', { className: 'bt-folder-copy' }, h('span', { className: 'bt-menu-label' }, folder.title), h('span', { className: 'bt-folder-path' }, h(MiddleEllipsis, { text: folder.path, kind: 'path', title: null }))),
         h(Tick, { on: folder.path === menuSel.workDir }))
     }),
     hasTopItems ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
@@ -548,7 +548,7 @@ export function FolderMenu({
             title: crumb.path,
             onClick: () => browse(crumb.path),
           }, crumb.name))))
-      : h('div', { className: 'bt-folder-path bt-folder-here' }, listing.path),
+      : h('div', { className: 'bt-folder-path bt-folder-here' }, h(MiddleEllipsis, { text: listing.path, kind: 'path' })),
     creatingFolder ? h('div', { className: 'bt-folder-mkdir' },
       h('input', {
         className: 'bt-folder-input bt-folder-mkdir-input',

@@ -288,6 +288,21 @@ test('key hints show bash and PowerShell commands that actually receive the key'
   }
 })
 
+test('key hints do not suggest command examples when shell injection is unavailable', async (t) => {
+  const bench = start()
+  t.after(bench.stop)
+  await bench.call('secret-set', { name: 'DEMO_TOKEN', value: fresh(), scope: 'all' })
+  rt.localAgentCapability = () => ({ isLocalAgent: true, supportsSecretEnv: false })
+  const unsupported = await bench.tool('list_secrets', {}, 'b2')
+  assert.match(unsupported.text, /unavailable on this local agent/)
+  assert.doesNotMatch(unsupported.text, /python script\.py/)
+
+  rt.localAgentCapability = () => ({ isLocalAgent: true, supportsSecretEnv: true })
+  const group = await bench.tool('list_secrets', {}, 'g-b2')
+  assert.match(group.text, /unavailable for local agents in group sessions/)
+  assert.doesNotMatch(group.text, /python script\.py/)
+})
+
 test('a Bot outside the scope gets an allow card, and allowing resolves it', async (t) => {
   const bench = start()
   t.after(bench.stop)

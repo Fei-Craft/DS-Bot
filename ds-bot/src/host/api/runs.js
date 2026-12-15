@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { validateViewAnswer } from 'deep-view/core'
+import { validateViewAnswer } from '../../deep-view/core.js'
 import { HANDOFF_ACK, REPLY_KIND } from '../constants.js'
 import { viewReply } from '../parts.js'
 import { textOf } from '../text.js'
@@ -22,6 +22,18 @@ const COMPOSER_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f
 
 const isTerminal = status => TERMINAL_STATUSES.has(status)
 const newRunId = () => `run_${randomBytes(6).toString('hex')}`
+
+// Pure format validation of Idempotency-Key. It is side-effect-free, so it
+// runs BEFORE the streaming SSE lease is acquired: a malformed key must
+// always surface as its own 400 even when every SSE slot is occupied, never
+// as the capacity 429. The replay/conflict lookup itself stays behind the
+// lease because it is part of dispatch.
+function assertValidIdempotencyKey(idempotencyKey) {
+  if (idempotencyKey === undefined || idempotencyKey === null || idempotencyKey === '') return
+  if (String(idempotencyKey).trim().length > IDEMPOTENCY_MAX_LEN) {
+    throw Object.assign(new Error(`Idempotency-Key must be at most ${IDEMPOTENCY_MAX_LEN} characters`), { status: 400, code: 'api/invalid' })
+  }
+}
 const newFileRef = () => `file_${randomBytes(8).toString('hex')}`
 const workIdOf = runId => `api:${runId}`
 
@@ -963,7 +975,7 @@ export function createRunCoordinator(rt, auth) {
   }
 
   function approvalActionOf(entry) {
-    const isPrivacyApproval = rt.isPrivacyApproval?.(entry.id) === true
+    const isLocalOnly = rt.isPrivacyApproval?.(entry.id) === true || rt.isLocalOnlyApproval?.(entry.id) === true
     return {
       kind: 'approval',
       actionId: entry.id,
@@ -971,7 +983,7 @@ export function createRunCoordinator(rt, auth) {
       sessionId: entry.sessionId,
       summary: `${entry.tool || 'tool'}${entry.reason ? `: ${entry.reason}` : ''}`,
       options: ['allow', 'reject'],
-      canRespondViaApi: entry.answerable === true && !isPrivacyApproval,
+      canRespondViaApi: entry.answerable === true && !isLocalOnly,
     }
   }
 
@@ -1087,7 +1099,10 @@ export function createRunCoordinator(rt, auth) {
           if (!match) continue
           if (wait.kind === 'approval') {
             const approvalId = String(meta.approvalId ?? (wait.targetId.startsWith('approval:') ? wait.targetId.slice(9) : wait.waitId))
-            const isPrivacy = meta.privacy === true || rt.isPrivacyApproval?.(approvalId) === true
+            const isLocalOnly = meta.privacy === true
+              || meta.localHumanOnly === true
+              || rt.isPrivacyApproval?.(approvalId) === true
+              || rt.isLocalOnlyApproval?.(approvalId) === true
             const reason = rt.redactGroupVault?.(meta.sessionId, meta.reason) ?? meta.reason
             return {
               kind: 'approval',
@@ -1096,7 +1111,7 @@ export function createRunCoordinator(rt, auth) {
               sessionId: meta.sessionId ?? run.sessionId,
               summary: `${meta.tool || 'tool'}${reason ? `: ${reason}` : ''}`,
               options: ['allow', 'reject'],
-              canRespondViaApi: !isPrivacy && rt.approvalById?.(approvalId)?.answer !== undefined,
+              canRespondViaApi: !isLocalOnly && rt.approvalById?.(approvalId)?.answer !== undefined,
             }
           }
           if (wait.kind === 'secret') {
@@ -1951,7 +1966,7 @@ export function createRunCoordinator(rt, auth) {
     }
   }
 
-  async function startBotRun({ principal, bot, text, mode = 'chat', title, attachments = [], idempotencyKey, signal }) {
+  async function startBotRun({ principal, bot, text, mode = 'chat', title, attachments = [], idempotencyKey, signal, acquireStreamLease }) {
     if (!writes()) throw Object.assign(new Error('Host is read-only'), { status: 503, code: 'bot/read-only' })
     if (mode === 'task') {
       throw Object.assign(
@@ -1964,6 +1979,13 @@ export function createRunCoordinator(rt, auth) {
     if (cleanText === '' && attachments.length === 0) {
       throw Object.assign(new Error('Message text or attachments required'), { status: 400, code: 'api/invalid' })
     }
+    assertValidIdempotencyKey(idempotencyKey)
+
+    // A streaming caller takes its SSE connection lease here — after every
+    // side-effect-free validation of the request itself, before any run slot,
+    // idempotency replay, or dispatch — so validation failures never consume
+    // or probe the capped SSE slots.
+    if (typeof acquireStreamLease === 'function') acquireStreamLease()
 
     // Idempotency check before acquiring a run slot or sending anything.
     const idemRecord = checkIdempotency({
@@ -2076,30 +2098,44 @@ export function createRunCoordinator(rt, auth) {
     }
   }
 
-  async function startGroupRun({ principal, room, text, mentions = [], attachments = [], idempotencyKey, signal }) {
-    if (!writes()) {
-      releaseAllAttachments(attachments)
-      throw Object.assign(new Error('Host is read-only'), { status: 503, code: 'bot/read-only' })
-    }
-    let cleanText = String(text ?? '').trim()
-    if (cleanText === '' && attachments.length === 0) {
-      releaseAllAttachments(attachments)
-      throw Object.assign(new Error('Message text or attachments required'), { status: 400, code: 'api/invalid' })
-    }
-    // Prepend explicit @mentions if the caller passed `mentions` not already in the body.
-    if (Array.isArray(mentions) && mentions.length > 0) {
-      const prefix = []
-      for (const ref of mentions) {
-        const member = rt.botOf(ref) ?? room.members.map(id => rt.botOf(id)).find(b => b?.name === ref)
-        if (member !== undefined && room.members.includes(member.id) && !cleanText.includes(`@${member.name}`)) {
-          prefix.push(`@${member.name}`)
-        }
-      }
-      if (prefix.length > 0) cleanText = `${prefix.join(' ')} ${cleanText}`.trim()
-    }
-
+  async function startGroupRun({ principal, room, text, mentions = [], attachments = [], idempotencyKey, signal, acquireStreamLease }) {
+    // Until the tracker is persisted and registered, NOTHING owns the
+    // attachments or the acquired run slot yet. A single `finally` umbrella
+    // covers the ENTIRE pre-handoff region — read-only checks, text coercion,
+    // key format validation, SSE lease acquisition, mentions resolution,
+    // idempotency lookup/replay, run-slot acquisition, tracker construction,
+    // and SQLite persistence — so any early return or thrown error releases
+    // both the attachments and any acquired run slot idempotently.
+    let handedOff = false
+    let slot = null
+    let cleanText
     let idemRecord
+    let roomSid
+    let record
+    let launching = false
+    let tracker
     try {
+      if (!writes()) {
+        throw Object.assign(new Error('Host is read-only'), { status: 503, code: 'bot/read-only' })
+      }
+      cleanText = String(text ?? '').trim()
+      if (cleanText === '' && attachments.length === 0) {
+        throw Object.assign(new Error('Message text or attachments required'), { status: 400, code: 'api/invalid' })
+      }
+      assertValidIdempotencyKey(idempotencyKey)
+      if (typeof acquireStreamLease === 'function') acquireStreamLease()
+      // Prepend explicit @mentions if the caller passed `mentions` not already in the body.
+      if (Array.isArray(mentions) && mentions.length > 0) {
+        const prefix = []
+        for (const ref of mentions) {
+          const member = rt.botOf(ref) ?? room.members.map(id => rt.botOf(id)).find(b => b?.name === ref)
+          if (member !== undefined && room.members.includes(member.id) && !cleanText.includes(`@${member.name}`)) {
+            prefix.push(`@${member.name}`)
+          }
+        }
+        if (prefix.length > 0) cleanText = `${prefix.join(' ')} ${cleanText}`.trim()
+      }
+
       idemRecord = checkIdempotency({
         tokenId: principal.keyId,
         targetKind: 'group',
@@ -2107,87 +2143,86 @@ export function createRunCoordinator(rt, auth) {
         idempotencyKey,
         payload: { targetKind: 'group', targetId: room.id, text: cleanText, mentions, attachments: attachments.map(a => a.fingerprint ?? a.id ?? a.name) },
       })
-    } catch (error) {
-      releaseAllAttachments(attachments)
-      throw error
-    }
-    if (idemRecord.replay !== undefined) {
-      for (const attachment of attachments) attachment.markConsumed?.()
-      releaseAllAttachments(attachments)
-      return { run: idemRecord.replay, replayed: true }
-    }
+      if (idemRecord.replay !== undefined) {
+        for (const attachment of attachments) attachment.markConsumed?.()
+        return { run: idemRecord.replay, replayed: true }
+      }
 
-    const slot = auth.acquireRunSlot(principal)
-    if (!slot.ok) {
-      releaseAllAttachments(attachments)
-      throw Object.assign(new Error(slot.message), { status: slot.status, code: slot.code, details: slot.details })
-    }
+      const acquiredSlot = auth.acquireRunSlot(principal)
+      if (!acquiredSlot.ok) {
+        throw Object.assign(new Error(acquiredSlot.message), { status: acquiredSlot.status, code: acquiredSlot.code, details: acquiredSlot.details })
+      }
+      slot = acquiredSlot
 
-    const runId = newRunId()
-    const requestId = `api:${principal.keyId}:${runId}`
-    const now = Date.now()
-    const roomSid = rt.sessionOfRoom(room)
-    const record = {
-      runId,
-      requestId,
-      tokenId: principal.keyId,
-      tokenName: principal.name,
-      target: { kind: 'group', id: room.id, name: room.name },
-      mode: 'chat',
-      status: 'queued',
-      createdAtMs: now,
-      startedAtMs: null,
-      finishedAtMs: null,
-      sessionId: roomSid ?? room.id,
-      partId: roomSid ?? room.id,
-      taskId: null,
-      output: { text: '', truncated: false, fullFileRef: null, messages: [], deliverables: [] },
-      pendingAction: null,
-      usage: { inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, calls: 0 },
-      error: null,
-    }
-    let launching = false
-    const tracker = {
-      run: record,
-      requestId,
-      sessions: new Set([roomSid ?? room.id]),
-      dispatched: false,
-      events: [],
-      eventSeq: 0,
-      listeners: new Set(),
-      waiters: [],
-      settleCheckQueued: false,
-      lastRoomSeq: Number(room.seq ?? 0),
-      roomHeardActivity: false,
-      releaseSlot: slot.release,
-      releaseAttachments: () => releaseAllAttachments(attachments),
-      uploadAbort: new AbortController(),
-      tryLaunch: null,
-      requestSignal: signal,
-    }
-    active.set(runId, tracker)
-    byRequestId.set(requestId, runId)
-    if (idemRecord.key !== undefined) {
-      inflightIdem.set(idemRecord.key, { fingerprint: idemRecord.fingerprint, record })
-    }
+      const runId = newRunId()
+      const requestId = `api:${principal.keyId}:${runId}`
+      const now = Date.now()
+      roomSid = rt.sessionOfRoom(room)
+      record = {
+        runId,
+        requestId,
+        tokenId: principal.keyId,
+        tokenName: principal.name,
+        target: { kind: 'group', id: room.id, name: room.name },
+        mode: 'chat',
+        status: 'queued',
+        createdAtMs: now,
+        startedAtMs: null,
+        finishedAtMs: null,
+        sessionId: roomSid ?? room.id,
+        partId: roomSid ?? room.id,
+        taskId: null,
+        output: { text: '', truncated: false, fullFileRef: null, messages: [], deliverables: [] },
+        pendingAction: null,
+        usage: { inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, calls: 0 },
+        error: null,
+      }
+      tracker = {
+        run: record,
+        requestId,
+        sessions: new Set([roomSid ?? room.id]),
+        dispatched: false,
+        events: [],
+        eventSeq: 0,
+        listeners: new Set(),
+        waiters: [],
+        settleCheckQueued: false,
+        lastRoomSeq: Number(room.seq ?? 0),
+        roomHeardActivity: false,
+        releaseSlot: slot.release,
+        releaseAttachments: () => releaseAllAttachments(attachments),
+        uploadAbort: new AbortController(),
+        tryLaunch: null,
+        requestSignal: signal,
+      }
+      active.set(runId, tracker)
+      byRequestId.set(requestId, runId)
+      if (idemRecord.key !== undefined) {
+        inflightIdem.set(idemRecord.key, { fingerprint: idemRecord.fingerprint, record })
+      }
 
-    // Persist group API work + Idempotency-Key in SQLite BEFORE launching into the room.
-    try {
-      persistCreateWork(record, {
-        idempotencyKey: idemRecord.key ?? null,
-        idempotencyFingerprint: idemRecord.fingerprint,
-        inputText: cleanText,
-        attachmentCount: attachments.length,
-      })
-    } catch (error) {
-      if (idemRecord.key !== undefined) inflightIdem.delete(idemRecord.key)
-      byRequestId.delete(requestId)
-      active.delete(runId)
-      tracker.releaseAttachments?.()
-      tracker.releaseAttachments = null
-      tracker.releaseSlot?.()
-      tracker.releaseSlot = null
-      throw error
+      // Persist group API work + Idempotency-Key in SQLite BEFORE launching into the room.
+      try {
+        persistCreateWork(record, {
+          idempotencyKey: idemRecord.key ?? null,
+          idempotencyFingerprint: idemRecord.fingerprint,
+          inputText: cleanText,
+          attachmentCount: attachments.length,
+        })
+      } catch (error) {
+        if (idemRecord.key !== undefined) inflightIdem.delete(idemRecord.key)
+        byRequestId.delete(requestId)
+        active.delete(runId)
+        tracker.releaseAttachments = null
+        tracker.releaseSlot = null
+        throw error
+      }
+      handedOff = true
+    } finally {
+      if (!handedOff) {
+        releaseAllAttachments(attachments)
+        slot?.release?.()
+      }
     }
 
     const launch = async () => {
@@ -2230,11 +2265,9 @@ export function createRunCoordinator(rt, auth) {
 
   function checkIdempotency({ tokenId, targetKind, targetId, idempotencyKey, payload }) {
     if (!reconciled) reconcileInterruptedApiRuns()
+    assertValidIdempotencyKey(idempotencyKey)
     if (idempotencyKey === undefined || idempotencyKey === null || idempotencyKey === '') return {}
     const clean = String(idempotencyKey).trim()
-    if (clean.length > IDEMPOTENCY_MAX_LEN) {
-      throw Object.assign(new Error(`Idempotency-Key must be at most ${IDEMPOTENCY_MAX_LEN} characters`), { status: 400, code: 'api/invalid' })
-    }
     const key = `${tokenId}\0${targetKind}\0${targetId}\0${clean}`
     const fingerprint = fingerprintOf(payload)
 
@@ -2525,6 +2558,9 @@ export function createRunCoordinator(rt, auth) {
       if (rt.isPrivacyApproval?.(live.id) === true) {
         return { ok: false, status: 403, code: 'api/action-not-permitted', message: 'Privacy approvals must be completed by the user on the computer or phone' }
       }
+      if (rt.isLocalOnlyApproval?.(live.id) === true) {
+        return { ok: false, status: 403, code: 'api/action-not-permitted', message: 'This approval must be completed by the user on the computer or phone' }
+      }
     }
     if (action.kind === 'question' && rt.own(state.questions, action.sessionId)?.id !== action.actionId) {
       return { ok: false, status: 409, code: 'run/stale-action', message: 'This question is no longer open' }
@@ -2541,7 +2577,17 @@ export function createRunCoordinator(rt, auth) {
       if (choice !== 'allow' && choice !== 'reject') {
         return { ok: false, status: 400, code: 'api/invalid', message: 'choice must be "allow" or "reject"' }
       }
-      rt.answerApproval(action.actionId, choice)
+      try {
+        rt.answerApproval(action.actionId, choice, { channel: 'api' })
+      } catch (error) {
+        if (error?.code === 'bot/refused') {
+          return { ok: false, status: 403, code: 'api/action-not-permitted', message: error.message || 'This approval must be completed by the user on the computer or phone' }
+        }
+        if (error?.code === 'bot/stale') {
+          return { ok: false, status: 409, code: 'run/stale-action', message: 'This approval is no longer open' }
+        }
+        throw error
+      }
       if (tracker !== undefined) clearWaitingHuman(tracker)
       return { ok: true, run: toPublicView(record) }
     }

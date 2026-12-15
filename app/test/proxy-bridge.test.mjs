@@ -750,7 +750,7 @@ test('forwarded https:// request with untrusted or broken TLS fails as a contain
   }
 })
 
-test('forwarded requests time out stalled HTTP and TLS upstreams, close upstream sockets, and disarm timeout once headers arrive', async () => {
+test('forwarded requests time out stalled TLS handshakes and optional headersTimeoutMs, close upstream sockets, and disarm timeout once headers arrive', async () => {
   const openSilentSockets = new Set()
   const silentServer = net.createServer((sock) => {
     openSilentSockets.add(sock)
@@ -770,30 +770,35 @@ test('forwarded requests time out stalled HTTP and TLS upstreams, close upstream
   })
   const slowBodyPort = await listen(slowBodyServer)
 
+  const warnings = []
   const bridge = await createProxyBridge({
     getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
     resolveSystemProxy: async () => 'DIRECT',
     getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
     allowLoopbackTargets: true,
     timeoutMs: 200,
+    headersTimeoutMs: 200,
+    log: { warn: line => warnings.push(String(line)) },
   })
 
   try {
     const bridgeAuth = `Basic ${Buffer.from(new URL(bridge.proxyUrl).username + ':' + new URL(bridge.proxyUrl).password).toString('base64')}`
 
-    // 1. Stalled plain-HTTP upstream must return 502 promptly and tear down the upstream TCP socket.
+    // 1. With explicit headersTimeoutMs, a stalled plain-HTTP upstream returns 502 promptly and tears down the socket.
     const t0 = Date.now()
     const stalledHttp = await rawForwardThroughBridge(bridge.port, bridgeAuth, `http://127.0.0.1:${String(silentPort)}/hang-http`)
     assert.equal(stalledHttp.status, 502)
     assert.equal(stalledHttp.body, 'Bad Gateway')
-    assert.ok(Date.now() - t0 < 2500, 'stalled HTTP request must fail near timeoutMs rather than hanging')
+    assert.ok(Date.now() - t0 < 2500, 'stalled HTTP request must fail near headersTimeoutMs rather than hanging')
+    assert.ok(warnings.some(line => line.includes('Upstream request timed out')), 'stalled HTTP timeout must log allowlisted reason')
 
-    // 2. Stalled TLS handshake upstream must likewise time out cleanly into 502.
+    // 2. Stalled TLS handshake upstream must likewise time out at timeoutMs into 502.
     const t1 = Date.now()
     const stalledTls = await rawForwardThroughBridge(bridge.port, bridgeAuth, `https://127.0.0.1:${String(silentPort)}/hang-tls`)
     assert.equal(stalledTls.status, 502)
     assert.equal(stalledTls.body, 'Bad Gateway')
     assert.ok(Date.now() - t1 < 2500, 'stalled TLS handshake must fail near timeoutMs rather than hanging')
+    assert.ok(warnings.some(line => line.includes('TLS handshake timed out')), 'stalled TLS handshake must log allowlisted reason')
 
     // Give FIN/RST a brief turn to reach the server side and confirm zero leaked sockets.
     const deadline = Date.now() + 1500
@@ -803,7 +808,7 @@ test('forwarded requests time out stalled HTTP and TLS upstreams, close upstream
     assert.equal(openSilentSockets.size, 0, 'timed-out upstream sockets must be destroyed cleanly')
 
     // 3. Once response headers arrive, upstreamReq.setTimeout(0) disarms the timer so a slower
-    //    streaming body (350ms > 200ms timeoutMs) completes intact.
+    //    streaming body (350ms > 200ms headersTimeoutMs) completes intact.
     const streamed = await rawForwardThroughBridge(bridge.port, bridgeAuth, `http://127.0.0.1:${String(slowBodyPort)}/stream`)
     assert.equal(streamed.status, 200)
     assert.equal(streamed.body, 'part1-part2')
@@ -2038,5 +2043,249 @@ test('preserves non-chunked Transfer-Encoding codings, distinguishes complete-40
     for (const s of openSockets) s.destroy()
     await bridge.close()
     await closeServer(rawUpstream)
+  }
+})
+
+test('plain-HTTP POST waiting longer than connect timeoutMs for response headers succeeds without 502 (#3471)', async () => {
+  const openSilentSockets = new Set()
+  const silentServer = net.createServer((sock) => {
+    openSilentSockets.add(sock)
+    sock.once('close', () => openSilentSockets.delete(sock))
+    sock.resume()
+  })
+  const silentPort = await listen(silentServer)
+
+  const slowHeadersServer = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.once('end', () => {
+      const bodyLen = Buffer.concat(chunks).length
+      // Wait longer than connect timeoutMs (180ms) before committing HTTP 200 SSE headers,
+      // mirroring a reasoning model gateway (e.g. /v1/responses) with slow TTFT.
+      const headerTimer = setTimeout(() => {
+        if (res.destroyed) return
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+        res.write(`data: {"event":"first","bytes":${String(bodyLen)}}\n\n`)
+        const bodyTimer = setTimeout(() => {
+          if (!res.destroyed) res.end('data: {"event":"done"}\n\n')
+        }, 220)
+        bodyTimer.unref?.()
+      }, 360)
+      headerTimer.unref?.()
+    })
+  })
+  const slowPort = await listen(slowHeadersServer)
+  const upstreamProxy = await createMockHttpProxy()
+
+  let prefs = { mode: 'direct', url: '', bypass: '' }
+  const warnings = []
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 180,
+    log: { warn: line => warnings.push(String(line)) },
+  })
+
+  try {
+    const appFetch = bridge.createFetch()
+    const payload = JSON.stringify({ model: 'gpt-reasoning', stream: true, input: 'x'.repeat(16 * 1024) })
+    const expectedLen = Buffer.byteLength(payload)
+
+    // 1. Direct mode: slow-header SSE POST completes with 200 (never cut off as 502 at timeoutMs).
+    const directRes = await appFetch(`http://127.0.0.1:${String(slowPort)}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+    })
+    assert.equal(directRes.status, 200, 'slow plain-HTTP headers must not turn into 502 after connect timeoutMs')
+    assert.equal(
+      await directRes.text(),
+      `data: {"event":"first","bytes":${String(expectedLen)}}\n\ndata: {"event":"done"}\n\n`,
+    )
+
+    // 2. Upstream HTTP proxy mode: slow-header SSE POST also succeeds intact.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxy.port)}`, bypass: '' }
+    const proxiedRes = await appFetch(`http://127.0.0.1:${String(slowPort)}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+    })
+    assert.equal(proxiedRes.status, 200, 'slow proxied plain-HTTP headers must not turn into 502 after connect timeoutMs')
+    assert.equal(proxiedRes.headers.get('x-via-http-proxy'), '1')
+    assert.equal(
+      await proxiedRes.text(),
+      `data: {"event":"first","bytes":${String(expectedLen)}}\n\ndata: {"event":"done"}\n\n`,
+    )
+
+    // 3. Stalled TLS handshake still fails at timeoutMs even with default headersTimeoutMs (0).
+    prefs = { mode: 'direct', url: '', bypass: '' }
+    const bridgeAuth = `Basic ${Buffer.from(new URL(bridge.proxyUrl).username + ':' + new URL(bridge.proxyUrl).password).toString('base64')}`
+    const tTls = Date.now()
+    const stalledTls = await rawForwardThroughBridge(bridge.port, bridgeAuth, `https://127.0.0.1:${String(silentPort)}/hang-tls`)
+    assert.equal(stalledTls.status, 502)
+    assert.equal(stalledTls.body, 'Bad Gateway')
+    assert.ok(Date.now() - tTls < 2500, 'stalled TLS handshake must still respect connect timeoutMs')
+    assert.ok(warnings.some(line => line.includes('TLS handshake timed out')))
+
+    // 4. With default headersTimeoutMs (0), caller abort while waiting for plain-HTTP headers closes upstream socket cleanly.
+    const ac = new AbortController()
+    const abortTimer = setTimeout(() => ac.abort(), 250)
+    abortTimer.unref?.()
+    await assert.rejects(() => appFetch(`http://127.0.0.1:${String(silentPort)}/hang-http-abort`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+      signal: ac.signal,
+    }))
+    const deadline = Date.now() + 1500
+    while (openSilentSockets.size > 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.equal(openSilentSockets.size, 0, 'aborted slow plain-HTTP request must tear down upstream socket')
+  } finally {
+    for (const sock of openSilentSockets) sock.destroy()
+    await bridge.close()
+    await Promise.all([upstreamProxy.close(), closeServer(slowHeadersServer), closeServer(silentServer)])
+  }
+})
+
+test('forwarded https:// allows slow response headers past connect timeoutMs and honors explicit headersTimeoutMs after TLS handshake', async () => {
+  const { key, cert } = createSelfSignedLoopbackCert()
+  const slowTlsServer = https.createServer({ key, cert }, (req, res) => {
+    const delayMs = req.url === '/timeout' ? 600 : 450
+    const timer = setTimeout(() => {
+      if (res.destroyed) return
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end(`tls-slow-ok:${req.url}`)
+    }, delayMs)
+    timer.unref?.()
+  })
+  const tlsPort = await listen(slowTlsServer)
+
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-proxy-tls-slow-'))
+  try {
+    const caPath = join(dir, 'ca.pem')
+    writeFileSync(caPath, cert)
+    const bridgeModuleUrl = new URL('../src/proxy-bridge.mjs', import.meta.url).href
+    const script = [
+      "import assert from 'node:assert/strict'",
+      "import http from 'node:http'",
+      `import { createProxyBridge } from ${JSON.stringify(bridgeModuleUrl)}`,
+      'const forward = (port, auth, url) => new Promise((resolve, reject) => {',
+      '  const req = http.request({',
+      "    host: '127.0.0.1', port, method: 'GET', path: url,",
+      "    headers: { host: new URL(url).host, 'proxy-authorization': auth, connection: 'close' },",
+      '  }, (res) => {',
+      '    const chunks = []',
+      "    res.on('data', c => chunks.push(c))",
+      "    res.once('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))",
+      '  })',
+      "  req.once('error', reject)",
+      '  req.end()',
+      '})',
+      'const bDefault = await createProxyBridge({',
+      "  getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),",
+      "  resolveSystemProxy: async () => 'DIRECT',",
+      "  getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),",
+      '  allowLoopbackTargets: true,',
+      '  timeoutMs: 250,',
+      '})',
+      'const bBounded = await createProxyBridge({',
+      "  getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),",
+      "  resolveSystemProxy: async () => 'DIRECT',",
+      "  getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),",
+      '  allowLoopbackTargets: true,',
+      '  timeoutMs: 2000,',
+      '  headersTimeoutMs: 150,',
+      '})',
+      'try {',
+      "  const auth1 = 'Basic ' + Buffer.from(new URL(bDefault.proxyUrl).username + ':' + new URL(bDefault.proxyUrl).password).toString('base64')",
+      `  const ok = await forward(bDefault.port, auth1, ${JSON.stringify(`https://127.0.0.1:${String(tlsPort)}/slow`)})`,
+      '  assert.equal(ok.status, 200)',
+      "  assert.equal(ok.body, 'tls-slow-ok:/slow')",
+      "  const auth2 = 'Basic ' + Buffer.from(new URL(bBounded.proxyUrl).username + ':' + new URL(bBounded.proxyUrl).password).toString('base64')",
+      `  const timedOut = await forward(bBounded.port, auth2, ${JSON.stringify(`https://127.0.0.1:${String(tlsPort)}/timeout`)})`,
+      '  assert.equal(timedOut.status, 502)',
+      "  assert.equal(timedOut.body, 'Bad Gateway')",
+      '} finally {',
+      '  await Promise.all([bDefault.close(), bBounded.close()])',
+      '}',
+    ].join('\n')
+
+    await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, NODE_EXTRA_CA_CERTS: caPath },
+      timeout: 15_000,
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    await closeServer(slowTlsServer)
+  }
+})
+
+test('createFetch({ headersTimeoutMs }) aborts stalled proxies/upstreams cleanly, tears down upstream sockets, and disarms once headers arrive', async () => {
+  const openSilentSockets = new Set()
+  const silentProxy = net.createServer((sock) => {
+    openSilentSockets.add(sock)
+    sock.once('close', () => openSilentSockets.delete(sock))
+    sock.on('error', () => sock.destroy())
+    sock.resume()
+  })
+  const silentProxyPort = await listen(silentProxy)
+
+  const slowBodyServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.write('chunk-1:')
+    const delay = req.url === '/abort-body' ? 2000 : 320
+    const timer = setTimeout(() => {
+      if (!res.destroyed) res.end('chunk-2')
+    }, delay)
+    timer.unref?.()
+    res.once('close', () => clearTimeout(timer))
+  })
+  const slowBodyPort = await listen(slowBodyServer)
+
+  let prefs = { mode: 'custom', url: `http://127.0.0.1:${String(silentProxyPort)}`, bypass: '' }
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    timeoutMs: 400,
+  })
+
+  try {
+    const boundedFetch = bridge.createFetch({ headersTimeoutMs: 150 })
+
+    // 1. Stalled upstream HTTP proxy fails near headersTimeoutMs and releases upstream socket.
+    const t0 = Date.now()
+    await assert.rejects(
+      () => boundedFetch('http://example.invalid/check'),
+      err => err instanceof Error && /Request headers timed out/u.test(err.message),
+    )
+    assert.ok(Date.now() - t0 < 2000, 'bounded createFetch must fail promptly on stalled proxy')
+    const deadline = Date.now() + 1500
+    while (openSilentSockets.size > 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.equal(openSilentSockets.size, 0, 'timed-out createFetch must tear down stalled upstream socket')
+
+    // 2. Once headers arrive, slow response body streaming (320ms > 150ms) completes intact.
+    prefs = { mode: 'direct', url: '', bypass: '' }
+    const streamed = await boundedFetch(`http://127.0.0.1:${String(slowBodyPort)}/stream`)
+    assert.equal(streamed.status, 200)
+    assert.equal(await streamed.text(), 'chunk-1:chunk-2')
+
+    // 3. Caller AbortSignal still cancels an in-flight body read after headers arrive.
+    const ac = new AbortController()
+    const abortRes = await boundedFetch(`http://127.0.0.1:${String(slowBodyPort)}/abort-body`, { signal: ac.signal })
+    assert.equal(abortRes.status, 200)
+    setTimeout(() => ac.abort(new Error('caller-cancelled')), 60).unref?.()
+    await assert.rejects(() => abortRes.text())
+  } finally {
+    for (const sock of openSilentSockets) sock.destroy()
+    await bridge.close()
+    await Promise.all([closeServer(silentProxy), closeServer(slowBodyServer)])
   }
 })

@@ -12,13 +12,14 @@
 // 3. Explicit `bot/unsupported` rejections for retired endpoints (`bot-move-to-background`, etc.).
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { HISTORY_TIMEOUT_MS, SOURCE_KIND } from './constants.js'
+import { HISTORY_TIMEOUT_MS, SEND_CONFIRM_CLAIM_WAIT_MS, SOURCE_KIND, safeSendConfirmErrorCode } from './constants.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 
 const TERMINAL_TASK_STATUSES = new Set(['done', 'completed', 'cancelled', 'failed', 'interrupted', 'stopped'])
 const MAX_INSPECTED_SESSIONS = 128
 const MAX_SETTLED_TASKS = 50
 const MAX_ARCHIVED_TASK_FALLBACK = 2000
+const MAX_TIMER_MS = 2_147_483_647
 
 const retiredError = (message = 'Per-Bot background task sessions have been retired. Queue your message or delegate to another Bot.') =>
   Object.assign(new Error(message), { code: 'bot/unsupported' })
@@ -29,6 +30,7 @@ export function install(rt) {
   const activeAdmissionWaiters = new Set()
   const admittedRpcIds = new Map() // sessionId -> Set<rpcId>
   const admittedLogicalRpcIds = new Map() // ownerKey -> Map<rpcId, { sessionId, durable, durableSessionId, userMessage }>
+  const sessionRpcDurability = new Map() // sessionId -> Map<rpcId, { durable, userMessage }>
   const inspectedSettledSessionRpcIds = new Map() // immutable sessionId -> Map<rpcId, { userMessage: boolean }>
 
   ctx.effect?.(() => () => {
@@ -37,6 +39,7 @@ export function install(rt) {
     stopRetiringTasks()
     admittedRpcIds.clear()
     admittedLogicalRpcIds.clear()
+    sessionRpcDurability.clear()
     inspectedSettledSessionRpcIds.clear()
     archivedTaskSessions.clear()
   }, 'ds-bot: retired bot-tasks cleanup')
@@ -124,8 +127,39 @@ export function install(rt) {
     if (logical.size > 400) logical.delete(logical.keys().next().value)
   }
 
+  const noteSessionRpcDurability = (sessionId, rpcId, { durable = false, userMessage = false } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof rpcId !== 'string' || rpcId === '') return
+    let map = sessionRpcDurability.get(sessionId)
+    if (map === undefined) {
+      map = new Map()
+      sessionRpcDurability.set(sessionId, map)
+    }
+    const prev = map.get(rpcId)
+    map.delete(rpcId)
+    let nextDurable = prev?.durable === true
+    let nextUserMessage = prev?.userMessage === true
+    if (prev?.durable === true && prev?.userMessage === true) {
+      nextDurable = true
+      nextUserMessage = true
+    } else if (durable === true) {
+      nextDurable = true
+      nextUserMessage = userMessage === true || prev?.userMessage === true
+    }
+    map.set(rpcId, { durable: nextDurable, userMessage: nextUserMessage })
+    if (map.size > 400) {
+      for (const [key, entry] of map) {
+        if (entry.durable === true) {
+          map.delete(key)
+          break
+        }
+      }
+      if (map.size > 2000) map.delete(map.keys().next().value)
+    }
+  }
+
   const noteAdmittedRpc = (sessionId, rpcId, opts) => {
     noteSessionAdmittedRpc(sessionId, rpcId)
+    noteSessionRpcDurability(sessionId, rpcId, opts)
     noteLogicalAdmittedRpc(sessionId, rpcId, opts)
   }
 
@@ -158,7 +192,53 @@ export function install(rt) {
   const noteSendPrompted = (sessionId, rpcId) => {
     if (sessionId === undefined || rpcId === undefined) return
     noteLogicalAdmittedRpc(sessionId, rpcId)
+    noteSessionRpcDurability(sessionId, rpcId)
     noteSessionAdmittedRpc(sessionId, rpcId)
+  }
+
+  const noteRoomLedgerRpcDurable = (roomId, sessionId, rpcId) => {
+    if (typeof rpcId !== 'string') return
+    const trimmed = rpcId.trim()
+    if (trimmed === '') return
+    const sid = typeof sessionId === 'string' && sessionId !== ''
+      ? sessionId
+      : (typeof roomId === 'string' && roomId !== '' ? rt.sessionOfRoom?.(rt.roomOf(roomId)) : undefined)
+    if (typeof sid === 'string' && sid !== '') {
+      noteAdmittedRpc(sid, trimmed, { durable: true, userMessage: true })
+    }
+    rt.publishFeed?.('send-confirmed', {
+      requestId: trimmed,
+      ...(typeof sid === 'string' && sid !== '' ? { sessionId: sid } : {}),
+      ...(typeof roomId === 'string' && roomId !== '' ? { chatId: roomId } : {}),
+    })
+  }
+
+  const isUserMessageDurable = (sessionId, rpcId, { liveFrame = false } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof rpcId !== 'string' || rpcId === '') return false
+    const owner = logicalOwnerOf(sessionId)
+    if (owner?.roomId !== undefined && typeof rt.findRoomLedgerRpc === 'function') {
+      const ledgerHit = rt.findRoomLedgerRpc(owner.roomId, rpcId)
+      if (ledgerHit?.found === true) {
+        return !liveFrame && ledgerHit.persisted === true
+      }
+    }
+    const perSession = sessionRpcDurability.get(sessionId)?.get(rpcId)
+    if (perSession?.durable === true) {
+      if (perSession.userMessage === true || !isSupersededPart(sessionId)) return true
+    }
+    const ownerKey = ownerKeyOf(owner)
+    const logicalHit = ownerKey === undefined ? undefined : admittedLogicalRpcIds.get(ownerKey)?.get(rpcId)
+    if (logicalHit?.durable === true) {
+      const durableSid = logicalHit.durableSessionId ?? logicalHit.sessionId
+      if (logicalHit.userMessage === true || (typeof durableSid === 'string' && !isSupersededPart(durableSid))) {
+        return true
+      }
+    }
+    if (liveFrame === true) return false
+    if (perSession !== undefined && perSession.durable !== true) return false
+    if (logicalHit !== undefined && logicalHit.durable !== true) return false
+    if (admittedRpcIds.get(sessionId)?.has(rpcId) === true) return false
+    return true
   }
 
   // One pass over an event log that separates two fundamentally different kinds of
@@ -167,52 +247,57 @@ export function install(rt) {
   // pending in the replayed inbox (durable input, but only consumable while the part
   // is live — a retired part never runs again, so a pending inbox entry stranded
   // there is no proof the owning conversation durably has the message).
-  const classifyAdmittedEvidence = (events) => {
+  const isRoomSessionId = (sid) => logicalOwnerOf(sid)?.roomId !== undefined
+  const isStoppedAbortTurnEnd = (ev) => (
+    ev?.type === 'turn/end'
+    && ev.data?.reason?.kind === 'aborted'
+    && ev.data?.reason?.reason?.kind === 'hook'
+    && ev.data?.reason?.reason?.reason === 'ds-bot/stopped'
+  )
+
+  const classifyAdmittedEvidence = (events, { includeCompletedRoomClaims = false, isRoomClaimCancelled } = {}) => {
     const admitted = new Set()
     const userMessages = new Set()
-    if (!Array.isArray(events)) return { admitted, userMessages }
-    const pending = { 'next-turn': [], 'next-step': [] }
+    const completedClaims = new Set()
+    const abortedStoppedClaims = new Set()
+    if (!Array.isArray(events)) return { admitted, userMessages, completedClaims, abortedStoppedClaims }
+    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
+    const turnClaimed = []
+    const recoverableAborted = []
+    const dropFrom = (list, id) => {
+      if (id === undefined) return
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].inboxId === id || list[i].rpcId === id) list.splice(i, 1)
+      }
+    }
     for (const ev of events) {
+      if (ev?.type === 'turn/end') {
+        if (includeCompletedRoomClaims && ev.data?.reason?.kind === 'completed') {
+          for (const { inboxId, rpcId } of turnClaimed) {
+            if (inboxId !== undefined) { admitted.add(inboxId); completedClaims.add(inboxId); dropFrom(recoverableAborted, inboxId) }
+            if (rpcId !== undefined) { admitted.add(rpcId); completedClaims.add(rpcId); dropFrom(recoverableAborted, rpcId) }
+          }
+        } else if (includeCompletedRoomClaims && isStoppedAbortTurnEnd(ev)) {
+          for (const { inboxId, rpcId } of turnClaimed) {
+            if (typeof isRoomClaimCancelled === 'function' && isRoomClaimCancelled({ inboxId, rpcId }) === true) continue
+            if ((inboxId !== undefined && userMessages.has(inboxId)) || (rpcId !== undefined && userMessages.has(rpcId))) continue
+            dropFrom(recoverableAborted, inboxId)
+            dropFrom(recoverableAborted, rpcId)
+            recoverableAborted.push({ inboxId, rpcId })
+          }
+        }
+        turnClaimed.length = 0
+        continue
+      }
       if (ev?.type === 'user/message') {
         for (const id of [ev.data?.id, ev.data?.message?.id, ev.data?.source?.rpcId]) {
           if (id !== undefined) {
             admitted.add(id)
             userMessages.add(id)
+            dropFrom(recoverableAborted, id)
+            dropFrom(turnClaimed, id)
           }
         }
-      } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
-        const inbox = pending[ev.data.target]
-        if (inbox !== undefined) {
-          const start = ev.data.start
-          const removedCount = ev.data.removedCount ?? 0
-          const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
-          if (Number.isSafeInteger(start) && start >= 0 && start <= inbox.length
-            && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= inbox.length) {
-            inbox.splice(start, removedCount, ...inserted)
-          }
-        }
-      }
-    }
-    for (const list of [pending['next-turn'], pending['next-step']]) {
-      for (const msg of list) {
-        if (msg?.id !== undefined) admitted.add(msg.id)
-        if (msg?.source?.rpcId !== undefined) admitted.add(msg.source.rpcId)
-      }
-    }
-    return { admitted, userMessages }
-  }
-
-  const collectAdmittedIdsFromEvents = (events, claimed) => {
-    if (claimed === undefined) return classifyAdmittedEvidence(events).admitted
-    const found = new Set()
-    if (!Array.isArray(events)) return found
-    const pending = { 'next-turn': [], 'next-step': [] }
-    for (const ev of events) {
-      if (ev?.type === 'turn/end') claimed.clear()
-      if (ev?.type === 'user/message') {
-        if (ev.data?.id !== undefined) found.add(ev.data.id)
-        if (ev.data?.message?.id !== undefined) found.add(ev.data.message.id)
-        if (ev.data?.source?.rpcId !== undefined) found.add(ev.data.source.rpcId)
       } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
         const inbox = pending[ev.data.target]
         if (inbox !== undefined) {
@@ -222,10 +307,19 @@ export function install(rt) {
           if (Number.isSafeInteger(start) && start >= 0 && start <= inbox.length
             && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= inbox.length) {
             const removed = inbox.splice(start, removedCount, ...inserted)
-            if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
+            for (const msg of inserted) {
+              if (msg?.source?.kind !== 'user') continue
+              // Re-inserting into inbox consumes any earlier `ds-bot/stopped` abort evidence;
+              // durability from this point on depends strictly on what happens to the restored item.
+              dropFrom(recoverableAborted, msg?.id)
+              dropFrom(recoverableAborted, msg?.source?.rpcId)
+            }
+            if (includeCompletedRoomClaims && inserted.length === 0 && ev.data.outcome !== 'canceled') {
               for (const msg of removed) {
-                claimed.add(msg?.id)
-                claimed.add(msg?.source?.rpcId)
+                if (msg?.source?.kind !== 'user') continue
+                const inboxId = msg?.id !== undefined ? msg.id : undefined
+                const rpcId = msg?.source?.rpcId !== undefined ? msg.source.rpcId : undefined
+                if (inboxId !== undefined || rpcId !== undefined) turnClaimed.push({ inboxId, rpcId })
               }
             }
           }
@@ -234,9 +328,91 @@ export function install(rt) {
     }
     for (const list of [pending['next-turn'], pending['next-step']]) {
       for (const msg of list) {
-        if (msg?.id !== undefined) found.add(msg.id)
-        if (msg?.source?.rpcId !== undefined) found.add(msg.source.rpcId)
+        if (msg?.id !== undefined) { admitted.add(msg.id); dropFrom(recoverableAborted, msg.id) }
+        if (msg?.source?.rpcId !== undefined) { admitted.add(msg.source.rpcId); dropFrom(recoverableAborted, msg.source.rpcId) }
       }
+    }
+    for (const { inboxId, rpcId } of recoverableAborted) {
+      if ((inboxId !== undefined && userMessages.has(inboxId)) || (rpcId !== undefined && userMessages.has(rpcId))) continue
+      if (inboxId !== undefined) { admitted.add(inboxId); abortedStoppedClaims.add(inboxId) }
+      if (rpcId !== undefined) { admitted.add(rpcId); abortedStoppedClaims.add(rpcId) }
+    }
+    return { admitted, userMessages, completedClaims, abortedStoppedClaims }
+  }
+
+  const collectAdmittedIdsFromEvents = (events, claimed, { includeCompletedRoomClaims = false, isRoomClaimCancelled } = {}) => {
+    if (claimed === undefined) return classifyAdmittedEvidence(events, { includeCompletedRoomClaims, isRoomClaimCancelled }).admitted
+    const found = new Set()
+    if (!Array.isArray(events)) return found
+    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
+    const turnClaimed = []
+    const recoverableAborted = []
+    const dropFrom = (list, id) => {
+      if (id === undefined) return
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].inboxId === id || list[i].rpcId === id) list.splice(i, 1)
+      }
+    }
+    for (const ev of events) {
+      if (ev?.type === 'turn/end') {
+        if (includeCompletedRoomClaims && ev.data?.reason?.kind === 'completed') {
+          for (const { inboxId, rpcId } of turnClaimed) {
+            if (inboxId !== undefined) { found.add(inboxId); dropFrom(recoverableAborted, inboxId) }
+            if (rpcId !== undefined) { found.add(rpcId); dropFrom(recoverableAborted, rpcId) }
+          }
+        } else if (includeCompletedRoomClaims && isStoppedAbortTurnEnd(ev)) {
+          for (const { inboxId, rpcId } of turnClaimed) {
+            if (typeof isRoomClaimCancelled === 'function' && isRoomClaimCancelled({ inboxId, rpcId }) === true) continue
+            dropFrom(recoverableAborted, inboxId)
+            dropFrom(recoverableAborted, rpcId)
+            recoverableAborted.push({ inboxId, rpcId })
+          }
+        }
+        turnClaimed.length = 0
+        claimed.clear()
+      }
+      if (ev?.type === 'user/message') {
+        if (ev.data?.id !== undefined) { found.add(ev.data.id); dropFrom(turnClaimed, ev.data.id); dropFrom(recoverableAborted, ev.data.id) }
+        if (ev.data?.message?.id !== undefined) { found.add(ev.data.message.id); dropFrom(turnClaimed, ev.data.message.id); dropFrom(recoverableAborted, ev.data.message.id) }
+        if (ev.data?.source?.rpcId !== undefined) { found.add(ev.data.source.rpcId); dropFrom(turnClaimed, ev.data.source.rpcId); dropFrom(recoverableAborted, ev.data.source.rpcId) }
+      } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
+        const inbox = pending[ev.data.target]
+        if (inbox !== undefined) {
+          const start = ev.data.start
+          const removedCount = ev.data.removedCount ?? 0
+          const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
+          if (Number.isSafeInteger(start) && start >= 0 && start <= inbox.length
+            && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= inbox.length) {
+            const removed = inbox.splice(start, removedCount, ...inserted)
+            for (const msg of inserted) {
+              if (msg?.source?.kind !== 'user') continue
+              dropFrom(recoverableAborted, msg?.id)
+              dropFrom(recoverableAborted, msg?.source?.rpcId)
+            }
+            if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
+              for (const msg of removed) {
+                claimed.add(msg?.id)
+                claimed.add(msg?.source?.rpcId)
+                if (includeCompletedRoomClaims && msg?.source?.kind === 'user') {
+                  const inboxId = msg?.id !== undefined ? msg.id : undefined
+                  const rpcId = msg?.source?.rpcId !== undefined ? msg.source.rpcId : undefined
+                  if (inboxId !== undefined || rpcId !== undefined) turnClaimed.push({ inboxId, rpcId })
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    for (const list of [pending['next-turn'], pending['next-step']]) {
+      for (const msg of list) {
+        if (msg?.id !== undefined) { found.add(msg.id); dropFrom(recoverableAborted, msg.id) }
+        if (msg?.source?.rpcId !== undefined) { found.add(msg.source.rpcId); dropFrom(recoverableAborted, msg.source.rpcId) }
+      }
+    }
+    for (const { inboxId, rpcId } of recoverableAborted) {
+      if (inboxId !== undefined) found.add(inboxId)
+      if (rpcId !== undefined) found.add(rpcId)
     }
     return found
   }
@@ -277,24 +453,37 @@ export function install(rt) {
     return typeof current === 'string' && current !== '' && current !== sid
   }
 
-  const hasSessionAdmission = (agent, ...ids) => {
-    const candidates = new Set(ids.filter(id => id !== undefined))
-    if (agent === undefined || candidates.size === 0) return false
+  // A completed empty turn on a retired room part can be a `parts.js` handoff takeover
+  // (where the message was forwarded onto the replacement part and must be proven there),
+  // never permanent transcript proof on the superseded part.
+  const canTrustCompletedRoomClaims = (sid) => isRoomSessionId(sid) && !isSupersededPart(sid)
+  const roomClaimCancelChecker = (sid) => (
+    canTrustCompletedRoomClaims(sid)
+      ? (identity => rt.isRoomIdentityCancelled?.(sid, { ...identity, persistedOnly: true }) === true)
+      : undefined
+  )
+
+  const liveAgentAdmission = (agent, requestId) => {
+    if (requestId === undefined || agent === undefined) return { admitted: false, abortedStoppedOnly: false }
     for (const list of [agent.inbox?.nextStep ?? [], agent.inbox?.nextTurn ?? []]) {
-      if (list.some(msg => candidates.has(msg?.id) || candidates.has(msg?.source?.rpcId))) return true
+      if (list.some(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)) {
+        return { admitted: true, abortedStoppedOnly: false }
+      }
     }
-    const admitted = collectAdmittedIdsFromEvents(agent.session?.snapshotEvents?.())
-    return [...candidates].some(id => admitted.has(id))
+    const classified = classifyAdmittedEvidence(agent.session?.snapshotEvents?.(), {
+      includeCompletedRoomClaims: canTrustCompletedRoomClaims(agent.id),
+      isRoomClaimCancelled: roomClaimCancelChecker(agent.id),
+    })
+    if (!classified.admitted.has(requestId)) return { admitted: false, abortedStoppedOnly: false }
+    return {
+      admitted: true,
+      abortedStoppedOnly: classified.abortedStoppedClaims.has(requestId)
+        && !classified.userMessages.has(requestId)
+        && !classified.completedClaims.has(requestId),
+    }
   }
 
-  const isAdmittedOn = (agent, rpcId) => {
-    // No cached admission state may answer for a live agent: the live inbox
-    // and the session's event tail re-derive the exact truth on every scan,
-    // while a cache entry cannot observe the claim-cancel or discard that
-    // invalidated the evidence it was made from.
-    if (rpcId === undefined || agent === undefined) return false
-    return hasSessionAdmission(agent, rpcId)
-  }
+  const isAdmittedOn = (agent, rpcId) => liveAgentAdmission(agent, rpcId).admitted
 
   const isClaimedInTurn = (agent, id) => {
     if (id === undefined || agent?.status !== 'running') return false
@@ -314,19 +503,27 @@ export function install(rt) {
   // evidence once earned.
   const liveAdmissionKind = (sid, requestId) => {
     if (typeof sid !== 'string' || sid === '' || requestId === undefined) return undefined
+    const includeCompletedRoomClaims = canTrustCompletedRoomClaims(sid)
+    const isRoomClaimCancelled = roomClaimCancelChecker(sid)
     const inspectEvents = (events) => {
       if (!Array.isArray(events)) return undefined
       const claimed = new Set()
-      const admitted = collectAdmittedIdsFromEvents(events, claimed)
+      const admitted = collectAdmittedIdsFromEvents(events, claimed, { includeCompletedRoomClaims, isRoomClaimCancelled })
       // user/message first: an append-only transcript receipt outranks every
       // volatile inbox shape the same id may also appear under.
       const userMessage = events.some(ev => ev?.type === 'user/message' && (
         ev.data?.id === requestId || ev.data?.message?.id === requestId || ev.data?.source?.rpcId === requestId
       ))
       if (userMessage) return 'userMessage'
+      if (includeCompletedRoomClaims) {
+        const classified = classifyAdmittedEvidence(events, { includeCompletedRoomClaims: true, isRoomClaimCancelled })
+        if (classified.completedClaims.has(requestId) || classified.abortedStoppedClaims.has(requestId)) {
+          return 'inbox'
+        }
+      }
       // Pending-in-inbox outranks the claim: both are reconstructed from the
       // same splice history, so an id still pending is the durable shape.
-      const pending = { 'next-turn': [], 'next-step': [] }
+      const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
       for (const ev of events) {
         if (ev?.type !== 'agent/inbox/spliced' || !ev.data) continue
         const inbox = pending[ev.data.target]
@@ -368,58 +565,202 @@ export function install(rt) {
   }
   const liveAdmissionEvidence = (sid, requestId) => liveAdmissionKind(sid, requestId) !== undefined ? true : undefined
 
-  const waitForClaimedAdmission = (sessionId, agent, requestId, holdsRequest, timeoutMs = 5000) => {
+  // The fiber may be disposing before this module's own disposer ran.
+  const hostStopped = () => disposed || ctx.fiber?.uid === null
+
+  const waitForClaimedAdmission = (sessionId, agent, requestId, holdsRequest, timeoutMs = SEND_CONFIRM_CLAIM_WAIT_MS, signal) => {
     if (holdsRequest()) return Promise.resolve(true)
-    if (disposed || !isClaimedInTurn(agent, requestId)) return Promise.resolve(false)
+    if (hostStopped() || signal?.aborted === true || !isClaimedInTurn(agent, requestId)) return Promise.resolve(false)
     if (typeof ctx.on !== 'function') return Promise.resolve(false)
     return new Promise((resolve) => {
       let settled = false
-      let offEvent
-      let offDisposed
+      let timer
+      const offs = []
       const finish = (ok) => {
         if (settled) return
         settled = true
         activeAdmissionWaiters.delete(onHostDispose)
         clearTimeout(timer)
-        offEvent?.()
-        offDisposed?.()
+        signal?.removeEventListener?.('abort', onAbort)
+        for (const off of offs.splice(0)) {
+          try { off?.() } catch {}
+        }
         resolve(ok)
       }
       const onHostDispose = () => finish(holdsRequest())
+      const onAbort = () => finish(holdsRequest())
       const check = () => {
         if (holdsRequest()) return finish(true)
-        if (disposed || !isClaimedInTurn(agent, requestId)) return finish(false)
+        if (hostStopped() || !isClaimedInTurn(agent, requestId)) return finish(false)
+      }
+      // A context that is being disposed refuses new listeners: answer now, before
+      // any timer exists.
+      try {
+        offs.push(ctx.on('session/event', (evSession, ev) => {
+          if (evSession?.id !== sessionId) return
+          if (ev?.type === 'user/message' || ev?.type === 'turn/end' || ev?.type === 'agent/inbox/spliced') check()
+        }))
+        offs.push(ctx.on('agent/disposed', (ev) => {
+          const disposedAgent = ev?.agent ?? ev
+          if ((disposedAgent?.id ?? disposedAgent?.session?.id) === sessionId) finish(holdsRequest())
+        }))
+      } catch {
+        finish(holdsRequest())
+        return
       }
       activeAdmissionWaiters.add(onHostDispose)
+      signal?.addEventListener?.('abort', onAbort, { once: true })
       // Keep the bounded timeout ref'd while waiting; host dispose cancels it immediately.
-      const timer = setTimeout(() => finish(holdsRequest()), timeoutMs)
-      offEvent = ctx.on('session/event', (evSession, ev) => {
-        if (evSession?.id !== sessionId) return
-        if (ev?.type === 'user/message' || ev?.type === 'turn/end' || ev?.type === 'agent/inbox/spliced') check()
-      })
-      offDisposed = ctx.on('agent/disposed', (ev) => {
-        const disposedAgent = ev?.agent ?? ev
-        if ((disposedAgent?.id ?? disposedAgent?.session?.id) === sessionId) finish(holdsRequest())
-      })
+      const clampedTimeoutMs = Number.isFinite(timeoutMs) ? Math.min(Math.max(0, timeoutMs), MAX_TIMER_MS) : 0
+      timer = setTimeout(() => finish(holdsRequest()), clampedTimeoutMs)
       check()
     })
   }
 
-  const confirmSessionFlushed = async (sessionId, requestId) => {
-    if (typeof ctx.sessions?.flush !== 'function') return false
-    if (typeof sessionId !== 'string' || sessionId === '') return false
+  // Waits for `ctx.sessions.flush(session)` without outliving `deadline`, `signal`
+  // or host disposal. A late rejection on the underlying flush is absorbed so an
+  // aborted or timed-out caller never leaves an unhandled rejection behind; a late
+  // resolution (including one whose microtask runs after `deadline` before the timer
+  // callback fires) does not flip the fail-closed result back to durable.
+  const waitForFlushSettlement = (session, deadline, signal) => {
+    if (hostStopped()) return Promise.resolve({ status: 'disposed' })
+    if (signal?.aborted === true) return Promise.resolve({ status: 'aborted' })
+    if (deadline - Date.now() <= 0) return Promise.resolve({ status: 'timeout' })
+    let flushPromise
+    try {
+      flushPromise = Promise.resolve(ctx.sessions.flush(session))
+    } catch (error) {
+      return Promise.resolve({ status: 'threw', error })
+    }
+    if (hostStopped()) {
+      flushPromise.catch(() => {})
+      return Promise.resolve({ status: 'disposed' })
+    }
+    if (signal?.aborted === true) {
+      flushPromise.catch(() => {})
+      return Promise.resolve({ status: 'aborted' })
+    }
+    const timerDelayMs = deadline - Date.now()
+    if (timerDelayMs <= 0) {
+      flushPromise.catch(() => {})
+      return Promise.resolve({ status: 'timeout' })
+    }
+    return new Promise((resolve) => {
+      let settled = false
+      let timer
+      const finish = (result) => {
+        if (settled) return
+        settled = true
+        activeAdmissionWaiters.delete(onHostDispose)
+        clearTimeout(timer)
+        signal?.removeEventListener?.('abort', onAbort)
+        resolve(result)
+      }
+      const onHostDispose = () => finish({ status: 'disposed' })
+      const onAbort = () => finish({ status: 'aborted' })
+      activeAdmissionWaiters.add(onHostDispose)
+      signal?.addEventListener?.('abort', onAbort, { once: true })
+      // Keep the bounded timeout ref'd while waiting; host dispose cancels it immediately.
+      timer = setTimeout(() => finish({ status: 'timeout' }), Math.min(timerDelayMs, MAX_TIMER_MS))
+      flushPromise.then(
+        (flushed) => {
+          if (hostStopped()) finish({ status: 'disposed' })
+          else if (signal?.aborted === true) finish({ status: 'aborted' })
+          else if (Date.now() >= deadline) finish({ status: 'timeout' })
+          else finish({ status: 'done', flushed })
+        },
+        (error) => {
+          if (hostStopped()) finish({ status: 'disposed' })
+          else if (signal?.aborted === true) finish({ status: 'aborted' })
+          else if (Date.now() >= deadline) finish({ status: 'timeout' })
+          else finish({ status: 'threw', error })
+        },
+      )
+    })
+  }
+
+  // Replays the inbox splices of `events`: whether `requestId` is still pending at
+  // the end, and whether a splice at or after index `fromIndex` removed or inserted
+  // it (a claim, cancel, park, in-place replace or reorder). A splice the replay
+  // cannot apply leaves the inbox unknown, so it counts as a change.
+  const pendingStateOf = (events, requestId, fromIndex = Infinity) => {
+    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
+    const matches = msg => msg?.id === requestId || msg?.source?.rpcId === requestId
+    const unknown = { pending: false, changedSince: true }
+    let changedSince = false
+    if (!Array.isArray(events)) return { pending: false, changedSince: false }
+    for (let index = 0; index < events.length; index += 1) {
+      const ev = events[index]
+      if (ev?.type !== 'agent/inbox/spliced') continue
+      if (ev.data === null || typeof ev.data !== 'object') return unknown
+      if (ev.data.target === 'note') continue
+      const inbox = pending[ev.data.target]
+      if (inbox === undefined) return unknown
+      const start = ev.data.start
+      const removedCount = ev.data.removedCount ?? 0
+      if (ev.data.inserted !== undefined && !Array.isArray(ev.data.inserted)) return unknown
+      const inserted = ev.data.inserted ?? []
+      if (!Number.isSafeInteger(start) || start < 0 || start > inbox.length
+        || !Number.isSafeInteger(removedCount) || removedCount < 0 || start + removedCount > inbox.length) return unknown
+      const removed = inbox.splice(start, removedCount, ...inserted)
+      if (index >= fromIndex && (removed.some(matches) || inserted.some(matches))) changedSince = true
+    }
+    return { pending: pending['next-turn'].some(matches) || pending['next-step'].some(matches), changedSince }
+  }
+
+  // Proves that `requestId` is on disk in `sessionId`: an append-only user/message,
+  // or an inbox entry that stayed pending across a completed flush. A claimed entry
+  // proves nothing until its step logs it (a crash in between loses it), so the
+  // check waits for that step and its flush up to `claimWaitMs` in total. `trace`
+  // receives why a check failed; it never carries message content.
+  const confirmSessionFlushed = async (sessionId, requestId, { claimWaitMs = SEND_CONFIRM_CLAIM_WAIT_MS, signal, trace } = {}) => {
+    const startedAt = Date.now()
+    const boundedWaitMs = Number.isFinite(claimWaitMs) ? Math.min(Math.max(0, claimWaitMs), MAX_TIMER_MS) : 0
+    const claimDeadline = startedAt + boundedWaitMs
+    const unproven = (reason, extra) => {
+      if (trace !== undefined) {
+        delete trace.errorCode
+        delete trace.waitedMs
+        Object.assign(trace, { reason, sessionId, ...extra })
+      }
+      return false
+    }
+    const threw = (error) => {
+      const errorCode = safeSendConfirmErrorCode(error)
+      if (trace === undefined) rt.warn?.('ds-bot: the save check for a message on %s failed: %s', sessionId, errorCode)
+      return unproven('flush-threw', { errorCode })
+    }
+    if (typeof sessionId !== 'string' || sessionId === '') return unproven('no-session')
+    const owner = logicalOwnerOf(sessionId)
+    const hasPersistedRoomLedger = () => {
+      if (owner?.roomId === undefined || typeof requestId !== 'string' || requestId.trim() === '') return false
+      if (rt.findRoomLedgerRpc?.(owner.roomId, requestId)?.persisted !== true) return false
+      noteAdmittedRpc(sessionId, requestId, { durable: true, userMessage: true })
+      return true
+    }
+    if (hasPersistedRoomLedger()) return true
+    if (typeof ctx.sessions?.flush !== 'function') return unproven('no-flush')
     const agent = ctx.get?.('agents')?.get?.(sessionId)
     const session = agent?.session ?? ctx.sessions?.get?.(sessionId)
-    if (session === undefined) return false
+    if (session === undefined) return unproven('session-missing')
+    const flushOnce = async () => {
+      const outcome = await waitForFlushSettlement(session, claimDeadline, signal)
+      if (outcome.status === 'done') {
+        return outcome.flushed === true ? true : unproven('flush-false')
+      }
+      if (outcome.status === 'threw') return threw(outcome.error)
+      const waitedMs = Date.now() - startedAt
+      if (outcome.status === 'timeout') return unproven('flush-timeout', { waitedMs })
+      return unproven(outcome.status, { waitedMs })
+    }
     const canVerifyAdmission = requestId !== undefined && typeof session.snapshotEvents === 'function'
     if (!canVerifyAdmission) {
-      try {
-        if ((await ctx.sessions.flush(session)) !== true) return false
-        if (requestId !== undefined) noteLogicalAdmittedRpc(sessionId, requestId, { durable: true })
-        return true
-      } catch {
-        return false
+      if (!await flushOnce()) return hasPersistedRoomLedger()
+      if (requestId !== undefined) {
+        noteSessionRpcDurability(sessionId, requestId, { durable: true })
+        noteLogicalAdmittedRpc(sessionId, requestId, { durable: true })
       }
+      return true
     }
     const hasUserMessageIn = events => events.some(
       ev => ev?.type === 'user/message' && (
@@ -428,6 +769,17 @@ export function install(rt) {
         || ev.data?.source?.rpcId === requestId
       ),
     )
+    const roomClaimInfoIn = (events) => {
+      if (!canTrustCompletedRoomClaims(sessionId)) return { completed: false, abortedStopped: false }
+      const classified = classifyAdmittedEvidence(events, {
+        includeCompletedRoomClaims: true,
+        isRoomClaimCancelled: roomClaimCancelChecker(sessionId),
+      })
+      return {
+        completed: classified.completedClaims.has(requestId),
+        abortedStopped: classified.abortedStoppedClaims.has(requestId),
+      }
+    }
     const hasUserMessageNow = () => hasUserMessageIn(session.snapshotEvents?.() ?? [])
     // Inbox-only evidence acks durable only while the part is still live: if a part
     // switch committed while `flush()` was awaiting, this session is now a retired
@@ -436,37 +788,88 @@ export function install(rt) {
     // parts.js (or may be lost if that handoff failed), so the caller must fall
     // through to replacement confirmation instead of trusting this part.
     const supersededWithInboxOnlyEvidence = () => !hasUserMessageNow() && isSupersededPart(sessionId)
+    const stopReason = () => (hostStopped() ? 'disposed' : signal?.aborted === true ? 'aborted' : undefined)
     try {
       for (let pass = 0; pass < 4; pass += 1) {
+        if (hasPersistedRoomLedger()) return true
+        if (stopReason() !== undefined) return unproven(stopReason(), { waitedMs: Date.now() - startedAt })
         let before = session.snapshotEvents?.() ?? []
         let hadUserMessageBeforeFlush = hasUserMessageIn(before)
-        const hadDurableInboxBeforeFlush = !hadUserMessageBeforeFlush
-          && collectAdmittedIdsFromEvents(before).has(requestId)
-        if (!hadUserMessageBeforeFlush && !hadDurableInboxBeforeFlush) {
-          if (agent === undefined || !isClaimedInTurn(agent, requestId)) return false
-          if (!(await waitForClaimedAdmission(sessionId, agent, requestId, hasUserMessageNow))) return false
+        const roomClaimBeforeFlush = hadUserMessageBeforeFlush ? { completed: false, abortedStopped: false } : roomClaimInfoIn(before)
+        const hadCompletedRoomClaimBeforeFlush = roomClaimBeforeFlush.completed
+        const hadAbortedStoppedRoomClaimBeforeFlush = !hadCompletedRoomClaimBeforeFlush && roomClaimBeforeFlush.abortedStopped
+        const hadPendingBeforeFlush = !hadUserMessageBeforeFlush && !hadCompletedRoomClaimBeforeFlush && !hadAbortedStoppedRoomClaimBeforeFlush
+          && pendingStateOf(before, requestId).pending
+        if (!hadUserMessageBeforeFlush && !hadCompletedRoomClaimBeforeFlush && !hadAbortedStoppedRoomClaimBeforeFlush && !hadPendingBeforeFlush) {
+          if (hasPersistedRoomLedger()) return true
+          if (agent === undefined || !isClaimedInTurn(agent, requestId)) return unproven('no-evidence')
+          // The step that claimed it logs it only after every pre-step hook ran:
+          // compaction, or a part switch deciding to move on, can take far longer
+          // than an ordinary step. Every pass draws on the same wait.
+          const waitMs = claimDeadline - Date.now()
+          if (waitMs > 0) await waitForClaimedAdmission(sessionId, agent, requestId, hasUserMessageNow, waitMs, signal)
+          if (hasPersistedRoomLedger()) return true
           before = session.snapshotEvents?.() ?? []
           hadUserMessageBeforeFlush = hasUserMessageIn(before)
-          if (!hadUserMessageBeforeFlush) return false
+          if (!hadUserMessageBeforeFlush) {
+            const waitedMs = Date.now() - startedAt
+            if (stopReason() !== undefined) return unproven(stopReason(), { waitedMs })
+            // A part switch parks what the step claimed back in this inbox; the
+            // next pass proves that entry like any other pending one.
+            if (pendingStateOf(before, requestId).pending) continue
+            if (isClaimedInTurn(agent, requestId)) return unproven('claim-timeout', { waitedMs })
+            return unproven('claim-ended', { waitedMs })
+          }
         }
         const beforeLen = before.length
-        if ((await ctx.sessions.flush(session)) !== true) return false
+        if (!await flushOnce()) return hasPersistedRoomLedger()
         if (hadUserMessageBeforeFlush) {
+          noteSessionRpcDurability(sessionId, requestId, { durable: true, userMessage: true })
           noteLogicalAdmittedRpc(sessionId, requestId, { durable: true, userMessage: true })
           return true
         }
+        if (hadCompletedRoomClaimBeforeFlush) {
+          if (supersededWithInboxOnlyEvidence()) return unproven('superseded')
+          noteSessionRpcDurability(sessionId, requestId, { durable: true, userMessage: false })
+          noteLogicalAdmittedRpc(sessionId, requestId, { durable: true, userMessage: false })
+          return true
+        }
+        if (hadAbortedStoppedRoomClaimBeforeFlush) {
+          if (supersededWithInboxOnlyEvidence()) return unproven('superseded')
+          if (rt.isRoomIdentityCancelled?.(sessionId, { rpcId: requestId, persistedOnly: true }) === true) {
+            return hasPersistedRoomLedger() ? true : unproven('cancelled')
+          }
+          // Do not permanently cache `durable: true` for a stopped-aborted unlanded claim so
+          // a subsequent durable cancel record is always observed on later scans.
+          return true
+        }
+        if (hasPersistedRoomLedger()) return true
         const after = session.snapshotEvents?.() ?? []
-        const spliceMutatedDuringFlush = after.length < beforeLen
-          || after.slice(beforeLen).some(ev => ev?.type === 'agent/inbox/spliced')
-        if (!spliceMutatedDuringFlush && !hasUserMessageIn(after) && collectAdmittedIdsFromEvents(after).has(requestId)) {
-          if (supersededWithInboxOnlyEvidence()) return false
+        // Logged while the flush ran: flush the receipt itself (one bounded final
+        // receipt flush if we already reached the last pass).
+        if (hasUserMessageIn(after)) {
+          if (pass < 3) continue
+          if (!await flushOnce()) return hasPersistedRoomLedger()
+          noteSessionRpcDurability(sessionId, requestId, { durable: true, userMessage: true })
+          noteLogicalAdmittedRpc(sessionId, requestId, { durable: true, userMessage: true })
+          return true
+        }
+        if (after.length < beforeLen) continue
+        // Every state on disk now is a prefix of `after` at least `beforeLen` long.
+        // If the entry stayed pending through all of them, any crash keeps it.
+        // Splices of other messages do not matter; a claim, park or removal of
+        // this one does.
+        const { pending, changedSince } = pendingStateOf(after, requestId, beforeLen)
+        if (pending && !changedSince) {
+          if (supersededWithInboxOnlyEvidence()) return unproven('superseded')
+          noteSessionRpcDurability(sessionId, requestId, { durable: true, userMessage: false })
           noteLogicalAdmittedRpc(sessionId, requestId, { durable: true, userMessage: false })
           return true
         }
       }
-      return false
-    } catch {
-      return false
+      return hasPersistedRoomLedger() ? true : unproven('inbox-churn')
+    } catch (error) {
+      return hasPersistedRoomLedger() ? true : threw(error)
     }
   }
 
@@ -483,6 +886,23 @@ export function install(rt) {
     if (requestId === undefined) return { admitted: false }
     const owner = logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref)
     const ownerKey = ownerKeyOf(owner)
+    const roomLedgerAdmission = (roomId) => {
+      if (typeof roomId !== 'string' || roomId === '' || typeof rt.findRoomLedgerRpc !== 'function') return undefined
+      const hit = rt.findRoomLedgerRpc(roomId, requestId)
+      if (hit?.found !== true) return undefined
+      const room = rt.roomOf(roomId)
+      const sid = (room !== undefined ? rt.sessionOfRoom?.(room) : undefined) ?? sessionId
+      if (hit.persisted === true) {
+        if (typeof sid === 'string' && sid !== '') {
+          noteAdmittedRpc(sid, requestId, { durable: true, userMessage: true })
+        }
+        return { admitted: true, sessionId: sid, durable: true, userMessage: true }
+      }
+      if (typeof sid === 'string' && sid !== '') {
+        noteAdmittedRpc(sid, requestId, { durable: false, userMessage: false })
+      }
+      return { admitted: true, sessionId: sid, durable: false, userMessage: false }
+    }
     const hitResult = (hit, key) => {
       const sid = hit.durableSessionId ?? hit.sessionId ?? findLiveAdmittedSession(requestId, key)
       // Only an append-only user/message receipt is permanent admission
@@ -513,6 +933,13 @@ export function install(rt) {
       const durable = hit.durable === true
         && liveKind !== 'claimed'
         && (hit.userMessage === true || (typeof sid === 'string' && !isSupersededPart(sid)))
+      if (!durable) {
+        const hitRoomId = (typeof key === 'string' && key.startsWith('room:'))
+          ? key.slice(5)
+          : (logicalOwnerOf(sid)?.roomId ?? owner?.roomId)
+        const ledgerHit = roomLedgerAdmission(hitRoomId)
+        if (ledgerHit?.durable === true) return ledgerHit
+      }
       return {
         admitted: true,
         sessionId: sid,
@@ -529,10 +956,10 @@ export function install(rt) {
     }
     const isImRequest = typeof requestId === 'string' && requestId.startsWith('im:')
     if (isImRequest && !targetOnly) {
-      for (const map of admittedLogicalRpcIds.values()) {
+      for (const [key, map] of admittedLogicalRpcIds.entries()) {
         const hit = map.get(requestId)
         if (hit !== undefined) {
-          const result = hitResult(hit, undefined)
+          const result = hitResult(hit, key)
           if (result !== undefined) return result
         }
       }
@@ -556,6 +983,7 @@ export function install(rt) {
     // back into a healthy chat's delivery, while a failure inside the scope
     // still fails closed because a duplicate there can never be ruled out.
     const candidates = new Map() // sid -> { immutable: boolean, scoped: boolean }
+    const candidateRoomIds = new Set()
     const addCandidate = (sid, immutable = false, scoped = true) => {
       if (typeof sid !== 'string' || sid === '') return
       const existing = candidates.get(sid)
@@ -574,6 +1002,7 @@ export function install(rt) {
     }
     const addRoomCandidates = (room, scoped = true) => {
       if (room === undefined) return
+      candidateRoomIds.add(room.id)
       addCandidate(rt.sessionOfRoom?.(room), false, scoped)
       if (Array.isArray(room?.parts)) {
         for (const part of [...room.parts].reverse().slice(0, 4)) {
@@ -607,6 +1036,16 @@ export function install(rt) {
       for (const room of Object.values(state.rooms ?? {})) addRoomCandidates(room, false)
     }
 
+    // Check canonical persisted room ledger evidence first (works both on the live host
+    // after an earlier DSH flush failure and after a host restart from disk snapshots).
+    let pendingLedgerHit
+    for (const roomId of candidateRoomIds) {
+      const ledgerHit = roomLedgerAdmission(roomId)
+      if (ledgerHit === undefined) continue
+      if (ledgerHit.durable === true) return ledgerHit
+      pendingLedgerHit ??= ledgerHit
+    }
+
     const agents = ctx.get?.('agents')
     const coldCandidates = []
     for (const [sid, meta] of candidates) {
@@ -625,8 +1064,9 @@ export function install(rt) {
       }
       const agent = agents?.get?.(sid)
       if (agent !== undefined) {
-        if (isAdmittedOn(agent, requestId)) {
-          noteAdmittedRpc(sid, requestId)
+        const hit = liveAgentAdmission(agent, requestId)
+        if (hit.admitted) {
+          if (!hit.abortedStoppedOnly) noteAdmittedRpc(sid, requestId)
           return { admitted: true, sessionId: sid, durable: false }
         }
         // A message already CLAIMED by the in-flight turn — spliced out of
@@ -648,15 +1088,19 @@ export function install(rt) {
       }
       const session = ctx.sessions?.get?.(sid)
       if (session !== undefined) {
-        if (collectAdmittedIdsFromEvents(session.snapshotEvents?.()).has(requestId)) {
-          noteAdmittedRpc(sid, requestId)
+        const classified = classifyAdmittedEvidence(session.snapshotEvents?.(), {
+          includeCompletedRoomClaims: canTrustCompletedRoomClaims(sid),
+          isRoomClaimCancelled: roomClaimCancelChecker(sid),
+        })
+        if (classified.admitted.has(requestId)) {
+          if (!classified.abortedStoppedClaims.has(requestId)) noteAdmittedRpc(sid, requestId)
           return { admitted: true, sessionId: sid, durable: false }
         }
         continue
       }
       coldCandidates.push([sid, meta])
     }
-    if (!callerSupplied || coldCandidates.length === 0) return { admitted: false }
+    if (!callerSupplied || coldCandidates.length === 0) return pendingLedgerHit ?? { admitted: false }
     let readFailure
     // Persisted evidence on a retired past part proves durability only when it is
     // an append-only `user/message`: a turn that started there is part of the
@@ -712,7 +1156,7 @@ export function install(rt) {
         continue
       }
       const read = await rt.readSessionEvidence?.(sid, AbortSignal.timeout(HISTORY_TIMEOUT_MS), { preferPersisted: true })
-      if (!read || read.status === 'unavailable') return { admitted: false }
+      if (!read || read.status === 'unavailable') return pendingLedgerHit ?? { admitted: false }
       if (read.status === 'error') {
         if (typeof rt.isCorruptSessionError === 'function' && rt.isCorruptSessionError(read.error)) {
           skipCorruptArchive(sid, read.error)
@@ -721,12 +1165,18 @@ export function install(rt) {
         if (meta.scoped !== false && readFailure === undefined) readFailure = read.error
         continue
       }
-      const classified = classifyAdmittedEvidence(read.events)
+      const classified = classifyAdmittedEvidence(read.events, {
+        includeCompletedRoomClaims: canTrustCompletedRoomClaims(sid),
+        isRoomClaimCancelled: roomClaimCancelChecker(sid),
+      })
       const foundIds = classified.admitted
       const isPersisted = read.persisted === true
       if (meta.immutable && read.status === 'ok' && isPersisted) {
         const entries = new Map()
-        for (const id of foundIds) entries.set(id, { userMessage: classified.userMessages.has(id) })
+        for (const id of foundIds) {
+          if (classified.abortedStoppedClaims.has(id)) continue
+          entries.set(id, { userMessage: classified.userMessages.has(id) })
+        }
         inspectedSettledSessionRpcIds.set(sid, entries)
         while (inspectedSettledSessionRpcIds.size > MAX_INSPECTED_SESSIONS) {
           inspectedSettledSessionRpcIds.delete(inspectedSettledSessionRpcIds.keys().next().value)
@@ -735,13 +1185,16 @@ export function install(rt) {
       if (foundIds.has(requestId)) {
         const userMessage = classified.userMessages.has(requestId)
         const durable = isPersisted && durableOnColdPart(sid, userMessage)
-        noteAdmittedRpc(sid, requestId, { durable, userMessage })
+        if (!classified.abortedStoppedClaims.has(requestId)) {
+          noteAdmittedRpc(sid, requestId, { durable, userMessage })
+        }
         return { admitted: true, sessionId: sid, durable, userMessage }
       }
       if (!isPersisted || read.status === 'not_found') {
         const attachedAgent = agents?.get?.(sid)
-        if (attachedAgent !== undefined && isAdmittedOn(attachedAgent, requestId)) {
-          noteAdmittedRpc(sid, requestId)
+        const attachedHit = liveAgentAdmission(attachedAgent, requestId)
+        if (attachedHit.admitted) {
+          if (!attachedHit.abortedStoppedOnly) noteAdmittedRpc(sid, requestId)
           return { admitted: true, sessionId: sid, durable: false }
         }
         // Same uncacheable-transient rule as the live-agent branch above: a
@@ -751,9 +1204,15 @@ export function install(rt) {
           return { admitted: true, sessionId: sid, durable: false }
         }
         const attachedSession = ctx.sessions?.get?.(sid)
-        if (attachedSession !== undefined && collectAdmittedIdsFromEvents(attachedSession.snapshotEvents?.()).has(requestId)) {
-          noteAdmittedRpc(sid, requestId)
-          return { admitted: true, sessionId: sid, durable: false }
+        if (attachedSession !== undefined) {
+          const attachedClassified = classifyAdmittedEvidence(attachedSession.snapshotEvents?.(), {
+            includeCompletedRoomClaims: canTrustCompletedRoomClaims(sid),
+            isRoomClaimCancelled: roomClaimCancelChecker(sid),
+          })
+          if (attachedClassified.admitted.has(requestId)) {
+            if (!attachedClassified.abortedStoppedClaims.has(requestId)) noteAdmittedRpc(sid, requestId)
+            return { admitted: true, sessionId: sid, durable: false }
+          }
         }
       }
     }
@@ -764,12 +1223,16 @@ export function install(rt) {
       // message is ever stepped past or blocked by damage it cannot see.
       throw readFailure
     }
-    return { admitted: false }
+    return pendingLedgerHit ?? { admitted: false }
   }
 
   const isDurableProofStillValid = (sid, requestId, userMessage = false) => {
     if (userMessage === true) return true
     if (typeof sid !== 'string' || sid === '') return false
+    const owner = logicalOwnerOf(sid)
+    if (owner?.roomId !== undefined && typeof requestId === 'string' && requestId.trim() !== '') {
+      if (rt.findRoomLedgerRpc?.(owner.roomId, requestId)?.persisted === true) return true
+    }
     if (requestId === undefined) return !isSupersededPart(sid)
     const agent = ctx.get?.('agents')?.get?.(sid)
     const session = agent?.session ?? ctx.sessions?.get?.(sid)
@@ -816,6 +1279,7 @@ export function install(rt) {
   const forgetTaskSession = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     admittedRpcIds.delete(sessionId)
+    sessionRpcDurability.delete(sessionId)
     rt.taskOwners?.delete(sessionId)
   }
 
@@ -960,7 +1424,7 @@ export function install(rt) {
     return room?.members?.includes(botId) ? room.sessions?.[botId] : undefined
   }
   const cleanPrunedSession = (id) => {
-    for (const entries of [state.closedCards, state.closedCardSeqs, state.exchangeTurns, state.questions, state.views, state.switching]) {
+    for (const entries of [state.closedCards, state.closedCardSeqs, state.exchangeTurns, state.questions, state.views, state.resolvedViews, state.switching]) {
       if (entries !== undefined) delete entries[id]
     }
     admittedRpcIds.delete(id)
@@ -1329,11 +1793,13 @@ export function install(rt) {
     isSupersededPart,
     isDurableProofStillValid,
     isAdmittedOn,
+    isUserMessageDurable,
     findAdmittedForSend,
     isAdmittedForSend,
     confirmSessionFlushed,
     noteAdmittedRpc,
     noteSendPrompted,
+    noteRoomLedgerRpcDurable,
     isHandingOff: () => false,
     isTaskSettling: () => false,
     consumeEmptyTaskWake: () => false,
