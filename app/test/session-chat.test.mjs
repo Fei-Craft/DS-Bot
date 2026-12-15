@@ -96,7 +96,7 @@ const entryCode = `
   export { createSlotRegistry, SlotErrorBoundary, TOOL_VIEW_SLOT, CHAT_NODE_SLOT } from './ui/src/slots.js'
   export { buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
-  export { SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
+  export { SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, reasoningStartFrom, useSessionFollow, virtualOriginTop } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
   export { createTeam } from './ui/src/team.js'
 `
@@ -267,7 +267,7 @@ const {
   openSessionFollow,
   createSlotRegistry, TOOL_VIEW_SLOT,
   buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
-  SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, reasoningStartFrom, useSessionFollow, Chat, createTeam,
+  SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, reasoningStartFrom, useSessionFollow, virtualOriginTop, Chat, createTeam,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -3651,6 +3651,46 @@ test('virtualized transcript anchoring ignores offscreen vrows and avoids double
   // 8. Disconnected anchor returns 0.
   visible.isConnected = false
   assert.equal(computeAnchorDrift(anchor, scroller), 0)
+})
+
+test('virtualized transcript measures its window from the first virtual row, not the flow top, so a loaded EarlierParts above the rows cannot blank the chat', () => {
+  // Scroller-content y of each node is `top` (viewport y) - scroller top (100) + scrollTop.
+  const node = (top, height, attrs = {}, shown = true) => ({
+    nextElementSibling: null,
+    hasAttribute: name => Object.hasOwn(attrs, name),
+    getClientRects: () => (shown ? [{}] : []),
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+  })
+  const flowOf = (top, children) => {
+    for (let i = 0; i < children.length; i += 1) children[i].nextElementSibling = children[i + 1] ?? null
+    return { ...node(top, 0), firstElementChild: children[0] ?? null }
+  }
+  const scroller = { scrollTop: 5000, getBoundingClientRect: () => ({ top: 100, bottom: 900, height: 800 }) }
+
+  // Flow starts at content y 40; a loaded earlier part (6000px) sits above the top spacer.
+  // Virtual offset 0 is the spacer at content y 6046, not the flow top.
+  const flowY = 40 - 5000 + 100
+  const earlier = node(flowY, 6000)
+  const spacer = node(flowY + 6006, 30000, { 'data-bt-vspacer': 'top' })
+  const row = node(flowY + 36006, 120, { 'data-bt-vrow': 'r1' })
+  assert.equal(virtualOriginTop(scroller, flowOf(flowY, [earlier, spacer, row])), 6046)
+
+  // Nothing cut above (no spacer): the first committed row is offset 0; an empty
+  // `display:none` row has no box and is skipped.
+  const hidden = node(0, 0, { 'data-bt-vrow': 'r0' }, false)
+  const first = node(flowY + 6006, 120, { 'data-bt-vrow': 'r1' })
+  assert.equal(virtualOriginTop(scroller, flowOf(flowY, [earlier, hidden, first])), 6046)
+
+  // No virtual rows mounted yet: fall back to the flow top. Nothing to measure: 0.
+  assert.equal(virtualOriginTop(scroller, flowOf(flowY, [earlier])), 40)
+  assert.equal(virtualOriginTop(scroller, null), 0)
+
+  // The window math reads this origin, and the top spacer carries the marker it looks for.
+  const src = readFileSync(new URL('../ui/src/session-chat.js', import.meta.url), 'utf8')
+  assert.match(src, /const nextOriginTop = virtualOriginTop\(scroller, flow\)/)
+  assert.match(src, /const relScroll = Math\.max\(0, effectiveTop - activeMetrics\.originTop\)/)
+  assert.match(src, /key: '__vtop',\s*className: 'dsb-vspacer',\s*'data-bt-vspacer': 'top',/)
+  assert.doesNotMatch(src, /flow\.offsetTop/)
 })
 
 test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed rows, keeps human pass and Classic verbatim', async () => {

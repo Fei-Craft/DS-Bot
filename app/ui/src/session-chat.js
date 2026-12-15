@@ -1940,6 +1940,26 @@ function sameMentionBotList(a, b) {
   return true
 }
 
+// Scroller-content y of offset 0 in `virtualLayout` coordinates: the top spacer, or the
+// first committed row when nothing is cut above. The flow's own top is not it — the flow
+// also holds unmeasured siblings above the rows (the top-level `EarlierParts` history,
+// the history-reloaded line), and a loaded earlier part can be thousands of px tall.
+// Measuring from the flow top shifted the window that far down: the rows really under the
+// viewport sat in the top spacer and the chat showed blank space.
+export function virtualOriginTop(scroller, flow) {
+  if (!scroller || !flow) return 0
+  const scrollerTop = scroller.getBoundingClientRect().top
+  let origin = flow
+  for (let child = flow.firstElementChild; child; child = child.nextElementSibling) {
+    if (!child.hasAttribute('data-bt-vrow') && !child.hasAttribute('data-bt-vspacer')) continue
+    // An empty row is `display:none` and has no box to measure; it also measures 0 tall.
+    if (child.getClientRects().length === 0) continue
+    origin = child
+    break
+  }
+  return origin.getBoundingClientRect().top - scrollerTop + scroller.scrollTop
+}
+
 export function captureViewportAnchor(scroller, flow) {
   if (!scroller || !flow) return null
   const scrollerRect = scroller.getBoundingClientRect()
@@ -2016,10 +2036,10 @@ export function SessionTranscript({
   }
   const [heightTick, setHeightTick] = useState(0)
   const earlierPartsMountedRef = useRef(null)
-  const [viewportMetrics, setViewportMetrics] = useState({ sessionId: null, scrollTop: 0, height: 0, flowTop: 0 })
+  const [viewportMetrics, setViewportMetrics] = useState({ sessionId: null, scrollTop: 0, height: 0, originTop: 0 })
   const activeMetrics = viewportMetrics.sessionId === sessionId
     ? viewportMetrics
-    : { sessionId, scrollTop: 0, height: 0, flowTop: 0 }
+    : { sessionId, scrollTop: 0, height: 0, originTop: 0 }
   const canVirtualize = !classic
     && !forceFullMount
     && totalCommitted > VIRTUAL_THRESHOLD
@@ -2044,7 +2064,7 @@ export function SessionTranscript({
       rafId = 0
       const nextHeight = scroller.clientHeight || 0
       const nextTop = scroller.scrollTop || 0
-      const nextFlowTop = flow ? flow.offsetTop : 0
+      const nextOriginTop = virtualOriginTop(scroller, flow)
       const bumpHeights = heightsDirtyRef.current
       heightsDirtyRef.current = false
       if (!following) anchorRef.current = captureViewportAnchor(scroller, flow)
@@ -2052,9 +2072,9 @@ export function SessionTranscript({
         prev.sessionId === sessionId
           && (following || Math.abs(prev.scrollTop - nextTop) < 80)
           && Math.abs(prev.height - nextHeight) < 16
-          && Math.abs(prev.flowTop - nextFlowTop) < 16
+          && Math.abs(prev.originTop - nextOriginTop) < 16
           ? prev
-          : { sessionId, scrollTop: nextTop, height: nextHeight, flowTop: nextFlowTop }
+          : { sessionId, scrollTop: nextTop, height: nextHeight, originTop: nextOriginTop }
       ))
       if (bumpHeights) setHeightTick(tick => tick + 1)
     }
@@ -2139,7 +2159,7 @@ export function SessionTranscript({
       const effectiveTop = wasFollowingRef.current
         ? (scrollerRef?.current?.scrollTop ?? Math.max(0, acc - vh))
         : activeMetrics.scrollTop
-      const relScroll = Math.max(0, effectiveTop - activeMetrics.flowTop)
+      const relScroll = Math.max(0, effectiveTop - activeMetrics.originTop)
       const top = Math.max(0, relScroll - VIRTUAL_OVERSCAN_PX)
       const bottom = relScroll + vh + VIRTUAL_OVERSCAN_PX
       start = Math.max(0, Math.min(maxStart, findOffsetIndex(offsets, top) - 1))
@@ -2152,7 +2172,7 @@ export function SessionTranscript({
       bottomPx: Math.max(0, acc - offsets[end]),
       totalPx: acc,
     }
-  }, [virtualActive, rowParts.committed, classic, showThinkForVirtual, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick])
+  }, [virtualActive, rowParts.committed, classic, showThinkForVirtual, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.originTop, following, heightTick])
 
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
   const [tailWindow, setTailWindow] = useState({ sessionId: null, count: TAIL_MOUNT_SIZE })
@@ -2624,6 +2644,7 @@ export function SessionTranscript({
     ? [h('div', {
       key: '__vtop',
       className: 'dsb-vspacer',
+      'data-bt-vspacer': 'top',
       'aria-hidden': true,
       style: { height: `${topSpacerPx}px`, flexShrink: 0, overflowAnchor: 'none' },
     })]
