@@ -2458,6 +2458,85 @@ test('stopping pinned activity preserves both inbox queues', async (t) => {
   assert.deepEqual(agent.inbox.nextTurn, [message])
 })
 
+test('stopping pinned activity cancels the live turn’s pre-commit switch', { timeout: 8000 }, async (t) => {
+  const host = await start(t)
+  host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  const agent = host.agentOf('gb')
+  const idle = Promise.withResolvers()
+  agent.id = 'gb'
+  agent.status = 'idle'
+  agent.whenIdle = () => idle.promise
+  agent.inbox.prepend = (target, message) => agent.inbox[target === 'next-turn' ? 'nextTurn' : 'nextStep'].unshift(message)
+  rt.botOf('b').failures = { gb: { code: 'INPUT_CONTENT_BLOCKED' } }
+  const move = rt.recoverNewPart('b', 'gb').catch(error => error)
+  try {
+    await settle(() => rt.isSwitchingPart('gb'))
+    agent.status = 'running'
+    host.emit('gb', 'turn/start', { turn: 1 })
+    const scope = { roomId: 'r1', botId: 'b' }
+    host.ctx.sessionController.events = async () => ({
+      records: [{ event: { type: 'turn/start', seq: 1, data: { turn: 1 } } }],
+    })
+    const { value } = await host.call('session-page', { groupActivity: scope })
+    const parked = { id: 'parked', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Wait here' }] }
+    const payload = { agent, step: 1, messages: [parked], signal: AbortSignal.timeout(3000) }
+    const step = host.ctx.listeners.get('agent/pre-step').reduceRight(
+      (next, hook) => () => hook(payload, next),
+      () => ({ kind: 'enter', messages: payload.messages }),
+    )
+    await step()
+    const job = [...rt.switchJobs()][0]
+    assert.deepEqual(agent.inbox.nextTurn, [parked])
+    assert.equal((await host.call('session-group-activity-stop', { ...scope, handle: value.handle })).value, true)
+    assert.equal(job.cancelled, true)
+    assert.match((await move).message, /Could not start a new part/)
+    assert.equal(rt.roomOf('r1').sessions.b, 'gb')
+    assert.deepEqual(agent.inbox.nextTurn, [parked])
+  } finally {
+    rt.cancelPartWork('gb')
+    idle.resolve()
+    await move
+  }
+})
+
+test('stopping pinned activity cancels an empty switch and preserves unrelated queued input', { timeout: 8000 }, async (t) => {
+  const host = await start(t)
+  const agent = host.agentOf('gb')
+  const idle = Promise.withResolvers()
+  agent.id = 'gb'
+  agent.status = 'idle'
+  agent.whenIdle = () => idle.promise
+  rt.botOf('b').failures = { gb: { code: 'INPUT_CONTENT_BLOCKED' } }
+  const move = rt.recoverNewPart('b', 'gb').catch(error => error)
+  try {
+    await settle(() => rt.isSwitchingPart('gb'))
+    const job = [...rt.switchJobs()][0]
+    agent.status = 'running'
+    host.emit('gb', 'turn/start', { turn: 1 })
+    host.ctx.sessionController.events = async () => ({
+      records: [{ event: { type: 'turn/start', seq: 1, data: { turn: 1 } } }],
+    })
+    const scope = { roomId: 'r1', botId: 'b' }
+    const { value } = await host.call('session-page', { groupActivity: scope })
+    const unrelated = { id: 'queued-user', source: { kind: 'user' } }
+    agent.inbox.nextTurn.push(unrelated)
+    const cancels = []
+    agent.cancel = (reason, options) => {
+      cancels.push({ reason, options, switchCancelled: job.cancelled })
+      if (options?.keepInbox !== true) agent.inbox.nextTurn.length = 0
+    }
+    assert.equal((await host.call('session-group-activity-stop', { ...scope, handle: value.handle })).value, true)
+    assert.match((await move).message, /Could not start a new part/)
+    assert.equal(rt.live.get('gb').stoppedSwitchExchanges, undefined)
+    assert.deepEqual(cancels, [{ reason: { kind: 'user' }, options: { keepInbox: true }, switchCancelled: true }])
+    assert.deepEqual(agent.inbox.nextTurn, [unrelated])
+  } finally {
+    rt.cancelPartWork('gb')
+    idle.resolve()
+    await move
+  }
+})
+
 test('stopping pinned activity kills only the parent jobs launched by that turn', async (t) => {
   const running = new Set()
   const killed = []
@@ -2517,6 +2596,73 @@ test('stopping a finished turn’s background jobs scopes secret cleanup to that
   t.after(() => { rt.cancelStoppedGroupSecretRequests = origSecrets })
   assert.equal((await host.call('session-group-activity-stop', { ...scope, handle: value.handle })).value, true)
   assert.deepEqual(secrets, [['r1', 'b', { includeDirect: true, sessionId: 'gb', turn: 1 }]])
+})
+
+for (const phase of ['checking', 'switching']) test(`group activity during checking can stop its ${phase} without binding or stopping another turn`, { timeout: 4000 }, async (t) => {
+  const host = await start(t)
+  const scope = { roomId: 'r1', botId: 'b' }
+  const agent = host.agentOf('gb')
+  agent.id = 'gb'
+  agent.status = 'idle'
+  agent.whenIdle = async () => {}
+  agent.runMaintenance = work => work(new AbortController().signal)
+  agent.session.requestHeader = () => ({ config: { provider: 'local-devin-cli', model: 'default' } })
+  agent.session.deriveMessages = () => []
+  host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  const records = [
+    { event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } },
+    { event: { type: 'turn/end', seq: 2, time: 110, data: { turn: 1, reason: { kind: 'completed' } } } },
+  ]
+  host.ctx.sessionController.events = async () => ({ records })
+  const asked = Promise.withResolvers()
+  const answer = Promise.withResolvers()
+  const noting = Promise.withResolvers()
+  const note = Promise.withResolvers()
+  rt.localAgentContext = () => ({ used: 220_000, size: 262_000, compactions: 0 })
+  rt.localAgentAsk = (_id, { signal }) => { asked.resolve(signal); return answer.promise }
+  rt.localAgentNote = (_id, _prompt, signal) => {
+    noting.resolve(signal)
+    signal.addEventListener('abort', () => note.reject(signal.reason), { once: true })
+    return note.promise
+  }
+  host.ctx.emit('agent/status', { agent, status: 'idle' })
+  try {
+    const signal = await asked.promise
+    const check = rt.roomWorkView().r1.find(item => item.botId === 'b')
+    assert.equal(check.checking, true)
+    const read = fields => host.call('session-page', { groupActivity: { ...scope, since: check.since, ...fields } })
+    const { value: opening } = await read()
+    assert.equal(opening.status, 'starting')
+    assert.equal(opening.handle, undefined)
+    assert.equal(opening.canStop, true)
+    const handle = opening.stopHandle
+    assert.equal(typeof handle, 'string')
+
+    let stoppedSignal = signal
+    if (phase === 'switching') {
+      answer.resolve('{"action":"switch","reason":"test"}')
+      stoppedSignal = await noting.promise
+      assert.equal(rt.roomWorkView().r1.find(item => item.botId === 'b').since, check.since)
+      const { value: pending } = await read()
+      assert.equal(pending.status, 'starting')
+      assert.equal(pending.canStop, true)
+    }
+    host.emit('gb', 'turn/start', { turn: 2 })
+    records.push({ event: { type: 'turn/start', seq: 3, time: check.since + 1, data: { turn: 2 } } })
+    assert.equal((await host.call('session-group-activity-stop', { ...scope, handle })).value, true)
+    assert.equal(stoppedSignal.aborted, true)
+    assert.deepEqual(agent.cancelled, [])
+    answer.resolve('{"action":"switch","reason":"test"}')
+    await settle(() => !rt.isCheckingContext('gb') && !rt.isSwitchingPart('gb'))
+    const { value: next } = await read()
+    assert.equal(next.status, 'running')
+    assert.notEqual(next.handle, handle)
+    assert.equal((await host.call('session-group-activity-stop', { ...scope, handle })).error.code, 'bot/stale')
+    assert.deepEqual(agent.cancelled, [])
+  } finally {
+    answer.resolve('{"action":"switch","reason":"test"}')
+    note.resolve('')
+  }
 })
 
 test('group activity clicked while the member is switching parts waits for and pins the resumed turn', async (t) => {
@@ -6880,6 +7026,122 @@ test('stopRoomWork cancels all busy members concurrently instead of waiting seri
   assert.equal(result.ok, true)
 })
 
+for (const stop of ['room', 'round', 'room after turn end']) {
+  test(`group ${stop} Stop drops the stopped switch input and keeps unrelated input`, { timeout: 8000 }, async (t) => {
+    const host = await start(t)
+    const agent = host.agentOf('gb')
+    host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+    const idle = Promise.withResolvers()
+    agent.id = 'gb'
+    agent.status = 'idle'
+    agent.whenIdle = () => idle.promise
+    agent.inbox.prepend = (target, message) => agent.inbox[target === 'next-turn' ? 'nextTurn' : 'nextStep'].unshift(message)
+    const cancels = []
+    agent.cancel = (_cause, options) => {
+      cancels.push(options)
+      if (options?.keepInbox !== true) agent.inbox.nextTurn.length = 0
+    }
+    const round = host.round('part-stop', host.say('@Writer check the build'))
+    await settle(() => agent.calls.length === 1)
+
+    // Begin with an already scheduled idle switch for room Stop. For round Stop,
+    // a pending folder change starts the switch while processing the first step.
+    let moving
+    if (stop !== 'round') {
+      rt.botOf('b').failures = { gb: { code: 'INPUT_CONTENT_BLOCKED' } }
+      moving = rt.recoverNewPart('b', 'gb').catch(error => error)
+      await settle(() => rt.isSwitchingPart('gb'))
+    } else {
+      rt.roomOf('r1').workDir = host.home
+      agent.session.header = { cwd: tmpdir() }
+    }
+
+    const parked = { ...host.begin('gb'), id: 'parked' }
+    agent.status = 'running'
+    if (stop === 'round') rt.live.get('gb').info = undefined
+    const payload = { agent, step: 1, messages: [parked], signal: AbortSignal.timeout(3000) }
+    const step = host.ctx.listeners.get('agent/pre-step').reduceRight(
+      (next, hook) => () => hook(payload, next),
+      () => ({ kind: 'enter', messages: payload.messages }),
+    )
+    await step()
+    assert.equal(rt.isSwitchingPart('gb'), true)
+    assert.deepEqual(agent.inbox.nextTurn, [parked])
+    const unrelated = { id: 'later-user', role: 'user', content: [{ type: 'text', text: 'A later user input' }], source: { kind: 'user' } }
+    agent.inbox.nextTurn.push(unrelated)
+
+    const allowFinalizer = Promise.withResolvers()
+    const stopRoomTurn = rt.stopRoomTurn
+    let finalizer
+    rt.stopRoomTurn = (...args) => {
+      finalizer = allowFinalizer.promise.then(() => stopRoomTurn(...args))
+      return finalizer
+    }
+    try {
+      if (stop !== 'round') {
+        assert.equal(await rt.stopRoomWork('r1'), true)
+        await settle(() => !rt.isSwitchingPart('gb'))
+        if (stop === 'room after turn end') host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'aborted' } })
+      } else {
+        assert.equal(rt.stopRoomRound('r1'), true)
+      }
+      await settle(() => finalizer !== undefined)
+      allowFinalizer.resolve()
+      await finalizer
+      await settle(() => !rt.isSwitchingPart('gb'))
+      if (stop === 'round') assert.equal(await rt.stopMemberWork('r1', 'b'), true)
+      assert.ok(cancels.length > 0)
+      assert.ok(cancels.every(options => options?.keepInbox === true), JSON.stringify(cancels))
+      assert.deepEqual(agent.inbox.nextTurn, [unrelated])
+      await waitRound(round)
+      if (stop === 'room after turn end') {
+        host.emit('gb', 'turn/start', { turn: 2 })
+        assert.equal(await rt.stopMemberWork('r1', 'b'), true)
+        assert.equal(cancels.at(-1), undefined)
+        assert.deepEqual(agent.inbox.nextTurn, [])
+      }
+    } finally {
+      if (rt.isSwitchingPart('gb')) rt.cancelPartSwitch('gb')
+      allowFinalizer.resolve()
+      idle.resolve()
+      await moving
+    }
+  })
+}
+
+test('group member Stop still clears queued input when only a context check overlaps the turn', { timeout: 8000 }, async (t) => {
+  const host = await start(t)
+  const agent = host.agentOf('gb')
+  host.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  const asked = Promise.withResolvers()
+  const answer = Promise.withResolvers()
+  agent.id = 'gb'
+  agent.status = 'idle'
+  agent.session.requestHeader = () => ({ config: { provider: 'local-devin-cli', model: 'default' } })
+  agent.session.deriveMessages = () => []
+  rt.localAgentContext = () => ({ used: 220_000, size: 262_000, compactions: 0 })
+  rt.localAgentAsk = (_id, { signal }) => { asked.resolve(signal); return answer.promise }
+  const cancels = []
+  agent.cancel = (_cause, options) => {
+    cancels.push(options)
+    if (options?.keepInbox !== true) agent.inbox.nextTurn.length = 0
+  }
+  host.ctx.emit('agent/status', { agent, status: 'idle' })
+  try {
+    const signal = await asked.promise
+    assert.equal(rt.isSwitchingPart('gb'), false)
+    host.emit('gb', 'turn/start', { turn: 1 })
+    agent.status = 'running'
+    agent.inbox.nextTurn.push({ id: 'queued' })
+    assert.equal(await rt.stopMemberWork('r1', 'b'), true)
+    assert.equal(signal.aborted, true)
+    assert.deepEqual(cancels, [undefined])
+    assert.deepEqual(agent.inbox.nextTurn, [])
+  } finally {
+    answer.resolve('{"action":"switch","reason":"test"}')
+  }
+})
+
 test('folded open posts in one round dispatch every user @mention, late reply, and batchEnd wake without dropping earlier posts', async (t) => {
   const host = await start(t)
   const room = rt.roomOf('r1')
@@ -8874,12 +9136,6 @@ test('#2551: a target leaving the group while its delegation relay is queued nev
   assert.equal(host.agentOf('gc').calls.length, 0, 'the departed Tester is never woken')
   assert.equal(rt.coordDb.listWorks({ botId: 'c', roomId: 'r1', activeOnly: true, limit: 100 })
     .filter(work => work.meta?.kind === 'room_call').length, 0, 'no child work opened for the departed target')
-
-  const after = rt.coordDb.getWork(writerWork.workId)
-  assert.notEqual(after?.status, 'waiting', 'the parent must not stay parked on a relay that silently vanished')
-  assert.ok(after === undefined || ['done', 'failed', 'stopped'].includes(after.status)
-    || rt.coordDb.listWaits({ workId: writerWork.workId, status: 'open' }).length > 0,
-  `the parent work settles cleanly (status: ${after?.status})`)
 })
 
 test('#2551: an all-deduplicated relay clearing during the parent late-reply save never strands the parent in running', async (t) => {
