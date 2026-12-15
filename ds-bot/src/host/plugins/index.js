@@ -1213,13 +1213,16 @@ export function install(rt) {
   // then package-only DSH bundles.
   function securitySpecForTarget(targetId, { slot } = {}) {
     if (builtinPlugins.has(targetId)) return { activationKind: 'builtin' }
-    const nativeDesc = nativePlugins.get(targetId)
-      ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
     const entry = findKnownEntry(targetId)
+    const boundPkg = boundInstalledPackageOf(targetId, entry)
+    const rawNativeDesc = nativePlugins.get(targetId)
+      ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
+    const nativeDesc = rawNativeDesc && (!boundPkg || !rawNativeDesc.packageName || rawNativeDesc.packageName === boundPkg)
+      ? rawNativeDesc
+      : null
     if (nativeDesc) return { activationKind: 'provider', descriptor: nativeDesc, entry, ...(slot ? { slot } : {}) }
     if (entry?.kind === 'mcp') return { activationKind: 'mcp', entry, ...(slot ? { slot } : {}) }
     if (targetId.startsWith('dsh:') || entry?.kind === 'dsh') {
-      const boundPkg = boundInstalledPackageOf(targetId, entry)
       const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
       const bundle = boundPkg
         ? (cachedBundles.get(boundPkg) ?? null)
@@ -1919,8 +1922,12 @@ function oversizedConsentMessage(hashError) {
     }
 
     // 2. Native third-party plugin (`provider:<id>` or direct id)
-    const nativeDesc = nativePlugins.get(targetId)
+    const boundTargetPkg = boundInstalledPackageOf(targetId, entry)
+    const rawNativeDesc = nativePlugins.get(targetId)
       ?? (targetId.startsWith('provider:') ? nativePlugins.get(targetId.slice('provider:'.length)) : null)
+    const nativeDesc = rawNativeDesc && (!boundTargetPkg || !rawNativeDesc.packageName || rawNativeDesc.packageName === boundTargetPkg)
+      ? rawNativeDesc
+      : null
     if (nativeDesc) {
       const gate = await activationSecurityCheck(targetId, { activationKind: 'provider', descriptor: nativeDesc, entry, slot })
       if (gate?.blocked) {
@@ -2395,7 +2402,7 @@ function oversizedConsentMessage(hashError) {
       if (!spec || spec.activationKind === 'builtin') continue
       const specPkg = spec.activationKind === 'provider'
         ? (spec.descriptor?.packageName ?? null)
-        : (spec.bundle?.name ?? spec.entry?.install?.packageName ?? spec.entry?.packageName ?? null)
+        : (boundInstalledPackageOf(key, spec.entry) ?? spec.bundle?.name ?? spec.entry?.install?.packageName ?? spec.entry?.packageName ?? null)
       if (specPkg && specPkg !== pkgName) continue
       resolvedSpecs.push({ key, spec })
     }
@@ -3672,12 +3679,16 @@ function oversizedConsentMessage(hashError) {
       const previousMount = activeMounts.get(`slot:${cleanSlot}`)
       const catalogEntry = findKnownEntry(id)
       if (catalogEntry && !findCustomEntry(id)) savePluginSnapshot(store, catalogEntry)
-      const nativeDescriptor = nativePlugins.get(id)
+      const boundSlotPkg = boundInstalledPackageOf(id, catalogEntry)
+      const rawNativeDescriptor = nativePlugins.get(id)
         ?? (id.startsWith('provider:') ? nativePlugins.get(id.slice('provider:'.length)) : null)
+      const nativeDescriptor = rawNativeDescriptor && (!boundSlotPkg || !rawNativeDescriptor.packageName || rawNativeDescriptor.packageName === boundSlotPkg)
+        ? rawNativeDescriptor
+        : null
       let nextDshPkg = null
       let pmResult = null
       if ((id.startsWith('dsh:') || catalogEntry?.kind === 'dsh' || nativeDescriptor?.packageName) && pluginManager()) {
-        const boundPkg = boundInstalledPackageOf(id, catalogEntry)
+        const boundPkg = boundSlotPkg
         const bundle = boundPkg
           ? (cachedBundles.get(boundPkg) ?? null)
           : (catalogEntry

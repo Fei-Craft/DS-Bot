@@ -4832,11 +4832,12 @@ test('shared DSH host installing catalog alias binds snapshot/slot to alias and 
   assert.ok(!toggles.some(([name]) => name === 'external-primary-browser'))
 
   // If the bound alias is removed externally, even when the external primary registers a native
-  // browser provider, re-selecting the slot must NOT mount the external primary or mark it managed,
-  // and removing the DS Bot entry must NEVER touch or remove the external primary.
+  // browser provider (either under its own ID or the exact catalog entry ID) or is host-trusted,
+  // re-selecting/reconciling must NOT mount the external primary, mark it managed, or prune
+  // the bound alias's consent record, and removing the DS Bot entry must NEVER touch the external primary.
   let externalPrimaryMounted = false
   rt.plugins.registerNative(defineBotPlugin({
-    id: 'ext:external-primary-browser',
+    id: 'dsh:shared-browser-entry',
     name: 'External Primary Browser Provider',
     slot: 'browser',
     packageName: 'external-primary-browser',
@@ -4852,10 +4853,14 @@ test('shared DSH host installing catalog alias binds snapshot/slot to alias and 
     return { changed: true, application: 'applied', target: name }
   }
   bundles.delete('installed-alias-browser')
+  rt.state.plugins.consent['dsh:shared-browser-entry'] = { fingerprint: 'alias-consent-fp', grantedAt: '2026-12-10T00:00:00.000Z' }
+  bundles.get('external-primary-browser').official = true
+  await rt.save()
   toggles.length = 0
   await call('plugins-slot-set', { slot: 'browser', id: 'dsh:shared-browser-entry' })
-  assert.equal(externalPrimaryMounted, false, 'missing bound alias must never fall back to mounting external primary native provider')
+  assert.equal(externalPrimaryMounted, false, 'missing bound alias must never fall back to mounting external primary native provider even under matching ID')
   assert.equal(rt.state.plugins.managedBundles['external-primary-browser'], undefined, 're-selecting slot after bound alias disappeared must never claim external primary as managed')
+  assert.equal(rt.state.plugins.consent['dsh:shared-browser-entry']?.fingerprint, 'alias-consent-fp', 'reconciling host-trusted external primary must not prune bound alias consent')
   assert.equal(bundles.get('external-primary-browser')?.enabled, true)
 
   const removed = await call('plugins-remove', { id: 'dsh:shared-browser-entry' })
