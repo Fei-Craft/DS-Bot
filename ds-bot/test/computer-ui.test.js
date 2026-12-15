@@ -224,7 +224,7 @@ test('ComputerHandoffTail draws a card only for a live handoff, not a plain manu
   assert.ok(renderTail({ id: 'h2', by: 'user', fromBot: true, reason: 'login', callId: 'call-2', sessionId: 'w1' }))
 })
 
-test('the computer view passes the current hold key when taking over a handoff', () => {
+test('the computer view takeover stays independent of a handoff card key', () => {
   const bot = { id: 'w1', name: 'Writer' }
   const taken = []
   const tree = render('ComputerView', {
@@ -232,7 +232,7 @@ test('the computer view passes the current hold key when taking over a handoff',
     actions: {
       computerShot: async () => null,
       computerStop: async () => {},
-      computerTakeover: (id, key) => taken.push([id, key]),
+      computerTakeover: (...args) => taken.push(args),
       computerHandback: async () => {},
     },
     hooks: { useComputer: pick => pick({ bots: { w1: { state: 'waiting', steps: [] } }, holds: { w1: { callId: 'call-hold', by: 'bot', reason: 'login' } } }) },
@@ -246,7 +246,8 @@ test('the computer view passes the current hold key when taking over a handoff',
   const btn = findBtn(tree)
   assert.ok(btn, 'Take over button renders')
   btn.props.onClick()
-  assert.deepEqual(taken, [['w1', 'call-hold']])
+  // The independent panel action carries only botId; it never depends on the current card key.
+  assert.deepEqual(taken, [['w1']])
 })
 
 test('ComputerIslandPod lists entries inside the island panel with localized Stop and Stop all', () => {

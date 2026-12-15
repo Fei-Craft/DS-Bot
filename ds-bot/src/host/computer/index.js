@@ -178,6 +178,11 @@ export function install(rt) {
   const windowTokens = new Map()
   /** @type {Map<string, {by:string, reason:string, note:string, callId?:string, surface:'computer'}>} */
   const holds = new Map()
+  // API v1 phone cards answer without a key. A paired device is associated only with
+  // the hold key it was last sent in state; a direct keyless caller is blocked on a
+  // card that replaced another live card. Neither path may answer a user takeover.
+  const deviceSeenHolds = new Map()
+  const legacyReplacedKey = new Map()
   /** @type {Map<string, {botId:string, sessionId:string, appKey?:string, abort:AbortController}>} callId -> in-flight call */
   const inFlight = new Map()
   /** @type {Set<{botId:string, sessionId:string, callId?:string, appKey?:string, abort:AbortController, waitingAsk?:boolean, activeAppKey?:string, activeForeground?:boolean}>} calls awaiting pre-execute consent, driver setup, or downstream pre-execute hooks */
@@ -2505,13 +2510,26 @@ export function install(rt) {
   }
   const holdKeyOf = hold => hold.callId ?? hold.id
   // A card answers only the hold it was drawn for: a click that raced a newer
-  // handoff, or a second click on the same card, changes nothing. A request without
-  // a key never answers a card.
+  // handoff, or a second click on the same card, changes nothing.
   const holdMatches = (hold, key) => hold !== undefined && typeof key === 'string' && key !== '' && key === holdKeyOf(hold)
-  const answerHold = async (botId, outcome, key) => {
+  // API v1 mobile clients omit callId on done/skip. Accept that only for a live
+  // bot-waiting card, bound to the hold key that device was last shown in state;
+  // when no state snapshot exists, only a card that did not replace a live card.
+  // Takeover and user-controlled holds are never answered without the card key.
+  const legacyAnswerMatches = (botId, hold, ctl, deviceId) => {
+    if (hold === undefined || !isComputerHandoff(hold) || hold.by !== 'bot' || ctl.state === 'user') return false
+    const seen = deviceId === undefined ? undefined : deviceSeenHolds.get(deviceId)
+    if (seen !== undefined) return seen.get(botId) === holdKeyOf(hold)
+    return legacyReplacedKey.get(botId) !== holdKeyOf(hold)
+  }
+  const answerHold = async (botId, outcome, key, { legacy = false, deviceId } = {}) => {
     const hold = holds.get(botId)
-    if (!holdMatches(hold, key) || !isComputerHandoff(hold)) return false
     const ctl = controlOf(botId)
+    if (legacy) {
+      if (outcome === 'takeover' || !legacyAnswerMatches(botId, hold, ctl, deviceId)) return false
+    } else if (!holdMatches(hold, key) || !isComputerHandoff(hold)) {
+      return false
+    }
     const prevState = ctl.state
     const prevWaiting = ctl.waitingFor
     holds.delete(botId)
@@ -2632,8 +2650,10 @@ export function install(rt) {
         return `Job ${jobId} is not running in this chat, so nothing was handed over. Run the command that needs the user in the foreground of this chat, without nohup, & or open, and pass its background job.`
       }
       const callId = rt.chatOwners.get(sessionId) === bot.id && typeof exec.callId === 'string' ? exec.callId : undefined
+      const holdId = randomUUID()
+      const replacedCard = isComputerHandoff(holds.get(bot.id))
       holds.set(bot.id, {
-        id: randomUUID(),
+        id: holdId,
         by: 'bot', fromBot: true, surface: 'computer',
         reason: HANDOFF_REASONS.includes(args.reason) ? args.reason : 'other',
         note: String(args.note ?? '').slice(0, 500),
@@ -2642,6 +2662,8 @@ export function install(rt) {
         ...(jobId !== undefined ? { jobId } : {}),
         at: Date.now(),
       })
+      if (replacedCard) legacyReplacedKey.set(bot.id, callId ?? holdId)
+      else legacyReplacedKey.delete(bot.id)
       const ctl = controlOf(bot.id)
       ctl.state = 'waiting'
       ctl.waitingFor = 'handoff'
@@ -3031,7 +3053,7 @@ export function install(rt) {
     await stopBotWork(botId)
     return true
   }
-  async function computerEndpoint(endpoint, body, signal) {
+  async function computerEndpoint(endpoint, body, signal, meta = undefined) {
     switch (endpoint) {
       case 'set-enabled':
         return setEnabled(body.enabled === true)
@@ -3106,17 +3128,10 @@ export function install(rt) {
         }
         return stopBot(String(body.botId ?? ''))
       }
-      case 'takeover': {
+      case 'takeover':
         await rt.load()
-        const botId = String(body.botId ?? '')
-        if (!rt.botOf(botId)) throw new Error('Unknown Bot')
-        const hold = holds.get(botId)
-        if (isComputerHandoff(hold)) {
-          const key = typeof body.callId === 'string' && body.callId !== '' ? body.callId : undefined
-          if (!holdMatches(hold, key)) return false
-        }
-        return takeOver(botId)
-      }
+        if (!rt.botOf(String(body.botId ?? ''))) throw new Error('Unknown Bot')
+        return takeOver(String(body.botId ?? ''))
       case 'handback':
         await rt.load()
         if (!rt.botOf(String(body.botId ?? ''))) throw new Error('Unknown Bot')
@@ -3150,12 +3165,15 @@ export function install(rt) {
         const outcome = ['done', 'skip', 'takeover'].includes(body.outcome) ? body.outcome : 'done'
         const botId = String(body.botId ?? '')
         const key = typeof body.callId === 'string' && body.callId !== '' ? body.callId : undefined
+        // Only an omitted callId is the API v1 legacy shape; an empty or wrong key is not.
+        const legacy = body.callId === undefined && outcome !== 'takeover'
+        const deviceId = typeof meta?.deviceId === 'string' && meta.deviceId !== '' ? meta.deviceId : undefined
         if (outcome === 'takeover') {
           if (!rt.botOf(botId)) throw new Error('Unknown Bot')
-          if (!holdMatches(holds.get(botId), key)) return false
+          if (!holdMatches(holds.get(botId), key) || !isComputerHandoff(holds.get(botId))) return false
           return takeOver(botId)
         }
-        return answerHold(botId, outcome, key)
+        return answerHold(botId, outcome, key, { legacy, deviceId })
       }
       default:
         throw Object.assign(new Error(`Unknown endpoint ${endpoint}`), { code: 'bot/not-found' })
@@ -3189,6 +3207,17 @@ export function install(rt) {
     holds: Object.fromEntries(holds),
   })
   rt.computerEndpoint = computerEndpoint
+  // Called for a paired device's state answer carrying computerLive.holds: it binds
+  // a future keyless API v1 answer from that device to the hold it was actually shown.
+  rt.computerObserveState = (deviceId, holdsSnapshot) => {
+    if (typeof deviceId !== 'string' || deviceId === '' || holdsSnapshot === null || typeof holdsSnapshot !== 'object') return
+    const seen = new Map()
+    for (const [botId, hold] of Object.entries(holdsSnapshot)) {
+      if (isComputerHandoff(hold)) seen.set(botId, holdKeyOf(hold))
+    }
+    if (!deviceSeenHolds.has(deviceId) && deviceSeenHolds.size >= 128) deviceSeenHolds.delete(deviceSeenHolds.keys().next().value)
+    deviceSeenHolds.set(deviceId, seen)
+  }
   // A member whose turn waits on the app-access card shows 'waiting for approval'
   // in its group, the same as a DSH approval does; cancelling that Session denies
   // its pending asks so removed members or retired group Sessions never leave stale cards.

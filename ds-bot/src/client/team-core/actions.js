@@ -520,7 +520,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     computerSystemStatus: () => call('computer-system-status', {}),
     computerPermission: permission => call('computer-permission', { permission }),
     computerStop: (botId, all = false) => after(call('computer-stop', all ? { all: true } : { botId })),
-    computerTakeover: (botId, callId) => after(call('computer-takeover', { botId, ...(callId !== undefined ? { callId } : {}) })),
+    computerTakeover: botId => after(call('computer-takeover', { botId })),
     computerHandback: botId => after(call('computer-handback', { botId })),
     computerAllowForeground: botId => call('computer-allow-foreground', { botId }),
     computerAppAnswer: (id, answer) => after(call('computer-app-answer', { id, answer })),

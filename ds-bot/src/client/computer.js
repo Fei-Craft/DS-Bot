@@ -128,8 +128,6 @@ export function ComputerView({ bot, actions, hooks }) {
     return () => { current = false }
   }, [entry.lastShot?.attachmentId])
   const controlLabel = { idle: 'Idle', bot: 'Operating', user: 'You have the computer', waiting: 'Waiting for you' }[entry.state] ?? 'Idle'
-  const held = live.holds?.[bot.id]
-  const holdKey = held?.callId ?? held?.id
   return h('div', { className: 'bt-cview' },
     h('div', { className: 'bt-cview-head' },
       h('span', { className: 'bt-cview-state', 'data-state': entry.state }, t(controlLabel)),
@@ -141,7 +139,7 @@ export function ComputerView({ bot, actions, hooks }) {
     h('div', { className: 'bt-cview-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void actions.computerStop(bot.id) }, t('Stop')),
       entry.state !== 'user'
-        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void actions.computerTakeover(bot.id, holdKey) }, t('Take over the computer'))
+        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void actions.computerTakeover(bot.id) }, t('Take over the computer'))
         : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void actions.computerHandback(bot.id) }, t('Hand back'))),
     entry.steps.length > 0 ? h('div', { className: 'bt-cview-steps' },
       h('div', { className: 'bt-section-title' }, t('Recent steps')),

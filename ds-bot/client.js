@@ -39864,7 +39864,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     computerSystemStatus: () => call2("computer-system-status", {}),
     computerPermission: (permission) => call2("computer-permission", { permission }),
     computerStop: (botId, all = false) => after(call2("computer-stop", all ? { all: true } : { botId })),
-    computerTakeover: (botId, callId) => after(call2("computer-takeover", { botId, ...callId !== void 0 ? { callId } : {} })),
+    computerTakeover: (botId) => after(call2("computer-takeover", { botId })),
     computerHandback: (botId) => after(call2("computer-handback", { botId })),
     computerAllowForeground: (botId) => call2("computer-allow-foreground", { botId }),
     computerAppAnswer: (id, answer) => after(call2("computer-app-answer", { id, answer })),
@@ -51894,8 +51894,6 @@ function ComputerView({ bot, actions, hooks }) {
     };
   }, [entry.lastShot?.attachmentId]);
   const controlLabel = { idle: "Idle", bot: "Operating", user: "You have the computer", waiting: "Waiting for you" }[entry.state] ?? "Idle";
-  const held = live2.holds?.[bot.id];
-  const holdKey = held?.callId ?? held?.id;
   return (0, import_react24.createElement)(
     "div",
     { className: "bt-cview" },
@@ -51911,7 +51909,7 @@ function ComputerView({ bot, actions, hooks }) {
       "div",
       { className: "bt-cview-actions" },
       (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerStop(bot.id) }, t("Stop")),
-      entry.state !== "user" ? (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerTakeover(bot.id, holdKey) }, t("Take over the computer")) : (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerHandback(bot.id) }, t("Hand back"))
+      entry.state !== "user" ? (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerTakeover(bot.id) }, t("Take over the computer")) : (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerHandback(bot.id) }, t("Hand back"))
     ),
     entry.steps.length > 0 ? (0, import_react24.createElement)(
       "div",

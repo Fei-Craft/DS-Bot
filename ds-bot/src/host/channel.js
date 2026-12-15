@@ -1098,11 +1098,19 @@ export function install(rt) {
                 : {}),
             }
             : answer.value
+          // A paired device's last seen handoff state bounds its keyless API v1 answers.
+          const noteDeviceHolds = () => {
+            if (typeof meta?.deviceId === 'string' && meta.deviceId !== '' && liveValue.computerLive?.holds !== undefined) {
+              rt.computerObserveState?.(meta.deviceId, liveValue.computerLive.holds)
+            }
+          }
           if (body.since === state.revision && (body.models === undefined || body.models === modelsKey())) {
             if (body.live === answer.key) return ok({ revision: state.revision, unchanged: true, liveKey: answer.key })
+            noteDeviceHolds()
             return ok({ revision: state.revision, unchanged: true, liveKey: answer.key, ...liveValue })
           }
           // A phone asks for photos by reference and fetches each once (`avatar`).
+          noteDeviceHolds()
           const out = { ...view(), liveKey: answer.key, ...liveValue }
           return ok(body.avatars === 'ref' ? rt.slimAvatars(out) : out)
         }
@@ -2174,7 +2182,7 @@ export function install(rt) {
               return fail('Full access is available on the computer', 'bot/refused')
             }
             await rt.load()
-            return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
+            return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal, { deviceId: meta?.deviceId }))
           }
           if (endpoint.startsWith('plugins-')) {
             if (remote && endpoint === 'plugins-surface') return fail('Plugin surface is controlled by the local window', 'bot/refused')

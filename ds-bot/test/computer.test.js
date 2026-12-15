@@ -1102,7 +1102,7 @@ test('a group computer_handoff docks by its hold id and the answer reaches the B
   assert.equal(typeof hold.id, 'string')
   assert.equal(hold.callId, undefined)
   // the group card answer is bound to its hold id and never falls back to the private chat
-  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: '' }), false)
   assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: 'another-card' }), false)
   await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: hold.id })
   const reply = JSON.parse(followups.at(-1).content[0].text)
@@ -1344,26 +1344,179 @@ test('a failed job-bound answer never restores a card for a job that settled dur
   assert.equal(followups.length, 0)
 })
 
-test('card answers and card takeovers need the current card key; manual takeover without a card still works', async (t) => {
+test('independent panel takeover always works without a key or with a stale key, while card takeover stays bound', async (t) => {
   const { rt, followups, call } = await handoffBench(t)
-  await call({ reason: 'login' }, 'call-key')
-  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }), false)
-  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: '' }), false)
-  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover' }), false)
-  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1' }), false)
-  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1', callId: 'wrong' }), false)
-  assert.equal(rt.computerLive().holds.w1.callId, 'call-key')
+  await call({ reason: 'login' }, 'call-panel')
+  // A1: the independent panel takeover {botId} works while a card is live.
+  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1' }), true)
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  assert.equal(rt.computerLive().holds.w1.by, 'user')
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-panel')
+  await rt.computerEndpoint('handback', { botId: 'w1' })
+
+  // A2: the panel key went stale after the card was replaced; takeover still works.
+  await call({ reason: 'login' }, 'call-new')
+  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1', callId: 'call-panel' }), true)
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-new')
+  await rt.computerEndpoint('handback', { botId: 'w1' })
+
+  // The card's own takeover answer remains strictly bound to the current card key.
+  await call({ reason: 'login' }, 'call-card')
+  for (const body of [
+    { botId: 'w1', outcome: 'takeover' },
+    { botId: 'w1', outcome: 'takeover', callId: '' },
+    { botId: 'w1', outcome: 'takeover', callId: 'call-panel' },
+  ]) {
+    assert.equal(await rt.computerEndpoint('hold-answer', body), false)
+  }
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-card')
   assert.equal(rt.computerLive().holds.w1.by, 'bot')
   assert.equal(rt.computerLive().bots.w1.state, 'waiting')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover', callId: 'call-card' }), true)
+  assert.equal(rt.computerLive().holds.w1.by, 'user')
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-card')
+  assert.equal(followups.length, 2)
+})
+
+test('API v1 keyless done and skip work once for a live bot card, but never for a replaced card', async (t) => {
+  const { rt, followups, call } = await handoffBench(t)
+  await call({ reason: 'login' }, 'call-legacy')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }), true)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(rt.computerLive().bots.w1.state, 'idle')
+  assert.equal(followups.length, 1)
+  assert.equal(JSON.parse(followups[0].content[0].text).callId, 'call-legacy')
+  assert.equal(JSON.parse(followups[0].content[0].text).outcome, 'done')
+  // A duplicate keyless answer is refused and sends nothing.
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }), false)
+  assert.equal(followups.length, 1)
+
+  await call({ reason: 'login' }, 'call-legacy-skip')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' }), true)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(JSON.parse(followups.at(-1).content[0].text).callId, 'call-legacy-skip')
+  assert.equal(JSON.parse(followups.at(-1).content[0].text).outcome, 'skipped')
+  assert.equal(followups.length, 2)
+
+  // An empty callId is not the API v1 shape and never answers a card.
+  await call({ reason: 'login' }, 'call-empty-key')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: '' }), false)
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-empty-key')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'wrong' }), false)
+  assert.equal(followups.length, 2)
+
+  // A direct replacement card cannot be answered without a key; its own key works.
+  await call({ reason: 'login' }, 'call-replacement')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' }), false)
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-replacement')
+  assert.equal(followups.length, 2)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-empty-key' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-replacement' }), true)
+  assert.equal(followups.length, 3)
+})
+
+test('a paired API v1 device keyless answer binds to the hold it last saw in state, rejecting stale replacements', async (t) => {
+  const { ctx, home, rt } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const services = { loader: { import: async name => ({ name }) }, agents: { list: () => [] } }
+  ctx.get = name => services[name]
+  withProvider(ctx, services)
+  await rt.load()
+  await rt.computerEndpoint('set-enabled', { enabled: true })
+  await rt.computerEndpoint('provider-retry', {})
+  await rt.computerEndpoint('set-level', { botId: 'w1', level: 'foreground' })
+  await ctx.emitAsync('agent/created', { agent: ctx.scopeAgent('w1') })
+  const followups = []
+  ctx.sessions = { flush: async () => {} }
+  rt.resolveAgent = async () => ({ followup: message => followups.push(message), session: { id: 'w1' } })
+  rt.chatOf = () => 'w1'
+  const yields = []
+  const call = (args, callId) => ctx.registeredTools.get('computer_handoff').execute(args, { agent: { id: 'w1' }, callId, yieldTurn: reason => yields.push(reason) })
+  const phone = { deviceId: 'phone-legacy-1' }
+  const observe = deviceId => rt.computerObserveState(deviceId, rt.computerLive().holds)
+
+  await call({ reason: 'login' }, 'call-a')
+  observe('phone-legacy-1')
+  // The card is replaced directly; the device still last saw call-a.
+  await call({ reason: 'login' }, 'call-b')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }, undefined, phone), false)
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-b')
+  assert.equal(rt.computerLive().bots.w1.state, 'waiting')
   assert.equal(followups.length, 0)
-  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1', callId: 'call-key' }), true)
-  assert.equal(rt.computerLive().holds.w1.by, 'user')
-  await rt.computerEndpoint('handback', { botId: 'w1' })
-  // no card hold exists now, so the panel/API takeover does not need a card key
-  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1' }), true)
-  assert.equal(rt.computerLive().holds.w1.by, 'user')
-  assert.equal(rt.computerLive().holds.w1.reason, 'takeover')
+  // A device that never saw any card cannot answer keylessly either.
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' }, undefined, { deviceId: 'phone-legacy-2' }), false)
+
+  // After the phone refreshes state and sees call-b, keyless skip answers that card once.
+  observe('phone-legacy-1')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' }, undefined, phone), true)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(followups.length, 1)
+  assert.equal(JSON.parse(followups[0].content[0].text).callId, 'call-b')
+  assert.equal(JSON.parse(followups[0].content[0].text).outcome, 'skipped')
+  // Duplicate of the same old answer is refused.
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' }, undefined, phone), false)
+  assert.equal(followups.length, 1)
+
+  // A newer card that the phone has not seen yet is also refused.
+  await call({ reason: 'login' }, 'call-c')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }, undefined, phone), false)
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-c')
+  assert.equal(followups.length, 1)
+  observe('phone-legacy-1')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }, undefined, phone), true)
+  assert.equal(followups.length, 2)
+})
+
+test('channel state carries a paired device seen hold into keyless legacy answers', async (t) => {
+  const { rt, followups, call } = await handoffBench(t)
+  assert.equal(typeof rt.channelCall, 'function')
+  const meta = { deviceId: 'phone-channel', remote: true }
+  const initial = await rt.channelCall('state', { since: -1, avatars: 'ref' }, undefined, meta)
+  assert.equal(initial.ok, true)
+  await call({ reason: 'login' }, 'call-chan')
+  const refreshed = await rt.channelCall('state', { since: rt.state.revision, avatars: 'ref' }, undefined, meta)
+  assert.equal(refreshed.ok, true)
+  assert.equal(refreshed.value.computerLive?.holds?.w1?.callId, 'call-chan')
+  const answered = await rt.channelCall('computer-hold-answer', { botId: 'w1', outcome: 'done' }, undefined, meta)
+  assert.equal(answered.ok, true)
+  assert.equal(answered.value, true)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(followups.length, 1)
+  assert.equal(JSON.parse(followups[0].content[0].text).callId, 'call-chan')
+})
+
+test('legacy keyless answers never answer or hand back a user-controlled computer', async (t) => {
+  const { rt, followups, call } = await handoffBench(t)
+  // Plain manual takeover (no card): keyless done/skip do nothing.
+  await rt.computerEndpoint('takeover', { botId: 'w1' })
   assert.equal(rt.computerLive().bots.w1.state, 'user')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' }), false)
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  assert.equal(rt.computerLive().holds.w1.by, 'user')
+  assert.equal(followups.length, 0)
+  await rt.computerEndpoint('handback', { botId: 'w1' })
+  assert.equal(followups.length, 1)
+
+  // Card takeover keeps the card key; an old keyless phone answer must not return control.
+  await call({ reason: 'login' }, 'call-take')
+  rt.computerObserveState('phone-legacy-1', rt.computerLive().holds)
+  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover', callId: 'call-take' })
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  assert.equal(rt.computerLive().holds.w1.by, 'user')
+  const before = JSON.stringify(rt.computerLive().holds.w1)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' }, undefined, { deviceId: 'phone-legacy-1' }), false)
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  assert.equal(JSON.stringify(rt.computerLive().holds.w1), before)
+  assert.equal(followups.length, 1)
+
+  // The new client, which echoes the current card key, can explicitly answer and hand back.
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-take' }), true)
+  assert.equal(rt.computerLive().bots.w1.state, 'idle')
+  assert.equal(followups.length, 2)
 })
 
 test('cua-driver resolves a window_id or an element token to the app, and refuses what it cannot', async (t) => {
