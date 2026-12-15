@@ -907,6 +907,9 @@ test('working rooms keep a static badge in both sidebar widths, including the ac
     const row = options => walk(renderSidebar({ bots: [bot], rooms: [room], wide, ...options }), node => node.props?.['data-room-id'] === room.id)[0]
     const badges = node => walk(node, child => classes(child).includes('bt-badge-working'))
     assert.equal(badges(row({})).length, 0)
+    const noWorker = row({ work: { ...work, rooms: { r1: [{ tool: 'bash' }], r2: work.rooms.r1 } } })
+    assert.doesNotMatch(noWorker.props['aria-label'], /Working/)
+    assert.equal(badges(noWorker).length, 0)
     const active = row({ work, activeSession: room.sessionId })
     assert.equal(active.props['aria-current'], 'page')
     assert.match(active.props['aria-label'], /Working/)

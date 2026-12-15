@@ -251,7 +251,8 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   const workingLine = first ? workLine(first.name, members[0], members.length - 1) : null
   if (room.hidden && !active) return null
   const pinned = room.pinned === true
-  const label = [room.name, pinned ? t('Pinned') : '', members.length > 0 ? t('Working') : '', waitLine ?? ''].filter(Boolean).join(', ')
+  const working = members.length > 0
+  const label = [room.name, pinned ? t('Pinned') : '', working ? t('Working') : '', waitLine ?? ''].filter(Boolean).join(', ')
   const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
   const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
@@ -269,7 +270,7 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
   },
   h('span', { className: 'bt-mark' },
     h(RoomAvatar, { room, roster, size: wide ? 36 : 44 }),
-    members.length > 0 && !approval ? h('span', { className: 'bt-badge bt-badge-working', 'aria-hidden': true }) : null),
+    working && !approval ? h('span', { className: 'bt-badge bt-badge-working', 'aria-hidden': true }) : null),
   pinned && !wide ? h(PinMark) : null,
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, room.name), pinned ? h(PinMark) : null),

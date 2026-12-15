@@ -81212,7 +81212,8 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
   const workingLine = first ? workLine(first.name, members[0], members.length - 1) : null;
   if (room2.hidden && !active) return null;
   const pinned = room2.pinned === true;
-  const label = [room2.name, pinned ? t("Pinned") : "", members.length > 0 ? t("Working") : "", waitLine ?? ""].filter(Boolean).join(", ");
+  const working = members.length > 0;
+  const label = [room2.name, pinned ? t("Pinned") : "", working ? t("Working") : "", waitLine ?? ""].filter(Boolean).join(", ");
   const draggable = wide && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart);
   const canDropPin = wide && pinned && Boolean(onDragOverRow && onDropRow);
   return (0, import_react67.createElement)(
@@ -81242,7 +81243,7 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
       "span",
       { className: "bt-mark" },
       (0, import_react67.createElement)(RoomAvatar, { room: room2, roster, size: wide ? 36 : 44 }),
-      members.length > 0 && !approval ? (0, import_react67.createElement)("span", { className: "bt-badge bt-badge-working", "aria-hidden": true }) : null
+      working && !approval ? (0, import_react67.createElement)("span", { className: "bt-badge bt-badge-working", "aria-hidden": true }) : null
     ),
     pinned && !wide ? (0, import_react67.createElement)(PinMark) : null,
     wide ? (0, import_react67.createElement)(
