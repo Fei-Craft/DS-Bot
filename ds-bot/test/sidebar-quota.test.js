@@ -3,22 +3,22 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 import {
-  absorbSidebarQuotaChanged,
-  absorbSidebarQuotaSnapshot,
-  absorbSidebarQuotaWarm,
   getSidebarQuotaState,
+  isSidebarQuotaBlocked,
   isSidebarQuotaRoute,
   resetSidebarQuotaStore,
-  startSidebarQuotaSync,
   subscribeSidebarQuota,
   sidebarQuotaCheckpoint,
 } from '../src/client/quota-store.js'
+import { absorbSidebarQuotaChanged, absorbSidebarQuotaSnapshot, absorbSidebarQuotaWarm, reconcileSidebarQuotas, resetSidebarQuotaSync, startSidebarQuotaSync, warmSidebarQuotas } from '../src/client/quota-sync.js'
 import {
-  sidebarQuotaAriaLabel,
-  sidebarQuotaCanOpen,
   sidebarQuotaSlotModel,
   tightestSidebarQuotaWindow,
 } from '../src/client/sidebar-quota.js'
+import { sidebarQuotaPopoverPlace } from '../src/client/sidebar-quota-popover.js'
+
+const sidebarQuotaAriaLabel = state => { const model = sidebarQuotaSlotModel(state); return model === null ? null : model.aria ?? 'Quota unavailable' }
+const sidebarQuotaCanOpen = view => view?.status === 'error' || view?.status === 'ok' && (view.groups ?? []).some(group => (group?.windows?.length ?? 0) > 0)
 
 const okView = (remainingFraction, window = '5h', extra = {}) => ({
   status: 'ok',
@@ -64,7 +64,9 @@ test('sidebarQuotaSlotModel maps tones and keeps 0% distinct from unknown (—)'
   // stale keeps the old value and its tone.
   assert.equal(sidebarQuotaSlotModel({ view: okView(0.05, '5h', { stale: true, staleError: 'timeout' }), meta: null }).tone, 'warn')
   assert.equal(sidebarQuotaAriaLabel({ view: okView(0.5), meta: null }), '5h 50%')
-  assert.equal(sidebarQuotaAriaLabel({ view: null, meta: null }), 'Quota unavailable')
+  assert.equal(sidebarQuotaAriaLabel({ view: null, meta: null }), null)
+  // An unresolved state is not a failure: no text, no slot — never "—".
+  assert.equal(sidebarQuotaSlotModel({ view: null, meta: null }), null)
 })
 
 test('the three no-quota shapes hide the slot and the detail popover', () => {
@@ -83,7 +85,7 @@ test('the three no-quota shapes hide the slot and the detail popover', () => {
 })
 
 test('sidebar quota store absorbs snapshots, warm answers and monotonic events per route', () => {
-  resetSidebarQuotaStore()
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
   let calls = 0
   const off = subscribeSidebarQuota('local-codex-cli', () => { calls += 1 })
   absorbSidebarQuotaSnapshot({
@@ -118,8 +120,8 @@ test('sidebar quota store absorbs snapshots, warm answers and monotonic events p
   assert.equal(sidebarQuotaCheckpoint() > 0, true)
 })
 
-test('sidebar quota sync reads cachedOnly first, then sidebarWarm only for warmable missing routes', async () => {
-  resetSidebarQuotaStore()
+test('sidebar quota sync reads cachedOnly first and defers the first sidebarWarm until the interface is stable', async () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
   const calls = []
   const savedFetch = globalThis.fetch
   globalThis.fetch = async (_url, init) => {
@@ -134,28 +136,65 @@ test('sidebar quota sync reads cachedOnly first, then sidebarWarm only for warma
     throw new Error(`unexpected endpoint ${request.endpoint}`)
   }
   try {
-    const stop = startSidebarQuotaSync(['local-codex-cli'], { reconcileMs: 60_000, warmMs: 300_000 })
-    await new Promise(resolve => setTimeout(resolve, 30))
-    stop()
+    const stop = startSidebarQuotaSync(['local-codex-cli'], { reconcileMs: 60_000, warmMs: 300_000, warmDelayMs: 100 })
+    await new Promise(resolve => setTimeout(resolve, 20))
     assert.equal(calls[0].payload.cachedOnly, true)
     assert.deepEqual(calls[0].payload.routes, ['local-codex-cli'])
-    assert.equal(calls.some(request => request.payload.sidebarWarm === true), true)
+    assert.equal(calls.some(request => request.payload.sidebarWarm === true), false, 'first warm does not start on snapshot arrival')
+    await new Promise(resolve => setTimeout(resolve, 120))
+    assert.equal(calls.some(request => request.payload.sidebarWarm === true), true, 'first warm starts after the stable timer')
     assert.equal(getSidebarQuotaState('local-codex-cli').view.groups[0].windows[0].remainingFraction, 0.66)
+    stop()
   } finally {
     globalThis.fetch = savedFetch
   }
 })
 
+test('a refused quota endpoint (remote/Web client) latches the sidebar quota off for the window', async () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const calls = []
+  const savedFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    calls.push(JSON.parse(init.body))
+    return { ok: true, json: async () => ({ ok: false, error: { code: 'bot/refused', message: 'Computer-only endpoint' } }) }
+  }
+  try {
+    await assert.rejects(reconcileSidebarQuotas(['local-codex-cli']), error => error.code === 'bot/refused')
+    assert.equal(isSidebarQuotaBlocked(), true)
+    const before = calls.length
+    await reconcileSidebarQuotas(['local-codex-cli'])
+    await warmSidebarQuotas(['local-codex-cli'])
+    assert.equal(calls.length, before, 'blocked clients stop requesting the quota endpoints')
+  } finally {
+    globalThis.fetch = savedFetch
+    resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  }
+})
+
+test('the popover prefers the space right of the sidebar and only falls back to overlapping placement', () => {
+  const rect = { left: 20, right: 260, top: 100, bottom: 154, width: 240, height: 54 }
+  const right = sidebarQuotaPopoverPlace(rect)
+  assert.equal(right.side, 'right')
+  assert.equal(right.style.left, 268)
+  assert.equal(right.style.top, 100)
+  const tight = sidebarQuotaPopoverPlace({ ...rect, right: 1240 })
+  assert.notEqual(tight.side, 'right')
+})
+
 test('SidebarQuotaSlot renders the fixed slot from the route store and hides on no capability', async () => {
   const code = await loadClientBundle(`
-    export { SidebarQuotaSlot, sidebarQuotaAriaLabel } from './src/client/sidebar-quota.js'
-    export { absorbSidebarQuotaSnapshot, resetSidebarQuotaStore } from './src/client/quota-store.js'
+    export { SidebarQuotaSlot } from './src/client/sidebar-quota.js'
+    export { resetSidebarQuotaStore } from './src/client/quota-store.js'\n    export { absorbSidebarQuotaSnapshot } from './src/client/quota-sync.js'
   `)
   const harness = makeStatefulReact()
   const module = { exports: {} }
   runInNewContext(code, { module, exports: module.exports, require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}) })
   const api = module.exports
-  api.resetSidebarQuotaStore()
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  // Unresolved state draws no row slot and no text; the tile keeps an empty slot.
+  assert.equal(harness.render(harness.React.createElement(api.SidebarQuotaSlot, { route: 'local-codex-cli' })), null)
+  const emptyTile = harness.render(harness.React.createElement(api.SidebarQuotaSlot, { route: 'local-codex-cli', variant: 'tile' }))
+  assert.ok(JSON.stringify(emptyTile).includes('bt-sq-empty'))
   api.absorbSidebarQuotaSnapshot({ quotas: { 'local-codex-cli': okView(0), 'local-antigravity@default': null }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } })
   const tree = harness.render(harness.React.createElement(api.SidebarQuotaSlot, { route: 'local-codex-cli' }))
   const slot = JSON.stringify(tree)
@@ -172,7 +211,7 @@ test('SidebarQuotaSlot renders the fixed slot from the route store and hides on 
 test('wide BotRow puts the fixed 52px slot after the body; tile adds the 64px slot; rail adds nothing', async () => {
   const code = await loadClientBundle(`
     export { TeamSidebar } from './src/client/sidebar.js'
-    export { absorbSidebarQuotaSnapshot, resetSidebarQuotaStore } from './src/client/quota-store.js'
+    export { resetSidebarQuotaStore } from './src/client/quota-store.js'\n    export { absorbSidebarQuotaSnapshot } from './src/client/quota-sync.js'
   `)
   const react = {
     createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
@@ -201,7 +240,7 @@ test('wide BotRow puts the fixed 52px slot after the body; tile adds the 64px sl
     useSessionStatus: pick => pick(new Map()), useSessionRetainInfo: () => null,
     useActivity: pick => pick({}), useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
   })
-  api.resetSidebarQuotaStore()
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
   api.absorbSidebarQuotaSnapshot({ quotas: { 'local-codex-cli': okView(0.5) }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } })
   const wideTree = api.TeamSidebar(props(null))
   const [wideRow] = walk(wideTree, node => node.type?.name === 'BotRow')
@@ -221,6 +260,9 @@ test('wide BotRow puts the fixed 52px slot after the body; tile adds the 64px sl
   assert.equal(mainSlots.length, 1)
   assert.equal(mainSlots[0].props.variant, 'tile')
   assert.ok(JSON.stringify(mainSlots[0].type(mainSlots[0].props)).includes('bt-sq-tile'))
+  const tileButton = walk(mainOut, node => node.props?.className === 'bt-tile')[0]
+  assert.equal(tileButton.props.title, undefined, 'the tile title moves to the popover head when the popover is available')
+  assert.ok(String(tileButton.props['aria-label']).includes('5h 50%'))
   const railTree = api.TeamSidebar({ ...props(null), useSidebarPref: pick => pick('rail') })
   const [railRow] = walk(railTree, node => node.type?.name === 'BotRow')
   const railOut = railRow.type(railRow.props)
@@ -231,7 +273,7 @@ test('wide BotRow puts the fixed 52px slot after the body; tile adds the 64px sl
 test('the sidebar quota hover opens the shared QuotaStrip popover without a refresh control', async () => {
   const code = await loadClientBundle(`
     export { useSidebarQuotaHover } from './src/client/sidebar-quota.js'
-    export { absorbSidebarQuotaSnapshot, resetSidebarQuotaStore } from './src/client/quota-store.js'
+    export { resetSidebarQuotaStore } from './src/client/quota-store.js'\n    export { absorbSidebarQuotaSnapshot } from './src/client/quota-sync.js'
   `)
   const harness = makeStatefulReact()
   const module = { exports: {} }
@@ -239,7 +281,7 @@ test('the sidebar quota hover opens the shared QuotaStrip popover without a refr
   runInNewContext(code, { module, exports: module.exports, setTimeout, clearTimeout, document: doc,
     require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}) })
   const api = module.exports
-  api.resetSidebarQuotaStore()
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
   const anchor = { current: { getBoundingClientRect: () => ({ left: 20, right: 260, top: 100, bottom: 154, width: 240, height: 54 }) } }
   let latest = null
   const Probe = () => { latest = api.useSidebarQuotaHover('local-codex-cli', anchor); return latest.popover ?? null }
