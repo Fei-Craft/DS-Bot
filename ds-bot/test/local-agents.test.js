@@ -724,6 +724,157 @@ test('a takeover cancelled before sending leaves no orphan turn (#3924)', async 
   assert.equal(live.state, 'idle', 'the interrupted turn is stopped, not left running')
   assert.equal(live.queue.length, 0, 'no prompt is left queued for a turn nobody reads')
 })
+
+// A preemptor cancelled while another takeover still holds the gate must not settle that gate: the
+// next preemptor would read a settled gate and walk straight past the takeover inside it, and both
+// would wake on the same `exited` (#3924).
+test('a preemptor cancelled while the gate is held does not let a later one through (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = { spec: { kind: 'acp', name: 'Fake ACP' } }
+  const first = await adapter.acquireReader(live)
+  // A takes the gate and waits for the holder to leave the queue.
+  const a = adapter.acquireReader(live, { interrupt: true })
+  await flushPump()
+  assert.equal(live.readerHolder, first, 'A waits for the holder to leave')
+  // B arrives behind A, then gives up while A still holds the gate.
+  const bController = new AbortController()
+  const b = adapter.acquireReader(live, { interrupt: true, signal: bController.signal })
+  await flushPump()
+  bController.abort()
+  const bSlot = await b
+  assert.equal(bSlot.cancelled, true, 'the cancelled preemptor takes no slot')
+  // C arrives behind the cancelled B: A still owns the gate, so C must wait too.
+  let cGranted = false
+  const c = adapter.acquireReader(live, { interrupt: true }).then((slot) => {
+    cGranted = true
+    return slot
+  })
+  await flushPump()
+  assert.equal(cGranted, false, 'a later preemptor does not walk past the gate A still holds')
+  // The holder leaves: A installs itself, and only then may C follow it.
+  first.release()
+  const aSlot = await a
+  assert.equal(aSlot.cancelled, false, 'A takes the slot it waited for')
+  assert.equal(live.readerHolder, aSlot, 'A is the reader that owns the session')
+  assert.equal(cGranted, false, 'C still waits behind A')
+  aSlot.release()
+  const cSlot = await c
+  assert.equal(cSlot.cancelled, false, 'C takes the slot once A is done with it')
+  cSlot.release()
+})
+
+// A takeover cancelled after it stopped the old reader leaves nobody reading that turn: the holder
+// will not dispatch the queue (its release is `takenOver`) and the takeover never installed itself,
+// so the turn is cleaned up here and the queue handed on only once the old drain has left it (#3924).
+test('a takeover cancelled after stopping the holder cleans up the orphan turn (#3924)', async () => {
+  const adapter = makeAdapter()
+  const live = {
+    spec: { kind: 'acp', name: 'Fake ACP' }, state: 'running', queue: [], pending: new Map(),
+    events: [], autoRefused: [], textAfterAutoRefusal: false, readOnlyContinued: false,
+  }
+  const first = await adapter.acquireReader(live)
+  const controller = new AbortController()
+  const takeover = adapter.acquireReader(live, { interrupt: true, signal: controller.signal })
+  await flushPump()
+  assert.equal(live.readerHolder, first, 'the takeover is waiting for the old reader to leave')
+  assert.equal(first.stopped, true, 'it has already stopped the old reader')
+  controller.abort()
+  const cancelled = await takeover
+  assert.equal(cancelled.cancelled, true, 'the cancelled takeover takes no slot')
+  assert.equal(live.state, 'idle', 'the interrupted turn is stopped, not left running')
+  assert.equal(live.queue.length, 0, 'no prompt is left queued for a turn nobody reads')
+  // The old drain is still inside `live.next()`: handing the queue on now would put two readers in
+  // it at once.
+  assert.equal(live.readerHolder, first, 'the queue is not handed on before the old drain leaves')
+  assert.notEqual(live.readerGate, undefined, 'the gate is held until the old drain leaves')
+  first.exit()
+  await flushPump()
+  assert.equal(live.readerHolder, undefined, 'the queue moves once the old drain has left')
+  assert.equal(live.readerGate, undefined, 'the gate is released with it')
+  const next = await adapter.acquireReader(live)
+  assert.equal(next.cancelled, false, 'a later request gets the slot')
+  next.release()
+})
+
+// Two requests can arrive carrying the same last message. The one that finds nothing left to send
+// must not hold the slot: the turn that does have work would wait behind it forever (#3924).
+test('a request whose whole delta was handed while it waited does not hold the slot (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')])))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const seen = { finish: undefined, text: '' }
+  const queued = (async () => {
+    try {
+      for await (const chunk of adapter.stream(options('s1', [
+        user('m-first', 'hang one'),
+        contextOnly('c-late', 'the clock moved on'),
+      ], { signal: AbortSignal.timeout(5_000) }))) {
+        if (chunk.type === 'text-delta') seen.text += chunk.text
+        if (chunk.type === 'finish') seen.finish = chunk.reason?.kind
+      }
+    } catch { /* the test fails on the assertions below */ }
+  })()
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the request waits for the slot')
+  // The session is suspended inside a tool call and a newer turn hands exactly the last message
+  // this request carries: it has nothing left to send.
+  live.state = 'suspended'
+  live.handed = 'c-late'
+  if (live.queue.length > 0) live.queue.at(-1).delivery = { id: 'c-late' }
+  live.readerHolder.release()
+  const settled = await Promise.race([
+    Promise.allSettled([queued]).then(() => 'done'),
+    delay(1_000).then(() => 'waiting'),
+  ])
+  assert.equal(settled, 'done', 'the empty delta ends instead of holding the slot')
+  assert.equal(seen.finish, 'stop', 'it ends silently, not as an abort')
+  assert.equal(seen.text, '', 'it does not read the running turn')
+  const next = await Promise.race([adapter.acquireReader(live), delay(1_000).then(() => undefined)])
+  assert.ok(next !== undefined, 'a request with real work still gets the slot')
+  next.release()
+  await adapter.closeLive(live)
+  await Promise.allSettled([first])
+})
+
+// A replacement can turn the request into a pure re-send: it has already handed everything the
+// request carries, so the request must not queue behind that live's holder for a slot it would then
+// drop (#3924).
+test('a request whose delta the replacement already handed does not queue for the slot (#3924)', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  const firstController = new AbortController()
+  t.after(() => firstController.abort())
+  const first = collect(adapter.stream(options('s1', [user('m-first', 'hang one')], { signal: firstController.signal })))
+  await until(() => adapter.live.get('s1')?.waiters.length === 1, 'the first turn to read the queue')
+  const live = adapter.live.get('s1')
+  const parked = collect(adapter.stream(options('s1', [
+    user('m-first', 'hang one'),
+    contextOnly('c-late', 'the clock moved on'),
+  ]))).catch(error => error)
+  await flushPump()
+  assert.equal(live.readerQueue?.length ?? 0, 1, 'the request waits for the slot')
+  const holder = {
+    stopped: false, cancelled: false, release() {}, stop() {},
+    exited: new Promise(() => {}), stopSignal: new Promise(() => {}),
+  }
+  const replacement = {
+    handed: 'c-late', queue: [], pending: new Map(), pendingContext: [], state: 'idle',
+    activeStreams: 0, spec: { kind: 'acp', name: 'Fake ACP' }, dead: false,
+    readerHolder: holder, readerQueue: undefined,
+  }
+  adapter.liveFor = async () => replacement
+  live.dead = true
+  live.readerHolder.release()
+  const outcome = await Promise.race([parked, delay(1_000).then(() => 'waiting')])
+  assert.notEqual(outcome, 'waiting', 'the request does not queue on the replacement')
+  assert.equal(outcome.finish?.kind, 'stop', 'it ends silently')
+  assert.equal(replacement.readerQueue?.length ?? 0, 0, 'it never joins that queue')
+  firstController.abort()
+  await Promise.allSettled([first])
+})
+
 test('session-title and compaction stay deterministic, no CLI is started', async () => {
   const adapter = makeAdapter()
   const title = await collect(adapter.stream(options('s1', [user('m1', 'Please review the auth changes')], { purpose: 'session-title' })))
