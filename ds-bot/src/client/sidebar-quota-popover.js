@@ -1,0 +1,88 @@
+// Lazy detail popover for the sidebar quota slot. Kept out of the eager chunk:
+// quota-strip.js, AgentLogo and the scroll-fade hook only load when a pointer
+// (or keyboard focus) asks for the popover.
+import { createElement as h, useRef } from 'react'
+import { createPortal } from 'react-dom'
+import { AgentLogo } from './agent-cards.js'
+import { QuotaStrip } from './quota-strip.js'
+import { splitQuotaRoute } from './quota-model.js'
+import { useScrollFade } from './ui/scroll-fade.js'
+import { t } from './i18n.js'
+
+function formatPlanBadge(planType) {
+  if (typeof planType !== 'string' || planType.trim() === '') return null
+  const raw = planType.trim().replace(/_/g, ' ')
+  return raw.charAt(0).toUpperCase() + raw.slice(1)
+}
+
+const ENGINE_NAMES = {
+  'local-claude-code': 'Claude Code',
+  'local-codex-cli': 'Codex CLI',
+  'local-grok-cli': 'Grok CLI',
+  'local-antigravity': 'Antigravity',
+}
+
+function sidebarQuotaEngineName(route) {
+  const base = splitQuotaRoute(route)?.baseRoute ?? route
+  return ENGINE_NAMES[base] ?? base
+}
+
+const POPOVER_MAX_WIDTH = 360
+const POPOVER_MAX_HEIGHT = 340
+
+export function sidebarQuotaPopoverPlace(rect) {
+  if (!rect || (rect.width === 0 && rect.height === 0)) return { style: { left: 12, top: 12 }, side: 'bottom' }
+  const vw = typeof window === 'undefined' ? 1280 : window.innerWidth
+  const vh = typeof window === 'undefined' ? 800 : window.innerHeight
+  const width = Math.max(0, Math.min(POPOVER_MAX_WIDTH, vw - 24))
+  if (vw - rect.right - 8 >= 372) {
+    return { style: { left: rect.right + 8, top: rect.top, maxHeight: Math.min(POPOVER_MAX_HEIGHT, Math.max(0, vh - rect.top - 12)) }, side: 'right' }
+  }
+  const desiredLeft = rect.right - width - 16
+  const left = Math.max(12, Math.min(desiredLeft, Math.max(12, vw - width - 12)))
+  const below = Math.max(0, vh - rect.bottom)
+  const above = Math.max(0, rect.top)
+  const needed = 220
+  const openBelow = below >= needed || below >= above
+  const avail = openBelow ? below : above
+  const maxHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(0, Math.floor(avail - 16)))
+  return openBelow
+    ? { style: { left, top: rect.bottom + 6, maxHeight }, side: 'bottom' }
+    : { style: { left, bottom: vh - rect.top + 6, maxHeight }, side: 'top' }
+}
+
+function sidebarQuotaHead(route, view, titleText) {
+  const split = splitQuotaRoute(route)
+  const plan = formatPlanBadge(view?.planType)
+  return h('div', { className: 'bt-sq-head-wrap' },
+    titleText ? h('div', { className: 'bt-sq-title' }, titleText) : null,
+    h('div', { className: 'bt-sq-head' },
+      h(AgentLogo, { route, name: sidebarQuotaEngineName(route), size: 16, className: 'bt-sq-logo' }),
+      h('span', { className: 'bt-sq-engine' }, sidebarQuotaEngineName(route)),
+      split ? h('span', { className: 'bt-sq-account' }, `@${split.profileId}`) : null,
+      plan || view?.stale === true
+        ? h('span', { className: 'bt-la-q-meta' },
+          plan ? h('span', { className: 'bt-la-q-plan' }, plan) : null,
+          view?.stale === true
+            ? h('span', { className: 'bt-la-q-stale', title: t('Refresh failed — showing cached data') }, t('Cached'))
+            : null)
+        : null))
+}
+
+export function SidebarQuotaPopover({ route, view, place, popRef, titleText = '', onMouseEnter, onMouseLeave }) {
+  const bodyRef = useRef(null)
+  useScrollFade(bodyRef, { axis: 'y', active: true })
+  return createPortal(h('div', {
+    ref: popRef,
+    id: 'bt-sq-pop',
+    className: 'bt-la-q-pop',
+    'data-side': place.side,
+    role: 'region',
+    'aria-label': t('Quotas'),
+    style: place.style,
+    onMouseEnter,
+    onMouseLeave,
+  }, h('div', { ref: bodyRef, className: 'bt-la-q-body' },
+    sidebarQuotaHead(route, view, titleText),
+    h(QuotaStrip, { result: view, loading: false, compact: true, hideMeta: true }))), document.body)
+}

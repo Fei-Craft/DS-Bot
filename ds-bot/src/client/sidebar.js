@@ -26,7 +26,7 @@ import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
-import { SidebarQuotaSlot, sidebarQuotaAriaLabel, useSidebarQuotaHover, useSidebarQuotaSync } from './sidebar-quota.js'
+import { SidebarQuotaSlot, sidebarQuotaSlotModel, useSidebarQuotaHover, useSidebarQuotaSync } from './sidebar-quota.js'
 import { isSidebarQuotaRoute } from './quota-store.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
@@ -116,8 +116,10 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const id = bot.id
   const quotaRoute = isSidebarQuotaRoute(bot.engine) ? bot.engine : null
   const quotaAnchorRef = useRef(null)
-  const quotaHover = useSidebarQuotaHover(quotaRoute, quotaAnchorRef)
-  const quotaAria = quotaRoute ? sidebarQuotaAriaLabel(quotaHover.state) : null
+  const quotaTitleRef = useRef('')
+  const quotaHover = useSidebarQuotaHover(quotaRoute, quotaAnchorRef, quotaTitleRef)
+  const quotaModel = quotaRoute ? sidebarQuotaSlotModel(quotaHover.state) : null
+  const quotaAria = quotaModel === null ? null : quotaModel.aria ?? t('Quota unavailable')
   const part = currentPart(bot)
   const livePreview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
   const preview = livePreview || roster.botTails?.[id]?.preview
@@ -174,6 +176,8 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     awayLine ? withTime(awayLine, awayTime) : '',
     waitsFor ? withTime(waitsFor, waitsTime) : '',
   ].filter(Boolean)
+  const quotaTitleText = [bot.name, ...(statusLines.length > 0 ? statusLines : [preview])].filter(Boolean).join('\n')
+  quotaTitleRef.current = quotaTitleText
   if (bot.hidden && !active && !main) return null
   const onContextMenu = (event) => {
     event.preventDefault()
@@ -184,7 +188,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   if (tile && wide) {
     return h('div', { className: 'bt-tile-wrap' }, h('button', {
       type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-      'data-bot-id': id, title: [bot.name, ...(statusLines.length > 0 ? statusLines : [preview])].filter(Boolean).join('\n'), onClick: () => actions.openSession(id), onContextMenu,
+      'data-bot-id': id, title: quotaHover.canOpen ? undefined : quotaTitleText, onClick: () => actions.openSession(id), onContextMenu,
       ref: quotaAnchorRef, onMouseEnter: quotaHover.onMouseEnter, onMouseLeave: quotaHover.onMouseLeave, onFocus: quotaHover.onFocus, onBlur: quotaHover.onBlur,
     },
     h(BotAvatar, { bot, size: 60, state, main: true }),

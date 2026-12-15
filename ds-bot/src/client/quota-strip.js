@@ -15,6 +15,14 @@ import { ResetIcon } from './icons.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { HOVER_TIMING, createHoverGroup, useHoverIntent } from './ui/hover.js'
 import { useScrollFade } from './ui/scroll-fade.js'
+import { quotaTone, windowLabel } from './quota-model.js'
+export { quotaTone, windowLabel } from './quota-model.js'
+function formatPlanBadge(planType) {
+  if (typeof planType !== 'string' || planType.trim() === '') return null
+  const raw = planType.trim().replace(/_/g, ' ')
+  return raw.charAt(0).toUpperCase() + raw.slice(1)
+}
+export { formatPlanBadge }
 import {
   notifyQuotaCacheListeners,
   quotaCacheResult,
@@ -22,8 +30,8 @@ import {
   readSharedQuota,
   seedQuotaEntry,
   subscribeQuotaCache,
-} from './quota-store.js'
-export { invalidateClientQuotas, warmClientQuotas } from './quota-store.js'
+} from './quota-cache.js'
+export { invalidateClientQuotas, warmClientQuotas } from './quota-cache.js'
 
 const AUTO_REFRESH_MS = 120_000
 const RETURN_REFETCH_MS = 60_000
@@ -44,29 +52,6 @@ export function formatResetCountdown(resetAt, now = Date.now()) {
   const days = Math.floor(totalHours / 24)
   const remHours = totalHours % 24
   return remHours > 0 ? t('{d}d {h}h', { d: days, h: remHours }) : t('{d}d', { d: days })
-}
-
-export function windowLabel(entry) {
-  if (typeof entry?.label === 'string' && entry.label !== '') {
-    return entry.label === 'Monthly spend' ? t('Monthly spend') : entry.label
-  }
-  if (entry?.window === '5h') return t('5h')
-  if (entry?.window === 'weekly') return t('Weekly')
-  if (entry?.window === 'monthly') return t('Monthly')
-  return entry?.window ?? ''
-}
-
-export function quotaTone(remainingFraction, disabled) {
-  if (disabled || remainingFraction === null) return 'muted'
-  if (remainingFraction === 0) return 'danger'
-  if (remainingFraction <= 0.2) return 'warn'
-  return 'ok'
-}
-
-export function formatPlanBadge(planType) {
-  if (typeof planType !== 'string' || planType.trim() === '') return null
-  const raw = planType.trim().replace(/_/g, ' ')
-  return raw.charAt(0).toUpperCase() + raw.slice(1)
 }
 
 // Automatically fetches and keeps quota readings warm for `routes` while the view is mounted

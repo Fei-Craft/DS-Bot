@@ -1030,7 +1030,10 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-sq.bt-la-q-meter{gap:4px;flex:none;width:52px;height:16px;box-sizing:border-box;font-size:11px;line-height:16px}
 .bt-sq .bt-la-q-track{flex:0 0 20px;width:20px;min-width:0}
 .bt-sq .bt-la-q-pct{flex:none;min-width:28px;width:28px;font-size:11px;line-height:16px}
-.bt-sq-tile{width:64px;justify-content:center}
+.bt-sq.bt-sq-tile{width:64px;justify-content:center}
+.bt-sq.bt-sq-tile .bt-la-q-track{flex-basis:28px;width:28px}
+.bt-sq-head-wrap{min-width:0}
+.bt-sq-title{font-size:11px;line-height:16px;color:var(--bt-ink-2);white-space:pre-line;overflow:hidden;text-overflow:ellipsis;margin-bottom:2px}
 .bt-sq-head{display:flex;align-items:center;gap:6px;min-width:0;margin-bottom:6px;font-size:11px;line-height:16px}
 .bt-sq-logo{flex:none}
 .bt-sq-engine{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--bt-ink)}
@@ -1756,6 +1759,7 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-mid-tail{flex:none;white-space:pre}
 /* Hover bridge over the exact 6px gap (+1px subpixel overlap) between a local-agent row and its floating quota card. */
 .bt-la-q-pop::before{content:"";position:absolute;left:0;right:0;top:-7px;height:7px}
+.bt-la-q-pop[data-side=right]::before{left:-7px;right:auto;top:0;bottom:0;width:7px;height:auto}
 .bt-la-q-pop[data-side=top]::before{top:auto;bottom:-7px}
 /* Scroll-edge fade masks for overflowed inner scroll layers. */
 :is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}

@@ -19,6 +19,7 @@ import {
 } from '../../../ds-bot/src/client/session-history.js'
 import { writeMode } from '../../../ds-bot/src/client/surface.js'
 import {
+  absorbSidebarQuotaChanged,
   assembleTeamActions,
   createBrowserController,
   createDraftFiles,
@@ -32,13 +33,13 @@ import {
   EMPTY_PENDING,
   ownerOfSession,
   pruneRemovedChatDrafts,
+  reconcileSidebarQuotas,
   sectionFoldWrites,
   SETTINGS_PANEL_IDS,
   startComputerBridge,
 } from '../../../ds-bot/src/client/team-core/index.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { absorbSidebarQuotaChanged, reconcileSidebarQuotas } from '../../../ds-bot/src/client/quota-store.js'
 import { registry } from '../../../ds-bot/src/client/themes.js'
 import { openFeed } from './api.js'
 import { consumeInitialStatePrefetch } from './boot-prefetch.js'
