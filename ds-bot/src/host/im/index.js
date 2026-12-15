@@ -118,6 +118,7 @@ export function install(rt) {
         approval: `${values.bot} asks for approval: `,
         privacyApproval: `${values.bot} needs your approval — please review it on your computer or phone.`,
         privacyApprovalRefused: 'Privacy approvals must be completed on your computer or phone.',
+        localApprovalRefused: 'This approval must be completed on your computer or phone.',
         secretAsk: `${values.bot} needs the key ${values.name} — fill it on the computer or the phone app.`,
         viewShow: `${values.bot} shared a card — answer it on the computer or the phone app.`,
         answered: 'answered',
@@ -144,6 +145,7 @@ export function install(rt) {
         approval: `${values.bot} 请你审批：`,
         privacyApproval: `${values.bot} 需要你审批，请在电脑或手机 App 上查看。`,
         privacyApprovalRefused: '隐私审批必须在电脑或手机 App 上完成。',
+        localApprovalRefused: '此审批必须在电脑或手机 App 上完成。',
         secretAsk: `${values.bot} 要密钥 ${values.name}，请在电脑或手机 App 上填。`,
         viewShow: `${values.bot} 发了一个卡片，请在电脑或手机 App 上回复。`,
         answered: '已答',
@@ -170,6 +172,7 @@ export function install(rt) {
         approval: `${values.bot} 請你審批：`,
         privacyApproval: `${values.bot} 需要你審批，請在電腦或手機 App 上查看。`,
         privacyApprovalRefused: '隱私審批必須在電腦或手機 App 上完成。',
+        localApprovalRefused: '此審批必須在電腦或手機 App 上完成。',
         secretAsk: `${values.bot} 要金鑰 ${values.name}，請在電腦或手機 App 上填。`,
         viewShow: `${values.bot} 發了一個卡片，請在電腦或手機 App 上回覆。`,
         answered: '已答',
@@ -196,6 +199,7 @@ export function install(rt) {
         approval: `${values.bot} からの承認リクエスト：`,
         privacyApproval: `${values.bot} の承認が必要です。PC またはスマホアプリで確認してください。`,
         privacyApprovalRefused: 'プライバシー承認は PC またはスマホアプリで完了してください。',
+        localApprovalRefused: 'この承認は PC またはスマホアプリで完了してください。',
         secretAsk: `${values.bot} がシークレット ${values.name} を必要としています。PC またはスマホアプリで入力してください。`,
         viewShow: `${values.bot} がカードを共有しました。PC またはスマホアプリで回答してください。`,
         answered: '回答済み',
@@ -222,6 +226,7 @@ export function install(rt) {
         approval: `${values.bot}의 승인 요청: `,
         privacyApproval: `${values.bot}의 승인이 필요합니다. 컴퓨터나 휴대폰 앱에서 확인해 주세요.`,
         privacyApprovalRefused: '프라이버시 승인은 컴퓨터나 휴대폰 앱에서 완료해야 합니다.',
+        localApprovalRefused: '이 승인은 컴퓨터나 휴대폰 앱에서 완료해야 합니다.',
         secretAsk: `${values.bot}에서 시크릿 ${values.name}이(가) 필요합니다. 컴퓨터나 휴대폰 앱에서 입력해 주세요.`,
         viewShow: `${values.bot}에서 카드를 보냈습니다. 컴퓨터나 휴대폰 앱에서 응답해 주세요.`,
         answered: '응답함',
@@ -248,6 +253,7 @@ export function install(rt) {
         approval: `${values.bot} pide aprobación: `,
         privacyApproval: `${values.bot} necesita tu aprobación — revísala en tu ordenador o teléfono.`,
         privacyApprovalRefused: 'Las aprobaciones de privacidad deben completarse en tu ordenador o teléfono.',
+        localApprovalRefused: 'Esta aprobación debe completarse en tu ordenador o teléfono.',
         secretAsk: `${values.bot} necesita la clave ${values.name} — rellénala en el ordenador o en la app móvil.`,
         viewShow: `${values.bot} compartió una tarjeta — respóndela en el ordenador o en la app móvil.`,
         answered: 'respondido',
@@ -274,6 +280,7 @@ export function install(rt) {
         approval: `${values.bot} demande une approbation : `,
         privacyApproval: `${values.bot} a besoin de votre approbation — veuillez la consulter sur votre ordinateur ou votre téléphone.`,
         privacyApprovalRefused: 'Les approbations de confidentialité doivent être effectuées sur votre ordinateur ou votre téléphone.',
+        localApprovalRefused: 'Cette approbation doit être effectuée sur votre ordinateur ou votre téléphone.',
         secretAsk: `${values.bot} a besoin de la clé ${values.name} — renseignez-la sur l’ordinateur ou l’application mobile.`,
         viewShow: `${values.bot} a partagé une carte — répondez-y sur l’ordinateur ou l’application mobile.`,
         answered: 'répondu',
@@ -300,6 +307,7 @@ export function install(rt) {
         approval: `${values.bot} bittet um Freigabe: `,
         privacyApproval: `${values.bot} benötigt deine Freigabe — bitte prüfe sie am Computer oder auf dem Smartphone.`,
         privacyApprovalRefused: 'Datenschutz-Freigaben müssen am Computer oder auf dem Smartphone abgeschlossen werden.',
+        localApprovalRefused: 'Diese Freigabe muss am Computer oder auf dem Smartphone abgeschlossen werden.',
         secretAsk: `${values.bot} benötigt den Schlüssel ${values.name} — gib ihn am Computer oder in der Smartphone-App ein.`,
         viewShow: `${values.bot} hat eine Karte geteilt — beantworte sie am Computer oder in der Smartphone-App.`,
         answered: 'beantwortet',
@@ -1645,15 +1653,19 @@ export function install(rt) {
     return undefined
   }
 
-  // Privacy approvals must stay on the user's computer or phone: never leak their
-  // private outbound content to third-party IM servers and never allow IM answers.
+  // Privacy and local-only approvals (e.g. Full-access directLocal cards, plugin_manager,
+  // schedule_script, browser writes, durable folder grants) must stay on the user's computer
+  // or phone: never expose answerable IM controls and never allow IM answers.
   const isPrivacyApprovalId = id => typeof id === 'string' && id !== '' && rt.isPrivacyApproval?.(id) === true
   const isPrivacyApprovalEntry = entry => entry?.privacy === true || isPrivacyApprovalId(entry?.id)
+  const isLocalOnlyApprovalId = id => typeof id === 'string' && id !== '' && (isPrivacyApprovalId(id) || rt.isLocalOnlyApproval?.(id) === true)
+  const isLocalOnlyApprovalEntry = entry => isPrivacyApprovalEntry(entry) || isLocalOnlyApprovalId(entry?.id)
+  const refusedApprovalText = id => text(isPrivacyApprovalId(id) ? 'privacyApprovalRefused' : 'localApprovalRefused')
 
   // One card this chat was sent and has not answered yet. A button names its own
   // card, so it must never fall through to a newer card of the same kind.
   const openCard = (conn, chatKey, cardKey) => {
-    if (cardKey.startsWith('a:') && isPrivacyApprovalId(cardKey.slice(2))) return undefined
+    if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) return undefined
     const binding = bindingOf(conn, chatKey)
     if (binding === undefined) return undefined
     const entries = runtimes.get(conn.id)?.data?.cards[cardKey]
@@ -2044,17 +2056,21 @@ export function install(rt) {
   }
   const answerApprovalCard = async (conn, chat, cardKey, choice) => {
     const id = cardKey.slice(2)
-    if (isPrivacyApprovalId(id)) {
-      await sendCardReply(conn, chat, text('privacyApprovalRefused'))
+    if (isLocalOnlyApprovalId(id)) {
+      await sendCardReply(conn, chat, refusedApprovalText(id))
       return 'refused'
     }
     const held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
     try {
-      rt.answerApproval(held.cardKey.slice(2), choice)
+      rt.answerApproval(held.cardKey.slice(2), choice, { channel: 'im' })
       await settleCard(conn.id, held.cardKey, choice === 'allow' ? text('allow') : text('reject'))
       await settledEdits(conn)
     } catch (error) {
+      if (error?.code === 'bot/refused') {
+        await sendCardReply(conn, chat, refusedApprovalText(id))
+        return 'refused'
+      }
       if (error?.code === 'bot/stale') {
         await sendCardReply(conn, chat, text('stale'))
         return 'stale'
@@ -2072,24 +2088,31 @@ export function install(rt) {
     if (data === undefined) return undefined
     for (const cardKey of Object.keys(data.cards).reverse()) {
       if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:')) continue
-      if (cardKey.startsWith('a:') && isPrivacyApprovalId(cardKey.slice(2))) continue
+      if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) continue
       const entry = openCard(conn, chatKey, cardKey)?.entry
       if (entry === undefined) continue
       if (entry.numbered ?? !cardKey.startsWith('v:')) return { cardKey, entry }
     }
     return undefined
   }
-  const hasOpenPrivacyCard = (conn, chatKey) => {
+  const openLocalOnlyCardKind = (conn, chatKey) => {
     const binding = bindingOf(conn, chatKey)
     const data = runtimes.get(conn.id)?.data
-    if (binding === undefined || data === undefined) return false
+    if (binding === undefined || data === undefined) return null
+    let foundLocal = false
     for (const [cardKey, entries] of Object.entries(data.cards)) {
       if (!cardKey.startsWith('p:') && !cardKey.startsWith('a:')) continue
-      if (!isPrivacyApprovalId(cardKey.slice(2))) continue
+      const id = cardKey.slice(2)
+      const isPrivacy = isPrivacyApprovalId(id)
+      const isLocalOnly = isPrivacy || isLocalOnlyApprovalId(id)
+      if (!isLocalOnly) continue
       if (entries?.some(item => item.chatKey === chatKey && item.answer === undefined
-        && (item.binding ?? legacyCardBinding(cardKey)) === binding)) return true
+        && (item.binding ?? legacyCardBinding(cardKey)) === binding)) {
+        if (isPrivacy) return 'privacy'
+        foundLocal = true
+      }
     }
-    return false
+    return foundLocal ? 'local' : null
   }
 
   // In-flight inbound deliveries by key, separate from the durably-seen store:
@@ -2376,13 +2399,15 @@ export function install(rt) {
       if (NUMBERS.test(body)) {
         const picked = body.trim().split(/\s+/).map(Number)
         const held = newestOpenCard(conn, msg.chat.key)
-        const privacyPending = held === undefined && picked.length === 1 && (picked[0] === 1 || picked[0] === 2) && hasOpenPrivacyCard(conn, msg.chat.key)
+        const localOnlyKind = held === undefined && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
+          ? openLocalOnlyCardKind(conn, msg.chat.key)
+          : null
         // Before letting a bare numeric message answer an open card, suppress redelivered
         // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost
         // across restart) so a redelivered "1" never answers a newly opened card (#2077).
-        if ((held !== undefined || privacyPending) && await checkPriorImAdmission()) return
-        if (privacyPending) {
-          await sendCardReply(conn, msg.chat, text('privacyApprovalRefused'))
+        if ((held !== undefined || localOnlyKind !== null) && await checkPriorImAdmission()) return
+        if (localOnlyKind !== null) {
+          await sendCardReply(conn, msg.chat, text(localOnlyKind === 'privacy' ? 'privacyApprovalRefused' : 'localApprovalRefused'))
           await persistInboundSeen()
           return
         }
@@ -2411,7 +2436,7 @@ export function install(rt) {
         } else if (held !== undefined && held.cardKey.startsWith('a:')
           && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)) {
           const entry = rt.approvalsView().find(item => `a:${item.id}` === held.cardKey)
-          if (entry !== undefined && !isPrivacyApprovalEntry(entry)) {
+          if (entry !== undefined && !isLocalOnlyApprovalEntry(entry)) {
             const answered = await answerApprovalCard(conn, msg.chat, held.cardKey, picked[0] === 1 ? 'allow' : 'reject')
             if (answered === 'answered' && shouldClaimApprovalChat(conn, msg.chat, entry)) claimChat(conn, msg.chat, msg.sender.id)
             if (answered !== false) { await persistInboundSeen(); return }
@@ -2641,7 +2666,8 @@ export function install(rt) {
       return
     }
     if (data.startsWith('p:') && cut > 2 && (choice === 'allow' || choice === 'reject')) {
-      if (isPrivacyApprovalId(cardKey.slice(2))) await sendCardReply(conn, chat, text('privacyApprovalRefused'))
+      const id = cardKey.slice(2)
+      if (isLocalOnlyApprovalId(id)) await sendCardReply(conn, chat, refusedApprovalText(id))
       else await sendCardReply(conn, chat, text('stale'))
     }
   }
@@ -2653,7 +2679,7 @@ export function install(rt) {
       const hint = question.multiSelect === true ? text('numbersMulti') : text('numbers')
       return `${text('question', { bot })}${question.question}${question.detail ? `\n${question.detail}` : ''}\n${options}\n(${hint})`
     },
-    approval: (bot, entry) => (isPrivacyApprovalEntry(entry)
+    approval: (bot, entry) => (isLocalOnlyApprovalEntry(entry)
       ? text('privacyApproval', { bot })
       : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
   }
@@ -2738,16 +2764,16 @@ export function install(rt) {
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
-      // Privacy approvals send a content-free notice (like secret requests), never exposing
-      // private outbound content or answerable IM controls. Snapshot privacy synchronously
-      // before any await in the loop so a fast settlement cannot flip the flag mid-dispatch.
-      const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, privacy: isPrivacyApprovalEntry(entry) }))
-      for (const { entry, privacy } of openApprovals) {
+      // Privacy and local-only approvals send a buttonless notice (like secret requests),
+      // never exposing answerable IM controls or private outbound content. Snapshot localOnly
+      // synchronously before any await in the loop so a fast settlement cannot flip the flag.
+      const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, localOnly: isLocalOnlyApprovalEntry(entry) }))
+      for (const { entry, localOnly } of openApprovals) {
         const bot = rt.botOf(entry.botId)
         const origin = approvalOrigin(entry)
         if (origin === undefined || origin.conn.id !== conn.id) continue
         const targets = [{ chatKey: origin.chatKey, chat: origin.chat }]
-        if (privacy || isPrivacyApprovalEntry(entry)) {
+        if (localOnly || isLocalOnlyApprovalEntry(entry)) {
           await sendCard(conn, `p:${entry.id}`, targets, text('privacyApproval', { bot: bot?.name ?? '?' }))
           continue
         }
@@ -2824,10 +2850,10 @@ export function install(rt) {
       const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
       const openSecret = new Set(Object.values(state.secretRequests ?? {}).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
       const openViews = new Set(Object.values(state.views ?? {}).map(view => `v:${view.id}`))
-      const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, privacy: isPrivacyApprovalEntry(entry) }))
+      const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, localOnly: isLocalOnlyApprovalEntry(entry) }))
       const openCard = cardKey => cardKey.startsWith('q:') ? openIds.has(cardKey)
-        : cardKey.startsWith('a:') ? openApprovals.some(({ entry, privacy }) => `a:${entry.id}` === cardKey && !privacy)
-          : cardKey.startsWith('p:') ? openApprovals.some(({ entry, privacy }) => `p:${entry.id}` === cardKey && privacy)
+        : cardKey.startsWith('a:') ? openApprovals.some(({ entry, localOnly }) => `a:${entry.id}` === cardKey && !localOnly)
+          : cardKey.startsWith('p:') ? openApprovals.some(({ entry, localOnly }) => `p:${entry.id}` === cardKey && localOnly)
             : cardKey.startsWith('s:') ? openSecret.has(cardKey)
               : cardKey.startsWith('v:') ? openViews.has(cardKey) : false
       for (const [cardKey, entries] of Object.entries(data.cards)) {
@@ -4744,14 +4770,14 @@ export function install(rt) {
   rt.onApproval((kind, data) => {
     if (kind === 'open') {
       if (stopped || data.botId === undefined) return
-      // Snapshot privacy synchronously while the approval is live in `pending` so a fast
-      // settlement cannot flip `isPrivacyApproval` before the async send task runs.
-      const privacy = isPrivacyApprovalEntry(data)
+      // Snapshot localOnly synchronously while the approval is live in `pending` so a fast
+      // settlement cannot flip `isPrivacyApproval` / `isLocalOnlyApproval` before the async send task runs.
+      const localOnly = isLocalOnlyApprovalEntry(data)
       void trackOutbound((async () => {
         const origin = approvalOrigin(data)
         if (origin === undefined) return
         const bot = rt.botOf(data.botId)
-        if (privacy || isPrivacyApprovalEntry(data)) {
+        if (localOnly || isLocalOnlyApprovalEntry(data)) {
           await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], text('privacyApproval', { bot: bot?.name ?? '?' }))
           return
         }
