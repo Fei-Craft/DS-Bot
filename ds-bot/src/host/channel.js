@@ -1478,7 +1478,7 @@ export function install(rt) {
         // Stopping parks the active goal synchronously at stop entry (inside stopMemberWork /
         // stopRoomWork) so partial failures still park it, while post-stop messages are never overwritten.
         case 'stop-member-work':
-          return ok(await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? '')))
+          return ok(await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? ''), { settleGoal: false }))
         case 'stop-room-work':
           return ok(await rt.stopRoomWork(String(body.roomId ?? '')))
         case 'goal-draft': {
