@@ -55,6 +55,26 @@ const clientModules = await (async () => {
 })()
 const { createClientModuleSystem, parseBootManifest } = clientModules
 
+test('Windows caption divider is hidden only on the details drawer without panel tabs', () => {
+  const { window, module } = bench([])
+  const { document } = window
+  document.documentElement.setAttribute('data-windows-titlebar', '')
+  document.body.dataset.btOs = 'windows'
+  document.body.innerHTML = '<aside class="bt-panel" data-view="details"></aside><aside class="bt-panel" data-view="details"><div class="bt-ptabs"></div></aside><aside class="bt-panel" data-view="browser"></aside>'
+  const [details, tabbedDetails, browser] = document.body.children
+  const style = document.createElement('style')
+  style.textContent = module.exports.SHELL_CSS
+  document.head.appendChild(style)
+  const bandRules = [...style.sheet.cssRules].filter(rule => rule.selectorText?.endsWith('::before'))
+  const applies = (panel, property) => bandRules.some(rule =>
+    rule.style.getPropertyValue(property) && panel.matches(rule.selectorText.slice(0, -'::before'.length)))
+
+  assert.equal(applies(details, 'height'), true)
+  assert.equal(applies(details, 'border-bottom'), false)
+  assert.equal(applies(tabbedDetails, 'border-bottom'), true)
+  assert.equal(applies(browser, 'border-bottom'), true)
+})
+
 test('message bodies skip offscreen content without containing overflowing tools', () => {
   const { window, module } = bench([])
   const style = window.document.createElement('style')
@@ -567,6 +587,22 @@ test('Windows frameless right panel compacts drawer top and subhead below the ca
   const mac = evalPanelRow('data-windows-titlebar=""', 'macos')
   assert.equal(mac.drawerTop.minHeight, '52px')
   assert.equal(mac.drawerTop.paddingTop, '11px')
+})
+
+test('sidebar list scrollbars auto-hide when idle and reveal on scroll or thumb hover', () => {
+  const css = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
+  const sidebar = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
+
+  assert.match(css, /@property --bt-sb-alpha\{syntax:'<number>';inherits:true;initial-value:0\}/)
+  assert.match(css, /\.bt-side:not\(\.bt-rail\)>\.bt-list\{[^}]*margin-right:-12px;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:auto;--bt-sb-alpha:0;transition:--bt-sb-alpha \.32s ease\}/)
+  assert.match(css, /\.bt-side:not\(\.bt-rail\)>\.bt-list\[data-scrolling\]\{--bt-sb-alpha:\.22;transition-duration:\.08s\}/)
+  assert.match(css, /\.bt-side:not\(\.bt-rail\)>\.bt-list::-webkit-scrollbar-thumb\{border:4px solid transparent;border-radius:6px;background:color-mix\(in srgb,var\(--bt-ink\) calc\(var\(--bt-sb-alpha\) \* 100%\),transparent\) padding-box\}/)
+  assert.match(css, /\.bt-side:not\(\.bt-rail\)>\.bt-list::-webkit-scrollbar-thumb:hover,\.bt-side:not\(\.bt-rail\)>\.bt-list::-webkit-scrollbar-thumb:active\{background:color-mix\(in srgb,var\(--bt-ink\) 32%,transparent\) padding-box\}/)
+  assert.match(css, /\.bt-rail \.bt-list\{[^}]*scrollbar-width:none\}/)
+  assert.match(css, /\.bt-rail \.bt-list::-webkit-scrollbar\{display:none\}/)
+  assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\.bt-side:not\(\.bt-rail\)>\.bt-list[^}]*transition:none\}/)
+  assert.match(sidebar, /useAutoHideScrollbar/)
+  assert.match(sidebar, /onScroll:\s*onListScroll/)
 })
 
 test('lively alert question badge stays inside sidebar tile, row, and rail highlight bounds across standard and compact density', async () => {

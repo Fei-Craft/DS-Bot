@@ -12,7 +12,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "export { useDockHold } from './src/client/card-hold.js'",
-      "export { PendingQuestion, SettledQuestion } from './src/client/questions.js'",
+      "export { PendingQuestion, SettledQuestion, takeJustAnswered } from './src/client/questions.js'",
       "export { SecretCard } from './src/client/secret-card.js'",
       "export { PendingView, AnsweredReply, SettledView } from './src/client/widget-cell.js'",
       "export { AnsweredCell } from './src/client/questions.js'",
@@ -78,7 +78,7 @@ runInNewContext(outputFiles[0].text, {
   HTMLInputElement: class {}, HTMLTextAreaElement: class {}, HTMLSelectElement: class {}, HTMLElement: class {},
   URL,
 })
-const { useDockHold, PendingQuestion, SettledQuestion, SecretCard, PendingView, AnsweredReply, SettledView, AnsweredCell, HandoffCall, HandoffTail, PendingHandoff, SettledHandoff, CellEmpty, makeTailContext } = module.exports
+const { useDockHold, PendingQuestion, SettledQuestion, takeJustAnswered, SecretCard, PendingView, AnsweredReply, SettledView, AnsweredCell, HandoffCall, HandoffTail, PendingHandoff, SettledHandoff, CellEmpty, makeTailContext } = module.exports
 const UI_CARRIERS = new Set(['DeepView', 'PendingFrame', 'SettledFrame', 'DeepViewOptions', 'DeepViewFields', 'DeepViewActions'])
 const expand = (node) => {
   if (Array.isArray(node)) return node.map(expand)
@@ -710,4 +710,68 @@ test('settled question and settled view cards expand and collapse cleanly with l
   vTree = vInstance.render()
   assert.equal(find(vTree, node => node.props?.className?.includes('bt-q-expand')), undefined)
   vInstance.unmount()
+})
+
+test('inline answer handoff claims and hides the pending card before RPC resolves and keeps keycaps steady while busy', async () => {
+  const { actions } = lease()
+  const reported = []
+  actions.reportError = (err, kind) => reported.push([kind, err?.message])
+  const wait = deferred()
+  actions.answerView = () => wait.promise
+  actions.answerQuestion = () => wait.promise
+  actions.dismissView = () => Promise.resolve()
+  actions.dismissQuestion = () => Promise.resolve()
+
+  // Inline PendingView claims synchronously when SettledView calls takeJustAnswered in the same flow,
+  // refuses cross-flow / null-flow callers without stealing the entry, and ignores a late RPC rejection.
+  const viewPending = mount(PendingView, { actions, sessionId: 'chief', view: { ...pendingView(), id: 'view-handoff' }, inline: true, bare: true })
+  const vBox = viewPending.render()
+  const flow = {}
+  const otherFlow = {}
+  const fakeDom = {
+    offsetHeight: 158,
+    firstElementChild: { offsetHeight: 158 },
+    dataset: {},
+    closest: sel => (sel === '[data-bt-flow]' ? flow : null),
+  }
+  vBox.props.ref.current = fakeDom
+  childOf(vBox).props.onSubmit('pick', { selected: ['A'] })
+  assert.equal(childOf(viewPending.render()).props.busy, true)
+  assert.equal(takeJustAnswered('view', 'view-handoff', { closest: sel => (sel === '[data-bt-flow]' ? otherFlow : null) }), undefined, 'mismatched flow must not steal entry')
+  assert.equal(takeJustAnswered('view', 'view-handoff', { closest: () => null }), undefined, 'null-flow node must not steal entry')
+  assert.equal(fakeDom.dataset.claimed, undefined)
+  const height = takeJustAnswered('view', 'view-handoff', { closest: sel => (sel === '[data-bt-flow]' ? flow : null) })
+  assert.equal(height, 158)
+  assert.equal(fakeDom.dataset.claimed, '', 'pending inline card is marked claimed synchronously on settled mount')
+  assert.equal(viewPending.render().type, CellEmpty, 'pending inline view collapses to CellEmpty without waiting for RPC')
+  wait.reject(new Error('late network timeout'))
+  await tick()
+  assert.equal(viewPending.render().type, CellEmpty, 'late RPC failure after settled claim must not revive pending card')
+  assert.deepEqual(reported, [], 'late RPC failure after settled claim must not surface a spurious error')
+  viewPending.unmount()
+
+  // Inline PendingQuestion keeps visual .bt-key badges while busy, but clears aria-keyshortcuts since keys are unregistered.
+  const qWait = deferred()
+  actions.answerQuestion = () => qWait.promise
+  const qPending = mount(PendingQuestion, {
+    actions,
+    sessionId: 'chief',
+    question: { ...question, id: 'q-busy-keys', multiSelect: false },
+    inline: true,
+    bare: true,
+  })
+  const qTree = qPending.render()
+  const qCard = mount(childOf(qTree).type, childOf(qTree).props)
+  const initialCard = qCard.render()
+  assert.equal(all(initialCard, node => node.props?.className === 'bt-key').length, 2)
+  assert.equal(options(initialCard)[0].props['aria-keyshortcuts'], 'a')
+  options(initialCard)[0].props.onClick()
+  const busyCard = qCard.render({ ...childOf(qPending.render()).props })
+  assert.equal(busyCard.props['aria-busy'], true)
+  assert.equal(all(busyCard, node => node.props?.className === 'bt-key').length, 2, 'keycaps stay mounted while submission is in flight')
+  assert.equal(options(busyCard)[0].props['aria-keyshortcuts'], undefined, 'aria-keyshortcuts clears while shortcuts are unregistered')
+  qWait.resolve()
+  await tick()
+  qCard.unmount()
+  qPending.unmount()
 })

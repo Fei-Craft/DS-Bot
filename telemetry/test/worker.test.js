@@ -63,6 +63,8 @@ function mockDb() {
       return {
         bind(...args) {
           return {
+            sql,
+            args,
             async run() {
               calls.push({ sql, args })
               return { success: true }
@@ -70,6 +72,11 @@ function mockDb() {
           }
         },
       }
+    },
+    async batch(stmts) {
+      const results = []
+      for (const stmt of stmts) results.push(await stmt.run())
+      return results
     },
   }
 }
@@ -170,4 +177,121 @@ test('rejected invalid payloads do not exhaust the write rate limit', async () =
   }), { DB: db }, windowNow)
   assert.equal(ok.status, 204)
   assert.equal(db.calls.length, 1)
+})
+
+test('accepts valid prev_day settlement and writes update + daily_model_usage without inserting new daily_pings row', async () => {
+  const db = mockDb()
+  const payload = makeDaily({
+    day: '2026-11-25',
+    prev_day: {
+      day: '2026-11-24',
+      turns_bucket: '21-50',
+      model_usage: [
+        { provider: 'openai', in_10k: 5, cr_10k: 2, cw_10k: 0, out_10k: 1, calls: 12 },
+        { provider: 'deepseek-official', in_10k: 18, cr_10k: 90, cw_10k: 0, out_10k: 4, calls: 42 },
+        { provider: 'local-agent', in_10k: 3, cr_10k: 1, cw_10k: 0, out_10k: 1, calls: 6 },
+      ],
+    },
+  })
+  const validated = validatePayload(payload, NOW)
+  assert.equal(validated.ok, true)
+  assert.deepEqual(
+    validated.value.prev_day.model_usage.map(row => row.provider),
+    ['deepseek-official', 'local-agent', 'openai'],
+  )
+
+  const res = await handleRequest(new Request('https://telemetry.dsbot.app/v1/collect', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }), { DB: db }, NOW)
+  assert.equal(res.status, 204)
+
+  // 1 INSERT daily_pings (today) + 1 UPDATE daily_pings (prev_day turns) + 1 DELETE + 3 INSERT daily_model_usage
+  assert.equal(db.calls.length, 6)
+  assert.match(db.calls[0].sql, /INSERT INTO daily_pings/)
+  assert.match(db.calls[1].sql, /^UPDATE daily_pings SET turns_bucket = \? WHERE day = \? AND anon_id = \?$/)
+  assert.deepEqual(db.calls[1].args, ['21-50', '2026-11-24', UUID])
+  assert.match(db.calls[2].sql, /^DELETE FROM daily_model_usage WHERE day = \? AND anon_id = \?$/)
+  assert.match(db.calls[3].sql, /INSERT INTO daily_model_usage/)
+})
+
+test('rejects invalid prev_day payloads: cross-month, wrong day, unknown/duplicate provider, out-of-range, empty, extra keys', () => {
+  // Cross-month (Dec 1 trying to settle Nov 30) must be rejected to protect monthly anon_id rotation.
+  const dec1Now = Date.parse('2026-12-01T12:00:00Z')
+  assert.equal(validatePayload(makeDaily({
+    day: '2026-12-01',
+    prev_day: { day: '2026-11-30', turns_bucket: '1-5', model_usage: [] },
+  }), dec1Now).ok, false)
+
+  // Wrong day (2 days ago or same day)
+  assert.equal(validatePayload(makeDaily({
+    day: '2026-11-25',
+    prev_day: { day: '2026-11-23', turns_bucket: '1-5', model_usage: [] },
+  }), NOW).ok, false)
+  assert.equal(validatePayload(makeDaily({
+    day: '2026-11-25',
+    prev_day: { day: '2026-11-25', turns_bucket: '1-5', model_usage: [] },
+  }), NOW).ok, false)
+
+  // Unknown provider or model name leak
+  assert.equal(validatePayload(makeDaily({
+    prev_day: {
+      day: '2026-11-24',
+      turns_bucket: '1-5',
+      model_usage: [{ provider: 'internal-corp-gateway', in_10k: 1, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: 1 }],
+    },
+  }), NOW).ok, false)
+  assert.equal(validatePayload(makeDaily({
+    prev_day: {
+      day: '2026-11-24',
+      turns_bucket: '1-5',
+      model_usage: [{ provider: 'openai', model: 'gpt-5', in_10k: 1, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: 1 }],
+    },
+  }), NOW).ok, false)
+
+  // Duplicate provider
+  assert.equal(validatePayload(makeDaily({
+    prev_day: {
+      day: '2026-11-24',
+      turns_bucket: '1-5',
+      model_usage: [
+        { provider: 'openai', in_10k: 1, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: 1 },
+        { provider: 'openai', in_10k: 2, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: 1 },
+      ],
+    },
+  }), NOW).ok, false)
+
+  // Negative, float, oversized, all-zero, extra key
+  assert.equal(validatePayload(makeDaily({
+    prev_day: {
+      day: '2026-11-24',
+      turns_bucket: '1-5',
+      model_usage: [{ provider: 'openai', in_10k: -1, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: 1 }],
+    },
+  }), NOW).ok, false)
+  assert.equal(validatePayload(makeDaily({
+    prev_day: {
+      day: '2026-11-24',
+      turns_bucket: '1-5',
+      model_usage: [{ provider: 'openai', in_10k: 1.5, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: 1 }],
+    },
+  }), NOW).ok, false)
+  assert.equal(validatePayload(makeDaily({
+    prev_day: {
+      day: '2026-11-24',
+      turns_bucket: '1-5',
+      model_usage: [{ provider: 'openai', in_10k: 100_001, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: 1 }],
+    },
+  }), NOW).ok, false)
+  assert.equal(validatePayload(makeDaily({
+    prev_day: {
+      day: '2026-11-24',
+      turns_bucket: '1-5',
+      model_usage: [{ provider: 'openai', in_10k: 0, cr_10k: 0, cw_10k: 0, out_10k: 0, calls: 0 }],
+    },
+  }), NOW).ok, false)
+  assert.equal(validatePayload(makeDaily({
+    prev_day: { day: '2026-11-24', turns_bucket: '1-5', model_usage: [], extra: 1 },
+  }), NOW).ok, false)
 })

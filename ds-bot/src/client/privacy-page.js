@@ -49,18 +49,19 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
   const disabled = state?.envDisabled === true
   const recent = state?.recentSent ?? []
   const logText = recent.length === 0
-    ? t('No telemetry data has been sent yet.')
+    ? t('No data has been sent yet.')
     : JSON.stringify(recent, null, 2)
 
   return [
     disabled
       ? h('div', { key: 'env', className: 'bt-note bt-priv-banner', role: 'status' },
-          t('Telemetry is disabled by {env}.', { env: state.envReason }))
+          t('Data sharing is disabled by {env}.', { env: state.envReason }))
       : null,
-    h(Section, { key: 'dsbot', title: t('DS Bot telemetry') },
+    h(Section, { key: 'dsbot', title: t('DS Bot data') },
       h(Row, {
         label: t('Anonymous usage statistics'),
-        hint: t('Daily active count, versions, OS, and built-in feature overview. Sent at most once per day.'),
+        hint: t('Daily active count, versions, OS, built-in features, and rough token totals.'),
+        settingId: 'privacy-usage',
       }, h(Switch, {
         label: t('Anonymous usage statistics'),
         on: !disabled && state?.usage === true && state?.noticeAccepted === true,
@@ -70,6 +71,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
       h(Row, {
         label: t('Anonymous error reports'),
         hint: t('Error codes and DS Bot source frames only. No messages, file paths, or chats.'),
+        settingId: 'privacy-errors',
       }, h(Switch, {
         label: t('Anonymous error reports'),
         on: !disabled && state?.errors === true && state?.noticeAccepted === true,
@@ -99,6 +101,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
       h(Row, {
         label: t('Upload Session Log to DeepSeek API'),
         hint: t('Sends incremental session logs to DeepSeek when using the official DeepSeek API. Private Bots are always excluded.'),
+        settingId: 'privacy-session-log',
       },
       state?.dshSessionLogOverridden === true
         ? h('button', {
@@ -117,6 +120,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
       h(Row, {
         label: t('Send feedback sessions to DeepSeek'),
         hint: t('Only used when submitting feedback in Classic Agent mode. Private Bots and secrets are excluded. Restart to apply fully.'),
+        settingId: 'privacy-feedback-sessions',
       }, h(Switch, {
         label: t('Send feedback sessions to DeepSeek'),
         on: state?.dshFeedbackTelemetry === true,
@@ -162,7 +166,7 @@ export function TelemetryNotice({ actions, leaving = false, onDone }) {
     h('div', { className: 'bt-set-row bt-priv-row' },
       h('div', { className: 'bt-set-copy' },
         h('span', null, t('Anonymous usage statistics')),
-        h('span', { className: 'bt-set-hint' }, t('Daily active count, versions, OS, and built-in feature toggles. Random ID rotates monthly.'))),
+        h('span', { className: 'bt-set-hint' }, t('Daily active count, versions, OS, built-in features, and rough token totals. Random ID rotates monthly.'))),
       h('div', { className: 'bt-set-control' },
         h(Switch, { label: t('Anonymous usage statistics'), on: usage, disabled: busy, onChange: setUsage }))),
     h('div', { className: 'bt-set-row bt-priv-row' },

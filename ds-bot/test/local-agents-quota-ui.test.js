@@ -109,13 +109,17 @@ test('LocalAgentsPage prefetches quotas on mount and shows one right-aligned flo
 
   // Hovering directly on an action button (e.g. Edit) must NOT open the floating popover.
   hoverRows[1].props.onMouseEnter({ target: { closest: sel => sel.includes('button') } })
-  await settle(200)
+  await settle(480)
   tree = draw()
   assert.equal(findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-q-pop')).length, 0)
 
-  // Hovering the first row opens ONE unified popover containing both prefetched quota meters and path.
+  // Cold hover filters brief pass-through (<450ms), then opens ONE unified popover containing
+  // both prefetched quota meters and path without firing extra RPCs.
   hoverRows[0].props.onMouseEnter({ target: { closest: () => null } })
   await settle(180)
+  tree = draw()
+  assert.equal(findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-q-pop')).length, 0, 'brief pass-through must not flash the quota card')
+  await settle(310)
   tree = draw()
   assert.equal(quotaCalls().length, callsAfterPrefetch, 'hover reuses warm prefetched quotas without waiting')
   assert.equal(findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-q-pop')).length, 1)
@@ -144,22 +148,36 @@ test('LocalAgentsPage prefetches quotas on mount and shows one right-aligned flo
   assert.ok(hasText(tree, 'Cached'))
   assert.ok(hasText(tree, '84%'))
 
-  // Moving to another row IMMEDIATELY closes the previous row's popover so lower rows are never blocked.
-  const activeRows = findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-hover-quota'))
-  activeRows[1].props.onMouseEnter({ target: { closest: () => null } })
-  tree = draw()
-  assert.equal(findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-q-pop')).length, 0, 'prior popover closes immediately when entering a sibling row')
-  await settle(180)
+  // Warmed peer handoff: moving to another row immediately yields the prior popover and opens
+  // the sibling popover at 0ms so lower rows are never obstructed.
+  const rowsBeforeSwitch = findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-hover-quota'))
+  rowsBeforeSwitch[1].props.onMouseEnter({ target: { closest: () => null } })
   tree = draw()
   assert.equal(findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-q-pop')).length, 1)
   assert.ok(hasText(tree, 'Team'))
   assert.ok(hasText(tree, '72%'))
   assert.ok(hasText(tree, '/tmp/codex-work'))
+  assert.equal(hasText(tree, '/usr/local/bin/agy'), false, 'prior popover yields immediately on sibling entry')
 
-  // Leaving closes cleanly while unpinned.
+  // Moving from the popover or a row button back onto the row body cancels the close grace timer
+  // so the popover stays open without flickering or re-fetching.
+  const callsBeforeMove = quotaCalls().length
+  const openPopovers = findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-q-pop'))
+  assert.equal(openPopovers.length, 1)
+  const activeRows = findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-hover-quota'))
+  openPopovers[0].props.onMouseLeave({ stopPropagation() {} })
+  activeRows[1].props.onMouseMove({ target: { closest: () => null } })
+  activeRows[1].props.onMouseMove({ target: { closest: sel => sel.includes('button') } })
+  activeRows[1].props.onMouseMove({ target: { closest: () => null } })
+  await settle(320)
+  tree = draw()
+  assert.equal(findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-q-pop')).length, 1)
+  assert.equal(quotaCalls().length, callsBeforeMove)
+
+  // Leaving closes cleanly while unpinned after the leave grace delay.
   const openRows = findAll(tree, node => typeof node.props.className === 'string' && node.props.className.includes('bt-la-hover-quota'))
   openRows[1].props.onMouseLeave()
-  await settle(180)
+  await settle(320)
   tree = draw()
   assert.equal(findAll(tree, node => node.props.role === 'progressbar').length, 0)
 

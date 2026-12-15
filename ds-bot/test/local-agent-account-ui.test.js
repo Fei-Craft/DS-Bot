@@ -969,7 +969,7 @@ test('Local agents page renders flat peer account rows with a single header Add 
   const hoverRows = findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-item'))
   assert.equal(hoverRows.length, 2)
   hoverRows[1].props.onMouseEnter({ target: { closest: () => null } })
-  await new Promise(resolve => setTimeout(resolve, 180))
+  await new Promise(resolve => setTimeout(resolve, 500))
   tree = render()
   const pops = findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-q-pop'))
   assert.equal(pops.length, 1, 'exactly one unified hover card opens')

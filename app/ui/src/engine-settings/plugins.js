@@ -1,12 +1,12 @@
 import { call } from '../../../../ds-bot/src/client/api.js'
 import { MAIN_LOOK } from '../../../../ds-bot/src/client/characters.js'
 import { hostText, language, t } from '../../../../ds-bot/src/client/i18n.js'
-import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, CodeIcon, FolderIcon, PaletteIcon, PlusIcon, PuzzleIcon } from '../../../../ds-bot/src/client/icons.js'
+import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, CodeIcon, FolderIcon, PaletteIcon, PlusIcon, PuzzleIcon, RefreshIcon } from '../../../../ds-bot/src/client/icons.js'
 import { BotMark } from '../../../../ds-bot/src/client/mark.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../../ds-bot/src/client/overlay-hooks.js'
 import { SettingRow as EngineRow, SettingSection as EngineSection, Switch } from '../../../../ds-bot/src/client/ui/controls.js'
 import { pluginRuntime, usePlugins } from '../plugin-runtime.js'
-import { reloadExternalUiPlugins } from '../ui-plugin-loader.js'
+import { approveExternalUiPlugin, reloadExternalUiPlugins } from '../ui-plugin-loader.js'
 import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { StagedSchemaGroupForm, StatusAlert } from './form.js'
 import { PluginIconBox, buildDiagnosticConfigItems, normalizeDetailTarget } from './inventory.js'
@@ -14,11 +14,11 @@ import { EXPERIMENTAL_BUNDLES, EXTENSION_BUNDLES, MORE_BUNDLES, MORE_BUNDLE_SET,
 import { engineCaches } from './state.js'
 import { SubagentDetailForm } from './subagent.js'
 
-export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump = 0, surfaceMode = 'bot', runtime = pluginRuntime }) {
+export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump = 0, surfaceMode = 'bot', runtime = pluginRuntime, onlyWindowPlugins = false }) {
   const uiPlugins = usePlugins(runtime)
   const [data, setData] = useState(() => engineCaches.plugins)
   const [settingsData, setSettingsData] = useState(() => engineCaches.settings)
-  const [loading, setLoading] = useState(() => !engineCaches.plugins && !engineCaches.settings)
+  const [loading, setLoading] = useState(() => !onlyWindowPlugins && !engineCaches.plugins && !engineCaches.settings)
   const [installOpen, setInstallOpen] = useState(false)
   const [spec, setSpec] = useState('')
   const [showMoreOptional, setShowMoreOptional] = useState(false)
@@ -71,7 +71,10 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     }
   }, [])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    if (onlyWindowPlugins) return
+    void load()
+  }, [load, onlyWindowPlugins])
 
   const noteOutcome = (res) => {
     if (res?.application === 'restart-required') setNotice(t('Restart required for this plugin change to take effect.'))
@@ -342,7 +345,17 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     uiPlugins.filter(entry => entry.status === 'error' || entry.external === true)
   ), [uiPlugins])
 
-  if (loading && !data && !settingsData) {
+  const activeDshClientPackages = useMemo(() => {
+    const names = new Set()
+    for (const entry of uiPlugins) {
+      if (entry.kind === 'dsh-client' && entry.status === 'active' && typeof entry.packageName === 'string' && entry.packageName !== '') {
+        names.add(entry.packageName)
+      }
+    }
+    return names
+  }, [uiPlugins])
+
+  if (!onlyWindowPlugins && loading && !data && !settingsData && windowPluginRows.length === 0) {
     return h('div', { className: 'dsb-engine-loading', role: 'status' }, t('Loading…'))
   }
 
@@ -422,8 +435,9 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     const incompatible = bundle.error?.code === 'incompatible-version'
     const hasIncompatibleTarget = incompatible && Array.isArray(bundle.error?.incompatible) && bundle.error.incompatible.length > 0
     const experimental = EXPERIMENTAL_BUNDLES.has(bundle.name)
-    const dshWebOnly = !core && bundle.clientSurface === 'dsh-web-only'
-    const hasDesktopUi = !core && (bundle.clientSurface === 'ds-bot' || bundle.clientSurface === 'both')
+    const loadedDshClient = !core && activeDshClientPackages.has(bundle.name)
+    const dshWebOnly = !core && !loadedDshClient && bundle.clientSurface === 'dsh-web-only'
+    const hasDesktopUi = !core && (loadedDshClient || bundle.clientSurface === 'ds-bot' || bundle.clientSurface === 'both')
     const errorText = bundleErrorDetail(bundle)
     return h('div', { key: bundle.name, className: 'dsb-plug-row', 'data-plugin-bundle': bundle.name },
       h(PluginIconBox, {
@@ -507,7 +521,12 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     : (showMoreOptional ? [...primaryOptional, ...moreOptional] : primaryOptional)
   const hasMoreToggle = primaryOptional.length > 0 && moreOptional.length > 0
 
-  const uiPluginStatusLabel = (status) => {
+  const uiPluginStatusLabel = (entry) => {
+    if (entry && typeof entry === 'object') {
+      if (entry.killed) return t('Stopped')
+      if (entry.consentRequired) return t('Approval needed')
+    }
+    const status = typeof entry === 'string' ? entry : entry?.status
     if (status === 'active') return t('Active')
     if (status === 'error') return t('Failed to load')
     if (status === 'loading') return t('Loading…')
@@ -516,38 +535,62 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     return t('Waiting')
   }
 
-  const showWindowPluginsSection = windowPluginRows.length > 0 || Boolean(data?.uiPluginsDir)
+  const approveWindowPlugin = async (entry) => {
+    if (readOnly || busyKey) return
+    setError('')
+    setNotice('')
+    setBusyKey(`ui-plugins:approve:${entry.id}`)
+    try {
+      await approveExternalUiPlugin(entry.id, runtime)
+    } catch (err) {
+      if (mounted.current) setError(hostText(err?.message ?? String(err)))
+    } finally {
+      if (mounted.current) setBusyKey('')
+    }
+  }
 
-  return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'plugins' },
-    h(StatusAlert, { error, notice }),
-    showWindowPluginsSection ? h(EngineSection, {
-      title: t('Window plugins'),
-      action: h('div', { className: 'dsb-engine-inline' },
-        data?.uiPluginsDir && !readOnly ? h('button', {
-          type: 'button',
-          className: 'bt-soft bt-soft-sm bt-with-icon',
-          disabled: Boolean(busyKey),
-          onClick: () => { void openUiPluginsFolder() },
-        }, h(FolderIcon), t('Open folder')) : null,
-        h('button', {
-          type: 'button',
-          className: 'bt-soft bt-soft-sm',
-          disabled: Boolean(busyKey),
-          onClick: () => { void reloadWindowPlugins() },
-        }, busyKey === 'ui-plugins:reload' ? t('Loading…') : t('Reload'))),
-    },
-    windowPluginRows.length > 0
-      ? windowPluginRows.map(entry => h('div', { key: entry.id, className: 'dsb-plug-row', 'data-ui-plugin': entry.id, 'data-ui-plugin-status': entry.status },
-        h(PluginIconBox, { fallback: entry.kind === 'theme' ? h(PaletteIcon) : h(PuzzleIcon) }),
-        h('div', { className: 'dsb-plug-copy' },
-          h('div', { className: 'dsb-plug-title-row' },
-            h('span', { className: 'dsb-plug-name' }, entry.name || entry.id),
-            entry.external ? h('span', { className: 'dsb-preset-badge' }, entry.kind === 'theme' ? t('Theme') : t('UI')) : null,
-            entry.source === 'local' ? h('span', { className: 'dsb-plug-ver' }, t('Local')) : null,
-            entry.packageName ? h('span', { className: 'dsb-plug-ver' }, entry.packageName) : null,
-            h('span', { className: 'dsb-ui-plug-status', 'data-status': entry.status }, uiPluginStatusLabel(entry.status))),
-          entry.error ? h('span', { className: 'dsb-plug-note', 'data-tone': 'error', role: 'alert' }, entry.error) : null),
-        entry.status === 'error'
+  const showWindowPluginsSection = windowPluginRows.length > 0 || (!onlyWindowPlugins && Boolean(data?.uiPluginsDir))
+
+  const windowPluginsSection = showWindowPluginsSection ? h(EngineSection, {
+    title: t('Window plugins'),
+    action: h('div', { className: 'dsb-engine-inline' },
+      data?.uiPluginsDir && !readOnly ? h('button', {
+        type: 'button',
+        className: 'bt-soft bt-soft-sm bt-with-icon',
+        disabled: Boolean(busyKey),
+        onClick: () => { void openUiPluginsFolder() },
+      }, h(FolderIcon), t('Open folder')) : null,
+      h('button', {
+        type: 'button',
+        className: 'bt-soft bt-soft-sm bt-with-icon',
+        disabled: Boolean(busyKey),
+        onClick: () => { void reloadWindowPlugins() },
+      }, h(RefreshIcon), busyKey === 'ui-plugins:reload' ? t('Loading…') : t('Reload'))),
+  },
+  windowPluginRows.length > 0
+    ? windowPluginRows.map(entry => h('div', { key: entry.id, className: 'dsb-plug-row', 'data-ui-plugin': entry.id, 'data-ui-plugin-status': entry.status },
+      h(PluginIconBox, { fallback: entry.kind === 'theme' ? h(PaletteIcon) : h(PuzzleIcon) }),
+      h('div', { className: 'dsb-plug-copy' },
+        h('div', { className: 'dsb-plug-title-row' },
+          h('span', { className: 'dsb-plug-name' }, entry.name || entry.id),
+          entry.external ? h('span', { className: 'dsb-preset-badge' }, entry.kind === 'theme' ? t('Theme') : t('UI')) : null,
+          entry.source === 'local' ? h('span', { className: 'dsb-plug-ver' }, t('Local')) : null,
+          entry.packageName ? h('span', { className: 'dsb-plug-ver' }, entry.packageName) : null,
+          h('span', { className: 'dsb-ui-plug-status', 'data-status': entry.killed ? 'error' : (entry.consentRequired ? 'warn' : entry.status) }, uiPluginStatusLabel(entry))),
+        entry.error ? h('span', {
+          className: 'dsb-plug-note',
+          'data-tone': entry.consentRequired && !entry.killed ? 'warn' : 'error',
+          ...(entry.consentRequired && !entry.killed ? {} : { role: 'alert' }),
+        }, entry.error) : null),
+      entry.consentRequired && !entry.killed
+        ? h('div', { className: 'bt-set-control' },
+          h('button', {
+            type: 'button',
+            className: 'bt-soft bt-soft-sm',
+            disabled: Boolean(busyKey) || readOnly,
+            onClick: () => { void approveWindowPlugin(entry) },
+          }, busyKey === `ui-plugins:approve:${entry.id}` ? t('Approving…') : t('Approve')))
+        : (entry.status === 'error' && !entry.killed
           ? h('div', { className: 'bt-set-control' },
             h('button', {
               type: 'button',
@@ -562,8 +605,19 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
                 }
               },
             }, t('Retry')))
-          : null))
-      : h(EngineRow, { label: t('Folder'), hint: data?.uiPluginsDir || undefined })) : null,
+          : null)))
+    : h(EngineRow, { label: t('Folder'), hint: data?.uiPluginsDir || undefined })) : null
+
+  if (onlyWindowPlugins) {
+    if (!windowPluginsSection) return null
+    return h(Fragment, null,
+      h(StatusAlert, { error, notice }),
+      windowPluginsSection)
+  }
+
+  return h('div', { className: 'dsb-engine-page', 'data-engine-section': 'plugins' },
+    h(StatusAlert, { error, notice }),
+    windowPluginsSection,
     customPlugins.length > 0 ? h(EngineSection, {
       title: t('Custom profile plugins'),
       action: settingsData?.documentPath && settingsData?.writable && !readOnly ? h('button', {
@@ -576,7 +630,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     customPlugins.map((plugin) => {
       const title = resolveLocalizedMetaText(plugin.meta?.title, activeLang) || plugin.name || plugin.patchId || plugin.id || plugin.moduleName
       const status = plugin.enabled === false ? 'disabled' : (plugin.status || 'inactive')
-      const dshWebOnly = plugin.clientSurface === 'dsh-web-only'
+      const loadedDshClient = activeDshClientPackages.has(plugin.moduleName) || activeDshClientPackages.has(plugin.name)
+      const dshWebOnly = !loadedDshClient && plugin.clientSurface === 'dsh-web-only'
       const errText = plugin.error?.diagnostic || ''
       return h('div', { key: plugin.id || plugin.moduleName, className: 'dsb-plug-row', 'data-custom-plugin': plugin.patchId || plugin.id || plugin.moduleName },
         h(PluginIconBox, { fallback: h(CodeIcon) }),
@@ -628,7 +683,9 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
       }, t('Cancel'))) : null,
     installedBundles.length > 0
       ? installedBundles.map(bundle => renderBundleRow(bundle, { showExperimentalBadge: true }))
-      : (!installOpen ? h('div', { className: 'dsb-engine-empty' }, t('No engine plugins installed.')) : null)) : null,
+      : (loading && !data
+        ? h('div', { className: 'dsb-engine-loading', role: 'status' }, t('Loading…'))
+        : (!installOpen ? h('div', { className: 'dsb-engine-empty' }, t('No engine plugins installed.')) : null))) : null,
     visibleOptional.length > 0 ? h(EngineSection, { title: t('Experimental plugins') },
       visibleOptional.map(bundle => renderBundleRow(bundle, { showExperimentalBadge: false })),
       hasMoreToggle ? h('button', {

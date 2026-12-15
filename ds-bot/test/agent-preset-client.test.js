@@ -256,8 +256,6 @@ test('the copy for the Agent preset picker is translated', () => {
     'This preset is not in the profile anymore. Pick another one.',
     'The preset list could not be loaded.',
     'Applies from the next conversation segment.',
-    'The Bot runs on the default agent preset.',
-    'The Bot runs on the {name} agent preset.',
   ]) assert.ok(Object.hasOwn(DICTIONARY.zh, key), key)
 })
 

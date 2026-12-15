@@ -111,7 +111,7 @@ export function DeepViewOptions({
   }, [grouped, groups, options])
 
   const keyCount = keys && !busy ? flatOptions.length : 0
-  const hints = useOptionKeys(
+  const liveHints = useOptionKeys(
     keyCount,
     (idx) => {
       const opt = flatOptions[idx]
@@ -120,6 +120,11 @@ export function DeepViewOptions({
     },
     ownRef,
   )
+  // Keep keycap badges visible while a submission is in flight so option labels don't
+  // jump for a frame; the shortcuts themselves are unregistered while busy (keyCount 0).
+  const prevHintsRef = useRef(false)
+  if (!busy) prevHintsRef.current = liveHints
+  const hints = busy ? prevHintsRef.current : liveHints
   const ownLetter = flatOptions.length > 0 ? keyLetter(flatOptions.length) : undefined
   const showPressed = multi || selectable
   const ownMode = ownAnswer
@@ -145,7 +150,8 @@ export function DeepViewOptions({
       'aria-label': option.ariaLabel,
       'aria-busy': option.busy || undefined,
       'aria-pressed': showPressed ? selected : undefined,
-      'aria-keyshortcuts': letter ? letter.toLowerCase() : undefined,
+      // The badge stays while busy, but the shortcut is unregistered meanwhile, so it must not be announced.
+      'aria-keyshortcuts': letter && liveHints ? letter.toLowerCase() : undefined,
       onClick: () => { if (!disabled) onPick?.(val, option) },
     },
     letter ? h('span', { className: 'bt-key', 'aria-hidden': true }, letter) : null,
@@ -185,7 +191,7 @@ export function DeepViewOptions({
         className: 'bt-q-input',
         'aria-label': ownAnswer.label ?? t('Your own answer'),
         placeholder: ownAnswer.placeholder ?? t('Type your own answer'),
-        'aria-keyshortcuts': ownMode === 'row' && hints && ownLetter ? ownLetter.toLowerCase() : undefined,
+        'aria-keyshortcuts': ownMode === 'row' && liveHints && ownLetter ? ownLetter.toLowerCase() : undefined,
         onChange: (event) => {
           if (busy || ownAnswer.readOnly || ownAnswer.disabled) return
           ownAnswer.onChange?.(event.target.value)

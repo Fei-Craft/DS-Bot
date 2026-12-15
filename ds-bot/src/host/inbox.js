@@ -10,7 +10,29 @@
 //   suggest — proposals that stop nothing.
 // Inside a group the item that has waited longest comes first.
 
-import { groupBlockSession } from './store.js'
+import { groupBlockSession, pendingPartSwitchSession } from './store.js'
+
+// The channel endpoints that act on the inbox's fix items. `dismiss-blocked` is a
+// registered route (channel.js keeps no inline case for it): a write, so read-only
+// windows are refused by the registry's default.
+export function inboxRoutes(rt) {
+  return {
+    'dismiss-blocked': {
+      readOnly: false,
+      handler: async ({ body }) => {
+        await rt.load()
+        // Dismiss one or more blocked-Bot failure notices from Inbox without retrying.
+        const targets = Array.isArray(body.items)
+          ? body.items.slice(0, 200)
+          : typeof body.botId === 'string' && body.botId.trim() !== ''
+            ? [{ botId: body.botId.trim(), ...(typeof body.at === 'number' && Number.isFinite(body.at) ? { at: body.at } : {}) }]
+            : null
+        if (targets === null) throw Object.assign(new Error('Choose a Bot first'), { code: 'bot/invalid' })
+        return rt.dismissBlocked(targets)
+      },
+    },
+  }
+}
 
 export const INBOX_GROUPS = ['decide', 'fix', 'suggest']
 const GROUP_OF = {
@@ -163,8 +185,14 @@ export function install(rt) {
     for (const bot of Object.values(state.bots ?? {})) {
       if (bot.blocked != null) {
         const { roomId } = bot.blocked
-        const sessionId = roomId === undefined ? (rt.chatOf?.(bot.id) ?? bot.blocked.sessionId) : groupBlockSession(state.rooms, bot.id, bot.blocked)
-        if (roomId !== undefined && sessionId === undefined) continue
+        const liveSessionId = roomId === undefined
+          ? (rt.chatOf?.(bot.id) ?? bot.blocked.sessionId)
+          : groupBlockSession(state.rooms, bot.id, bot.blocked)
+        const pendingSwitchSid = roomId !== undefined && liveSessionId === undefined
+          ? pendingPartSwitchSession(state.switching, state.rooms, bot.id, bot.blocked)
+          : undefined
+        if (roomId !== undefined && liveSessionId === undefined && pendingSwitchSid === undefined) continue
+        const sessionId = liveSessionId ?? pendingSwitchSid
         // The DM repair action has always followed its current part.
         const target = roomId === undefined ? { sessionId } : { sessionId, roomId }
         add('blocked', bot.id, bot.blocked.at, { botId: bot.id, ...target }, {

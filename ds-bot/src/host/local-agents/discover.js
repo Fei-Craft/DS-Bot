@@ -510,6 +510,7 @@ function searchDirs() {
   const dirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
   for (const extra of [
     ...found.dirs,
+    join(home, '.grok', 'bin'),
     join(home, '.local', 'bin'),
     join(home, '.local', 'share', 'devin', 'cli', '_versions', 'current', 'bin'),
     join(home, '.opencode', 'bin'),

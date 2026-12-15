@@ -21,8 +21,8 @@ export const TEAM_ENDPOINTS = new Set([
   'connector-remove', 'connector-request-cancel', 'connector-retry', 'connector-set',
   'connector-sign-in-code', 'create-bot', 'create-room', 'deepseek-services',
   'deepseek-services-config', 'deepseek-synthesize', 'delete-bot', 'delete-room',
-  'diagnostics', 'diagnostics-clear', 'diagnostics-log', 'dismiss-question',
-  'dismiss-view', 'dsh-update-install', 'duplicate-bot', 'earlier',
+  'diagnostics', 'diagnostics-clear', 'diagnostics-log', 'dismiss-blocked',
+  'dismiss-question', 'dismiss-view', 'dsh-update-install', 'duplicate-bot', 'earlier',
   'efforts', 'exchange', 'exchange-text', 'file-download',
   'file-text', 'folder-list', 'folder-mkdir', 'folders', 'goal-control',
   'goal-draft', 'group-new-part', 'group-relay-replies', 'group-rows', 'group-search',
@@ -37,8 +37,8 @@ export const TEAM_ENDPOINTS = new Set([
   'memory-layer', 'memory-move', 'memory-pin', 'memory-restore',
   'memory-tidy-undo', 'memory-view', 'models', 'new-part',
   'notices', 'presets', 'private-release', 'provider-add',
-  'provider-detail', 'provider-key', 'provider-models', 'provider-remove', 'provider-save',
-  'providers', 'push-register', 'push-unregister', 'pin-order', 'remove-agent',
+  'pin-order', 'provider-detail', 'provider-key', 'provider-models', 'provider-remove', 'provider-save', 'provider-test',
+  'providers', 'push-register', 'push-unregister', 'remove-agent',
   'repo-stars', 'recover-session', 'resume', 'resume-room-pause', 'resume-work',
   'room-chat', 'room-progress', 'room-todo', 'run-stats',
   'schedule-create', 'schedule-delete', 'schedule-pause', 'schedule-run', 'schedules',
@@ -48,6 +48,7 @@ export const TEAM_ENDPOINTS = new Set([
   'section-save', 'send', 'set-chat-background', 'set-flags',
   'set-main', 'set-prefs', 'side-ask', 'side-cancel',
   'side-close', 'side-new', 'stage-file', 'stage-image',
+  'stage-upload-abort', 'stage-upload-chunk', 'stage-upload-finish', 'stage-upload-start',
   'state', 'stop-agent', 'stop-chat', 'stop-member-work',
   'stop-room-work', 'stop-subagent', 'task-cancel', 'task-note', 'team-workspace',
   'thinking', 'update-bot', 'update-check', 'update-install',
@@ -98,9 +99,6 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Quota probing runs the CLI on this computer against its local credentials.
   'local-agent-quota',
   'local-agent-quotas',
-  // Proactive IM push opt-in configuration stays on the computer.
-  'im-proactive-list',
-  'im-proactive-set',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
@@ -127,7 +125,6 @@ export const COMPUTER_ONLY_PREFIXES = Object.freeze([
   'speech-',
   'telemetry-',
   'computer-',
-  'events-',
 ])
 
 export function isTeamEndpoint(endpoint) {
@@ -161,8 +158,6 @@ export function computerOnlyError(endpoint) {
   if (endpoint === 'local-agent-accounts' || endpoint.startsWith('local-agent-login-') || endpoint === 'local-agent-logout') return { code: 'bot/refused', message: 'Local agent accounts and sign-in are managed on the computer', details: {} }
   if (endpoint.startsWith('computer-')) return { code: 'bot/refused', message: 'Computer use is controlled on the computer', details: {} }
   if (endpoint === 'connector-import-scan' || endpoint === 'connector-import') return { code: 'bot/refused', message: 'Connector imports read apps on this computer', details: {} }
-  if (endpoint.startsWith('events-')) return { code: 'bot/refused', message: 'Event probes and subscriptions are managed on the computer', details: {} }
-  if (endpoint === 'im-proactive-list' || endpoint === 'im-proactive-set') return { code: 'bot/refused', message: 'Proactive IM push settings are managed on the computer', details: {} }
   return { code: 'bot/refused', message: 'This action is available in the window on the computer', details: {} }
 }
 

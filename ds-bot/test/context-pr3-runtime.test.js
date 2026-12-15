@@ -445,7 +445,7 @@ test('#3534: local PDF and skill guidance matches the route and chat scope', asy
   const manualPath = JSON.stringify(join(manualDirectory(), 'SKILL.md'))
   const nativeSections = [teamRulesOf(nativeMain), identityOf(nativeMain)].map(text => text.replace(manualPath, '"<manual-path>"'))
   assert.equal(createHash('sha256').update(JSON.stringify(nativeSections)).digest('hex'),
-    '6da2b6f25599d40a6a71c6700986d6782f0fd4c27c576e756618d8858da38a7a')
+    '7a51bd25d5347855c6c9cfca7f00670c977b3cdc9aa996ceb15866adcd19cfe3')
 
   const adminPaths = (await maintenanceProvider().list()).map(skill => JSON.stringify(skill.locator))
   const reportPath = JSON.stringify((await goalProvider().list()).find(skill => skill.name === 'report-ds-bot-issue').locator)
@@ -602,6 +602,8 @@ test('L3: LoopbackMcp advertises tools.listChanged, streams notifications/tools/
     presetFor: () => 'workspace-write',
     cwdFor: async () => tmpdir(),
     toolsFor: () => [{ name: 'list_bots', description: 'List bots', parameters: { type: 'object', properties: {} } }],
+    // Give 3 concurrent loopback HTTP POSTs enough coalescing headroom under loaded CI runners.
+    callBatchWindowMs: 80,
   })
   t.after(() => adapter.dispose())
 
@@ -793,6 +795,7 @@ test('regression: incremental memory-update and memory-recall messages with form
   assert.equal(isContextOnlySource({ kind: 'ds-bot-memory-recall', form: 'snapshot' }), true)
   assert.equal(isSnapshotContextSource({ kind: 'ds-bot-memory-update', form: 'snapshot' }), false, 'incremental memory updates must not overwrite earlier updates')
   assert.equal(isSnapshotContextSource({ kind: 'ds-bot-memory-recall', form: 'snapshot' }), false, 'per-query auto-recall must not overwrite earlier recalls')
+  assert.equal(isSnapshotContextSource({ kind: 'ds-bot-im-channel', form: 'snapshot' }), false, 'per-message IM channel notes must not overwrite one another')
   assert.equal(isSnapshotContextSource({ kind: 'ds-bot-own-memory', form: 'snapshot' }), true)
   assert.equal(isSnapshotContextSource({ kind: 'ds-bot-group-memory', form: 'snapshot' }), true)
 

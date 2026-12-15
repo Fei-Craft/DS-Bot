@@ -4,13 +4,13 @@ import { hostText, t } from './i18n.js'
 import { openPage, reserveWindow } from './open-window.js'
 
 const STATE_TEXT = {
-  'signed-out': 'Sign in to use your xAI plan',
+  'signed-out': 'Sign in to use your SpaceXSI plan',
   'signing-in': 'Complete sign-in in your browser',
   connected: 'Connected',
-  'needs-sign-in': 'Your xAI session expired or was revoked. Sign in again.',
-  'temporarily-unavailable': 'xAI is temporarily unavailable. Retry without signing out.',
+  'needs-sign-in': 'Your SpaceXSI session expired or was revoked. Sign in again.',
+  'temporarily-unavailable': 'SpaceXSI is temporarily unavailable. Retry without signing out.',
 }
-const EMPTY_MODELS = 'No models are available for this xAI account.'
+const EMPTY_MODELS = 'No models are available for this SpaceXSI account.'
 
 // Polling is authoritative for background device-code and browser-callback completions.
 // A monotonic generation prevents an older status read from undoing a newer operation.
@@ -54,7 +54,7 @@ export function XaiPlanSettings({ actions, apply, provider }) {
           }
         }
       } catch {
-        if (!disposed && version === generation.current) setPollError(t('Could not read the xAI plan connection. Retry.'))
+        if (!disposed && version === generation.current) setPollError(t('Could not read the SpaceXSI plan connection. Retry.'))
       }
       if (!disposed) timer = setTimeout(poll, 1500)
     }
@@ -213,7 +213,7 @@ export function XaiPlanControls({ status, pending = null, error = '', notice = '
     controls.push(button('Cancel', 'cancel', undefined, working && pending !== 'sign-in'))
   } else {
     if (state === 'signed-out' || state === 'needs-sign-in') {
-      controls.push(button('Sign in with xAI', 'sign-in', { method: 'browser' }, working, 'bt-send bt-soft-sm'))
+      controls.push(button('Sign in with SpaceXSI', 'sign-in', { method: 'browser' }, working, 'bt-send bt-soft-sm'))
     }
     if (state === 'temporarily-unavailable') controls.push(button('Retry', 'models'))
     if (state === 'connected') controls.push(button('Refresh models', 'models'))
@@ -224,14 +224,14 @@ export function XaiPlanControls({ status, pending = null, error = '', notice = '
   const shownError = error || hostError
   const hintText = state === 'signing-in' && flow?.kind === 'device' && flow.verificationUri
     ? t('Paste the code on {host} and authorize.', { host: flow.verificationUri.replace(/^https?:\/\//, '') })
-    : t(STATE_TEXT[state] ?? 'Checking xAI plan connection…')
+    : t(STATE_TEXT[state] ?? 'Checking SpaceXSI plan connection…')
   const showEmptyNotice = state === 'connected' && showEmptyModels && models.length === 0 && notice !== EMPTY_MODELS
 
   const titleNode = account?.name || account?.email
     ? h('div', { className: 'bt-xai-plan-account' },
       account.name ? h('span', null, account.name) : null,
       account.email ? h('span', { className: account.name ? 'bt-set-hint' : undefined }, account.email) : null)
-    : h('span', null, t('xAI Plan'))
+    : h('span', null, t('SpaceXSI Plan'))
 
   const statusNode = state === 'connected'
     ? h('span', { className: 'bt-pv-state', 'data-state': 'set', role: 'status' }, t('Connected'))

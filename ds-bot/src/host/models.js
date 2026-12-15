@@ -9,6 +9,7 @@ import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cach
 import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
 import { isOverloadFailure } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { displayNameOf } from './provider-presets.js'
 
 const CATALOG_TTL_MS = 10_000
 // Populated catalogs are already invalidated via dropCatalog() on settings, credential,
@@ -797,11 +798,13 @@ export function install(rt) {
         rt.warn?.('ds-bot: models of %s not listed: %s', provider.id, error)
         continue
       }
+      const rawProviderName = typeof provider.name === 'string' ? provider.name.trim() : ''
+      const providerName = displayNameOf(provider.id, rawProviderName === '' ? provider.id : rawProviderName)
       for (const model of models) {
         entries.push({
           ref: `${provider.id}/${model.id}`,
           provider: provider.id,
-          providerName: provider.name ?? provider.id,
+          providerName,
           id: model.id,
           name: model.name ?? model.id,
           ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),

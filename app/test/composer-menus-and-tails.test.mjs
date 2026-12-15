@@ -6,7 +6,6 @@ import { build } from 'esbuild'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
-const deepViewReact = fileURLToPath(import.meta.resolve('deep-view/react'))
 
 const stubs = {
   'cells.js': `
@@ -66,6 +65,7 @@ const { outputFiles } = await build({
   bundle: true,
   format: 'cjs',
   platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
   write: false,
   logLevel: 'silent',
   external: ['react', 'react-dom'],
@@ -74,7 +74,6 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
-      bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'chunk2-stub' }
@@ -461,15 +460,16 @@ test('ApprovalTail shows only foreground DM approvals and dispatches allow/rejec
   const inst = mount(ApprovalTail, { ctx: makeCtx(false) })
   try {
     let tree = inst.render()
-    assert.match(textOf(tree), /Waiting for approval/)
+    assert.match(textOf(tree), /Allow running this command\?/)
     assert.match(textOf(tree), /npm run deploy/)
     assert.match(textOf(tree), /Run deploy/)
 
     // Failed answer surfaces inline alert and unlocks buttons.
     failOnce = true
     const btns = all(tree, n => n.type === 'button')
-    assert.equal(btns[0].props.className, 'bt-q-btn')
-    assert.equal(btns[1].props.className, 'bt-q-submit')
+    assert.deepEqual(btns.map(b => b.props.className), ['bt-q-btn', 'bt-q-submit'])
+    assert.match(textOf(btns[0]), /Reject/)
+    assert.match(textOf(btns[1]), /Allow once/)
     btns[1].props.onClick() // Allow once
     await tick()
     tree = inst.render()
@@ -478,7 +478,7 @@ test('ApprovalTail shows only foreground DM approvals and dispatches allow/rejec
 
     // Synchronous double-click fires answerApproval exactly once.
     const liveBtns = all(tree, n => n.type === 'button')
-    liveBtns[0].props.onClick()
+    liveBtns[0].props.onClick() // Reject
     liveBtns[1].props.onClick()
     await tick()
     assert.deepEqual(decisions, [['a-fg', 'reject']])
@@ -948,12 +948,12 @@ async function checkRemountedAcknowledgment({ followUp = false, switchAway = fal
 
   const returned = mount(Chat, { sessionId: 'b1', team })
   try {
-    assert.equal(input(returned.render()).props.value, 'send only once')
+    assert.equal(input(returned.render()).props.value, '')
     assert.equal(button(returned.render()).props.disabled, true)
     if (followUp) {
       addFile(returned, 'follow-up.txt')
       await tick()
-      assert.equal(all(returned.render(), n => n.props?.className === 'dsb-attach-chip').length, 2)
+      assert.equal(all(returned.render(), n => n.props?.className === 'dsb-attach-chip').length, 1)
     }
     if (switchAway) returned.unmount()
     acknowledge(true)
@@ -1060,7 +1060,7 @@ test('a remounted net-zero attachment edit keeps the retry request ID after send
 
   const returned = mount(Chat, { sessionId: 'b1', team })
   try {
-    assert.equal(composerInput(returned.render()).props.value, 'retry me')
+    assert.equal(composerInput(returned.render()).props.value, '')
     addComposerFile(returned, 'extra.txt')
     await tick()
     attachRemove(returned.render())[0].props.onClick()
@@ -1068,6 +1068,7 @@ test('a remounted net-zero attachment edit keeps the retry request ID after send
     replies[0].reject(Object.assign(new Error('Not confirmed'), { code: 'bot/unavailable' }))
     await tick()
     await tick()
+    assert.equal(composerInput(returned.render()).props.value, 'retry me')
     composerSend(returned.render()).props.onClick()
     await tick()
     assert.equal(ids.length, 2)
@@ -1098,10 +1099,10 @@ test('editing text after remount strips in-flight attachments by content and fai
   try {
     returned.render()
     await tick()
-    assert.equal(attachChips(returned.render()).length, 1)
+    assert.equal(attachChips(returned.render()).length, 0, 'submitted attachment cleared immediately on send')
     composerInput(returned.render()).props.onChange({ target: { value: 'follow-up', selectionStart: 9 } })
     let tree = returned.render()
-    assert.equal(attachChips(tree).length, 0, 'rehydrated in-flight attachment must drop when the user edits the draft')
+    assert.equal(attachChips(tree).length, 0)
     replies[0].reject(new Error('network down'))
     await tick()
     await tick()

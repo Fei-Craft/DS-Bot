@@ -22,6 +22,13 @@ import { FileRefChip, isInlineCodeFilePath, matchFileMention, parseLocalFileHref
 import { fileSizeText } from './image-cache.js'
 import { MarkdownImage, MarkdownImageSession, isLocalMarkdownImage, normalizeMarkdownImageContext } from './markdown-image.js'
 import { MathExpression, escapeCurrencyDollars, normalizeMathDelimiters, remarkCjkFriendlyStrong, remarkGuardCurrencyMath, serializeMathCopySelection } from './math-render.js'
+import { DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES } from 'ds-bot/deep-view/fence-languages'
+import { DeepViewFence, DeepViewHtmlFence } from './lazy-client/deep-view-fence-lazy.js'
+import { MarkdownFenceOutlet } from './slots.js'
+import { localPreviewHref } from './preview-link.js'
+
+const DEEP_VIEW_FENCE_SET = new Set(DEEP_VIEW_FENCE_LANGUAGES)
+const DEEP_VIEW_HTML_FENCE_SET = new Set(DEEP_VIEW_HTML_FENCE_LANGUAGES)
 
 // Official DeepSeek Harness FishLogo geometry (@deepseek-ai/dsh-client-ui-primitives).
 export const FISH_LOGO_VIEWBOX = { width: 23.16, height: 17.04 }
@@ -373,9 +380,11 @@ function plainChildrenText(node) {
   return ''
 }
 
-function extractFenceMeta(children) {
+const MarkdownFenceContext = createContext({ streaming: false, sessionId: undefined })
+
+function extractFenceMeta(children, preNode) {
   const child = Array.isArray(children) ? children.find(isValidElement) : (isValidElement(children) ? children : null)
-  if (!child) return { className: '', rawLang: '', isMath: false, codeText: plainChildrenText(children) }
+  if (!child) return { className: '', rawLang: '', isMath: false, codeText: plainChildrenText(children), meta: undefined }
   const className = typeof child.props?.className === 'string' ? child.props.className : ''
   const classes = className.split(/\s+/).filter(Boolean)
   const langClass = classes.find(cls => cls.startsWith('language-')) ?? ''
@@ -383,60 +392,101 @@ function extractFenceMeta(children) {
   const isMath = classes.includes('math-display') || rawLang.toLowerCase() === 'math'
   const rawText = plainChildrenText(child.props?.children)
   const codeText = rawText.endsWith('\n') ? rawText.slice(0, -1) : rawText
-  return { className, rawLang, isMath, codeText }
+  const codeNode = preNode?.children?.find?.(node => node?.tagName === 'code') ?? preNode?.children?.[0]
+  const rawMeta = codeNode?.data?.meta ?? child.props?.node?.data?.meta
+  const meta = typeof rawMeta === 'string' && rawMeta !== '' ? rawMeta : undefined
+  return { className, rawLang, isMath, codeText, meta }
 }
 
-function CodeBlock({ children, labels, startLine }) {
+function CodeBlock({ children, labels, startLine, preNode }) {
   const [copied, setCopied] = useState(false)
   const [wrapped, setWrapped] = useState(false)
   const block = useRef(null)
   const tailState = useContext(StreamingTailContext)
-  const { className, rawLang, isMath, codeText } = extractFenceMeta(children)
+  const fenceContext = useContext(MarkdownFenceContext)
+  const imageCtx = normalizeMarkdownImageContext(useContext(MarkdownImageSession))
+  const { className, rawLang, isMath, codeText, meta } = extractFenceMeta(children, preNode)
+  const langLabel = rawLang ? rawLang.trim().toLowerCase() : ''
+  const isDeepViewFence = DEEP_VIEW_FENCE_SET.has(langLabel)
+  const isDeepViewHtmlFence = DEEP_VIEW_HTML_FENCE_SET.has(langLabel)
+  const isSpecialFence = isMath || isDeepViewFence || isDeepViewHtmlFence
   const isUnclosedFence = tailState !== null && tailState.unclosedFenceLine !== null && startLine === tailState.unclosedFenceLine
   const isUnclosedMath = isMath && (isUnclosedFence || (tailState !== null && tailState.unclosedMathLine !== null && startLine === tailState.unclosedMathLine))
-  const highlighted = useHighlightedCode(isMath || isUnclosedFence ? '' : codeText, isMath || isUnclosedFence ? '' : rawLang)
+  const highlighted = useHighlightedCode(isSpecialFence || isUnclosedFence ? '' : codeText, isSpecialFence || isUnclosedFence ? '' : rawLang)
   const highlightedNodes = useMemo(() => (highlighted !== null ? renderHighlightedBlock(highlighted) : null), [highlighted])
 
+  let defaultBlock
   if (isMath) {
-    if (isUnclosedMath) {
-      return h('pre', { className: 'dsb-math-block dsb-math-fallback', 'data-math-display': '' }, h('code', null, codeText.trim()))
+    defaultBlock = isUnclosedMath
+      ? h('pre', { className: 'dsb-math-block dsb-math-fallback', 'data-math-display': '' }, h('code', null, codeText.trim()))
+      : h(MathExpression, { tex: codeText.trim(), display: true })
+  } else {
+    const copy = (event) => {
+      // The hover-only action hides when the pointer leaves. Windows Chromium can keep the
+      // button :focus-visible after a mouse activation, so it stayed painted beside the card
+      // even off-hover; release focus for pointer activations (detail > 0). A keyboard click
+      // (detail 0) keeps focus so Tab users do not lose their place.
+      if (event?.detail > 0) event.currentTarget?.blur?.()
+      const text = codeText !== '' ? codeText : (block.current?.innerText ?? '')
+      void writeClipboard(text).then((ok) => {
+        if (!ok) return
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1000)
+      })
     }
-    return h(MathExpression, { tex: codeText.trim(), display: true })
+    const wrapLabel = wrapped ? t('Disable word wrap') : t('Wrap lines')
+    defaultBlock = h('div', { className: 'md-code', 'data-has-lang': langLabel ? '' : undefined, 'data-wrap': wrapped ? '' : undefined },
+      h('div', { className: 'md-code-bar' },
+        langLabel ? h('span', { className: 'md-code-lang' }, langLabel) : null,
+        h('div', { className: 'md-code-actions' },
+          h('button', {
+            type: 'button',
+            className: 'md-wrap',
+            'aria-pressed': wrapped,
+            'aria-label': wrapLabel,
+            title: wrapLabel,
+            onClick: () => setWrapped(value => !value),
+          }, t('Wrap')),
+          h('button', { type: 'button', className: 'md-copy', onClick: copy }, copied ? (labels?.code?.copiedLabel ?? t('Copied')) : (labels?.code?.copyLabel ?? t('Copy'))))),
+      h(InPreContext.Provider, { value: true },
+        h('pre', { ref: block },
+          highlightedNodes !== null
+            ? h('code', { className: className ? `${className} hljs` : 'hljs' }, highlightedNodes)
+            : children)))
   }
 
-  const copy = (event) => {
-    // The hover-only action hides when the pointer leaves. Windows Chromium can keep the
-    // button :focus-visible after a mouse activation, so it stayed painted beside the card
-    // even off-hover; release focus for pointer activations (detail > 0). A keyboard click
-    // (detail 0) keeps focus so Tab users do not lose their place.
-    if (event?.detail > 0) event.currentTarget?.blur?.()
-    const text = codeText !== '' ? codeText : (block.current?.innerText ?? '')
-    void writeClipboard(text).then((ok) => {
-      if (!ok) return
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1000)
+  const streaming = Boolean(isUnclosedFence || fenceContext.streaming)
+  const resolvedSessionId = fenceContext.sessionId ?? imageCtx?.sessionId ?? undefined
+  let builtInBlock = defaultBlock
+  if (isDeepViewHtmlFence) {
+    builtInBlock = h(DeepViewHtmlFence, {
+      code: codeText,
+      language: langLabel,
+      streaming,
+    })
+  } else if (isDeepViewFence) {
+    builtInBlock = h(DeepViewFence, {
+      code: codeText,
+      language: langLabel,
+      streaming,
+      Markdown: MarkdownText,
+      sessionId: resolvedSessionId,
+      botId: imageCtx?.botId,
+      baseDir: imageCtx?.baseDir,
+    }, defaultBlock)
+  }
+
+  if (langLabel !== '') {
+    return h(MarkdownFenceOutlet, {
+      lang: langLabel,
+      code: codeText,
+      streaming,
+      meta,
+      sessionId: resolvedSessionId,
+      fallback: builtInBlock,
     })
   }
-  const langLabel = rawLang ? rawLang.toLowerCase() : ''
-  const wrapLabel = wrapped ? t('Disable word wrap') : t('Wrap lines')
-  return h('div', { className: 'md-code', 'data-has-lang': langLabel ? '' : undefined, 'data-wrap': wrapped ? '' : undefined },
-    h('div', { className: 'md-code-bar' },
-      langLabel ? h('span', { className: 'md-code-lang' }, langLabel) : null,
-      h('div', { className: 'md-code-actions' },
-        h('button', {
-          type: 'button',
-          className: 'md-wrap',
-          'aria-pressed': wrapped,
-          'aria-label': wrapLabel,
-          title: wrapLabel,
-          onClick: () => setWrapped(value => !value),
-        }, t('Wrap')),
-        h('button', { type: 'button', className: 'md-copy', onClick: copy }, copied ? (labels?.code?.copiedLabel ?? t('Copied')) : (labels?.code?.copyLabel ?? t('Copy'))))),
-    h(InPreContext.Provider, { value: true },
-      h('pre', { ref: block },
-        highlightedNodes !== null
-          ? h('code', { className: className ? `${className} hljs` : 'hljs' }, highlightedNodes)
-          : children)))
+  return builtInBlock
 }
 
 const INLINE_CODE_URL_RE = /^https?:\/\/[^\s<>"]+$/i
@@ -453,7 +503,16 @@ function parseInlineCodeUrl(raw) {
   }
 }
 
-function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMentions, ...rest }) {
+// What a clicked link does: a local preview opens in the Bot's browser panel;
+// anything else keeps the system-browser behavior.
+const linkBehavior = (openP, href) => {
+  const preview = openP ? localPreviewHref(href) : null
+  return preview !== null
+    ? { onClick: e => { e.preventDefault(); openP(preview) } }
+    : { target: '_blank', rel: 'noopener noreferrer' }
+}
+
+function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP, ...rest }) {
   const inPre = useContext(InPreContext)
   const inLink = useContext(InLinkContext)
   const text = plainChildrenText(children)
@@ -464,12 +523,7 @@ function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMenti
   if (!inPre && !inLink) {
     const codeUrl = parseInlineCodeUrl(text)
     if (codeUrl !== null) {
-      return h('a', {
-        href: codeUrl,
-        target: '_blank',
-        rel: 'noopener noreferrer',
-        className: 'dsb-code-url',
-      }, h('code', { className, ...rest }, children))
+      return h('a', { href: codeUrl, ...linkBehavior(openP, codeUrl), className: 'dsb-code-url' }, h('code', { className, ...rest }, children))
     }
   }
   if (!inPre && !inLink && (typeof onOpenFile === 'function' || typeof onRevealFolder === 'function')) {
@@ -506,7 +560,7 @@ function MarkdownImg(props) {
 // External http(s) links open outside the window; in-page hash anchors (including GFM
 // footnotes), mailto: links, and Bot mention links stay in-page; local file/folder links
 // open in the workspace right panel.
-const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions }) => ({
+const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP }) => ({
   img: MarkdownImg,
   a: ({ node: _node, children, ...props }) => {
     const href = typeof props.href === 'string' ? props.href.trim() : ''
@@ -528,13 +582,13 @@ const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions }) => ({
     }
     if (/^https?:/i.test(href)) {
       const { title, ...restProps } = props
-      return h(InLinkContext.Provider, { value: true }, h('a', { ...restProps, target: '_blank', rel: 'noopener noreferrer', ...(title !== undefined ? { title } : {}) }, children))
+      return h(InLinkContext.Provider, { value: true }, h('a', { ...restProps, ...linkBehavior(openP, href), ...(title !== undefined ? { title } : {}) }, children))
     }
     return h(InLinkContext.Provider, { value: true }, h('a', props, children))
   },
   table: ({ node: _node, children, ...props }) => h('div', { className: 'md-table-wrap', tabIndex: 0 }, h('table', props, children)),
-  pre: ({ node, children }) => h(CodeBlock, { labels, startLine: node?.position?.start?.line }, children),
-  code: ({ node: _node, ...props }) => h(InlineCode, { ...props, onOpenFile, onRevealFolder, fileMentions }),
+  pre: ({ node, children }) => h(CodeBlock, { labels, startLine: node?.position?.start?.line, preNode: node }, children),
+  code: ({ node: _node, ...props }) => h(InlineCode, { ...props, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP }),
 })
 
 const SAFE_URL_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp)$/i
@@ -620,7 +674,7 @@ const STREAM_SPLIT_MIN = 512
 const DESKTOP_SPLIT_OPTIONS = { allowDuplicateHeadings: true }
 
 // The class keeps the `_markdown` stem that the Bot views' styles give DSH's Markdown.
-export const MarkdownText = memo(function MarkdownText({ text, labels, variant, streaming = false, onOpenFile, onRevealFolder, fileMentions, sessionId, botId, imageBaseDir }) {
+export const MarkdownText = memo(function MarkdownText({ text, labels, variant, streaming = false, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP, sessionId, botId, imageBaseDir }) {
   const linkFiles = typeof onOpenFile === 'function' || typeof onRevealFolder === 'function'
   const outerImageCtx = normalizeMarkdownImageContext(useContext(MarkdownImageSession))
   const resolvedSessionId = outerImageCtx?.sessionId ?? (typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : null)
@@ -630,14 +684,18 @@ export const MarkdownText = memo(function MarkdownText({ text, labels, variant, 
     () => (resolvedSessionId ? { sessionId: resolvedSessionId, botId: resolvedBotId, baseDir: resolvedBaseDir } : null),
     [resolvedSessionId, resolvedBotId, resolvedBaseDir],
   )
+  const fenceContextValue = useMemo(
+    () => ({ streaming: Boolean(streaming), sessionId: resolvedSessionId ?? undefined }),
+    [streaming, resolvedSessionId],
+  )
   const workspaceImages = imageCtx !== null
   const urlTransform = workspaceImages
     ? (linkFiles ? linkedWorkspaceImageUrlTransform : workspaceImageUrlTransform)
     : (linkFiles ? markdownUrlTransform : defaultSafeUrlTransform)
   // New element types on every render would remount each code block as a reply streams in.
   const components = useMemo(
-    () => elements({ labels, onOpenFile, onRevealFolder, fileMentions }),
-    [labels?.code?.copyLabel, labels?.code?.copiedLabel, onOpenFile, onRevealFolder, fileMentions],
+    () => elements({ labels, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP }),
+    [labels?.code?.copyLabel, labels?.code?.copiedLabel, onOpenFile, onRevealFolder, fileMentions, openP],
   )
   const onCopy = useCallback((event) => {
     const selection = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null
@@ -722,19 +780,20 @@ export const MarkdownText = memo(function MarkdownText({ text, labels, variant, 
     return nextBlocks
   }, [isPlainParagraph, streaming, raw])
   const split = blocks !== null && blocks.length >= 2
-  const content = h('div', { className: variant === 'compact' ? 'md_markdown bt-md md-compact' : 'md_markdown bt-md', onCopy },
-    isPlainParagraph
-      ? h('p', null, raw.trim())
-      : split
-        ? blocks.map((block, index) => h(MarkdownBlock, {
-          key: index,
-          text: block,
-          components,
-          linkFiles,
-          urlTransform,
-          streaming: streaming && index === blocks.length - 1,
-        }))
-        : h(MarkdownBlock, { key: 0, text: raw, components, linkFiles, urlTransform, streaming }))
+  const content = h(MarkdownFenceContext.Provider, { value: fenceContextValue },
+    h('div', { className: variant === 'compact' ? 'md_markdown bt-md md-compact' : 'md_markdown bt-md', onCopy },
+      isPlainParagraph
+        ? h('p', null, raw.trim())
+        : split
+          ? blocks.map((block, index) => h(MarkdownBlock, {
+            key: index,
+            text: block,
+            components,
+            linkFiles,
+            urlTransform,
+            streaming: streaming && index === blocks.length - 1,
+          }))
+          : h(MarkdownBlock, { key: 0, text: raw, components, linkFiles, urlTransform, streaming })))
 
   const needsProvider = imageCtx !== null && (
     outerImageCtx?.sessionId !== imageCtx.sessionId

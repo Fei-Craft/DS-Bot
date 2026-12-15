@@ -94,7 +94,7 @@ export function menuItemFor(key, actions, subject) {
   }
 }
 
-export function sideAppMenuItems(subject, actions, onView, extraItems = []) {
+export function sideAppMenuItems(subject, actions, onView, extraItems = [], options = undefined) {
   const seen = new Set()
   const out = []
   for (const item of Array.isArray(extraItems) ? extraItems : []) {
@@ -102,7 +102,7 @@ export function sideAppMenuItems(subject, actions, onView, extraItems = []) {
     if (item.key) seen.add(item.key)
     out.push(item)
   }
-  for (const app of menuSideApps()) {
+  for (const app of menuSideApps(options)) {
     const key = `side-app:${app.id}`
     if (seen.has(key)) continue
     seen.add(key)

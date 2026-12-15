@@ -416,7 +416,6 @@ test('lookupExecutableTool honors toolStep on DSH 0.2.3, vault_shell works on 0.
 
   // 3. End-to-end vault_shell execution on a 0.2.3 registry (no tools.executable), verifying toolStep enforcement.
   const home = mkdtempSync(join(tmpdir(), 'dsb-023-vault-shell-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   let shellAvailable = true
   let executedSpec
   const ctx = fakeContext({
@@ -456,7 +455,10 @@ test('lookupExecutableTool honors toolStep on DSH 0.2.3, vault_shell works on 0.
     save: async () => {},
   }
   installSecrets(rt)
-  t.after(() => ctx.dispose())
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
   const vaultShell = rt.teamTools.find(tool => tool.name === 'vault_shell')
   assert.ok(vaultShell, 'vault_shell tool must be registered')
   const signal = new AbortController().signal
@@ -491,7 +493,6 @@ test('INVALID_TOOL_ARGUMENTS aligns with MALFORMED_RESPONSE in diagnostics and d
   assert.ok(knownFailure('INVALID_TOOL_ARGUMENTS'))
 
   const home = mkdtempSync(join(tmpdir(), 'dsb-023-transient-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
   const followups = []
   const agent = {
     id: 'sess-child',
@@ -534,7 +535,11 @@ test('INVALID_TOOL_ARGUMENTS aligns with MALFORMED_RESPONSE in diagnostics and d
   }
   installCoordDb(rt)
   installAdapter(rt)
-  t.after(() => { while (cleanups.length > 0) cleanups.pop()(); rt.coordDb?.close?.() })
+  t.after(() => {
+    while (cleanups.length > 0) cleanups.pop()()
+    rt.coordDb?.close?.()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
 
   const { work } = rt.coordDb.createWork({
     botId: 'botB',

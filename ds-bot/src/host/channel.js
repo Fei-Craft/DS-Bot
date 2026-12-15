@@ -6,7 +6,7 @@ import { install as installBtw } from './btw.js'
 import { install as installSide } from './side.js'
 import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
-import { validateViewAnswer } from 'deep-view/core'
+import { validateViewAnswer } from '../deep-view/core.js'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
@@ -15,15 +15,18 @@ import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { listClassicSubagents, readClassicTrace } from './classic-session.js'
 import { errorCode } from './errors.js'
 import { windowError } from './session-follow.js'
+import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
 import { cloudAuthRoutes } from './cloud-auth.js'
 import { diagnosticsRoutes } from './diagnostics.js'
 import { phoneRoutes } from './phone.js'
+import { providerRoutes } from './providers.js'
 import { telemetryRoutes } from './telemetry.js'
 import { sideAppRoutes } from './side-app.js'
 import { localAgentAccountRoutes } from './local-agents/index.js'
 import { xaiPlanRoutes } from './xai-plan.js'
 import { scheduleScriptRoutes } from './script-schedules.js'
+import { inboxRoutes } from './inbox.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -113,7 +116,7 @@ export const PREFIX_CHANNEL_ROUTES = Object.freeze([
     names: Object.freeze([
       'list', 'catalog-refresh', 'install', 'toggle', 'remove', 'update',
       'slot-set', 'bot-toggle', 'consent', 'custom-save', 'custom-remove',
-      'source-save', 'source-remove', 'retry', 'versions', 'detail',
+      'source-save', 'source-remove', 'retry', 'versions', 'detail', 'surface',
     ]),
   }),
   Object.freeze({
@@ -250,18 +253,18 @@ export function install(rt) {
     return LANGUAGES[lower] ?? LANGUAGES[lower.split('-')[0]] ?? uiLocale
   }
 
-  // Photos and files staged by `stage-image` / `stage-file`, kept until the message that names them is sent.
+  // Photos and files staged by `stage-image` / `stage-file` / `stage-upload-*`, kept until the message that names them is sent.
   const staged = new Map()
   const stagedFiles = new Map()
   const stagedTotalBytes = () => {
     let total = 0
-    for (const entry of staged.values()) total += entry.byteLength ?? 0
-    for (const entry of stagedFiles.values()) total += entry.byteLength ?? 0
+    for (const entry of staged.values()) if (!entry.path) total += entry.byteLength ?? 0
+    for (const entry of stagedFiles.values()) if (!entry.path) total += entry.byteLength ?? 0
     return total
   }
   const sweepStaged = (now = Date.now()) => {
-    for (const [id, entry] of staged) if (entry.at < now - STAGED_MS) staged.delete(id)
-    for (const [id, entry] of stagedFiles) if (entry.at < now - STAGED_MS) stagedFiles.delete(id)
+    for (const [id, entry] of staged) if (entry.at < now - STAGED_MS) { staged.delete(id); entry.dispose?.() }
+    for (const [id, entry] of stagedFiles) if (entry.at < now - STAGED_MS) { stagedFiles.delete(id); entry.dispose?.() }
   }
   const evictOldestStaged = () => {
     const oldestImg = staged.entries().next().value
@@ -269,20 +272,41 @@ export function install(rt) {
     if (oldestImg === undefined && oldestFile === undefined) return false
     if (oldestFile === undefined || (oldestImg !== undefined && oldestImg[1].at <= oldestFile[1].at)) {
       staged.delete(oldestImg[0])
+      oldestImg[1].dispose?.()
     } else {
       stagedFiles.delete(oldestFile[0])
+      oldestFile[1].dispose?.()
     }
     return true
   }
   const pruneStaged = (map, incomingBytes, now) => {
     sweepStaged(now)
     while (map.size >= STAGED_MAX_ENTRIES) {
-      const oldest = map.keys().next().value
+      const oldest = map.entries().next().value
       if (oldest === undefined) break
-      map.delete(oldest)
+      map.delete(oldest[0])
+      oldest[1].dispose?.()
     }
     while (stagedTotalBytes() + incomingBytes > STAGED_TOTAL_MAX && evictOldestStaged()) { /* evict oldest across both maps */ }
   }
+  const maxImageBytesOf = () => {
+    const hostImageMax = ctx.get?.('attachments')?.imageLimits?.maxImageBytes
+    return Number.isFinite(hostImageMax) && hostImageMax > 0
+      ? Math.min(hostImageMax, STAGED_FILE_MAX)
+      : STAGED_FILE_MAX
+  }
+  const stagedUploads = createStagedUploads({
+    staged,
+    stagedFiles,
+    stagedTypes: STAGED_TYPES,
+    uploadFileMax: UPLOAD_FILE_MAX,
+    maxImageBytesOf,
+    sanitizeFileName,
+    decodeCanonicalBase64,
+    hasFileUploads: () => typeof ctx.get?.('fileUploads')?.uploadStream === 'function',
+    pruneStaged,
+    sweepStaged,
+  })
   const ok = value => ({ ok: true, value })
   const fail = (message, code = 'bot/error', details = {}) => ({ ok: false, error: { code, message, details } })
   // Models come from DSH, not state.json, so a provider added on the Models pages of Settings
@@ -575,6 +599,7 @@ export function install(rt) {
       return imWithheld === undefined ? undefined : { imWithheld }
     }),
     views: publicCards(state.views),
+    resolvedViews: state.resolvedViews ?? {},
     closedCards: state.closedCards ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
     // model-visible history; earlier parts send their cards on their own pages.
@@ -637,6 +662,8 @@ export function install(rt) {
     memory: rt.memoryEnabled !== false,
     memoryReview: rt.memoryReviewEnabled?.() === true,
     memoryReviewAvailable: rt.memoryEnabled === true && rt.config?.memoryReview !== false,
+    learningEnabled: rt.learningEnabled?.() === true,
+    learningAvailable: rt.learningAvailable?.() === true,
     // Set while another dsh host holds the team (store.js): why this one cannot change it.
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.
@@ -749,6 +776,13 @@ export function install(rt) {
   const registerChannelRoutes = (domain, routes) => registry.register(domain, routes)
 
   // Explicit single-place composition of domain route tables (#3140 Step 2).
+  const unwrapStagedResult = (res) => {
+    if (res?.ok === true) return res.value
+    const err = new Error(res?.error?.message ?? 'Upload failed')
+    err.code = res?.error?.code ?? 'bot/error'
+    if (res?.error?.details !== undefined) err.details = res.error.details
+    throw err
+  }
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
   registerChannelRoutes('sidebar', {
@@ -762,11 +796,19 @@ export function install(rt) {
   })
   registerChannelRoutes('side-app', sideAppRoutes(rt))
   registerChannelRoutes('cloud-auth', cloudAuthRoutes(rt))
+  registerChannelRoutes('staged-uploads', {
+    'stage-upload-start': { handler: async ({ body, meta }) => unwrapStagedResult(await stagedUploads.start(body, meta)) },
+    'stage-upload-chunk': { handler: async ({ body, meta }) => unwrapStagedResult(await stagedUploads.chunk(body, meta)) },
+    'stage-upload-finish': { handler: async ({ body, meta }) => unwrapStagedResult(await stagedUploads.finish(body, meta)) },
+    'stage-upload-abort': { handler: async ({ body, meta }) => unwrapStagedResult(await stagedUploads.abort(body, meta)) },
+  })
   registerChannelRoutes('xai-plan', xaiPlanRoutes(rt))
   registerChannelRoutes('phone', phoneRoutes(rt))
   registerChannelRoutes('local-agent-accounts', localAgentAccountRoutes(rt))
+  registerChannelRoutes('providers', providerRoutes(rt))
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
+  registerChannelRoutes('inbox', inboxRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -806,6 +848,7 @@ export function install(rt) {
       throw error
     }
     if (before.memoryReview !== state.prefs.memoryReview) rt.memoryReviewChanged?.()
+    if (before.learning !== state.prefs.learning) rt.learningChanged?.()
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
@@ -916,6 +959,11 @@ export function install(rt) {
       if (body.memoryReview === false) state.prefs.memoryReview = false
       else if (body.memoryReview === true) delete state.prefs.memoryReview
       else throw invalid('Automatic memory review must be on or off')
+    }
+    if (body.learning !== undefined) {
+      if (body.learning === false) state.prefs.learning = false
+      else if (body.learning === true) delete state.prefs.learning
+      else throw invalid('Automatic learning must be on or off')
     }
     if (body.memoryReviewModel !== undefined && requests.memoryReviewModel === modelRequests.memoryReviewModel) {
       if (memoryReviewModel === undefined) delete state.prefs.memoryReviewModel
@@ -1258,6 +1306,7 @@ export function install(rt) {
         // The repair card's Retry, once the user fixed what failed the Bot's turn.
         case 'resume': {
           await rt.load()
+          if (rt.readOnly?.() !== undefined) return fail(rt.readOnly(), 'bot/read-only')
           const bot = rt.botOf(String(body.botId ?? ''))
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
           await rt.resumeBot(bot, {
@@ -1427,19 +1476,12 @@ export function install(rt) {
           }
           await rt.answerApproval(body.id, body.choice)
           return ok(true)
-        // A stop that fails partway still parks the goal, or it wakes the admin again.
+        // Stopping parks the active goal synchronously at stop entry (inside stopMemberWork /
+        // stopRoomWork) so partial failures still park it, while post-stop messages are never overwritten.
         case 'stop-member-work':
-          try {
-            return ok(await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? '')))
-          } finally {
-            rt.goalUserStopped?.(String(body.roomId ?? ''))
-          }
+          return ok(await rt.stopMemberWork(String(body.roomId ?? ''), String(body.botId ?? '')))
         case 'stop-room-work':
-          try {
-            return ok(await rt.stopRoomWork(String(body.roomId ?? '')))
-          } finally {
-            rt.goalUserStopped?.(String(body.roomId ?? ''))
-          }
+          return ok(await rt.stopRoomWork(String(body.roomId ?? '')))
         case 'goal-draft': {
           await rt.load()
           const result = await rt.goalDraft(String(body.roomId ?? ''), body.text)
@@ -1591,21 +1633,23 @@ export function install(rt) {
         case 'notices':
         case 'avatar':
         case 'room-chat':
-        case 'file-download':
         case 'usage-summary':
         case 'memory-edit':
         case 'memory-add':
           await rt.load()
           return ok(await rt.mobileEndpoint(endpoint, body))
+        case 'file-download':
+          await rt.load()
+          return ok(await rt.mobileEndpoint(endpoint, body, { supportsBinary: meta?.supportsBinary === true }))
         case 'markdown-image':
           await rt.load()
-          return ok(await rt.mobileEndpoint(endpoint, body, { allowAgentArtifacts: !remote }))
+          return ok(await rt.mobileEndpoint(endpoint, body, { allowAgentArtifacts: !remote, supportsBinary: meta?.supportsBinary === true, remote }))
         case 'image':
           if (remote && body?.parent != null && String(body.parent).trim() !== '') {
             return fail('Session logs are read on the computer', 'bot/refused')
           }
           await rt.load()
-          return ok(await rt.mobileEndpoint(endpoint, body))
+          return ok(await rt.mobileEndpoint(endpoint, body, { supportsBinary: meta?.supportsBinary === true, remote }))
         case 'answer-question': {
           if (typeof body.sessionId !== 'string') return fail('Nothing to send', 'bot/invalid')
           await rt.load()
@@ -1639,7 +1683,7 @@ export function install(rt) {
           const byteLength = data.length
           pruneStaged(staged, byteLength, now)
           const id = randomUUID()
-          staged.set(id, { mediaType, data, byteLength, ...(name ? { name } : {}), at: now })
+          staged.set(id, { mediaType, data, byteLength, ...(name ? { name } : {}), at: now, ownerId: stagedUploads.resolveOwner(meta) })
           return ok({ id })
         }
         // Hold a file for the next `send` until `sendUser` resolves the receiving
@@ -1659,7 +1703,7 @@ export function install(rt) {
           const now = Date.now()
           pruneStaged(stagedFiles, decoded.bytes.length, now)
           const id = randomUUID()
-          stagedFiles.set(id, { name, bytes: decoded.bytes, byteLength: decoded.bytes.length, at: now })
+          stagedFiles.set(id, { name, bytes: decoded.bytes, byteLength: decoded.bytes.length, at: now, ownerId: stagedUploads.resolveOwner(meta) })
           return ok({ id })
         }
         case 'send': {
@@ -1671,10 +1715,17 @@ export function install(rt) {
           const callerRequestId = typeof body.requestId === 'string' && body.requestId.trim() !== '' ? body.requestId.trim() : undefined
           const requestId = callerRequestId ?? randomUUID()
           const mode = body.mode === 'steer' ? 'steer' : 'queue'
-          sweepStaged(Date.now())
-          const images = ids.map(id => staged.get(id))
+          const ownerId = stagedUploads.resolveOwner(meta)
+          stagedUploads.sweep(Date.now())
+          const images = ids.map(id => {
+            const entry = staged.get(id)
+            return entry !== undefined && stagedUploads.ownerMatches(entry, ownerId) ? entry : undefined
+          })
           const missingImage = images.some(entry => entry === undefined)
-          const files = fileIds.map(id => stagedFiles.get(id))
+          const files = fileIds.map(id => {
+            const entry = stagedFiles.get(id)
+            return entry !== undefined && stagedUploads.ownerMatches(entry, ownerId) ? entry : undefined
+          })
           const missingFile = files.some(entry => entry === undefined)
           if (missingImage || missingFile) {
             if (callerRequestId !== undefined) {
@@ -1699,9 +1750,11 @@ export function install(rt) {
                   signal,
                   { remote },
                 )
-                return isConfirmedDurableNow(confirmed)
-                  ? ok(true)
-                  : fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
+                if (isConfirmedDurableNow(confirmed)) {
+                  notifySendConfirmed(confirmed)
+                  return ok(true)
+                }
+                return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
               }
             }
             return missingImage
@@ -1713,24 +1766,38 @@ export function install(rt) {
           const claimedFiles = fileIds.map((id, i) => [id, files[i]])
           for (const id of ids) staged.delete(id)
           for (const id of fileIds) stagedFiles.delete(id)
+          const disposeClaimed = () => {
+            for (const [, entry] of claimedImages) entry.dispose?.()
+            for (const [, entry] of claimedFiles) entry.dispose?.()
+          }
           const restoreClaimed = () => {
             const now = Date.now()
             for (const [id, entry] of claimedImages) {
               if (entry.at >= now - STAGED_MS && !staged.has(id)) {
-                pruneStaged(staged, entry.byteLength ?? entry.data?.length ?? 0, now)
+                pruneStaged(staged, entry.path ? 0 : (entry.byteLength ?? entry.data?.length ?? 0), now)
                 staged.set(id, entry)
+              } else {
+                entry.dispose?.()
               }
             }
             for (const [id, entry] of claimedFiles) {
               if (entry.at >= now - STAGED_MS && !stagedFiles.has(id)) {
-                pruneStaged(stagedFiles, entry.byteLength ?? entry.bytes?.length ?? 0, now)
+                pruneStaged(stagedFiles, entry.path ? 0 : (entry.byteLength ?? entry.bytes?.length ?? 0), now)
                 stagedFiles.set(id, entry)
+              } else {
+                entry.dispose?.()
               }
             }
           }
           let delivered
           try {
             await rt.load()
+            const imageBlocks = await Promise.all(images.map(async (entry) => ({
+              type: 'image',
+              mediaType: entry.mediaType,
+              data: await stagedUploads.loadStagedImage(entry),
+              ...(entry.name ? { name: entry.name } : {}),
+            })))
             delivered = await rt.sendUser({
               sessionId: body.sessionId,
               requestId,
@@ -1739,7 +1806,7 @@ export function install(rt) {
               mode,
               content: [
                 ...(text === '' ? [] : [{ type: 'text', text }]),
-                ...images.map(({ mediaType, data, name }) => ({ type: 'image', mediaType, data, ...(name ? { name } : {}) })),
+                ...imageBlocks,
               ],
               ...(files.length > 0 ? { files } : {}),
             })
@@ -1752,6 +1819,8 @@ export function install(rt) {
           // Restore only when the prompt was already admitted earlier or deferred before prompt.
           if (delivered?.alreadyAdmitted === true || delivered?.deferred === true) {
             restoreClaimed()
+          } else {
+            disposeClaimed()
           }
           if (delivered?.deferred === true) {
             return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: delivered.requestId ?? requestId })
@@ -1760,6 +1829,7 @@ export function install(rt) {
           if (!isConfirmedDurableNow(confirmed)) {
             return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
           }
+          notifySendConfirmed(confirmed)
           return ok(true)
         }
         case 'btw-delete': {
@@ -1978,31 +2048,48 @@ export function install(rt) {
               if (new Set(ids).size !== ids.length || new Set(fileIds).size !== fileIds.length) return fail('Duplicate attachment reference', 'bot/invalid')
               // Defer claiming staged attachments and uploading to DSH until `runCommand` validates
               // write permission, Classic ownership, slash syntax, and command availability.
+              const ownerId = stagedUploads.resolveOwner(meta)
+              let claimedForDispose = []
+              let lastRestore = null
+              let restored = false
               const claimAttachments = async (targetSessionId, sig) => {
                 if (ids.length === 0 && fileIds.length === 0) return { submittedAttachments: [], restore: () => {} }
-                sweepStaged(Date.now())
-                const images = ids.map(id => staged.get(id))
+                stagedUploads.sweep(Date.now())
+                const images = ids.map(id => {
+                  const entry = staged.get(id)
+                  return entry !== undefined && stagedUploads.ownerMatches(entry, ownerId) ? entry : undefined
+                })
                 if (images.some(entry => entry === undefined)) {
                   throw Object.assign(new Error('A photo did not arrive. Send it again.'), { code: 'bot/stale' })
                 }
-                const files = fileIds.map(id => stagedFiles.get(id))
+                const files = fileIds.map(id => {
+                  const entry = stagedFiles.get(id)
+                  return entry !== undefined && stagedUploads.ownerMatches(entry, ownerId) ? entry : undefined
+                })
                 if (files.some(entry => entry === undefined)) {
                   throw Object.assign(new Error('A file did not arrive. Send it again.'), { code: 'bot/stale' })
                 }
                 const claimedImages = ids.map((id, i) => [id, images[i]])
                 const claimedFiles = fileIds.map((id, i) => [id, files[i]])
+                claimedForDispose = [...images, ...files]
+                restored = false
                 const restore = () => {
+                  restored = true
                   const now = Date.now()
                   for (const [id, entry] of claimedImages) {
                     if (entry.at >= now - STAGED_MS && !staged.has(id)) {
-                      pruneStaged(staged, entry.byteLength ?? entry.data?.length ?? 0, now)
+                      pruneStaged(staged, entry.path ? 0 : (entry.byteLength ?? entry.data?.length ?? 0), now)
                       staged.set(id, entry)
+                    } else {
+                      entry.dispose?.()
                     }
                   }
                   for (const [id, entry] of claimedFiles) {
                     if (entry.at >= now - STAGED_MS && !stagedFiles.has(id)) {
-                      pruneStaged(stagedFiles, entry.byteLength ?? entry.bytes?.length ?? 0, now)
+                      pruneStaged(stagedFiles, entry.path ? 0 : (entry.byteLength ?? entry.bytes?.length ?? 0), now)
                       stagedFiles.set(id, entry)
+                    } else {
+                      entry.dispose?.()
                     }
                   }
                 }
@@ -2020,22 +2107,37 @@ export function install(rt) {
                         uploaded.push({ type: 'file', receiptId: file.receiptId })
                         continue
                       }
-                      if (file.bytes === undefined) {
+                      if (file.bytes === undefined && file.stream === undefined) {
                         throw Object.assign(new Error('A file did not arrive. Send it again.'), { code: 'bot/stale' })
                       }
-                      const bytes = file.bytes
-                      const receipt = await uploads.uploadStream({
-                        sessionId: targetSessionId,
-                        name: file.name,
-                        data: (async function* () { yield bytes })(),
-                        signal: sig ?? AbortSignal.timeout(30_000),
-                      })
-                      uploaded.push({ type: 'file', receiptId: receipt.receiptId })
+                      const sigUse = sig ?? AbortSignal.timeout(30_000)
+                      sigUse.throwIfAborted?.()
+                      const dataStream = file.stream !== undefined
+                        ? file.stream(sigUse)
+                        : (async function* () { yield file.bytes })()
+                      try {
+                        const receipt = await uploads.uploadStream({
+                          sessionId: targetSessionId,
+                          name: file.name,
+                          data: dataStream,
+                          signal: sigUse,
+                        })
+                        uploaded.push({ type: 'file', receiptId: receipt.receiptId })
+                      } catch (err) {
+                        dataStream?.destroy?.()
+                        throw err
+                      }
                     }
                   }
+                  const imageBlocks = await Promise.all(images.map(async (entry) => ({
+                    type: 'image',
+                    mediaType: entry.mediaType,
+                    data: await stagedUploads.loadStagedImage(entry),
+                    ...(entry.name ? { name: entry.name } : {}),
+                  })))
                   return {
                     submittedAttachments: [
-                      ...images.map(({ mediaType, data, name }) => ({ type: 'image', mediaType, data, ...(name ? { name } : {}) })),
+                      ...imageBlocks,
                       ...uploaded,
                     ],
                     restore,
@@ -2045,13 +2147,26 @@ export function install(rt) {
                   throw error
                 }
               }
-              return ok(await rt.sessionControlsEndpoint('command-run', { ...body, claimAttachments }, signal))
+              const commandResult = await rt.sessionControlsEndpoint('command-run', {
+                ...body,
+                claimAttachments: async (targetSessionId, sig) => {
+                  const claimed = await claimAttachments(targetSessionId, sig)
+                  lastRestore = claimed.restore
+                  return claimed
+                },
+              }, signal)
+              if (commandResult?.matched === false && !restored) {
+                lastRestore?.()
+              } else if (!restored) {
+                for (const entry of claimedForDispose) entry.dispose?.()
+              }
+              return ok(commandResult)
             }
             if (rt.hasSessionControlEndpoint?.(name)) return ok(await rt.sessionControlsEndpoint(name, body, signal))
             return ok(await rt.sessionEndpoint(name, body, signal))
           }
           if (endpoint.startsWith('job-')) return ok(await rt.jobEndpoint(endpoint.slice('job-'.length), body, signal))
-          if (endpoint.startsWith('workspace-')) return ok(await rt.workspaceEndpoint(endpoint.slice('workspace-'.length), body, signal))
+          if (endpoint.startsWith('workspace-')) return ok(await rt.workspaceEndpoint(endpoint.slice('workspace-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('terminal-')) return ok(await rt.terminalEndpoint(endpoint.slice('terminal-'.length), body, signal))
           if (endpoint.startsWith('engine-feedback-')) return ok(await rt.feedbackEndpoint(endpoint.slice('engine-feedback-'.length), body, signal))
           if (endpoint.startsWith('engine-')) return ok(await rt.engineEndpoint(endpoint.slice('engine-'.length), body, signal, meta))
@@ -2063,6 +2178,7 @@ export function install(rt) {
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
           }
           if (endpoint.startsWith('plugins-')) {
+            if (remote && endpoint === 'plugins-surface') return fail('Plugin surface is controlled by the local window', 'bot/refused')
             return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))
           }
           return fail(`Unknown endpoint ${endpoint}`, 'bot/not-found')
@@ -2087,7 +2203,7 @@ export function install(rt) {
   rt.channelCall = handle
   rt.registerChannelRoutes = registerChannelRoutes
   rt.channelRoutes = () => registry.list()
-  rt.phoneServe((endpoint, payload, signal) => handle(endpoint, payload, signal, { remote: true, ownerComposer: true }))
+  rt.phoneServe((endpoint, payload, signal, meta) => handle(endpoint, payload, signal, { remote: true, ownerComposer: true, ...meta }))
 
   const ownerPrompts = new Map()
   const forgetOwnerPrompt = (sid, requestId) => {
@@ -2098,6 +2214,7 @@ export function install(rt) {
   }
   rt.takeOwnerComposerPrompt = forgetOwnerPrompt
   ctx.on('agent/inbox/discarded', ({ agent, message }) => {
+    if (rt.isMovingInboxMessage?.(message?.id)) return
     forgetOwnerPrompt(agent.id, message.source.rpcId)
   })
   ctx.on('agent/disposed', ({ agent }) => ownerPrompts.delete(agent.id))
@@ -2134,13 +2251,20 @@ export function install(rt) {
     let hasUserMessage = false
     let hasPendingInbox = false
     let hasClaimed = false
+    let hasCompletedRoomClaim = false
     if (!Array.isArray(events) || typeof requestId !== 'string' || requestId === '') {
-      return { hasUserMessage, hasPendingInbox, hasClaimed }
+      return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim }
     }
     const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
     const claimed = new Set()
+    const completedRoomClaims = new Set()
     for (const ev of events) {
-      if (ev?.type === 'turn/end') claimed.clear()
+      if (ev?.type === 'turn/end') {
+        if (ev.data?.reason?.kind === 'completed') {
+          for (const id of claimed) completedRoomClaims.add(id)
+        }
+        claimed.clear()
+      }
       if (ev?.type === 'user/message') {
         if (ev.data?.id === requestId
           || ev.data?.message?.id === requestId
@@ -2173,7 +2297,13 @@ export function install(rt) {
       }
     }
     hasClaimed = claimed.has(requestId)
-    return { hasUserMessage, hasPendingInbox, hasClaimed }
+    hasCompletedRoomClaim = completedRoomClaims.has(requestId)
+    return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim }
+  }
+
+  function isRoomSession(sid) {
+    if (typeof sid !== 'string' || sid === '') return false
+    return rt.roomOf?.(sid) !== undefined || rt.pastOwners?.get?.(sid)?.roomId !== undefined
   }
 
   function sessionRequestState(sid, requestId) {
@@ -2195,14 +2325,15 @@ export function install(rt) {
     if (typeof session?.snapshotEvents === 'function') {
       const evState = eventsHaveRequestState(session.snapshotEvents(), requestId)
       const hasUserMessage = evState.hasUserMessage
+      const hasCompletedRoomClaim = isRoomSession(sid) && !isSupersededPart(sid) && evState.hasCompletedRoomClaim
       hasPendingInbox = hasPendingInbox || evState.hasPendingInbox
-      const hasClaimed = agent?.status === 'running' && evState.hasClaimed && !hasUserMessage && !hasPendingInbox
+      const hasClaimed = agent?.status === 'running' && evState.hasClaimed && !hasUserMessage && !hasPendingInbox && !hasCompletedRoomClaim
       return {
         live: true,
         hasUserMessage,
         hasPendingInbox,
         hasClaimed,
-        hasEvidence: hasUserMessage || hasPendingInbox || hasClaimed,
+        hasEvidence: hasUserMessage || hasPendingInbox || hasClaimed || hasCompletedRoomClaim,
       }
     }
     let hasUserMessage = false
@@ -2463,7 +2594,14 @@ export function install(rt) {
     // never runs again, so the replacement part is where durability must be shown.
     // A `user/message` on the retired part is different — a turn that started there
     // stays append-only on its transcript and counts as durable history.
+    const hasPersistedRoomLedger = (sid, reqId) => {
+      if (typeof sid !== 'string' || sid === '' || typeof reqId !== 'string' || reqId.trim() === '') return false
+      const roomId = rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId ?? rt.roomOf?.(sid)?.id
+      return roomId !== undefined && rt.findRoomLedgerRpc?.(roomId, reqId)?.persisted === true
+    }
+
     const durableEvidenceOnPart = async (sid) => {
+      if (hasPersistedRoomLedger(sid, confirmedRequestId)) return recordConfirmed(sid, true)
       const st = sessionRequestState(sid, confirmedRequestId)
       if (!isSupersededPart(sid)) return recordConfirmed(sid, st.hasUserMessage === true)
       if (st.live) return st.hasUserMessage === true ? recordConfirmed(sid, true) : failedWith('superseded', undefined, sid)
@@ -2516,9 +2654,11 @@ export function install(rt) {
         const read = await rt.readSessionEvidence(sid, signal, { preferPersisted: true })
         if (read?.status === 'ok' && read.persisted === true) {
           const disk = eventsHaveRequestState(read.events, confirmedRequestId)
-          if (disk.hasUserMessage || (disk.hasPendingInbox && !isSupersededPart(sid))) {
-            rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: disk.hasUserMessage })
-            return recordConfirmed(sid, disk.hasUserMessage)
+          const hasTranscript = disk.hasUserMessage
+          const hasLivePartEvidence = (disk.hasPendingInbox || (isRoomSession(sid) && disk.hasCompletedRoomClaim)) && !isSupersededPart(sid)
+          if (hasTranscript || hasLivePartEvidence) {
+            rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: hasTranscript })
+            return recordConfirmed(sid, hasTranscript)
           }
           return false
         }
@@ -2539,9 +2679,11 @@ export function install(rt) {
           const recheck = await rt.readSessionEvidence(sid, again, { preferPersisted: true })
           if (recheck?.status === 'ok' && recheck.persisted === true) {
             const disk = eventsHaveRequestState(recheck.events, confirmedRequestId)
-            if (disk.hasUserMessage || (disk.hasPendingInbox && !isSupersededPart(sid))) {
-              rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: disk.hasUserMessage })
-              return recordConfirmed(sid, disk.hasUserMessage)
+            const hasTranscript = disk.hasUserMessage
+            const hasLivePartEvidence = (disk.hasPendingInbox || (isRoomSession(sid) && disk.hasCompletedRoomClaim)) && !isSupersededPart(sid)
+            if (hasTranscript || hasLivePartEvidence) {
+              rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: hasTranscript })
+              return recordConfirmed(sid, hasTranscript)
             }
           }
         }
@@ -2685,6 +2827,24 @@ export function install(rt) {
     return unconfirmed()
   }
 
+  function notifySendConfirmed(confirmed) {
+    const reqId = typeof confirmed?.requestId === 'string' && confirmed.requestId.trim() !== ''
+      ? confirmed.requestId.trim()
+      : ''
+    if (reqId === '') return
+    const sid = typeof confirmed?.sessionId === 'string' && confirmed.sessionId !== ''
+      ? confirmed.sessionId
+      : undefined
+    const botId = sid ? (rt.chatOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.botId) : undefined
+    const roomId = sid ? (rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId) : undefined
+    const chatId = botId ?? roomId
+    rt.publishFeed?.('send-confirmed', {
+      requestId: reqId,
+      ...(sid ? { sessionId: sid } : {}),
+      ...(chatId ? { chatId } : {}),
+    })
+  }
+
   // Synchronous zero-await check called right before returning HTTP `ok(true)` so a
   // part switch committing on the microtask hop after `confirmSendForHttp` resolves
   // can never turn a retired inbox-only proof into a false 200 ack.
@@ -2692,6 +2852,12 @@ export function install(rt) {
     if (confirmed?.durable !== true) return false
     if (confirmed.userMessage === true) return true
     if (typeof confirmed.sessionId !== 'string' || confirmed.sessionId === '') return false
+    const roomId = rt.roomOwners?.get?.(confirmed.sessionId)
+      ?? rt.pastOwners?.get?.(confirmed.sessionId)?.roomId
+      ?? rt.roomOf?.(confirmed.sessionId)?.id
+    if (roomId !== undefined && typeof confirmed.requestId === 'string' && confirmed.requestId.trim() !== '') {
+      if (rt.findRoomLedgerRpc?.(roomId, confirmed.requestId)?.persisted === true) return true
+    }
     if (!isSupersededPart(confirmed.sessionId)) return true
     return sessionRequestState(confirmed.sessionId, confirmed.requestId).hasUserMessage === true
   }
@@ -2760,8 +2926,17 @@ export function install(rt) {
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
     const sessionId = resolveTarget()
+    const reconcileCommittedRoomRetry = async (sid) => {
+      if (typeof sid !== 'string' || sid === '') return
+      const roomId = rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId ?? rt.roomOf?.(sid)?.id
+      if (roomId === undefined) return
+      const liveRoomAgent = ctx.get?.('agents')?.get?.(sid)
+      if (liveRoomAgent !== undefined) rt.pruneCommittedRoomInbox?.(roomId, liveRoomAgent)
+      await rt.recoverPendingRoomLedgerDispatches?.(roomId, liveRoomAgent)
+    }
     const admittedBefore = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
     if (admittedBefore?.admitted === true) {
+      await reconcileCommittedRoomRetry(admittedBefore.sessionId ?? sessionId)
       return {
         sessionId: admittedBefore.sessionId,
         requestId,
@@ -2789,20 +2964,33 @@ export function install(rt) {
           blocks.splice(file.contentIndex ?? blocks.length, 0, { type: 'file', receiptId: cached.receiptId })
           continue
         }
-        if (file.load === undefined && file.bytes === undefined) {
+        if (file.load === undefined && file.bytes === undefined && file.stream === undefined) {
           throw Object.assign(new Error('A file did not arrive. Send it again.'), { code: 'bot/stale' })
         }
-        const timeout = AbortSignal.timeout(30_000)
+        const timeout = AbortSignal.timeout(60_000)
         const signal = dispatchSignal ? AbortSignal.any([dispatchSignal, timeout]) : timeout
-        const bytes = file.load !== undefined ? await file.load(signal) : file.bytes
         if (checkFileDispatch !== undefined) await checkFileDispatch()
         signal.throwIfAborted()
-        const receipt = await uploads.uploadStream({
-          sessionId,
-          name: sanitizeFileName(file.name) || 'upload.bin',
-          data: (async function* () { yield bytes })(),
-          signal,
-        })
+        const dataStream = file.stream !== undefined
+          ? file.stream(signal)
+          : (async function* () {
+              const bytes = file.load !== undefined ? await file.load(signal) : file.bytes
+              if (checkFileDispatch !== undefined) await checkFileDispatch()
+              signal.throwIfAborted()
+              yield bytes
+            })()
+        let receipt
+        try {
+          receipt = await uploads.uploadStream({
+            sessionId,
+            name: sanitizeFileName(file.name) || 'upload.bin',
+            data: dataStream,
+            signal,
+          })
+        } catch (err) {
+          dataStream?.destroy?.()
+          throw err
+        }
         if (checkFileDispatch !== undefined) await checkFileDispatch()
         fileReceipts?.set(file.id, { sessionId, receiptId: receipt.receiptId })
         blocks.splice(file.contentIndex ?? blocks.length, 0, { type: 'file', receiptId: receipt.receiptId })
@@ -2834,6 +3022,8 @@ export function install(rt) {
         }
         try {
           if (beforeGroupPrompt?.(sessionId) === false) return false
+          await reconcileCommittedRoomRetry(sessionId)
+          await rt.drainPendingNotes?.(sessionId)
           beforePrompt?.()
           await ctx.sessionController.prompt({
             requestId,
@@ -2890,6 +3080,7 @@ export function install(rt) {
       } else {
         await rt.ensureCapabilities(sessionId)
         const agent = await rt.resolveAgent(sessionId)
+        await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }))
         await ctx.sessions.flush(agent.session)
       }
@@ -2944,6 +3135,7 @@ export function install(rt) {
           source,
         })
       } else {
+        await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }))
         await ctx.sessions.flush(agent.session)
       }
@@ -3006,7 +3198,7 @@ export function install(rt) {
         const byteLength = data.length
         pruneStaged(staged, byteLength, now)
         const id = randomUUID()
-        staged.set(id, { mediaType: rawMediaType, data, byteLength, ...(name ? { name } : {}), at: now })
+        staged.set(id, { mediaType: rawMediaType, data, byteLength, ...(name ? { name } : {}), at: now, ownerId: 'local' })
         return jsonRes(ok({ id }), 200)
       }
 
@@ -3070,7 +3262,7 @@ export function install(rt) {
           const now = Date.now()
           pruneStaged(stagedFiles, 0, now)
           const id = randomUUID()
-          stagedFiles.set(id, { name, receiptId: receipt.receiptId, targetSessionId, byteLength: 0, fileSize: totalBytes, at: now })
+          stagedFiles.set(id, { name, receiptId: receipt.receiptId, targetSessionId, byteLength: 0, fileSize: totalBytes, at: now, ownerId: 'local' })
           return jsonRes(ok({ id }), 200)
         } catch (error) {
           if (tooLarge || error?.code === 'bot/refused') {
@@ -3088,7 +3280,7 @@ export function install(rt) {
       const now = Date.now()
       pruneStaged(stagedFiles, read.bytes.length, now)
       const id = randomUUID()
-      stagedFiles.set(id, { name, bytes: read.bytes, byteLength: read.bytes.length, at: now })
+      stagedFiles.set(id, { name, bytes: read.bytes, byteLength: read.bytes.length, at: now, ownerId: 'local' })
       return jsonRes(ok({ id }), 200)
     } catch (error) {
       if (request.signal?.aborted) return jsonRes(fail('Upload aborted', 'bot/aborted'), 200)
@@ -3098,7 +3290,7 @@ export function install(rt) {
 
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
-    const timer = setInterval(() => sweepStaged(Date.now()), STAGED_SWEEP_MS)
+    const timer = setInterval(() => stagedUploads.sweep(Date.now()), STAGED_SWEEP_MS)
     timer.unref?.()
     const stopUploadRoute = ctx.connection.fetch.register({
       path: `${ROUTE}/upload`,
@@ -3121,10 +3313,11 @@ export function install(rt) {
       fetch: async (request) => {
         let body
         try { body = await request.json() } catch { body = {} }
+        const requestHost = request.headers?.get?.('host') ?? undefined
         let requestOrigin
         try { requestOrigin = new URL(request.url).origin } catch { requestOrigin = undefined }
         const endpoint = String(body?.endpoint ?? '')
-        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin })
+        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, requestHost })
         const headers = { 'content-type': 'application/json' }
         if (endpoint === 'session-trace' || endpoint === 'session-subagents') headers['cache-control'] = 'no-store'
         return new Response(JSON.stringify(result), { status: 200, headers })
@@ -3132,6 +3325,7 @@ export function install(rt) {
     })
     return () => {
       clearInterval(timer)
+      void stagedUploads.dispose()
       staged.clear()
       stagedFiles.clear()
       stopRoute?.()
@@ -3149,6 +3343,7 @@ export function install(rt) {
     return () => {
       disposed = true
       for (const finish of Array.from(activeHandoffWaiters)) finish()
+      stagedUploads.disposeSync()
       staged.clear()
       stagedFiles.clear()
       return Promise.all([rt.btwDispose?.(), rt.sideDispose?.()])

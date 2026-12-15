@@ -31,8 +31,8 @@ import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensi
 import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
-import { Composer, type Photo } from './chat/composer.tsx'
-import { stageDocuments, type DocumentAttachment } from './chat/documents.ts'
+import { Composer, type DraftAttachment } from './chat/composer.tsx'
+import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
 import { createOutboxHistory, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
 import { DocumentView } from './chat/document-view'
@@ -143,12 +143,22 @@ function setOutbox(key: string, update: (list: Outgoing[]) => Outgoing[]) {
 }
 const subscribeOutbox = (listener: () => void) => { outboxListeners.add(listener); return () => { outboxListeners.delete(listener) } }
 
+function cleanupSettled(prev: Outgoing[], next: Outgoing[]) {
+  if (next === prev) return
+  const kept = new Set(next.map(o => o.item.localId))
+  for (const entry of prev) {
+    if (!kept.has(entry.item.localId)) {
+      for (const att of entry.attachments) att.item.cleanup?.()
+    }
+  }
+}
+
 // The shared chat body for both shells: an inverted list (newest at the bottom, older
 // pages load as it scrolls up), the pending dock and the composer. `header` is the
 // shell's own (back row or pill).
 export function ChatView({ bot, room, agent, focus, focusToken, header, onMissing }: { bot?: Bot; room?: Room; agent?: Agent; focus?: string; focusToken?: unknown; header: React.ReactNode; onMissing?: () => void }) {
   const navigation = useNavigation<any>()
-  const { team, call, refresh: refreshTeam, computer, hello, onFeed, online } = useTeam()
+  const { team, call, callBinary, refresh: refreshTeam, computer, hello, onFeed, online } = useTeam()
   const { p, dark } = useTheme()
   const insets = useSafeAreaInsets()
   const kind: ChatKind = room !== undefined ? 'room' : agent !== undefined ? 'agent' : 'bot'
@@ -265,7 +275,11 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             return older && generation.current === gen && older.sessionId === next.sessionId ? older : undefined
           })
           if (missed && generation.current === gen) {
-            setOutbox(chatKey, list => reconcileOutbox(list, missed.items, missed.window, true))
+            setOutbox(chatKey, list => {
+              const next = reconcileOutbox(list, missed.items, missed.window, true)
+              cleanupSettled(list, next)
+              return next
+            })
           }
         }
       }
@@ -468,14 +482,14 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     setFileError(null)
     void (async () => {
       try {
-        const saved = await downloadFile(call, fileTarget(file, sessionId))
+        const saved = await downloadFile(call, fileTarget(file, sessionId), { callBinary })
         await shareFile(saved)
       } catch (failure) {
         const msg = (failure as { message?: string })?.message
         setFileError(msg ?? t('Could not save this file'))
       }
     })()
-  }, [call, sessionId])
+  }, [call, callBinary, sessionId])
   const readLongMessage = useCallback((file: FileRef) => {
     void call('file-text', { file }).then(result => {
       const read = result as { text?: string; truncated?: boolean } | string
@@ -492,7 +506,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     previewRequest.current = request
     setFileError(null)
     setPreview({ name: file.name })
-    void readFilePreview(call, file, sessionId, request.signal).then(body => {
+    void readFilePreview(call, file, sessionId, request.signal, callBinary).then(body => {
       if (!request.signal.aborted) setPreview({ name: file.name, body })
     }, failure => {
       if (request.signal.aborted) return
@@ -501,7 +515,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         : ((failure as { message?: string })?.message || t('This file cannot be read here'))
       setPreview({ name: file.name, error: msg })
     })
-  }, [call, readLongMessage, saveFile, sessionId])
+  }, [call, callBinary, readLongMessage, saveFile, sessionId])
   // One stable toggle per steps row, so a memoized row is not redrawn for a new closure.
   const toggles = useRef(new Map<string, () => void>())
   const toggleOf = (key: string) => {
@@ -575,8 +589,15 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const botMax = chatWidth === 0 ? 0 : Math.round(Math.min(botSpan * (narrow ? 0.93 : width / 100), botSpan - (narrow ? 8 : 40)))
   const userMax = Math.round(chatWidth * (narrow ? 0.86 : width / 100))
 
-  // Sending: the message shows at once and the composer clears; attachments travel one
-  // by one, then the message names them. It stays until the chat shows it back.
+  const canAttachImages = hello?.capabilities?.includes('send-images') === true
+  const canAttachFiles = hello?.capabilities?.includes('stage-file') === true
+    || hello?.capabilities?.includes('send-files') === true
+    || hello?.capabilities?.includes('stage-upload-chunks') === true
+  const canChunkUpload = hello?.capabilities?.includes('stage-upload-chunks') === true
+
+  // Sending: the message shows at once and the composer clears; attachments reuse
+  // pre-staged ids or stream over chunked binary RPC, then `send` names them. It stays
+  // until the chat shows it back.
   const pending = useSyncExternalStore(subscribeOutbox, () => outboxOf(chatKey))
   const deliver = useCallback(async (key: string, entry: Outgoing) => {
     const localId = entry.item.localId!
@@ -584,8 +605,43 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     mark('sending')
     const sendMessage = async () => {
       const images: string[] = []
-      for (const photo of entry.photos) images.push(((await call('stage-image', { mediaType: photo.mediaType, data: photo.data })) as { id: string }).id)
-      const files = await stageDocuments(call, entry.documents ?? [])
+      const files: string[] = []
+      for (const att of entry.attachments) {
+        const handle = att.handle ?? (att.handle = {})
+        let stagedId = handle.stagedId ?? att.stagedId
+        const inflight = handle.promise ?? att.promise
+        if (stagedId === undefined && inflight !== undefined) {
+          try {
+            stagedId = (await inflight).id
+            handle.stagedId = stagedId
+            att.stagedId = stagedId
+          } catch {
+            // Fall through to a fresh upload attempt.
+          }
+        }
+        if (stagedId === undefined) {
+          const abort = new AbortController()
+          handle.abort = abort
+          handle.uploadId = undefined
+          const uploaded = await uploadAttachment(att.item, {
+            call,
+            callBinary,
+            canChunkUpload,
+            signal: abort.signal,
+            onUploadId: (uploadId) => {
+              handle.uploadId = uploadId
+              att.uploadId = uploadId
+            },
+          })
+          stagedId = uploaded.id
+          handle.stagedId = stagedId
+          handle.uploadId = undefined
+          att.stagedId = stagedId
+          att.uploadId = undefined
+        }
+        if (att.item.kind === 'image') images.push(stagedId)
+        else files.push(stagedId)
+      }
       const target = entry.sessionId !== '' || entry.agentId === undefined ? entry.sessionId : await agentSession(call, entry.agentId)
       // A poll can show the host's copy before send returns. Keep the first
       // attempt's baseline across retries, including a lost acknowledgment.
@@ -594,13 +650,19 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         const attempt = sendBaseline(before.items, pageWindow(kind, before))
         setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, attempt } : o))
       }
-      const saved = await call('send', { sessionId: target, text: entry.item.text ?? '', requestId: localId, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}) })
+      const saved = await call('send', {
+        sessionId: target,
+        text: entry.item.text ?? '',
+        requestId: localId,
+        ...(images.length > 0 ? { images } : {}),
+        ...(files.length > 0 ? { files } : {}),
+      })
       if (saved === true) setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, confirmedAfter: lastRead } : o))
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
       if (key === latestKey.current) void latest.current(generation.current)
     }
     try {
-      if (entry.photos.length > 0 || (entry.documents?.length ?? 0) > 0) {
+      if (entry.attachments.length > 0) {
         await queueStagedSend(hostId, async () => {
           if (!outboxOf(key).some(o => o.item.localId === localId)) return
           const release = acquireTransferHold()
@@ -611,21 +673,40 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
       }
     } catch (failure) {
       if (!outboxOf(key).some(o => o.item.localId === localId)) return
+      if ((failure as { code?: string })?.code === 'bot/stale') {
+        for (const att of entry.attachments) {
+          att.stagedId = undefined
+          att.promise = undefined
+          if (att.handle !== undefined) {
+            att.handle.stagedId = undefined
+            att.handle.promise = undefined
+          }
+        }
+      }
       mark('failed')
       if (key === latestKey.current) setLoadError(failure instanceof Error ? failure.message : String(failure))
     }
-  }, [call, hostId, kind, id])
+  }, [call, callBinary, canChunkUpload, hostId, kind, id])
   const latestKey = useRef(chatKey)
   latestKey.current = chatKey
-  const send = async (text: string, photos: Photo[], documents: DocumentAttachment[]) => {
+  const send = async (text: string, attachments: DraftAttachment[]) => {
     const localId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const localImages = attachments.filter(a => a.item.kind === 'image' && a.item.previewUri !== undefined).map(a => a.item.previewUri!)
+    const pendingFiles = attachments.filter(a => a.item.kind === 'file').map(a => ({ name: a.item.name, bytes: a.item.size }))
     const entry: Outgoing = {
       item: {
-        kind: 'user', text, local: 'sending', localId, time: Date.now(),
-        ...(photos.length > 0 ? { localImages: photos.map(photo => photo.uri) } : {}),
-        ...(documents.length > 0 ? { fileRefs: documents.map(({ name, bytes }) => ({ name, bytes })) } : {}),
+        kind: 'user',
+        text,
+        local: 'sending',
+        localId,
+        time: Date.now(),
+        ...(localImages.length > 0 ? { localImages } : {}),
+        // Files picked here show as inert chips until the echo carries their attachment ids.
+        ...(pendingFiles.length > 0 ? { fileRefs: pendingFiles } : {}),
       },
-      photos, documents, sessionId, ...(agent !== undefined ? { agentId: agent.id } : {}),
+      attachments,
+      sessionId,
+      ...(agent !== undefined ? { agentId: agent.id } : {}),
     }
     setOutbox(chatKey, list => [...list, entry])
     // Once the new row is laid out, bring the latest messages into view.
@@ -635,10 +716,22 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const retry = useCallback((localId: string, discard?: boolean) => {
     const entry = outboxOf(chatKey).find(o => o.item.localId === localId)
     if (entry === undefined) return
-    if (discard === true) { setOutbox(chatKey, list => list.filter(o => o !== entry)); return }
+    if (discard === true) {
+      for (const att of entry.attachments) {
+        ;(att.handle?.abort ?? att.abort)?.abort()
+        const uploadId = att.handle?.uploadId ?? att.uploadId
+        const stagedId = att.handle?.stagedId ?? att.stagedId
+        if (uploadId || stagedId) {
+          void abortStagedAttachment(call, { uploadId, id: stagedId })
+        }
+        att.item.cleanup?.()
+      }
+      setOutbox(chatKey, list => list.filter(o => o !== entry))
+      return
+    }
     setLoadError(null)
     void deliver(chatKey, entry)
-  }, [chatKey, deliver])
+  }, [call, chatKey, deliver])
   const stop = () => {
     if (room !== undefined) void call('stop-room-work', { roomId: room.id }).catch(() => {})
     else if (bot !== undefined) void call('stop-chat', { botId: bot.id }).catch(() => {})
@@ -653,7 +746,13 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     return reconcileOutbox(pending, page.items, pageWindow(kind, page))
   }, [pending, page, kind])
   useEffect(() => {
-    if (visiblePending !== pending) setOutbox(chatKey, list => list === pending ? visiblePending : list)
+    if (visiblePending !== pending) {
+      setOutbox(chatKey, list => {
+        if (list !== pending) return list
+        cleanupSettled(list, visiblePending)
+        return visiblePending
+      })
+    }
   }, [chatKey, pending, visiblePending])
   const messageRows = useMemo<Row[]>(() => {
     const all = [...items, ...visiblePending.map(o => o.item)]
@@ -957,9 +1056,22 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         ) : null}
       </View>
       {activity.entry !== null ? <ActionRow bot={activity.entry.bot} doing={activity.entry.doing} state={activity.entry.state} p={p} dark={dark} active={activity.visible} opacity={activityOpacity} /> : null}
-      <Composer key={chatKey} chatKey={chatKey} name={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''} running={running} canStop={canStop}
-        canPickPhotos={hello?.capabilities?.includes('send-images') === true} canStageDocuments={hello?.capabilities?.includes('stage-file') === true}
-        sends={sends} onSend={send} onStop={stop} p={p} />
+      <Composer
+        key={chatKey}
+        chatKey={chatKey}
+        name={bot?.name ?? (room && roomTitle(room)) ?? agent?.name ?? ''}
+        running={running}
+        canStop={canStop}
+        canAttachImages={canAttachImages}
+        canAttachFiles={canAttachFiles}
+        canChunkUpload={canChunkUpload}
+        maxImageBytes={team?.imageLimits?.maxImageBytes}
+        maxFileBytes={team?.imageLimits?.maxFileBytes}
+        sends={sends}
+        onSend={send}
+        onStop={stop}
+        p={p}
+      />
       <Actions visible={menuText !== null} text={menuText ?? ''} p={p}
         onClose={() => setMenuText(null)}
         onSelect={() => { setReaderTitle(null); setReaderText(menuText); setMenuText(null) }} />

@@ -257,6 +257,27 @@ test('ledger.after uses indexed range and ledger.search applies filter before li
   assert.deepEqual(topOne.map(r => r.seq), [2])
 })
 
+test('ledger.isPersisted stays false until disk write lands and turns true on disk reload', async (t) => {
+  const writer = host(t)
+  const rec = { seq: 1, who: 'User', text: 'durable check', rpcId: 'rpc-1' }
+  const genBefore = writer.rt.ledger.persistedGen('group-r1')
+  writer.rt.ledger.append('group-r1', rec)
+  assert.equal(writer.rt.ledger.isPersisted('group-r1', rec), false, 'in-flight append must not be marked persisted before disk write finishes')
+  await writer.rt.ledger.written('group-r1')
+  assert.equal(writer.rt.ledger.isPersisted('group-r1', rec), true, 'record becomes persisted once appendFile resolves')
+  assert.ok(writer.rt.ledger.persistedGen('group-r1') > genBefore)
+
+  const reloaded = host(t, { home: writer.home })
+  const loaded = reloaded.rt.ledger.records('group-r1')
+  assert.equal(loaded.length, 1)
+  assert.equal(reloaded.rt.ledger.isPersisted('group-r1', loaded[0]), true, 'records loaded from disk must be marked persisted')
+
+  const reader = host(t, { home: writer.home, readOnly: () => 'other host holds lock' })
+  const roRec = { seq: 2, who: 'User', text: 'ro memory only', rpcId: 'rpc-ro' }
+  reader.rt.ledger.append('group-r1', roRec)
+  assert.equal(reader.rt.ledger.isPersisted('group-r1', roRec), false, 'read-only append never hits disk')
+})
+
 // A mergeRecords transform replaces the objects memory holds. A prepend queued behind it
 // rewrites the whole book from what memory holds when its turn comes, so the prepended
 // records stay at the head, the transformed ones keep their new identities, and nothing

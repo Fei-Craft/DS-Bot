@@ -653,7 +653,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { void loadProviders() } }, t('Retry'))) : null,
     h(EngineSection, { title: t('Search') },
       webEntry ? h('div', { className: 'dsb-engine-field-wrap' },
-        h(EngineRow, { label: t('Search provider') },
+        h(EngineRow, { label: t('Search provider'), settingId: 'ws-search-provider' },
           h(SelectMenu, {
             'aria-label': t('Search provider'),
             value: searchProvider,
@@ -663,7 +663,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
           }))) : null,
       showSearchApiFields ? h(Fragment, null,
         h('div', { className: 'dsb-engine-field-wrap' },
-          h(EngineRow, { label: t('Results per search') },
+          h(EngineRow, { label: t('Results per search'), settingId: 'ws-results-per-search' },
             h('div', { className: 'dsb-engine-inline' },
               resetBtnFor('web-deepseek-api:count', hasPath(apiEntry.descriptor.user, ['count']), countText !== String(baseCount)),
               h('input', {
@@ -680,7 +680,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
               }))),
           !countCheck.ok ? h('div', { className: 'dsb-engine-field-err', role: 'alert' }, countCheck.error) : null),
         hasSearchRpsField ? h('div', { className: 'dsb-engine-field-wrap' },
-          h(EngineRow, { label: t('Search requests per second') },
+          h(EngineRow, { label: t('Search requests per second'), settingId: 'ws-rate-limit' },
             h('div', { className: 'dsb-engine-inline' },
               resetBtnFor('web-deepseek-api:searchRequestsPerSecond', hasPath(apiEntry.descriptor.user, ['searchRequestsPerSecond']), searchRpsText !== String(baseSearchRps)),
               h('input', {
@@ -696,7 +696,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
               }))),
           !searchRpsCheck.ok ? h('div', { className: 'dsb-engine-field-err', role: 'alert' }, searchRpsCheck.error) : null) : null,
         hasSendOriginalField ? h('div', { className: 'dsb-engine-field-wrap' },
-          h(EngineRow, { label: t('Send original question') },
+          h(EngineRow, { label: t('Send original question'), settingId: 'ws-send-original' },
             h('div', { className: 'dsb-engine-inline' },
               resetBtnFor('web-deepseek-api:sendOriginalQuestion', hasPath(apiEntry.descriptor.user, ['sendOriginalQuestion']), sendOriginalVal !== Boolean(baseSendOriginal)),
               h(Switch, {
@@ -706,7 +706,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
                 onChange: next => setField('web-deepseek-api:sendOriginalQuestion', next),
               })))) : null,
         h('div', { className: 'dsb-engine-field-wrap' },
-          h(EngineRow, { label: t('Search billing') },
+          h(EngineRow, { label: t('Search billing'), settingId: 'ws-search-billing' },
             h('div', { className: 'dsb-engine-inline' },
               hasCustomSearchEndpoint
                 ? h('span', { className: 'dsb-engine-override-tag' }, t('Custom endpoint'))
@@ -818,7 +818,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
         })) : null),
     (webEntry || showFetchApiFields) ? h(EngineSection, { title: t('Web fetch') },
       webEntry ? h('div', { className: 'dsb-engine-field-wrap' },
-        h(EngineRow, { label: t('Fetch provider') },
+        h(EngineRow, { label: t('Fetch provider'), settingId: 'ws-fetch-provider' },
           h(SelectMenu, {
             'aria-label': t('Fetch provider'),
             value: fetchProvider,
@@ -828,7 +828,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
           }))) : null,
       showFetchApiFields ? h(Fragment, null,
         h('div', { className: 'dsb-engine-field-wrap' },
-          h(EngineRow, { label: t('Fetch billing') },
+          h(EngineRow, { label: t('Fetch billing'), settingId: 'ws-fetch-billing' },
             h('div', { className: 'dsb-engine-inline' },
               hasCustomFetchEndpoint
                 ? h('span', { className: 'dsb-engine-override-tag' }, t('Custom endpoint'))

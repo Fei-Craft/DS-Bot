@@ -6,7 +6,6 @@ import { build } from 'esbuild'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
-const deepViewReact = fileURLToPath(import.meta.resolve('deep-view/react'))
 
 // Lightweight stubs matching app/test/chat.test.mjs & composer-menus-and-tails.test.mjs
 // while keeping ModelMenu / useAnchoredMenu interactive enough to verify compact classic props.
@@ -98,6 +97,7 @@ const { outputFiles } = await build({
   bundle: true,
   format: 'cjs',
   platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
   write: false,
   logLevel: 'silent',
   external: ['react', 'react-dom'],
@@ -106,7 +106,6 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
-      bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'parity-stub' }
@@ -1177,7 +1176,7 @@ test('Failed send protects in-flight image URLs across unmount, re-keys restored
     all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
     await tick()
     tree = inst.render()
-    assert.equal(ta().props.value, 'first important message', 'draft remains in the composer until acknowledged')
+    assert.equal(ta().props.value, '', 'composer clears immediately on submit while send is in flight')
 
     // User immediately starts typing the next message before the first send fails.
     ta().props.onChange({ target: { value: 'next message in progress', selectionStart: 24 } })
@@ -1292,4 +1291,150 @@ test('Failed send protects in-flight image URLs across unmount, re-keys restored
   assert.equal(revokedUrls.includes(b2Url), false)
   mod.pruneFailedSends(['b2'])
   assert.equal(revokedUrls.includes(b2Url), true, 'pruneFailedSends revokes held preview URLs when a chat is deleted')
+})
+
+test('remounted composer re-keys direct-restored failed attachments and guards empty-Enter queue steer right after submit', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+
+  let rejectFirst
+  const sentBatches = []
+  let uploadSeq = 0
+  const steerCalls = []
+  const team = makeTeam({
+    running: true,
+    queues: {
+      b1: [
+        { id: 'q1', content: [{ type: 'text', text: 'already queued' }], source: { kind: 'user' } },
+      ],
+    },
+    actions: {
+      stageImage: async (_mime, _data, name) => ({ id: `img-${++uploadSeq}-${name}` }),
+      send: async (_sid, text, opts) => {
+        if (sentBatches.length === 0) {
+          sentBatches.push({ text, images: opts?.images ?? [] })
+          return await new Promise((_res, rej) => { rejectFirst = rej })
+        }
+        sentBatches.push({ text, images: opts?.images ?? [] })
+        return true
+      },
+      steerSessionQueue: async (sid, ids) => {
+        steerCalls.push({ sid, ids })
+        return { accepted: true, steered: ids.length }
+      },
+    },
+  })
+
+  // 1. Submit image A while running -> composer clears immediately; immediate Enter / repeat Enter does NOT steer.
+  const inst1 = mount(mod.Chat, { sessionId: 'b1', team })
+  try {
+    let tree = inst1.render()
+    all(tree, n => n.type === 'input' && n.props?.type === 'file')[0].props.onChange({
+      target: { files: [new FakeFile(['imgA'], 'first.png', { type: 'image/png' })], value: 'x' },
+    })
+    await tick()
+    await tick()
+    tree = inst1.render()
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    tree = inst1.render()
+    assert.equal(all(tree, n => n.props?.className === 'dsb-attach-thumb').length, 0, 'attachments clear immediately on submit')
+
+    const ta = () => all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
+    ta().props.onKeyDown({ key: 'Enter', repeat: false, preventDefault() {}, stopPropagation() {} })
+    ta().props.onKeyDown({ key: 'Enter', repeat: true, preventDefault() {}, stopPropagation() {} })
+    assert.equal(steerCalls.length, 0, 'empty Enter within 250ms of submit does not accidentally steer the queue')
+
+    // After the 250ms debounce window, non-repeat empty Enter steers cleanly (while repeat still does not).
+    await new Promise(resolve => setTimeout(resolve, 270))
+    ta().props.onKeyDown({ key: 'Enter', repeat: true, preventDefault() {}, stopPropagation() {} })
+    assert.equal(steerCalls.length, 0, 'key-repeat Enter never steers')
+    ta().props.onKeyDown({ key: 'Enter', repeat: false, preventDefault() {}, stopPropagation() {} })
+    await tick()
+    assert.deepEqual(plain(steerCalls), [{ sid: 'b1', ids: ['q1'] }])
+  } finally {
+    inst1.unmount()
+  }
+
+  // 2. Remount empty composer on the same chat (A -> B -> A) while the first send is still in flight,
+  //    then fail the first send -> restores directly into the new composer with a fresh non-colliding ID!
+  const inst2 = mount(mod.Chat, { sessionId: 'b1', team })
+  try {
+    let tree = inst2.render()
+    rejectFirst(new Error('network down'))
+    await tick()
+    await tick()
+    tree = inst2.render()
+    assert.equal(all(tree, n => n.props?.className === 'dsb-attach-thumb').length, 1, 'failed attachment restores into empty remounted composer')
+
+    // Add a second image B -> new instance's seqRef must not collide with the restored attachment's ID.
+    all(tree, n => n.type === 'input' && n.props?.type === 'file')[0].props.onChange({
+      target: { files: [new FakeFile(['imgB'], 'second.png', { type: 'image/png' })], value: 'x' },
+    })
+    await tick()
+    await tick()
+    tree = inst2.render()
+    const thumbs = all(tree, n => n.props?.className === 'dsb-attach-thumb')
+    assert.equal(thumbs.length, 2)
+    assert.notEqual(thumbs[0].props.key, thumbs[1].props.key, 'restored and newly added attachments have distinct IDs after remount')
+
+    // Send both -> both distinct staged image IDs are sent (never duplicating second.png and losing first.png!).
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    await tick()
+    await tick()
+    assert.equal(sentBatches.length, 2)
+    assert.deepEqual(plain(sentBatches[1].images), ['img-1-first.png', 'img-2-second.png'])
+  } finally {
+    inst2.unmount()
+  }
+})
+
+test('DesktopQueueDock and Composer let users send queued messages when idle via button or empty Enter', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+
+  const queueCalls = []
+  const sendAllCalls = []
+  let resolveSendAll
+  const team = makeTeam({
+    running: false,
+    queues: {
+      b1: [
+        { id: 'q1', content: [{ type: 'text', text: 'stranded queued message' }], source: { kind: 'user' } },
+      ],
+    },
+    actions: {
+      updateSessionQueue: async (sid, itemId, action) => {
+        queueCalls.push({ sid, itemId, action })
+        return { accepted: true, sent: 1 }
+      },
+      sendSessionQueue: async (sid, ids) => {
+        sendAllCalls.push({ sid, ids })
+        return await new Promise((resolve) => { resolveSendAll = () => resolve({ accepted: true, sent: ids.length }) })
+      },
+    },
+  })
+
+  const inst = mount(mod.Chat, { sessionId: 'b1', team })
+  try {
+    const tree = inst.render()
+    const sendBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Send queued message')[0]
+    assert.ok(sendBtn, 'idle queued row renders Send queued message button')
+    assert.equal(sendBtn.props.disabled, false, 'idle queued row send button must be enabled')
+    sendBtn.props.onClick()
+    await tick()
+    assert.deepEqual(plain(queueCalls), [{ sid: 'b1', itemId: 'q1', action: { kind: 'send' } }])
+
+    const ta = all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
+    assert.equal(ta.props.placeholder, 'Press Enter to send queued messages')
+    ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    assert.equal(sendAllCalls.length, 1, 'rapid double-Enter while idle does not double-fire sendSessionQueue')
+    resolveSendAll()
+    await tick()
+    assert.deepEqual(plain(sendAllCalls), [{ sid: 'b1', ids: ['q1'] }])
+  } finally {
+    inst.unmount()
+  }
 })

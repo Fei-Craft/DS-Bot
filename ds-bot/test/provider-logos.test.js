@@ -64,6 +64,8 @@ test('matchProviderId distinguishes provider-first (Providers page) vs model-fir
   assert.equal(matchProviderId({ provider: 'modelgo' }), 'modelgo')
   assert.equal(matchProviderId({ provider: 'openai-chatgpt', providerName: 'ChatGPT Plan' }), 'openai')
   assert.equal(matchProviderId({ provider: 'xai-plan', providerName: 'xAI Plan' }), 'xai')
+  assert.equal(matchProviderId({ provider: 'xai-plan', providerName: 'SpaceXSI Plan' }), 'xai')
+  assert.equal(matchProviderId({ provider: 'xai', providerName: 'SpaceXSI' }), 'xai')
   assert.equal(matchProviderId({ provider: 'stepfun' }), 'stepfun')
   assert.equal(matchProviderId({ provider: 'stepfun-cn' }), 'stepfun')
   assert.equal(matchProviderId({ provider: 'stepfun-plan' }), 'stepfun')

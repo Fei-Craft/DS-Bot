@@ -11,6 +11,7 @@ import { SPRING_POP, SPRING_SHAPE, Segmented, reducedMotion, spring } from './mo
 import { useDockHold } from './card-hold.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
+import { MiddleEllipsis, useStableBusyWidth } from './ui/controls.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewFields, MaskedInput, useCardAction } from './ui/deep-view-blocks.js'
 
@@ -135,6 +136,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     }
     setReplacing(true)
   }
+  const submitStable = useStableBusyWidth(busy)
   const footStart = isVault && filling && request.kind === 'fill'
     ? h(ScopeSwitch, { value: scope, onChange: next => { hold(); setScope(next) }, bot, className: 'bt-secret-seg-compact bt-secret-scope-compact' })
     : request.kind === 'allow' && !replacing
@@ -146,8 +148,26 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     actions: [
       { key: 'cancel', label: t('Cancel'), variant: 'secondary', disabled: busy, onClick: cancel },
       filling
-        ? { key: 'save', label: submitLabel, variant: 'primary', disabled: !ready || busy, onClick: save }
-        : { key: 'allow', label: busy ? t('Allowing…') : t('Allow'), variant: 'primary', disabled: busy, onClick: allow },
+        ? {
+            key: 'save',
+            ref: submitStable.ref,
+            style: submitStable.style,
+            label: submitLabel,
+            variant: 'primary',
+            disabled: !ready || busy,
+            busy,
+            onClick: () => { submitStable.capture(); save() },
+          }
+        : {
+            key: 'allow',
+            ref: submitStable.ref,
+            style: submitStable.style,
+            label: busy ? t('Allowing…') : t('Allow'),
+            variant: 'primary',
+            disabled: busy,
+            busy,
+            onClick: () => { submitStable.capture(); allow() },
+          },
     ],
   })
   const noteNode = h('div', { className: 'bt-secret-note', id: noteId },
@@ -197,7 +217,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     icon: h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 28 }), h('span', { className: 'bt-secret-lock' }, h(LockIcon))),
     title: request.kind === 'allow' ? t('Let {bot} use {name}?', { bot: bot.name, name: request.name }) : t('{name} needs a key', { name: bot.name }),
     detail: h('span', { className: 'bt-secret-meta' },
-      h('code', { className: 'bt-secret-name' }, request.name),
+      h('code', { className: 'bt-secret-name' }, h(MiddleEllipsis, { text: request.name, kind: 'id' })),
       request.purpose ? h('span', { className: 'bt-secret-meta-purpose' }, request.purpose) : null),
     onDismiss: busy ? null : cancel,
     dismissLabel: t('Cancel the request'),
@@ -364,7 +384,7 @@ function SecretRow({ secret, roster, actions, run, open, onToggle, readOnly = fa
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-secret-title' },
           h(KeyIcon),
-          h('code', { className: 'bt-secret-name' }, secret.name),
+          h('code', { className: 'bt-secret-name' }, h(MiddleEllipsis, { text: secret.name, kind: 'id' })),
           external ? h('span', { className: 'bt-tag' }, '1Password') : null,
           external && secret.externalStatus === 'error' ? h('span', { className: 'bt-tag bt-secret-tag-warn' }, t('Error')) : null,
           secret.purpose ? h('span', { className: 'bt-secret-purpose' }, secret.purpose) : null),
@@ -459,7 +479,7 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
       : reason === 'wrong-passphrase'
         ? t('The passphrase in the environment or the passphrase file did not unlock the secrets.')
         : t('No passphrase was found at startup. Enter it here, or set DS_BOT_SECRETS_PASSPHRASE_FILE for unattended starts.')
-    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
+    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt', settingId: 'secret-encrypt' },
       h('div', { className: 'bt-set-row bt-bs-stack' },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-bs-label' }, t('Secrets are locked')),
@@ -469,7 +489,7 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
   }
   if (mode === 'encrypted') {
     const desc = t('Keys are stored encrypted. They stay decrypted in memory while DS Bot runs.')
-    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
+    return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt', settingId: 'secret-encrypt' },
       form === 'decrypt' && !readOnly
         ? [
             h('div', { key: 'hint', className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, desc)),
@@ -486,7 +506,7 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
             h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) { setForm('decrypt'); setPassphrase('') } } }, t('Turn off encryption')))))
   }
   const desc = t('Keys are stored in a file only this user can read, but the values are not encrypted.')
-  return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt' },
+  return h(Section, { title: t('Encryption at rest'), tour: 'secret-encrypt', settingId: 'secret-encrypt' },
     form === 'encrypt' && !readOnly
       ? [
           h('div', { key: 'hint', className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, desc)),
@@ -526,7 +546,7 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run, Section, readOnly
     setRefreshed(false)
     void run(actions.secretRefreshExternal()).then(ok => { if (ok) setRefreshed(true) })
   }
-  return h(Section, { title: t('Shell & external providers'), tour: 'secret-providers' },
+  return h(Section, { title: t('Shell & external providers'), tour: 'secret-providers', settingId: 'secret-providers' },
     h('div', { className: 'bt-set-row' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Shell exposure'))),
       h('span', { className: 'bt-set-control' },
@@ -589,7 +609,7 @@ export const SECRET_CSS = `
 .bt-secret-who{position:relative;flex:none;display:inline-flex}
 .bt-secret-lock{position:absolute;right:-4px;bottom:-3px;width:16px;height:16px;border-radius:50%;corner-shape:round;background:var(--bt-card);color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--bt-line-2);box-shadow:0 0 0 2px var(--bt-card);box-sizing:border-box}
 .bt-secret-lock svg{width:10px;height:10px}
-.bt-secret-name{font-family:var(--bt-mono);font-size:11px;line-height:16px;font-weight:500;padding:1px 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);letter-spacing:.01em}
+.bt-secret-name{display:inline-flex;align-items:baseline;max-width:100%;min-width:0;font-family:var(--bt-mono);font-size:11px;line-height:16px;font-weight:500;padding:1px 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink);letter-spacing:.01em;box-sizing:border-box}
 .bt-secret-body{display:flex;flex-direction:column;gap:10px}
 .bt-secret-input-group{display:flex;flex-direction:column;gap:6px}
 .bt-secret-field-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}

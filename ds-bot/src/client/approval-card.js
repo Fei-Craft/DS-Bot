@@ -1,16 +1,19 @@
 // The one tool-approval and app-access card. Every surface that asks the user to
-// allow something — the transcript tail of a DM or Classic chat, the group island,
-// member details, Inbox, the background task deck, an inline app ask — draws it
-// here, on DeepView, so the same request reads and answers the same way wherever
-// it shows up.
-import { createElement as h, useCallback, useRef } from 'react'
+// allow something — inline at the tool call in Bot DM or Classic chat, the fallback
+// transcript tail (`RequestTail`), the group island, member details, Inbox, and the
+// background task deck — draws it here on DeepView with the exact same clean layout
+// and button bar as Computer Use's AppAccessCard.
+import { createElement as h, useCallback, useLayoutEffect, useRef } from 'react'
 import { alwaysAllowScopeLabel, cleanApprovalReason } from './approval-helpers.js'
-import { approvalViewOf } from './approval-match.js'
+import { approvalNoteKeys, approvalViewOf } from './approval-match.js'
 import { isImeComposing } from './enter-key.js'
 import { t } from './i18n.js'
 import { hasEscapeLayer } from './overlay-hooks.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewCode, useCardAction } from './ui/deep-view-blocks.js'
+
+const SHELL_TOOLS = new Set(['bash', 'pwsh', 'vault_shell', 'shell'])
+const FILE_EDIT_TOOLS = new Set(['write', 'edit', 'apply_patch'])
 
 function isEditableElement(node) {
   if (!node || typeof node !== 'object') return false
@@ -74,12 +77,39 @@ export function matchApprovalShortcut(event, {
 const textOf = value => (typeof value === 'string' && value.trim() !== '' ? value : '')
 
 /**
- * A pending tool approval. `shortcuts` enables focus-scoped Enter / Esc keys when
- * rendered in the foreground conversation tail; `icon` and `headMeta` name the Bot
- * where the surface mixes Bots.
+ * Natural question title for a tool approval, matching AppAccessCard's exact phrasing.
+ */
+export function approvalQuestionTitle(approval, botName = '') {
+  const tool = textOf(approval?.tool) || textOf(approval?.toolName)
+  const name = textOf(botName)
+  if (SHELL_TOOLS.has(tool)) {
+    return name
+      ? t('Allow {name} to run this command?', { name })
+      : t('Allow running this command?')
+  }
+  if (FILE_EDIT_TOOLS.has(tool)) {
+    return name
+      ? t('Allow {name} to edit this file?', { name })
+      : t('Allow editing this file?')
+  }
+  if (tool) {
+    return name
+      ? t('Allow {name} to use {tool}?', { name, tool })
+      : t('Allow using {tool}?', { tool })
+  }
+  return name
+    ? t('Allow {name} to continue?', { name })
+    : t('Waiting for approval')
+}
+
+/**
+ * A pending tool approval rendered in the exact same DeepView + button-row style
+ * as Computer Use's AppAccessCard. Supports inline transcript placement (at its
+ * tool call), fallback RequestTail, group island, member details, Inbox, and task deck.
  */
 export function ToolApprovalCard({
   approval: rawApproval,
+  botName = '',
   actions,
   onAnswer = null,
   readOnly = false,
@@ -98,6 +128,7 @@ export function ToolApprovalCard({
   const compositionEndedRef = useRef(false)
   const canAlways = Boolean(approval.alwaysAllow) && !readOnly
   const answerable = approval.answerable !== false
+  const allowShortcuts = Boolean(shortcuts) && !readOnly && answerable
   const send = useCallback((choice) => {
     if (choice === 'always' && !canAlways) return undefined
     if (typeof onAnswer === 'function') return onAnswer(choice)
@@ -106,7 +137,7 @@ export function ToolApprovalCard({
   const { busy, error, run: answer } = useCardAction(send, { readOnly, keepBusyOnSuccess: true })
 
   const onKeyDown = useCallback((event) => {
-    if (!shortcuts || busy || readOnly || !answerable) return
+    if (!allowShortcuts || busy) return
     const choice = matchApprovalShortcut(event, {
       cardEl: cardRef.current ?? event.currentTarget,
       composing: composingRef.current,
@@ -116,7 +147,7 @@ export function ToolApprovalCard({
     event.preventDefault()
     event.stopPropagation()
     void answer(choice)
-  }, [shortcuts, busy, readOnly, answerable, answer])
+  }, [allowShortcuts, busy, answer])
 
   const code = textOf(approval.detail?.code)
   const detailText = textOf(approval.detail?.text)
@@ -125,24 +156,24 @@ export function ToolApprovalCard({
   const reviewNote = approval.review
     ? (approval.review.status === 'reviewing' ? t('Reviewing this action…') : (approval.review.reason || ''))
     : ''
-  const tool = approval.taskTitle && approval.tool ? `${approval.taskTitle} · ${approval.tool}` : (approval.tool || approval.taskTitle || '')
-  const shownTitle = title ?? t('Waiting for approval')
-  const keys = shortcuts && !readOnly
+  const shownTitle = title ?? approvalQuestionTitle(approval, icon || headMeta ? '' : botName)
+  const shownDetail = detailText && (typeof shownTitle !== 'string' || detailText.trim() !== shownTitle.trim()) ? detailText : null
+  const taskBadge = textOf(approval.taskTitle)
   const off = busy || readOnly
 
   return h(DeepView, {
     as: 'div',
     cardRef,
-    className: ['bt-approval', shortcuts ? 'bt-approval-focus' : '', className].filter(Boolean).join(' '),
+    className: ['bt-approval', className].filter(Boolean).join(' '),
     dataAttrs: { 'data-approval-card': '' },
-    role: shortcuts ? 'region' : 'group',
-    tabIndex: shortcuts && !readOnly ? 0 : undefined,
-    dotTone: icon ? null : 'star',
+    role: allowShortcuts ? 'region' : 'group',
+    tabIndex: allowShortcuts ? 0 : undefined,
     icon,
     title: shownTitle,
+    detail: shownDetail,
     ariaLabel: ariaLabel ?? undefined,
     headMeta,
-    badge: tool ? h('span', { className: 'bt-approval-tool', title: tool }, tool) : null,
+    badge: taskBadge ? h('span', { className: 'bt-q-badge', title: taskBadge }, taskBadge) : null,
     busy,
     error,
     onKeyDown,
@@ -151,8 +182,8 @@ export function ToolApprovalCard({
     onCompositionEndCapture: () => { composingRef.current = false; compositionEndedRef.current = true },
     buttons: answerable
       ? [
-          { key: 'reject', label: t('Reject'), variant: 'secondary', kbd: keys ? 'Esc' : undefined, disabled: off, onClick: () => { void answer('reject') } },
-          { key: 'allow', label: t('Allow once'), variant: 'primary', kbd: keys ? '↵' : undefined, disabled: off, onClick: () => { void answer('allow') } },
+          { key: 'reject', label: t('Reject'), variant: 'secondary', kbd: allowShortcuts ? 'Esc' : undefined, disabled: off, onClick: () => { void answer('reject') } },
+          { key: 'allow', label: t('Allow once'), variant: 'primary', kbd: allowShortcuts ? '↵' : undefined, disabled: off, onClick: () => { void answer('allow') } },
           canAlways ? { key: 'always', label: t('Always allow'), variant: 'secondary', disabled: off, onClick: () => { void answer('always') } } : null,
         ]
       : onOpenChat
@@ -160,15 +191,47 @@ export function ToolApprovalCard({
         : null,
   },
   code ? h(DeepViewCode, { label: null, text: code, copyable: false }) : null,
-  detailText && (typeof shownTitle !== 'string' || detailText.trim() !== shownTitle.trim()) ? h('p', { className: 'bt-approval-text' }, detailText) : null,
   reason ? h('p', { className: 'bt-approval-reason' }, reason) : null,
   reviewNote ? h('p', { className: 'bt-approval-review', role: 'status' }, reviewNote) : null,
   scopeText ? h('p', { className: 'bt-approval-scope' }, scopeText) : null)
 }
 
 /**
- * A pending computer app-access ask rendered on DeepView so inline, tail, and
- * island forms are identical.
+ * Inline wrapper that renders one or more pending tool approvals directly under
+ * their triggering tool call and reports `approvalNoteKeys` (`approval:call:<callId>`
+ * and `approval:id:<id>`) to `actions.noteCards` before paint so `RequestTail`
+ * (`ApprovalTail` / `InteractionTail`) and `HeaderPill` stay quiet without double-display.
+ */
+export function InlineToolApprovals({
+  approvals,
+  sessionId,
+  botName = '',
+  actions,
+  readOnly = false,
+}) {
+  const list = Array.isArray(approvals) ? approvals : []
+  const noteKeysKey = [...new Set(list.flatMap(approvalNoteKeys))].join('\0')
+  useLayoutEffect(() => {
+    if (!sessionId || !noteKeysKey || typeof actions?.noteCards !== 'function') return undefined
+    const keys = noteKeysKey.split('\0').filter(Boolean)
+    if (keys.length === 0) return undefined
+    actions.noteCards(sessionId, keys, 1)
+    return () => { actions.noteCards(sessionId, keys, -1) }
+  }, [actions, sessionId, noteKeysKey])
+  if (list.length === 0) return null
+  return list.map(entry => h('div', { key: entry.id, className: 'bt-q-inline' },
+    h(ToolApprovalCard, {
+      approval: entry,
+      botName,
+      actions,
+      readOnly,
+      shortcuts: !readOnly,
+    })))
+}
+
+/**
+ * A pending computer app-access ask rendered on DeepView with the exact same clean
+ * frame and button bar as ToolApprovalCard.
  */
 export function AppAccessCard({ ask, botName, actions, readOnly = false, onAnswer = null, icon = null, headMeta = null, className = '', ...frame }) {
   const name = botName ?? ask.botName ?? t('a Bot')
@@ -179,7 +242,6 @@ export function AppAccessCard({ ask, botName, actions, readOnly = false, onAnswe
     ...frame,
     className: ['bt-approval', className].filter(Boolean).join(' '),
     icon,
-    dotTone: icon ? null : 'star',
     headMeta,
     busy,
     error,
@@ -201,20 +263,15 @@ export function AppAccessCard({ ask, botName, actions, readOnly = false, onAnswe
 }
 
 export const APPROVAL_CARD_CSS = `
-.bt-q.bt-approval{gap:8px}
-.bt-q.bt-approval>.bt-q-foot{margin-top:4px}
+.bt-q.bt-approval{gap:10px}
+.bt-q.bt-approval>.bt-q-foot{margin-top:2px}
 .bt-q.bt-approval-fill{width:100%;max-width:none;margin:0;box-sizing:border-box}
 /* Inside a panel that already frames it (the background task deck), the card drops its own frame. */
 .bt-q.bt-approval-flat{padding:0;border:0;border-radius:0;background:none;box-shadow:none}
-.bt-q.bt-approval-flat .bt-card-dot{display:none}
-.bt-q.bt-approval-focus{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-star) 35%,var(--bt-line)),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04)}
-.bt-q.bt-approval-focus:focus-within{box-shadow:inset 0 0 0 1.5px var(--bt-accent),0 2px 8px -1px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04)}
 .bt-q.bt-approval:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-approval-tool{margin-left:auto;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border-radius:999px;background:var(--bt-hover);font-family:var(--bt-mono);font-size:11px;line-height:16px;color:var(--bt-ink-2)}
-.bt-approval-code{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-main));font-family:var(--bt-mono);font-size:12px;line-height:18px;color:var(--bt-ink);max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
-.bt-approval-text,.bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-approval-reason{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval-review{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3);overflow-wrap:anywhere}
-.bt-approval-scope{margin:0;padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--bt-accent) 8%,transparent);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-approval-scope{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-approval .bt-card-kbd{display:none}
 .bt-approval:focus-within .bt-card-kbd{display:inline-flex}
 .bt-approval .bt-q-btn:disabled,.bt-approval .bt-q-submit:disabled{opacity:.5;cursor:default}

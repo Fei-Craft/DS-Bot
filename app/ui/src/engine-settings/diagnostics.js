@@ -9,7 +9,10 @@ import { SubagentDetailForm } from './subagent.js'
 
 export function EngineDiagnosticsSection({ readOnly = false, subTarget = null, openToken = 0, surfaceMode = 'bot', extraContent = null, summaryItems = null }) {
   const [open, setOpen] = useState(() => Boolean(openToken || subTarget))
-  const [expandedId, setExpandedId] = useState(() => (subTarget === 'inventory' ? '' : normalizeDetailTarget(subTarget, surfaceMode)))
+  const [expandedIds, setExpandedIds] = useState(() => {
+    const initial = subTarget === 'inventory' ? '' : normalizeDetailTarget(subTarget, surfaceMode)
+    return initial ? new Set([initial]) : new Set()
+  })
   const prevNav = useRef({ openToken, subTarget })
   const activeLang = language()
 
@@ -20,13 +23,23 @@ export function EngineDiagnosticsSection({ readOnly = false, subTarget = null, o
         setOpen(true)
         if (subTarget && subTarget !== 'inventory') {
           const target = normalizeDetailTarget(subTarget, surfaceMode)
-          if (target) setExpandedId(target)
+          if (target) {
+            setExpandedIds(prev => (prev.has(target) ? prev : new Set([...prev, target])))
+          }
         }
       }
-    } else if (expandedId && isBannedNamespace(expandedId, surfaceMode)) {
-      setExpandedId('')
+    } else {
+      setExpandedIds((prev) => {
+        let changed = false
+        const next = new Set()
+        for (const id of prev) {
+          if (isBannedNamespace(id, surfaceMode)) changed = true
+          else next.add(id)
+        }
+        return changed ? next : prev
+      })
     }
-  }, [openToken, subTarget, surfaceMode, expandedId])
+  }, [openToken, subTarget, surfaceMode])
 
   const { settingsData, loading, busyKey, error, mutateField, saveNamespaces, openConfigFile } = useEngineSettingsState({ active: open, readOnly })
 
@@ -52,21 +65,26 @@ export function EngineDiagnosticsSection({ readOnly = false, subTarget = null, o
       },
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-set-collapse-title' }, t('Engine diagnostics')),
-        !open ? h('span', { className: 'bt-set-hint' }, collapsedSummary) : null),
+        h('span', { className: 'bt-set-hint' }, collapsedSummary)),
       h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': open || undefined }, h(ChevronDownIcon))),
       open ? h('div', { className: 'dsb-diag-body' },
         h(StatusAlert, { error }),
         loading && !settingsData
           ? h('div', { className: 'dsb-engine-loading', role: 'status' }, t('Loading…'))
           : configItems.map((item) => {
-            const isExpanded = expandedId === item.id
+            const isExpanded = expandedIds.has(item.id)
             return h('div', { key: item.id, className: 'dsb-diag-item', 'data-diagnostic-item': item.id },
               h('button', {
                 type: 'button',
                 className: 'dsb-plug-row dsb-diag-item-head',
                 'data-builtin-config': item.id,
                 'aria-expanded': isExpanded,
-                onClick: () => setExpandedId(cur => (cur === item.id ? '' : item.id)),
+                onClick: () => setExpandedIds((prev) => {
+                  const next = new Set(prev)
+                  if (next.has(item.id)) next.delete(item.id)
+                  else next.add(item.id)
+                  return next
+                }),
               },
               h(PluginIconBox, { fallback: h(item.icon) }),
               h('div', { className: 'dsb-plug-copy' },

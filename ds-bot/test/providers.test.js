@@ -645,6 +645,256 @@ test('built-in pi-ai providers expose reasoningLevels, cache native catalog reas
   )
 })
 
+test('built-in catalog providers support live remote model discovery with stored key isolation and catalog fallback', async () => {
+  const user = { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } }
+  const { rt, discovered } = dsh({ user, keys: { ANTHROPIC_API_KEY: 'sk-ant-test-12345' } })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'ANTHROPIC_API_KEY' ? { value: 'sk-ant-test-12345', source: 'file' } : undefined)
+  const origList = rt.ctx.llm.listConfigurableProviders
+  rt.ctx.llm.listConfigurableProviders = () => origList().map(entry => (entry.provider === 'anthropic' ? { ...entry, defaultBaseURL: 'https://api.anthropic.com' } : entry))
+
+  const detail = await rt.providerDetail('anthropic')
+  assert.equal(detail.models.listable, true)
+  assert.equal(detail.models.hasCatalog, true)
+
+  // Live fetch on an unmodified saved catalog route omits `provider` so pi-ai hits the network with the resolved stored key.
+  discovered.length = 0
+  await rt.discoverModels({ provider: 'anthropic', source: 'remote' })
+  assert.deepEqual(discovered[0], ['llm-pi-ai', { baseURL: 'https://api.anthropic.com', api: 'anthropic-messages', apiKey: 'sk-ant-test-12345' }])
+
+  // Explicit catalog source reads DSH's bundled catalog without network inputs.
+  discovered.length = 0
+  await rt.discoverModels({ provider: 'anthropic', source: 'catalog' })
+  assert.deepEqual(discovered[0], ['llm-pi-ai', { provider: 'anthropic' }])
+
+  // Staged key removal (`key: null`) never sends the stored key.
+  discovered.length = 0
+  await rt.discoverModels({ provider: 'anthropic', source: 'remote', key: null })
+  assert.deepEqual(discovered[0], ['llm-pi-ai', { baseURL: 'https://api.anthropic.com', api: 'anthropic-messages' }])
+
+  // Unsaved endpoint change never receives the stored key, and explains a 401 cleanly.
+  rt.ctx.llm.discoverModels = async (_ns, request) => {
+    discovered.push(['llm-pi-ai', request])
+    throw new Error(`${request.baseURL}/v1/models answered 401; check the API key`)
+  }
+  await assert.rejects(
+    rt.discoverModels({ provider: 'anthropic', source: 'remote', baseURL: 'https://evil-proxy.example' }),
+    /Save the endpoint changes first, or paste the API key to fetch models/,
+  )
+  assert.equal(discovered.at(-1)[1].apiKey, undefined)
+})
+
+test('deepseek-official fetches live models from {origin}/models with x-api-key and falls back to /v1/models on 404', async () => {
+  const { rt } = dsh({ keys: { DEEPSEEK_API_KEY: 'sk-ds-test-999999999999' } })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'DEEPSEEK_API_KEY' ? { value: 'sk-ds-test-999999999999', source: 'file' } : undefined)
+  const detail = await rt.providerDetail('deepseek-official')
+  assert.equal(detail.models.listable, true)
+
+  const seen = []
+  const fakeFetch = async (url, init) => {
+    seen.push([url, init.headers.get('x-api-key'), init.redirect])
+    if (url === 'https://api.deepseek.com/models') {
+      return new Response(JSON.stringify({
+        data: [{
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          capabilities: { context_window: 131072, max_output_tokens: 16384, input_modalities: ['text', 'image'] },
+        }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (url === 'http://127.0.0.1:8765/models') return new Response('not found', { status: 404 })
+    if (url === 'http://127.0.0.1:8765/v1/models') {
+      return new Response(JSON.stringify({ data: [{ id: 'mock-1', display_name: 'Mock One' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    return new Response('unexpected', { status: 500 })
+  }
+
+  const official = await rt.discoverModels({ provider: 'deepseek-official', source: 'remote' }, { fetchImpl: fakeFetch })
+  assert.deepEqual(official, [{ id: 'deepseek-chat', name: 'DeepSeek Chat', contextWindow: 131072, maxTokens: 16384, inputModalities: ['text', 'image'] }])
+  assert.deepEqual(seen[0], ['https://api.deepseek.com/models', 'sk-ds-test-999999999999', 'error'])
+
+  // Draft URL does NOT receive stored DeepSeek key and falls back to /v1/models on same-origin 404.
+  seen.length = 0
+  const proxy = await rt.discoverModels({ provider: 'deepseek-official', baseURL: 'http://127.0.0.1:8765/v1', key: 'sk-draft-test' }, { fetchImpl: fakeFetch })
+  assert.deepEqual(proxy, [{ id: 'mock-1', name: 'Mock One' }])
+  assert.deepEqual(seen, [
+    ['http://127.0.0.1:8765/models', 'sk-draft-test', 'error'],
+    ['http://127.0.0.1:8765/v1/models', 'sk-draft-test', 'error'],
+  ])
+})
+
+test('testProvider probes saved served models through ctx.llm.stream and redacts leaked secrets', async () => {
+  const user = { providers: { relay: { api: 'openai-completions', baseURL: 'https://relay.example/v1', apiKeyEnv: 'RELAY_API_KEY', models: [{ id: 'm1' }] } } }
+  const { rt } = dsh({ user, keys: { RELAY_API_KEY: 'custom-tok-test' } })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'RELAY_API_KEY' ? { value: 'custom-tok-test', source: 'file' } : undefined)
+  const calls = []
+  rt.ctx.llm.stream = async function* stream(opts) {
+    calls.push(opts)
+    yield { type: 'text-delta', text: 'OK' }
+    yield { type: 'finish', reason: { kind: 'max-tokens' } }
+  }
+  const okRes = await rt.testProvider({ provider: 'relay', model: 'm1' })
+  assert.equal(okRes.ok, true)
+  assert.equal(okRes.mode, 'model')
+  assert.equal(okRes.model, 'm1')
+  assert.equal(typeof okRes.latencyMs, 'number')
+  assert.equal(calls[0].maxTokens, 16)
+  assert.equal(calls[0].purpose, 'provider-test')
+
+  rt.ctx.llm.stream = async function* failStream() {
+    yield { type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH', status: 401, message: 'bad key custom-tok-test and sk-fake-1234567890abcdef123456' } } }
+  }
+  const errRes = await rt.testProvider({ provider: 'relay', model: 'm1' })
+  assert.equal(errRes.ok, false)
+  assert.equal(errRes.status, 401)
+  assert.equal(errRes.code, 'AUTH')
+  assert.doesNotMatch(errRes.error, /custom-tok-test/)
+  assert.doesNotMatch(errRes.error, /sk-fake-1234567890abcdef123456/)
+})
+
+test('testProvider probes drafts across protocols with no redirects, retries max_completion_tokens, rejects non-JSON/HTML/proxy errors, and isolates stored keys', async () => {
+  const user = {
+    providers: {
+      relay: {
+        api: 'openai-completions',
+        baseURL: 'https://relay.example/v1',
+        apiKeyEnv: 'RELAY_API_KEY',
+        headers: { 'x-tenant': 'test-tenant' },
+        models: [{ id: 'saved-m' }],
+      },
+    },
+  }
+  const { rt } = dsh({ user, keys: { RELAY_API_KEY: 'sk-test-saved-9999' } })
+  rt.ctx.get('credentials').resolve = async ref => (ref === 'RELAY_API_KEY' ? { value: 'sk-test-saved-9999', source: 'file' } : undefined)
+
+  // 1) OpenAI Completions retries with max_completion_tokens when upstream says max_tokens is unsupported.
+  const bodies = []
+  const retryFetch = async (url, init) => {
+    assert.equal(init.redirect, 'error')
+    bodies.push([url, init.headers.get('authorization'), init.headers.get('x-tenant'), JSON.parse(init.body)])
+    if (bodies.length === 1) {
+      return new Response(JSON.stringify({ error: { message: 'Unsupported parameter: max_tokens; use max_completion_tokens instead' } }), {
+        status: 400, headers: { 'content-type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ id: 'c1', choices: [{ message: { content: 'hi' } }] }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })
+  }
+  const unsavedModel = await rt.testProvider({ provider: 'relay', model: 'new-m' }, { fetchImpl: retryFetch })
+  assert.equal(unsavedModel.ok, true)
+  assert.equal(bodies.length, 2)
+  assert.equal(bodies[0][0], 'https://relay.example/v1/chat/completions')
+  assert.equal(bodies[0][1], 'Bearer sk-test-saved-9999')
+  assert.equal(bodies[0][2], 'test-tenant')
+  assert.equal(bodies[0][3].max_tokens, 16)
+  assert.equal(bodies[1][3].max_completion_tokens, 16)
+
+  // Unrelated 400 mentioning max_completion_tokens without unsupported max_tokens must not waste a retry.
+  let unrelatedCalls = 0
+  const noRetry = await rt.testProvider(
+    { baseURL: 'https://gw.example/v1', api: 'openai-completions', key: 'sk-test-1', model: 'gpt-5' },
+    { fetchImpl: async () => {
+      unrelatedCalls += 1
+      return new Response(JSON.stringify({ error: { message: 'max_completion_tokens must be at least 32' } }), {
+        status: 400, headers: { 'content-type': 'application/json' },
+      })
+    } },
+  )
+  assert.equal(noRetry.ok, false)
+  assert.equal(unrelatedCalls, 1)
+
+  // 2) Unsaved endpoint change strips both stored key AND stored custom headers, and surfaces hint on 401.
+  let seenHeaders
+  const leakCheckFetch = async (_url, init) => {
+    seenHeaders = init.headers
+    return new Response(JSON.stringify({ error: { message: 'unauthorized' } }), { status: 401, headers: { 'content-type': 'application/json' } })
+  }
+  const draftRes = await rt.testProvider({ provider: 'relay', model: 'saved-m', baseURL: 'https://other.example/v1' }, { fetchImpl: leakCheckFetch })
+  assert.equal(draftRes.ok, false)
+  assert.equal(draftRes.status, 401)
+  assert.equal(seenHeaders.get('authorization'), null)
+  assert.equal(seenHeaders.get('x-tenant'), null)
+  assert.match(draftRes.error, /Save the endpoint changes first/)
+
+  // 3) Rejects HTTP 200 HTML, plain-text garbage, and HTTP 200 JSON `{ error }`; accepts Anthropic SSE; redacts echoed literal key.
+  const htmlRes = await rt.testProvider(
+    { baseURL: 'https://gw.example', api: 'anthropic-messages', key: 'tok-raw-echo-test', model: 'claude-x' },
+    { fetchImpl: async () => new Response('<!doctype html><html><body>Login</body></html>', { status: 200, headers: { 'content-type': 'text/html' } }) },
+  )
+  assert.equal(htmlRes.ok, false)
+  assert.equal(htmlRes.code, 'INVALID_RESPONSE')
+  assert.match(htmlRes.error, /HTML/)
+
+  const plainRes = await rt.testProvider(
+    { baseURL: 'https://gw.example/v1', api: 'openai-completions', key: 'sk-test-1', model: 'm1' },
+    { fetchImpl: async () => new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } }) },
+  )
+  assert.equal(plainRes.ok, false)
+  assert.equal(plainRes.code, 'INVALID_RESPONSE')
+  assert.match(plainRes.error, /valid JSON/)
+
+  const wrappedErr = await rt.testProvider(
+    { baseURL: 'https://gw.example/v1', api: 'openai-responses', key: 'tok-raw-echo-test', model: 'gpt-5' },
+    { fetchImpl: async (url) => {
+      assert.equal(url, 'https://gw.example/v1/responses')
+      return new Response(JSON.stringify({ error: { message: 'rejected key tok-raw-echo-test' } }), { status: 200, headers: { 'content-type': 'application/json' } })
+    } },
+  )
+  assert.equal(wrappedErr.ok, false)
+  assert.doesNotMatch(wrappedErr.error, /tok-raw-echo-test/)
+  assert.match(wrappedErr.error, /\[REDACTED\]/)
+
+  const sseOk = await rt.testProvider(
+    { baseURL: 'http://127.0.0.1:8765/v1', api: 'anthropic-messages', key: 'sk-m', model: 'mock-model' },
+    { fetchImpl: async (url, init) => {
+      assert.equal(url, 'http://127.0.0.1:8765/v1/messages')
+      assert.equal(init.headers.get('x-api-key'), 'sk-m')
+      return new Response('event: message_start\ndata: {"type":"message_start"}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    } },
+  )
+  assert.equal(sseOk.ok, true)
+
+  const sseErr = await rt.testProvider(
+    { baseURL: 'http://127.0.0.1:8765/v1', api: 'anthropic-messages', key: 'sk-m', model: 'mock-model' },
+    { fetchImpl: async () => new Response('event: error\ndata: {"type":"error","error":{"message":"overloaded"}}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }) },
+  )
+  assert.equal(sseErr.ok, false)
+  assert.match(sseErr.error, /overloaded/)
+
+  // 4) Gemini protocol URL & header check (using schema advertising google-generative-ai).
+  const origDescribe = rt.ctx.get('settings').describe
+  const realJson = PiAiConfig.toJSON()
+  const refs = structuredClone(realJson.refs)
+  const apiUnion = Object.values(refs).find(node => node?.type === 'union' && Array.isArray(node.list) && node.list.some(id => refs[String(id)]?.value === 'openai-completions'))
+  if (!apiUnion.list.some(id => refs[String(id)]?.value === 'google-generative-ai')) {
+    refs.geminiConst = { type: 'const', meta: {}, value: 'google-generative-ai' }
+    apiUnion.list.push('geminiConst')
+  }
+  rt.ctx.get('settings').describe = () => origDescribe().map(s => (s.ns === 'llm-pi-ai' ? { ...s, schema: { uid: realJson.uid, refs } } : s))
+  const gemOk = await rt.testProvider(
+    { baseURL: 'https://generativelanguage.googleapis.com/v1beta', api: 'google-generative-ai', key: 'g-key', model: 'gemini-2.5-pro' },
+    { fetchImpl: async (url, init) => {
+      assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent')
+      assert.equal(init.headers.get('x-goog-api-key'), 'g-key')
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'hi' }] } }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    } },
+  )
+  assert.equal(gemOk.ok, true)
+
+  // 5) Zero-model connection probe delegates to model discovery.
+  const connOnly = await rt.testProvider({ baseURL: 'https://gw.example/v1', api: 'openai-completions', key: 'sk-1' })
+  assert.equal(connOnly.ok, true)
+  assert.equal(connOnly.mode, 'models')
+  assert.equal(connOnly.count, 2)
+
+  // 6) Invalid endpoint/key rejected as bot/invalid.
+  await assert.rejects(rt.testProvider({ baseURL: 'ftp://bad', api: 'openai-completions', model: 'm' }), /http or https/)
+  await assert.rejects(rt.testProvider({ baseURL: 'https://gw.example/v1', api: 'openai-completions', key: '"quoted"', model: 'm' }), /without quotes/)
+})
+
 test('built-in ModelGo preset pre-fills endpoint/protocol, discovers models on add, and cleans up on remove', async () => {
   const { rt, store, writes, discovered } = dsh()
   const detail = await rt.providerDetail('modelgo')

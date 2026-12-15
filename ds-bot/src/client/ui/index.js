@@ -6,8 +6,8 @@
 // - DeepViewOptions / DeepViewFields / DeepViewCode / DeepViewDiff / DeepViewActions / DeepViewFileRows (`deep-view-blocks.js`): declarative card blocks
 // - Slider (`slider.js`): the ONE continuous + discrete-stop slider
 // - Dialog (`dialog.js`): the ONE centered modal dialog (with automatic frameless top drag band & Escape stack)
-// - PopoverMenu / useAnchoredMenu / useInlineMenu / Collapse (`popover.js`): the ONE anchored popover & menu layer
-// - Controls (`controls.js`): Switch, SwitchRow, SettingSection, SettingCard, SettingRow, Choice, SelectMenu, Segmented, InlineText, StatusAlert, EmptyState, SearchInput
+// - PopoverMenu / useAnchoredMenu / useInlineMenu / Collapse / HoverTip / useScrollFade (`popover.js`): the ONE anchored popover, hover-intent & menu layer
+// - Controls (`controls.js`): Switch, SwitchRow, SettingSection, SettingCard, SettingRow, Choice, SelectMenu, Segmented, InlineText, StatusAlert, EmptyState, SearchInput, MiddleEllipsis, useStableBusyWidth
 // - Motion (`../motion.js`): SPRING_*, spring, liveSprings, useGlide, useMorph, useFlip, useLinger, stepMenuFocus
 import { DEEP_VIEW_CSS } from './deep-view.js'
 import { DEEP_VIEW_BLOCKS_CSS } from './deep-view-blocks.js'
@@ -37,8 +37,39 @@ export {
 export { Slider, SLIDER_CSS } from './slider.js'
 export { Dialog, DIALOG_CSS, DIALOG_VARIANTS } from './dialog.js'
 export { LAYER, LAYER_CSS } from './layers.js'
-export { Collapse, MENU_EXIT_MS, PopoverMenu, useAnchoredMenu, useInlineMenu } from './popover.js'
-export { Choice, EmptyState, InlineText, SearchInput, Segmented, SelectMenu, SettingCard, SettingRow, SettingSection, StatusAlert, Switch, SwitchRow, CONTROLS_CSS } from './controls.js'
+export {
+  Collapse,
+  HOVER_TIMING,
+  HoverTip,
+  MENU_EXIT_MS,
+  PopoverMenu,
+  TIP_EXIT_MS,
+  createHoverGroup,
+  measureScrollFade,
+  measureTipPlace,
+  useAnchoredMenu,
+  useHoverIntent,
+  useInlineMenu,
+  useScrollFade,
+} from './popover.js'
+export {
+  Choice,
+  EmptyState,
+  InlineText,
+  MiddleEllipsis,
+  SearchInput,
+  Segmented,
+  SelectMenu,
+  SettingCard,
+  SettingRow,
+  SettingSection,
+  StatusAlert,
+  Switch,
+  SwitchRow,
+  CONTROLS_CSS,
+  splitMiddleEllipsis,
+  useStableBusyWidth,
+} from './controls.js'
 export {
   QUICK_EDGES,
   SPRING_GLIDE,

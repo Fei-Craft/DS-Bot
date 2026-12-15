@@ -24,6 +24,7 @@ import {
   pairingUri,
   randomToken,
   sealPushEnvelope,
+  withBinary,
 } from '../../link.js'
 import {
   DEFAULT_DIRECT_PORT,
@@ -54,6 +55,8 @@ import {
   relayAuthInfoUrl,
 } from '../shared/cloud-auth-issuer.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
+
+const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
 
 const FILE = 'phone.json'
 const PHONE_MODES = new Set(['official', 'custom-relay', 'tailscale', 'ssh'])
@@ -774,7 +777,7 @@ export function install(rt, {
     }
     return undefined
   }
-  const callBot = async (params, signal, deviceId) => {
+  const callBot = async (params, signal, deviceId, { binary, supportsBinary = false } = {}) => {
     const endpoint = String(params?.endpoint ?? '')
     // Fail closed if the calling device is missing, unknown, or was revoked.
     const device = typeof deviceId === 'string' && deviceId !== ''
@@ -808,15 +811,23 @@ export function install(rt, {
     }
     const wanted = params?.state !== null && typeof params?.state === 'object' && !Array.isArray(params.state) ? params.state : undefined
     const before = rt.state.revision
-    const answer = await serve(endpoint, params?.payload ?? null, signal)
+    const answer = await serve(endpoint, params?.payload ?? null, signal, {
+      deviceId: device.deviceId,
+      ...(binary !== undefined ? { binary } : {}),
+      supportsBinary,
+    })
     const result = endpoint === 'state' && answer?.ok === true
       ? { ...answer, value: remoteState(answer.value, { browser }) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
         : answer
-    if (wanted === undefined || result?.ok !== true || rt.state.revision === before) return result
-    const state = await serve('state', wanted, signal).then(answer => (answer?.ok === true ? answer.value : undefined), () => undefined)
-    return state === undefined ? result : { ...result, state: remoteState(state, { browser }) }
+    const rawBytes = supportsBinary && result?.ok === true && result.value?.[RAW_BYTES] instanceof Uint8Array
+      ? result.value[RAW_BYTES]
+      : undefined
+    const wrap = (payload) => (rawBytes !== undefined ? withBinary(payload, rawBytes) : payload)
+    if (wanted === undefined || result?.ok !== true || rt.state.revision === before) return wrap(result)
+    const state = await serve('state', wanted, signal, { deviceId: device.deviceId }).then(answer => (answer?.ok === true ? answer.value : undefined), () => undefined)
+    return wrap(state === undefined ? result : { ...result, state: remoteState(state, { browser }) })
   }
 
   const clearDirectRetry = () => {
@@ -876,7 +887,7 @@ export function install(rt, {
     admits: (deviceId, key) => registry.admits(deviceId, key),
     authorize: (deviceId, key, hello) => registry.authorize(deviceId, key, hello),
     handle: (method, params, request) => method === 'bot'
-      ? callBot(params, request.signal, request.deviceId)
+      ? callBot(params, request.signal, request.deviceId, { binary: request.binary, supportsBinary: request.supportsBinary === true })
       : Promise.reject(Object.assign(new Error(`Unknown method ${method}`), { code: 'METHOD_NOT_FOUND' })),
     // Feed events ride the link while a phone is connected, and also when an
     // offline phone has an E2E push subscription registered.

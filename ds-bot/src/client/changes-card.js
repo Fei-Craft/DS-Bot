@@ -2,6 +2,7 @@
 import { createElement as h } from 'react'
 import { DiffIcon } from './icons.js'
 import { t } from './i18n.js'
+import { MiddleEllipsis } from './ui/controls.js'
 import { DeepViewRow } from './ui/deep-view.js'
 import { DeepViewFileRows } from './ui/deep-view-blocks.js'
 
@@ -42,7 +43,7 @@ export function ChangesCard({ changes, actions }) {
       key: `${file.index ?? index}:${file.path}`,
       index: Number.isInteger(file.index) ? file.index : index,
       path: file.path,
-      name: file.path,
+      name: h(MiddleEllipsis, { text: file.path, kind: 'path', title: null }),
       rawPath: file.rawPath ?? file.path,
     })),
     onOpen: (file) => actions.openChanges?.({

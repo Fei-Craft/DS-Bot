@@ -2,11 +2,11 @@ import { chmodSync, lstatSync, unlinkSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createConnection, type AddressInfo } from 'node:net'
 import { isAbsolute } from 'node:path'
-import type { Duplex } from 'node:stream'
 import { AccountAuthenticator, type AccountAuthConfig } from './auth.ts'
 import { Gateway, type GatewayOptions } from './gateway.ts'
 import { DeviceStore } from './store.ts'
 import { LINK_PATH } from '../src/frames.ts'
+import { createUpgradeRejector, normalizeUpgradeRejectTimeoutMs } from '../src/upgrade-reject.ts'
 import { serveWeb } from './web.ts'
 
 export { LINK_PATH }
@@ -24,8 +24,6 @@ export interface RelayServerOptions extends Omit<GatewayOptions, 'store' | 'serv
   socketPath?: string
   /** File mode applied to `socketPath` on POSIX hosts (default 0o660; confine parent directory permissions). */
   socketMode?: number
-  /** Grace period before a rejected upgrade socket is destroyed when the peer never finishes the close handshake (default 1000 ms). */
-  upgradeRejectTimeoutMs?: number
   dataFile?: string
   webDir?: string
   accountAuth?: AccountAuthConfig
@@ -40,7 +38,6 @@ export interface RelayServer {
 const VERSION = 'ds-bot-link/0.1.0'
 const SOCKET_PROBE_TIMEOUT_MS = 500
 const DEFAULT_LAST_SEEN_TOUCH_MS = 3_600_000
-const UPGRADE_REJECT_DESTROY_MS = 1_000
 
 function validateSocketPath(socketPath: string): void {
   if (process.platform === 'win32') {
@@ -121,7 +118,7 @@ function removeOwnSocket(socketPath: string, expectedIno: number): void {
 
 export async function startRelayServer(options: RelayServerOptions = {}): Promise<RelayServer> {
   const { port: listenPort, host, socketPath, socketMode, upgradeRejectTimeoutMs, dataFile, webDir, accountAuth: authConfig, ...limits } = options
-  const rejectDestroyMs = Math.max(0, Math.floor(upgradeRejectTimeoutMs ?? UPGRADE_REJECT_DESTROY_MS))
+  const rejectDestroyMs = normalizeUpgradeRejectTimeoutMs(upgradeRejectTimeoutMs)
   if (socketPath) {
     validateSocketPath(socketPath)
     if (!limits.trustProxy) {
@@ -134,7 +131,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     ? Math.min(DEFAULT_LAST_SEEN_TOUCH_MS, Math.max(0, Math.floor(limits.deviceTtlMs / 2)))
     : undefined
   const store = new DeviceStore(dataFile, lastSeenTouchMs !== undefined ? { lastSeenTouchMs } : undefined)
-  const gateway = new Gateway({ ...limits, store, serverVersion: VERSION, accountAuth })
+  const gateway = new Gateway({ ...limits, upgradeRejectTimeoutMs: rejectDestroyMs, store, serverVersion: VERSION, accountAuth })
   const server = createServer((req, res) => {
     const pathname = (req.url ?? '').split('?')[0]
     if (req.method === 'GET' && pathname === '/healthz') {
@@ -153,52 +150,24 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     if (webDir && serveWeb(req, res, webDir, { authOrigin: accountAuth?.authOrigin })) return
     res.writeHead(404).end()
   })
-  // Once the HTTP server emits 'upgrade' it stops tracking the raw socket, so neither
-  // server.close() nor server.closeAllConnections() will ever close it. A rejected peer
-  // that keeps its write half open (or stalls the close handshake) would pin the fd
-  // forever, so every rejection is tracked here until its 'close' event and forcefully
-  // destroyed after a short grace period or when the server shuts down.
-  const rejectingSockets = new Set<Duplex>()
-  const destroyRejectingSockets = (): void => {
-    for (const rejecting of [...rejectingSockets]) rejecting.destroy()
-  }
+  const upgradeRejector = createUpgradeRejector(rejectDestroyMs)
+  let closed = false
   server.on('upgrade', (req, socket, head) => {
-    // Rejection replies are written to a raw TCP socket outside the HTTP server's
-    // response machinery: a peer that already went away must not surface as an
-    // uncaught 'error' event, and a malformed request-target must not crash the process.
-    const closeWith = (response: string): void => {
-      if (socket.destroyed) return
-      socket.once('error', () => {})
-      rejectingSockets.add(socket)
-      const destroyTimer = setTimeout(() => socket.destroy(), rejectDestroyMs)
-      destroyTimer.unref()
-      socket.once('close', () => {
-        clearTimeout(destroyTimer)
-        rejectingSockets.delete(socket)
-      })
-      try {
-        // socket.end() only sends FIN on the write half; a well-behaved peer answers FIN
-        // and the socket closes within a round trip with the full reply already flushed.
-        // resume() drains and discards anything the pipelining peer still sends so the
-        // eventual close never carries unread receive bytes — closing with unread bytes
-        // would emit a RST that can destroy the not-yet-read rejection reply in flight.
-        socket.resume()
-        socket.end(response)
-      } catch {
-        clearTimeout(destroyTimer)
-        rejectingSockets.delete(socket)
-        socket.destroy()
-      }
+    if (socket.destroyed || socket.closed) return
+    if (closed) {
+      socket.on('error', () => {})
+      try { socket.destroy() } catch {}
+      return
     }
     let pathname: string
     try {
       pathname = new URL(req.url ?? '/', 'http://local').pathname
     } catch {
-      closeWith('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+      upgradeRejector.reject(socket, 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
       return
     }
     if (pathname !== LINK_PATH) {
-      closeWith('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
+      upgradeRejector.reject(socket, 'HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
       return
     }
     gateway.handleUpgrade(req, socket, head)
@@ -226,8 +195,9 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       url = `ws://${shown}:${port}${LINK_PATH}`
     }
   } catch (error) {
+    closed = true
     gateway.close()
-    destroyRejectingSockets()
+    upgradeRejector.destroyAll()
     if (server.listening) {
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
@@ -237,7 +207,6 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     }
     throw error
   }
-  let closed = false
   return {
     url,
     async close() {
@@ -247,7 +216,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       try {
         store.flush()
       } finally {
-        destroyRejectingSockets()
+        upgradeRejector.destroyAll()
         server.closeAllConnections()
         await new Promise<void>(resolve => server.close(() => resolve()))
         if (socketPath && socketIno !== undefined) {
