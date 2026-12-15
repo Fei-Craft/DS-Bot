@@ -64,6 +64,12 @@ function harness(initial: TeamState) {
       useSyncExternalStore: () => 0,
     },
     'react-native': reactNative,
+    'react-native-reanimated': {
+      default: { View: function AnimatedView() { return null } },
+      useAnimatedStyle: (updater: () => unknown) => updater(),
+      useReducedMotion: () => false,
+      withSpring: (value: number) => value,
+    },
     '../../../ds-bot/src/shared/conversation-order.js': { orderConversations: (list: any[]) => list },
     '../team/context.tsx': {
       useTeam: () => ({
@@ -139,15 +145,26 @@ test('TeamList splits entries into the sidebar sections and folds one through se
   assert.deepEqual(list.props.sections[2].data, [])
   assert.equal(list.props.sections[2].entries.length, 2)
 
+  // Grouped rows are indented under a guide rail and their headers pin while scrolling.
+  assert.equal(list.props.stickySectionHeadersEnabled, true)
+  const wrapped = list.props.renderItem({ item: list.props.sections[1].data[0], index: 0, section: list.props.sections[1] }) as Node
+  assert.equal(wrapped.type, h.reactNative.View)
+  assert.ok(Array.isArray(wrapped.props.style))
+  const ungroupedRow = list.props.renderItem({ item: list.props.sections[0].data[0], index: 0, section: list.props.sections[0] }) as Node
+  assert.notEqual(ungroupedRow.type, h.reactNative.View)
+
   const renderHeader = list.props.renderSectionHeader
   assert.equal(renderHeader({ section: list.props.sections[0] }), null, 'the ungrouped block has no header')
-  const head = renderHeader({ section: list.props.sections[1] }) as Node
-  const header = (head.type as (props: unknown) => Node)(head.props)
+  const headerOf = (section: any) => {
+    const wrap = renderHeader({ section }) as Node
+    const inner = nodes(wrap).find(node => node.props?.group !== undefined)!
+    return (inner.type as (props: unknown) => Node)(inner.props)
+  }
+  const header = headerOf(list.props.sections[1])
   assert.ok(nodes(header).some(node => node.props?.children === 'Alpha'))
   assert.ok(nodes(header).some(node => node.props?.children === 2))
 
-  const collapsedHead = renderHeader({ section: list.props.sections[2] }) as Node
-  const collapsedHeader = (collapsedHead.type as (props: unknown) => Node)(collapsedHead.props)
+  const collapsedHeader = headerOf(list.props.sections[2])
   const pressable = nodes(collapsedHeader).find(node => node.props?.accessibilityRole === 'button')!
   assert.equal(pressable.props.accessibilityState.expanded, false)
   pressable.props.onPress()

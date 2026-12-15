@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Pressable, StyleSheet, Text, View, SectionList, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { orderConversations } from '../../../ds-bot/src/shared/conversation-order.js'
 import type { Agent, Bot, Room, TeamState } from '../connection.ts'
@@ -6,8 +6,9 @@ import { useTeam } from '../team/context.tsx'
 import { roomHasPending } from '../nav/pending.ts'
 import { botMarkState, botPreviewKind, botRunning, hasUnreadBotReply } from '../team/mark-state.ts'
 import { isUnread, seenVersion, subscribeSeen } from '../team/seen.ts'
+import Animated, { useAnimatedStyle, useReducedMotion, withSpring } from 'react-native-reanimated'
 import { getLang, t } from '../ui/i18n.ts'
-import { inkColor, radius, type as typeScale, useTheme } from '../ui/tokens.ts'
+import { inkColor, radius, SPRING_SHAPE, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { Avatar, BotMark, RoomAvatar } from '../ui/marks.tsx'
 import { MarksShown } from '../ui/avatar/LiveMark.tsx'
 import { ChevronRightIcon, FishLogo, PinMarkIcon } from '../ui/icons.tsx'
@@ -109,7 +110,7 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
       <SectionList<TeamEntry, DrawerSection<TeamEntry>>
         sections={listSections}
         keyExtractor={entry => `${entry.kind}-${entry.item.id}`}
-        stickySectionHeadersEnabled={false}
+        stickySectionHeadersEnabled
         onViewableItemsChanged={onViewable}
         viewabilityConfig={viewability}
         onScroll={onScroll}
@@ -133,17 +134,27 @@ export function TeamList({ onOpen, query = '', current }: { onOpen: (target: Cha
           </View>
         ) : undefined}
         renderSectionHeader={({ section: group }) => group.section === null ? null : (
-          <SectionHeader group={group} team={team} bots={bots} hostId={hostId} current={current} p={p} dark={dark}
-            onToggle={() => toggleSection(group.section!)} />
+          <View style={[styles.sectionSticky, { backgroundColor: p.sidebar }]}>
+            <SectionHeader group={group} team={team} bots={bots} hostId={hostId} current={current} p={p} dark={dark}
+              onToggle={() => toggleSection(group.section!)} />
+          </View>
         )}
-        renderItem={({ item: entry }) => {
+        renderItem={({ item: entry, section: group, index }) => {
+          let row: ReactNode
           if (entry.kind === 'bot') {
             const unread = isUnread(hostId, entry.item.id, entry.item.lastAt, current === entry.item.id)
             const replied = hasUnreadBotReply(entry.item, isUnread(hostId, entry.item.id, entry.item.lastBotAt, current === entry.item.id))
-            return <BotRow bot={entry.item} p={p} dark={dark} mains={mains} state={botMarkState(team, entry.item, { replied })} shown={shown && (inView === null || inView.has(`bot-${entry.item.id}`))} preview={preview(entry.item)} selected={current === entry.item.id} unread={unread} onPress={() => onOpen({ kind: 'bot', id: entry.item.id })} />
+            row = <BotRow bot={entry.item} p={p} dark={dark} mains={mains} state={botMarkState(team, entry.item, { replied })} shown={shown && (inView === null || inView.has(`bot-${entry.item.id}`))} preview={preview(entry.item)} selected={current === entry.item.id} unread={unread} onPress={() => onOpen({ kind: 'bot', id: entry.item.id })} />
+          } else if (entry.kind === 'agent') {
+            row = <AgentRow agent={entry.item} p={p} selected={current === entry.item.id} onPress={() => onOpen({ kind: 'agent', id: entry.item.id })} />
+          } else {
+            row = <RoomRow room={entry.item} bots={bots} p={p} dark={dark} waiting={roomHasPending(team, entry.item)} preview={roomPreview(entry.item)} selected={current === entry.item.id} unread={isUnread(hostId, entry.item.id, entry.item.lastAt, current === entry.item.id)} working={(workRooms[entry.item.id] ?? []).length > 0} onPress={() => onOpen({ kind: 'room', id: entry.item.id })} />
           }
-          if (entry.kind === 'agent') return <AgentRow agent={entry.item} p={p} selected={current === entry.item.id} onPress={() => onOpen({ kind: 'agent', id: entry.item.id })} />
-          return <RoomRow room={entry.item} bots={bots} p={p} dark={dark} waiting={roomHasPending(team, entry.item)} preview={roomPreview(entry.item)} selected={current === entry.item.id} unread={isUnread(hostId, entry.item.id, entry.item.lastAt, current === entry.item.id)} working={(workRooms[entry.item.id] ?? []).length > 0} onPress={() => onOpen({ kind: 'room', id: entry.item.id })} />
+          // The desktop indents a section's body and draws its guide rail; on a phone the
+          // rail stays visible since there is no hover.
+          return group.section === null ? row : (
+            <View style={[styles.sectionBody, index === group.entries.length - 1 && styles.sectionBodyLast, { borderLeftColor: p.line }]}>{row}</View>
+          )
         }}
         ListEmptyComponent={emptyMessage === null ? undefined : (
           <Text style={[typeScale.small, { color: p.ink3, textAlign: 'center', marginTop: 40 }]} accessibilityLiveRegion="polite">{emptyMessage}</Text>
@@ -166,21 +177,25 @@ function SectionHeader({ group, team, bots, hostId, current, p, dark, onToggle }
   group: DrawerSection<TeamEntry>; team: TeamState | null; bots: Bot[]; hostId: string; current?: string
   p: ReturnType<typeof useTheme>['p']; dark: boolean; onToggle: () => void
 }) {
+  const reduced = useReducedMotion()
+  const collapsed = group.collapsed
+  const chevron = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${reduced ? (collapsed ? 0 : 90) : withSpring(collapsed ? 0 : 90, SPRING_SHAPE)}deg` }],
+  }), [collapsed, reduced])
   const section = group.section
   if (section === null) return null
-  const collapsed = group.collapsed
   const allBots = collapsed ? botsInSection(group.entries, bots) : []
   const faces = collapsed ? sectionFaces(group.entries, allBots, team, hostId, current) : []
   const status = collapsed ? sectionStatus(group.entries, team, hostId, current) : null
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded: !collapsed }}
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: !collapsed }} aria-expanded={!collapsed}
       accessibilityLabel={`${section.name ?? ''}, ${group.entries.length}`}
       accessibilityHint={collapsed ? t('Expand') : t('Collapse')}
       onPress={onToggle}
       style={({ pressed }) => [styles.sectionHead, pressed && { backgroundColor: p.hover }]}>
-      <View style={[styles.sectionChev, { transform: [{ rotate: collapsed ? '0deg' : '90deg' }] }]}>
+      <Animated.View style={[styles.sectionChev, chevron]}>
         <ChevronRightIcon size={12} color={p.ink3} />
-      </View>
+      </Animated.View>
       {section.color ? <View style={[styles.sectionDot, { backgroundColor: inkColor(section.color, dark) }]} /> : null}
       <Text style={[typeScale.caption, { color: p.ink2, fontWeight: '600', flexShrink: 1 }]} numberOfLines={1}>{section.name}</Text>
       <Text style={[typeScale.caption, { color: p.ink3, fontVariant: ['tabular-nums'] }]}>{group.entries.length}</Text>
@@ -307,7 +322,10 @@ const styles = StyleSheet.create({
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   waitDot: { position: 'absolute', bottom: -2, right: -2, width: 18, height: 18, borderRadius: 9, borderWidth: 3, alignItems: 'center', justifyContent: 'center' },
   waitIn: { width: 12, height: 12, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  sectionSticky: { paddingTop: 2 },
   sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 10, marginHorizontal: 8, borderRadius: 10 },
+  sectionBody: { marginLeft: 8, borderLeftWidth: 1.5 },
+  sectionBodyLast: { marginBottom: 4 },
   sectionChev: { width: 14, alignItems: 'center', justifyContent: 'center' },
   sectionDot: { width: 6, height: 6, borderRadius: 3 },
   sectionTail: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 },
