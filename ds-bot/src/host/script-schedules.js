@@ -786,8 +786,11 @@ export function createScriptSchedules(rt) {
           if (settled.value !== undefined) return toJsonValue(settled.value, contentToText(settled.content))
           return contentToText(settled.content)
         }
-        if (pipelineError !== undefined) {
-          throw new Error(`Tool ${toolName} is unavailable: this host requires the guarded execution pipeline, which failed to initialize (${pipelineError?.message ?? pipelineError})`)
+        if (hasPipeline && pipeline === null) {
+          // Keyed off the pipeline's absence, not the caught value: a host can
+          // throw `undefined` while constructing, and the bare fallback below
+          // must still never run. The caught value is diagnostic only.
+          throw new Error(`Tool ${toolName} is unavailable: this host requires the guarded execution pipeline, which failed to initialize (${pipelineError?.message ?? pipelineError ?? 'unknown construction failure'})`)
         }
         if (typeof def.execute !== 'function') {
           throw new Error(`Tool ${toolName} is not executable`)

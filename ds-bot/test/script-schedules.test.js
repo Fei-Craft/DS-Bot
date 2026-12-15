@@ -729,6 +729,68 @@ test('#3633 R3 pipeline construction failure on a guard-carrying host fails clos
   assert.equal(probeCalls, 0, 'the bare def.execute() fallback must never run on a guard-carrying host')
 })
 
+test('#3633 R3b pipeline construction throwing undefined on a guard-carrying host still fails closed, never degrading to bare def.execute()', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  let probeCalls = 0
+  const probeDef = {
+    name: 'probe_status',
+    description: 'read-only probe',
+    parameters: {},
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
+    },
+    async execute() {
+      probeCalls += 1
+      return 'probe-ok'
+    },
+  }
+  const { ctx, call } = setupHost(t, { ptcRuntime, tools: [probeDef] })
+
+  // Same deterministic teardown as R3, but the constructor's `ctx.tools` read
+  // throws `undefined` instead of an Error. The fail-closed gate must key off
+  // the pipeline's absence (`hasPipeline && pipeline === null`), never off the
+  // caught value — an `undefined` throw must not degrade into bare def.execute().
+  let armed = false
+  const innerTools = { ...ctx.tools }
+  delete innerTools.definitions
+  delete innerTools.executable
+  innerTools.getAll = () => [probeDef]
+  innerTools.registered = (name) => (name === 'probe_status' ? probeDef : undefined)
+  Object.defineProperty(innerTools, 'checkGuards', {
+    configurable: true,
+    get() {
+      armed = true
+      return () => undefined
+    },
+  })
+  ctx.events = { dispatch: () => [] }
+  Object.defineProperty(ctx, 'tools', {
+    configurable: true,
+    get() {
+      if (armed) throw undefined
+      return innerTools
+    },
+  })
+
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'm1',
+    title: 'Undefined construction failure probe',
+    script: 'const r = await tools.probe_status({}); return "probe=" + r;',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  const taskId = created.value.tasks[0].id
+
+  const run = await call('schedule-run', { id: taskId, dryRun: false })
+  assert.equal(run.ok, true, JSON.stringify(run))
+  assert.equal(run.value.result.outcome, 'error', JSON.stringify(run.value.result))
+  assert.match(run.value.result.error ?? '', /guarded execution pipeline/)
+  assert.match(run.value.result.error ?? '', /unknown construction failure/)
+  assert.equal(probeCalls, 0, 'an undefined construction throw must never degrade into the bare def.execute() fallback')
+})
+
 test('schedule_script edit requires approval when prompt, when, or active=true changes, while active=false pauses without approval', async (t) => {
   const ptcRuntime = await createRealPtcRuntime(t)
   let decision = 'allowed-once'
