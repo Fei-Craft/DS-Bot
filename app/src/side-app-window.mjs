@@ -19,7 +19,7 @@ export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
  *   getOrigin: () => string | undefined,
  *   preloadPath: string,
  *   title?: string,
- *   onClosed?: (reason: 'closed' | 'crash') => void,
+ *   onClosed?: (reason: 'closed' | 'user-closed' | 'crash') => void,
  *   onAway?: (away: boolean) => void,
  *   openExternal?: (url: string) => void,
  * }} deps
@@ -112,7 +112,9 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
       if (gone !== null && !gone.isDestroyed()) gone.destroy()
     })
     created.once('ready-to-show', () => { if (!created.isDestroyed()) created.show() })
-    created.once('closed', () => { if (win === created) drop('closed') })
+    // Without close() having taken win away first, this 'closed' is the user's own:
+    // the window's X or the system. The team window closes the panel with it.
+    created.once('closed', () => { if (win === created) drop('user-closed') })
     // A window that is away keeps its pages silent: it says so, and says so again when
     // it is back, whether the user or the main window put it away.
     const away = (value) => { if (win === created && !created.isDestroyed()) onAway?.(value) }
@@ -146,7 +148,7 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
       if (!mainVisible) { hiddenWithMain = true; win.hide() }
       else if (hiddenWithMain) { hiddenWithMain = false; win.show() }
     },
-    /** Closes the window; the main window decides what the panel does next. */
+    /** Closes the window on the team window's behalf; the team window decides what the panel does next. */
     close() {
       if (win === null || win.isDestroyed()) return
       bounds?.flush()

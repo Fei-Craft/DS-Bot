@@ -172,6 +172,15 @@ test('closing flushes the window size and reports it once', (t) => {
   assert.deepEqual(closed, ['closed'])
 })
 
+test('a window the user closes is reported apart from a window the main window closes', (t) => {
+  const { manager, windows, closed } = setup(t)
+  const { window: win } = manager.open()
+  win.emit('ready-to-show')
+  win.destroy()
+  assert.deepEqual(closed, ['user-closed'])
+  assert.equal(manager.isOpen(), false)
+})
+
 test('a window whose display was unplugged comes back onto the primary one', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-side-app-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
