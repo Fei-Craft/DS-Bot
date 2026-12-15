@@ -6,7 +6,7 @@ on:
   pull_request:
   schedule:
     # Daily full cross-platform verification at 19:00 UTC (03:00 +08:00) targeting dev
-    # so Windows, Node 22, browser tests and Docker (:dev) stay verified. Caches remain
+    # so Windows, Node 26, browser tests and Docker (:dev) stay verified. Caches remain
     # read-only on schedule so dev code never writes into main's release cache scope.
     - cron: '0 19 * * *'
   workflow_dispatch:
@@ -174,7 +174,7 @@ jobs:
             fi
             # Push to dev stays fast and Linux-only so rapid merges warm Linux caches and catch
             # cross-PR regressions immediately without hogging Windows or Docker runners; Windows,
-            # Node 22, and Docker :dev publishing run on the daily dev Nightly.
+            # Node 26, and Docker :dev publishing run on the daily dev Nightly.
             if [ "$EVENT" = "push" ]; then
               ds_bot=true
               app_unit=true
@@ -367,7 +367,7 @@ jobs:
           npm run test:windows:shard -- --shard "${MATRIX_SHARD}/4"
 
   test-node22:
-    name: ubuntu-latest · Node 22
+    name: ubuntu-latest · Node 26
     needs: changes
     if: needs.changes.outputs.node22 == 'true'
     runs-on: ubuntu-latest
@@ -382,7 +382,7 @@ jobs:
           ref: ${{ needs.changes.outputs.checkout_ref }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
           cache-dependency-path: |
             ds-bot/package-lock.json
@@ -395,7 +395,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ds-bot/dev/harness/node_modules
-          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
       - name: Install DSH test harness
         if: steps.harness-cache.outputs.cache-hit != 'true'
         run: npm run harness

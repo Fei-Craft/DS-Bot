@@ -1291,6 +1291,27 @@ test('createSessionStatusSource is a no-op after dispose', async () => {
   unsub()
 })
 
+test('createSessionStatusSource merges split pendingInteractions onto session rows', async () => {
+  const { createSessionStatusSource } = await import('../src/client/host-service.js')
+  const plainStatus = observable(new Map([['s1', { running: true }]]))
+  const pending = observable(new Map([['s1', { kind: 'approval', id: 'a1' }]]))
+  const ctx = {
+    uiSession: { sessionStatus: plainStatus, pendingInteractions: pending },
+    reflect: { props: {} },
+  }
+  const bridge = createSessionStatusSource(ctx)
+  let fired = 0
+  bridge.source.subscribe(() => { fired += 1 })
+  assert.equal(bridge.source.getSnapshot().get('s1')?.pendingInteraction?.id, 'a1')
+  pending.set(new Map([['s1', { kind: 'question', id: 'q2' }]]))
+  assert.equal(fired, 1)
+  assert.equal(bridge.source.getSnapshot().get('s1')?.pendingInteraction?.kind, 'question')
+  assert.equal(bridge.source.getSnapshot().get('s1')?.running, true)
+  bridge.dispose()
+  assert.equal(pending.listenerCount(), 0)
+  assert.equal(plainStatus.listenerCount(), 0)
+})
+
 test('cold start applies active locale synchronously before first state pull and desktop computer labels', async (t) => {
   const computerCalls = []
   const domEnv = installDomGlobals(t, {

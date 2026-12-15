@@ -320,7 +320,19 @@ const dsBotEagerCss = {
 // and cold-start optional modules also alias to React.lazy wrappers in the desktop build
 // while staying static in the plugin bundle. Bare packages imported by ../ds-bot/src/client/
 // resolve from app/node_modules so CI packaging works without a separate ds-bot install.
-const dshClientPrimitivesReal = toVitePath(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-client-ui-primitives')))
+// DSH 0.3.0-rc.2 moved the browser build to the `/client` subpath. The package
+// root is a host stub. Fall back to the root when an older package has no subpath.
+export function resolveDshClientEntry(pkg, resolve = import.meta.resolve, toPath = fileURLToPath, sep = nativeSep) {
+  try {
+    return toVitePath(toPath(resolve(`${pkg}/client`)), sep)
+  } catch {
+    return toVitePath(toPath(resolve(pkg)), sep)
+  }
+}
+const dshClientPrimitivesReal = resolveDshClientEntry('@deepseek-ai/dsh-client-ui-primitives')
+const dshClientSlotsReal = resolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots')
+appResolved.set('@deepseek-ai/dsh-client-ui-primitives/client', dshClientPrimitivesReal)
+appResolved.set('@deepseek-ai/dsh-client-ui-slots/client', dshClientSlotsReal)
 const normalizeTargetMap = (entries, sep = nativeSep) => new Map(
   Array.from(entries, ([key, target]) => [key, toVitePath(target, sep)]),
 )

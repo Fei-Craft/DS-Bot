@@ -2588,6 +2588,8 @@ export function install(rt) {
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
   })
+  // setHosts is installed below, after this effect. The cleanup runs on unload.
+  let disposeToolHosts = () => {}
   ctx.effect(() => () => {
     disposed = true
     reapplyScheduled = false
@@ -2596,6 +2598,9 @@ export function install(rt) {
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) unscope(id)
     }, { notify: false })
+    try { disposeToolHosts() } catch (error) {
+      rt.warn('ds-bot: connector tool host was not released: %s', error)
+    }
   }, 'ds-bot: scoped team tools')
 
   const retryBotTools = (agent, held) => {
@@ -2739,7 +2744,7 @@ export function install(rt) {
       const id = scope?.session?.id ?? scope?.id
       return id !== undefined && rt.isBotSession(id) && isConnectorDeniedTool(rt.selfOf(id), name)
     }
-    ctx.tools.setHosts(new class extends NativeToolRegistry {
+    const dispose = ctx.tools.setHosts(new class extends NativeToolRegistry {
       get(name, scope) {
         return denied(scope, name) ? undefined : super.get(name, scope)
       }
@@ -2748,6 +2753,7 @@ export function install(rt) {
         return super.getAll(scope).filter(tool => !denied(scope, tool.name))
       }
     }())
+    if (typeof dispose === 'function') disposeToolHosts = dispose
   }
 
   // Tools joined after the first scoping (mail tools appear when the first

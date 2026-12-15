@@ -107227,6 +107227,19 @@ function createConnectionFeedback(onChange, {
 
 // src/client/host-service.js
 var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
+var EMPTY_PENDING_INTERACTIONS = /* @__PURE__ */ new Map();
+function mergeSessionStatusAndPending(statusMap, pendingMap) {
+  if (!pendingMap || pendingMap.size === 0) return statusMap ?? EMPTY_SESSION_STATUS;
+  const base = statusMap ?? EMPTY_SESSION_STATUS;
+  const merged = new Map(base);
+  for (const [sessionId, entry] of pendingMap) {
+    const interaction = entry?.pendingInteraction ?? (entry?.kind ? entry : void 0);
+    if (interaction === void 0) continue;
+    const existing = merged.get(sessionId);
+    merged.set(sessionId, { ...existing ?? { running: false }, pendingInteraction: interaction });
+  }
+  return merged;
+}
 function hasContextProperty(ctx, name) {
   const props = ctx?.reflect?.props;
   return Boolean(props && Object.prototype.hasOwnProperty.call(props, name));
@@ -107254,6 +107267,13 @@ function createSessionStatusSource(ctx) {
   let unsubActive = null;
   let dottedSource = null;
   let fallbackSource = null;
+  let activePending = null;
+  let unsubPending = null;
+  let dottedPending = null;
+  let fallbackPending = null;
+  let cachedStatusRef;
+  let cachedPendingRef;
+  let cachedMerged = EMPTY_SESSION_STATUS;
   const emit = () => {
     if (disposed) return;
     for (const listener of Array.from(listeners6)) listener();
@@ -107270,6 +107290,18 @@ function createSessionStatusSource(ctx) {
     }
     emit();
   };
+  const rebindPending = () => {
+    if (disposed) return;
+    const next = dottedPending ?? fallbackPending ?? null;
+    if (next === activePending) return;
+    unsubPending?.();
+    unsubPending = null;
+    activePending = next;
+    if (activePending && typeof activePending.subscribe === "function") {
+      unsubPending = activePending.subscribe(emit);
+    }
+    emit();
+  };
   const dottedFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.sessionStatus"], (scope) => {
     scope.effect(() => {
       if (disposed) return () => {
@@ -107283,6 +107315,19 @@ function createSessionStatusSource(ctx) {
       };
     }, "ds-bot: uiSession.sessionStatus");
   }) : null;
+  const pendingFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.pendingInteractions"], (scope) => {
+    scope.effect(() => {
+      if (disposed) return () => {
+      };
+      const pending = scope["uiSession.pendingInteractions"];
+      dottedPending = pending && typeof pending.getSnapshot === "function" ? pending : null;
+      rebindPending();
+      return () => {
+        dottedPending = null;
+        rebindPending();
+      };
+    }, "ds-bot: uiSession.pendingInteractions");
+  }) : null;
   if (!hasContextProperty(ctx, "uiSession.sessionStatus")) {
     const direct = uiSession?.sessionStatus;
     if (direct && typeof direct.getSnapshot === "function") {
@@ -107290,9 +107335,26 @@ function createSessionStatusSource(ctx) {
       rebind();
     }
   }
+  if (!hasContextProperty(ctx, "uiSession.pendingInteractions")) {
+    const directPending = uiSession?.pendingInteractions;
+    if (directPending && typeof directPending.getSnapshot === "function") {
+      fallbackPending = directPending;
+      rebindPending();
+    }
+  }
+  const getMergedSnapshot = () => {
+    if (disposed) return EMPTY_SESSION_STATUS;
+    const statusMap = active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS;
+    const pendingMap = activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS;
+    if (statusMap === cachedStatusRef && pendingMap === cachedPendingRef) return cachedMerged;
+    cachedStatusRef = statusMap;
+    cachedPendingRef = pendingMap;
+    cachedMerged = mergeSessionStatusAndPending(statusMap, pendingMap);
+    return cachedMerged;
+  };
   return {
     source: {
-      getSnapshot: () => disposed ? EMPTY_SESSION_STATUS : active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS,
+      getSnapshot: getMergedSnapshot,
       subscribe: (listener) => {
         if (disposed) return () => {
         };
@@ -107310,8 +107372,17 @@ function createSessionStatusSource(ctx) {
       active = null;
       dottedSource = null;
       fallbackSource = null;
+      unsubPending?.();
+      unsubPending = null;
+      activePending = null;
+      dottedPending = null;
+      fallbackPending = null;
+      cachedStatusRef = void 0;
+      cachedPendingRef = void 0;
+      cachedMerged = EMPTY_SESSION_STATUS;
       listeners6.clear();
       dottedFiber?.dispose?.();
+      pendingFiber?.dispose?.();
     }
   };
 }
@@ -123838,10 +123909,7 @@ ${rules.join("\n")}` : rules.join("\n");
     const offRoster = roster.subscribe(() => {
       questionDrafts.reconcileRoster(roster.getSnapshot());
     });
-    const pending = readServiceMember(ctx, "uiSession", "pendingInteractions");
-    const offStatus = pending ? pending.subscribe(() => {
-      questionDrafts.reconcileBlocking(pending.getSnapshot(), roster.getSnapshot());
-    }) : sessionStatus.source.subscribe(() => {
+    const offStatus = sessionStatus.source.subscribe(() => {
       questionDrafts.reconcileBlocking(sessionStatus.source.getSnapshot(), roster.getSnapshot());
     });
     return () => {

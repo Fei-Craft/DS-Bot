@@ -32,7 +32,7 @@
    ```sh
    # 可选：先运行 fail-all 诊断，一次列出全部违规项
    npm exec --legacy-peer-deps --package=ds-bot \
-     --package=@deepseek-ai/cordis@4.1.0 \
+     --package=@deepseek-ai/cordis@4.2.0 \
      --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
      --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
      --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
@@ -41,7 +41,7 @@
 
    # 生成经过校验的修复副本，不修改原文件
    npm exec --legacy-peer-deps --package=ds-bot \
-     --package=@deepseek-ai/cordis@4.1.0 \
+     --package=@deepseek-ai/cordis@4.2.0 \
      --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
      --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
      --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \

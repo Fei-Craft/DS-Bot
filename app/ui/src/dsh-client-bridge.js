@@ -446,8 +446,17 @@ export function createDshClientLoader({
   }
 
   let seedsPromise = null
+  // Filled in after `materialize` exists. Third-party plugins require the `/client`
+  // subpath; the package root is only the host stub on DSH 0.3.0-rc.2.
+  let adoptClientBundle = async () => {}
+  const mirrorClientSeed = (seeds, name) => {
+    const clientKey = `${name}/client`
+    if (seeds.has(name) && !seeds.has(clientKey)) seeds.set(clientKey, seeds.get(name))
+    if (seeds.has(clientKey) && !seeds.has(name)) seeds.set(name, seeds.get(clientKey))
+  }
   const getSeeds = () => {
     seedsPromise ??= (async () => {
+      installGlobalLoader()
       const primitives = seedOverrides?.['@deepseek-ai/dsh-client-ui-primitives'] ?? await loadDshPrimitives()
       const baseSeeds = new Map([
         ['react', React],
@@ -457,12 +466,22 @@ export function createDshClientLoader({
         ['@deepseek-ai/cordis', Cordis],
         ['@deepseek-ai/dsh-client-store', DshClientStore],
         ['@deepseek-ai/dsh-client-ui-slots', DshClientUiSlots],
+        ['@deepseek-ai/dsh-client-ui-slots/client', DshClientUiSlots],
         ['@deepseek-ai/dsh-client-ui-primitives', primitives],
+        ['@deepseek-ai/dsh-client-ui-primitives/client', primitives],
       ])
       if (seedOverrides && typeof seedOverrides === 'object') {
         for (const [key, value] of Object.entries(seedOverrides)) {
           baseSeeds.set(key, value)
         }
+      }
+      mirrorClientSeed(baseSeeds, '@deepseek-ai/dsh-client-ui-slots')
+      mirrorClientSeed(baseSeeds, '@deepseek-ai/dsh-client-ui-primitives')
+      if (!seedOverrides || !Object.hasOwn(seedOverrides, '@deepseek-ai/dsh-client-ui-slots')) {
+        await adoptClientBundle(baseSeeds, '@deepseek-ai/dsh-client-ui-slots', () => import('@deepseek-ai/dsh-client-ui-slots/client'))
+      }
+      if (!seedOverrides || !Object.hasOwn(seedOverrides, '@deepseek-ai/dsh-client-ui-primitives')) {
+        await adoptClientBundle(baseSeeds, '@deepseek-ai/dsh-client-ui-primitives', () => import('@deepseek-ai/dsh-client-ui-primitives/client'))
       }
       return baseSeeds
     })()
@@ -533,6 +552,38 @@ export function createDshClientLoader({
       throw error
     } finally {
       materializing.delete(key)
+    }
+  }
+
+  adoptClientBundle = async (seeds, pkgId, importFn) => {
+    const loader = targetGlobal.__ModuleLoader__
+    const previous = loader?.load
+    if (loader) {
+      loader.load = (registration) => previous?.call(loader, registration)
+    }
+    try {
+      await importFn()
+    } catch {
+      return
+    } finally {
+      if (loader) loader.load = previous
+    }
+    if (!factories.has(pkgId)) return
+    if (!descriptors.has(pkgId)) {
+      descriptors.set(pkgId, {
+        packageName: pkgId,
+        assetsBase: `/api/ui-plugins/files/${encodeURIComponent(pkgId)}/`,
+        clientDir: '',
+      })
+    }
+    try {
+      const value = materialize(pkgId, pkgId, seeds)
+      if (value && typeof value === 'object') {
+        seeds.set(pkgId, value)
+        seeds.set(`${pkgId}/client`, value)
+      }
+    } catch {
+      /* the static seed, including its /client alias, stays in place */
     }
   }
 

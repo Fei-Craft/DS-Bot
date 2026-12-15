@@ -32,7 +32,7 @@ If a session fails to load with `tool/result is outside an open turn` or `tool/r
    ```sh
    # Optional: run fail-all diagnostics to list every violation before repairing
    npm exec --legacy-peer-deps --package=ds-bot \
-     --package=@deepseek-ai/cordis@4.1.0 \
+     --package=@deepseek-ai/cordis@4.2.0 \
      --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
      --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
      --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
@@ -41,7 +41,7 @@ If a session fails to load with `tool/result is outside an open turn` or `tool/r
 
    # Write a validated repaired copy without touching the original
    npm exec --legacy-peer-deps --package=ds-bot \
-     --package=@deepseek-ai/cordis@4.1.0 \
+     --package=@deepseek-ai/cordis@4.2.0 \
      --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
      --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
      --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \

@@ -334,6 +334,12 @@ export class CodeModeRegistry extends NativeToolRegistry {
     this._disposeResult = ctx.on('tools/post-execute', async (exec, result, next) => {
       const decision = await next()
       if (decision.kind !== 'accept' || Object.hasOwn(decision, 'value')) return decision
+      // The bus is shared. Only the registry that owns this step may annotate it,
+      // the same check renderSdk uses, or a script-mode Bot would note every sibling's tools.
+      const ownsStep = exec.toolStep !== undefined
+        ? exec.toolStep.declares(this.runCodeTool)
+        : exec.agent !== undefined && ctx.tools.get('run_code', exec.agent) === this.runCodeTool
+      if (!ownsStep) return decision
       const definition = exec.definition
       if (this.config.mode !== 'script' || this.config.strictScriptDirectCalls || exec.parent
         || result.isError || TOP_LEVEL_ONLY_TOOLS.has(exec.name) || this.get(exec.name, exec.agent) !== definition) return decision
