@@ -135,8 +135,9 @@ All relative paths below assume `<DSH_HOME>` unless prefixed with `<userData>` (
    npx ds-bot doctor [--fix] [--home <DSH_HOME>] [--dsh-version <version>]
    ```
    - Scans `<DSH_HOME>/profiles/*/package.json` for exact dependency pins on DSH runtime packages (`CORE`) and `dsh.profile.bundles` that fail `semver.satisfies(dshVersion, spec, { includePrerelease: true })` (leaves ranges, tags, `file:`, and `workspace:` untouched).
+   - Also checks the installed plugin’s own `node_modules` for incompatible copies of `dsh-llm`, `dsh-tools` and `dsh-typert-protocol` that shadow a compatible host. For older wildcard peers, doctor checks the first version providing the required export. Use the DSH plugin manager to update or reinstall DS Bot and rerun doctor. It never deletes nested packages.
    - `--fix` removes stale exact pins and executes `pnpm install --prefer-offline --config.strictDepBuilds=false` inside each changed profile.
-   - **Exit codes:** `0` = clean or repaired; `1` = stale pins remain (without `--fix`) or `pnpm install` failed under `--fix`; `2` = invalid flags, unreadable running DSH version, or malformed `package.json`.
+   - **Exit codes:** `0` = clean or repaired; `1` = unresolved dependencies (including nested peers) or a failed `pnpm install` under `--fix`; `2` = invalid flags, unreadable running DSH version, or malformed `package.json`.
    - **If DSH still fails after exit `0`:** inspect transitive hoists via:
      ```sh
      pnpm --dir <DSH_HOME>/profiles/<profile> why @deepseek-ai/<package>

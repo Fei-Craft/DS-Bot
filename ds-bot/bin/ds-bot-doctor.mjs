@@ -315,6 +315,45 @@ export function staleInstalled(dir, manifest, dshVersion, pinnedNames = new Set(
   return scanInstalledOfficial(dir, manifest, dshVersion, pinnedNames, options).hoisted
 }
 
+// Older ds-bot releases used "*" even for imports only present from these releases
+// on (createSystemMessage, ToolBatchExecutionError and RemoteError, respectively).
+const LEGACY_PEER_FLOORS = {
+  '@deepseek-ai/dsh-llm': '>=0.1.5-alpha.1',
+  '@deepseek-ai/dsh-tools': '>=0.2.2-alpha.2',
+  '@deepseek-ai/dsh-typert-protocol': '>=0.1.2-alpha.2',
+}
+
+// A plugin-local copy wins before profile-level resolution. Only read manifests:
+// even a linked plugin must never become a target for pin removal or pnpm install.
+function nestedPeerConflicts(dir, dshVersion) {
+  const plugin = join(dir, 'node_modules', 'ds-bot')
+  let pkg
+  try { pkg = readJson(join(plugin, 'package.json')) } catch { return [] }
+  if (pkg?.name !== 'ds-bot') return []
+  const conflicts = []
+  for (const [name, floor] of Object.entries(LEGACY_PEER_FLOORS)) {
+    const declared = pkg.peerDependencies?.[name]
+    const range = declared === '*' ? floor : declared
+    if (typeof range !== 'string' || !semver.satisfies(dshVersion, range, { includePrerelease: true })) continue
+    const path = join(plugin, 'node_modules', name)
+    let peer
+    try { peer = readJson(join(path, 'package.json')) } catch { continue }
+    if (peer?.name !== name || !semver.valid(peer.version)) continue
+    if (!semver.satisfies(peer.version, range, { includePrerelease: true })) {
+      conflicts.push({ name, version: peer.version, path, range })
+    }
+  }
+  return conflicts
+}
+
+function reportNested(copies, dshVersion) {
+  if (copies.length === 0) return
+  for (const copy of copies) {
+    console.log(`  ${copy.name}@${copy.version} at ${copy.path} shadows DSH ${dshVersion} (expected ${copy.range})`)
+  }
+  console.log('Nested peers belong to the plugin. --fix will not remove them. Use the DSH plugin manager to update or reinstall ds-bot, then run doctor again.')
+}
+
 /** What a repair run would do, without writing anything. */
 export function planRepair({ home, dshVersion, bundledPackages, retiredBundles, dshInstall }) {
   let resolvedBundled = normalizePackageSet(bundledPackages)
@@ -328,12 +367,12 @@ export function planRepair({ home, dshVersion, bundledPackages, retiredBundles, 
     try {
       manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
     } catch (error) {
-      return { dir, error: error?.message ?? String(error), stale: [], profileOnly: [], hoisted: [] }
+      return { dir, error: error?.message ?? String(error), stale: [], profileOnly: [], hoisted: [], nested: [] }
     }
     const { stale, profileOnly } = classifyStalePins(manifest, dshVersion, scope)
     const pinnedNames = new Set([...stale.map(pin => pin.name), ...profileOnly.map(pin => pin.name)])
     const { hoisted, profileOnlyInstalled } = scanInstalledOfficial(dir, manifest, dshVersion, pinnedNames, scope)
-    return { dir, manifest, stale, profileOnly: [...profileOnly, ...profileOnlyInstalled], hoisted }
+    return { dir, manifest, stale, profileOnly: [...profileOnly, ...profileOnlyInstalled], hoisted, nested: nestedPeerConflicts(dir, dshVersion) }
   })
 }
 
@@ -404,6 +443,7 @@ function main(argv) {
   const found = plan.filter(entry => entry.stale.length > 0)
   const profileOnlyEntries = plan.filter(entry => entry.profileOnly.length > 0)
   const hoistedEntries = plan.filter(entry => entry.hoisted.length > 0)
+  const nested = plan.flatMap(entry => entry.nested)
   for (const entry of plan.filter(entry => entry.stale.length > 0 || entry.profileOnly.length > 0 || entry.hoisted.length > 0)) {
     console.log(`${entry.dir}:`)
     for (const pin of entry.stale) {
@@ -419,7 +459,8 @@ function main(argv) {
       console.log(`  ${copy.name}@${copy.version} (hoisted in node_modules) — running DSH is ${dshVersion}`)
     }
   }
-  if (found.length === 0 && profileOnlyEntries.length === 0 && hoistedEntries.length === 0) {
+  if (!fix || found.length === 0) reportNested(nested, dshVersion)
+  if (found.length === 0 && profileOnlyEntries.length === 0 && hoistedEntries.length === 0 && nested.length === 0) {
     console.log(`ds-bot doctor: no profile pins an official DSH package at a version the running DSH does not satisfy (${dshVersion}).`)
     console.log('If DSH still does not start, another plugin\'s dependencies may have hoisted an older copy of a DSH package into the profile. Find it there with: pnpm why @deepseek-ai/<package>')
     return broken.length > 0 ? 2 : 0
@@ -453,6 +494,9 @@ function main(argv) {
       console.error(`  run this, then restart DSH: ${change.command}`)
     }
   }
+  // pnpm may have replaced the plugin along with the profile pins.
+  const remainingNested = plan.flatMap(entry => entry.error === undefined ? nestedPeerConflicts(entry.dir, dshVersion) : [])
+  reportNested(remainingNested, dshVersion)
   if (installFailed) return 1
   const anchor = findDshInstallAnchor({ dshInstall, dshVersion })
   const bundledPackages = anchor !== undefined ? bundledDshPackages(anchor) : undefined
@@ -471,6 +515,7 @@ function main(argv) {
       console.log(`  ${dir}: ${copy.name}@${copy.version} — check with \`pnpm why ${copy.name}\``)
     }
   }
+  if (remainingNested.length > 0) return broken.length > 0 ? 2 : 1
   console.log('Restart DSH. The Bot team reads the chats written before the upgrade from the same DSH home.')
   return broken.length > 0 ? 2 : ((remainingHoisted.length > 0 || profileOnlyEntries.length > 0) ? 1 : 0)
 }
