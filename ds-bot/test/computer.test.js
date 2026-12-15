@@ -948,22 +948,24 @@ test('computer_handoff: the hold answers done, skip and takeover', async (t) => 
   const hold = Object.entries(rt.computerLive().holds ?? {})[0]
   assert.notEqual(hold, undefined)
   assert.equal(hold[1].fromBot, true)
+  const callId = hold[1].callId
+  assert.equal(typeof callId, 'string')
   // taking over a Bot handoff preserves fromBot, id, and at until the user settles it
-  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover' })
+  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover', callId })
   const taken = rt.computerLive().holds?.w1
   assert.equal(taken?.by, 'user')
   assert.equal(taken?.fromBot, true)
   assert.equal(taken?.id, hold[1].id)
   assert.equal(taken?.at, hold[1].at)
   // done: the Bot gets the handback message and clears the hold
-  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' })
+  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId })
   assert.equal(rt.computerLive().holds?.w1, undefined)
   const reply = JSON.parse(followups.at(-1).content[0].text)
   assert.equal(reply.kind, 'answer_to_pending_handoff')
   assert.equal(reply.outcome, 'done')
   assert.match(reply.message, /gave the computer back|handed/)
   // a plain user takeover with no prior Bot handoff is not marked fromBot
-  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover' })
+  await rt.computerEndpoint('takeover', { botId: 'w1' })
   assert.equal(rt.computerLive().holds?.w1?.by, 'user')
   assert.equal(rt.computerLive().holds?.w1?.fromBot, undefined)
 })
@@ -1087,19 +1089,27 @@ test('a group computer_handoff docks by its hold id and the answer reaches the B
   const isBotSession = rt.isBotSession
   rt.isBotSession = id => (id === group ? true : isBotSession(id))
   const followups = []
+  const resolved = []
   ctx.sessions = { flush: async () => {} }
-  rt.resolveAgent = async () => ({ followup: message => followups.push(message), session: { id: 'w1' } })
+  rt.resolveAgent = async sessionId => {
+    resolved.push(sessionId)
+    return { followup: message => followups.push(message), session: { id: sessionId } }
+  }
   rt.chatOf = () => 'w1'
-  // the group call has no callId for the Bot's own chat
+  // the group call has no callId for the Bot's own chat, so its hold id is the card key
   await handoff.execute({ reason: 'login' }, { agent: { id: group }, callId: 'call-group' })
   const [, hold] = Object.entries(rt.computerLive().holds ?? {})[0]
   assert.equal(typeof hold.id, 'string')
   assert.equal(hold.callId, undefined)
-  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' })
+  // the group card answer is bound to its hold id and never falls back to the private chat
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: 'another-card' }), false)
+  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: hold.id })
   const reply = JSON.parse(followups.at(-1).content[0].text)
   assert.equal(reply.kind, 'answer_to_pending_handoff')
   assert.equal(reply.callId, hold.id)
   assert.equal(reply.outcome, 'skipped')
+  assert.deepEqual(resolved, [group])
   assert.equal(rt.computerLive().holds?.w1, undefined)
 })
 
@@ -1167,6 +1177,8 @@ test('a failed computer handoff answer never brings back a card a newer handoff 
   release()
   await assert.rejects(answer, /offline/)
   assert.equal(rt.computerLive().holds.w1.callId, 'call-b')
+  assert.equal(rt.computerLive().bots.w1.state, 'waiting')
+  assert.equal(rt.computerLive().bots.w1.waitingFor, 'handoff')
 })
 
 test('a computer handoff bound to a job closes when that job ends, without a second reply', async (t) => {
@@ -1192,24 +1204,165 @@ test('a computer handoff bound to a job closes when that job ends, without a sec
   assert.equal(followups.length, 0)
 })
 
-test('on a job-bound computer handoff, done only closes the card, skip still answers, takeover keeps the user in control', async (t) => {
+test('on a job-bound computer handoff, done tells the Bot a still-running job needs checking, skip answers, takeover keeps control', async (t) => {
   const { rt, followups, call, jobEnds } = await handoffBench(t)
   rt.runningJobs = () => [{ id: 'bash-auth', owner: 'w1', status: 'running' }]
   await call({ reason: 'other', job_id: 'bash-auth' }, 'call-1')
   assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-1' }), true)
   assert.equal(rt.computerLive().holds.w1, undefined)
-  assert.equal(followups.length, 0)
+  assert.equal(followups.length, 1)
+  const whileRunning = JSON.parse(followups[0].content[0].text)
+  assert.equal(whileRunning.kind, 'answer_to_pending_handoff')
+  assert.equal(whileRunning.callId, 'call-1')
+  assert.equal(whileRunning.outcome, 'done')
+  assert.match(whileRunning.message, /still running when the card closed/)
+  assert.match(whileRunning.message, /Do not assume/)
+  assert.doesNotMatch(whileRunning.message, /finished this step/)
 
   await call({ reason: 'other', job_id: 'bash-auth' }, 'call-2')
   await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: 'call-2' })
   assert.equal(JSON.parse(followups.at(-1).content[0].text).outcome, 'skipped')
 
   await call({ reason: 'other', job_id: 'bash-auth' }, 'call-3')
+  const beforeTakeover = rt.computerLive().holds.w1
   await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover', callId: 'call-3' })
   jobEnds('w1', 'bash-auth')
   const held = rt.computerLive().holds.w1
   assert.equal(held.by, 'user')
+  assert.equal(held.reason, 'takeover')
+  assert.equal(held.note, '')
   assert.equal(held.jobId, undefined)
+  assert.equal(held.fromBot, undefined)
+  assert.equal(held.callId, undefined)
+  assert.equal(held.sessionId, undefined)
+  assert.notEqual(held.id, beforeTakeover.id)
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+})
+
+test('a settled job withdraws only the card after a user takeover, never the user control', async (t) => {
+  const { rt, followups, call, jobEnds } = await handoffBench(t)
+  rt.runningJobs = () => [{ id: 'bash-auth', owner: 'w1', status: 'running' }]
+  await call({ reason: 'other', job_id: 'bash-auth' }, 'call-auth')
+  const before = rt.computerLive().holds.w1
+  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover', callId: 'call-auth' })
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  jobEnds('w1', 'bash-auth')
+  const held = rt.computerLive().holds.w1
+  assert.equal(held.by, 'user')
+  assert.equal(held.reason, 'takeover')
+  assert.equal(held.note, '')
+  assert.equal(held.jobId, undefined)
+  assert.equal(held.fromBot, undefined)
+  assert.equal(held.callId, undefined)
+  assert.equal(held.sessionId, undefined)
+  assert.notEqual(held.id, before.id)
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  // clicks from the withdrawn card are stale and never wake the Bot or change control
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-auth' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: held.id }), false)
+  assert.equal(followups.length, 0)
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  // only an explicit hand back returns control
+  await rt.computerEndpoint('handback', { botId: 'w1' })
+  assert.equal(rt.computerLive().bots.w1.state, 'idle')
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(followups.length, 1)
+})
+
+test('answering a taken-over card returns control; a failed delivery restores the prior state', async (t) => {
+  const { rt, followups, call } = await handoffBench(t)
+  await call({ reason: 'login' }, 'call-1')
+  await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover', callId: 'call-1' })
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-1' }), true)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(rt.computerLive().bots.w1.state, 'idle')
+  assert.equal(followups.length, 1)
+
+  await call({ reason: 'login' }, 'call-2')
+  assert.equal(rt.computerLive().bots.w1.state, 'waiting')
+  assert.equal(rt.computerLive().bots.w1.waitingFor, 'handoff')
+  rt.resolveAgent = async () => { throw new Error('offline') }
+  await assert.rejects(rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-2' }), /offline/)
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-2')
+  assert.equal(rt.computerLive().bots.w1.state, 'waiting')
+  assert.equal(rt.computerLive().bots.w1.waitingFor, 'handoff')
+})
+
+test('a failed answer rollback does not overwrite a later takeover or control change', async (t) => {
+  const { rt, followups, call } = await handoffBench(t)
+  await call({ reason: 'login' }, 'call-a')
+  let rejectResolve
+  rt.resolveAgent = () => new Promise((_, reject) => { rejectResolve = () => reject(new Error('offline')) })
+  const answer = rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-a' })
+  await new Promise(resolve => setImmediate(resolve))
+  await rt.computerEndpoint('takeover', { botId: 'w1' })
+  rejectResolve()
+  await assert.rejects(answer, /offline/)
+  assert.equal(rt.computerLive().holds.w1.by, 'user')
+  assert.equal(rt.computerLive().holds.w1.reason, 'takeover')
+  assert.equal(rt.computerLive().bots.w1.state, 'user')
+  assert.equal(followups.length, 0)
+})
+
+test('done on a job-bound card handles a job that ends at click time or during delivery', async (t) => {
+  const { rt, followups, call, jobEnds } = await handoffBench(t)
+  let running = true
+  rt.runningJobs = () => (running ? [{ id: 'bash-auth', owner: 'w1', status: 'running' }] : [])
+  await call({ reason: 'other', job_id: 'bash-auth' }, 'call-ended')
+  running = false
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-ended' }), true)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(followups.length, 0)
+
+  running = true
+  await call({ reason: 'other', job_id: 'bash-auth' }, 'call-race')
+  rt.resolveAgent = async () => {
+    running = false
+    jobEnds('w1', 'bash-auth')
+    return { followup: message => followups.push(message), session: { id: 'w1' } }
+  }
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done', callId: 'call-race' }), true)
+  assert.equal(followups.length, 0)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(rt.computerLive().bots.w1.state, 'idle')
+})
+
+test('a failed job-bound answer never restores a card for a job that settled during delivery', async (t) => {
+  const { rt, followups, call, jobEnds } = await handoffBench(t)
+  let running = true
+  rt.runningJobs = () => (running ? [{ id: 'bash-auth', owner: 'w1', status: 'running' }] : [])
+  await call({ reason: 'other', job_id: 'bash-auth' }, 'call-fail')
+  rt.resolveAgent = async () => {
+    running = false
+    jobEnds('w1', 'bash-auth')
+    throw new Error('offline')
+  }
+  await assert.rejects(rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: 'call-fail' }), /offline/)
+  assert.equal(rt.computerLive().holds.w1, undefined)
+  assert.equal(rt.computerLive().bots.w1.waitingFor, undefined)
+  assert.equal(followups.length, 0)
+})
+
+test('card answers and card takeovers need the current card key; manual takeover without a card still works', async (t) => {
+  const { rt, followups, call } = await handoffBench(t)
+  await call({ reason: 'login' }, 'call-key')
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'skip', callId: '' }), false)
+  assert.equal(await rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'takeover' }), false)
+  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1' }), false)
+  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1', callId: 'wrong' }), false)
+  assert.equal(rt.computerLive().holds.w1.callId, 'call-key')
+  assert.equal(rt.computerLive().holds.w1.by, 'bot')
+  assert.equal(rt.computerLive().bots.w1.state, 'waiting')
+  assert.equal(followups.length, 0)
+  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1', callId: 'call-key' }), true)
+  assert.equal(rt.computerLive().holds.w1.by, 'user')
+  await rt.computerEndpoint('handback', { botId: 'w1' })
+  // no card hold exists now, so the panel/API takeover does not need a card key
+  assert.equal(await rt.computerEndpoint('takeover', { botId: 'w1' }), true)
+  assert.equal(rt.computerLive().holds.w1.by, 'user')
+  assert.equal(rt.computerLive().holds.w1.reason, 'takeover')
   assert.equal(rt.computerLive().bots.w1.state, 'user')
 })
 

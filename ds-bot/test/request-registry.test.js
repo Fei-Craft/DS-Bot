@@ -131,6 +131,8 @@ test('cold probes match active request state accurately across all request kinds
   assert.equal(probeBrowserHandoff(roster, { b1: { callId: 'c1' } }, 's1'), true)
   assert.equal(probeBrowserHandoff(roster, {}, 's1'), false)
   assert.equal(probeComputerHandoff(roster, { holds: { b1: { callId: 'c2' } } }, 's1'), true)
+  assert.equal(probeComputerHandoff(roster, { holds: { b1: { by: 'user', reason: 'takeover', id: 'h1' } } }, 's1'), false)
+  assert.equal(probeComputerHandoff(roster, { holds: { b1: { by: 'user', fromBot: true, callId: 'c2', reason: 'login' } } }, 's1'), true)
   assert.equal(probeAppAccess(roster, { asks: { a1: { botId: 'b1' } } }, 's1'), true)
   assert.equal(probeAppAccess(roster, { asks: { a1: { botId: 'b1', roomId: 'r1' } } }, 's1'), false)
   assert.equal(probeApproval({ approvals: [{ id: 'ap1', botId: 'b1', answerable: true }] }, 'b1', 's1'), true)

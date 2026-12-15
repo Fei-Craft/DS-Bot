@@ -39864,7 +39864,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     computerSystemStatus: () => call2("computer-system-status", {}),
     computerPermission: (permission) => call2("computer-permission", { permission }),
     computerStop: (botId, all = false) => after(call2("computer-stop", all ? { all: true } : { botId })),
-    computerTakeover: (botId) => after(call2("computer-takeover", { botId })),
+    computerTakeover: (botId, callId) => after(call2("computer-takeover", { botId, ...callId !== void 0 ? { callId } : {} })),
     computerHandback: (botId) => after(call2("computer-handback", { botId })),
     computerAllowForeground: (botId) => call2("computer-allow-foreground", { botId }),
     computerAppAnswer: (id, answer) => after(call2("computer-app-answer", { id, answer })),
@@ -51894,6 +51894,8 @@ function ComputerView({ bot, actions, hooks }) {
     };
   }, [entry.lastShot?.attachmentId]);
   const controlLabel = { idle: "Idle", bot: "Operating", user: "You have the computer", waiting: "Waiting for you" }[entry.state] ?? "Idle";
+  const held = live2.holds?.[bot.id];
+  const holdKey = held?.callId ?? held?.id;
   return (0, import_react24.createElement)(
     "div",
     { className: "bt-cview" },
@@ -51909,7 +51911,7 @@ function ComputerView({ bot, actions, hooks }) {
       "div",
       { className: "bt-cview-actions" },
       (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerStop(bot.id) }, t("Stop")),
-      entry.state !== "user" ? (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerTakeover(bot.id) }, t("Take over the computer")) : (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerHandback(bot.id) }, t("Hand back"))
+      entry.state !== "user" ? (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerTakeover(bot.id, holdKey) }, t("Take over the computer")) : (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void actions.computerHandback(bot.id) }, t("Hand back"))
     ),
     entry.steps.length > 0 ? (0, import_react24.createElement)(
       "div",
@@ -52017,7 +52019,8 @@ var handoffTitle = (hold) => t(HANDOFF_TITLES[hold.reason] ?? HANDOFF_TITLES.oth
 function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
   const [closed, setClosed] = (0, import_react24.useState)(false);
   const titleId = (0, import_react24.useId)();
-  const keep = useDockHold(sessionId, "handoff", hold.callId ?? hold.id, actions, inline);
+  const holdKey = hold.callId ?? hold.id;
+  const keep = useDockHold(sessionId, "handoff", holdKey, actions, inline);
   const taken = hold.by === "user";
   const { busy, run: run2 } = useCardAction(
     (make, close) => {
@@ -52033,12 +52036,13 @@ function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
     }
   );
   const answer = (outcome) => {
-    void run2(() => actions.computerHoldAnswer(bot.id, { callId: hold.callId ?? hold.id, outcome }), true);
+    void run2(() => actions.computerHoldAnswer(bot.id, { callId: holdKey, outcome }), true);
   };
   const takeOver = () => {
     void run2(async () => {
-      await actions.computerTakeover(bot.id);
-      actions.showDetails?.(sessionId, "computer");
+      const ok = await actions.computerHoldAnswer(bot.id, { callId: holdKey, outcome: "takeover" });
+      if (ok === true) actions.showDetails?.(sessionId, "computer");
+      return ok;
     }, false);
   };
   return (0, import_react24.createElement)(DeepView, {
@@ -52077,7 +52081,7 @@ function ComputerHandoffTail({ ctx }) {
   const holdKey = hold?.callId ?? hold?.id;
   const drawn = ctx.useDrawn(holdKey);
   const held = ctx.useHeld("handoff", holdKey);
-  if (!bot || holdKey === void 0 || !actions.computerHoldAnswer || drawn && !held) return null;
+  if (!bot || !isComputerHandoff(hold) || holdKey === void 0 || !actions.computerHoldAnswer || drawn && !held) return null;
   return (0, import_react24.createElement)("div", { className: "bt-q-inline" }, (0, import_react24.createElement)(PendingComputerHandoff, { key: JSON.stringify([sessionId, holdKey]), sessionId, bot, hold, actions, inline: false }));
 }
 function SettledComputerHandoff({ handoff }) {
@@ -112102,7 +112106,7 @@ function probeBrowserHandoff(roster, holds, sessionId) {
 }
 function probeComputerHandoff(roster, computer, sessionId) {
   const bot = roster?.byId?.[sessionId];
-  return Boolean(bot && computer?.holds?.[bot.id]);
+  return Boolean(bot && isComputerHandoff(computer?.holds?.[bot.id]));
 }
 function probeAppAccess(roster, computer, sessionId) {
   const bot = roster?.byId?.[sessionId];

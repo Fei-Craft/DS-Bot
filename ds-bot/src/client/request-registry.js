@@ -7,6 +7,7 @@
 import { currentPart } from './text.js'
 import { heldCardKey } from './sources.js'
 import { foregroundApprovalsOf } from './approval-match.js'
+import { isComputerHandoff } from '../shared/mark-states.js'
 
 const VALID_SCOPES = new Set(['any', 'dm', 'room'])
 
@@ -253,7 +254,7 @@ export function probeBrowserHandoff(roster, holds, sessionId) {
 
 export function probeComputerHandoff(roster, computer, sessionId) {
   const bot = roster?.byId?.[sessionId]
-  return Boolean(bot && computer?.holds?.[bot.id])
+  return Boolean(bot && isComputerHandoff(computer?.holds?.[bot.id]))
 }
 
 export function probeAppAccess(roster, computer, sessionId) {

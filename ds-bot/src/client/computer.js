@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useId, useState } from 'react'
-import { BotAvatar } from './mark.js'
+import { BotAvatar, isComputerHandoff } from './mark.js'
 import { useDockHold } from './card-hold.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
@@ -128,6 +128,8 @@ export function ComputerView({ bot, actions, hooks }) {
     return () => { current = false }
   }, [entry.lastShot?.attachmentId])
   const controlLabel = { idle: 'Idle', bot: 'Operating', user: 'You have the computer', waiting: 'Waiting for you' }[entry.state] ?? 'Idle'
+  const held = live.holds?.[bot.id]
+  const holdKey = held?.callId ?? held?.id
   return h('div', { className: 'bt-cview' },
     h('div', { className: 'bt-cview-head' },
       h('span', { className: 'bt-cview-state', 'data-state': entry.state }, t(controlLabel)),
@@ -139,7 +141,7 @@ export function ComputerView({ bot, actions, hooks }) {
     h('div', { className: 'bt-cview-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void actions.computerStop(bot.id) }, t('Stop')),
       entry.state !== 'user'
-        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void actions.computerTakeover(bot.id) }, t('Take over the computer'))
+        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void actions.computerTakeover(bot.id, holdKey) }, t('Take over the computer'))
         : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void actions.computerHandback(bot.id) }, t('Hand back'))),
     entry.steps.length > 0 ? h('div', { className: 'bt-cview-steps' },
       h('div', { className: 'bt-section-title' }, t('Recent steps')),
@@ -241,7 +243,8 @@ const handoffTitle = hold => t(HANDOFF_TITLES[hold.reason] ?? HANDOFF_TITLES.oth
 export function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
   const [closed, setClosed] = useState(false)
   const titleId = useId()
-  const keep = useDockHold(sessionId, 'handoff', hold.callId ?? hold.id, actions, inline)
+  const holdKey = hold.callId ?? hold.id
+  const keep = useDockHold(sessionId, 'handoff', holdKey, actions, inline)
   const taken = hold.by === 'user'
   const { busy, run } = useCardAction(
     (make, close) => {
@@ -256,11 +259,12 @@ export function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }
       },
     },
   )
-  const answer = outcome => { void run(() => actions.computerHoldAnswer(bot.id, { callId: hold.callId ?? hold.id, outcome }), true) }
+  const answer = outcome => { void run(() => actions.computerHoldAnswer(bot.id, { callId: holdKey, outcome }), true) }
   const takeOver = () => {
     void run(async () => {
-      await actions.computerTakeover(bot.id)
-      actions.showDetails?.(sessionId, 'computer')
+      const ok = await actions.computerHoldAnswer(bot.id, { callId: holdKey, outcome: 'takeover' })
+      if (ok === true) actions.showDetails?.(sessionId, 'computer')
+      return ok
     }, false)
   }
   return h(DeepView, {
@@ -298,7 +302,7 @@ export function ComputerHandoffTail({ ctx }) {
   const holdKey = hold?.callId ?? hold?.id
   const drawn = ctx.useDrawn(holdKey)
   const held = ctx.useHeld('handoff', holdKey)
-  if (!bot || holdKey === undefined || !actions.computerHoldAnswer || (drawn && !held)) return null
+  if (!bot || !isComputerHandoff(hold) || holdKey === undefined || !actions.computerHoldAnswer || (drawn && !held)) return null
   return h('div', { className: 'bt-q-inline' }, h(PendingComputerHandoff, { key: JSON.stringify([sessionId, holdKey]), sessionId, bot, hold, actions, inline: false }))
 }
 

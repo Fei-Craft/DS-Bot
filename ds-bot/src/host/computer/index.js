@@ -13,6 +13,8 @@ import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { output, toolNamesOf } from '../tools.js'
+import { threadCurrentOfPart } from '../threads.js'
+import { isComputerHandoff } from '../../shared/mark-states.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
 const PROVIDER_PACKAGES = {
@@ -543,6 +545,12 @@ export function install(rt) {
     if (entry === undefined) control.set(botId, entry = { state: 'idle', steps: [], allowForegroundUntil: 0 })
     return entry
   }
+  const controlRev = new Map()
+  const touchControl = (botId) => {
+    const next = (controlRev.get(botId) ?? 0) + 1
+    controlRev.set(botId, next)
+    return next
+  }
   // After a stop, takeover, answer, or turn end, a Bot goes idle again only once it
   // holds nothing and waits for nothing.
   const settleControl = (botId) => {
@@ -556,6 +564,7 @@ export function install(rt) {
       && ![...approvedGates.values()].some(info => info.botId === botId && info.awaitingAsk !== true)
     ) {
       entry.state = 'idle'
+      touchControl(botId)
     }
   }
   const noteStep = (botId, step) => {
@@ -1563,7 +1572,10 @@ export function install(rt) {
         signal?.removeEventListener?.('abort', onAbort)
         const ctl = controlOf(botId)
         const moreForBot = [...pendingAsks.values()].some(item => item.botId === botId)
-        if (ctl.waitingFor === 'app-access' && !moreForBot) ctl.waitingFor = undefined
+        if (ctl.waitingFor === 'app-access' && !moreForBot) {
+          ctl.waitingFor = undefined
+          touchControl(botId)
+        }
         settleControl(botId)
         rt.inboxChanged?.()
         resolve({
@@ -1585,6 +1597,7 @@ export function install(rt) {
     if (ctl.state !== 'user') {
       ctl.state = 'waiting'
       ctl.waitingFor = 'app-access'
+      touchControl(botId)
     }
     if (roomId !== undefined) rt.yieldRoomTurn?.(sessionId)
     signal?.addEventListener?.('abort', onAbort, { once: true })
@@ -2052,6 +2065,7 @@ export function install(rt) {
         if (Date.now() >= currentCtl.allowForegroundUntil && userBusy()) {
           currentCtl.state = 'waiting'
           currentCtl.waitingFor = 'user-idle'
+          touchControl(bot.id)
           return { kind: 'deny', reason: 'The user is using the computer right now, so foreground actions wait. Try again later, or wait until they let you continue.' }
         }
       }
@@ -2071,6 +2085,7 @@ export function install(rt) {
       if (currentCtl.state === 'idle' || currentCtl.state === 'waiting') {
         currentCtl.state = 'bot'
         currentCtl.waitingFor = undefined
+        touchControl(bot.id)
       }
       exec.signal = combinedSignal
       const decision = await next()
@@ -2231,6 +2246,7 @@ export function install(rt) {
         if (approved.awaitingAsk === true && Date.now() >= trackCtl.allowForegroundUntil && userBusy()) {
           trackCtl.state = 'waiting'
           trackCtl.waitingFor = 'user-idle'
+          touchControl(botId)
           return trackRefuse('The user is using the computer right now, so foreground actions wait. Try again later, or wait until they let you continue.')
         }
       }
@@ -2249,6 +2265,7 @@ export function install(rt) {
       if (trackCtl.state === 'idle' || trackCtl.state === 'waiting') {
         trackCtl.state = 'bot'
         trackCtl.waitingFor = undefined
+        touchControl(botId)
       }
     }
     const abort = new AbortController()
@@ -2432,6 +2449,16 @@ export function install(rt) {
   })
 
   // ---- Holds: the computer variant of the hand-off card ----
+  // A plain manual takeover has no card. When the user already controls the computer
+  // and the bound job ends, the card is withdrawn into this state without touching control.
+  const manualTakeoverHold = (hold) => ({
+    id: randomUUID(),
+    by: 'user',
+    surface: 'computer',
+    reason: 'takeover',
+    note: '',
+    at: Number.isFinite(hold?.at) ? hold.at : Date.now(),
+  })
   // The job's own completion notice wakes the Bot with its real result, so the card
   // closes without a reply of its own. A user who took over keeps the computer.
   const settleJobHold = (sessionId, jobId) => {
@@ -2439,14 +2466,13 @@ export function install(rt) {
     for (const [botId, hold] of holds) {
       if (hold.jobId !== jobId || hold.sessionId !== sessionId) continue
       if (hold.by === 'user') {
-        const kept = { ...hold }
-        delete kept.jobId
-        holds.set(botId, kept)
+        holds.set(botId, manualTakeoverHold(hold))
       } else {
         holds.delete(botId)
         controlOf(botId).waitingFor = undefined
         settleControl(botId)
       }
+      touchControl(botId)
       rt.inboxChanged?.()
     }
   }
@@ -2461,34 +2487,72 @@ export function install(rt) {
       ? 'The user skipped this step and took the computer back. Do not retry it. Do what you can without it, or tell the user you cannot.'
       : 'The user finished this step and gave the computer back. Look at the app again before you go on.',
   })
+  const handoffJobRunningText = hold => JSON.stringify({
+    kind: 'answer_to_pending_handoff',
+    tool: HANDOFF_TOOL,
+    callId: hold.callId ?? hold.id,
+    reason: hold.reason,
+    ...(hold.note ? { note: hold.note } : {}),
+    outcome: 'done',
+    message: `The user clicked "I'm done" and gave the computer back, but job ${hold.jobId} was still running when the card closed. Do not assume the password prompt or command succeeded. Check the job's output or the screen before you go on.`,
+  })
+  const jobStillRunning = hold => (rt.runningJobs?.(hold.sessionId) ?? []).some(job => job?.id === hold.jobId)
+  // Answer the thread that raised the handoff: an earlier part follows its current
+  // session, and a group session keeps its answer instead of falling back to private chat.
+  const replySessionOf = (botId, hold) => {
+    if (typeof hold.sessionId !== 'string' || hold.sessionId === '') return rt.chatOf(botId)
+    return threadCurrentOfPart(rt.botOf(botId), hold.sessionId) ?? hold.sessionId
+  }
   const holdKeyOf = hold => hold.callId ?? hold.id
   // A card answers only the hold it was drawn for: a click that raced a newer
-  // handoff, or a second click on the same card, changes nothing.
-  const holdMatches = (hold, key) => hold !== undefined && (key === undefined || key === holdKeyOf(hold))
+  // handoff, or a second click on the same card, changes nothing. A request without
+  // a key never answers a card.
+  const holdMatches = (hold, key) => hold !== undefined && typeof key === 'string' && key !== '' && key === holdKeyOf(hold)
   const answerHold = async (botId, outcome, key) => {
     const hold = holds.get(botId)
-    if (!holdMatches(hold, key)) return false
+    if (!holdMatches(hold, key) || !isComputerHandoff(hold)) return false
+    const ctl = controlOf(botId)
+    const prevState = ctl.state
+    const prevWaiting = ctl.waitingFor
     holds.delete(botId)
-    controlOf(botId).waitingFor = undefined
+    ctl.waitingFor = undefined
+    // Answering the card gives the computer back to the Bot, including after a takeover.
+    if (ctl.state === 'user') ctl.state = 'idle'
     settleControl(botId)
     rt.inboxChanged?.()
+    const answerRev = touchControl(botId)
     if (outcome === 'takeover') return true
     const settled = outcome === 'done' ? 'done' : 'skipped'
+    const jobBound = hold.jobId !== undefined
     // The command the card waits on reports its own result when it ends, so "done"
-    // only closes the card: the user's click is not proof the command succeeded.
-    if (settled === 'done' && hold.jobId !== undefined) return true
+    // only closes the card when that job has ended: the user's click is not proof
+    // the command succeeded. If the job is still running, tell the Bot so it checks.
+    if (settled === 'done' && jobBound && !jobStillRunning(hold)) return true
     try {
-      const sessionId = rt.chatOf(botId)
+      const sessionId = replySessionOf(botId, hold)
       await rt.ensureCapabilities?.(sessionId)
       const agent = await rt.resolveAgent(sessionId)
+      let text
+      if (settled === 'done' && jobBound) {
+        // The job settled while the reply was prepared: its own completion notice wakes the Bot.
+        if (!jobStillRunning(hold)) return true
+        text = handoffJobRunningText(hold)
+      } else {
+        text = handoffReplyText(hold, settled)
+      }
       agent.followup(createUserMessage({
-        content: [{ type: 'text', text: handoffReplyText(hold, settled) }],
+        content: [{ type: 'text', text }],
         source: { kind: REPLY_KIND, callId: hold.callId ?? hold.id, outcome: 'answered' },
       }))
       await ctx.sessions.flush(agent.session)
     } catch (error) {
-      if (!holds.has(botId)) {
+      // A failed delivery restores only what no later action or job completion has changed.
+      const jobEnded = jobBound && !jobStillRunning(hold)
+      if (!jobEnded && !holds.has(botId) && (controlRev.get(botId) ?? 0) === answerRev) {
         holds.set(botId, hold)
+        ctl.state = prevState
+        ctl.waitingFor = prevWaiting
+        touchControl(botId)
         rt.inboxChanged?.()
       }
       throw error
@@ -2517,6 +2581,7 @@ export function install(rt) {
       ...(hold?.sessionId !== undefined ? { sessionId: hold.sessionId } : {}),
       ...(hold?.jobId !== undefined ? { jobId: hold.jobId } : {}),
     })
+    touchControl(botId)
     rt.inboxChanged?.()
     return true
   }
@@ -2525,6 +2590,7 @@ export function install(rt) {
     const ctl = controlOf(botId)
     ctl.state = 'idle'
     ctl.waitingFor = undefined
+    touchControl(botId)
     rt.inboxChanged?.()
     const sessionId = rt.chatOf(botId)
     await rt.ensureCapabilities?.(sessionId)
@@ -2579,6 +2645,7 @@ export function install(rt) {
       const ctl = controlOf(bot.id)
       ctl.state = 'waiting'
       ctl.waitingFor = 'handoff'
+      touchControl(bot.id)
       rt.inboxChanged?.()
       // Like ask_user: a turn that went on after the card would race the user's
       // answer, which then arrives as a stale message in a later turn.
@@ -2586,7 +2653,7 @@ export function install(rt) {
       else exec.concludeTurn?.()
       return jobId === undefined
         ? 'Handed to the user. Your turn ends here; their answer arrives as a new message.'
-        : `Handed to the user. Your turn ends here; you hear back when job ${jobId} ends (read its result before you go on) or when the user skips or takes over.`
+        : `Handed to the user. Your turn ends here; you hear back when job ${jobId} ends (read its result before you go on) or when the user skips.`
     },
   })
 
@@ -2950,6 +3017,7 @@ export function install(rt) {
     const ctl = controlOf(botId)
     if (ctl.state !== 'user') ctl.state = 'idle'
     ctl.waitingFor = undefined
+    touchControl(botId)
     for (const ask of [...pendingAsks.values()]) if (ask.botId === botId) ask.resolve('deny', { cancelled: true })
   }
   const stopBotWork = async (botId) => {
@@ -3038,10 +3106,17 @@ export function install(rt) {
         }
         return stopBot(String(body.botId ?? ''))
       }
-      case 'takeover':
+      case 'takeover': {
         await rt.load()
-        if (!rt.botOf(String(body.botId ?? ''))) throw new Error('Unknown Bot')
-        return takeOver(String(body.botId))
+        const botId = String(body.botId ?? '')
+        if (!rt.botOf(botId)) throw new Error('Unknown Bot')
+        const hold = holds.get(botId)
+        if (isComputerHandoff(hold)) {
+          const key = typeof body.callId === 'string' && body.callId !== '' ? body.callId : undefined
+          if (!holdMatches(hold, key)) return false
+        }
+        return takeOver(botId)
+      }
       case 'handback':
         await rt.load()
         if (!rt.botOf(String(body.botId ?? ''))) throw new Error('Unknown Bot')
@@ -3077,7 +3152,7 @@ export function install(rt) {
         const key = typeof body.callId === 'string' && body.callId !== '' ? body.callId : undefined
         if (outcome === 'takeover') {
           if (!rt.botOf(botId)) throw new Error('Unknown Bot')
-          if (key !== undefined && !holdMatches(holds.get(botId), key)) return false
+          if (!holdMatches(holds.get(botId), key)) return false
           return takeOver(botId)
         }
         return answerHold(botId, outcome, key)
@@ -3178,6 +3253,7 @@ export function install(rt) {
       control.delete(botId)
       cursors.delete(botId)
       holds.delete(botId)
+      touchControl(botId)
       driverSessionSeen.delete(driverSessionOf(botId))
       driverCursorOff.delete(driverSessionOf(botId))
       const prefix = `${botId}:`
