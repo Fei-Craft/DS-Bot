@@ -428,6 +428,11 @@ test('HeaderPill + InlineCleanHistory real DOM lifecycle: isolates centers, trac
   // Initial p2 mount, auto-paginated p2:1 after scroller replacement, p2 remount after foreign .bt-earlier removal, then p3 and p4.
   assert.deepEqual(earlierCalls, ['p2', 'p2:1', 'p2', 'p3', 'p4'])
 
+  // DSH can render a fresh part without a chat flow or column.
+  replacementCol.remove()
+  await flush()
+  assert.equal(replacementScroll.firstElementChild?.hasAttribute('data-bt-clean-earlier'), true)
+
   // 6. Switching to another session without clean parts unmounts inline history and restores `--bt-first-sep`.
   await renderSession('other-bot')
   await flush()

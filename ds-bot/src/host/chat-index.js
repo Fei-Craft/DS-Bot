@@ -14,10 +14,12 @@ import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ANCHOR_LINE_MAX, HISTORY_PAGE, HISTORY_PAGES_MAX, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, OWN_CHAT_BRIEF, OWN_CHAT_LINE_MAX, OWN_CHAT_READ, OWN_CHAT_SEARCH, VAULT_SHELL_TOOL } from './constants.js'
 import { formatOwnChatBrief, isReplacementToolResult } from './context-pack.js'
+import { imChannelNameOfSource } from './context-messages.js'
 import { excerpt, textOf } from './text.js'
 import { isMissingSessionError } from './threads.js'
 
-const INDEX_VERSION = 7
+const INDEX_VERSION = 8
+const VIA_SCANS_MAX = 100
 const ARCHIVE_LOOKUP_TOOL = 'read_own_chat'
 const vaultTool = name => name === VAULT_SHELL_TOOL || name === 'request_secret'
 const TOOL_OUTPUT_RECALL_MAX = 16_000
@@ -252,12 +254,13 @@ export function termQuery(terms, sessions, limit, hidden, bounds) {
     args.unshift(long.map(term => `"${term.replace(/"/g, '""')}"`).join(' '))
   }
   for (const term of short) {
-    where.push("text LIKE ? ESCAPE '\\'")
-    args.push(likeOf(term))
+    where.push("(text LIKE ? ESCAPE '\\' OR via LIKE ? ESCAPE '\\')")
+    args.push(likeOf(term), likeOf(term))
   }
   const table = long.length > 0 ? 'lines' : 'messages'
+  const idColumn = long.length > 0 ? 'rowid AS id' : 'id'
   const safeLimit = Math.max(1, Number.isInteger(limit) ? limit : OWN_CHAT_SEARCH)
-  return { sql: `SELECT text, session, seq, time, who FROM ${table} WHERE ${where.join(' AND ')} ORDER BY ${long.length > 0 ? 'rank' : 'time DESC'} LIMIT ${safeLimit}`, args }
+  return { sql: `SELECT ${idColumn}, text, session, seq, time, who, via FROM ${table} WHERE ${where.join(' AND ')} ORDER BY ${long.length > 0 ? 'rank' : 'time DESC'} LIMIT ${safeLimit}`, args }
 }
 
 // Structured query over `tool_outputs` / `tool_lines` FTS5, supporting combined
@@ -453,24 +456,32 @@ export function install(rt) {
         db.exec('BEGIN IMMEDIATE')
         try {
           const currentVersion = db.prepare('PRAGMA user_version').get().user_version
-          if (currentVersion === 5 || currentVersion === 6) {
-            // In-place upgrade from v5/v6 -> v7: preserve existing `messages`, `lines`, and `marks`
-            // without wiping indexed message history; rebuild only the tool index tables so
-            // programmatic tool dispatches and archive-lookup exclusions backfill cleanly.
+          if (currentVersion === 5 || currentVersion === 6 || currentVersion === 7) {
+            // Preserve message rows in place. v8 adds `via` to messages and rebuilds only
+            // the FTS shadow table; v5/v6 additionally rebuild the tool index tables.
+            const messageColumns = db.prepare('PRAGMA table_info(messages)').all().map(column => column.name)
+            if (!messageColumns.includes('via')) db.exec('ALTER TABLE messages ADD COLUMN via TEXT')
             db.exec(`
               CREATE INDEX IF NOT EXISTS messages_session_time ON messages (session, time DESC);
-              DROP TABLE IF EXISTS tool_lines;
-              DROP TABLE IF EXISTS tool_calls;
-              DROP TABLE IF EXISTS tool_outputs;
-              DROP TABLE IF EXISTS tool_marks;
-              CREATE TABLE tool_calls (session TEXT NOT NULL, call_id TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', PRIMARY KEY (session, call_id));
-              CREATE TABLE tool_outputs (id INTEGER PRIMARY KEY, session TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, time INTEGER NOT NULL, name TEXT NOT NULL, ok INTEGER NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, UNIQUE (session, seq));
-              CREATE INDEX tool_outputs_call_lookup ON tool_outputs (call_id, session, seq DESC);
-              CREATE INDEX tool_outputs_session_seq ON tool_outputs (session, seq);
-              CREATE INDEX tool_outputs_session_ok ON tool_outputs (session, ok, seq DESC);
-              CREATE VIRTUAL TABLE tool_lines USING fts5(name, args, files, text, session UNINDEXED, seq UNINDEXED, call_id UNINDEXED, time UNINDEXED, ok UNINDEXED, content = 'tool_outputs', content_rowid = 'id', tokenize = 'trigram');
-              CREATE TABLE tool_marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, sealed INTEGER NOT NULL);
-              PRAGMA user_version = ${INDEX_VERSION};`)
+              DROP TABLE IF EXISTS lines;
+              CREATE VIRTUAL TABLE lines USING fts5(text, via, session UNINDEXED, seq UNINDEXED, time UNINDEXED, who UNINDEXED, content = 'messages', content_rowid = 'id', tokenize = 'trigram');
+              INSERT INTO lines (rowid, text, via, session, seq, time, who)
+                SELECT id, text, COALESCE(via, ''), session, seq, time, who FROM messages;`)
+            if (currentVersion === 5 || currentVersion === 6) {
+              db.exec(`
+                DROP TABLE IF EXISTS tool_lines;
+                DROP TABLE IF EXISTS tool_calls;
+                DROP TABLE IF EXISTS tool_outputs;
+                DROP TABLE IF EXISTS tool_marks;
+                CREATE TABLE tool_calls (session TEXT NOT NULL, call_id TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', PRIMARY KEY (session, call_id));
+                CREATE TABLE tool_outputs (id INTEGER PRIMARY KEY, session TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, time INTEGER NOT NULL, name TEXT NOT NULL, ok INTEGER NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, UNIQUE (session, seq));
+                CREATE INDEX tool_outputs_call_lookup ON tool_outputs (call_id, session, seq DESC);
+                CREATE INDEX tool_outputs_session_seq ON tool_outputs (session, seq);
+                CREATE INDEX tool_outputs_session_ok ON tool_outputs (session, ok, seq DESC);
+                CREATE VIRTUAL TABLE tool_lines USING fts5(name, args, files, text, session UNINDEXED, seq UNINDEXED, call_id UNINDEXED, time UNINDEXED, ok UNINDEXED, content = 'tool_outputs', content_rowid = 'id', tokenize = 'trigram');
+                CREATE TABLE tool_marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, sealed INTEGER NOT NULL);`)
+            }
+            db.exec(`PRAGMA user_version = ${INDEX_VERSION};`)
           } else if (currentVersion !== INDEX_VERSION) {
             db.exec(`
               DROP TABLE IF EXISTS tool_lines;
@@ -480,10 +491,10 @@ export function install(rt) {
               DROP TABLE IF EXISTS lines;
               DROP TABLE IF EXISTS messages;
               DROP TABLE IF EXISTS marks;
-              CREATE TABLE messages (id INTEGER PRIMARY KEY, text, session, seq, time, who);
+              CREATE TABLE messages (id INTEGER PRIMARY KEY, text, session, seq, time, who, via);
               CREATE INDEX messages_session_seq ON messages (session, seq);
               CREATE INDEX messages_session_time ON messages (session, time DESC);
-              CREATE VIRTUAL TABLE lines USING fts5(text, session UNINDEXED, seq UNINDEXED, time UNINDEXED, who UNINDEXED, content = 'messages', content_rowid = 'id', tokenize = 'trigram');
+              CREATE VIRTUAL TABLE lines USING fts5(text, via, session UNINDEXED, seq UNINDEXED, time UNINDEXED, who UNINDEXED, content = 'messages', content_rowid = 'id', tokenize = 'trigram');
               CREATE TABLE tool_calls (session TEXT NOT NULL, call_id TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', PRIMARY KEY (session, call_id));
               CREATE TABLE tool_outputs (id INTEGER PRIMARY KEY, session TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, time INTEGER NOT NULL, name TEXT NOT NULL, ok INTEGER NOT NULL, args TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, UNIQUE (session, seq));
               CREATE INDEX tool_outputs_call_lookup ON tool_outputs (call_id, session, seq DESC);
@@ -500,8 +511,9 @@ export function install(rt) {
           throw error
         }
       }
-      const insertMessage = db.prepare('INSERT INTO messages (text, session, seq, time, who) VALUES (?, ?, ?, ?, ?)')
-      const insertLine = db.prepare('INSERT INTO lines (rowid, text, session, seq, time, who) VALUES (?, ?, ?, ?, ?, ?)')
+      const insertMessage = db.prepare('INSERT INTO messages (text, session, seq, time, who, via) VALUES (?, ?, ?, ?, ?, ?)')
+      const insertLine = db.prepare('INSERT INTO lines (rowid, text, via, session, seq, time, who) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      const deleteLine = db.prepare("INSERT INTO lines (lines, rowid, text, via, session, seq, time, who) VALUES ('delete', ?, ?, ?, ?, ?, ?, ?)")
       const upsertToolCall = db.prepare('INSERT OR REPLACE INTO tool_calls (session, call_id, name, args, files) VALUES (?, ?, ?, ?, ?)')
       const getToolCall = db.prepare('SELECT name, args, files FROM tool_calls WHERE session = ? AND call_id = ?')
       // Keyed by (session, seq): pruned surfaceOp replacements are skipped before insert,
@@ -517,10 +529,15 @@ export function install(rt) {
         setMark: db.prepare('INSERT OR REPLACE INTO marks (session, through, keep, sealed, turn) VALUES (?, ?, ?, ?, ?)'),
         toolMark: db.prepare('SELECT through, sealed FROM tool_marks WHERE session = ?'),
         setToolMark: db.prepare('INSERT OR REPLACE INTO tool_marks (session, through, sealed) VALUES (?, ?, ?)'),
-        insert: (...values) => {
-          const { lastInsertRowid } = insertMessage.run(...values)
-          insertLine.run(lastInsertRowid, ...values)
+        insert: (text, session, seq, time, who, via = '') => {
+          const { lastInsertRowid } = insertMessage.run(text, session, seq, time, who, via)
+          insertLine.run(lastInsertRowid, text, via, session, seq, time, who)
         },
+        setVia: db.prepare('UPDATE messages SET via = ? WHERE id = ? AND via IS NULL'),
+        getVia: db.prepare('SELECT via FROM messages WHERE id = ?'),
+        missingViaForSession: db.prepare("SELECT id, text, session, seq, time, who FROM messages WHERE session = ? AND who = 'user' AND via IS NULL"),
+        deleteLine,
+        insertLine,
         upsertToolCall: (...values) => upsertToolCall.run(...values),
         getToolCall: (session, callId) => getToolCall.get(session, callId),
         insertToolOutput: (callId, session, seq, time, name, ok, args, files, text) => {
@@ -531,12 +548,12 @@ export function install(rt) {
         deleteToolCalls: db.prepare('DELETE FROM tool_calls WHERE session = ?'),
         deleteToolOutputs: db.prepare('DELETE FROM tool_outputs WHERE session = ?'),
         deleteToolMarks: db.prepare('DELETE FROM tool_marks WHERE session = ?'),
-        before: db.prepare('SELECT text, session, seq, time, who FROM messages WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?'),
-        from: db.prepare('SELECT text, session, seq, time, who FROM messages WHERE session = ? AND seq >= ? ORDER BY seq LIMIT ?'),
-        between: db.prepare('SELECT text, session, seq, time, who FROM messages WHERE session = ? AND seq >= ? AND seq <= ? ORDER BY seq LIMIT ?'),
-        after: db.prepare('SELECT text, session, seq, time, who FROM messages WHERE session = ? AND seq > ? ORDER BY seq LIMIT ?'),
-        afterBounded: db.prepare('SELECT text, session, seq, time, who FROM messages WHERE session = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?'),
-        exact: db.prepare('SELECT text, session, seq, time, who FROM messages WHERE session = ? AND seq = ? LIMIT 1'),
+        before: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?'),
+        from: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? ORDER BY seq LIMIT ?'),
+        between: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq >= ? AND seq <= ? ORDER BY seq LIMIT ?'),
+        after: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq > ? ORDER BY seq LIMIT ?'),
+        afterBounded: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?'),
+        exact: db.prepare('SELECT id, text, session, seq, time, who, via FROM messages WHERE session = ? AND seq = ? LIMIT 1'),
         toolsBefore: db.prepare(`SELECT call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq < ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq DESC LIMIT ?`),
         toolsAfter: db.prepare(`SELECT call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq > ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq LIMIT ?`),
         toolsAfterBounded: db.prepare(`SELECT call_id, session, seq, time, name, ok, args, files, text FROM tool_outputs WHERE session = ? AND seq > ? AND seq <= ? AND name != '${ARCHIVE_LOOKUP_TOOL}' ORDER BY seq LIMIT ?`),
@@ -723,7 +740,8 @@ export function install(rt) {
             continue
           }
           keep = entry.keepAnswers
-          if (entry.text !== '') index.insert(entry.text, part.sessionId, event.seq, event.time ?? 0, entry.who)
+          const via = entry.who === 'user' ? entry.via ?? imChannelNameOfSource(event.data?.source) ?? '' : ''
+          if (entry.text !== '') index.insert(entry.text, part.sessionId, event.seq, event.time ?? 0, entry.who, via)
         }
         index.setMark.run(part.sessionId, last, keep ? 1 : 0, seal ? 1 : 0, turn)
         if (syncTools) index.setToolMark.run(part.sessionId, last, seal ? 1 : 0)
@@ -798,9 +816,90 @@ export function install(rt) {
     const part = parts.find(item => item.sessionId === row.session)
     return `${parts.length > 1 ? `part ${part?.number ?? '?'} ` : ''}#${row.seq}`
   }
+  // Older v7 rows carry no `via` column value. Scan their Session events once per
+  // part and fill both the content table and FTS shadow row, so history that already
+  // had source.rpcId gains its privacy-safe platform label without a destructive rebuild.
+  const viaScans = new Map()
+  const scanImChannels = (sessionId) => {
+    const cached = viaScans.get(sessionId)
+    if (cached !== undefined) return cached
+    const scan = (async () => {
+      const channels = new Map()
+      for await (const event of eventsBackwards(sessionId, AbortSignal.timeout(INDEX_TIMEOUT_MS), Infinity)) {
+        if (disposed) break
+        if (event.type !== 'user/message' || !Number.isInteger(event.seq)) continue
+        const via = imChannelNameOfSource(event.data?.source)
+        if (via !== undefined) channels.set(event.seq, via)
+      }
+      return channels
+    })()
+    viaScans.set(sessionId, scan)
+    while (viaScans.size > VIA_SCANS_MAX) viaScans.delete(viaScans.keys().next().value)
+    scan.catch(() => {
+      if (viaScans.get(sessionId) === scan) viaScans.delete(sessionId)
+    })
+    return scan
+  }
+
+  const backfillSessionsImVia = async (index, sessionIds) => {
+    const resolved = new Map()
+    const unique = [...new Set(sessionIds.filter(s => typeof s === 'string' && s !== ''))]
+    for (const sessionId of unique) {
+      if (disposed || index !== chatIndex) return resolved
+      const missing = index.missingViaForSession.all(sessionId)
+      if (missing.length === 0) continue
+      let channels
+      try {
+        channels = await scanImChannels(sessionId)
+      } catch (error) {
+        rt.warn('ds-bot: chat index could not scan IM channels for %s: %s', sessionId, error?.message ?? error)
+        continue
+      }
+      if (disposed || index !== chatIndex) return resolved
+      const updates = missing.map(row => ({
+        row,
+        via: channels.get(row.seq) ?? '',
+      }))
+      try {
+        index.db.exec('BEGIN IMMEDIATE')
+        for (const { row, via } of updates) {
+          const updated = index.setVia.run(via, row.id)
+          if (updated.changes === 0) continue
+          if (via !== '') {
+            index.deleteLine.run(row.id, row.text, '', row.session, row.seq, row.time, row.who)
+            index.insertLine.run(row.id, row.text, via, row.session, row.seq, row.time, row.who)
+          }
+        }
+        index.db.exec('COMMIT')
+        commitsSinceCheckpoint += 1
+        maybeCheckpoint(index)
+        for (const { row, via } of updates) resolved.set(row.id, via)
+      } catch (error) {
+        try { index.db.exec('ROLLBACK') } catch {}
+        rt.warn('ds-bot: chat index could not backfill IM channels for %s: %s', sessionId, error?.message ?? error)
+      }
+    }
+    return resolved
+  }
+
+  const backfillImVia = async (index, rows) => {
+    const missing = rows.filter(row => row?.who === 'user' && row.via == null && Number.isInteger(row.id))
+    if (missing.length === 0) return
+    const resolved = await backfillSessionsImVia(index, missing.map(row => row.session))
+    for (const row of missing) {
+      if (resolved.has(row.id)) {
+        row.via = resolved.get(row.id)
+      } else if (!disposed && index === chatIndex) {
+        const persisted = index.getVia.get(row.id)?.via
+        if (typeof persisted === 'string') row.via = persisted
+      }
+    }
+  }
+
   const formatMessageBody = row => {
     const text = redactForSession(row.session)(row.text)
-    return row.who === 'user' ? `User: ${text}` : row.who === 'you' ? `You: ${text}` : text
+    const via = typeof row.via === 'string' && row.via !== '' ? ` (via ${row.via})` : ''
+    return row.who === 'user' ? `User${via}: ${text}` : row.who === 'you' ? `You: ${text}` : text
   }
   const rowLine = (parts, row, terms = [], max = OWN_CHAT_LINE_MAX) => {
     const lower = row.text.toLowerCase()
@@ -1047,12 +1146,12 @@ export function install(rt) {
         const fetchedMsgs = effectiveMaxSeq === Number.MAX_SAFE_INTEGER
           ? index.after.all(part.sessionId, afterSeq, cappedLimit + 1)
           : index.afterBounded.all(part.sessionId, afterSeq, effectiveMaxSeq, cappedLimit + 1)
-        for (const row of fetchedMsgs) entries.push({ seq: row.seq, line: rowLine(parts, row) })
+        for (const row of fetchedMsgs) entries.push({ seq: row.seq, kind: 'message', row })
         if (includeTools) {
           const fetchedTools = effectiveMaxSeq === Number.MAX_SAFE_INTEGER
             ? index.toolsAfter.all(part.sessionId, afterSeq, cappedLimit + 1)
             : index.toolsAfterBounded.all(part.sessionId, afterSeq, effectiveMaxSeq, cappedLimit + 1)
-          for (const toolRow of fetchedTools) entries.push({ seq: toolRow.seq, line: toolLine(parts, toolRow, [], { inline: true }) })
+          for (const toolRow of fetchedTools) entries.push({ seq: toolRow.seq, kind: 'tool', row: toolRow })
         }
         entries.sort((a, b) => a.seq - b.seq)
       }
@@ -1060,15 +1159,28 @@ export function install(rt) {
       const ceiling = effectiveMaxSeq === Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : effectiveMaxSeq + 1
       if (ceiling > 0) {
         const fetchedMsgs = index.before.all(part.sessionId, ceiling, cappedLimit + 1)
-        for (const row of fetchedMsgs) entries.push({ seq: row.seq, line: rowLine(parts, row) })
+        for (const row of fetchedMsgs) entries.push({ seq: row.seq, kind: 'message', row })
         if (includeTools) {
           const fetchedTools = index.toolsBefore.all(part.sessionId, ceiling, cappedLimit + 1)
-          for (const toolRow of fetchedTools) entries.push({ seq: toolRow.seq, line: toolLine(parts, toolRow, [], { inline: true }) })
+          for (const toolRow of fetchedTools) entries.push({ seq: toolRow.seq, kind: 'tool', row: toolRow })
         }
         entries.sort((a, b) => a.seq - b.seq)
       }
     }
 
+    await backfillImVia(index, entries.filter(item => item.kind === 'message').map(item => item.row))
+    if (disposed || index !== chatIndex) {
+      return {
+        part,
+        totalParts: parts.length,
+        lines: [],
+        firstSeq: undefined,
+        lastSeq: undefined,
+        hasEarlier: false,
+        hasLater: false,
+        failedParts,
+      }
+    }
     const page = Number.isInteger(afterSeq) ? entries.slice(0, cappedLimit) : entries.slice(-cappedLimit)
     const firstSeq = page[0]?.seq
     const lastSeq = page.at(-1)?.seq
@@ -1097,7 +1209,7 @@ export function install(rt) {
     return {
       part,
       totalParts: parts.length,
-      lines: page.map(item => item.line),
+      lines: page.map(item => item.kind === 'message' ? rowLine(parts, item.row) : toolLine(parts, item.row, [], { inline: true })),
       firstSeq,
       lastSeq,
       hasEarlier,
@@ -1247,6 +1359,11 @@ export function install(rt) {
     const scopedParts = Number.isInteger(partNumber) ? parts.filter(part => part.number === partNumber) : parts
     if (scopedParts.length === 0) return { lines: [], every: true, error: `No part ${partNumber}.`, failedParts }
     const sessions = scopedParts.map(part => part.sessionId)
+    await backfillSessionsImVia(index, sessions)
+    if (disposed || index !== chatIndex) {
+      const scanned = await scanOwnChat(botId, query, cappedLimit, askingId, { roomId, taskId, partNumber })
+      return { lines: scanned.lines, every: true, failedParts: [...new Set([...failedParts, ...scanned.failedParts])] }
+    }
     const bounds = scopedParts
       .filter(part => Number.isInteger(part.throughSeq))
       .map(part => ({ session: part.sessionId, throughSeq: part.throughSeq }))
@@ -1300,6 +1417,7 @@ export function install(rt) {
         rows = anyOf(subTerms)
       }
     }
+    await backfillImVia(index, rows)
     return { lines: rows.sort(byTime).map(row => rowLine(parts, row, highlightTerms)), every, failedParts }
   }
 
@@ -1491,6 +1609,7 @@ export function install(rt) {
       rows.push(...index.before.all(part.sessionId, below, limit - rows.length))
       if (rows.length >= limit) break
     }
+    await backfillImVia(index, rows)
     return rows.reverse().map(row => rowLine(parts, row))
   }
 
@@ -1522,6 +1641,7 @@ export function install(rt) {
       if (maxSeq !== undefined && seq > maxSeq) return { part, exact: false, lines: [], failedParts }
       const row = index.exact.get(part.sessionId, seq)
       if (row === undefined) return { part, exact: false, lines: [], failedParts }
+      await backfillImVia(index, [row])
       const full = formatMessageBody(row)
       const header = `[${anchorOf(parts, row)} · ${rt.clock(row.time)}]`
       if (start >= full.length) {
@@ -1549,6 +1669,7 @@ export function install(rt) {
         ? []
         : index.between.all(part.sessionId, seq, maxSeq, AROUND_LINES + 1)
     const rows = [...beforeRows, ...fromRows]
+    await backfillImVia(index, rows)
     const formatRow = (row) => {
       if (row.seq !== seq) return rowLine(parts, row, [], OWN_CHAT_LINE_MAX)
       const full = formatMessageBody(row)

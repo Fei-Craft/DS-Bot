@@ -11,7 +11,7 @@ import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, FileIcon, FolderIcon } fro
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
-import { Switch } from '../../../ds-bot/src/client/ui/controls.js'
+import { MiddleEllipsis, Switch } from '../../../ds-bot/src/client/ui/controls.js'
 import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
 import { renderTokenList, useHighlightedLines } from './code-highlight.js'
 import { prepareHtmlPreview } from './html-preview.js'
@@ -77,26 +77,53 @@ const OpenExternalSmallIcon = () => h('svg', {
 /**
  * Resolves a relative link target (e.g. `./guide.md`, `../README.md`, `sub/a.js`)
  * against the previewed document's directory (`dirname(entry.path)`).
- * Absolute POSIX and Windows drive paths are returned unchanged.
+ * Absolute POSIX, Windows drive, and home-relative (`~/...`) paths are returned unchanged.
+ * When `confineToBase` is true (outside-workspace previews), relative links that climb
+ * above `baseDir` stay relative (`../...`) instead of becoming unrooted absolute paths,
+ * preserving the Host's relative-traversal refusal.
  */
-export function resolveRelativePreviewPath(targetPath, baseDir = '') {
+export function resolveRelativePreviewPath(targetPath, baseDir = '', { confineToBase = false } = {}) {
   if (typeof targetPath !== 'string') return ''
   const norm = targetPath.trim().replace(/\\/g, '/')
   if (norm === '') return ''
-  if (norm.startsWith('/') || /^[A-Za-z]:\//.test(norm)) return norm
-  const cleanBase = typeof baseDir === 'string' ? baseDir.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : ''
-  const combined = cleanBase ? `${cleanBase}/${norm}` : norm
+  if (norm.startsWith('~/') || norm.startsWith('/') || /^[A-Za-z]:\//.test(norm)) return norm
+  const rawBase = typeof baseDir === 'string' ? baseDir.trim().replace(/\\/g, '/') : ''
+  const driveMatch = /^([A-Za-z]:)(?:\/|$)/.exec(rawBase)
+  const rootPrefix = driveMatch ? `${driveMatch[1]}/` : (rawBase.startsWith('/') ? '/' : '')
+  const baseBody = driveMatch
+    ? rawBase.slice(driveMatch[1].length).replace(/^\/+|\/+$/g, '')
+    : rawBase.replace(/^\/+|\/+$/g, '')
+  if (confineToBase && rootPrefix !== '') {
+    const relOut = []
+    let escaped = false
+    for (const part of norm.split('/')) {
+      if (part === '' || part === '.') continue
+      if (part === '..') {
+        if (relOut.length > 0 && relOut.at(-1) !== '..') relOut.pop()
+        else {
+          escaped = true
+          relOut.push('..')
+        }
+      } else {
+        relOut.push(part)
+      }
+    }
+    if (escaped) return relOut.join('/')
+    const baseParts = baseBody ? baseBody.split('/').filter(Boolean) : []
+    return `${rootPrefix}${[...baseParts, ...relOut].join('/')}`
+  }
+  const combined = baseBody ? `${baseBody}/${norm}` : norm
   const out = []
   for (const part of combined.split('/')) {
     if (part === '' || part === '.') continue
     if (part === '..') {
       if (out.length > 0 && out.at(-1) !== '..') out.pop()
-      else out.push('..')
+      else if (rootPrefix === '') out.push('..')
     } else {
       out.push(part)
     }
   }
-  return out.join('/')
+  return rootPrefix ? `${rootPrefix}${out.join('/')}` : out.join('/')
 }
 
 /**
@@ -1535,6 +1562,7 @@ async function downloadPreviewFile(file) {
 export function FilePreview({
   sessionId = null,
   botId = null,
+  requestedPath = '',
   file,
   line = null,
   endLine = null,
@@ -1590,12 +1618,19 @@ export function FilePreview({
     return h('div', { className: 'dsb-rp-empty' }, t('Loading…'))
   }
   if (error) {
+    const hasActions = Boolean(onRetry || canOpenApp || onRevealInFolder)
     return h('div', { className: 'dsb-rp-error', role: 'alert' },
       h('p', null, error),
-      h('div', { className: 'dsb-pv-fallback-actions' },
-        onRetry ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onRetry }, t('Retry')) : null,
-        canOpenApp ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: triggerPrimaryOpen }, h(OpenExternalSmallIcon), t('Open in app')) : null,
-        onRevealInFolder ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onRevealInFolder }, h(FolderIcon), t('Show in folder')) : null))
+      requestedPath
+        ? h('div', { className: 'dsb-rp-error-path', title: requestedPath },
+          h(MiddleEllipsis, { text: requestedPath, kind: 'path', title: null }))
+        : null,
+      hasActions
+        ? h('div', { className: 'dsb-pv-fallback-actions' },
+          onRetry ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onRetry }, t('Retry')) : null,
+          canOpenApp ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: triggerPrimaryOpen }, h(OpenExternalSmallIcon), t('Open in app')) : null,
+          onRevealInFolder ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onRevealInFolder }, h(FolderIcon), t('Show in folder')) : null)
+        : null)
   }
   if (!file) {
     return h('div', { className: 'dsb-rp-empty' }, t('Select a file to preview'))
@@ -1657,13 +1692,15 @@ export function FilePreview({
     ? (target) => {
         const raw = typeof target === 'string' ? target : target?.path
         if (typeof raw !== 'string' || raw.trim() === '') return
-        const resolved = resolveRelativePreviewPath(raw, markdownBaseDir)
+        const trimmed = raw.trim()
+        const isExplicitExternal = trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed) || /^~[\\/]/.test(trimmed)
+        const resolved = resolveRelativePreviewPath(raw, markdownBaseDir, { confineToBase: file.outsideWorkspace === true })
         if (!resolved) return
         const baseObj = typeof target === 'object' && target !== null ? target : {}
         onOpenFile({
           ...baseObj,
           path: resolved,
-          ...(file.root && !baseObj.root ? { root: file.root } : {}),
+          ...(!isExplicitExternal && file.root && !baseObj.root ? { root: file.root } : {}),
           ...(sessionId && !baseObj.sessionId ? { sessionId } : {}),
           ...(botId && !baseObj.botId ? { botId } : {}),
         })
@@ -1674,8 +1711,8 @@ export function FilePreview({
     ? (target) => {
         const raw = typeof target === 'string' ? target : target?.path
         if (typeof raw !== 'string') return
-        const resolved = resolveRelativePreviewPath(raw, markdownBaseDir)
-        const fullTarget = file.root && resolved && !resolved.startsWith('/') && !/^[A-Za-z]:\//.test(resolved)
+        const resolved = resolveRelativePreviewPath(raw, markdownBaseDir, { confineToBase: file.outsideWorkspace === true })
+        const fullTarget = file.root && resolved && !resolved.startsWith('/') && !/^[A-Za-z]:\//.test(resolved) && !resolved.startsWith('~/')
           ? `${file.root.replace(/[\\/]+$/, '')}/${resolved}`
           : (resolved || file.root || '')
         onRevealFolder({
@@ -1687,8 +1724,12 @@ export function FilePreview({
 
   return h('div', { className: 'dsb-pv' },
     h('div', { className: 'dsb-pv-bar' },
-      h('span', { className: 'dsb-pv-path', title: file.path }, file.path || file.name),
+      h('span', { className: 'dsb-pv-path', title: file.path || file.name },
+        h(MiddleEllipsis, { text: file.path || file.name, kind: 'path', title: null })),
       h('span', { className: 'dsb-pv-meta' },
+        file.outsideWorkspace
+          ? h('span', { className: 'dsb-pv-badge dsb-pv-badge-outside', title: t('This file is outside the active workspace') }, t('Outside workspace'))
+          : null,
         badge ? h('span', { className: 'dsb-pv-badge' }, badge) : null,
         Number.isFinite(file.size) ? h('span', null, fileSizeText(file.size)) : null),
       canToggleSource ? h('div', { className: 'dsb-pv-seg', role: 'group' },

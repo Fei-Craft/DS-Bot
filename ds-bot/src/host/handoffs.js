@@ -1800,9 +1800,9 @@ export function install(rt) {
       ...(work.meta?.fromRoom ? { senderRoomId: work.meta.fromRoom } : {}),
     }
   }
-  function answerText(workId, reply, botName) {
+  function answerText(workId, reply, botName, { consume = true } = {}) {
     const said = reply !== '' ? reply : (heldAnswers.get(workId) ?? '')
-    heldAnswers.delete(workId)
+    if (consume) heldAnswers.delete(workId)
     const db = existingCoordDb()
     if (db === null) return said || `${botName} finished without a reply.`
     const work = findDbWork(workId)

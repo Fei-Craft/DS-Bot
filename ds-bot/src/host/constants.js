@@ -137,7 +137,7 @@ export const shouldHideSilentText = (text, botTriggered) => isPassSentinelText(t
 // A turn that invokes any of these must never be auto-hidden as a silent turn.
 export const USER_UI_TOOLS = new Set([
   'show_view', 'ask_user', 'request_secret', 'request_connector',
-  'mail_send', 'browser_handoff', 'computer_handoff', 'present_file',
+  'mail_send', 'browser_handoff', 'computer_handoff', 'present', 'present_file',
   'open_canvas', 'open_reader', 'open_browser',
 ])
 
