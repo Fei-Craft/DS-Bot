@@ -1129,6 +1129,7 @@ test('a failed enforcement disable does not let reconciliation undo a subsequent
   const bundle = { name: 'failed-drift', version: '1.0.0', availability: 'profile', installed: true, enabled: true }
   const toggles = []
   const { call, stop, rt } = startRuntime({
+    config: { ownWindow: true },
     services: { pluginManager: {
       async listBundles() { return [{ ...bundle }] },
       async setBundleEnabled(name, enabled) {
@@ -1156,9 +1157,10 @@ test('a failed enforcement disable does not let reconciliation undo a subsequent
 test('a blocked engine bundle warns about consent drift without pointing to Settings', async (t) => {
   const bundle = {
     name: '@deepseek-ai/dsh-subagent-codex', version: '1.0.0',
-    availability: 'installation', installed: false, enabled: true,
+    availability: 'profile', installed: true, enabled: true, removable: true,
   }
   const { call, stop, rt } = startRuntime({
+    config: { ownWindow: true },
     services: { pluginManager: {
       async listBundles() { return [{ ...bundle }] },
       async setBundleEnabled(name, enabled) {
@@ -1185,7 +1187,7 @@ test('first plugins-list reconciles a disabled profile bundle with persisted dri
     async listBundles() { return [{ ...bundle }] },
     async setBundleEnabled() { assert.fail('a deselected bundle must not be toggled on cold start') },
   } }
-  const first = startRuntime({ services })
+  const first = startRuntime({ services, config: { ownWindow: true } })
   t.after(first.stop)
   await first.call('plugins-retry', {})
   const state = structuredClone(first.rt.state)
@@ -1195,7 +1197,7 @@ test('first plugins-list reconciles a disabled profile bundle with persisted dri
 
   bundle.enabled = false
   bundle.version = '2.0.0'
-  const restarted = startRuntime({ services, state })
+  const restarted = startRuntime({ services, state, config: { ownWindow: true } })
   t.after(restarted.stop)
   restarted.rt.onPluginsStoreSync = undefined
   const listed = await restarted.call('plugins-list', {})
@@ -1222,7 +1224,7 @@ test('first plugins-list applies cached kill rules and finds oversized disabled 
       },
       async setBundleEnabled() { assert.fail('deselected bundles must not be toggled on cold start') },
     } },
-    config: { pluginContentHashLimits: TEST_OVERSIZED_LIMITS },
+    config: { ownWindow: true, pluginContentHashLimits: TEST_OVERSIZED_LIMITS },
   })
   t.after(stop)
   rt.onPluginsStoreSync = undefined
@@ -1239,7 +1241,7 @@ test('first plugins-list applies cached kill rules and finds oversized disabled 
   assert.deepEqual(Object.keys(rt.state.plugins.consent), [])
 })
 
-test('deselected installation-owned bundles remain approvable after consent drift and restart', async (t) => {
+test('installation-owned optional bundles survive version updates without consent drift disable', async (t) => {
   const bundle = {
     name: 'shipped-optional', version: '1.0.0', official: true, optional: true,
     availability: 'installation', installed: false, enabled: true, removable: false,
@@ -1256,44 +1258,21 @@ test('deselected installation-owned bundles remain approvable after consent drif
     },
   }
   const id = 'dsh:shipped-optional'
-  const first = startRuntime({ services })
+  const first = startRuntime({ services, config: { ownWindow: true } })
   t.after(first.stop)
-  const warnings = []
-  first.rt.warn = (message, ...args) => warnings.push([message, ...args].join(' '))
   await first.call('plugins-retry', {})
-  assert.ok(first.rt.state.plugins.consent[id])
+  assert.equal(first.rt.state.plugins.consent[id], undefined, 'host-trusted bundles must not auto-baseline consent')
 
   bundle.version = '2.0.0'
   await first.call('plugins-retry', {})
-  assert.deepEqual(toggles, [[bundle.name, false]])
-  assert.match(warnings.join('\n'), /changed since it was approved.*Approve it again in Settings → Plugins/)
-  const assertBlocked = async (call) => {
-    const listed = await call('plugins-list', {})
-    assert.equal(listed.ok, true)
-    const item = listed.value.plugins.find(plugin => plugin.id === id)
-    assert.ok(item)
-    assert.equal(item.installed, true)
-    assert.equal(item.enabled, false)
-    assert.equal(item.status, 'consent-required')
-    assert.equal(item.consentRequired, true)
-  }
-  await assertBlocked(first.call)
-
-  const state = structuredClone(first.rt.state)
-  await first.stop()
-  const restarted = startRuntime({ services, state })
-  t.after(restarted.stop)
-  await assertBlocked(restarted.call)
-  assert.deepEqual(toggles, [[bundle.name, false]])
-
-  const consent = await restarted.call('plugins-consent', { id })
-  assert.equal(consent.ok, true)
-  assert.equal(consent.value.granted, true)
-  const item = consent.value.view.plugins.find(plugin => plugin.id === id)
+  assert.deepEqual(toggles, [], 'host-trusted bundles must not be disabled on version update')
+  assert.equal(bundle.enabled, true)
+  const listed = await first.call('plugins-list', {})
+  assert.equal(listed.ok, true)
+  const item = listed.value.plugins.find(plugin => plugin.id === id)
+  assert.ok(item)
   assert.equal(item.enabled, true)
-  assert.equal(item.status, 'ready')
   assert.equal(item.consentRequired, false)
-  assert.deepEqual(toggles, [[bundle.name, false], [bundle.name, true]])
 })
 
 test('bundle enforcement surfaces drift on each matching catalog row', async (t) => {
@@ -1352,6 +1331,7 @@ test('bundle enforcement warns about non-approvable blocks and disable failures 
       },
     },
     config: {
+      ownWindow: true,
       pluginFetch: async () => Response.json({
         schemaVersion: 1, plugins: [],
         killList: {
@@ -1751,7 +1731,7 @@ test('plugins-toggle refuses drifted or unverifiable bundles before setBundleEna
       return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
     },
   }
-  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm }, config: { ownWindow: true } })
   t.after(stop)
   await rt.load()
 
@@ -2319,7 +2299,7 @@ test('approving a drifted package-only non-slot bundle clears consentRequired so
       return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
     },
   }
-  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm }, config: { ownWindow: true } })
   t.after(stop)
   await rt.load()
   await rt.plugins.reconcileAll()
@@ -2475,6 +2455,7 @@ test('default content hash limit allows 60 MB plugins automatically and blocks >
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       // Invalid limit overrides (Infinity / non-positive) must fall back to CONTENT_HASH_LIMITS.
       pluginContentHashLimits: { maxBytes: Infinity, maxFiles: -1 },
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
@@ -2518,6 +2499,7 @@ test('oversized plugin trees (>byte cap) require explicit approval instead of de
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
@@ -2596,6 +2578,7 @@ test('oversized plugin trees (>file cap) also allow explicit approval', async (t
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     },
@@ -2697,6 +2680,7 @@ test('oversized approval walks the full tree: rejects escaping symlinks past the
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
@@ -3039,6 +3023,7 @@ test('primary oversized catalog approval does not re-enable an installed fallbac
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({
         schemaVersion: 1,
@@ -3227,6 +3212,7 @@ test('exact registered provider:-prefixed native id does not alias a distinct su
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     },
@@ -3281,6 +3267,7 @@ test('canonical re-approval after byte drift mounts provider:-aliased slot even 
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     },
@@ -3355,6 +3342,7 @@ test('approving a native provider never deletes another provider:-prefixed provi
   const { rt, call, stop } = startRuntime({
     services: { pluginManager: fakePm },
     config: {
+      ownWindow: true,
       pluginContentHashLimits: TEST_OVERSIZED_LIMITS,
       pluginFetch: async () => new Response(JSON.stringify({ schemaVersion: 1, plugins: [] }), { status: 200 }),
     },
@@ -3566,4 +3554,237 @@ test('dsh:-prefixed native id is not conflated with an unrelated package of the 
   const approved = await call('plugins-consent', { id: 'dsh:unrelated-pkg' })
   assert.equal(approved.ok, true, 'revocation on unrelated package must not block dsh:-prefixed native id backed by a different package')
   assert.equal(bundles.get('own-native-pkg').enabled, true, 'own backing bundle must enable after approval')
+})
+
+test('shared DSH host (DSH Tauri / Web / Desktop): external and host-trusted bundles never auto-baseline, never disable, and never grab profile lock', async (t) => {
+  const tauriDir = mkdtempSync(join(tmpdir(), 'ds-bot-tauri-menu-'))
+  const hugeDir = mkdtempSync(join(tmpdir(), 'ds-bot-tauri-huge-'))
+  writeFileSync(join(tauriDir, 'index.js'), 'export const menu = 1\n')
+  writeFileSync(join(hugeDir, 'bundle.bin'), '')
+  truncateSync(join(hugeDir, 'bundle.bin'), TEST_OVERSIZED_LIMITS.maxBytes + 1)
+  t.after(() => {
+    rmSync(tauriDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(hugeDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const bundles = [
+    { name: 'dsh-tauri-menu', version: '1.0.0', source: `link:${tauriDir}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false },
+    { name: 'dsh-third-kernel-ui', version: '0.1.0', source: `link:${hugeDir}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false },
+    { name: '@deepseek-ai/dsh-desktop-host', version: '0.3.0-rc.2', availability: 'installation', installed: false, enabled: true, removable: false, official: false },
+    { name: '@deepseek-ai/dsh-subagent-codex', version: '0.3.0-rc.2', availability: 'profile', installed: true, enabled: true, removable: true, official: true },
+  ]
+  const lockCalls = []
+  const fakePm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      lockCalls.push([name, enabled])
+      const target = bundles.find(b => b.name === name)
+      if (target) target.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  // Pre-seed stale consent baselines as written by older DS Bot versions before this fix.
+  const staleConsent = {
+    'dsh:dsh-tauri-menu': { fingerprint: 'stale-old-fp-1', grantedAt: '2026-12-10T00:00:00.000Z' },
+    'dsh:@deepseek-ai/dsh-desktop-host': { fingerprint: 'stale-old-fp-2', grantedAt: '2026-12-10T00:00:00.000Z' },
+    'dsh:@deepseek-ai/dsh-subagent-codex': { fingerprint: 'stale-old-fp-3', grantedAt: '2026-12-10T00:00:00.000Z' },
+  }
+  const { rt, ctx, call, stop } = startRuntime({
+    state: { version: 1, plugins: { consent: staleConsent } },
+    services: { pluginManager: fakePm },
+    config: { pluginContentHashLimits: TEST_OVERSIZED_LIMITS },
+  })
+  t.after(stop)
+  await rt.load()
+  await rt.plugins.reconcileAll()
+
+  // Simulate host upgrade + live dev edit + external plugin-manager change notification.
+  writeFileSync(join(tauriDir, 'index.js'), 'export const menu = 2\n')
+  bundles[0].version = '1.1.0'
+  bundles[2].version = '0.3.0-rc.3'
+  bundles[3].version = '0.3.0-rc.3'
+  ctx.emit('plugin-manager/changed')
+  await call('plugins-retry', {})
+  const listed = await call('plugins-list', {})
+
+  assert.equal(listed.ok, true)
+  assert.deepEqual(lockCalls, [], 'DS Bot must never call setBundleEnabled (package.json.lock) on host-trusted or external DSH bundles')
+  assert.deepEqual(bundles.map(b => b.enabled), [true, true, true, true], 'all host-trusted and external DSH bundles must stay enabled')
+  assert.equal(rt.state.plugins.consent['dsh:dsh-third-kernel-ui'], undefined, 'external DSH bundles must never gain auto-baselined consent')
+  for (const b of bundles) {
+    const row = listed.value.plugins.find(p => p.id === `dsh:${b.name}`)
+    assert.ok(row, `expected row for ${b.name}`)
+    assert.equal(row.consentRequired, false, `${b.name} must not show consentRequired`)
+    assert.equal(row.enabled, true, `${b.name} must remain enabled`)
+  }
+})
+
+test('official first-party DSH profile bundles survive version drift even in standalone app while still honoring kill-list revocations', async (t) => {
+  const bundle = {
+    name: '@deepseek-ai/dsh-subagent-claude-code',
+    version: '0.3.0-rc.1',
+    availability: 'profile',
+    installed: true,
+    enabled: true,
+    removable: true,
+    official: true,
+  }
+  let killEntries = []
+  const lockCalls = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      lockCalls.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    state: { version: 1, plugins: { consent: { [`dsh:${bundle.name}`]: { fingerprint: 'old-fp', grantedAt: '2026-12-10T00:00:00.000Z' } } } },
+    services: { pluginManager: fakePm },
+    config: {
+      ownWindow: true,
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        ...(killEntries.length > 0 ? { killList: { schemaVersion: 1, issuedAt: new Date().toISOString(), entries: killEntries } } : {}),
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+
+  bundle.version = '0.3.0-rc.2'
+  await call('plugins-retry', {})
+  assert.deepEqual(lockCalls, [], 'official profile bundle must not be disabled on host version upgrade')
+  assert.equal(bundle.enabled, true)
+
+  // Emergency kill-list revocation still stops it cleanly.
+  killEntries = [{ id: `dsh:${bundle.name}`, versions: '0.3.0-rc.2', reason: 'emergency revocation' }]
+  await call('plugins-list', { refresh: true })
+  assert.deepEqual(lockCalls, [[bundle.name, false]])
+  assert.equal(bundle.enabled, false)
+})
+
+test('reconcile-initiated setBundleEnabled suppresses self-emitted plugin-manager/changed so it never causes a cascading lock storm', async (t) => {
+  const bundle = { name: 'managed-drift', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true }
+  let listCount = 0
+  const toggles = []
+  const fakePm = {
+    async listBundles() {
+      listCount += 1
+      return [{ ...bundle }]
+    },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      // Real dsh-plugin-manager emits `plugin-manager/changed` inside its file lock before resolving.
+      ctx.emit('plugin-manager/changed', { reason: 'bundle' })
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, ctx, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-retry', {})
+
+  bundle.version = '2.0.0'
+  listCount = 0
+  await rt.plugins.reconcileAll()
+  const listsAfterReconcile = listCount
+  assert.deepEqual(toggles, [[bundle.name, false]])
+
+  // Wait past the 250ms debounce window of `schedulePmChangedReconcile`.
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.equal(listCount, listsAfterReconcile, 'self-emitted plugin-manager/changed must not schedule a cascading reconcileAll')
+})
+
+test('disposing ds-bot while reconcileAll is blocked on pluginManager lock returns immediately without AB-BA deadlock', async (t) => {
+  const bundle = { name: 'lock-contended', version: '1.0.0', availability: 'profile', installed: true, enabled: true, removable: true }
+  let releaseLock = null
+  let enteredLock = null
+  const enteredLockPromise = new Promise(resolve => { enteredLock = resolve })
+  const lockCalls = []
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      lockCalls.push([name, enabled])
+      if (enabled === false) {
+        enteredLock()
+        // Simulate blocking on `withFileLock(package.json)` held by the caller disabling `ds-bot`.
+        await new Promise(resolve => { releaseLock = resolve })
+      }
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    config: { ownWindow: true },
+    services: { pluginManager: fakePm },
+  })
+  t.after(() => { releaseLock?.() })
+  await rt.load()
+  await call('plugins-retry', {})
+
+  bundle.version = '2.0.0'
+  const inFlight = rt.plugins.reconcileAll()
+  await enteredLockPromise
+
+  // Disposing ds-bot while `setBundleEnabled` is blocked waiting on the profile lock must
+  // finish promptly instead of deadlocking until `lockWaitMs` (120s).
+  const startedAt = Date.now()
+  await stop()
+  const elapsedMs = Date.now() - startedAt
+  assert.ok(elapsedMs < 1000, `disposal must not deadlock on in-flight pluginManager lock (took ${elapsedMs}ms)`)
+
+  releaseLock?.()
+  await inFlight
+  assert.equal(lockCalls.length, 1)
+})
+
+test('shared DSH host still enforces consent on bundles explicitly enabled through DS Bot without touching sibling external bundles', async (t) => {
+  const botDir = mkdtempSync(join(tmpdir(), 'ds-bot-managed-shared-'))
+  const tauriDir = mkdtempSync(join(tmpdir(), 'ds-bot-sibling-tauri-'))
+  writeFileSync(join(botDir, 'index.js'), 'export const v = 1\n')
+  writeFileSync(join(tauriDir, 'index.js'), 'export const menu = 1\n')
+  t.after(() => {
+    rmSync(botDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(tauriDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const bundles = [
+    { name: 'user-bot-plugin', version: '1.0.0', source: `link:${botDir}`, availability: 'profile', installed: true, enabled: false, removable: true, official: false },
+    { name: 'dsh-tauri-shell', version: '1.0.0', source: `link:${tauriDir}`, availability: 'profile', installed: true, enabled: true, removable: true, official: false },
+  ]
+  const lockCalls = []
+  const fakePm = {
+    async listBundles() { return bundles.map(b => ({ ...b })) },
+    async setBundleEnabled(name, enabled) {
+      lockCalls.push([name, enabled])
+      const target = bundles.find(b => b.name === name)
+      if (target) target.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  t.after(stop)
+  await rt.load()
+
+  // User explicitly enables `user-bot-plugin` through DS Bot.
+  const enabled = await call('plugins-toggle', { id: 'dsh:user-bot-plugin', enabled: true })
+  assert.equal(enabled.ok, true)
+  assert.equal(bundles[0].enabled, true)
+
+  // Both bundles change on disk; only the DS Bot-managed bundle is consent-enforced.
+  writeFileSync(join(botDir, 'index.js'), 'export const v = 2\n')
+  writeFileSync(join(tauriDir, 'index.js'), 'export const menu = 2\n')
+  lockCalls.length = 0
+  await call('plugins-retry', {})
+
+  assert.deepEqual(lockCalls, [['user-bot-plugin', false]])
+  assert.equal(bundles[0].enabled, false, 'DS Bot-managed bundle must still disable on drift')
+  assert.equal(bundles[1].enabled, true, 'sibling DSH Tauri bundle must stay enabled untouched')
 })
