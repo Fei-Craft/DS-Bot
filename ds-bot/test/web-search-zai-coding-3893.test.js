@@ -200,7 +200,7 @@ test('#3893 the plan handshake carries mcp-session-id through the tool call', as
   assert.equal(call.body.method, 'tools/call')
   assert.equal(call.headers['mcp-session-id'], 'sess-1', 'the tool call carries the session')
   assert.equal(call.headers.authorization, 'Bearer plan-key')
-  assert.equal(call.body.params.name, 'web_search_prime')
+  assert.equal(call.body.params.name, 'webSearchPrime', 'the plan service registers the camel-case name')
   assert.equal(call.body.params.arguments.search_query, '搜'.repeat(70), 'the plan cuts queries to 70 characters')
   assert.equal(calls.webFetch.length, 0)
 })
@@ -305,4 +305,137 @@ test('#3893 the declared path scoping and transport are validated at load', () =
   // The valid shape loads and keeps the plan's own declaration.
   const config = resolveConfig({ searchApis: [{ id: 'x', hosts: ['open.bigmodel.cn'], basePaths: ['/api/coding'], excludeBasePaths: ['/api/coding/other'], path: '/api/x', transport: 'mcp', tool: 'y', body: {} }] })
   assert.equal(config.searchApis[0].transport, 'mcp')
+})
+
+// ---------------------------------------------------------------------------
+// Tool-name discovery: the service may only know one of the two names.
+// ---------------------------------------------------------------------------
+
+const mcpCall = (url, name, text) => json({
+  jsonrpc: '2.0',
+  id: 2,
+  result: { content: [{ type: 'text', text: text ?? JSON.stringify([{ title: name, link: `https://${name}.example/`, content: 'c' }]) }] },
+})
+
+test('#3893 a plan that only knows web_search_prime is discovered once and then cached', async () => {
+  const calls = { fetch: [], webFetch: [] }
+  const seen = { list: 0, names: [] }
+  const provider = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    fetch: async (url, init) => {
+      const body = JSON.parse(init.body)
+      calls.fetch.push({ url, body })
+      if (body.method === 'initialize') return initializeOk('sess-1')
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/call') {
+        seen.names.push(body.params.name)
+        // The service only registers the snake-case name.
+        if (body.params.name !== 'web_search_prime') {
+          return json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'unknown tool' } })
+        }
+        return mcpCall(url, 'hit')
+      }
+      if (body.method === 'tools/list') {
+        seen.list += 1
+        return json({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'web_search_prime' }] } })
+      }
+      return json({}, 500)
+    },
+    webFetch: async request => { calls.webFetch.push(request.url); return BING_SCRAPE },
+  })
+  const first = await provider.search({ query: 'first' })
+  assert.deepEqual(first.sources.map(source => source.url), ['https://hit.example/'])
+  assert.equal(seen.list, 1, 'tools/list is asked once')
+  assert.deepEqual(seen.names, ['webSearchPrime', 'web_search_prime'])
+
+  // The resolved name is remembered: the next search calls it directly.
+  const second = await provider.search({ query: 'second' })
+  assert.deepEqual(second.sources.map(source => source.url), ['https://hit.example/'])
+  assert.equal(seen.list, 1, 'a later search does not list tools again')
+  assert.deepEqual(seen.names.slice(2), ['web_search_prime'])
+  assert.equal(calls.webFetch.length, 0)
+})
+
+test('#3893 without tools/list the plan falls back to the declared alias', async () => {
+  const seen = { list: 0, names: [] }
+  const provider = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    fetch: async (url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.method === 'initialize') return initializeOk()
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/call') {
+        seen.names.push(body.params.name)
+        if (body.params.name !== 'web_search_prime') return json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'unknown tool' } })
+        return mcpCall(url, 'alias')
+      }
+      if (body.method === 'tools/list') { seen.list += 1; return json({ error: { message: 'not supported' } }, 404) }
+      return json({}, 500)
+    },
+    webFetch: async () => BING_SCRAPE,
+  })
+  const result = await provider.search({ query: 'alias' })
+  assert.deepEqual(result.sources.map(source => source.url), ['https://alias.example/'])
+  assert.equal(seen.list, 1)
+  assert.deepEqual(seen.names, ['webSearchPrime', 'web_search_prime'])
+})
+
+test('#3893 a huge multi-line plan error is folded to one bounded line', async () => {
+  const noisy = `line one\nline two\u0085line three ${'x'.repeat(4000)}`
+  const provider = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    fetch: async (url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.method === 'initialize') return initializeOk()
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/call') return json({ jsonrpc: '2.0', id: body.id, error: { code: -32000, message: noisy } })
+      return json({}, 404)
+    },
+    webFetch: async () => BING_SCRAPE,
+  }, { fallback: false })
+  await assert.rejects(provider.search({ query: 'noisy' }), error => {
+    // The user-facing error is a paragraph; the *reason* it carries must be one bounded line.
+    const line = String(error?.message ?? '').split('\n').find(part => part.startsWith('Native search:')) ?? ''
+    assert.doesNotMatch(line, /\u0085/, 'the reason has no NEL break')
+    const reason = /the \w+ tool failed: ([^;]*)/.exec(line)?.[1] ?? ''
+    assert.match(reason, /^line one line two line three x+…$/, 'the folded tool reason')
+    assert.ok(reason.length <= 200, `the tool reason is clipped to 200 characters (${reason.length})`)
+    return true
+  })
+})
+
+test('#3893 a valid empty plan answer is not read as an unsupported tool', async () => {
+  for (const content of [[], [{ type: 'text', text: '' }], [{ type: 'text', text: 'No matching results found.' }]]) {
+    let toolCalls = 0
+    const tail = []
+    const provider = createAutoSearchProvider({
+      route: () => CN_CODING,
+      resolveKey: async () => 'plan-key',
+      resolveAccountToken: async () => undefined,
+      fetch: async (url, init) => {
+        const body = JSON.parse(init.body)
+        tail.push(new URL(url).pathname)
+        if (body.method === 'initialize') return initializeOk()
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+        if (body.method === 'tools/call') {
+          toolCalls += 1
+          return json({ jsonrpc: '2.0', id: body.id, result: { content } })
+        }
+        return json({}, 404)
+      },
+      webFetch: async () => BING_SCRAPE,
+    }, { fallback: false })
+    await assert.rejects(provider.search({ query: 'nothing' }), /unavailable|no results/i)
+    assert.equal(toolCalls, 1)
+    assert.ok(!tail.some(path => path.endsWith('/responses') || path.endsWith('/v1/messages')), 'no fallback probes after a valid empty answer')
+    // Not cooled down: the next query asks the tool again.
+    await assert.rejects(provider.search({ query: 'nothing again' }), /unavailable|no results/i)
+    assert.equal(toolCalls, 2)
+  }
 })

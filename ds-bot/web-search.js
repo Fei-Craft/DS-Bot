@@ -340,7 +340,7 @@ export const SEARCH_APIS = Object.freeze([
   // not entitled to it: the plan routes live under /api/coding and search through the
   // plan's own Remote MCP tool, so each is declared on its own base path.
   { id: 'zhipu', name: 'Zhipu web search API', hosts: ['open.bigmodel.cn', 'api.z.ai'], excludeBasePaths: ['/api/coding'], path: '/api/paas/v4/web_search', maxResults: 50, maxQueryChars: 70, body: { search_query: '$query', search_engine: 'search_std', count: '$maxResults' } },
-  { id: 'zhipu-coding', name: 'GLM Coding Plan web search', hosts: ['open.bigmodel.cn', 'api.z.ai'], basePaths: ['/api/coding'], path: '/api/mcp/web_search_prime/mcp', transport: 'mcp', tool: 'web_search_prime', maxResults: 50, maxQueryChars: 70, body: { search_query: '$query' } },
+  { id: 'zhipu-coding', name: 'GLM Coding Plan web search', hosts: ['open.bigmodel.cn', 'api.z.ai'], basePaths: ['/api/coding'], path: '/api/mcp/web_search_prime/mcp', transport: 'mcp', tool: 'webSearchPrime', toolAliases: ['web_search_prime'], maxResults: 50, maxQueryChars: 70, body: { search_query: '$query' } },
   // MiMo searches only through this Chat Completions plugin tool, once the Web Search plugin is
   // enabled for the key. Each keyword is one billed search, so one keyword per query; the answer
   // text is discarded, so it stays short and without thinking.
@@ -389,7 +389,9 @@ export function readRpcMessages(text, contentType = '') {
 
 const rpcReplyOf = (messages, id) => messages.find(message => message.id === id)
   ?? messages.find(message => message.result !== undefined || message.error !== undefined)
-const rpcErrorText = error => str(error?.message) ?? safeJsonText(error)
+// A JSON-RPC error is cached for thirty minutes and shown to the user, so it is folded to
+// one line and bounded here, exactly like a header error.
+const rpcErrorText = error => clip(plain(str(error?.message) ?? safeJsonText(error)), 200)
 
 /** A text block or structured payload that is a JSON string, decoded once or twice. */
 export function decodeJsonPayload(value) {
@@ -461,6 +463,7 @@ function declaredCandidate(api, origin, model) {
     url,
     transport: api.transport ?? 'http',
     ...(api.tool === undefined ? {} : { tool: api.tool }),
+    ...(api.tool === undefined ? {} : { tools: [api.tool, ...(api.toolAliases ?? [])].filter((name, at, all) => all.indexOf(name) === at) }),
     maxResults: api.maxResults,
     model: usesModel(api) ? model : undefined,
     auth: key => Object.assign({}, ...styles.map(style => style(key))),
@@ -616,6 +619,9 @@ function checkSearchApi(api, index) {
   }
   if (api.transport === 'mcp' && str(api.tool) === undefined) throw new Error(`${where}.tool is required for the mcp transport`)
   if (api.tool !== undefined && str(api.tool) === undefined) throw new Error(`${where}.tool must be text`)
+  if (api.toolAliases !== undefined && (!Array.isArray(api.toolAliases) || !api.toolAliases.every(name => str(name) !== undefined))) {
+    throw new Error(`${where}.toolAliases must be a list of tool names`)
+  }
 }
 
 /**
@@ -865,9 +871,15 @@ export function createAutoSearchProvider(deps, config = {}) {
   // A declared Remote MCP search: initialize, tell the server it is initialized, then call
   // the tool. The session id lives only inside this one attempt, so nothing stale is
   // reused by a later search.
-  async function attemptMcp(candidate, route, credential, request, signal, budget) {
-    const tool = candidate.tool
-    if (tool === undefined) return { reason: 'the mcp search API names no tool', skip: 'ignored' }
+  // A Remote MCP search: initialize, say it is initialized, then call the tool. The plan
+  // service registers `webSearchPrime`; a deployment that only knows `web_search_prime`
+  // answers the first name with an error, so the same session asks `tools/list` once (and
+  // falls back to the declared aliases when listing is unavailable) and remembers the name
+  // that worked for later searches.
+  async function attemptMcp(candidate, route, credential, request, signal, budget, known = false, memo = undefined) {
+    const declared = candidate.tools ?? (candidate.tool === undefined ? [] : [candidate.tool])
+    if (declared.length === 0) return { reason: 'the mcp search API names no tool', skip: 'ignored' }
+    const preferred = declared.includes(memo?.tool) ? memo.tool : declared[0]
     const deadline = Date.now() + budget
     const left = () => Math.max(0, deadline - Date.now())
     const headers = sessionId => ({
@@ -880,6 +892,55 @@ export function createAutoSearchProvider(deps, config = {}) {
     })
     const post = (sessionId, body) => postJson(candidate, credential, headers(sessionId), body, signal, Math.max(1, left()))
     const contentOf = posted => posted.response.headers?.get?.('content-type') ?? ''
+    const argumentsOf = () => candidate.request({ query: request.query, maxResults: request.maxResults }).body
+    const callTool = (sessionId, name, id) => post(sessionId, {
+      jsonrpc: '2.0', id, method: 'tools/call',
+      params: { name, arguments: argumentsOf() },
+    })
+    const failedCall = async (called, tool, id) => {
+      if (called.reason !== undefined) return called
+      const refusal = await refusalOf(called.response, called.text, credential, candidate)
+      if (refusal !== undefined) return refusal
+      const reply = rpcReplyOf(readRpcMessages(called.text, contentOf(called)), id)
+      if (reply === undefined) return { reason: 'answered without a JSON-RPC tools/call reply', skip: 'ignored' }
+      if (reply.error !== undefined) return { reason: `the ${tool} tool failed: ${rpcErrorText(reply.error)}`, skip: 'rejected' }
+      const result = isRecord(reply.result) ? reply.result : {}
+      if (result.isError === true) {
+        const said = clip(plain((Array.isArray(result.content) ? result.content : []).filter(block => block?.type === 'text').map(block => block.text).join(' ')), 200)
+        return { reason: `the ${tool} tool failed${said === '' ? '' : `: ${said}`}`, skip: 'rejected' }
+      }
+      return { result }
+    }
+    const finish = (result, tool) => {
+      const read = readMcpSources(result, clamp(request.maxResults ?? 8, 1, candidate.maxResults ?? 50))
+      if (read.sources.length > 0) return { sources: read.sources, tool }
+      // A valid CallToolResult with nothing in it is a search that ran: it must not be
+      // remembered as an unsupported API, and it must not send us on to the 404 endpoints.
+      if (Array.isArray(result.content) || isRecord(result.structuredContent) || read.ran) {
+        return { reason: 'returned no results', final: true, tool }
+      }
+      if (known) return { reason: 'returned no results', final: true, tool }
+      return { reason: 'answered without running a search, so it does not seem to support this one', skip: 'ignored' }
+    }
+    // The name the service actually registers: the preferred one, a listed tool that
+    // matches an alias, or a lone registered tool.
+    const resolveTool = async (sessionId) => {
+      const listed = await post(sessionId, { jsonrpc: '2.0', id: 3, method: 'tools/list' })
+      if (listed.reason === undefined) {
+        const refusal = await refusalOf(listed.response, listed.text, credential, candidate)
+        if (refusal === undefined) {
+          const reply = rpcReplyOf(readRpcMessages(listed.text, contentOf(listed)), 3)
+          const tools = Array.isArray(reply?.result?.tools) ? reply.result.tools : []
+          const names = tools.map(tool => str(tool?.name)).filter(Boolean)
+          const normalized = name => String(name).toLowerCase().replace(/[^a-z0-9]/g, '')
+          const wanted = declared.map(normalized)
+          const match = names.find(name => wanted.includes(normalized(name)))
+          if (match !== undefined) return match
+          if (names.length === 1) return names[0]
+        }
+      }
+      return declared.find(name => name !== preferred)
+    }
 
     const init = await post(undefined, {
       jsonrpc: '2.0', id: 1, method: 'initialize',
@@ -898,29 +959,20 @@ export function createAutoSearchProvider(deps, config = {}) {
       const ack = await post(sessionId, { jsonrpc: '2.0', method: 'notifications/initialized' })
       if (ack.reason !== undefined && ack.final === true) return ack
     }
-    if (left() <= 0) return { reason: 'ran out of time before the MCP tool call', timedOut: true }
 
-    const call = candidate.request({ query: request.query, maxResults: request.maxResults })
-    const called = await post(sessionId, {
-      jsonrpc: '2.0', id: 2, method: 'tools/call',
-      params: { name: tool, arguments: call.body },
-    })
-    if (called.reason !== undefined) return called
-    const refusedCall = await refusalOf(called.response, called.text, credential, candidate)
-    if (refusedCall !== undefined) return refusedCall
-    const reply = rpcReplyOf(readRpcMessages(called.text, contentOf(called)), 2)
-    if (reply === undefined) return { reason: 'answered without a JSON-RPC tools/call reply', skip: 'ignored' }
-    if (reply.error !== undefined) return { reason: `the ${tool} tool failed: ${rpcErrorText(reply.error)}`, skip: 'rejected' }
-    const result = isRecord(reply.result) ? reply.result : {}
-    if (result.isError === true) {
-      const said = (Array.isArray(result.content) ? result.content : []).filter(block => block?.type === 'text').map(block => block.text).join(' ')
-      return { reason: `the ${tool} tool failed${said === '' ? '' : `: ${clip(said, 200)}`}`, skip: 'rejected' }
-    }
-    const read = readMcpSources(result, clamp(request.maxResults ?? 8, 1, candidate.maxResults ?? 50))
-    if (read.sources.length > 0) return { sources: read.sources }
-    // The search ran and found nothing: that is an answer, not a reason to cool the API down.
-    if (read.ran) return { reason: 'returned no results', final: true }
-    return { reason: 'answered without running a search, so it does not seem to support this one', skip: 'ignored' }
+    const first = await callTool(sessionId, preferred, 2)
+    const firstResult = await failedCall(first, preferred, 2)
+    if (firstResult.result !== undefined) return finish(firstResult.result, preferred)
+    // Only a tool-name failure is worth a discovery round; a refusal already short-circuited.
+    const nameFailure = firstResult.skip === 'rejected' && declared.length >= 1
+    if (!nameFailure || left() <= 0) return firstResult
+    const resolved = await resolveTool(sessionId)
+    if (resolved === undefined || resolved === preferred) return firstResult
+    if (left() <= 0) return { reason: 'ran out of time before retrying the MCP tool', timedOut: true }
+    const retried = await callTool(sessionId, resolved, 4)
+    const retriedResult = await failedCall(retried, resolved, 4)
+    if (retriedResult.result !== undefined) return finish(retriedResult.result, resolved)
+    return retriedResult
   }
 
   async function attempt(candidate, route, credential, request, signal, budget, known) {
@@ -970,10 +1022,10 @@ export function createAutoSearchProvider(deps, config = {}) {
       const remaining = deadline - now()
       if (remaining <= 0) { notes.push(`${where}: skipped, out of time`); continue }
       const outcome = candidate.transport === 'mcp'
-        ? await attemptMcp(candidate, route, credential, request, signal, remaining)
+        ? await attemptMcp(candidate, route, credential, request, signal, remaining, memo?.works === true, memo)
         : await attempt(candidate, route, credential, request, signal, remaining, memo?.works === true)
       if (outcome.sources !== undefined) {
-        remember(keyOf(candidate), { works: true })
+        remember(keyOf(candidate), { works: true, ...(outcome.tool === undefined ? {} : { tool: outcome.tool }) })
         return {
           result: {
             content: `Search backend: native search of this conversation's model route "${route.provider}": ${where}, billed to ${credential.via}.`,
@@ -983,6 +1035,9 @@ export function createAutoSearchProvider(deps, config = {}) {
         }
       }
       notes.push(`${where}: ${outcome.reason}`)
+      // A tool that answered with nothing still works: remember it (and its name) instead
+      // of cooling the API down.
+      if (outcome.final === true && outcome.tool !== undefined) remember(keyOf(candidate), { works: true, tool: outcome.tool })
       if (outcome.skip !== undefined) remember(keyOf(candidate), { until: now() + SKIP_FOR[outcome.skip], reason: outcome.reason })
       if (outcome.final) break
       // A timed-out attempt had all the time that was left, but the timer and now() use
