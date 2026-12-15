@@ -1388,3 +1388,53 @@ test('remounted composer re-keys direct-restored failed attachments and guards e
     inst2.unmount()
   }
 })
+
+test('DesktopQueueDock and Composer let users send queued messages when idle via button or empty Enter', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+
+  const queueCalls = []
+  const sendAllCalls = []
+  let resolveSendAll
+  const team = makeTeam({
+    running: false,
+    queues: {
+      b1: [
+        { id: 'q1', content: [{ type: 'text', text: 'stranded queued message' }], source: { kind: 'user' } },
+      ],
+    },
+    actions: {
+      updateSessionQueue: async (sid, itemId, action) => {
+        queueCalls.push({ sid, itemId, action })
+        return { accepted: true, sent: 1 }
+      },
+      sendSessionQueue: async (sid, ids) => {
+        sendAllCalls.push({ sid, ids })
+        return await new Promise((resolve) => { resolveSendAll = () => resolve({ accepted: true, sent: ids.length }) })
+      },
+    },
+  })
+
+  const inst = mount(mod.Chat, { sessionId: 'b1', team })
+  try {
+    const tree = inst.render()
+    const sendBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Send queued message')[0]
+    assert.ok(sendBtn, 'idle queued row renders Send queued message button')
+    assert.equal(sendBtn.props.disabled, false, 'idle queued row send button must be enabled')
+    sendBtn.props.onClick()
+    await tick()
+    assert.deepEqual(plain(queueCalls), [{ sid: 'b1', itemId: 'q1', action: { kind: 'send' } }])
+
+    const ta = all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
+    assert.equal(ta.props.placeholder, 'Press Enter to send queued messages')
+    ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    assert.equal(sendAllCalls.length, 1, 'rapid double-Enter while idle does not double-fire sendSessionQueue')
+    resolveSendAll()
+    await tick()
+    assert.deepEqual(plain(sendAllCalls), [{ sid: 'b1', ids: ['q1'] }])
+  } finally {
+    inst.unmount()
+  }
+})

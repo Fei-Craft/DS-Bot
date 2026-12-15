@@ -3679,7 +3679,7 @@ export function install(rt) {
             }
           } else if (!stopped && reason?.kind !== 'aborted') {
             roomWaiters.delete(info.exchangeId)
-            rt.finishLateRoomExchange?.(info.exchangeId)
+            rt.finishLateRoomExchange?.(info.exchangeId, { publishing: true })
             if (failure !== undefined) void rt.lateRoomFailure?.(id, info, failure)
             else {
               const split = groupReply()
@@ -3816,7 +3816,7 @@ export function install(rt) {
                 roomWaiters.delete(request.info.exchangeId)
                 if (waiter !== undefined) waiter.fail(failure)
                 else {
-                  rt.finishLateRoomExchange?.(request.info.exchangeId)
+                  rt.finishLateRoomExchange?.(request.info.exchangeId, { publishing: true })
                   void rt.lateRoomFailure?.(id, request.info, failure)
                 }
                 continue

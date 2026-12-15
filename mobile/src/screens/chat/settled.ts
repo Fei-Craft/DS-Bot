@@ -1,4 +1,6 @@
 import { t } from '../../ui/i18n.ts'
+import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
+import type { ChatItem } from './items.tsx'
 
 export interface SettledQuestionData {
   id?: string
@@ -53,6 +55,27 @@ export function settledQuestionPicks(
     }),
     ...(custom !== '' ? [{ label: custom, letter: String.fromCharCode(65 + options.length) }] : []),
   ]
+}
+
+export type SettledViewAnswer = NonNullable<ChatItem['answers']>[number]
+
+export function settledViewValues(answer: SettledViewAnswer | undefined, nodeId: unknown) {
+  return typeof nodeId === 'string' && answer?.action === nodeId ? answer.values : undefined
+}
+
+export function settledFormFieldValue(fields: Record<string, string>, id: string): string {
+  return Object.hasOwn(fields, id) ? fields[id] : ''
+}
+
+export function settledViewReplies(item: Pick<ChatItem, 'views' | 'answers'>) {
+  return (item.views ?? []).map((entry, index) => {
+    const answer = item.answers?.find(candidate => candidate.id === entry.id) ?? item.answers?.[index]
+    return {
+      ...entry,
+      detail: answer !== undefined && entry.view !== undefined ? viewAnswerText(entry.view, answer as never) : '',
+      answer,
+    }
+  })
 }
 
 export function handoffTitleOf(reason?: string): string {
