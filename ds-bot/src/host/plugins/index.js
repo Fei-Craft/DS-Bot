@@ -252,6 +252,19 @@ function hasScopedRegistryEnvOverride(scope, env = process.env) {
   return false
 }
 
+function parseRegistryEntry(text) {
+  // Require an explicit YAML key-value separator (`:` followed by whitespace or EOL)
+  // so missing-colon malformed entries containing a URL (`'@scope' https://...`) never
+  // split on the URL's `:` and drop the scope key.
+  const match = text.match(/^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+))\s*:(?:\s+(.*)|\s*)$/)
+  if (!match) return null
+  const k = (match[1] ?? match[2] ?? match[3] ?? '').trim().toLowerCase()
+  const rawVal = (match[4] ?? '').trim()
+  const v = rawVal.replace(/^['"]|['"]$/g, '').trim()
+  if (!k || (k !== 'default' && !k.startsWith('@'))) return null
+  return [k, v]
+}
+
 // Parse pnpm's authoritative `node_modules/.modules.yaml` `registries:` map (`default`
 // plus any `@scope` overrides actually used during install). Returns null when the file
 // is missing, unreadable, or lacks a valid `registries` section so callers fail closed.
@@ -278,12 +291,9 @@ function parsePnpmModulesRegistries(profileDir) {
         for (const pair of body.split(',')) {
           const item = pair.trim()
           if (!item) continue
-          const idx = item.indexOf(':')
-          if (idx === -1) return null
-          const k = item.slice(0, idx).trim().replace(/^['"]|['"]$/g, '').toLowerCase()
-          const v = item.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '')
-          if (!k) return null
-          map.set(k, v)
+          const parsed = parseRegistryEntry(item)
+          if (!parsed) return null
+          map.set(parsed[0], parsed[1])
         }
         return map.size > 0 ? map : null
       }
@@ -296,13 +306,9 @@ function parsePnpmModulesRegistries(profileDir) {
     if (indent === 0) break
     if (blockIndent === -1) blockIndent = indent
     if (indent < blockIndent) break
-    const trimmed = line.trim()
-    const idx = trimmed.indexOf(':')
-    if (idx === -1) return null
-    const k = trimmed.slice(0, idx).trim().replace(/^['"]|['"]$/g, '').toLowerCase()
-    const v = trimmed.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '')
-    if (!k) return null
-    map.set(k, v)
+    const parsed = parseRegistryEntry(line.trim())
+    if (!parsed) return null
+    map.set(parsed[0], parsed[1])
   }
   return map.size > 0 ? map : null
 }
@@ -1133,7 +1139,7 @@ export function install(rt) {
       // confined tier while riding this activation kind is invalid, not trusted.
       const tier = normalizeExecutionWithImplied(entry, ['entry', 'process', 'worker'])
       if (!tier) return { kind: 'invalid', error: `Plugin declares execution tier "${entry?.execution ?? 'data'}" but a DSH package always runs trusted worker code.` }
-      const packageName = bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh:/, '')
+      const packageName = boundInstalledPackageOf(targetId, entry) ?? bundle?.name ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.replace(/^dsh:/, '')
       // The exact installed version is executable truth for registry/git installs; the
       // installed tree hash binds the bytes underneath it. Hashing happens only at the
       // activation boundary (never per view render) and stays inside its caps unless
@@ -1213,14 +1219,17 @@ export function install(rt) {
     if (nativeDesc) return { activationKind: 'provider', descriptor: nativeDesc, entry, ...(slot ? { slot } : {}) }
     if (entry?.kind === 'mcp') return { activationKind: 'mcp', entry, ...(slot ? { slot } : {}) }
     if (targetId.startsWith('dsh:') || entry?.kind === 'dsh') {
-      const pkgName = entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
-      const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName)
-      const nativeBacking = findNativeForPackage(bundle?.name ?? pkgName)
+      const boundPkg = boundInstalledPackageOf(targetId, entry)
+      const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
+      const bundle = boundPkg
+        ? (cachedBundles.get(boundPkg) ?? null)
+        : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName))
+      const nativeBacking = findNativeForPackage(boundPkg ?? bundle?.name ?? pkgName)
       if (nativeBacking) return { activationKind: 'provider', descriptor: nativeBacking, entry, ...(slot ? { slot } : {}) }
       // A bare `dsh:` id with neither a catalog/custom/snapshot entry nor an installed
       // bundle resolves to nothing: there is no plugin to consent to.
       if (!entry && !bundle) return null
-      const retired = findRetiredSlotBundle(bundle?.name ?? pkgName)
+      const retired = findRetiredSlotBundle(boundPkg ?? bundle?.name ?? pkgName)
       const resolvedSlot = slot ?? entry?.slot ?? retired?.slot
       return { activationKind: 'dsh', entry, bundle, ...(resolvedSlot ? { slot: resolvedSlot } : {}) }
     }
@@ -1963,9 +1972,12 @@ function oversizedConsentMessage(hashError) {
 
     // 4. DSH bundle plugin (`dsh:<pkg>` or catalog entry)
     if (targetId.startsWith('dsh:') || entry?.kind === 'dsh') {
-      const pkgName = entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
-      const bundle = entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName)
-      const actualPkg = bundle?.name ?? pkgName
+      const boundPkg = boundInstalledPackageOf(targetId, entry)
+      const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
+      const bundle = boundPkg
+        ? (cachedBundles.get(boundPkg) ?? null)
+        : (entry ? resolveDshBundleForEntry(entry) : cachedBundles.get(pkgName))
+      const actualPkg = boundPkg ?? bundle?.name ?? pkgName
       const pending = pendingRestartPackages.get(actualPkg) ?? pendingRestartPackages.get(pkgName)
       if (pending) {
         await activateFallback({
@@ -4292,18 +4304,20 @@ function oversizedConsentMessage(hashError) {
       if (res?.restore?.application === 'restart-required') {
         pendingRestartPackages.set(bundle.name, { action: 'restore', reason: res.restore.restartReason ?? 'no-hmr' })
       }
-      const rollbackProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
-      try {
-        if (await installedFromUntrustedRegistry(null, res?.restore, pm, { packageName: bundle.name, profileDir: rollbackProfileDir })) {
-          const store = pluginStore()
-          if (store.customRegistries[bundle.name] !== true) {
-            store.customRegistries[bundle.name] = true
-            lastSyncSignature = fingerprint(store)
-            await rt.save()
+      if (res?.restore) {
+        const rollbackProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
+        try {
+          if (await installedFromUntrustedRegistry(null, res.restore, pm, { packageName: bundle.name, profileDir: rollbackProfileDir })) {
+            const store = pluginStore()
+            if (store.customRegistries[bundle.name] !== true) {
+              store.customRegistries[bundle.name] = true
+              lastSyncSignature = fingerprint(store)
+              await rt.save()
+            }
           }
+        } catch (regError) {
+          rt.warn?.('ds-bot: could not persist restore registry status for %s: %s', bundle.name, regError?.message ?? regError)
         }
-      } catch (regError) {
-        rt.warn?.('ds-bot: could not persist restore registry status for %s: %s', bundle.name, regError?.message ?? regError)
       }
       // The restore reinstalled the previous version disabled as well; re-enabling it
       // is safe when host-trusted (and not killed) or when its bytes are still exactly

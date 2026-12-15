@@ -4741,14 +4741,20 @@ test('fallback, pnpm-configured, or scoped @scope:registry untrusted registry re
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'empty/malformed scoped registry key must fail closed instead of falling back to default')
   assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
 
-  // Case 5b: malformed inline flow mapping entry without colon must fail closed instead of falling back to default.
-  writeFileSync(modulesYamlPath, "registries: { default: 'https://registry.npmjs.org/', '@deepseek-ai' }\n")
-  delete rt.state.plugins.customRegistries[bundle.name]
-  delete rt.state.plugins.consent[`dsh:${bundle.name}`]
-  const malformedInline = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
-  assert.equal(malformedInline.ok, true)
-  assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'malformed inline flow registry entry must fail closed instead of falling back to default')
-  assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+  // Case 5b: malformed inline flow & block entries missing key-value colon (with URL colon) must fail closed.
+  for (const malformedYaml of [
+    "registries: { default: 'https://registry.npmjs.org/', '@deepseek-ai' }\n",
+    "registries: { default: 'https://registry.npmjs.org/', '@deepseek-ai' https://private.example/npm/ }\n",
+    "registries:\n  default: https://registry.npmjs.org/\n  '@deepseek-ai' https://private.example/npm/\n",
+  ]) {
+    writeFileSync(modulesYamlPath, malformedYaml)
+    delete rt.state.plugins.customRegistries[bundle.name]
+    delete rt.state.plugins.consent[`dsh:${bundle.name}`]
+    const malformedRes = await call('plugins-install', { spec: '@deepseek-ai/dsh-subagent-claude-code@0.1.0' })
+    assert.equal(malformedRes.ok, true)
+    assert.equal(rt.state.plugins.customRegistries[bundle.name], true, `malformed .modules.yaml must fail closed: ${malformedYaml.trim()}`)
+    assert.ok(rt.state.plugins.consent[`dsh:${bundle.name}`])
+  }
 
   // Case 6: missing `.modules.yaml` cannot verify scoped registry -> fail closed (revokes host-trusted).
   rmSync(modulesYamlPath, { force: true })
@@ -4825,8 +4831,20 @@ test('shared DSH host installing catalog alias binds snapshot/slot to alias and 
   assert.equal(bundles.get('external-primary-browser').enabled, true, 'independently installed primary package must stay untouched')
   assert.ok(!toggles.some(([name]) => name === 'external-primary-browser'))
 
-  // If the bound alias is removed externally, re-selecting the slot must NOT mark the external primary managed,
+  // If the bound alias is removed externally, even when the external primary registers a native
+  // browser provider, re-selecting the slot must NOT mount the external primary or mark it managed,
   // and removing the DS Bot entry must NEVER touch or remove the external primary.
+  let externalPrimaryMounted = false
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:external-primary-browser',
+    name: 'External Primary Browser Provider',
+    slot: 'browser',
+    packageName: 'external-primary-browser',
+    mount() {
+      externalPrimaryMounted = true
+      return { dispose() { externalPrimaryMounted = false } }
+    },
+  }))
   const removedBundles = []
   fakePm.removeBundle = async (name) => {
     removedBundles.push(name)
@@ -4836,6 +4854,7 @@ test('shared DSH host installing catalog alias binds snapshot/slot to alias and 
   bundles.delete('installed-alias-browser')
   toggles.length = 0
   await call('plugins-slot-set', { slot: 'browser', id: 'dsh:shared-browser-entry' })
+  assert.equal(externalPrimaryMounted, false, 'missing bound alias must never fall back to mounting external primary native provider')
   assert.equal(rt.state.plugins.managedBundles['external-primary-browser'], undefined, 're-selecting slot after bound alias disappeared must never claim external primary as managed')
   assert.equal(bundles.get('external-primary-browser')?.enabled, true)
 
@@ -4927,6 +4946,18 @@ test('failed update rollback with untrusted restore registry revokes host-truste
   assert.equal(rt.state.plugins.customRegistries[bundle.name], true, 'untrusted restore registry on initially disabled bundle must still revoke host-trusted exemption')
   assert.equal(bundle.enabled, false)
   assert.deepEqual(toggles, [])
+
+  // Failed update with NO restore step (e.g. failed during check before modifying disk) must NOT
+  // revoke host-trusted exemption even if `.modules.yaml` is unavailable.
+  delete rt.state.plugins.customRegistries[bundle.name]
+  await rt.save()
+  rmSync(join(profileDir, 'node_modules', '.modules.yaml'), { force: true })
+  fakePm.updateBundle = async (name) => ({
+    result: { application: 'failed', target: name, error: { code: 'check-failed', diagnostic: 'pre-check failed' } },
+  })
+  const failedWithoutRestore = await call('plugins-update', { id: `dsh:${bundle.name}`, version: '0.3.0-rc.2' })
+  assert.equal(failedWithoutRestore.ok, false)
+  assert.equal(rt.state.plugins.customRegistries[bundle.name], undefined, 'failure without restore must not revoke trust on untouched official bundle')
 })
 
 test('pmChangedDirty handed off to hostMutationExternalChanged when pmChangedInFlight finishes during an active host mutation', async (t) => {
