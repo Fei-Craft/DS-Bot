@@ -67,6 +67,7 @@ function makeFakeDocument() {
   const observers = new Set()
   const styles = []
   const inlineStyle = new Map()
+  const styleWrites = [];
   const notify = () => {
     for (const observer of observers) {
       observer.records.push([...attrs.keys()])
@@ -77,7 +78,7 @@ function makeFakeDocument() {
     // The bridge observes this node, so it carries the set its MutationObserver joins.
     observers,
     style: {
-      setProperty: (name, value) => inlineStyle.set(name, String(value)),
+      setProperty: (name, value) => { styleWrites.push(name); inlineStyle.set(name, String(value)) },
       removeProperty: (name) => inlineStyle.delete(name),
       getPropertyValue: name => inlineStyle.get(name) ?? '',
     },
@@ -109,8 +110,22 @@ function makeFakeDocument() {
     querySelector: selector => (selector === 'style[data-dsb-dsh-tokens]' ? styles.find(el => el.hasAttribute('data-dsb-dsh-tokens')) ?? null : null),
   }
   return {
+    documentElement: {
+      // The host writes its preference here; the bridge follows it.
+      dataset: {},
+      observers,
+      setAttribute(name, value) {
+        if (name === 'data-ds-theme-source') this.dataset.dsThemeSource = String(value)
+        notify()
+      },
+      removeAttribute(name) {
+        if (name === 'data-ds-theme-source') delete this.dataset.dsThemeSource
+        notify()
+      },
+    },
     head,
     body,
+    styleWrites,
     styles,
     observers,
     attrs,
@@ -460,4 +475,104 @@ test('#3923 the legacy observable API and the font/token inspection stay intact'
   assert.deepEqual(names, [...names].sort())
   assert.ok(names.every(name => name.startsWith('--')))
   assert.ok(Array.from(inspected).every(entry => entry.requiresLightAndDark === true))
+})
+
+// ---------------------------------------------------------------------------
+// The review round: opposite-scheme base, host preference, fonts and host tokens.
+// ---------------------------------------------------------------------------
+
+test('#3923 a fresh bridge reports the whole alias catalogue', async t => {
+  const { seen } = await mountPlugin(t)
+  const names = Array.from(seen.theme.exportInspectTokens(), entry => entry.name)
+  assert.ok(names.length >= 70, `the bridge stylesheet defines the catalogue: ${names.length}`)
+  assert.ok(names.every(name => name.startsWith('--dsw-')), 'every catalogue entry is a DSH alias token')
+  assert.deepEqual(names, [...names].sort())
+})
+
+test('#3923 picking the other scheme paints readable base tokens and undoes them on unload', async t => {
+  const { mod, fakeDoc, states, runtime, loader } = await mountPlugins(t, [{
+    id: 'dsh-guizang-design',
+    apply: (ctx, seen) => { seen.theme = ctx.theme },
+  }])
+  const theme = states.get('dsh-guizang-design').theme
+  assert.equal(fakeDoc.body.hasAttribute('data-ds-dark-theme'), false, 'the host starts light')
+
+  theme.setTheme('dark')
+  assert.equal(theme.getTheme().active.colorScheme, 'dark')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), '#16171a', 'the dark base is written for the plugin surface')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-label-primary'), '#f2f3f5')
+
+  // Unloading the plugin hands the preference back to the host and drops its base.
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader: loader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ uiPluginsDir: '/tmp/ui-plugins', plugins: [] }),
+    }),
+  })
+  await waitFor(() => runtime.getSnapshot().every(plugin => plugin.id !== 'dsh:dsh-guizang-design'))
+  assert.equal(theme.getTheme().preference, 'system', 'the host preference comes back')
+  assert.equal(theme.getTheme().active.colorScheme, 'light')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), undefined, 'the plugin base is gone with the plugin')
+  assert.equal(fakeDoc.inlineStyle.get('--bt-msg-w'), undefined, 'host inline tokens were never written')
+})
+
+test('#3923 the host going back to system is followed, not frozen to a fixed scheme', async t => {
+  const { seen, fakeDoc } = await mountPlugin(t)
+  const theme = seen.theme
+  fakeDoc.documentElement.setAttribute('data-ds-theme-source', 'system')
+  fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+  for (const observer of [...fakeDoc.observers]) observer.flush()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(theme.getTheme().preference, 'system', 'the host preference is system, not a frozen dark')
+  assert.equal(theme.getTheme().active.colorScheme, 'dark', 'and the palette follows the attribute')
+})
+
+test('#3923 font roles write the alias variables, reject prototype keys and roll back', async t => {
+  const { mod, fakeDoc, states, runtime, loader } = await mountPlugins(t, [{
+    id: 'dsh-font-design',
+    apply: (ctx, seen) => { seen.theme = ctx.theme },
+  }])
+  const theme = states.get('dsh-font-design').theme
+  assert.throws(() => theme.setFontSize('toString', 12), /role must be one of/)
+  assert.throws(() => theme.setFontFamily('constructor', 'x'), /role must be one of/)
+
+  theme.setFontSize('text', 16)
+  theme.setFontFamily('code', 'JetBrains Mono')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), '16px')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code-font-family'), 'JetBrains Mono')
+  assert.equal(theme.getTheme().fontSizes.text, 16)
+
+  // The plugin's own writes go back to the defaults when it unloads.
+  await mod.syncExternalUiPlugins(runtime, {
+    dshLoader: loader,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ uiPluginsDir: '/tmp/ui-plugins', plugins: [] }),
+    }),
+  })
+  await waitFor(() => runtime.getSnapshot().every(plugin => plugin.id !== 'dsh:dsh-font-design'))
+  assert.equal(theme.getTheme().fontSizes.text, 14, 'the snapshot is back to the default size')
+  assert.equal(theme.getTheme().fontFamilies.code, '', 'and to the default family')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-base'), undefined, 'the DOM variable is removed')
+  assert.equal(fakeDoc.inlineStyle.get('--dsw-font-markdown-code-font-family'), undefined)
+})
+
+test('#3923 the bridge writes a token once and refuses the host tokens', async t => {
+  const { seen, fakeDoc } = await mountPlugin(t)
+  const theme = seen.theme
+  const before = fakeDoc.styleWrites.length
+  theme.setTheme('light')
+  theme.setTheme('light')
+  theme.setFontSize('code', 12)
+  const writes = fakeDoc.styleWrites.slice(before)
+  assert.equal(writes.filter(name => name === '--dsw-font-markdown-code').length, 1, 'the same value is not written twice')
+
+  const hostToken = '--bt-msg-w'
+  fakeDoc.body.style.setProperty(hostToken, '777px')
+  assert.throws(() => theme.overrideTokens('design', { [hostToken]: { light: '1px', dark: '2px' } }), /host inline token/)
+  assert.throws(() => theme.register({ id: 'bt', colorScheme: 'light', tokens: { [hostToken]: '1px' } }), /host inline token/)
+  assert.equal(fakeDoc.inlineStyle.get(hostToken), '777px', 'the host inline token is still there')
 })
