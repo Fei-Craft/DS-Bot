@@ -5,6 +5,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { probeHttpModel } from '../src/host/provider-probe.js'
 
 // Settings → Models, rendered with a small stateful React: each component instance keeps
 // its hooks by its place in the tree, effects run after a render, and a state change
@@ -1328,7 +1329,7 @@ test('connection Test and per-model Test show latency and dismissible errors, an
     acts: {
       testProvider: async (body) => {
         calls.test.push(structuredClone(body))
-        if (body.model === 'manual') return { ok: false, mode: 'model', model: 'manual', status: 404, code: 'UNKNOWN_MODEL', error: 'HTTP 404: model not found', latencyMs: 95 }
+        if (body.model === 'manual') return { ok: false, mode: 'model', model: 'manual', status: 404, code: 'UNKNOWN_MODEL', modelMissing: true, error: 'HTTP 404: model not found', latencyMs: 95 }
         if (body.baseURL === 'https://slow.example/v1') return await new Promise((resolve) => { resolveSlow = resolve })
         return { ok: true, mode: 'model', model: body.model, latencyMs: 1340 }
       },
@@ -1568,16 +1569,26 @@ test('configured presets preserve saved models on edit and ChatGPT Plan redirect
   assert.equal(byClass('bt-pv-savebar').length, 0)
 })
 
+const httpProbeResult = (status, payload) => probeHttpModel({
+  baseURL: 'https://relay.example/v1',
+  api: 'openai-completions',
+  model: 'manual',
+  fetchImpl: async () => new Response(JSON.stringify(payload), { status }),
+})
+
 test('a missing model offers manual discovery without changing the provider (#4038)', async () => {
-  for (const failure of [
-    { code: 'UNKNOWN_MODEL', status: 404, error: 'HTTP 404: Model not exist.' },
-    { code: 'UNKNOWN_MODEL', status: 404, error: '404 {"error":{"code":"model_not_found"}}' },
-    { code: 'model_not_found', error: 'Unavailable' },
-    { code: 'SERVER', error: '{"code":"model_not_found"}' },
+  for (const [status, payload] of [
+    [404, { error: { message: "The model 'manual' does not exist" } }],
+    [404, { error: { message: 'Unavailable', code: 'model_not_found' } }],
+    [400, { error: { message: 'Unavailable', code: 'model_not_found' } }],
+    [400, { error: 'unknown model' }],
+    [404, { error: { type: 'not_found_error', message: 'model: manual' } }],
+    [404, { error: { message: 'models/manual is not found' } }],
+    [200, { error: { message: 'Unavailable', code: 'model_not_found' } }],
   ]) {
     const calls = await open('provider:relay', {
       roster: teamRoster([]),
-      acts: { testProvider: async () => ({ ok: false, mode: 'model', ...failure }) },
+      acts: { testProvider: () => httpProbeResult(status, payload) },
     })
     click('Test')
     await settle()
@@ -1594,15 +1605,24 @@ test('a missing model offers manual discovery without changing the provider (#40
 })
 
 test('a generic endpoint 404 does not claim the selected model is missing (#4038)', async () => {
-  await open('provider:relay', {
-    roster: teamRoster([]),
-    acts: { testProvider: async () => ({ ok: false, status: 404, code: 'UNKNOWN_MODEL', error: 'HTTP 404: Route not found' }) },
-  })
-  click(byAria('Test manual'))
-  await settle()
-  const row = byClass('bt-pv-model-err')[0]
-  assert.match(textOf(row), /Route not found/)
-  assert.doesNotMatch(textOf(row), /Fetch models/)
+  for (const [status, error] of [
+    [404, { message: 'Route not found' }],
+    [404, { type: 'not_found_error', message: 'thread: abc' }],
+    [400, { message: 'Unsupported model parameter' }],
+    [400, { message: 'Unknown model parameter' }],
+    [403, { code: 'model_not_found', message: 'Forbidden' }],
+    [429, { code: 'model_not_found', message: 'Rate limited' }],
+  ]) {
+    await open('provider:relay', {
+      roster: teamRoster([]),
+      acts: { testProvider: () => httpProbeResult(status, { error }) },
+    })
+    click(byAria('Test manual'))
+    await settle()
+    const row = byClass('bt-pv-model-err')[0]
+    assert.ok(textOf(row).includes(error.message))
+    assert.doesNotMatch(textOf(row), /Fetch models/)
+  }
 })
 
 test('a non-listable provider explains a missing model without offering a remote fetch (#4038)', async () => {
@@ -1610,7 +1630,7 @@ test('a non-listable provider explains a missing model without offering a remote
   const calls = await open('provider:bedrock', {
     detail: { ...detail, id: 'bedrock', name: 'Bedrock', models: { ...detail.models, listable: false, hasCatalog: true } },
     roster: teamRoster([]),
-    acts: { testProvider: async () => ({ ok: false, code: 'model_not_found' }) },
+    acts: { testProvider: async () => ({ ok: false, modelMissing: true }) },
   })
   click('Test')
   await settle()

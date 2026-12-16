@@ -327,14 +327,6 @@ function Skeleton({ rows = 2 }) {
 }
 
 // ---------------------------------------------------------------------------------------
-// The host also maps a missing HTTP route to UNKNOWN_MODEL. Only offer
-// model recovery when the provider identifies a model error.
-function missingModel(result) {
-  if (result?.code === 'model_not_found' || /"code"\s*:\s*"model_not_found"/i.test(result?.error ?? '')) return true
-  if (result?.status !== 404 && result?.code !== 'UNKNOWN_MODEL') return false
-  return /\b(?:model_not_found|model (?:does not exist|not exist|not found))\b/i.test(result.error ?? '')
-}
-
 // One provider's page: `provider:<id>` edits it, `new:<id>` adds one from DSH's list,
 // `custom` declares an endpoint DSH ships nothing about, `add` chooses which.
 
@@ -727,7 +719,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     try {
       const result = await translated(actions.testProvider(probePayload(targetModel ? { model: targetModel } : {})))
       if (!live.current || ticket !== testEpoch.current) return
-      const unavailable = !result?.ok && Boolean(targetModel) && missingModel(result)
+      const unavailable = !result?.ok && Boolean(targetModel) && result.modelMissing === true
       const entry = result?.ok
         ? {
             status: 'ok',

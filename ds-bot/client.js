@@ -99063,7 +99063,8 @@ var MODEL_EDITOR_CSS = `
 .bt-pv-test-badge[data-state=error]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-pv-model-err{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:-6px;padding:0 8px 8px 40px;font-size:12px;line-height:16px;color:var(--bt-danger);animation:bt-veil-in .22s ease-out backwards}
 .bt-pv-model-line:not(:has(.bt-pv-grip))+.bt-pv-model-err{padding-left:16px}
-.bt-pv-model-err-text{min-width:0;overflow-wrap:anywhere}
+.bt-pv-model-err-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.bt-pv-model-err .bt-pv-link{flex:none;white-space:nowrap}
 .bt-pv-err-close{flex:none;width:28px;height:28px;border-radius:6px;color:var(--bt-ink-3)}
 .bt-pv-err-close svg{width:12px;height:12px}
 .bt-pv-err-close:hover{background:var(--bt-hover);color:var(--bt-ink)}
@@ -99679,11 +99680,6 @@ function Skeleton2({ rows: rows2 = 2 }) {
     Array.from({ length: rows2 }, (_, index) => (0, import_react98.createElement)("div", { key: index, className: "bt-pv-skeleton-row" }, (0, import_react98.createElement)("span"), (0, import_react98.createElement)("span")))
   );
 }
-function missingModel(result) {
-  if (result?.code === "model_not_found" || /"code"\s*:\s*"model_not_found"/i.test(result?.error ?? "")) return true;
-  if (result?.status !== 404 && result?.code !== "UNKNOWN_MODEL") return false;
-  return /\b(?:model_not_found|model (?:does not exist|not exist|not found))\b/i.test(result.error ?? "");
-}
 function ProviderPage({ route, actions, roster }) {
   if (route === "add") return (0, import_react98.createElement)(AddChooser, { actions });
   const [kind, id] = route === "custom" ? ["custom", ""] : route.split(/:(.*)/s);
@@ -100116,7 +100112,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     try {
       const result = await translated(actions.testProvider(probePayload(targetModel ? { model: targetModel } : {})));
       if (!live2.current || ticket !== testEpoch.current) return;
-      const unavailable = !result?.ok && Boolean(targetModel) && missingModel(result);
+      const unavailable = !result?.ok && Boolean(targetModel) && result.modelMissing === true;
       const entry = result?.ok ? {
         status: "ok",
         mode: result.mode ?? (targetModel ? "model" : "models"),

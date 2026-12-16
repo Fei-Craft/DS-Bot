@@ -137,13 +137,32 @@ function extractApiError(text, { requireErrorKey = false } = {}) {
   }
 }
 
+// A status alone cannot distinguish a missing model from a missing API route.
+function identifiesMissingModel(status, detail, code, type) {
+  if (status !== undefined && status !== 400 && status !== 404) return false
+  if (String(code ?? '').toLowerCase() === 'model_not_found') return true
+  const message = String(detail ?? '').trim()
+  if (String(type ?? '').toLowerCase() === 'not_found_error' && /^model:\s+\S+/i.test(message)) return true
+  return /^\s*unknown model(?:\s*[:.]\s*|\s*$)|\bmodel_not_found\b|\bmodel(?:\s+['"\x60][^'"\x60\r\n]{1,200}['"\x60])?\s+(?:does not exist|not exist|(?:is\s+)?not found)\b|\bmodels\/[\w./:-]+\s+(?:is\s+)?not found\b/i.test(message)
+}
+
+function modelMissingFromBody(status, text) {
+  if (status !== undefined && status !== 400 && status !== 404) return false
+  let parsed
+  try { parsed = JSON.parse(text) } catch { /* plain text is supported below */ }
+  if (Array.isArray(parsed)) parsed = parsed[0]
+  const error = parsed?.error
+  const detail = extractApiError(text) ?? (parsed === undefined ? text : undefined)
+  return identifiesMissingModel(status, detail, error?.code ?? parsed?.code, error?.type ?? parsed?.type)
+}
+
 function extractSseError(text) {
   for (const line of String(text ?? '').split(/\r?\n/)) {
     if (!line.startsWith('data:')) continue
     const payload = line.slice(5).trim()
     if (payload === '' || payload === '[DONE]') continue
     const found = extractApiError(payload, { requireErrorKey: true })
-    if (found !== undefined) return found
+    if (found !== undefined) return { detail: found, modelMissing: modelMissingFromBody(undefined, payload) }
   }
   return undefined
 }
@@ -325,6 +344,7 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
         ok: false,
         status: response.status,
         code: codeFromStatus(response.status, 'model'),
+        ...(modelMissingFromBody(response.status, errText) ? { modelMissing: true } : {}),
         error: formatHttpFailure(response.status, errText, apiKey),
       }
     }
@@ -335,7 +355,9 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
     if (contentType.includes('text/event-stream')) {
       const chunkText = await readBoundedText(response, MAX_PROBE_BODY_BYTES, { firstSseEvent: true }).catch(() => '')
       const sseError = extractSseError(chunkText)
-      if (sseError !== undefined) return { ok: false, code: 'SERVER', error: sanitizeProbeError(sseError, apiKey) }
+      if (sseError !== undefined) {
+        return { ok: false, code: 'SERVER', ...(sseError.modelMissing ? { modelMissing: true } : {}), error: sanitizeProbeError(sseError.detail, apiKey) }
+      }
       return { ok: true }
     }
     const bodyText = await readBoundedText(response, MAX_PROBE_BODY_BYTES).catch(() => '')
@@ -353,7 +375,7 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
     }
     const embeddedError = errorFromObject(parsed)
     if (embeddedError !== undefined) {
-      return { ok: false, code: 'SERVER', error: sanitizeProbeError(embeddedError, apiKey) }
+      return { ok: false, code: 'SERVER', ...(modelMissingFromBody(undefined, bodyText) ? { modelMissing: true } : {}), error: sanitizeProbeError(embeddedError, apiKey) }
     }
     return { ok: true }
   }
@@ -395,6 +417,7 @@ export async function probeStreamModel({ llm, provider, model, signal, secret })
       ok: false,
       ...(status !== undefined ? { status } : {}),
       code,
+      ...(identifiesMissingModel(status, error?.message, code, error?.type) ? { modelMissing: true } : {}),
       error: sanitizeProbeError(error?.message || String(error), secret),
     }
   }
@@ -406,6 +429,7 @@ export async function probeStreamModel({ llm, provider, model, signal, secret })
       ok: false,
       ...(status !== undefined ? { status } : {}),
       code,
+      ...(identifiesMissingModel(status, failure.message, code, failure.type) ? { modelMissing: true } : {}),
       error: sanitizeProbeError(failure.message || code, secret),
     }
   }

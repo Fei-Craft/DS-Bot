@@ -1182,7 +1182,8 @@ export const MODEL_EDITOR_CSS = `
 .bt-pv-test-badge[data-state=error]{background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
 .bt-pv-model-err{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:-6px;padding:0 8px 8px 40px;font-size:12px;line-height:16px;color:var(--bt-danger);animation:bt-veil-in .22s ease-out backwards}
 .bt-pv-model-line:not(:has(.bt-pv-grip))+.bt-pv-model-err{padding-left:16px}
-.bt-pv-model-err-text{min-width:0;overflow-wrap:anywhere}
+.bt-pv-model-err-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.bt-pv-model-err .bt-pv-link{flex:none;white-space:nowrap}
 .bt-pv-err-close{flex:none;width:28px;height:28px;border-radius:6px;color:var(--bt-ink-3)}
 .bt-pv-err-close svg{width:12px;height:12px}
 .bt-pv-err-close:hover{background:var(--bt-hover);color:var(--bt-ink)}
