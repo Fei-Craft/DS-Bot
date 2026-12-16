@@ -22,8 +22,11 @@ import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './s
 // (`LOCAL_AGENT_BUSY`, `SERVER`, `RATE_LIMIT`) stay out of this set (#2555).
 export const BLOCKING_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID', 'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_EXIT', 'LOCAL_AGENT_ERROR'])
 // Automatic loop/runaway pauses: stop visibly so the user can steer or click Continue,
-// without auto-waking queued inbox messages behind them.
-export const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT'])
+// without auto-waking queued inbox messages behind them. `TURN_PAUSED_UNRECOVERABLE` is
+// the same kind of pause (a part switch the service kept refusing without a reason), so a
+// queued message must not wake the turn behind it and a hidden group member must surface
+// the pause like any other.
+export const PAUSED_CODES = new Set(['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'TURN_PAUSED_UNRECOVERABLE'])
 // Host-originated structural recovery failures that require user intervention or retry
 // once bounded automatic retries are exhausted (e.g. a stalled part rollover).
 export const HOST_BLOCKING_CODES = new Set(['PART_SWITCH_FAILED'])
@@ -37,7 +40,6 @@ const UNRECOVERABLE_SESSION_FAILURE_CODES = new Set([
   REQUEST_TOO_LARGE,
   TOOL_HISTORY_INVALID,
   INPUT_CONTENT_BLOCKED,
-  'TURN_PAUSED_UNRECOVERABLE',
   'LOCAL_AGENT_SESSION_LOST',
 ])
 // The ones a key set outside a turn can fix, and the ones a sign-in can (unblockBots).

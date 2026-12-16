@@ -1411,7 +1411,8 @@ export function install(rt) {
   }
 
   const PREFIX_SHAPE_CODES = new Set(['INVALID_REQUEST', 'BAD_REQUEST', 'INVALID_REPLAY_STATE', TOOL_HISTORY_INVALID])
-  const AMBIGUOUS_400_CODES = new Set(['', 'UNKNOWN', 'PI_AI_ERROR'])
+  // A raw `HTTP_400` names the status and nothing else, so it says as little as an empty code.
+  const AMBIGUOUS_400_CODES = new Set(['', 'UNKNOWN', 'PI_AI_ERROR', 'HTTP_400'])
   const isPrefixShapeError = (error) => {
     if (isContentModerationFailure(error)) return false
     const seen = new Set()
@@ -4894,6 +4895,16 @@ export function install(rt) {
     if (respectHandoffTurn && Number.isInteger(entry.minReleaseTurn) && (!Number.isInteger(turn) || turn < entry.minReleaseTurn)) return
     autoSwitchChains.delete(id)
   }
+  // A pause after PREFIX_SHAPE_SWITCH_LIMIT automatic switches keeps its saturated count so
+  // the next failure on this part pauses again instead of switching once more. Only a readable
+  // turn end that is not an error shows the service takes the conversation again; without one
+  // the pause stays, and user input and Continue clear it through clearAutoSwitchChain.
+  const releasePrefixShapePause = (id, end) => {
+    if (typeof id !== 'string' || id === '') return
+    if (autoSwitchChains.get(id)?.prefixShapePaused !== true) return
+    if (end === undefined || end.data?.reason?.kind === 'error') return
+    autoSwitchChains.delete(id)
+  }
 
   function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, prefixShape = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || prefixShape || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
@@ -6666,8 +6677,12 @@ export function install(rt) {
       return undefined
     }
     const normalizedCode = payload.failure === undefined || payload.failure === null ? code : normalizeFailureCode(payload.failure)
+    // A gateway may keep its own code for the same refusal (`HTTP_400`, `PI_AI_ERROR`), so the
+    // refusal itself decides as well as the code (#4016).
+    const prefixShapeRefusal = isPrefixShapeError(payload.failure)
     if (code !== OVERFLOW && code !== REQUEST_TOO_LARGE && code !== 'INVALID_REQUEST'
-      && normalizedCode !== OVERFLOW && normalizedCode !== REQUEST_TOO_LARGE) return next()
+      && normalizedCode !== OVERFLOW && normalizedCode !== REQUEST_TOO_LARGE && normalizedCode !== 'INVALID_REQUEST'
+      && !prefixShapeRefusal) return next()
     await rt.load()
     const { agent } = payload
     if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id)) return next()
@@ -6677,7 +6692,9 @@ export function install(rt) {
       // the same way and only a fresh part starts below whatever it refuses (#4016). The
       // first refusal keeps the old behaviour, and a real bad request keeps its own error
       // because a fresh part would hit it again.
-      if (normalizedCode !== 'INVALID_REQUEST') return next()
+      // An adapter may keep the raw gateway code (`HTTP_400`, `PI_AI_ERROR`) instead of
+      // normalising it to INVALID_REQUEST; the refusal itself is what decides here.
+      if (normalizedCode !== 'INVALID_REQUEST' && !isPrefixShapeError(payload.failure)) return next()
       if (isContentModerationFailure(payload.failure) || isImageUrlRejection(payload.failure)) return next()
       const refusal = String(payload.failure?.message ?? '')
       if (isOutputConfigLimitMessage(refusal) || isUnsupportedContentMessage(refusal)) return next()
@@ -6685,7 +6702,14 @@ export function install(rt) {
       const recorded = rt.botOf(rt.selfOf(agent.id))?.failures?.[agent.id]
       if ((recorded?.consecutive ?? 0) < 1 || !isPrefixShapeError(recorded) || !isDetailLessRequestError(recorded)) return next()
       if ((autoSwitchChains.get(agent.id)?.prefixShapeSwitches ?? 0) >= PREFIX_SHAPE_SWITCH_LIMIT) {
-        autoSwitchChains.delete(agent.id)
+        // Keep the saturated count instead of dropping it: a queued message, a new group
+        // turn, a scheduled run or a retry would otherwise start from zero and switch this
+        // part once more, turning the pause into switch → pause → switch. Only a turn end that
+        // is not an error shows the service takes the conversation again
+        // (releasePrefixShapePause), and without a readable turn end the pause stays; user
+        // input and Continue clear it through clearAutoSwitchChain.
+        const chain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0, prefixShapeSwitches: 0 }
+        autoSwitchChains.set(agent.id, { ...chain, prefixShapeSwitches: PREFIX_SHAPE_SWITCH_LIMIT, prefixShapePaused: true })
         rt.warn('ds-bot: pausing %s after %d automatic part switch for an undetailed request refusal', agent.id, PREFIX_SHAPE_SWITCH_LIMIT)
         throw new LlmError('Paused: the model service keeps refusing this conversation before it starts and does not say why. A fresh part did not help, so check the model service or the model settings before continuing.', PREFIX_SHAPE_PAUSE)
       }
@@ -7062,6 +7086,7 @@ export function install(rt) {
       releaseRescued(agent)
       const end = lastTurnEnd(agent)
       releaseToolHistoryRecovery(agent, end)
+      releasePrefixShapePause(agent.id, end)
       if (end?.data?.reason?.kind === 'error') {
         // Let the old driver finish and replay any wake already latched on it.
         void Promise.resolve().then(() => wakeFailedTurnInbox(agent, end))
@@ -8179,7 +8204,7 @@ export function install(rt) {
     }
     const hadStalledSwitch = isStalledSwitchingEntry(targetId)
     const moved = pausedPrefixShape
-      ? await startSwitch(agent, { hard: true, idle: true, prefixShape: true, allowStalled: true, resume: false })
+      ? await startSwitch(agent, { hard: true, idle: true, prefixShape: true, allowStalled: true, bare: true, resume: false })
       : manualClean
         ? await startSwitch(agent, { hard: true, idle: true, manualClean: true, allowStalled: true, bare: true, resume: false })
         : contentBlocked

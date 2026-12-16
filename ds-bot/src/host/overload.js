@@ -174,7 +174,9 @@ function statusFromHead(message) {
   const jsonStart = message.indexOf('{')
   const head = jsonStart >= 0 ? message.slice(0, jsonStart) : message
   const match = HTTP_STATUS_IN_HEAD.exec(head)
-  return { status: match === null ? undefined : Number(match[1]), bodyStart: 0 }
+  // The body starts after the status wording: `HTTP 400 Bad Request` carries `Bad Request`
+  // as the body, and a bare `Status code: 400` carries nothing at all.
+  return { status: match === null ? undefined : Number(match[1]), bodyStart: match === null ? 0 : match.index + match[0].length }
 }
 
 // The pinned OpenAI-compatible adapter preserves the provider JSON in the failure message.
@@ -298,9 +300,17 @@ export function isDetailLessRequestError(error, message = typeof error?.message 
   const text = String(message ?? '').trim()
   if (text === '') return true
   const body = text.slice(statusFromHead(text).bodyStart)
+  // An adapter may keep the provider's JSON as a structured field instead of in the message.
   const json = parseEmbeddedJsonObject(body)
-  if (json === undefined) return DETAIL_LESS_WORDING.test(body.trim())
-  return detailStrings(json, []).every(value => value === '' || DETAIL_LESS_WORDING.test(value))
+    ?? [error?.error, error?.data?.error].find(value => value !== null && typeof value === 'object')
+  // A status named in the head may leave nothing after it: the service then said nothing at
+  // all, the same as an empty message, which is detail-less by the check above.
+  if (json === undefined) return body.trim() === '' || DETAIL_LESS_WORDING.test(body.trim())
+  const strings = detailStrings(json, [])
+  // Nothing to read is not the same as nothing to say: a body of numbers only, or one whose
+  // wording sits past the depth limit, cannot prove the refusal named no part of the request.
+  if (strings.length === 0) return false
+  return strings.every(value => value === '' || DETAIL_LESS_WORDING.test(value))
 }
 
 const UNKNOWN_MODEL_PATTERNS = [

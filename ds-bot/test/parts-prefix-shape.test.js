@@ -84,7 +84,22 @@ async function setup(t) {
         cancel(cause) { calls.push(['cancel', cause]) },
         async whenIdle() {},
         async runMaintenance(fn) { return fn(AbortSignal.timeout(60_000)) },
-        inbox: { nextStep: [], nextTurn: [], remove() { return false } },
+        inbox: {
+          nextStep: [],
+          nextTurn: [],
+          remove(id) {
+            for (const list of [this.nextStep, this.nextTurn]) {
+              const at = list.findIndex(message => message.id === id)
+              if (at >= 0) {
+                list.splice(at, 1)
+                return true
+              }
+            }
+            return false
+          },
+        },
+        // The host wakes queued input by re-sending it; the fake records that instead.
+        send(message, target, wake) { calls.push(['send', message, target, wake]) },
       })
     }
     return agents.get(sessionId)
@@ -267,6 +282,183 @@ test('the pause card starts a fresh part after the failure record is gone', asyn
   assert.equal(made(), 3, 'the automatic switch limit still holds after a manual part')
 })
 
+// The pause is the last step: a queued message, a group turn, a scheduled run or a retry
+// must not start the whole switch → pause → switch cycle again on the same part.
+test('a paused part does not switch again on a later turn', async (t) => {
+  const { rt, failTurn, made } = await setup(t)
+
+  await failTurn('b', 1, DETAIL_LESS)
+  await failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+  await failTurn('s1', 3, DETAIL_LESS)
+  const paused = await failTurn('s1', 4, DETAIL_LESS)
+  assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE')
+
+  // A later turn on the same part meets the same refusal twice: the recorded pause is not a
+  // refusal the switch looks at, and the refusal after it finds the count still saturated,
+  // so it pauses again instead of spending another automatic switch.
+  const later = await failTurn('s1', 5, DETAIL_LESS)
+  assert.equal(later, undefined, 'the turn after the pause keeps its own error')
+  assert.equal(made(), 1, 'no part is started right after the pause')
+  const again = await failTurn('s1', 6, DETAIL_LESS)
+  assert.equal(again?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the count survives the pause')
+  assert.equal(made(), 1, 'no part is started on a later refusal either')
+  await settle(60)
+  assert.equal(made(), 1, 'and none is started late')
+})
+
+// A pause is not a failure the user fixed: the queued message behind it must not be woken.
+test('a pause does not wake queued inbox input behind it', async (t) => {
+  const { rt, agentOf, failTurn, fire, made } = await setup(t)
+
+  await failTurn('b', 1, DETAIL_LESS)
+  await failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+  await failTurn('s1', 3, DETAIL_LESS)
+  const paused = await failTurn('s1', 4, DETAIL_LESS)
+  assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE')
+
+  const target = agentOf('s1')
+  target.inbox.nextTurn.push({ id: 'queued-1', content: textBlock('next request') })
+  target.calls.length = 0
+  await fire('agent/status', { agent: target, status: 'idle' })
+  await settle(60)
+  assert.deepEqual(target.calls, [], 'the paused turn leaves the queued message where it was')
+  assert.equal(target.inbox.nextTurn.length, 1, 'and does not move it either')
+})
+
+// The card's own action must not replay the history and tools the service just refused.
+test('the pause card starts a bare part and records why', async (t) => {
+  const { rt, ctx, failTurn, made } = await setup(t)
+
+  await failTurn('b', 1, DETAIL_LESS)
+  await failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+  await failTurn('s1', 3, DETAIL_LESS)
+  const paused = await failTurn('s1', 4, DETAIL_LESS)
+  assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE')
+
+  const handoff = []
+  const assemble = rt.assembleLlm
+  rt.assembleLlm = async options => {
+    if (options?.purpose === 'handoff') {
+      handoff.push(options)
+      throw Object.assign(new Error(GATEWAY_400), { code: 'INVALID_REQUEST', status: 400 })
+    }
+    return assemble(options)
+  }
+  // The switch job carries the decision the part switch reads when it builds the handoff.
+  const jobs = []
+  const resolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async sessionId => {
+    jobs.push([...rt.switchJobs()].map(job => ({ bare: job.bare === true, prefixShape: job.prefixShape === true })))
+    return resolve(sessionId)
+  }
+
+  const moved = await rt.recoverNewPart('b', 's1')
+  assert.equal(moved.sessionId, 's2')
+  await waitFor(() => rt.isBotSession('s2'), 5000, 'the fresh part becomes the conversation')
+  assert.equal(handoff.length, 0, 'no note request goes over the refused prefix')
+  assert.ok(jobs.some(seen => seen.some(job => job.bare && job.prefixShape)), 'the paused recovery starts a bare prefix-shape part')
+  assert.equal(rt.botOf('b').segments.at(-1).fallback, 'prefix-shape', 'the closed part records why it has no note')
+})
+
+// A gateway names the status in its own code: `HTTP_400` and `BAD_REQUEST` normalise to
+// INVALID_REQUEST, while `PI_AI_ERROR` keeps its code, and all three are the same refusal.
+for (const [name, raw, normalized] of [
+  ['HTTP_400', { code: 'HTTP_400', status: 400, message: GATEWAY_400 }, 'INVALID_REQUEST'],
+  ['BAD_REQUEST', { code: 'BAD_REQUEST', status: 400, message: GATEWAY_400 }, 'INVALID_REQUEST'],
+  ['PI_AI_ERROR', { code: 'PI_AI_ERROR', status: 400, message: GATEWAY_400 }, 'PI_AI_ERROR'],
+]) {
+  test(`a raw 400 code still switches the part: ${name}`, async (t) => {
+    const { rt, failTurn, made } = await setup(t)
+    assert.equal(normalizeFailureCode(raw), normalized)
+
+    const first = await failTurn('b', 1, raw)
+    assert.equal(first, undefined)
+    assert.equal(made(), 0, 'one refusal does not switch the part')
+    const second = await failTurn('b', 2, raw)
+    assert.equal(second, undefined)
+    await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+    assert.equal(made(), 1, 'the normalised code reaches the same decision as INVALID_REQUEST')
+  })
+}
+
+// The pause is not permanent: once a turn on that part completes, the service takes the
+// conversation again, so a later refusal may start one more fresh part.
+test('a completed turn clears the pause', async (t) => {
+  const { rt, emit, fire, agentOf, failTurn, made } = await setup(t)
+
+  await failTurn('b', 1, DETAIL_LESS)
+  await failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+  await failTurn('s1', 3, DETAIL_LESS)
+  const paused = await failTurn('s1', 4, DETAIL_LESS)
+  assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE')
+
+  // The user sends a message the service accepts, and the turn completes.
+  emit('s1', 'turn/start', { turn: 5 })
+  emit('s1', 'turn/end', { turn: 5, reason: { kind: 'completed' } })
+  await fire('agent/status', { agent: agentOf('s1'), status: 'idle' })
+
+  const first = await failTurn('s1', 6, DETAIL_LESS)
+  assert.equal(first, undefined)
+  const second = await failTurn('s1', 7, DETAIL_LESS)
+  assert.equal(second, undefined, 'the refusal after a completed turn may switch again')
+  await waitFor(() => made() === 2 && rt.isBotSession('s2'), 5000, 'one more fresh part')
+  assert.equal(made(), 2)
+})
+
+// The host reads the last turn end off the session's events, and an adapter may not keep
+// them. A turn end it cannot read says nothing about the service taking the conversation
+// again, so the pause and its saturated count must survive the idle check (#4016).
+test('a pause survives an idle check with no readable turn end', async (t) => {
+  const { rt, fire, agentOf, failTurn, made } = await setup(t)
+
+  await failTurn('b', 1, DETAIL_LESS)
+  await failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+  await failTurn('s1', 3, DETAIL_LESS)
+  const paused = await failTurn('s1', 4, DETAIL_LESS)
+  assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE')
+
+  // The refusal that ended the paused turn is what the host recorded, so one more refusal
+  // is needed to put the refused request back in front of the decision.
+  const rearmed = await failTurn('s1', 5, DETAIL_LESS)
+  assert.equal(rearmed, undefined, 'the refusal after the pause keeps its own error')
+
+  // The session cannot hand back its last turn end (an adapter without `eventAt`).
+  delete agentOf('s1').session.eventAt
+  await fire('agent/status', { agent: agentOf('s1'), status: 'idle' })
+
+  const later = await failTurn('s1', 6, DETAIL_LESS)
+  assert.equal(later?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the pause stands when no turn end can be read')
+  assert.equal(made(), 1, 'no part is started while the pause stands')
+})
+
+// The event window is bounded: a busy session can push the turn end past the last 200
+// events the host reads back, which must read the same as no turn end at all.
+test('a pause survives an idle check whose turn end left the event window', async (t) => {
+  const { rt, emit, fire, agentOf, failTurn, made } = await setup(t)
+
+  await failTurn('b', 1, DETAIL_LESS)
+  await failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+  await failTurn('s1', 3, DETAIL_LESS)
+  const paused = await failTurn('s1', 4, DETAIL_LESS)
+  assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE')
+
+  const rearmed = await failTurn('s1', 5, DETAIL_LESS)
+  assert.equal(rearmed, undefined, 'the refusal after the pause keeps its own error')
+
+  for (let i = 0; i < 210; i += 1) emit('s1', 'assistant/message', assistantText(`noise ${i}`))
+  await fire('agent/status', { agent: agentOf('s1'), status: 'idle' })
+
+  const later = await failTurn('s1', 6, DETAIL_LESS)
+  assert.equal(later?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the pause stands when the turn end is out of reach')
+  assert.equal(made(), 1, 'no part is started while the pause stands')
+})
+
 for (const [name, failure] of DETAILED) {
   test(`a real bad request does not switch the part: ${name}`, async (t) => {
     const { rt, failTurn, made } = await setup(t)
@@ -303,4 +495,58 @@ test('detail-less detection and code normalisation', () => {
   assert.equal(isDetailLessRequestError(DETAILED[4][1]), false, 'a named parameter is a detail')
   assert.equal(isDetailLessRequestError({ code: 'INVALID_REQUEST', status: 400, message: '400: messages[2].content: expected a string' }), false)
   assert.equal(isUnsupportedContentMessage('400: this model does not support images'), true)
+})
+
+// A gateway may spell the status out instead of starting with the number. The wording after
+// it is the body, so a bare `Bad Request` is still detail-less and a named part is not.
+test('a status named in the head leaves the body to read', () => {
+  for (const message of ['HTTP 400 Bad Request', 'HTTP/1.1 400 Bad Request', 'Status code: 400', '400: ']) {
+    assert.equal(isDetailLessRequestError({ code: 'INVALID_REQUEST', status: 400, message }), true, message)
+  }
+  assert.equal(
+    isDetailLessRequestError({ code: 'INVALID_REQUEST', status: 400, message: 'HTTP 400 invalid parameter: messages[2].content' }),
+    false,
+    'the body after the status still counts',
+  )
+})
+
+// An adapter may keep the provider JSON as a structured field instead of in the message.
+test('a structured refusal body is read too', () => {
+  const message = '400 Bad Request'
+  assert.equal(isDetailLessRequestError({ code: 'INVALID_REQUEST', status: 400, message }), true)
+  assert.equal(
+    isDetailLessRequestError({
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message,
+      error: { type: 'bad_response_status_code', message: 'openai_error' },
+    }),
+    true,
+    'the structured body says the same nothing',
+  )
+  assert.equal(
+    isDetailLessRequestError({
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message,
+      error: { message: 'invalid parameter: messages[2].content' },
+    }),
+    false,
+    'a structured body that names a part is a detail',
+  )
+})
+
+// Reading no wording is not the same as reading wording that says nothing: a body of numbers
+// only, or one whose wording sits past the depth limit, cannot prove the refusal is detail-less.
+test('a body with nothing to read is not detail-less', () => {
+  assert.equal(isDetailLessRequestError({ code: 'INVALID_REQUEST', status: 400, message: '400: {"status":400,"retry":false}' }), false)
+  assert.equal(
+    isDetailLessRequestError({
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: '400: {"a":{"b":{"c":{"d":{"e":{"message":"bad request"}}}}}}',
+    }),
+    false,
+    'wording past the depth limit is not proof of a detail-less refusal',
+  )
 })
