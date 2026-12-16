@@ -497,15 +497,30 @@ export function AgentActivityRow({ lines, viewKey }) {
 
 // The files a finished turn changed or delivered, linked from inline code in its
 // reply as in DSH's own chat. DSH resolves them for the step that closes the turn.
-function useFileMentions({ node, openFile, fileMentions, useTurnData }) {
+function useFileMentions({ node, sessionId, openFile, fileMentions, resolveFilePath, useContextMenu, useTurnData }) {
   const tail = useTurnData?.('turn-tail')
+  const contextMenu = useContextMenu?.()
+  const getTriggerProps = contextMenu?.getTriggerProps
   const location = node.location
   const turn = location?.kind === 'turn' || location?.kind === 'step' ? location.turn : undefined
   const seq = node.data.finalNode?.seq
+  const getFileTriggerProps = useMemo(() => {
+    if (typeof getTriggerProps !== 'function') return undefined
+    return path => getTriggerProps(() => ({
+      kind: 'file',
+      value: {
+        sessionId,
+        path: typeof resolveFilePath === 'function' ? resolveFilePath(path) : path,
+      },
+    }))
+  }, [getTriggerProps, resolveFilePath, sessionId])
   return useMemo(() => {
     if (typeof fileMentions !== 'function' || turn?.status !== 'closed' || seq === undefined) return undefined
-    return tail?.closing?.finalNode.seq === seq ? fileMentions({ turn, seq, openFile }) : undefined
-  }, [fileMentions, openFile, seq, tail, turn])
+    if (tail?.closing?.finalNode.seq !== seq) return undefined
+    return getFileTriggerProps === undefined
+      ? fileMentions({ turn, seq, openFile })
+      : fileMentions({ turn, seq, openFile }, getFileTriggerProps)
+  }, [fileMentions, openFile, seq, tail, turn, getFileTriggerProps])
 }
 
 export function liveThinkingAt({ thinking, ms, turnAt }) {
@@ -516,12 +531,12 @@ export function liveThinkingAt({ thinking, ms, turnAt }) {
   return typeof turnAt === 'number' && Number.isFinite(turnAt) && turnAt > 0 ? turnAt : undefined
 }
 
-export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, actions }) {
+export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, resolveFilePath, useContextMenu, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, actions }) {
   const roster = useRosterPick(useRoster, ASSISTANT_ROSTER_FIELDS)
   const data = node.data
   const steps = useTurnSteps(String(data.turn))
   const contexts = useTurnContext(String(data.turn))
-  const mentions = useFileMentions({ node, openFile, fileMentions, useTurnData })
+  const mentions = useFileMentions({ node, sessionId, openFile, fileMentions, resolveFilePath, useContextMenu, useTurnData })
   const hidden = Boolean(roster.roomsById[sessionId]) || isHiddenTurn(roster, sessionId, data.turn)
   const texts = groupPart === 'reasoning' ? [] : data.blocks
     .filter(block => block.kind === 'text')

@@ -1061,7 +1061,7 @@ test('built client.js mounts cleanly on strict split-service DSH host (#2383/#23
   const turnDataHook = makeKeyedSelectorHook(() => observable(null))
   for (const key of ['assistant-step', 'turn-trigger', 'tool-call', 'turn-process', 'turn-error', 'compaction', 'context']) {
     const entry = findEntry('conversation.chat.node', e => e.options.key === key)
-    const { props } = buildSlotProps(host, entry, {
+    const { injected, props } = buildSlotProps(host, entry, {
       extra: {
         useTurnData: turnDataHook,
         node: {
@@ -1083,6 +1083,10 @@ test('built client.js mounts cleanly on strict split-service DSH host (#2383/#23
         turn: 1,
       },
     })
+    if (key === 'assistant-step') {
+      assert.equal(typeof injected.fileMentions, 'function', 'assistant-step must inject fileMentions')
+      assert.equal(typeof injected.resolveFilePath, 'function', 'assistant-step must inject resolveFilePath')
+    }
     const cellHtml = renderInDom(document, entry.component, props)
     if (key === 'assistant-step') assert.match(cellHtml, /Hello from smoke test/, 'AssistantCell should render assistant text')
   }

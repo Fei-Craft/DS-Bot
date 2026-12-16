@@ -78550,15 +78550,28 @@ function AgentActivityRow({ lines, viewKey }) {
     )
   );
 }
-function useFileMentions({ node, openFile, fileMentions, useTurnData }) {
+function useFileMentions({ node, sessionId, openFile, fileMentions, resolveFilePath, useContextMenu, useTurnData }) {
   const tail = useTurnData?.("turn-tail");
+  const contextMenu = useContextMenu?.();
+  const getTriggerProps = contextMenu?.getTriggerProps;
   const location2 = node.location;
   const turn = location2?.kind === "turn" || location2?.kind === "step" ? location2.turn : void 0;
   const seq = node.data.finalNode?.seq;
+  const getFileTriggerProps = (0, import_react63.useMemo)(() => {
+    if (typeof getTriggerProps !== "function") return void 0;
+    return (path2) => getTriggerProps(() => ({
+      kind: "file",
+      value: {
+        sessionId,
+        path: typeof resolveFilePath === "function" ? resolveFilePath(path2) : path2
+      }
+    }));
+  }, [getTriggerProps, resolveFilePath, sessionId]);
   return (0, import_react63.useMemo)(() => {
     if (typeof fileMentions !== "function" || turn?.status !== "closed" || seq === void 0) return void 0;
-    return tail?.closing?.finalNode.seq === seq ? fileMentions({ turn, seq, openFile }) : void 0;
-  }, [fileMentions, openFile, seq, tail, turn]);
+    if (tail?.closing?.finalNode.seq !== seq) return void 0;
+    return getFileTriggerProps === void 0 ? fileMentions({ turn, seq, openFile }) : fileMentions({ turn, seq, openFile }, getFileTriggerProps);
+  }, [fileMentions, openFile, seq, tail, turn, getFileTriggerProps]);
 }
 function liveThinkingAt({ thinking, ms, turnAt }) {
   if (thinking === void 0) return void 0;
@@ -78567,12 +78580,12 @@ function liveThinkingAt({ thinking, ms, turnAt }) {
   }
   return typeof turnAt === "number" && Number.isFinite(turnAt) && turnAt > 0 ? turnAt : void 0;
 }
-function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, actions }) {
+function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, resolveFilePath, useContextMenu, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, actions }) {
   const roster = useRosterPick(useRoster, ASSISTANT_ROSTER_FIELDS);
   const data = node.data;
   const steps = useTurnSteps(String(data.turn));
   const contexts = useTurnContext(String(data.turn));
-  const mentions = useFileMentions({ node, openFile, fileMentions, useTurnData });
+  const mentions = useFileMentions({ node, sessionId, openFile, fileMentions, resolveFilePath, useContextMenu, useTurnData });
   const hidden = Boolean(roster.roomsById[sessionId]) || isHiddenTurn(roster, sessionId, data.turn);
   const texts2 = groupPart === "reasoning" ? [] : data.blocks.filter((block) => block.kind === "text").map((block) => stripToolCallTags(block.text)).filter((text) => text.trim() !== "");
   const running = data.status === "running";
@@ -112491,6 +112504,23 @@ function fileMentionSource(ctx, sessionId) {
     return service2?.forClosing(owner, sessionId, getFileTriggerProps);
   };
 }
+var isWindowsStylePath = (value) => /^[A-Za-z]:[/\\]/.test(value) || value.startsWith("\\\\");
+var isAbsoluteWorkspacePath = (path2) => path2.startsWith("/") || isWindowsStylePath(path2);
+var resolveWorkspacePath = (cwd, path2) => {
+  if (typeof path2 !== "string") return path2;
+  if (isAbsoluteWorkspacePath(path2)) return path2;
+  if (typeof cwd !== "string" || cwd === "") return path2;
+  const separator = isWindowsStylePath(cwd) && cwd.includes("\\") ? "\\" : "/";
+  return `${cwd.replace(/[/\\]+$/, "")}${separator}${path2.replace(/^(?:\.?[/\\])+/, "")}`;
+};
+function sessionFilePath(ctx, sessionId) {
+  return (path2) => {
+    const binding = ctx?.sessions?.binding?.(sessionId);
+    const projected = binding?.session?.projections?.faceOf?.("workingDirectory")?.getSnapshot?.();
+    const cwd = typeof projected === "string" && projected !== "" ? projected : ctx?.sessions?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd;
+    return resolveWorkspacePath(cwd, path2);
+  };
+}
 
 // src/client/palette.js
 var import_react122 = require("react");
@@ -123832,7 +123862,7 @@ ${rules.join("\n")}` : rules.join("\n");
     const binding = ctx.sessions.binding(sessionId);
     if (binding === void 0) throw new Error(`ds-bot: unknown session "${sessionId}"`);
     const chat = ctx.uiConversation.binding(binding).target("chat");
-    return { ...face(), fileMentions: fileMentionSource(ctx, sessionId), keyedHooks: {
+    return { ...face(), fileMentions: fileMentionSource(ctx, sessionId), resolveFilePath: sessionFilePath(ctx, sessionId), keyedHooks: {
       turnSteps: (turn) => {
         const snapshot = chat.getSnapshot();
         if (snapshot === void 0) throw new Error("ds-bot: Chat target is unavailable");

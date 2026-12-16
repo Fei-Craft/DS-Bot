@@ -7,3 +7,26 @@ export function fileMentionSource(ctx, sessionId) {
     return service?.forClosing(owner, sessionId, getFileTriggerProps)
   }
 }
+
+const isWindowsStylePath = value => /^[A-Za-z]:[/\\]/.test(value) || value.startsWith('\\\\')
+const isAbsoluteWorkspacePath = path => path.startsWith('/') || isWindowsStylePath(path)
+const resolveWorkspacePath = (cwd, path) => {
+  if (typeof path !== 'string') return path
+  if (isAbsoluteWorkspacePath(path)) return path
+  if (typeof cwd !== 'string' || cwd === '') return path
+  const separator = isWindowsStylePath(cwd) && cwd.includes('\\') ? '\\' : '/'
+  return `${cwd.replace(/[/\\]+$/, '')}${separator}${path.replace(/^(?:\.?[/\\])+/, '')}`
+}
+
+// Matches DSH's AssistantNodeView: resolve inline file links against the session's
+// active working-directory projection, falling back to the session's launch cwd.
+export function sessionFilePath(ctx, sessionId) {
+  return (path) => {
+    const binding = ctx?.sessions?.binding?.(sessionId)
+    const projected = binding?.session?.projections?.faceOf?.('workingDirectory')?.getSnapshot?.()
+    const cwd = typeof projected === 'string' && projected !== ''
+      ? projected
+      : ctx?.sessions?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
+    return resolveWorkspacePath(cwd, path)
+  }
+}
