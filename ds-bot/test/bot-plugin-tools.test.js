@@ -498,7 +498,7 @@ test('plugin_manager set_bundle toggles bundles with slot disclosure and blocks 
 
   // Rejected approval fails closed.
   const rejEnv = startEnv({
-    bundles: [{ name: 'dsh-ego-browser', version: '0.5.1', enabled: true, removable: true }],
+    bundles: [{ name: 'dsh-ego-browser', version: '0.5.1', enabled: false, removable: true }],
     approvalOutcome: 'rejected',
   })
   t.after(rejEnv.stop)
@@ -510,7 +510,7 @@ test('plugin_manager set_bundle toggles bundles with slot disclosure and blocks 
 
   // Missing approval service fails closed.
   const noAppEnv = startEnv({
-    bundles: [{ name: 'dsh-ego-browser', version: '0.5.1', enabled: true, removable: true }],
+    bundles: [{ name: 'dsh-ego-browser', version: '0.5.1', enabled: false, removable: true }],
     withoutApproval: true,
   })
   t.after(noAppEnv.stop)

@@ -862,6 +862,26 @@ test('chat with steps folds the turn tool calls into a steps row after its last 
   await stop()
 })
 
+test('a Bot chat user echo includes the send request ID in history and on the feed', async t => {
+  const { call, emit, history, routes, stop } = start()
+  t.after(stop)
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const abort = new AbortController()
+  t.after(() => abort.abort())
+  const next = reader(await routes['/api/bot/feed'].fetch(new Request('http://localhost/api/bot/feed', { signal: abort.signal })))
+  assert.equal((await next()).event, 'hello')
+  const event = user(1, 'From the phone')
+  event.data.source.rpcId = 'phone-send'
+  history[sessionId] = [event]
+  await emit(sessionId, event)
+  const frame = await next()
+  assert.equal(frame.event, 'message')
+  assert.equal(frame.data.item.requestId, 'phone-send')
+  const chat = (await call('chat', { botId: chief })).value
+  assert.equal(chat.items.find(item => item.kind === 'user')?.requestId, 'phone-send')
+})
+
 test('chat items carry imageRefs and image returns bytes for an owned session only', async () => {
   const { ctx, call, history, stop } = start()
   const { chief } = await team(call)
@@ -1742,6 +1762,132 @@ test('markdown-image matches percent-encoded group image paths against attribute
   const res = await call('markdown-image', { sessionId, path: encoded, botId: writer.id })
   assert.equal(res.ok, true)
   assert.equal(res.value?.bytes, bytes.toString('base64'))
+})
+
+test('markdown-image ignores invalid Session-folder answers without waking the Agent or opening the host cwd', async (t) => {
+  const { call, rt, stop } = start()
+  t.after(stop)
+  const { chief } = await team(call)
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-md-invfolder-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+  mkdirSync(join(workDir, 'charts'), { recursive: true })
+  const imgBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 5])
+  writeFileSync(join(workDir, 'charts', 'plot.png'), imgBytes)
+  rt.state.bots[chief].workDir = workDir
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  // A real file inside the host process's own working directory: a blank or relative
+  // Session folder must never resolve it into an authorized root.
+  const cwdFile = join(process.cwd(), `ds-bot-cwd-canary-${randomUUID()}.png`)
+  writeFileSync(cwdFile, imgBytes)
+  t.after(() => rmSync(cwdFile, { force: true }))
+
+  const originalReadFolder = rt.readSessionFolder
+  const originalResolveAgent = rt.resolveAgent
+  const originalSessionFolder = rt.sessionFolder
+  t.after(() => {
+    rt.readSessionFolder = originalReadFolder
+    rt.resolveAgent = originalResolveAgent
+    rt.sessionFolder = originalSessionFolder
+  })
+  let resolveCalls = 0
+  rt.resolveAgent = async (...args) => {
+    resolveCalls++
+    return originalResolveAgent(...args)
+  }
+
+  const cases = [
+    async () => '',
+    async () => '   ',
+    async () => '.',
+    async () => 'relative/sub',
+    async () => 42,
+    async () => undefined,
+    async () => { throw new Error('async refusal') },
+    () => { throw new Error('sync refusal') },
+  ]
+  for (const implementation of cases) {
+    resolveCalls = 0
+    rt.readSessionFolder = implementation
+    const served = await call('markdown-image', { sessionId, path: './charts/plot.png' })
+    assert.equal(served.ok, true, `invalid Session folder must fall back to the Bot folder: ${JSON.stringify(served.error)}`)
+    assert.equal(Buffer.from(served.value.bytes, 'base64').equals(imgBytes), true)
+    const cwdRead = await call('markdown-image', { sessionId, path: cwdFile })
+    assert.equal(cwdRead.ok, false, 'the host working directory must never become an authorized root')
+    assert.equal(cwdRead.error.code, 'bot/forbidden')
+    assert.equal(resolveCalls, 0, 'readSessionFolder being present must never fall back to waking resolveAgent')
+  }
+
+  // A valid absolute answer still wins over the Bot folder.
+  resolveCalls = 0
+  const reported = mkdtempSync(join(tmpdir(), 'ds-bot-md-reported-'))
+  t.after(() => rmSync(reported, { recursive: true, force: true }))
+  mkdirSync(join(reported, 'charts'), { recursive: true })
+  const reportedBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 6])
+  writeFileSync(join(reported, 'charts', 'plot.png'), reportedBytes)
+  rt.readSessionFolder = async () => reported
+  const fromReported = await call('markdown-image', { sessionId, path: './charts/plot.png' })
+  assert.equal(fromReported.ok, true)
+  assert.equal(Buffer.from(fromReported.value.bytes, 'base64').equals(reportedBytes), true)
+  assert.equal(resolveCalls, 0)
+
+  // Without any readSessionFolder the resolveAgent path is the fallback, and its
+  // invalid answers degrade the same way instead of crashing.
+  rt.readSessionFolder = null
+  rt.sessionFolder = () => 'relative/sub'
+  const viaAgent = await call('markdown-image', { sessionId, path: './charts/plot.png' })
+  assert.equal(viaAgent.ok, true, `non-function readSessionFolder must fall back through resolveAgent: ${JSON.stringify(viaAgent.error)}`)
+  assert.equal(Buffer.from(viaAgent.value.bytes, 'base64').equals(imgBytes), true)
+  assert.ok(resolveCalls > 0, 'resolveAgent is the only folder source without readSessionFolder')
+})
+
+test('markdown-image passes no self for archived parts of deleted groups and group task sessions', async (t) => {
+  const { call, rt, stop } = start()
+  t.after(stop)
+  const { writer, room } = await team(call)
+  const privateDir = await rt.real(mkdtempSync(join(tmpdir(), 'ds-bot-md-private-')))
+  t.after(() => rmSync(privateDir, { recursive: true, force: true }))
+  mkdirSync(join(privateDir, 'charts'), { recursive: true })
+  const imgBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 4])
+  writeFileSync(join(privateDir, 'charts', 'plot.png'), imgBytes)
+  rt.state.bots[writer.id].private = true
+  rt.state.bots[writer.id].workDir = privateDir
+
+  const selfCalls = []
+  const originalPrivateOwnerOf = rt.privateOwnerOf
+  t.after(() => { rt.privateOwnerOf = originalPrivateOwnerOf })
+  rt.privateOwnerOf = (target, options) => {
+    selfCalls.push({ target, self: options?.self })
+    return originalPrivateOwnerOf(target, options)
+  }
+
+  // The archived segment of a group that no longer exists: `roomOf` cannot resolve
+  // the room anymore, but it is still a group conversation with no self.
+  const archivedSession = 'archived-of-deleted-group'
+  rt.pastOwners.set(archivedSession, { botId: writer.id, roomId: 'room-deleted-gone' })
+  selfCalls.length = 0
+  const archived = await call('markdown-image', { sessionId: archivedSession, path: './charts/plot.png' })
+  assert.deepEqual([archived.ok, archived.error?.code], [false, 'bot/forbidden'])
+  assert.ok(selfCalls.length > 0, 'the private-owner fence must run')
+  assert.ok(selfCalls.every(entry => entry.self === undefined), `a group archive must pass no self, saw ${JSON.stringify(selfCalls)}`)
+
+  // A task Session running inside a group keeps the group's readers, so the private
+  // Bot owning the task is not self either.
+  const taskSession = 'task-in-group-session'
+  rt.chatOwners.set(taskSession, writer.id)
+  rt.taskOwners.set(taskSession, { botId: writer.id, taskId: 'task-1', roomId: room.id })
+  selfCalls.length = 0
+  const taskRead = await call('markdown-image', { sessionId: taskSession, path: './charts/plot.png' })
+  assert.deepEqual([taskRead.ok, taskRead.error?.code], [false, 'bot/forbidden'])
+  assert.ok(selfCalls.length > 0, 'the private-owner fence must run')
+  assert.ok(selfCalls.every(entry => entry.self === undefined), `a group task Session must pass no self, saw ${JSON.stringify(selfCalls)}`)
+
+  // The private Bot's own direct chat is self: the same image reads fine there.
+  const writerChat = rt.chatOf(writer.id)
+  selfCalls.length = 0
+  const own = await call('markdown-image', { sessionId: writerChat, path: './charts/plot.png' })
+  assert.equal(own.ok, true, JSON.stringify(own.error))
+  assert.equal(Buffer.from(own.value.bytes, 'base64').equals(imgBytes), true)
+  assert.ok(selfCalls.some(entry => entry.self === writer.id), `a direct chat must pass the Bot as self, saw ${JSON.stringify(selfCalls)}`)
 })
 
 test('files larger than the secure message limit download through bounded chunks without a total-size cap', async t => {
