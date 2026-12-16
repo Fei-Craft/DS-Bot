@@ -74914,6 +74914,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const [listenPort, setListenPort] = (0, import_react56.useState)(String(cb.listenPort ?? 17842));
   const [testNote, setTestNote] = (0, import_react56.useState)(null);
   const [secretFeedback, setSecretFeedback] = (0, import_react56.useState)(null);
+  const [urlCopyFailed, setUrlCopyFailed] = (0, import_react56.useState)(false);
   (0, import_react56.useEffect)(() => {
     if (targets.length === 0) setAdding(true);
   }, [targets.length]);
@@ -74975,7 +74976,8 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
       actions.connectorConnect(connector.id, { action: rotate ? "rotate-callback-secret" : "reveal-callback-secret" }),
       (res) => {
         if (typeof res?.callbackSecret === "string" && res.callbackSecret !== "") {
-          void copyCode(res.callbackSecret).then((copied) => {
+          const write = navigator.clipboard?.writeText ? navigator.clipboard.writeText(res.callbackSecret).then(() => true, () => false) : Promise.resolve(false);
+          void write.then((copied) => {
             if (copied) {
               setSecretFeedback({ ok: true, text: rotate ? t("Rotated and copied") : t("Copied to clipboard") });
             } else {
@@ -75086,11 +75088,20 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
           { key: "uri", className: "bt-x-uri-row" },
           (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, t("Callback URL")),
           (0, import_react56.createElement)("code", { className: "bt-connector-uri bt-x-uri" }, callbackUrl),
-          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void copyCode(callbackUrl) }, t("Copy")),
+          (0, import_react56.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            onClick: () => {
+              setUrlCopyFailed(false);
+              void copyCode(callbackUrl).then((copied) => {
+                if (!copied) setUrlCopyFailed(true);
+              });
+            }
+          }, t("Copy")),
           (0, import_react56.createElement)(
             "span",
-            { className: "bt-connector-copied", role: "status" },
-            urlCopies > 0 ? (0, import_react56.createElement)("span", { key: urlCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
+            { className: "bt-connector-copied", role: urlCopyFailed ? "alert" : "status" },
+            urlCopyFailed ? (0, import_react56.createElement)("span", { className: "bt-grokbot-copy-err" }, t("Could not copy to clipboard")) : urlCopies > 0 ? (0, import_react56.createElement)("span", { key: urlCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
           )
         ) : null,
         (0, import_react56.createElement)(
@@ -75133,7 +75144,16 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
             { className: "bt-x-links" },
             (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t("Copy callback secret")),
             (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t("Rotate secret")),
-            routinePrompt ? (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void copyCode(routinePrompt) }, t("Copy routine prompt")) : null
+            routinePrompt ? (0, import_react56.createElement)("button", {
+              type: "button",
+              className: "bt-connector-link",
+              onClick: () => {
+                setSecretFeedback(null);
+                void copyCode(routinePrompt).then((copied) => {
+                  if (!copied) setSecretFeedback({ ok: false, text: t("Could not copy to clipboard") });
+                });
+              }
+            }, t("Copy routine prompt")) : null
           ),
           (0, import_react56.createElement)(
             "span",

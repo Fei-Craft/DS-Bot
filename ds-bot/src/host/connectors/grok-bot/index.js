@@ -2,9 +2,10 @@
 // Standard Webhooks (HMAC-SHA256) and runs an inbound HTTP callback receiver
 // so Grok Bots can push progress and final replies back to DS Bot sessions.
 import { randomBytes, randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { replaceFile, writeFileFlushed } from '../../files.js'
 import { output } from '../../tools.js'
 import { createCallbackServer } from './callback-server.js'
 import {
@@ -181,12 +182,18 @@ export function install(rt, host) {
   }
 
   async function savePatch(patch) {
+    const previous = state.connectors
     const current = isPlainObject(saved()) ? saved() : {}
     state.connectors = {
       ...(state.connectors ?? {}),
       'grok-bot': { ...current, ...patch },
     }
-    await rt.save()
+    try {
+      await rt.save()
+    } catch (error) {
+      state.connectors = previous
+      throw error
+    }
   }
 
   // Only prune terminal history; never drop active pending requests or undelivered callbacks.
@@ -282,16 +289,24 @@ export function install(rt, host) {
     return out
   }
 
-  function persistRequestsNow({ throwOnError = false } = {}) {
+  function persistRequestsNow({ throwOnError = false, lease } = {}) {
     if (!requestsFile) return Promise.resolve()
     const myEpoch = lifecycleEpoch
-    const expectedLock = currentLockEpoch()
+    const capturedLease = lease !== undefined ? lease : rt.teamWriteLease?.()
     const run = persistQueue.catch(() => {}).then(async () => {
       if (disposed || myEpoch !== lifecycleEpoch) return
-      if (!isHostWritable() || currentLockEpoch() !== expectedLock) {
+      if (!isHostWritable()) {
         const err = Object.assign(new Error('Host lost write lease for Grok Bot request store.'), { code: 'ELOCKLOST' })
         if (throwOnError) throw err
         return
+      }
+      if (typeof rt.assertTeamWriteLease === 'function') {
+        try {
+          rt.assertTeamWriteLease(capturedLease)
+        } catch (err) {
+          if (throwOnError) throw err
+          return
+        }
       }
       pruneRequests()
       const snapshot = JSON.stringify({
@@ -301,15 +316,21 @@ export function install(rt, host) {
       }, null, 2)
       await mkdir(dirname(requestsFile), { recursive: true })
       const temp = `${requestsFile}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`
-      await writeFile(temp, `${snapshot}\n`, { encoding: 'utf8', mode: 0o600 })
-      try { await chmod(temp, 0o600) } catch { /* windows */ }
-      if (disposed || myEpoch !== lifecycleEpoch || !isHostWritable() || currentLockEpoch() !== expectedLock) {
+      try {
+        await writeFileFlushed(temp, `${snapshot}\n`, { mode: 0o600 })
+        try { await chmod(temp, 0o600) } catch { /* windows */ }
+        if (disposed || myEpoch !== lifecycleEpoch || !isHostWritable()) {
+          throw Object.assign(new Error('Host lost write lease before committing Grok Bot request store.'), { code: 'ELOCKLOST' })
+        }
+        if (typeof rt.assertTeamWriteLease === 'function') {
+          rt.assertTeamWriteLease(capturedLease)
+        }
+        await replaceFile(temp, requestsFile)
+      } catch (error) {
         await unlink(temp).catch(() => {})
-        const err = Object.assign(new Error('Host lost write lease before committing Grok Bot request store.'), { code: 'ELOCKLOST' })
-        if (throwOnError) throw err
-        return
+        if (throwOnError) throw error
+        rt.warn?.('ds-bot: grok-bot request store write failed: %s', host.reason(error))
       }
-      await rename(temp, requestsFile)
     })
     persistQueue = run.catch((error) => {
       if (!throwOnError) {
@@ -335,7 +356,7 @@ export function install(rt, host) {
   async function attemptAsyncDelivery(record) {
     if (disposed || !isHostWritable()) return false
     if (record.deliveryState !== 'pending') return true
-    if (record.status === 'canceled' || record.awaitingSyncWaiter === true) return true
+    if (record.status === 'canceled' || replyWaiters.has(record.id)) return true
     if (rt.botOf?.(record.botId) === undefined || typeof rt.deliver !== 'function') {
       record.deliveryState = 'abandoned'
       record.deliveryError = 'Originating Bot is no longer available'
@@ -351,8 +372,9 @@ export function install(rt, host) {
       const deliveryText = formatCallbackDelivery(record)
       await rt.deliver({
         toId: record.botId,
-        ...(record.sessionId ? { sessionId: record.sessionId } : {}),
-        ...(record.roomId ? { roomId: record.roomId } : {}),
+        // Direct chats follow the Bot's current active segment so callbacks after
+        // a segment rollover never land in an archived part; group rooms keep roomId.
+        ...(record.roomId ? { roomId: record.roomId, ...(record.sessionId ? { sessionId: record.sessionId } : {}) } : {}),
         role: 'connector',
         text: deliveryText,
         wake: true,
@@ -407,8 +429,8 @@ export function install(rt, host) {
     const record = requests.get(requestId)
     if (!record) return { status: 'unknown', ignored: true }
 
-    if (record.status === 'canceled') {
-      return { status: 'canceled', ignored: true }
+    if (record.status === 'canceled' || record.status === 'timed_out') {
+      return { status: record.status, ignored: true }
     }
     if (record.status === 'completed' || record.status === 'failed') {
       if (record.deliveryState === 'pending') {
@@ -430,6 +452,9 @@ export function install(rt, host) {
     }
 
     const terminalStatus = status === 'failed' ? 'failed' : (status === 'canceled' ? 'canceled' : 'completed')
+    const snapshot = { ...record, progress: Array.isArray(record.progress) ? [...record.progress] : [] }
+    const prevReceivedCount = receivedCount
+
     record.status = terminalStatus
     record.completedAt = receivedAt
     if (reply) record.reply = clampString(reply, MAX_REPLY_CHARS)
@@ -437,15 +462,13 @@ export function install(rt, host) {
     delete record.replyTokenHash
 
     const waiter = replyWaiters.get(requestId)
-    if (waiter || record.awaitingSyncWaiter === true) {
+    if (waiter) {
       record.deliveryState = 'sync'
-      if (waiter) {
-        replyWaiters.delete(requestId)
-        clearTimeout(waiter.timer)
-        waiter.cleanup?.()
-        waiter.resolve({ settled: true, record })
-      }
-      await persistRequestsNow()
+      replyWaiters.delete(requestId)
+      clearTimeout(waiter.timer)
+      waiter.cleanup?.()
+      waiter.resolve({ settled: true, record })
+      void persistRequestsNow()
       rt.notifyLive?.()
       return { status: terminalStatus }
     }
@@ -456,8 +479,16 @@ export function install(rt, host) {
       try {
         await persistRequestsNow({ throwOnError: true })
       } catch (persistErr) {
-        if (persistErr?.code === 'ELOCKLOST') {
-          return { httpStatus: 503, error: 'Host is read-only' }
+        // Restore pending state and replyTokenHash on ANY persistence error
+        // (lock loss, ENOSPC, I/O error) so the caller receives 503 and can retry.
+        Object.keys(record).forEach((k) => { delete record[k] })
+        Object.assign(record, snapshot)
+        receivedCount = prevReceivedCount
+        return {
+          httpStatus: 503,
+          error: persistErr?.code === 'ELOCKLOST'
+            ? 'Host is read-only'
+            : 'Could not persist callback state; retry later',
         }
       }
       await attemptAsyncDelivery(record)
@@ -751,6 +782,8 @@ export function install(rt, host) {
           ? Math.min(Math.max(Math.round(rawTimeout), 1), MAX_WAIT_TIMEOUT_SEC)
           : DEFAULT_WAIT_TIMEOUT_SEC
 
+        const sendLease = rt.teamWriteLease?.()
+        const sendLifecycle = lifecycleEpoch
         const record = {
           id: requestId,
           targetId: target.id,
@@ -763,7 +796,6 @@ export function install(rt, host) {
           createdAt: Date.now(),
           updatedAt: Date.now(),
           progress: [],
-          awaitingSyncWaiter: shouldWait,
           ...(replyToken ? { replyTokenHash: hashReplyToken(replyToken) } : {}),
         }
         requests.set(requestId, record)
@@ -771,7 +803,7 @@ export function install(rt, host) {
         // Persist the pending request & replyTokenHash BEFORE issuing the outbound
         // POST so an immediate restart can still authenticate and route callbacks.
         try {
-          await persistRequestsNow({ throwOnError: true })
+          await persistRequestsNow({ throwOnError: true, lease: sendLease })
         } catch (persistError) {
           requests.delete(requestId)
           throw new Error(host.reason(persistError))
@@ -806,8 +838,16 @@ export function install(rt, host) {
           } : {}),
         }
 
-        await acquireSendSlot(combined)
+        let slotAcquired = false
         try {
+          await acquireSendSlot(combined)
+          slotAcquired = true
+          if (disposed || sendLifecycle !== lifecycleEpoch || !isHostWritable()) {
+            throw Object.assign(new Error('Host lost write lease before sending Grok Bot webhook.'), { code: 'ELOCKLOST' })
+          }
+          if (typeof rt.assertTeamWriteLease === 'function') {
+            rt.assertTeamWriteLease(sendLease)
+          }
           await trackRun(sendWebhookFn({
             webhookUrl: target.webhookUrl,
             secret,
@@ -817,7 +857,6 @@ export function install(rt, host) {
             signal: combined,
           }))
         } catch (error) {
-          record.awaitingSyncWaiter = false
           waiterHandle?.cancel()
           if (record.status === 'pending') {
             record.status = 'failed'
@@ -830,7 +869,7 @@ export function install(rt, host) {
           rt.notifyLive?.()
           throw new Error(host.reason(error))
         } finally {
-          releaseSendSlot()
+          if (slotAcquired) releaseSendSlot()
         }
 
         rt.notifyLive?.()
@@ -847,7 +886,6 @@ export function install(rt, host) {
         }
 
         const outcome = await waiterHandle.promise
-        record.awaitingSyncWaiter = false
         if (outcome.settled && outcome.record) {
           return formatStatusEntry(outcome.record)
         }
@@ -909,7 +947,6 @@ export function install(rt, host) {
         if (!rec || rec.botId !== bot.id) return `No Grok Bot request found with id "${reqId}".`
         if (rec.status !== 'pending') return `Request ${reqId} is already ${rec.status}.`
         rec.status = 'canceled'
-        rec.awaitingSyncWaiter = false
         rec.completedAt = Date.now()
         rec.updatedAt = rec.completedAt
         delete rec.replyTokenHash
@@ -1138,11 +1175,13 @@ export function install(rt, host) {
         const targetId = body.removeTargetId.trim()
         const current = targetsOf()
         const next = current.filter(item => item.id !== targetId)
-        deletedTargetSecret = targetSecretName(targetId)
-        patch.targets = next
-        if (next.length === 0) {
-          patch.enabled = false
-          callbackChanged = true
+        if (next.length < current.length) {
+          deletedTargetSecret = targetSecretName(targetId)
+          patch.targets = next
+          if (next.length === 0) {
+            patch.enabled = false
+            callbackChanged = true
+          }
         }
       }
 
@@ -1199,6 +1238,9 @@ export function install(rt, host) {
       }
 
       await callbackServer.stop()
+      if (activeRuns.size > 0) {
+        await Promise.allSettled(activeRuns)
+      }
 
       for (const target of currentTargets) {
         await host.secrets?.deleteSecret?.(targetSecretName(target.id))

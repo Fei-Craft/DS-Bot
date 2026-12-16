@@ -987,6 +987,9 @@ test('Grok Bot tile opens webhook target setup and supports bidirectional callba
     const renderedText = flatten(concrete).join(' ')
     assert.ok(renderedText.includes('Secret rotated, but clipboard copy failed'))
     assert.ok(!renderedText.includes('Rotated and copied'))
+    click('Copy')
+    await flush()
+    assert.ok(flatten(concrete).join(' ').includes('Could not copy to clipboard'))
   } finally {
     clipboard.writeText = origWrite
   }

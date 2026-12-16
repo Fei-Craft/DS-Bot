@@ -32,10 +32,15 @@ function readBoundedBody(req, maxBytes) {
     const chunks = []
     let total = 0
     let done = false
-    const timer = setTimeout(() => {
+    const finish = (err, value) => {
       if (done) return
       done = true
-      reject(Object.assign(new Error('Request body timed out'), { status: 408 }))
+      clearTimeout(timer)
+      if (err) reject(err)
+      else resolve(value)
+    }
+    const timer = setTimeout(() => {
+      finish(Object.assign(new Error('Request body timed out'), { status: 408 }))
       req.destroy()
     }, REQUEST_TIMEOUT_MS)
     timer.unref?.()
@@ -44,26 +49,18 @@ function readBoundedBody(req, maxBytes) {
       if (done) return
       total += chunk.length
       if (total > maxBytes) {
-        done = true
-        clearTimeout(timer)
-        reject(Object.assign(new Error('Callback payload too large'), { status: 413 }))
-        req.destroy()
+        finish(Object.assign(new Error('Callback payload too large'), { status: 413 }))
+        req.pause()
         return
       }
       chunks.push(chunk)
     })
-    req.on('end', () => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      resolve(Buffer.concat(chunks))
+    req.on('end', () => finish(null, Buffer.concat(chunks)))
+    req.on('aborted', () => finish(Object.assign(new Error('Request aborted'), { status: 400 })))
+    req.on('close', () => {
+      if (!req.complete) finish(Object.assign(new Error('Connection closed'), { status: 400 }))
     })
-    req.on('error', (error) => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      reject(Object.assign(error, { status: 400 }))
-    })
+    req.on('error', (error) => finish(Object.assign(error, { status: 400 })))
   })
 }
 
@@ -347,9 +344,19 @@ export function createCallbackServer({
           candidate.listen(port, host)
         })
         if (disposed) {
+          for (const sock of sockets) {
+            try { sock.destroy() } catch { /* ignore */ }
+          }
+          sockets.clear()
           await new Promise(resolve => candidate.close(() => resolve()))
           return
         }
+        // Keep a persistent post-listen error handler so runtime socket errors
+        // (e.g. EMFILE or interface drop) never become uncaught exceptions.
+        candidate.on('error', (err) => {
+          lastError = err?.message || 'Callback listener error'
+          warn('ds-bot: grok-bot callback listener error: %s', lastError)
+        })
         const addr = candidate.address()
         server = candidate
         boundHost = host

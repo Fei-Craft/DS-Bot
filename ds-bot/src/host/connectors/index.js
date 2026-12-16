@@ -1351,8 +1351,11 @@ export function install(rt) {
       if (entry.id === 'grok-bot') {
         const refInput = typeof body.secretRef === 'string' ? body.secretRef.trim() : ''
         if (refInput !== '') throw new Error(HTTP_SECRET_REF_ERROR)
+        rejectSecretRefText(body.name)
+        rejectSecretRefText(body.description)
         rejectSecretRefText(body.secret)
         rejectSecretRefText(body.webhookUrl)
+        rejectSecretRefText(body.callback?.publicBaseUrl)
         const extra = await grokBotApi.connect(body)
         return extra ? { ...connectorsView(), ...extra } : connectorsView()
       }

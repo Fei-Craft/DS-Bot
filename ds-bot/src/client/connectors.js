@@ -443,6 +443,7 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
   const [listenPort, setListenPort] = useState(String(cb.listenPort ?? 17842))
   const [testNote, setTestNote] = useState(null)
   const [secretFeedback, setSecretFeedback] = useState(null)
+  const [urlCopyFailed, setUrlCopyFailed] = useState(false)
 
   useEffect(() => {
     if (targets.length === 0) setAdding(true)
@@ -511,7 +512,11 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
       actions.connectorConnect(connector.id, { action: rotate ? 'rotate-callback-secret' : 'reveal-callback-secret' }),
       (res) => {
         if (typeof res?.callbackSecret === 'string' && res.callbackSecret !== '') {
-          void copyCode(res.callbackSecret).then((copied) => {
+          // Never store plaintext signing secrets in the shared `codeCopies` Map.
+          const write = navigator.clipboard?.writeText
+            ? navigator.clipboard.writeText(res.callbackSecret).then(() => true, () => false)
+            : Promise.resolve(false)
+          void write.then((copied) => {
             if (copied) {
               setSecretFeedback({ ok: true, text: rotate ? t('Rotated and copied') : t('Copied to clipboard') })
             } else {
@@ -594,9 +599,18 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
         callbackUrl ? h('div', { key: 'uri', className: 'bt-x-uri-row' },
           h('span', { className: 'bt-x-uri-label' }, t('Callback URL')),
           h('code', { className: 'bt-connector-uri bt-x-uri' }, callbackUrl),
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void copyCode(callbackUrl) }, t('Copy')),
-          h('span', { className: 'bt-connector-copied', role: 'status' },
-            urlCopies > 0 ? h('span', { key: urlCopies, className: 'bt-connector-copied-text' }, h(CheckIcon), t('Copied')) : null)) : null,
+          h('button', {
+            type: 'button',
+            className: 'bt-soft bt-soft-sm',
+            onClick: () => {
+              setUrlCopyFailed(false)
+              void copyCode(callbackUrl).then((copied) => { if (!copied) setUrlCopyFailed(true) })
+            },
+          }, t('Copy')),
+          h('span', { className: 'bt-connector-copied', role: urlCopyFailed ? 'alert' : 'status' },
+            urlCopyFailed
+              ? h('span', { className: 'bt-grokbot-copy-err' }, t('Could not copy to clipboard'))
+              : (urlCopies > 0 ? h('span', { key: urlCopies, className: 'bt-connector-copied-text' }, h(CheckIcon), t('Copied')) : null))) : null,
         h('div', { key: 'net', className: 'bt-grokbot-net' },
           h('input', {
             className: 'bt-input',
@@ -630,7 +644,16 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
           h('span', { className: 'bt-x-links' },
             h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t('Copy callback secret')),
             h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t('Rotate secret')),
-            routinePrompt ? h('button', { type: 'button', className: 'bt-connector-link', onClick: () => void copyCode(routinePrompt) }, t('Copy routine prompt')) : null),
+            routinePrompt ? h('button', {
+              type: 'button',
+              className: 'bt-connector-link',
+              onClick: () => {
+                setSecretFeedback(null)
+                void copyCode(routinePrompt).then((copied) => {
+                  if (!copied) setSecretFeedback({ ok: false, text: t('Could not copy to clipboard') })
+                })
+              },
+            }, t('Copy routine prompt')) : null),
           h('span', { className: 'bt-connector-copied', role: secretFeedback?.ok === false ? 'alert' : 'status' },
             secretFeedback
               ? (secretFeedback.ok

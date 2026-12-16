@@ -59,10 +59,12 @@ export function validatePublicBaseUrl(raw) {
 export function validateListenHost(raw) {
   const text = String(raw ?? '').trim()
   if (text === '') return DEFAULT_CALLBACK_HOST
-  if (/[\s/\\:?#@]/.test(text) || text.length > 128) {
+  // Allow IPv4, hostnames, and IPv6 literals (with or without brackets).
+  const stripped = text.startsWith('[') && text.endsWith(']') ? text.slice(1, -1) : text
+  if (stripped === '' || /[\s/\\?#@]/.test(stripped) || stripped.length > 128) {
     throw new Error('Invalid callback listen host')
   }
-  return text
+  return stripped
 }
 
 export function validateListenPort(raw) {
@@ -260,35 +262,63 @@ export function buildGrokRoutinePrompt({ callbackUrl, requireSignature = false }
 const MAX_OUTBOUND_RESPONSE_BYTES = 4096
 
 async function readBoundedResponseText(response, maxBytes = MAX_OUTBOUND_RESPONSE_BYTES) {
-  if (!response?.body || typeof response.body.getReader !== 'function') {
+  if (response?.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const chunks = []
+    let total = 0
+    let reachedEof = false
     try {
-      return String((await response?.text?.()) ?? '').slice(0, maxBytes).trim()
-    } catch {
-      return ''
-    }
-  }
-  const reader = response.body.getReader()
-  const chunks = []
-  let total = 0
-  try {
-    while (total < maxBytes) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value || value.byteLength === 0) continue
-      const remaining = maxBytes - total
-      if (value.byteLength > remaining) {
-        chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining))
-        total += remaining
-        await reader.cancel().catch(() => {})
-        break
+      while (total < maxBytes) {
+        const { done, value } = await reader.read()
+        if (done) {
+          reachedEof = true
+          break
+        }
+        if (!value || value.byteLength === 0) continue
+        const remaining = maxBytes - total
+        if (value.byteLength > remaining) {
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining))
+          total += remaining
+          break
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+        total += value.byteLength
       }
-      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
-      total += value.byteLength
+    } catch {
+      reachedEof = false
+    } finally {
+      if (!reachedEof) await reader.cancel().catch(() => {})
     }
-  } catch {
-    await reader.cancel().catch(() => {})
+    return Buffer.concat(chunks).toString('utf8').trim()
   }
-  return Buffer.concat(chunks).toString('utf8').trim()
+  if (response?.body && typeof response.body[Symbol.asyncIterator] === 'function') {
+    const chunks = []
+    let total = 0
+    try {
+      for await (const chunk of response.body) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        const remaining = maxBytes - total
+        if (buf.length > remaining) {
+          chunks.push(buf.subarray(0, remaining))
+          total += remaining
+          response.body.destroy?.()
+          break
+        }
+        chunks.push(buf)
+        total += buf.length
+        if (total >= maxBytes) {
+          response.body.destroy?.()
+          break
+        }
+      }
+    } catch { /* ignore */ }
+    return Buffer.concat(chunks).toString('utf8').trim()
+  }
+  try {
+    return String((await response?.text?.()) ?? '').slice(0, maxBytes).trim()
+  } catch {
+    return ''
+  }
 }
 
 export async function sendGrokWebhook({
