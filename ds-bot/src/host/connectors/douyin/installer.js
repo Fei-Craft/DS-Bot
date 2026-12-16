@@ -541,17 +541,38 @@ export function parseDoubaoQrLine(rawText) {
   return found
 }
 
-function isWithinDir(filePath, dirPath) {
+function matchAllowedRoot(filePath, allowedDirs) {
   let realFile
-  let realDir
   try {
     realFile = realpathSync(filePath)
-    realDir = realpathSync(dirPath)
   } catch {
-    return false
+    return null
   }
-  const rel = relative(realDir, realFile)
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+  for (const dir of allowedDirs) {
+    let realRoot
+    try {
+      realRoot = realpathSync(dir)
+    } catch {
+      continue
+    }
+    const rel = relative(realRoot, realFile)
+    if (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)) {
+      return { realRoot, rel, canonicalPath: join(realRoot, rel) }
+    }
+  }
+  return null
+}
+
+async function assertNoSymlinkComponents(realRoot, rel) {
+  const parts = rel.split(/[/\\]/).filter(Boolean)
+  let current = realRoot
+  for (const part of parts) {
+    current = join(current, part)
+    const info = await lstat(current)
+    if (info.isSymbolicLink()) {
+      throw new Error('Doubao CLI QR image path contains a symlink component.')
+    }
+  }
 }
 
 function defaultAllowedQrDirs(platform = process.platform) {
@@ -580,18 +601,25 @@ export async function readQrImageAsDataUrl(filePath, {
   if (!leafInfo.isFile() || leafInfo.isSymbolicLink()) {
     throw new Error('Doubao CLI QR image path is not a regular file.')
   }
-  if (!allowedDirs.some(dir => isWithinDir(resolved, dir))) {
+  const matched = matchAllowedRoot(resolved, allowedDirs)
+  if (!matched) {
     throw new Error('Doubao CLI QR image must reside inside the system temporary directory.')
   }
+  // Verify every component below the resolved allowed root is free of symlinks
+  // before opening, then re-verify after open against the handle's (dev, ino).
+  await assertNoSymlinkComponents(matched.realRoot, matched.rel)
 
-  // Open once with O_NOFOLLOW (when available) and read bounded bytes directly
-  // from the validated file handle to avoid TOCTOU link/size races.
   const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
-  const fh = await open(resolved, openFlags)
+  const fh = await open(matched.canonicalPath, openFlags)
   try {
     const st = await fh.stat()
     if (!st.isFile() || st.size === 0 || st.size > maxBytes) {
       throw new Error('Doubao CLI QR image size is out of bounds.')
+    }
+    await assertNoSymlinkComponents(matched.realRoot, matched.rel)
+    const postInfo = await lstat(matched.canonicalPath)
+    if (!postInfo.isFile() || postInfo.isSymbolicLink() || postInfo.dev !== st.dev || postInfo.ino !== st.ino) {
+      throw new Error('Doubao CLI QR image changed while being opened.')
     }
     const buf = Buffer.allocUnsafe(st.size)
     let offset = 0

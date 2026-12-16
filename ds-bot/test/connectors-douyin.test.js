@@ -799,6 +799,42 @@ test('douyin connector: deduplicates concurrent connect, honors cancel during pr
     resolveProbe()
     await goodConnect
     assert.equal(env.toolOf('douyin_search') !== undefined, true)
+
+    // Concurrent connector-set: if first save fails after second succeeds, second's offFor must stay intact.
+    const realSave = env.rt.save
+    let saveCall = 0
+    let releaseFirstSave
+    env.rt.save = async (opts) => {
+      saveCall += 1
+      if (saveCall === 1) {
+        await new Promise(resolve => { releaseFirstSave = resolve })
+        throw new Error('first save failed')
+      }
+      return realSave(opts)
+    }
+    const setFirst = env.call('connector-set', { id: 'douyin', command: '/custom/doubao' })
+    await waitFor(() => typeof releaseFirstSave === 'function')
+    const setSecond = env.call('connector-set', { id: 'douyin', offFor: ['b2'] })
+    await setSecond
+    releaseFirstSave()
+    await assert.rejects(() => setFirst, /first save failed/)
+    assert.deepEqual(env.rt.state.connectors.douyin.offFor, ['b2'])
+    env.rt.save = realSave
+
+    // If write lease is lost during disconnect({ logout: true }), logout must NOT run.
+    let logoutCalledOnLeaseLoss = false
+    const leaseLossEnv = setup({
+      logout: async () => { logoutCalledOnLeaseLoss = true; return { ok: true, code: 0 } },
+    })
+    try {
+      await leaseLossEnv.call('connector-connect', { id: 'douyin' })
+      leaseLossEnv.rt.save = async () => { throw Object.assign(new Error('ds-bot lost the state lock'), { code: 'ELOCKLOST' }) }
+      await assert.rejects(() => leaseLossEnv.call('connector-disconnect', { id: 'douyin', logout: true }), /lost the state lock/)
+      assert.equal(logoutCalledOnLeaseLoss, false, 'logout must not run when durable disable save failed')
+    } finally {
+      await leaseLossEnv.close()
+    }
+
     failLogout = true
     await assert.rejects(() => env.call('connector-disconnect', { id: 'douyin', logout: true }), /sign-out failed/)
     assert.equal((await env.call('state')).value.connectors.connectors.find(c => c.id === 'douyin').state, 'off')

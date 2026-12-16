@@ -280,29 +280,74 @@ export function install(rt, host) {
 
   const isReady = () => currentState().state === 'ready'
 
-  const assertWritable = () => {
+  const captureWriteLease = (context) => {
+    const lease = rt.teamWriteLease?.()
+    assertWriteLease(lease, context)
+    return lease
+  }
+
+  const assertWriteLease = (lease, context) => {
+    if (typeof rt.assertTeamWriteLease === 'function') {
+      rt.assertTeamWriteLease(lease, context)
+      return
+    }
     const ro = rt.readOnly?.()
     if (ro !== undefined) throw new Error(ro)
   }
 
-  async function savePatch(patch) {
-    assertWritable()
-    const prevConnectors = state.connectors
-    const next = { ...state.connectors?.douyin, ...patch }
-    for (const [k, v] of Object.entries(next)) {
-      if (v === undefined) delete next[k]
+  async function commitDouyinState(computeNext, { lease, context = 'douyin' } = {}) {
+    const activeLease = lease ?? captureWriteLease(context)
+    assertWriteLease(activeLease, context)
+    let committed = false
+    const apply = () => {
+      const nextValue = computeNext(state.connectors?.douyin)
+      if (nextValue === undefined) {
+        if (state.connectors && Object.hasOwn(state.connectors, 'douyin')) {
+          const copy = { ...state.connectors }
+          delete copy.douyin
+          state.connectors = copy
+        }
+      } else {
+        state.connectors = { ...state.connectors, douyin: nextValue }
+      }
     }
-    state.connectors = { ...state.connectors, douyin: next }
-    try {
-      await rt.save()
-    } catch (error) {
-      // Roll back in-memory state if durable save fails (e.g. write-lease loss)
-      // so the row never claims ready with unmounted tools.
-      state.connectors = prevConnectors
-      syncTools()
-      rt.notifyLive?.()
-      throw error
+    const stage = () => {
+      const hadConnectors = state.connectors !== undefined
+      const hadDouyin = Boolean(state.connectors && Object.hasOwn(state.connectors, 'douyin'))
+      const prevDouyin = hadDouyin ? state.connectors.douyin : undefined
+      apply()
+      return () => {
+        if (!hadConnectors) {
+          state.connectors = undefined
+        } else if (!hadDouyin) {
+          const copy = { ...state.connectors }
+          delete copy.douyin
+          state.connectors = copy
+        } else {
+          state.connectors = { ...state.connectors, douyin: prevDouyin }
+        }
+      }
     }
+    await rt.save({
+      required: true,
+      ...(activeLease !== undefined ? { lease: activeLease } : {}),
+      stage,
+      commit: () => {
+        apply()
+        committed = true
+      },
+    })
+    if (!committed) apply()
+  }
+
+  async function savePatch(patch, { lease, context = 'douyin' } = {}) {
+    await commitDouyinState((current) => {
+      const next = { ...current, ...patch }
+      for (const [k, v] of Object.entries(next)) {
+        if (v === undefined) delete next[k]
+      }
+      return next
+    }, { lease, context })
   }
 
   function validateSettings(body = {}) {
@@ -523,7 +568,7 @@ export function install(rt, host) {
     }
   }
 
-  async function finishConnected({ probe, settings, nextCommand, myLifecycle, clearSetupId = null }) {
+  async function finishConnected({ probe, settings, nextCommand, myLifecycle, clearSetupId = null, lease }) {
     if (disposed || myLifecycle !== lifecycleEpoch) return
     if (clearSetupId !== null && activeSetup?.id !== clearSetupId) return
     const prevProbe = lastProbe
@@ -536,7 +581,7 @@ export function install(rt, host) {
         account: probe.account || 'Doubao CLI',
         enabled: true,
         connectedAt: Date.now(),
-      })
+      }, { lease, context: 'douyin-connect' })
     } catch (error) {
       lastProbe = prevProbe
       if (clearSetupId !== null && activeSetup?.id === clearSetupId) {
@@ -557,7 +602,7 @@ export function install(rt, host) {
     }
   }
 
-  async function beginQrLogin({ executable, version, settings, nextCommand, setupId, controller, myLifecycle }) {
+  async function beginQrLogin({ executable, version, settings, nextCommand, setupId, controller, myLifecycle, lease }) {
     const combined = AbortSignal.any([disposeController.signal, controller.signal])
     activeSetup = {
       id: setupId,
@@ -602,7 +647,7 @@ export function install(rt, host) {
       const fresh = await track(probeFn({ command: nextCommand, managedDir, signal: combined }))
       if (disposed || combined.aborted || myLifecycle !== lifecycleEpoch || activeSetup?.id !== setupId) return
       if (fresh.installed && fresh.signedIn) {
-        await finishConnected({ probe: fresh, settings, nextCommand, myLifecycle, clearSetupId: setupId })
+        await finishConnected({ probe: fresh, settings, nextCommand, myLifecycle, clearSetupId: setupId, lease })
       } else {
         activeSetup = null
         lastProbe = { ...fresh, command: nextCommand, checkedAt: Date.now() }
@@ -658,7 +703,7 @@ export function install(rt, host) {
       }
       if (disposed || myLifecycle !== lifecycleEpoch || activeSetup?.id !== setupId) return
       if (postProbe.installed && postProbe.signedIn) {
-        await finishConnected({ probe: postProbe, settings, nextCommand, myLifecycle, clearSetupId: setupId })
+        await finishConnected({ probe: postProbe, settings, nextCommand, myLifecycle, clearSetupId: setupId, lease })
       } else {
         activeSetup = null
         lastProbe = { ...postProbe, command: nextCommand, checkedAt: Date.now() }
@@ -676,7 +721,7 @@ export function install(rt, host) {
   }
 
   async function connect(body = {}) {
-    assertWritable()
+    const lease = captureWriteLease('douyin-connect')
     const settings = validateSettings(body)
     const wantsManagedInstall = body.install === true
     if (wantsManagedInstall) settings.command = undefined
@@ -725,7 +770,7 @@ export function install(rt, host) {
     const shouldWriteProbeOnFailure = !wasEnabled || nextCommand === prevCommand
 
     if (probe.installed && probe.signedIn) {
-      await finishConnected({ probe, settings, nextCommand, myLifecycle, clearSetupId: setupId })
+      await finishConnected({ probe, settings, nextCommand, myLifecycle, clearSetupId: setupId, lease })
       return
     }
 
@@ -742,6 +787,7 @@ export function install(rt, host) {
         setupId,
         controller,
         myLifecycle,
+        lease,
       })
       return
     }
@@ -758,7 +804,7 @@ export function install(rt, host) {
 
     if (wantsManagedInstall && prevCommand !== undefined) {
       try {
-        await savePatch({ command: undefined })
+        await savePatch({ command: undefined }, { lease, context: 'douyin-connect' })
       } catch (error) {
         if (activeSetup?.id === setupId) activeSetup = null
         rt.notifyLive?.()
@@ -789,7 +835,7 @@ export function install(rt, host) {
       try {
         const installed = await installFn({
           installDir: managedDir,
-          assertWritable,
+          assertWritable: () => assertWriteLease(lease, 'douyin-cli-install'),
           signal: combined,
           onProgress: (info) => {
             if (disposed || myLifecycle !== lifecycleEpoch || activeSetup?.id !== setupId) return
@@ -822,7 +868,7 @@ export function install(rt, host) {
           return
         }
         if (postProbe.signedIn) {
-          await finishConnected({ probe: postProbe, settings, nextCommand: undefined, myLifecycle, clearSetupId: setupId })
+          await finishConnected({ probe: postProbe, settings, nextCommand: undefined, myLifecycle, clearSetupId: setupId, lease })
           return
         }
         await beginQrLogin({
@@ -833,6 +879,7 @@ export function install(rt, host) {
           setupId,
           controller,
           myLifecycle,
+          lease,
         })
       } catch (error) {
         if (activeSetup?.id === setupId) activeSetup = null
@@ -851,9 +898,8 @@ export function install(rt, host) {
   }
 
   async function disconnect(body = {}) {
-    assertWritable()
+    const lease = captureWriteLease('douyin-disconnect')
     const priorExecutable = lastProbe?.executable ?? null
-    const priorOffFor = Array.isArray(saved()?.offFor) ? [...saved().offFor] : []
     lifecycleEpoch += 1
     probeEpoch += 1
     abortSetup()
@@ -863,33 +909,22 @@ export function install(rt, host) {
     lastProbe = null
     probeInFlight = null
 
-    // Persist disabled state and unmount tools FIRST so concurrent work cannot
-    // observe a stale enabled state while optional CLI logout runs.
+    // Durably persist disabled state under the exact write lease FIRST; if the
+    // host lost its lock, commitDouyinState rejects and CLI logout never runs.
     if (state.connectors?.douyin !== undefined) {
-      const prevConnectors = state.connectors
-      const kept = {}
-      if (commandOf() !== undefined) kept.command = commandOf()
-      if (priorOffFor.length > 0) kept.offFor = priorOffFor
-      if (Object.keys(kept).length > 0) {
-        state.connectors = { ...state.connectors, douyin: { ...kept, enabled: false } }
-      } else {
-        const nextConnectors = { ...state.connectors }
-        delete nextConnectors.douyin
-        state.connectors = nextConnectors
-      }
-      try {
-        await rt.save()
-      } catch (error) {
-        state.connectors = prevConnectors
-        syncTools()
-        rt.notifyLive?.()
-        throw error
-      }
+      await commitDouyinState((current) => {
+        if (current === undefined) return undefined
+        const kept = {}
+        if (typeof current.command === 'string' && current.command.trim() !== '') kept.command = current.command.trim()
+        if (Array.isArray(current.offFor) && current.offFor.length > 0) kept.offFor = [...current.offFor]
+        return Object.keys(kept).length > 0 ? { ...kept, enabled: false } : undefined
+      }, { lease, context: 'douyin-disconnect' })
     }
     syncTools()
     rt.notifyLive?.()
 
     if (body?.logout === true && priorExecutable) {
+      assertWriteLease(lease, 'douyin-logout')
       const res = await track(logoutFn({ executable: priorExecutable, signal: disposeController.signal }))
       if (res && res.ok === false) {
         const detail = String(res.stderr ?? res.error ?? '').trim() || `exit code ${res.code ?? 'unknown'}`
@@ -908,9 +943,10 @@ export function install(rt, host) {
   }
 
   async function set(body = {}) {
-    if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
+    const lease = captureWriteLease('douyin-set')
     const patch = validateSettings(body)
     const commandChanged = Object.hasOwn(patch, 'command') && patch.command !== commandOf()
+    await savePatch(patch, { lease, context: 'douyin-set' })
     if (commandChanged) {
       lifecycleEpoch += 1
       probeEpoch += 1
@@ -920,7 +956,6 @@ export function install(rt, host) {
       probeInFlight = null
       syncTools()
     }
-    await savePatch(patch)
     if (commandChanged && isEnabled() && !disposed) {
       await refreshProbe({ force: true })
       if (!disposed && isReady() && rt.readOnly?.() === undefined) {
