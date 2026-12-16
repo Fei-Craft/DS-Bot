@@ -25,7 +25,7 @@ import { roomTitle, workPhrase } from '../ui/phrases.ts'
 import { ActionRow } from './chat/action-row.tsx'
 import { ACTIVITY_FADE_MS, resolveActivityTransition, type ActivitySnapshot, type ActivityTarget } from './chat/activity.ts'
 import { PendingTailCard } from './chat/pending-cards.tsx'
-import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, type ChatRow } from './chat/tail-model.ts'
+import { buildChatRows, buildTailCards, computerHoldOf, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, type ChatRow } from './chat/tail-model.ts'
 import { feedStreamingStores, streamingStoreFor } from './chat/streaming-store.ts'
 import { createSensitiveWipeRegistry, SensitiveWipeProvider } from './chat/sensitive-wipe.ts'
 import { DraftProvider, keepDrafts, type Drafts } from './chat/draft-state.ts'
@@ -38,7 +38,6 @@ import { createOutboxHistory, keysOf, outboxWindow, reconcileOutbox, sendBaselin
 import { DocumentView } from './chat/document-view'
 import { Actions, Item, PhotoViewer, PhotoViewerCtx, type ChatItem, type ImageRef } from './chat/items.tsx'
 import { bumpMarkdownImageCache } from './chat/markdown.tsx'
-import { isComputerHandoff } from '../../../ds-bot/src/shared/mark-states.js'
 import { directChatBlock, ownWorkOf, workMarkState } from '../team/mark-state.ts'
 
 // Feed events refresh the chat as things happen; the poll only catches what a
@@ -788,10 +787,9 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   )
   const computerHolds = (team as { computerLive?: { holds?: Record<string, { id?: string; by?: string; fromBot?: boolean; callId?: string; reason?: string; note?: string }> } } | null)?.computerLive?.holds
   const rawComputerHold = bot !== undefined ? computerHolds?.[bot.id] : undefined
-  const computerHoldActive = isComputerHandoff(rawComputerHold)
   const computerHold = useMemo(
-    () => (computerHoldActive && bot !== undefined ? { hold: { reason: rawComputerHold?.reason, note: rawComputerHold?.note }, botId: bot.id } : undefined),
-    [computerHoldActive, bot?.id, rawComputerHold?.reason, rawComputerHold?.note],
+    () => computerHoldOf(rawComputerHold, bot?.id),
+    [bot?.id, rawComputerHold?.id, rawComputerHold?.by, rawComputerHold?.fromBot, rawComputerHold?.callId, rawComputerHold?.reason, rawComputerHold?.note],
   )
   const botBlocked = bot !== undefined && directChatBlock(bot) !== undefined ? bot.blocked : undefined
   const providerName = botBlocked !== undefined ? ((team?.models ?? []).find(model => model.ref.split('/')[0] === botBlocked.provider)?.providerName ?? botBlocked.provider ?? '') : ''

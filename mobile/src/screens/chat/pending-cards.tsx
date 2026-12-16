@@ -297,17 +297,17 @@ export function ComputerAskBody({ ask, call, p }: { ask: { id: string; botId: st
   )
 }
 
-export function ComputerHoldBody({ botId, hold, call, p }: { botId: string; hold: { reason?: string; note?: string }; call: Call; p: Palette }) {
+export function ComputerHoldBody({ botId, hold, call, p }: { botId: string; hold: { callId: string; reason?: string; note?: string }; call: Call; p: Palette }) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [error, setError] = useState('')
   const canAnswer = canCallEndpoint('computer-hold-answer', Platform.OS)
   const answer = (outcome: 'skip' | 'done') => {
-    if (busyRef.current) return
+    if (busyRef.current || typeof hold.callId !== 'string' || hold.callId === '') return
     busyRef.current = true
     setBusy(true)
     setError('')
-    call('computer-hold-answer', { botId, outcome })
+    call('computer-hold-answer', { botId, callId: hold.callId, outcome })
       .catch((failure: Error) => setError(failure?.message ?? String(failure)))
       .finally(() => { busyRef.current = false; setBusy(false) })
   }

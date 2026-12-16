@@ -1,4 +1,5 @@
 import type { Approval, Bot, ConnectorRequest, MailRequest, Question, SecretRequest, ShownView } from '../../connection.ts'
+import { isComputerHandoff } from '../../../../ds-bot/src/shared/mark-states.js'
 import type { LearningProposal } from './learning.ts'
 
 // The pending-tail data model, pure and testable: what cards hang under the newest
@@ -6,7 +7,24 @@ import type { LearningProposal } from './learning.ts'
 // are laid out. Chat.tsx maps these specs to components; nothing here knows React.
 
 export interface TailComputerAsk { id: string; botId: string; botName?: string; appName?: string; roomId?: string }
-export interface TailComputerHold { reason?: string; note?: string }
+export interface TailComputerHold { callId: string; reason?: string; note?: string }
+export interface RawComputerHold { id?: string; by?: string; fromBot?: boolean; callId?: string; reason?: string; note?: string }
+
+// The computer handoff card keeps the key it was drawn for (the call id, or the
+// hold id for a group session) so its answer cannot reach a newer card.
+export function computerHoldOf(raw: RawComputerHold | null | undefined, botId: string | undefined): { hold: TailComputerHold; botId: string } | undefined {
+  if (botId === undefined || raw == null || !isComputerHandoff(raw)) return undefined
+  const callId = typeof raw.callId === 'string' && raw.callId !== '' ? raw.callId : typeof raw.id === 'string' && raw.id !== '' ? raw.id : undefined
+  if (callId === undefined) return undefined
+  return {
+    hold: {
+      callId,
+      ...(raw.reason !== undefined ? { reason: raw.reason } : {}),
+      ...(raw.note !== undefined ? { note: raw.note } : {}),
+    },
+    botId,
+  }
+}
 export interface TailBrowserHandoff { callId: string; reason?: string; note?: string }
 export interface TailBtwCard { id: string; partId?: string; question?: string; answer?: string; failure?: string; status?: string }
 

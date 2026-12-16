@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildChatRows, buildTailCards, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, type TailCardSpec } from './tail-model.ts'
+import { buildChatRows, buildTailCards, computerHoldOf, emptyOf, focusSettled, resolveFocusTarget, tailScrollDecision, type TailCardSpec } from './tail-model.ts'
 
 const approvalCard: TailCardSpec = { kind: 'approval', id: 'approval:a1', focusKey: 'approval:a1', approval: { id: 'a1' } as never }
 const btwCard: TailCardSpec = { kind: 'btw', id: 'btw:x', focusKey: 'btw:x', card: { id: 'x' }, sessionId: 's1' }
@@ -61,6 +61,22 @@ test('group-chat questions and views are namespaced by session and never share k
   assert.ok(ids.includes('question:botB:part1:q1'))
   assert.ok(ids.includes('view:botA:part1:v1'))
   assert.ok(ids.includes('view:botB:part1:v1'))
+})
+
+test('computer handoff tail cards keep their card key and drop manual takeovers', () => {
+  const held = computerHoldOf({ callId: 'call-1', reason: 'login', note: 'sign in' }, 'w1')
+  assert.deepEqual(held, { hold: { callId: 'call-1', reason: 'login', note: 'sign in' }, botId: 'w1' })
+  // A group hold has no callId, so its hold id is the card key.
+  assert.equal(computerHoldOf({ id: 'hold-1', by: 'bot', reason: 'login' }, 'w1')?.hold.callId, 'hold-1')
+  assert.equal(computerHoldOf({ id: 'hold-1', callId: 'call-1', reason: 'login' }, 'w1')?.hold.callId, 'call-1')
+  // A plain manual takeover has no card to answer, and a hold without a key cannot be bound.
+  assert.equal(computerHoldOf({ id: 'hold-2', by: 'user', reason: 'takeover' }, 'w1'), undefined)
+  assert.equal(computerHoldOf({ by: 'bot', reason: 'login' }, 'w1'), undefined)
+  assert.equal(computerHoldOf({ callId: 'call-1', reason: 'login' }, undefined), undefined)
+  const cards = buildTailCards({ sessionId: 'w1', computerHold: held })
+  assert.equal(cards.length, 1)
+  assert.equal(cards[0].kind, 'computer-hold')
+  if (cards[0].kind === 'computer-hold') assert.equal(cards[0].hold.callId, 'call-1')
 })
 
 test('duplicate cards dedupe first-come-first and the tail order matches the design', () => {

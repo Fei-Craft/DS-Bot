@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useId, useState } from 'react'
-import { BotAvatar } from './mark.js'
+import { BotAvatar, isComputerHandoff } from './mark.js'
 import { useDockHold } from './card-hold.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
@@ -241,7 +241,8 @@ const handoffTitle = hold => t(HANDOFF_TITLES[hold.reason] ?? HANDOFF_TITLES.oth
 export function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
   const [closed, setClosed] = useState(false)
   const titleId = useId()
-  const keep = useDockHold(sessionId, 'handoff', hold.callId ?? hold.id, actions, inline)
+  const holdKey = hold.callId ?? hold.id
+  const keep = useDockHold(sessionId, 'handoff', holdKey, actions, inline)
   const taken = hold.by === 'user'
   const { busy, run } = useCardAction(
     (make, close) => {
@@ -256,11 +257,12 @@ export function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }
       },
     },
   )
-  const answer = outcome => { void run(() => actions.computerHoldAnswer(bot.id, { callId: hold.callId ?? hold.id, outcome }), true) }
+  const answer = outcome => { void run(() => actions.computerHoldAnswer(bot.id, { callId: holdKey, outcome }), true) }
   const takeOver = () => {
     void run(async () => {
-      await actions.computerTakeover(bot.id)
-      actions.showDetails?.(sessionId, 'computer')
+      const ok = await actions.computerHoldAnswer(bot.id, { callId: holdKey, outcome: 'takeover' })
+      if (ok === true) actions.showDetails?.(sessionId, 'computer')
+      return ok
     }, false)
   }
   return h(DeepView, {
@@ -298,7 +300,7 @@ export function ComputerHandoffTail({ ctx }) {
   const holdKey = hold?.callId ?? hold?.id
   const drawn = ctx.useDrawn(holdKey)
   const held = ctx.useHeld('handoff', holdKey)
-  if (!bot || holdKey === undefined || !actions.computerHoldAnswer || (drawn && !held)) return null
+  if (!bot || !isComputerHandoff(hold) || holdKey === undefined || !actions.computerHoldAnswer || (drawn && !held)) return null
   return h('div', { className: 'bt-q-inline' }, h(PendingComputerHandoff, { key: JSON.stringify([sessionId, holdKey]), sessionId, bot, hold, actions, inline: false }))
 }
 

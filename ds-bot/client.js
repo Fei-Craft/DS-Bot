@@ -52017,7 +52017,8 @@ var handoffTitle = (hold) => t(HANDOFF_TITLES[hold.reason] ?? HANDOFF_TITLES.oth
 function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
   const [closed, setClosed] = (0, import_react24.useState)(false);
   const titleId = (0, import_react24.useId)();
-  const keep = useDockHold(sessionId, "handoff", hold.callId ?? hold.id, actions, inline);
+  const holdKey = hold.callId ?? hold.id;
+  const keep = useDockHold(sessionId, "handoff", holdKey, actions, inline);
   const taken = hold.by === "user";
   const { busy, run: run2 } = useCardAction(
     (make, close) => {
@@ -52033,12 +52034,13 @@ function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
     }
   );
   const answer = (outcome) => {
-    void run2(() => actions.computerHoldAnswer(bot.id, { callId: hold.callId ?? hold.id, outcome }), true);
+    void run2(() => actions.computerHoldAnswer(bot.id, { callId: holdKey, outcome }), true);
   };
   const takeOver = () => {
     void run2(async () => {
-      await actions.computerTakeover(bot.id);
-      actions.showDetails?.(sessionId, "computer");
+      const ok = await actions.computerHoldAnswer(bot.id, { callId: holdKey, outcome: "takeover" });
+      if (ok === true) actions.showDetails?.(sessionId, "computer");
+      return ok;
     }, false);
   };
   return (0, import_react24.createElement)(DeepView, {
@@ -52077,7 +52079,7 @@ function ComputerHandoffTail({ ctx }) {
   const holdKey = hold?.callId ?? hold?.id;
   const drawn = ctx.useDrawn(holdKey);
   const held = ctx.useHeld("handoff", holdKey);
-  if (!bot || holdKey === void 0 || !actions.computerHoldAnswer || drawn && !held) return null;
+  if (!bot || !isComputerHandoff(hold) || holdKey === void 0 || !actions.computerHoldAnswer || drawn && !held) return null;
   return (0, import_react24.createElement)("div", { className: "bt-q-inline" }, (0, import_react24.createElement)(PendingComputerHandoff, { key: JSON.stringify([sessionId, holdKey]), sessionId, bot, hold, actions, inline: false }));
 }
 function SettledComputerHandoff({ handoff }) {
@@ -112130,7 +112132,7 @@ function probeBrowserHandoff(roster, holds, sessionId) {
 }
 function probeComputerHandoff(roster, computer, sessionId) {
   const bot = roster?.byId?.[sessionId];
-  return Boolean(bot && computer?.holds?.[bot.id]);
+  return Boolean(bot && isComputerHandoff(computer?.holds?.[bot.id]));
 }
 function probeAppAccess(roster, computer, sessionId) {
   const bot = roster?.byId?.[sessionId];

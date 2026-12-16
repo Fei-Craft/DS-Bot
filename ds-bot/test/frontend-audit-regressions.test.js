@@ -240,7 +240,7 @@ test('useEscape ignores IME composition Escape and respects active flag', async 
   }
 })
 
-test('PendingComputerHandoff keeps footer inside section and opens details computer tab', async () => {
+test('PendingComputerHandoff keeps footer inside section and binds takeover to the card before opening details', async () => {
   const code = await loadClientBundle("export { PendingComputerHandoff } from './src/client/computer.js'")
   const fake = makeFakeReact()
   const mod = { exports: {} }
@@ -249,31 +249,51 @@ test('PendingComputerHandoff keeps footer inside section and opens details compu
 
   const shown = []
   const taken = []
+  const answers = []
+  let answerResult = true
   const actions = {
     showDetails: (id, tab) => shown.push([id, tab]),
     computerTakeover: async id => { taken.push(id) },
-    computerHoldAnswer: async () => {},
+    computerHoldAnswer: async (id, payload) => { answers.push([id, payload]); return answerResult },
     reportError: () => {},
   }
-  fake.reset()
-  const raw = PendingComputerHandoff({
-    sessionId: 'bot-1',
-    bot: { id: 'bot-1', name: 'Helper', avatar: { shape: 'blob', color: 'blue' } },
-    hold: { id: 'h-1', callId: 'c-1', reason: 'Sign in', by: 'bot' },
-    actions,
-  })
-  let tree = raw
-  while (typeof tree?.type === 'function') tree = tree.type(tree.props)
-  const section = findAll(tree, n => n.type === 'section')[0]
-  assert.ok(section, 'section.bt-q.bt-handoff should render')
-  const foots = findAll(section, n => n.props?.className === 'bt-q-foot')
-  assert.equal(foots.length, 1, 'footer must be nested inside section.bt-q.bt-handoff')
+  const renderTree = (hold) => {
+    fake.clear()
+    const raw = PendingComputerHandoff({
+      sessionId: 'bot-1',
+      bot: { id: 'bot-1', name: 'Helper', avatar: { shape: 'blob', color: 'blue' } },
+      hold,
+      actions,
+    })
+    let tree = raw
+    while (typeof tree?.type === 'function') tree = tree.type(tree.props)
+    const section = findAll(tree, n => n.type === 'section')[0]
+    assert.ok(section, 'section.bt-q.bt-handoff should render')
+    const foots = findAll(section, n => n.props?.className === 'bt-q-foot')
+    assert.equal(foots.length, 1, 'footer must be nested inside section.bt-q.bt-handoff')
+    return section
+  }
+
+  const section = renderTree({ id: 'h-1', callId: 'c-1', reason: 'Sign in', by: 'bot' })
   const takeOverBtn = findAll(section, n => n.type === 'button' && textOf(n).includes('Take over'))[0]
   assert.ok(takeOverBtn, 'Take over button should render')
   takeOverBtn.props.onClick()
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(taken, ['bot-1'])
+  assert.deepEqual(answers, [['bot-1', { callId: 'c-1', outcome: 'takeover' }]], 'Take over must use the bound card answer endpoint')
+  assert.deepEqual(taken, [], 'Take over must not call the unbound computerTakeover action')
   assert.deepEqual(shown, [['bot-1', 'computer']])
+
+  // A stale card whose takeover is refused must neither open details nor use the old card key.
+  answers.length = 0
+  shown.length = 0
+  answerResult = false
+  const staleSection = renderTree({ id: 'h-2', reason: 'Sign in', by: 'bot' })
+  const staleBtn = findAll(staleSection, n => n.type === 'button' && textOf(n).includes('Take over'))[0]
+  assert.ok(staleBtn, 'Take over button should render for a hold without a callId (group hold id fallback)')
+  staleBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(answers, [['bot-1', { callId: 'h-2', outcome: 'takeover' }]])
+  assert.deepEqual(shown, [], 'a refused takeover must not open the computer details')
 })
 
 test('GroupReplies renders reply.kind === "goal" events instead of dropping them', async () => {

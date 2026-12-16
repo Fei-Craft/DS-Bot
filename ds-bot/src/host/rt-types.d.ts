@@ -371,6 +371,8 @@ export interface HostRuntime {
   /** @owner src/host/computer/index.js */
   computerLive: any
   /** @owner src/host/computer/index.js */
+  computerObserveState: any
+  /** @owner src/host/computer/index.js */
   computerStatus: any
   /** @owner src/host/computer/index.js */
   computerView: any

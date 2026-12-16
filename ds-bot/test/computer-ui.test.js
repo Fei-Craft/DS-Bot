@@ -7,7 +7,7 @@ import { build } from 'esbuild'
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { ComputerPage, BotComputerCard, ComputerView, PendingAppAccess, AppAccessTail, ComputerIslandPod, ComputerCallRow } from './src/client/computer.js'",
+      "export { ComputerPage, BotComputerCard, ComputerView, PendingAppAccess, AppAccessTail, ComputerIslandPod, ComputerCallRow, ComputerHandoffTail } from './src/client/computer.js'",
       "export { makeTailContext } from './src/client/request-registry.js'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -199,6 +199,55 @@ test('the computer view shows the state, steps and the action buttons', () => {
   })
   assert.ok(texts(tree).includes('Take over the computer') || texts(tree).includes('Hand back'))
   assert.ok(texts(tree).includes('Stop'))
+})
+
+test('ComputerHandoffTail draws a card only for a live handoff, not a plain manual takeover', () => {
+  const bot = { id: 'w1', name: 'Writer' }
+  const actions = { computerHoldAnswer: async () => true }
+  const renderTail = (hold) => {
+    const ctx = mod.makeTailContext({
+      sessionId: 'w1',
+      actions,
+      hooks: {
+        useRoster: pick => pick({ byId: { w1: bot } }),
+        useComputer: pick => pick({ holds: { w1: hold } }),
+        useCards: pick => pick({}),
+        useHeldCards: pick => pick({}),
+      },
+    })
+    return mod.ComputerHandoffTail({ ctx })
+  }
+  // After a takeover-bound job settles, the hold is a plain manual takeover with no card.
+  assert.equal(renderTail({ id: 'manual-1', by: 'user', surface: 'computer', reason: 'takeover', note: '' }), null)
+  assert.equal(renderTail(undefined), null)
+  assert.ok(renderTail({ id: 'h1', by: 'bot', fromBot: true, reason: 'login', callId: 'call-1', sessionId: 'w1' }))
+  assert.ok(renderTail({ id: 'h2', by: 'user', fromBot: true, reason: 'login', callId: 'call-2', sessionId: 'w1' }))
+})
+
+test('the computer view takeover stays independent of a handoff card key', () => {
+  const bot = { id: 'w1', name: 'Writer' }
+  const taken = []
+  const tree = render('ComputerView', {
+    bot,
+    actions: {
+      computerShot: async () => null,
+      computerStop: async () => {},
+      computerTakeover: (...args) => taken.push(args),
+      computerHandback: async () => {},
+    },
+    hooks: { useComputer: pick => pick({ bots: { w1: { state: 'waiting', steps: [] } }, holds: { w1: { callId: 'call-hold', by: 'bot', reason: 'login' } } }) },
+  })
+  const findBtn = (node) => {
+    if (Array.isArray(node)) { for (const item of node) { const hit = findBtn(item); if (hit) return hit } return undefined }
+    if (!node || typeof node !== 'object') return undefined
+    if (node.type === 'button' && texts(node).includes('Take over the computer')) return node
+    return findBtn(node.props?.children)
+  }
+  const btn = findBtn(tree)
+  assert.ok(btn, 'Take over button renders')
+  btn.props.onClick()
+  // The independent panel action carries only botId; it never depends on the current card key.
+  assert.deepEqual(taken, [['w1']])
 })
 
 test('ComputerIslandPod lists entries inside the island panel with localized Stop and Stop all', () => {
