@@ -58,6 +58,18 @@ const READER_TAKEOVER_WAIT_MS = 15_000
 const READER_RECONNECT_ATTEMPTS = 3
 // A promise that never settles, for the races that only some callers take part in.
 const NEVER = new Promise(() => {})
+// The slot a request gets when its wait for the queue ends without a reader — the session closed,
+// or the request was already cancelled. It must carry `exit`, which a drain always calls as it
+// leaves, or the request fails on teardown instead of finishing (#3924).
+const cancelledReaderSlot = () => ({
+  cancelled: true,
+  stopped: false,
+  release() {},
+  stop() {},
+  exit() {},
+  exited: Promise.resolve(),
+  stopSignal: new Promise(() => {}),
+})
 const MEMORY_CONTEXT_KINDS = new Set([OWN_MEMORY_SOURCE, GROUP_MEMORY_SOURCE, MEMORY_UPDATE_SOURCE, MEMORY_RECALL_SOURCE])
 const isDshOnlyContext = kind => kind === 'skill-catalog' || kind === 'runtime-context'
 const keepCliMessage = message => !isDshOnlyContext(message.source?.kind)
@@ -1370,7 +1382,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         for (const entry of live.readerQueue?.splice(0) ?? []) {
           if (entry.gone) continue
           entry.gone = true
-          entry.grant({ cancelled: true, stopped: false, release() {}, stop() {}, exited: Promise.resolve(), stopSignal: new Promise(() => {}) })
+          entry.grant(cancelledReaderSlot())
         }
       }
     })()
@@ -3791,7 +3803,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       for (const entry of live.readerQueue?.splice(0) ?? []) {
         if (entry.gone) continue
         entry.gone = true
-        entry.grant({ cancelled: true, stopped: false, release() {}, stop() {}, exited: Promise.resolve(), stopSignal: new Promise(() => {}) })
+        entry.grant(cancelledReaderSlot())
       }
       const engineSession = live.engineSession
       live.engineSession = undefined
@@ -4085,14 +4097,6 @@ export class LocalAgentAdapter extends LlmAdapter {
   // can leave two waiters waiting on each other.
   async acquireReader(live, { interrupt = false, signal } = {}) {
     const queue = live.readerQueue ?? (live.readerQueue = [])
-    const cancelledSlot = () => ({
-      cancelled: true,
-      stopped: false,
-      release() {},
-      stop() {},
-      exited: Promise.resolve(),
-      stopSignal: new Promise(() => {}),
-    })
     const makeSlot = (releaseGate) => {
       let released = false
       let exitResolve
@@ -4159,14 +4163,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     // A request already cancelled never takes the slot and never waits.
-    if (signal?.aborted) return cancelledSlot()
+    if (signal?.aborted) return cancelledReaderSlot()
     if (interrupt) {
       // One takeover at a time: the gate stays held until this request has entered sendInput/drain,
       // so a second preemptor cannot install itself inside that window (#3924).
       const releaseGate = await this.takeReaderGate(live, signal)
       if (signal?.aborted) {
         releaseGate()
-        return cancelledSlot()
+        return cancelledReaderSlot()
       }
       // A takeover that gave up after ending the holder leaves a turn with no reader and the queue
       // parked on a stopped slot: the holder will not dispatch it (its release is `takenOver`) and
@@ -4210,7 +4214,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (signal?.aborted) {
           abandonTakeover(previous)
-          return cancelledSlot()
+          return cancelledReaderSlot()
         }
         const slot = makeSlot(releaseGate)
         slot.preempted = true
@@ -4236,7 +4240,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         const at = queue.indexOf(entry)
         if (at !== -1) queue.splice(at, 1)
         // The request is gone: its caller gets a cancelled slot, so it can bail out.
-        resolve(cancelledSlot())
+        resolve(cancelledReaderSlot())
       }
       entry.grant = (slot) => {
         signal?.removeEventListener?.('abort', onAbort)
