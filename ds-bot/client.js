@@ -49,6 +49,18 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Set up Microsoft access": "设置 Microsoft 访问权限",
+      "Open Microsoft Entra admin center → App registrations → New registration.": "打开 Microsoft Entra 管理中心 → 应用注册 → 新注册。",
+      "Name the app DS Bot Mail and choose Personal Microsoft accounts.": "将应用命名为 DS Bot Mail，并选择个人 Microsoft 账户。",
+      "Under Redirect URI choose Mobile and desktop applications and enter http://localhost.": "在重定向 URI 下选择移动与桌面应用程序，并填写 http://localhost。",
+      "Copy the Application (client) ID from the app overview.": "从应用概述页复制应用程序（客户端）ID。",
+      "Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.": "将客户端 ID 粘贴到下方。它是应用的公开标识符，不是客户端密钥或邮箱密码。",
+      "Application (client) ID": "应用程序（客户端）ID",
+      "Save Client ID": "保存客户端 ID",
+      "Enter the Application (client) ID.": "请输入应用程序（客户端）ID。",
+      "Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.": "请输入有效的应用程序（客户端）ID，格式为包含字母、数字和连字符的 GUID。",
+      "Microsoft sign-in is ready. Press Sign in with Microsoft to continue.": "Microsoft 登录已就绪。按“使用 Microsoft 登录”继续。",
+      "Microsoft sign-in is not set up yet. Enter the Application (client) ID above.": "Microsoft 登录尚未设置。请在上方输入应用程序（客户端）ID。",
       "Install Grok CLI": "安装 Grok CLI",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
       "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -2396,6 +2408,7 @@ var init_zh = __esm({
       "Paste the code on {host} and authorize.": "在 {host} 粘贴这个码并授权。",
       "Add another": "再添加一个",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ、163、126、Gmail、iCloud 等 IMAP 邮箱",
+      "QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail": "QQ、163、126、Gmail、Outlook、iCloud 等 IMAP 邮箱",
       "Other MCP server": "其他 MCP 服务器",
       "An address, a command, or one from Claude Desktop, Cursor, or VS Code": "填地址或命令，或从 Claude Desktop、Cursor、VS Code 导入",
       "Kind of server": "服务器类型",
@@ -2462,6 +2475,7 @@ var init_zh = __esm({
       "IMAP host": "IMAP 服务器",
       "SMTP host": "SMTP 服务器",
       "Sign in with Google": "使用 Google 登录",
+      "Sign in with Microsoft": "使用 Microsoft 登录",
       "Verifying…": "正在验证…",
       "Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.": "Gmail 在 20 秒内没有响应。请检查你的网络或代理能否访问 Gmail，然后重试。",
       "Could not reach Gmail. Check your network, firewall, or proxy, then try again.": "无法连接 Gmail。请检查网络、防火墙或代理，然后重试。",
@@ -4191,6 +4205,18 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Set up Microsoft access": "Microsoft アクセスを設定",
+      "Open Microsoft Entra admin center → App registrations → New registration.": "Microsoft Entra 管理センターを開き、アプリの登録 → 新規登録 を選びます。",
+      "Name the app DS Bot Mail and choose Personal Microsoft accounts.": "アプリ名を DS Bot Mail にし、個人用 Microsoft アカウント を選びます。",
+      "Under Redirect URI choose Mobile and desktop applications and enter http://localhost.": "リダイレクト URI でモバイルとデスクトップのアプリケーション を選び、http://localhost と入力します。",
+      "Copy the Application (client) ID from the app overview.": "アプリの概要からアプリケーション (クライアント) ID をコピーします。",
+      "Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.": "そのクライアント ID を下に貼り付けます。アプリの公開識別子であり、クライアント シークレットやメールボックスのパスワードではありません。",
+      "Application (client) ID": "アプリケーション (クライアント) ID",
+      "Save Client ID": "クライアント ID を保存",
+      "Enter the Application (client) ID.": "アプリケーション (クライアント) ID を入力してください。",
+      "Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.": "有効なアプリケーション (クライアント) ID を入力してください。文字、数字、ハイフンからなる GUID の形式です。",
+      "Microsoft sign-in is ready. Press Sign in with Microsoft to continue.": "Microsoft サインインの準備ができました。[Microsoft でサインイン] を押して続行してください。",
+      "Microsoft sign-in is not set up yet. Enter the Application (client) ID above.": "Microsoft サインインはまだ設定されていません。上にアプリケーション (クライアント) ID を入力してください。",
       "Install Grok CLI": "Grok CLI をインストール",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
       "Downloading Grok CLI… {percent}%": "Grok CLI をダウンロード中… {percent}%",
@@ -6425,6 +6451,7 @@ var init_ja = __esm({
       "Paste the code on {host} and authorize.": "{host} でコードを貼り付けて認証してください。",
       "Add another": "さらに追加",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ、163、126、Gmail、iCloud などの IMAP メール",
+      "QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail": "QQ、163、126、Gmail、Outlook、iCloud などの IMAP メール",
       "Other MCP server": "その他の MCP サーバー",
       "An address, a command, or one from Claude Desktop, Cursor, or VS Code": "URL・コマンドを指定、または Claude Desktop、Cursor、VS Code からインポート",
       "Kind of server": "サーバーの種類",
@@ -6491,6 +6518,7 @@ var init_ja = __esm({
       "IMAP host": "IMAP サーバー",
       "SMTP host": "SMTP サーバー",
       "Sign in with Google": "Google でサインイン",
+      "Sign in with Microsoft": "Microsoft でサインイン",
       "Verifying…": "確認中…",
       "Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.": "Gmail から 20 秒以内に応答がありませんでした。ネットワークまたはプロキシから Gmail に接続できるか確認して、もう一度お試しください。",
       "Could not reach Gmail. Check your network, firewall, or proxy, then try again.": "Gmail に接続できませんでした。ネットワーク、ファイアウォール、またはプロキシを確認して、もう一度お試しください。",
@@ -8770,6 +8798,18 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Set up Microsoft access": "Microsoft 액세스 설정",
+      "Open Microsoft Entra admin center → App registrations → New registration.": "Microsoft Entra 관리 센터를 열고 앱 등록 → 새 등록을 선택합니다.",
+      "Name the app DS Bot Mail and choose Personal Microsoft accounts.": "앱 이름을 DS Bot Mail로 정하고 개인 Microsoft 계정을 선택합니다.",
+      "Under Redirect URI choose Mobile and desktop applications and enter http://localhost.": "리디렉션 URI에서 모바일 및 데스크톱 애플리케이션을 선택하고 http://localhost를 입력합니다.",
+      "Copy the Application (client) ID from the app overview.": "앱 개요에서 애플리케이션(클라이언트) ID를 복사합니다.",
+      "Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.": "그 클라이언트 ID를 아래에 붙여 넣습니다. 앱의 공개 식별자이며 클라이언트 비밀번호나 사서함 비밀번호가 아닙니다.",
+      "Application (client) ID": "애플리케이션(클라이언트) ID",
+      "Save Client ID": "클라이언트 ID 저장",
+      "Enter the Application (client) ID.": "애플리케이션(클라이언트) ID를 입력하세요.",
+      "Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.": "유효한 애플리케이션(클라이언트) ID를 입력하세요. 문자, 숫자, 하이픈으로 된 GUID 형식입니다.",
+      "Microsoft sign-in is ready. Press Sign in with Microsoft to continue.": "Microsoft 로그인이 준비되었습니다. Microsoft로 로그인을 눌러 계속하세요.",
+      "Microsoft sign-in is not set up yet. Enter the Application (client) ID above.": "Microsoft 로그인이 아직 설정되지 않았습니다. 위에 애플리케이션(클라이언트) ID를 입력하세요.",
       "Install Grok CLI": "Grok CLI 설치",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
       "Downloading Grok CLI… {percent}%": "Grok CLI 다운로드 중… {percent}%",
@@ -11046,6 +11086,7 @@ var init_ko = __esm({
       "Paste the code on {host} and authorize.": "{host}에 코드를 붙여넣고 권한을 승인하세요.",
       "Add another": "추가 연결",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, iCloud 및 기타 IMAP 메일",
+      "QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, Outlook, iCloud 및 기타 IMAP 메일",
       "Other MCP server": "기타 MCP 서버",
       "An address, a command, or one from Claude Desktop, Cursor, or VS Code": "주소나 명령어를 입력하거나 Claude Desktop, Cursor, VS Code에서 가져오기",
       "Kind of server": "서버 유형",
@@ -11112,6 +11153,7 @@ var init_ko = __esm({
       "IMAP host": "IMAP 서버",
       "SMTP host": "SMTP 서버",
       "Sign in with Google": "Google로 로그인",
+      "Sign in with Microsoft": "Microsoft로 로그인",
       "Verifying…": "확인 중…",
       "Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.": "Gmail이 20초 안에 응답하지 않았습니다. 네트워크나 프록시에서 Gmail에 연결할 수 있는지 확인한 뒤 다시 시도하세요.",
       "Could not reach Gmail. Check your network, firewall, or proxy, then try again.": "Gmail에 연결할 수 없습니다. 네트워크, 방화벽 또는 프록시를 확인한 뒤 다시 시도하세요.",
@@ -13394,6 +13436,18 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Set up Microsoft access": "Configurar acceso a Microsoft",
+      "Open Microsoft Entra admin center → App registrations → New registration.": "Abre el centro de administración de Microsoft Entra → Registros de aplicaciones → Nuevo registro.",
+      "Name the app DS Bot Mail and choose Personal Microsoft accounts.": "Llama a la aplicación DS Bot Mail y elige Cuentas personales de Microsoft.",
+      "Under Redirect URI choose Mobile and desktop applications and enter http://localhost.": "En URI de redirección elige Aplicaciones móviles y de escritorio e introduce http://localhost.",
+      "Copy the Application (client) ID from the app overview.": "Copia el Id. de aplicación (cliente) desde la descripción general de la aplicación.",
+      "Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.": "Pega ese Client ID abajo. Es el identificador público de la aplicación, no un secreto de cliente ni la contraseña de tu buzón.",
+      "Application (client) ID": "Id. de aplicación (cliente)",
+      "Save Client ID": "Guardar Client ID",
+      "Enter the Application (client) ID.": "Introduce el Id. de aplicación (cliente).",
+      "Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.": "Introduce un Id. de aplicación (cliente) válido. Tiene forma de GUID con letras, dígitos y guiones.",
+      "Microsoft sign-in is ready. Press Sign in with Microsoft to continue.": "El inicio de sesión con Microsoft está listo. Pulsa Iniciar sesión con Microsoft para continuar.",
+      "Microsoft sign-in is not set up yet. Enter the Application (client) ID above.": "El inicio de sesión con Microsoft aún no está configurado. Introduce el Id. de aplicación (cliente) arriba.",
       "Install Grok CLI": "Instalar Grok CLI",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Descargando Grok CLI… {percent}%",
@@ -15670,6 +15724,7 @@ var init_es = __esm({
       "Paste the code on {host} and authorize.": "Pega el código en {host} y autoriza.",
       "Add another": "Añadir otro",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, iCloud y otros correos IMAP",
+      "QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, Outlook, iCloud y otros correos IMAP",
       "Other MCP server": "Otro servidor MCP",
       "An address, a command, or one from Claude Desktop, Cursor, or VS Code": "Una dirección, un comando o uno de Claude Desktop, Cursor o VS Code",
       "Kind of server": "Tipo de servidor",
@@ -15736,6 +15791,7 @@ var init_es = __esm({
       "IMAP host": "Servidor IMAP",
       "SMTP host": "Servidor SMTP",
       "Sign in with Google": "Iniciar sesión con Google",
+      "Sign in with Microsoft": "Iniciar sesión con Microsoft",
       "Verifying…": "Verificando…",
       "Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.": "Gmail no respondió en 20 segundos. Comprueba que tu red o proxy puede llegar a Gmail y vuelve a intentarlo.",
       "Could not reach Gmail. Check your network, firewall, or proxy, then try again.": "No se pudo conectar con Gmail. Revisa tu red, cortafuegos o proxy y vuelve a intentarlo.",
@@ -18018,6 +18074,18 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Set up Microsoft access": "Configurer l’accès à Microsoft",
+      "Open Microsoft Entra admin center → App registrations → New registration.": "Ouvrez le centre d’administration Microsoft Entra → Inscriptions d’applications → Nouvelle inscription.",
+      "Name the app DS Bot Mail and choose Personal Microsoft accounts.": "Nommez l’application DS Bot Mail et choisissez Comptes Microsoft personnels.",
+      "Under Redirect URI choose Mobile and desktop applications and enter http://localhost.": "Sous URI de redirection, choisissez Applications mobiles et de bureau et saisissez http://localhost.",
+      "Copy the Application (client) ID from the app overview.": "Copiez l’ID d’application (client) depuis la vue d’ensemble de l’application.",
+      "Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.": "Collez cet ID client ci-dessous. C’est l’identifiant public de l’application, pas un secret client ni le mot de passe de votre boîte aux lettres.",
+      "Application (client) ID": "ID d’application (client)",
+      "Save Client ID": "Enregistrer l’ID client",
+      "Enter the Application (client) ID.": "Saisissez l’ID d’application (client).",
+      "Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.": "Saisissez un ID d’application (client) valide. Il ressemble à un GUID avec des lettres, des chiffres et des tirets.",
+      "Microsoft sign-in is ready. Press Sign in with Microsoft to continue.": "La connexion Microsoft est prête. Appuyez sur Se connecter avec Microsoft pour continuer.",
+      "Microsoft sign-in is not set up yet. Enter the Application (client) ID above.": "La connexion Microsoft n’est pas encore configurée. Saisissez l’ID d’application (client) ci-dessus.",
       "Install Grok CLI": "Installer Grok CLI",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Téléchargement de Grok CLI… {percent}%",
@@ -20252,6 +20320,7 @@ var init_fr = __esm({
       "Paste the code on {host} and authorize.": "Collez le code sur {host} et autorisez l’accès.",
       "Add another": "En ajouter un autre",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, iCloud et autres messageries IMAP",
+      "QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, Outlook, iCloud et autres messageries IMAP",
       "Other MCP server": "Autre serveur MCP",
       "An address, a command, or one from Claude Desktop, Cursor, or VS Code": "Une adresse, une commande ou une importation depuis Claude Desktop, Cursor ou VS Code",
       "Kind of server": "Type de serveur",
@@ -20318,6 +20387,7 @@ var init_fr = __esm({
       "IMAP host": "Serveur IMAP",
       "SMTP host": "Serveur SMTP",
       "Sign in with Google": "Se connecter avec Google",
+      "Sign in with Microsoft": "Se connecter avec Microsoft",
       "Verifying…": "Vérification…",
       "Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.": "Gmail n'a pas répondu en 20 secondes. Vérifiez que votre réseau ou proxy peut joindre Gmail, puis réessayez.",
       "Could not reach Gmail. Check your network, firewall, or proxy, then try again.": "Impossible de joindre Gmail. Vérifiez votre réseau, pare-feu ou proxy, puis réessayez.",
@@ -22597,6 +22667,18 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Set up Microsoft access": "Microsoft-Zugriff einrichten",
+      "Open Microsoft Entra admin center → App registrations → New registration.": "Öffnen Sie das Microsoft Entra Admin Center → App-Registrierungen → Neue Registrierung.",
+      "Name the app DS Bot Mail and choose Personal Microsoft accounts.": "Benennen Sie die App DS Bot Mail und wählen Sie Persönliche Microsoft-Konten.",
+      "Under Redirect URI choose Mobile and desktop applications and enter http://localhost.": "Wählen Sie unter Umleitungs-URI Mobile und Desktopanwendungen und geben Sie http://localhost ein.",
+      "Copy the Application (client) ID from the app overview.": "Kopieren Sie die Anwendungs-ID (Client-ID) aus der App-Übersicht.",
+      "Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.": "Fügen Sie diese Client-ID unten ein. Sie ist die öffentliche App-Kennung, kein Clientgeheimnis und kein Postfachkennwort.",
+      "Application (client) ID": "Anwendungs-ID (Client-ID)",
+      "Save Client ID": "Client-ID speichern",
+      "Enter the Application (client) ID.": "Geben Sie die Anwendungs-ID (Client-ID) ein.",
+      "Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.": "Geben Sie eine gültige Anwendungs-ID (Client-ID) ein. Sie sieht aus wie eine GUID aus Buchstaben, Ziffern und Bindestrichen.",
+      "Microsoft sign-in is ready. Press Sign in with Microsoft to continue.": "Die Microsoft-Anmeldung ist bereit. Drücken Sie auf Mit Microsoft anmelden, um fortzufahren.",
+      "Microsoft sign-in is not set up yet. Enter the Application (client) ID above.": "Die Microsoft-Anmeldung ist noch nicht eingerichtet. Geben Sie oben die Anwendungs-ID (Client-ID) ein.",
       "Install Grok CLI": "Grok CLI installieren",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
       "Downloading Grok CLI… {percent}%": "Grok CLI wird heruntergeladen… {percent}%",
@@ -24873,6 +24955,7 @@ var init_de = __esm({
       "Paste the code on {host} and authorize.": "Füge den Code auf {host} ein und autorisiere den Zugriff.",
       "Add another": "Weiteres hinzufügen",
       "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, iCloud und andere IMAP-Postfächer",
+      "QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, Outlook, iCloud und andere IMAP-Postfächer",
       "Other MCP server": "Anderer MCP-Server",
       "An address, a command, or one from Claude Desktop, Cursor, or VS Code": "Adresse, Befehl oder Import aus Claude Desktop, Cursor oder VS Code",
       "Kind of server": "Servertyp",
@@ -24939,6 +25022,7 @@ var init_de = __esm({
       "IMAP host": "IMAP-Server",
       "SMTP host": "SMTP-Server",
       "Sign in with Google": "Mit Google anmelden",
+      "Sign in with Microsoft": "Mit Microsoft anmelden",
       "Verifying…": "Wird überprüft…",
       "Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.": "Gmail hat nicht innerhalb von 20 Sekunden geantwortet. Prüfe, ob dein Netzwerk oder Proxy Gmail erreicht, und versuche es erneut.",
       "Could not reach Gmail. Check your network, firewall, or proxy, then try again.": "Gmail ist nicht erreichbar. Prüfe Netzwerk, Firewall oder Proxy und versuche es erneut.",
@@ -39936,6 +40020,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     mailRuleSet: (payload) => after(call2("mail-rule-set", payload)),
     mailSendAnswer: (requestId, choice, extra = {}) => after(call2("mail-send-answer", { requestId, choice, ...extra })),
     mailSignInCode: (payload) => after(call2("mail-sign-in-code", payload)),
+    mailMicrosoftConfigure: (payload) => after(call2("mail-microsoft-configure", payload)),
     // DeepSeek's own document and speech services (api.deepseek.com/v1/tools/*), each
     // off until enabled. The status answer names the credential ref, never its value.
     deepseekServices: () => call2("deepseek-services"),
@@ -74305,6 +74390,7 @@ var MARKS = {
   "mail-126": EnvelopeRed,
   "mail-other": EnvelopeBlue,
   "mail-gmail": GmailMark,
+  "mail-outlook": MslearnMark,
   "mail-icloud": siMarks.icloud,
   "mail-qq": siMarks.qq
 };
@@ -74949,17 +75035,18 @@ function MailAccount({ account, actions, run: run2, readOnly = false }) {
   );
 }
 function MailPending({ pending }) {
+  const outlook = pending.provider === "microsoft";
   return (0, import_react56.createElement)(
     "div",
     { className: "bt-connector", "data-state": "connecting" },
     (0, import_react56.createElement)(
       "div",
       { className: "bt-connector-head" },
-      (0, import_react56.createElement)("span", { className: "bt-connector-mark" }, (0, import_react56.createElement)(ConnectorMark, { connector: { id: "mail-gmail", name: "Google" } })),
+      (0, import_react56.createElement)("span", { className: "bt-connector-mark" }, (0, import_react56.createElement)(ConnectorMark, { connector: { id: outlook ? "mail-outlook" : "mail-gmail", name: outlook ? "Outlook" : "Google" } })),
       (0, import_react56.createElement)(
         "span",
         { className: "bt-connector-text" },
-        (0, import_react56.createElement)("span", { className: "bt-connector-name" }, pending.address ?? "Gmail"),
+        (0, import_react56.createElement)("span", { className: "bt-connector-name" }, pending.address ?? t(outlook ? "Outlook" : "Gmail")),
         (0, import_react56.createElement)("span", { className: "bt-connector-status" }, t("Finish signing in in your browser."))
       ),
       (0, import_react56.createElement)(
@@ -74995,12 +75082,14 @@ function MailRules({ mail, bots, actions, run: run2, readOnly = false }) {
     direct.map((botId) => rule(`b:${botId}`, (bots ?? []).find((b2) => b2.id === botId)?.name ?? botId, t("Allow this Bot to send directly"), () => void run2(actions.mailRuleSet({ botId, noDraft: false }))))
   );
 }
-var PROVIDERS = [["qq", "QQ"], ["163", "163"], ["126", "126"], ["gmail", "Gmail"], ["icloud", "iCloud"], ["other", "Other"]];
+var PROVIDERS = [["qq", "QQ"], ["163", "163"], ["126", "126"], ["gmail", "Gmail"], ["outlook", "Outlook"], ["icloud", "iCloud"], ["other", "Other"]];
+var OUTLOOK_DOMAINS = ["outlook.com", "hotmail.com", "live.com", "msn.com"];
 var guessProvider = (address) => {
   const domain = address.split("@")[1]?.toLowerCase() ?? "";
   if (["qq.com", "foxmail.com"].includes(domain)) return "qq";
   if (["163.com", "126.com"].includes(domain)) return domain.slice(0, 3);
   if (["gmail.com", "googlemail.com"].includes(domain)) return "gmail";
+  if (OUTLOOK_DOMAINS.includes(domain)) return "outlook";
   if (["icloud.com", "me.com", "mac.com"].includes(domain)) return "icloud";
   return "";
 };
@@ -75024,16 +75113,50 @@ function mailDiagnostics(code, provider) {
     `Time: ${(/* @__PURE__ */ new Date()).toISOString()}`
   ].join("\n");
 }
+var MICROSOFT_CLIENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var MICROSOFT_ENTRA_URL = "https://entra.microsoft.com";
+var MICROSOFT_SETUP_STEPS = [
+  "Open Microsoft Entra admin center → App registrations → New registration.",
+  "Name the app DS Bot Mail and choose Personal Microsoft accounts.",
+  "Under Redirect URI choose Mobile and desktop applications and enter http://localhost.",
+  "Copy the Application (client) ID from the app overview.",
+  "Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password."
+];
 function MailForm({ mail, actions, onClose }) {
   const [fields, setFields] = (0, import_react56.useState)({ address: "", password: "", provider: "", imapHost: "", smtpHost: "" });
   const [busy, setBusy] = (0, import_react56.useState)(false);
   const [error, setError] = (0, import_react56.useState)(null);
   const [copies, setCopies] = (0, import_react56.useState)(0);
+  const [clientId, setClientId] = (0, import_react56.useState)("");
+  const [microsoftConfigured, setMicrosoftConfigured] = (0, import_react56.useState)(mail?.microsoft === true);
+  const [setupNote, setSetupNote] = (0, import_react56.useState)(null);
   const busyRef = (0, import_react56.useRef)(false);
   const set = (key, value) => setFields((current2) => ({ ...current2, [key]: value }));
+  const providers = PROVIDERS;
   const chosen = fields.provider || guessProvider(fields.address) || "qq";
   const guide = MAIL_GUIDES[chosen];
   const google = chosen === "gmail" && mail?.google === true;
+  const outlook = chosen === "outlook";
+  const microsoftSetup = outlook && !microsoftConfigured;
+  const clientIdText = clientId.trim();
+  const saveMicrosoft = () => {
+    if (busyRef.current) return;
+    if (clientIdText === "") {
+      setError({ message: t("Enter the Application (client) ID."), code: "local", provider: chosen });
+      return;
+    }
+    if (clientIdText.length > 64 || !MICROSOFT_CLIENT_ID_RE.test(clientIdText)) {
+      setError({ message: t("Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens."), code: "local", provider: chosen });
+      return;
+    }
+    go(() => actions.mailMicrosoftConfigure({ clientId: clientIdText }), (view) => {
+      const ready = view?.microsoft ?? view?.mail?.microsoft;
+      if (ready === false) throw new Error(t("Microsoft sign-in is not set up yet. Enter the Application (client) ID above."));
+      setMicrosoftConfigured(true);
+      setClientId("");
+      setSetupNote("Microsoft sign-in is ready. Press Sign in with Microsoft to continue.");
+    });
+  };
   const go = (task, done) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -75054,17 +75177,30 @@ function MailForm({ mail, actions, onClose }) {
     });
   };
   const add = () => go(() => actions.mailAccountAdd({ address: fields.address.trim(), password: fields.password, provider: chosen, imapHost: fields.imapHost.trim(), smtpHost: fields.smtpHost.trim() }), onClose);
-  const signInWithGoogle = () => {
+  const signIn = (provider, flag) => {
     const win = reserveWindow();
-    go(() => actions.mailAccountAdd({ address: fields.address.trim(), google: true }).catch((failure) => {
+    go(() => actions.mailAccountAdd({ address: fields.address.trim(), [flag]: true }).catch((failure) => {
       win.close();
+      if (provider === "microsoft" && /not configured/i.test(String(failure?.message ?? ""))) {
+        setMicrosoftConfigured(false);
+        throw new Error(t("Microsoft sign-in is not set up yet. Enter the Application (client) ID above."));
+      }
       throw failure;
     }), (view) => {
-      const url = view?.mail?.pending?.at(-1)?.url ?? view?.pending?.at(-1)?.url;
+      const pending = [...view?.mail?.pending ?? view?.pending ?? []];
+      const url = pending.find((entry) => entry.provider === provider)?.url ?? pending.at(-1)?.url;
       if (url) win.go(url);
       else win.close();
       onClose();
     });
+  };
+  const signInWithGoogle = () => signIn("google", "google");
+  const signInWithMicrosoft = () => {
+    if (microsoftSetup) {
+      openPage(MICROSOFT_ENTRA_URL);
+      return;
+    }
+    signIn("microsoft", "microsoft");
   };
   const input = (key, label, extra = {}) => (0, import_react56.createElement)("input", { className: "bt-input", "aria-label": label, placeholder: label, value: fields[key], autoComplete: "off", spellCheck: false, disabled: busy, onChange: (e) => set(key, e.target.value), ...extra });
   return (0, import_react56.createElement)(
@@ -75073,7 +75209,7 @@ function MailForm({ mail, actions, onClose }) {
     (0, import_react56.createElement)(
       Segmented,
       { label: t("Provider"), value: chosen, className: "bt-mail-seg" },
-      PROVIDERS.map(([id, label]) => (0, import_react56.createElement)("button", { key: id, type: "button", "aria-pressed": chosen === id, disabled: busy, onClick: () => set("provider", id) }, id === "other" ? t(label) : label))
+      providers.map(([id, label]) => (0, import_react56.createElement)("button", { key: id, type: "button", "aria-pressed": chosen === id, disabled: busy, onClick: () => set("provider", id) }, id === "other" ? t(label) : label))
     ),
     guide ? (0, import_react56.createElement)(
       "div",
@@ -75087,7 +75223,25 @@ function MailForm({ mail, actions, onClose }) {
       )
     ) : null,
     input("address", t("Email address"), { type: "email" }),
-    (0, import_react56.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react56.createElement)(MaskedInput, { value: fields.password, onChange: (value) => set("password", value), onEnter: add, label: t(guide?.label ?? "Password or app password"), disabled: busy })),
+    microsoftSetup ? (0, import_react56.createElement)(
+      "div",
+      { className: "bt-mail-guide bt-mail-setup" },
+      (0, import_react56.createElement)("strong", { className: "bt-mail-setup-title" }, t("Set up Microsoft access")),
+      (0, import_react56.createElement)("ol", null, MICROSOFT_SETUP_STEPS.map((step) => (0, import_react56.createElement)("li", { key: step }, t(step)))),
+      (0, import_react56.createElement)(
+        "div",
+        { className: "bt-mail-links" },
+        (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => openPage(MICROSOFT_ENTRA_URL) }, t("Set up Microsoft access"))
+      ),
+      (0, import_react56.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react56.createElement)(MaskedInput, { value: clientId, onChange: setClientId, onEnter: saveMicrosoft, label: t("Application (client) ID"), disabled: busy })),
+      (0, import_react56.createElement)(
+        "div",
+        { className: "bt-secret-row-actions" },
+        (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: saveMicrosoft }, busy ? t("Saving…") : t("Save Client ID"))
+      )
+    ) : null,
+    outlook && setupNote ? (0, import_react56.createElement)("div", { className: "bt-set-hint", role: "status" }, t(setupNote)) : null,
+    outlook ? null : (0, import_react56.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react56.createElement)(MaskedInput, { value: fields.password, onChange: (value) => set("password", value), onEnter: add, label: t(guide?.label ?? "Password or app password"), disabled: busy })),
     chosen === "other" ? (0, import_react56.createElement)("div", { className: "bt-provider-pair" }, input("imapHost", t("IMAP host")), input("smtpHost", t("SMTP host"))) : null,
     busy && chosen === "gmail" ? (0, import_react56.createElement)("div", { className: "bt-set-hint", role: "status" }, t("Checking Gmail. This can take up to 20 seconds.")) : null,
     error ? (0, import_react56.createElement)("div", { className: "bt-mail-error", role: "alert" }, gmailFailure ? t(gmailFailure) : hostText(error.message)) : null,
@@ -75105,9 +75259,10 @@ function MailForm({ mail, actions, onClose }) {
       "div",
       { className: "bt-secret-row-actions" },
       google ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: signInWithGoogle }, t("Sign in with Google")) : null,
+      outlook ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: signInWithMicrosoft }, t("Sign in with Microsoft")) : null,
       (0, import_react56.createElement)("span", { className: "bt-set-hint" }),
       (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")),
-      (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || !fields.address.includes("@") || fields.password === "" || chosen === "other" && (fields.imapHost.trim() === "" || fields.smtpHost.trim() === ""), onClick: add }, busy ? t("Verifying…") : t("Add"))
+      outlook ? null : (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || !fields.address.includes("@") || fields.password === "" || chosen === "other" && (fields.imapHost.trim() === "" || fields.smtpHost.trim() === ""), onClick: add }, busy ? t("Verifying…") : t("Add"))
     )
   );
 }
@@ -75126,7 +75281,7 @@ function MailCatalogRow({ mail, actions, readOnly = false }) {
         "span",
         { className: "bt-connector-text" },
         (0, import_react56.createElement)("span", { className: "bt-connector-name" }, t("Mailbox")),
-        (0, import_react56.createElement)("span", { className: "bt-connector-status" }, t("QQ, 163, 126, Gmail, iCloud, and other IMAP mail"))
+        (0, import_react56.createElement)("span", { className: "bt-connector-status" }, t("QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail"))
       ),
       open ? null : (0, import_react56.createElement)(
         "span",
@@ -88961,7 +89116,7 @@ function ConnectorsPage({ roster, actions }) {
         "div",
         { className: "bt-set-card bt-connectors-card" },
         accounts.map((account) => (0, import_react80.createElement)(MailAccount, { key: account.id, account, actions, run: run2, readOnly })),
-        (mail.pending ?? []).map((p) => (0, import_react80.createElement)(MailPending, { key: p.address ?? "google", pending: p })),
+        (mail.pending ?? []).map((p) => (0, import_react80.createElement)(MailPending, { key: `${p.provider ?? "google"}:${p.address ?? ""}`, pending: p })),
         (0, import_react80.createElement)(MailCatalogRow, { mail, actions, readOnly }),
         (0, import_react80.createElement)(MailRules, { mail, bots: roster?.bots, actions, run: run2, readOnly })
       )
@@ -88988,7 +89143,7 @@ function ConnectorsPage({ roster, actions }) {
         count === 0 ? (0, import_react80.createElement)("div", { className: "bt-set-row" }, (0, import_react80.createElement)("span", { className: "bt-set-hint" }, t("No connectors connected"))) : null,
         rows2.map((app) => (0, import_react80.createElement)(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
         accounts.map((account) => (0, import_react80.createElement)(MailAccount, { key: account.id, account, actions, run: run2, readOnly })),
-        (mail.pending ?? []).map((p) => (0, import_react80.createElement)(MailPending, { key: p.address ?? "google", pending: p })),
+        (mail.pending ?? []).map((p) => (0, import_react80.createElement)(MailPending, { key: `${p.provider ?? "google"}:${p.address ?? ""}`, pending: p })),
         (0, import_react80.createElement)(MailRules, { mail, bots: roster?.bots, actions, run: run2, readOnly })
       )
     );

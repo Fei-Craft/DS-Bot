@@ -272,7 +272,7 @@ test('the host enforces a default-deny browser allowlist across every channel ro
     'provider-models', 'provider-save', 'provider-detail', 'provider-add', 'provider-key', 'provider-remove', 'provider-test',
     'im-add', 'im-update', 'im-remove', 'im-pair', 'im-unpair', 'im-chat', 'im-retry', 'im-login-start', 'im-login-wait',
     'local-agents', 'local-agent-models', 'local-agent-quota', 'local-agent-quotas', 'local-agent-refresh', 'local-agent-add', 'local-agent-update', 'local-agent-remove',
-    'mail-account-add', 'mail-account-remove', 'mail-rule-set', 'mail-send-answer', 'mail-sign-in-code',
+    'mail-account-add', 'mail-account-remove', 'mail-rule-set', 'mail-send-answer', 'mail-sign-in-code', 'mail-microsoft-configure',
     ...computerRoutes,
     'future-unlisted-endpoint',
   ]

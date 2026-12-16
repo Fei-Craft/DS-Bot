@@ -173,6 +173,7 @@ export const MARKS = {
   'mail-126': EnvelopeRed,
   'mail-other': EnvelopeBlue,
   'mail-gmail': GmailMark,
+  'mail-outlook': MslearnMark,
   'mail-icloud': siMarks.icloud,
   'mail-qq': siMarks.qq,
 }

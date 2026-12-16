@@ -1,6 +1,19 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
 
 export const ZH = {
+  'Set up Microsoft access': '设置 Microsoft 访问权限',
+  'Open Microsoft Entra admin center → App registrations → New registration.': '打开 Microsoft Entra 管理中心 → 应用注册 → 新注册。',
+  'Name the app DS Bot Mail and choose Personal Microsoft accounts.': '将应用命名为 DS Bot Mail，并选择个人 Microsoft 账户。',
+  'Under Redirect URI choose Mobile and desktop applications and enter http://localhost.': '在重定向 URI 下选择移动与桌面应用程序，并填写 http://localhost。',
+  'Copy the Application (client) ID from the app overview.': '从应用概述页复制应用程序（客户端）ID。',
+  'Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.': '将客户端 ID 粘贴到下方。它是应用的公开标识符，不是客户端密钥或邮箱密码。',
+  'Application (client) ID': '应用程序（客户端）ID',
+  'Save Client ID': '保存客户端 ID',
+  'Enter the Application (client) ID.': '请输入应用程序（客户端）ID。',
+  'Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.': '请输入有效的应用程序（客户端）ID，格式为包含字母、数字和连字符的 GUID。',
+  'Microsoft sign-in is ready. Press Sign in with Microsoft to continue.': 'Microsoft 登录已就绪。按“使用 Microsoft 登录”继续。',
+  'Microsoft sign-in is not set up yet. Enter the Application (client) ID above.': 'Microsoft 登录尚未设置。请在上方输入应用程序（客户端）ID。',
+
   'Install Grok CLI': '安装 Grok CLI',
   'Downloading Grok CLI…': '正在下载 Grok CLI…',
   'Downloading Grok CLI… {percent}%': '正在下载 Grok CLI… {percent}%',
@@ -2340,6 +2353,7 @@ export const ZH = {
   'Paste the code on {host} and authorize.': '在 {host} 粘贴这个码并授权。',
   'Add another': '再添加一个',
   'QQ, 163, 126, Gmail, iCloud, and other IMAP mail': 'QQ、163、126、Gmail、iCloud 等 IMAP 邮箱',
+  'QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail': 'QQ、163、126、Gmail、Outlook、iCloud 等 IMAP 邮箱',
   'Other MCP server': '其他 MCP 服务器',
   'An address, a command, or one from Claude Desktop, Cursor, or VS Code': '填地址或命令，或从 Claude Desktop、Cursor、VS Code 导入',
   'Kind of server': '服务器类型',
@@ -2406,6 +2420,7 @@ export const ZH = {
   'IMAP host': 'IMAP 服务器',
   'SMTP host': 'SMTP 服务器',
   'Sign in with Google': '使用 Google 登录',
+  'Sign in with Microsoft': '使用 Microsoft 登录',
   'Verifying…': '正在验证…',
   'Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.': 'Gmail 在 20 秒内没有响应。请检查你的网络或代理能否访问 Gmail，然后重试。',
   'Could not reach Gmail. Check your network, firewall, or proxy, then try again.': '无法连接 Gmail。请检查网络、防火墙或代理，然后重试。',

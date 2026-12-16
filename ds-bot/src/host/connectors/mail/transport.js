@@ -541,7 +541,7 @@ const decodeHtmlEntities = (text) => text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-
   }
   return HTML_ENTITIES[name.toLowerCase()] ?? full
 })
-function htmlToText(html) {
+export function htmlToText(html) {
   const body = stripHtmlBlock(stripHtmlBlock(String(html ?? ''), 'style'), 'script')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:td|th)\s*>/gi, '\t')
@@ -555,13 +555,17 @@ function htmlToText(html) {
 
 const messageText = (text, html) => text.trim() === '' && html ? htmlToText(html) : text
 
-const gmailRaw = async (from, { to, cc, bcc, subject, text, attachments = [], inReplyTo, references }, deps = {}) => {
+export const buildMailMime = async (from, { to, cc, bcc, subject, text, attachments = [], inReplyTo, references }, deps = {}) => {
   const MailComposer = deps.modules?.MailComposer ?? (await import('nodemailer/lib/mail-composer')).default
   const list = Array.isArray(attachments) ? attachments : []
-  const raw = await new MailComposer({
+  return await new MailComposer({
     from, to, cc, bcc, subject, text,
     ...(list.length > 0 ? { attachments: list } : {}),
     ...(inReplyTo ? { inReplyTo, references: references ?? [inReplyTo] } : {}),
   }).compile().build()
+}
+
+const gmailRaw = async (from, args, deps = {}) => {
+  const raw = await buildMailMime(from, args, deps)
   return raw.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }

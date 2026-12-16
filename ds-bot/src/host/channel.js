@@ -51,7 +51,7 @@ export const INLINE_CHANNEL_ROUTES = Object.freeze([
   'stop-chat', 'stop-agent', 'stop-subagent', 'dismiss-question', 'dismiss-view',
   'secret-set', 'secret-allow', 'secret-cancel', 'secret-update', 'secret-delete', 'secret-store', 'secret-unlock', 'secret-encrypt', 'secret-decrypt', 'secret-refresh-external',
   'connector-connect', 'connector-disconnect', 'connector-retry', 'connector-sign-in-code', 'connector-cancel', 'connector-client', 'connector-set', 'connector-add', 'connector-remove', 'connector-import-scan', 'connector-import', 'connector-request-cancel',
-  'mail-account-add', 'mail-account-remove', 'mail-rule-set', 'mail-send-answer', 'mail-sign-in-code',
+  'mail-account-add', 'mail-account-remove', 'mail-rule-set', 'mail-send-answer', 'mail-sign-in-code', 'mail-microsoft-configure',
   'api-set', 'api-token-create', 'api-token-update', 'api-token-revoke', 'api-audit', 'api-audit-clear',
   'capability-save', 'capability-delete', 'capability-approve', 'bot-capability',
   'schedules', 'schedule-enable', 'schedule-create', 'schedule-delete', 'schedule-pause',
@@ -1591,6 +1591,7 @@ export function install(rt) {
         case 'mail-rule-set':
         case 'mail-send-answer':
         case 'mail-sign-in-code':
+        case 'mail-microsoft-configure':
           await rt.load()
           return ok(await rt.connectorEndpoint(endpoint, body))
         case 'api-set':

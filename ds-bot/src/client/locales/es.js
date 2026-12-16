@@ -1,6 +1,19 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  'Set up Microsoft access': 'Configurar acceso a Microsoft',
+  'Open Microsoft Entra admin center → App registrations → New registration.': 'Abre el centro de administración de Microsoft Entra → Registros de aplicaciones → Nuevo registro.',
+  'Name the app DS Bot Mail and choose Personal Microsoft accounts.': 'Llama a la aplicación DS Bot Mail y elige Cuentas personales de Microsoft.',
+  'Under Redirect URI choose Mobile and desktop applications and enter http://localhost.': 'En URI de redirección elige Aplicaciones móviles y de escritorio e introduce http://localhost.',
+  'Copy the Application (client) ID from the app overview.': 'Copia el Id. de aplicación (cliente) desde la descripción general de la aplicación.',
+  'Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.': 'Pega ese Client ID abajo. Es el identificador público de la aplicación, no un secreto de cliente ni la contraseña de tu buzón.',
+  'Application (client) ID': 'Id. de aplicación (cliente)',
+  'Save Client ID': 'Guardar Client ID',
+  'Enter the Application (client) ID.': 'Introduce el Id. de aplicación (cliente).',
+  'Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.': 'Introduce un Id. de aplicación (cliente) válido. Tiene forma de GUID con letras, dígitos y guiones.',
+  'Microsoft sign-in is ready. Press Sign in with Microsoft to continue.': 'El inicio de sesión con Microsoft está listo. Pulsa Iniciar sesión con Microsoft para continuar.',
+  'Microsoft sign-in is not set up yet. Enter the Application (client) ID above.': 'El inicio de sesión con Microsoft aún no está configurado. Introduce el Id. de aplicación (cliente) arriba.',
+
   'Install Grok CLI': 'Instalar Grok CLI',
   'Downloading Grok CLI…': 'Descargando Grok CLI…',
   'Downloading Grok CLI… {percent}%': 'Descargando Grok CLI… {percent}%',
@@ -2266,6 +2279,7 @@ export const ES = {
   'Paste the code on {host} and authorize.': 'Pega el código en {host} y autoriza.',
   'Add another': 'Añadir otro',
   'QQ, 163, 126, Gmail, iCloud, and other IMAP mail': 'QQ, 163, 126, Gmail, iCloud y otros correos IMAP',
+  'QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail': 'QQ, 163, 126, Gmail, Outlook, iCloud y otros correos IMAP',
   'Other MCP server': 'Otro servidor MCP',
   'An address, a command, or one from Claude Desktop, Cursor, or VS Code': 'Una dirección, un comando o uno de Claude Desktop, Cursor o VS Code',
   'Kind of server': 'Tipo de servidor',
@@ -2332,6 +2346,7 @@ export const ES = {
   'IMAP host': 'Servidor IMAP',
   'SMTP host': 'Servidor SMTP',
   'Sign in with Google': 'Iniciar sesión con Google',
+  'Sign in with Microsoft': 'Iniciar sesión con Microsoft',
   'Verifying…': 'Verificando…',
   'Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.': 'Gmail no respondió en 20 segundos. Comprueba que tu red o proxy puede llegar a Gmail y vuelve a intentarlo.',
   'Could not reach Gmail. Check your network, firewall, or proxy, then try again.': 'No se pudo conectar con Gmail. Revisa tu red, cortafuegos o proxy y vuelve a intentarlo.',

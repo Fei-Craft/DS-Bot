@@ -218,7 +218,7 @@ export function ConnectorsPage({ roster, actions }) {
     return h(Subview, { title: t('Mailbox'), onBack: back, rootRef }, banner,
       h('div', { className: 'bt-set-card bt-connectors-card' },
         accounts.map(account => h(MailAccount, { key: account.id, account, actions, run, readOnly })),
-        (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
+        (mail.pending ?? []).map(p => h(MailPending, { key: `${p.provider ?? 'google'}:${p.address ?? ''}`, pending: p })),
         h(MailCatalogRow, { mail, actions, readOnly }),
         h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly })))
   }
@@ -235,7 +235,7 @@ export function ConnectorsPage({ roster, actions }) {
         count === 0 ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No connectors connected'))) : null,
         rows.map(app => h(ConnectorRow, { key: app.id, connector: app, actions, readOnly })),
         accounts.map(account => h(MailAccount, { key: account.id, account, actions, run, readOnly })),
-        (mail.pending ?? []).map(p => h(MailPending, { key: p.address ?? 'google', pending: p })),
+        (mail.pending ?? []).map(p => h(MailPending, { key: `${p.provider ?? 'google'}:${p.address ?? ''}`, pending: p })),
         h(MailRules, { mail, bots: roster?.bots, actions, run, readOnly })))
   }
   if (view === 'custom') {

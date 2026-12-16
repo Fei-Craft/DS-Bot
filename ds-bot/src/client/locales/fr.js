@@ -1,6 +1,19 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  'Set up Microsoft access': 'Configurer l’accès à Microsoft',
+  'Open Microsoft Entra admin center → App registrations → New registration.': 'Ouvrez le centre d’administration Microsoft Entra → Inscriptions d’applications → Nouvelle inscription.',
+  'Name the app DS Bot Mail and choose Personal Microsoft accounts.': 'Nommez l’application DS Bot Mail et choisissez Comptes Microsoft personnels.',
+  'Under Redirect URI choose Mobile and desktop applications and enter http://localhost.': 'Sous URI de redirection, choisissez Applications mobiles et de bureau et saisissez http://localhost.',
+  'Copy the Application (client) ID from the app overview.': 'Copiez l’ID d’application (client) depuis la vue d’ensemble de l’application.',
+  'Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.': 'Collez cet ID client ci-dessous. C’est l’identifiant public de l’application, pas un secret client ni le mot de passe de votre boîte aux lettres.',
+  'Application (client) ID': 'ID d’application (client)',
+  'Save Client ID': 'Enregistrer l’ID client',
+  'Enter the Application (client) ID.': 'Saisissez l’ID d’application (client).',
+  'Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.': 'Saisissez un ID d’application (client) valide. Il ressemble à un GUID avec des lettres, des chiffres et des tirets.',
+  'Microsoft sign-in is ready. Press Sign in with Microsoft to continue.': 'La connexion Microsoft est prête. Appuyez sur Se connecter avec Microsoft pour continuer.',
+  'Microsoft sign-in is not set up yet. Enter the Application (client) ID above.': 'La connexion Microsoft n’est pas encore configurée. Saisissez l’ID d’application (client) ci-dessus.',
+
   'Install Grok CLI': 'Installer Grok CLI',
   'Downloading Grok CLI…': 'Téléchargement de Grok CLI…',
   'Downloading Grok CLI… {percent}%': 'Téléchargement de Grok CLI… {percent}%',
@@ -2235,6 +2248,7 @@ export const FR = {
   "Paste the code on {host} and authorize.": "Collez le code sur {host} et autorisez l’accès.",
   "Add another": "En ajouter un autre",
   "QQ, 163, 126, Gmail, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, iCloud et autres messageries IMAP",
+  "QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail": "QQ, 163, 126, Gmail, Outlook, iCloud et autres messageries IMAP",
   "Other MCP server": "Autre serveur MCP",
   "An address, a command, or one from Claude Desktop, Cursor, or VS Code": "Une adresse, une commande ou une importation depuis Claude Desktop, Cursor ou VS Code",
   "Kind of server": "Type de serveur",
@@ -2301,6 +2315,7 @@ export const FR = {
   "IMAP host": "Serveur IMAP",
   "SMTP host": "Serveur SMTP",
   "Sign in with Google": "Se connecter avec Google",
+  "Sign in with Microsoft": "Se connecter avec Microsoft",
   "Verifying…": "Vérification…",
   "Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.": "Gmail n'a pas répondu en 20 secondes. Vérifiez que votre réseau ou proxy peut joindre Gmail, puis réessayez.",
   "Could not reach Gmail. Check your network, firewall, or proxy, then try again.": "Impossible de joindre Gmail. Vérifiez votre réseau, pare-feu ou proxy, puis réessayez.",

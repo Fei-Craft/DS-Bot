@@ -32,7 +32,7 @@ export const TEAM_ENDPOINTS = new Set([
   'local-agent-add', 'local-agent-models', 'local-agent-profile-add', 'local-agent-profile-remove',
   'local-agent-profile-update', 'local-agent-refresh', 'local-agent-remove', 'local-agent-update',
   'local-agents', 'mail-account-add', 'mail-account-remove', 'mail-rule-set',
-  'mail-send-answer', 'mail-sign-in-code', 'markdown-image', 'memory-add',
+  'mail-send-answer', 'mail-sign-in-code', 'mail-microsoft-configure', 'markdown-image', 'memory-add',
   'memory-ask', 'memory-edit', 'memory-forget', 'memory-history',
   'memory-layer', 'memory-move', 'memory-pin', 'memory-restore',
   'memory-tidy-undo', 'memory-view', 'models', 'new-part',

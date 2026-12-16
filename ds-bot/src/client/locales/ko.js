@@ -1,6 +1,19 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'Set up Microsoft access': 'Microsoft 액세스 설정',
+  'Open Microsoft Entra admin center → App registrations → New registration.': 'Microsoft Entra 관리 센터를 열고 앱 등록 → 새 등록을 선택합니다.',
+  'Name the app DS Bot Mail and choose Personal Microsoft accounts.': '앱 이름을 DS Bot Mail로 정하고 개인 Microsoft 계정을 선택합니다.',
+  'Under Redirect URI choose Mobile and desktop applications and enter http://localhost.': '리디렉션 URI에서 모바일 및 데스크톱 애플리케이션을 선택하고 http://localhost를 입력합니다.',
+  'Copy the Application (client) ID from the app overview.': '앱 개요에서 애플리케이션(클라이언트) ID를 복사합니다.',
+  'Paste that Client ID below. It is the public app identifier, not a client secret or your mailbox password.': '그 클라이언트 ID를 아래에 붙여 넣습니다. 앱의 공개 식별자이며 클라이언트 비밀번호나 사서함 비밀번호가 아닙니다.',
+  'Application (client) ID': '애플리케이션(클라이언트) ID',
+  'Save Client ID': '클라이언트 ID 저장',
+  'Enter the Application (client) ID.': '애플리케이션(클라이언트) ID를 입력하세요.',
+  'Enter a valid Application (client) ID. It looks like a GUID with letters, digits, and hyphens.': '유효한 애플리케이션(클라이언트) ID를 입력하세요. 문자, 숫자, 하이픈으로 된 GUID 형식입니다.',
+  'Microsoft sign-in is ready. Press Sign in with Microsoft to continue.': 'Microsoft 로그인이 준비되었습니다. Microsoft로 로그인을 눌러 계속하세요.',
+  'Microsoft sign-in is not set up yet. Enter the Application (client) ID above.': 'Microsoft 로그인이 아직 설정되지 않았습니다. 위에 애플리케이션(클라이언트) ID를 입력하세요.',
+
   'Install Grok CLI': 'Grok CLI 설치',
   'Downloading Grok CLI…': 'Grok CLI 다운로드 중…',
   'Downloading Grok CLI… {percent}%': 'Grok CLI 다운로드 중… {percent}%',
@@ -2266,6 +2279,7 @@ export const KO = {
   'Paste the code on {host} and authorize.': '{host}에 코드를 붙여넣고 권한을 승인하세요.',
   'Add another': '추가 연결',
   'QQ, 163, 126, Gmail, iCloud, and other IMAP mail': 'QQ, 163, 126, Gmail, iCloud 및 기타 IMAP 메일',
+  'QQ, 163, 126, Gmail, Outlook, iCloud, and other IMAP mail': 'QQ, 163, 126, Gmail, Outlook, iCloud 및 기타 IMAP 메일',
   'Other MCP server': '기타 MCP 서버',
   'An address, a command, or one from Claude Desktop, Cursor, or VS Code': '주소나 명령어를 입력하거나 Claude Desktop, Cursor, VS Code에서 가져오기',
   'Kind of server': '서버 유형',
@@ -2332,6 +2346,7 @@ export const KO = {
   'IMAP host': 'IMAP 서버',
   'SMTP host': 'SMTP 서버',
   'Sign in with Google': 'Google로 로그인',
+  'Sign in with Microsoft': 'Microsoft로 로그인',
   'Verifying…': '확인 중…',
   'Gmail did not answer within 20 seconds. Check that your network or proxy can reach Gmail, then try again.': 'Gmail이 20초 안에 응답하지 않았습니다. 네트워크나 프록시에서 Gmail에 연결할 수 있는지 확인한 뒤 다시 시도하세요.',
   'Could not reach Gmail. Check your network, firewall, or proxy, then try again.': 'Gmail에 연결할 수 없습니다. 네트워크, 방화벽 또는 프록시를 확인한 뒤 다시 시도하세요.',
