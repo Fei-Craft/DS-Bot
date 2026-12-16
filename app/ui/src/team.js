@@ -17,7 +17,7 @@ import {
   createSessionHistory,
   isNavigationTargetReachable,
 } from '../../../ds-bot/src/client/session-history.js'
-import { writeMode } from '../../../ds-bot/src/client/surface.js'
+import { watchPluginSurface, writeMode } from '../../../ds-bot/src/client/surface.js'
 import {
   absorbSidebarQuotaChanged,
   assembleTeamActions,
@@ -135,6 +135,15 @@ export function createTeam({ onPluginsChange } = {}) {
     followWork,
     pruneSessions,
   } = sessionStore
+  let dshSessionServices = null
+  const attachDshSessionServices = (createServices) => {
+    if (dshSessionServices) return dshSessionServices
+    dshSessionServices = createServices({
+      shown, sessions, status, roster,
+      loadTeamWorkspace: async () => (await call('folders'))?.team,
+    })
+    return dshSessionServices
+  }
 
   // Bot browsers need a webview bridge: DSH Desktop's, or the desktop app's of the
   // same shape. Classic mode shares the same browser view plumbing under a dedicated owner key.
@@ -204,7 +213,7 @@ export function createTeam({ onPluginsChange } = {}) {
     }
     return call(endpoint, payload, signal)
   }
-  const { pull, reset: resetPull } = createTeamPull({
+  const { pull: pullTeam, reset: resetPull } = createTeamPull({
     call: pullCall,
     store,
     foldWrites,
@@ -239,6 +248,11 @@ export function createTeam({ onPluginsChange } = {}) {
       pruneSessions(indexed)
     },
   })
+  const pull = async () => {
+    const result = await pullTeam()
+    void dshSessionServices?.refreshWorkspaces()
+    return result
+  }
   const after = promise => promise.then(async (value) => { await pull().catch(() => {}); return value })
 
   // Reactive desktop frame and effective sidebar preference: single source of truth shared by
@@ -1238,6 +1252,7 @@ export function createTeam({ onPluginsChange } = {}) {
         void reconcileSidebarQuotas().catch(() => {})
       }
     }
+    const stopPluginSurface = watchPluginSurface(surface, call, error => actions.reportError(error, 'surface'))
     read()
     const stopUpdates = updateCtrl.start()
     const stopAccountExternal = accountBridge.subscribeExternal()
@@ -1330,6 +1345,7 @@ export function createTeam({ onPluginsChange } = {}) {
     if (typeof document?.addEventListener === 'function') document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
+      stopPluginSurface()
       stopUpdates()
       restartFeed = () => {}
       stopAccountExternal()
@@ -1407,5 +1423,5 @@ export function createTeam({ onPluginsChange } = {}) {
     browserTabs: () => browserTabs.getSnapshot(),
     history: () => sessionHistory.snapshot(),
   }
-  return { actions, hooks, snapshots, sessionHook, chat, classic, start }
+  return { actions, hooks, snapshots, sessionHook, chat, classic, start, attachDshSessionServices }
 }

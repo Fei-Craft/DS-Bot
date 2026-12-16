@@ -2,7 +2,7 @@
 // secrets.json (mode 600) and in this process; Bots use it as $DSH_SECRET_<NAME> in
 // their shell, tool results lose it before they are saved, and every model request
 // has it replaced by [secret:<NAME>] before it leaves.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, copyFileSync, readFileSync, statSync } from 'node:fs'
 import { chmod, mkdir, unlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
@@ -38,6 +38,40 @@ const DELIVERIES = new Set(['vault', 'ref', 'file'])
 const SHELL_ENV_TOOLS = new Set(['bash', 'pwsh', 'terminal_open', 'terminal_send', VAULT_SHELL_TOOL])
 
 export const envName = name => `${ENV_PREFIX}${name}`
+
+const canonicalMetaValue = (value) => {
+  if (Array.isArray(value)) return value.map(canonicalMetaValue)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const key of Object.keys(value).sort()) out[key] = canonicalMetaValue(value[key])
+    return out
+  }
+  return value ?? null
+}
+
+// Non-plaintext SHA-256 digest of external secret metadata (excluding `lastUsedAt`) so
+// both `delivery.js` and `capabilities.js` invalidate cached preparations across
+// reference/config/status changes and `invalidateExternal` refreshes while the secret
+// value itself remains `undefined`.
+export function externalSecretMetaDigest(view, secretProviders, refreshVersion = null) {
+  if (view?.kind !== 'external') return null
+  const providerId = typeof view.providerId === 'string' ? view.providerId : null
+  const providerConfig = providerId !== null
+    && secretProviders !== null
+    && typeof secretProviders === 'object'
+    && Object.hasOwn(secretProviders, providerId)
+    ? secretProviders[providerId]
+    : null
+  return createHash('sha256').update(JSON.stringify([
+    providerId,
+    typeof view.reference === 'string' ? view.reference : null,
+    view.updatedAt ?? null,
+    typeof view.externalStatus === 'string' ? view.externalStatus : null,
+    typeof view.externalError === 'string' ? view.externalError : null,
+    canonicalMetaValue(providerConfig),
+    canonicalMetaValue(refreshVersion),
+  ])).digest('hex')
+}
 export const envFileName = name => `${ENV_FILE_PREFIX}${name}`
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 // Injection is intentionally literal: the variable name must appear in the executed
@@ -1216,10 +1250,25 @@ export function install(rt) {
       void Promise.resolve(rt.kickScheduler?.({ botId, workId: wokeWorkId })).catch(() => {})
     }
   }
-  const savedNote = (name, lead) => [
-    `${lead} Use it as ${usage(name)}.`,
-    'You cannot see the value. Never print, echo, or log it, and never ask the user to paste it into the chat. Carry on with what you needed it for.',
-  ].join(' ')
+  const shellSecretEnvStatus = (botId, { group = false } = {}) => {
+    const cap = rt.localAgentCapability?.(botId)
+    if (cap?.supportsSecretEnv === false) return 'unsupported-engine'
+    if (group && cap?.isLocalAgent === true) return 'group-local-agent'
+    return 'available'
+  }
+  const shellEnvUnavailableGuidance = (status) => (status === 'group-local-agent'
+    ? 'shell environment injection ($DSH_SECRET_*) is unavailable for local agents in group sessions; use it in your own chat instead'
+    : 'shell environment injection ($DSH_SECRET_*) is unavailable on this local agent; request delivery="ref" for Bot host tools or delivery="file" for a private 0600 file')
+  const savedNote = (name, lead, botId) => {
+    const status = botId === undefined ? 'available' : shellSecretEnvStatus(botId)
+    const how = status === 'available'
+      ? `Use it as ${usage(name)}.`
+      : `Note: ${shellEnvUnavailableGuidance(status)}.`
+    return [
+      `${lead} ${how}`,
+      'You cannot see the value. Never print, echo, or log it, and never ask the user to paste it into the chat. Carry on with what you needed it for.',
+    ].join(' ')
+  }
   const groupKeyReady = lead => savedNote('<NAME>', `${lead} Replace <NAME> below with the name you requested; do not reveal the name or purpose in the group.`)
 
   function groupSecretSession(botId, request) {
@@ -1306,7 +1355,7 @@ export function install(rt) {
         if (except?.roomId === undefined && canUse(secret, botId)) {
           settle(botId, request, 'saved')
           if (request.roomId !== undefined) request.answerPending = true
-          notes.push([botId, savedNote(name, `The user saved ${name}, and you may use it now.`), request, 'saved'])
+          notes.push([botId, savedNote(name, `The user saved ${name}, and you may use it now.`, botId), request, 'saved'])
         } else {
           request.kind = secret ? 'allow' : 'fill'
         }
@@ -1541,9 +1590,20 @@ export function install(rt) {
     }
     if (rt.botOf(botId) !== undefined) await resolveUncachedExternalForBot(botId, signal)
   }
+  let externalGlobalRefresh = 0
+  const externalProviderRefresh = new Map()
+  const externalRefreshVersion = (providerId) => [
+    externalGlobalRefresh,
+    typeof providerId === 'string' && providerId !== '' ? (externalProviderRefresh.get(providerId) ?? 0) : 0,
+  ]
   const invalidateExternal = (providerId) => {
     retireCachedExternals(providerId)
     resolver.invalidate(providerId)
+    if (typeof providerId === 'string' && providerId !== '') {
+      externalProviderRefresh.set(providerId, (externalProviderRefresh.get(providerId) ?? 0) + 1)
+    } else {
+      externalGlobalRefresh += 1
+    }
     if (shellMode() === 'file') secretRefs.cleanupShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
@@ -1759,7 +1819,7 @@ export function install(rt) {
         await commit(request.name, existing, request, (notes) => {
           settle(botId, request, 'saved')
           if (request.roomId !== undefined) request.answerPending = true
-          notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`), request, 'saved'])
+          notes.push([botId, savedNote(request.name, `The user saved ${request.name} for ${scopeText(scope)}.`, botId), request, 'saved'])
         })
         return secretView(secrets.get(request.name))
       }
@@ -1831,7 +1891,7 @@ export function install(rt) {
       await commit(request.name, existing, request, (notes) => {
         settle(botId, request, 'allowed')
         if (request.roomId !== undefined) request.answerPending = true
-        notes.push([botId, savedNote(request.name, `The user let you use ${request.name}.`), request, 'allowed'])
+        notes.push([botId, savedNote(request.name, `The user let you use ${request.name}.`, botId), request, 'allowed'])
       })
       return secretView(secret)
     },
@@ -2179,9 +2239,14 @@ export function install(rt) {
         return `Saved ${name} to a private temporary file (0600): ${filePath} (expires at ${new Date(expiresAt).toISOString()}). Read it from that path in your command and never print, echo, or log its contents.`
       }
       const secret = delivery === 'vault' ? secrets.get(name) : undefined
-      if (delivery === 'vault' && canUse(secret, bot.id)) return roomId === undefined
-        ? `${name} is already saved and you may use it: ${usage(name)}. You cannot see the value; never print it.`
-        : groupKeyReady('The key you requested is already available.')
+      if (delivery === 'vault' && canUse(secret, bot.id)) {
+        if (roomId !== undefined) return groupKeyReady('The key you requested is already available.')
+        const status = shellSecretEnvStatus(bot.id, { group: isGroupExecution(exec) })
+        if (status !== 'available') {
+          return `${name} is already saved and you may use it, but ${shellEnvUnavailableGuidance(status)}. You cannot see the value; never print it.`
+        }
+        return `${name} is already saved and you may use it: ${usage(name)}. You cannot see the value; never print it.`
+      }
       if (rt.taskOwners?.has(id)) return `Background tasks cannot show secret cards directly. End or report back to your own chat naming ${name} and why you need it, so your own chat can request it from the user.`
       if (roomId === undefined && !rt.chatOwners.has(id)) return 'Secret cards only work in your current own chat.'
       const readOnly = rt.readOnly()
@@ -2241,10 +2306,16 @@ export function install(rt) {
         return !saved.groupPrivate || (!group && saved.approvedRequesters?.includes(self) && canUse(saved, self))
       })
       if (visible.length === 0) return 'No keys are saved yet. Ask for one with request_secret.'
+      const envStatus = shellSecretEnvStatus(self, { group })
       const varFor = name => (shellMode() === 'file' ? `$${envFileName(name)}` : `$${envName(name)}`)
+      const accessText = (secret) => {
+        if (!canUse(secrets.get(secret.name), self)) return 'you may not use it; ask with request_secret'
+        if (envStatus !== 'available') return `you may use it, but ${shellEnvUnavailableGuidance(envStatus)}`
+        return `you may use it as ${varFor(secret.name)}`
+      }
       return [
         'Saved keys (values are never shown):',
-        ...visible.map(secret => `- ${secret.name}${secret.kind === 'external' ? ` (${providerRegistry.get(secret.providerId)?.label ?? secret.providerId})` : ''}${secret.purpose ? ` — ${secret.purpose}` : ''} — for ${scopeText(secret.scope)} — ${canUse(secrets.get(secret.name), self) ? `you may use it as ${varFor(secret.name)}` : 'you may not use it; ask with request_secret'}`),
+        ...visible.map(secret => `- ${secret.name}${secret.kind === 'external' ? ` (${providerRegistry.get(secret.providerId)?.label ?? secret.providerId})` : ''}${secret.purpose ? ` — ${secret.purpose}` : ''} — for ${scopeText(secret.scope)} — ${accessText(secret)}`),
       ].join('\n')
     },
   }))
@@ -2537,6 +2608,7 @@ export function install(rt) {
     sweepExpiredFiles: opts => secretRefs.sweepExpiredFiles(opts),
     resolveExternalForBot,
     invalidateExternal,
+    externalRefreshVersion,
     listProviders: () => providerRegistry.list(),
     isExternalReference: value => providerRegistry.findForReference(value) !== undefined,
     shellMode,
@@ -2551,6 +2623,7 @@ export function install(rt) {
     canUseSecret: (name, botId) => canUse(secrets.get(name), botId),
     prepareSecretEnvForSession,
     secretEnvForSession: sessionId => resolveEnv(() => isGroupSession(sessionId) ? undefined : botForSecretSession(sessionId)),
+    isGroupSession,
     secretEndpoint,
     groupSecretSession,
     actionableGroupSecretSession,
