@@ -62,8 +62,19 @@ async function setup(t) {
     if (!agents.has(sessionId)) {
       const calls = []
       const messages = []
+      const events = []
       agents.set(sessionId, {
-        session: { id: sessionId, requestHeader: () => undefined, deriveMessages: () => messages },
+        session: {
+          id: sessionId,
+          requestHeader: () => undefined,
+          deriveMessages: () => messages,
+          // What a note request would carry, so the fake can tell whether one was made.
+          toolHistory: () => [],
+          // The host reads the last turn end off the session's events, so the fake keeps them.
+          events,
+          get seq() { return events.length },
+          eventAt: index => events[index],
+        },
         id: sessionId,
         calls,
         status: 'idle',
@@ -101,8 +112,10 @@ async function setup(t) {
     if (type === 'turn/end') agentOf(id).status = 'idle'
     if (type === 'user/message') agentOf(id).session.deriveMessages().push({ role: 'user', content: data.content, source: data.source })
     if (type === 'assistant/message') agentOf(id).session.deriveMessages().push({ ...data.message, role: 'assistant' })
+    const event = { type, seq: ++seq, data, ...extra }
+    agentOf(id).session.events.push(event)
     for (const listener of ctx.listeners.get('session/event') ?? []) {
-      if (listener.length >= 2) listener({ id }, { type, seq: ++seq, data, ...extra })
+      if (listener.length >= 2) listener({ id }, event)
     }
   }
   const fire = (name, payload) => Promise.all(
@@ -126,6 +139,8 @@ async function setup(t) {
   emit('b', 'assistant/message', assistantText('Earlier work'))
 
   // One failing turn on `sessionId`; returns the error the request hook rejected with, if any.
+  // The turn ends with that error, exactly as the host ends it when the hook turns the
+  // request down (a pause shows up as the turn's failure, not the service's refusal).
   const failTurn = async (sessionId, turn, failure) => {
     const target = agentOf(sessionId)
     target.session.requestHeader = () => ({ config: { provider: 'custom', model: 'model' } })
@@ -136,7 +151,7 @@ async function setup(t) {
     } catch (thrown) {
       error = thrown
     }
-    emit(sessionId, 'turn/end', { turn, reason: { kind: 'error', error: failure } })
+    emit(sessionId, 'turn/end', { turn, reason: { kind: 'error', error: error ?? failure } })
     await delay(30)
     return error
   }
@@ -178,6 +193,78 @@ test('a second automatic switch is refused and the bot pauses', async (t) => {
   assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE')
   assert.equal(made(), 1, 'no further part is created')
   assert.equal(rt.isBotSession('s1'), true, 'the bot stays on the part it was paused in')
+})
+
+// A prefix-shape switch cannot write a note over the prefix the service just refused, so it
+// moves on with the messages carried over and records why instead of asking again.
+test('a prefix-shape switch skips the handoff note and records the reason', async (t) => {
+  const { rt, agentOf, failTurn, made } = await setup(t)
+  const handoff = []
+  const assemble = rt.assembleLlm
+  rt.assembleLlm = async options => {
+    if (options?.purpose === 'handoff') {
+      handoff.push(options)
+      throw Object.assign(new Error(GATEWAY_400), { code: 'INVALID_REQUEST', status: 400 })
+    }
+    return assemble(options)
+  }
+  // The switching record is deleted once the move commits, so keep what every save saw.
+  const saves = []
+  const save = rt.save
+  rt.save = async (...args) => {
+    const done = await save(...args)
+    saves.push(JSON.parse(JSON.stringify(rt.state.switching ?? {})))
+    return done
+  }
+
+  await failTurn('b', 1, DETAIL_LESS)
+  await failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+
+  assert.equal(handoff.length, 0, 'no note request goes over the prefix the service refused')
+  assert.equal(rt.botOf('b').segments.at(-1).fallback, 'prefix-shape', 'the closed part records why it has no note')
+  assert.ok(saves.some(seen => seen.b?.prefixShape === true), 'the crash-recovery record says why the part is switching')
+  assert.ok(saves.some(seen => seen.b?.handoffMeta?.prefixShape === true), 'the handoff metadata says why too')
+  const delivered = agentOf('s1').calls
+    .map(([, message]) => (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n'))
+    .join('\n')
+  assert.match(delivered, /kept refusing the previous part's request prefix without saying why/, 'the fresh part is told what happened')
+  assert.match(delivered, /kept refusing the part's request prefix without saying why/, 'and why the note is missing')
+})
+
+// The pause card's own action calls recoverNewPart without manual/clean. The failure record
+// it used to lean on can be evicted, and the paused turn never made a second failure.
+test('the pause card starts a fresh part after the failure record is gone', async (t) => {
+  const { rt, failTurn, made } = await setup(t)
+
+  await failTurn('b', 1, DETAIL_LESS)
+  await failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+  await failTurn('s1', 3, DETAIL_LESS)
+  const paused = await failTurn('s1', 4, DETAIL_LESS)
+  assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE')
+
+  // Six newer failures in other parts push this one out of the saved record.
+  delete rt.botOf('b').failures.s1
+  const moved = await rt.recoverNewPart('b', 's1')
+  assert.equal(moved.sessionId, 's2')
+  await waitFor(() => rt.isBotSession('s2'), 5000, 'the fresh part becomes the conversation')
+  assert.equal(made(), 2, 'the card starts exactly one fresh part')
+
+  // The fresh part has no pause to recover, so a second click is a plain refusal.
+  await assert.rejects(rt.recoverNewPart('b', 's2'), /does not need a recovery switch/)
+  assert.equal(made(), 2, 'a second click starts nothing')
+
+  // A manual part does not turn the automatic limit into endless switching: one more
+  // automatic switch is allowed, and the next refusal pauses again.
+  await failTurn('s2', 5, DETAIL_LESS)
+  await failTurn('s2', 6, DETAIL_LESS)
+  await waitFor(() => made() === 3 && rt.isBotSession('s3'), 5000, 'one more automatic switch')
+  const firstOnS3 = await failTurn('s3', 7, DETAIL_LESS)
+  assert.equal(firstOnS3, undefined, 'the part after a manual switch gets its own first refusal')
+  const pausedAgain = await failTurn('s3', 8, DETAIL_LESS)
+  assert.equal(pausedAgain?.code, 'TURN_PAUSED_UNRECOVERABLE')
+  assert.equal(made(), 3, 'the automatic switch limit still holds after a manual part')
 })
 
 for (const [name, failure] of DETAILED) {
