@@ -49,6 +49,28 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Install Doubao CLI": "安装豆包 CLI",
+      "Downloading Doubao CLI…": "正在下载豆包 CLI…",
+      "Downloading Doubao CLI… {percent}%": "正在下载豆包 CLI… {percent}%",
+      "Setting up Doubao CLI…": "正在配置豆包 CLI…",
+      "Doubao CLI": "豆包 CLI",
+      "Doubao CLI path": "豆包 CLI 路径",
+      "Doubao sign-in QR code": "豆包登录二维码",
+      "Scan with the Doubao app on your phone and confirm.": "请使用手机豆包 App 扫码并在手机上确认。",
+      "Switch account": "切换账号",
+      "Auto-installs Doubao CLI and signs in by QR code": "自动安装豆包 CLI 并扫码登录",
+      "Uses Doubao CLI built-in search — no Douyin API key required": "使用豆包 CLI 内置检索，无需抖音 API 密钥",
+      "Search Douyin videos, creators, and comments via Doubao CLI": "通过豆包 CLI 搜索抖音视频、创作者与评论",
+      "Doubao CLI is not installed.": "尚未安装豆包 CLI。",
+      "Doubao CLI is not signed in.": "豆包 CLI 尚未登录。",
+      "Doubao CLI session expired or is not signed in. Scan the QR code to reconnect Douyin.": "豆包 CLI 登录已过期或未登录，请扫码重新连接抖音。",
+      "Could not install Doubao CLI.": "无法安装豆包 CLI。",
+      "Doubao CLI sign-in failed. Try again.": "豆包 CLI 登录失败，请重试。",
+      "Doubao CLI sign-in did not complete. Try again.": "豆包 CLI 登录未完成，请重试。",
+      "Invalid Doubao CLI path.": "无效的豆包 CLI 路径。",
+      "Douyin query was canceled.": "已取消抖音查询。",
+      "Douyin query timed out while waiting for Doubao CLI.": "等待豆包 CLI 响应超时。",
+      "Douyin query output exceeded the maximum size limit.": "抖音查询返回内容超出大小上限。",
       "Install Grok CLI": "安装 Grok CLI",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
       "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -4191,6 +4213,28 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Install Doubao CLI": "Doubao CLI をインストール",
+      "Downloading Doubao CLI…": "Doubao CLI をダウンロード中…",
+      "Downloading Doubao CLI… {percent}%": "Doubao CLI をダウンロード中… {percent}%",
+      "Setting up Doubao CLI…": "Doubao CLI をセットアップ中…",
+      "Doubao CLI": "Doubao CLI",
+      "Doubao CLI path": "Doubao CLI パス",
+      "Doubao sign-in QR code": "Doubao サインイン QR コード",
+      "Scan with the Doubao app on your phone and confirm.": "スマートフォンの Doubao アプリでスキャンして確認してください。",
+      "Switch account": "アカウントを切り替え",
+      "Auto-installs Doubao CLI and signs in by QR code": "Doubao CLI を自動インストールして QR コードでサインイン",
+      "Uses Doubao CLI built-in search — no Douyin API key required": "Doubao CLI 内蔵検索を使用（Douyin API キー不要）",
+      "Search Douyin videos, creators, and comments via Doubao CLI": "Doubao CLI で Douyin の動画・クリエイター・コメントを検索",
+      "Doubao CLI is not installed.": "Doubao CLI がインストールされていません。",
+      "Doubao CLI is not signed in.": "Doubao CLI にサインインしていません。",
+      "Doubao CLI session expired or is not signed in. Scan the QR code to reconnect Douyin.": "Doubao CLI のセッションが期限切れか未サインインです。QR コードをスキャンして再接続してください。",
+      "Could not install Doubao CLI.": "Doubao CLI をインストールできませんでした。",
+      "Doubao CLI sign-in failed. Try again.": "Doubao CLI のサインインに失敗しました。もう一度お試しください。",
+      "Doubao CLI sign-in did not complete. Try again.": "Doubao CLI のサインインが完了しませんでした。もう一度お試しください。",
+      "Invalid Doubao CLI path.": "無効な Doubao CLI パスです。",
+      "Douyin query was canceled.": "Douyin クエリがキャンセルされました。",
+      "Douyin query timed out while waiting for Doubao CLI.": "Doubao CLI の応答を待っている間にタイムアウトしました。",
+      "Douyin query output exceeded the maximum size limit.": "Douyin クエリの出力が上限サイズを超えました。",
       "Install Grok CLI": "Grok CLI をインストール",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
       "Downloading Grok CLI… {percent}%": "Grok CLI をダウンロード中… {percent}%",
@@ -8770,6 +8814,28 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Install Doubao CLI": "Doubao CLI 설치",
+      "Downloading Doubao CLI…": "Doubao CLI 다운로드 중…",
+      "Downloading Doubao CLI… {percent}%": "Doubao CLI 다운로드 중… {percent}%",
+      "Setting up Doubao CLI…": "Doubao CLI 설정 중…",
+      "Doubao CLI": "Doubao CLI",
+      "Doubao CLI path": "Doubao CLI 경로",
+      "Doubao sign-in QR code": "Doubao 로그인 QR 코드",
+      "Scan with the Doubao app on your phone and confirm.": "휴대폰의 Doubao 앱으로 스캔하여 확인하세요.",
+      "Switch account": "계정 전환",
+      "Auto-installs Doubao CLI and signs in by QR code": "Doubao CLI를 자동 설치하고 QR 코드로 로그인합니다",
+      "Uses Doubao CLI built-in search — no Douyin API key required": "Doubao CLI 내장 검색 사용 — Douyin API 키 불필요",
+      "Search Douyin videos, creators, and comments via Doubao CLI": "Doubao CLI로 Douyin 동영상, 크리에이터 및 댓글 검색",
+      "Doubao CLI is not installed.": "Doubao CLI가 설치되어 있지 않습니다.",
+      "Doubao CLI is not signed in.": "Doubao CLI에 로그인되어 있지 않습니다.",
+      "Doubao CLI session expired or is not signed in. Scan the QR code to reconnect Douyin.": "Doubao CLI 세션이 만료되었거나 로그인되어 있지 않습니다. QR 코드를 스캔하여 다시 연결하세요.",
+      "Could not install Doubao CLI.": "Doubao CLI를 설치할 수 없습니다.",
+      "Doubao CLI sign-in failed. Try again.": "Doubao CLI 로그인에 실패했습니다. 다시 시도하세요.",
+      "Doubao CLI sign-in did not complete. Try again.": "Doubao CLI 로그인이 완료되지 않았습니다. 다시 시도하세요.",
+      "Invalid Doubao CLI path.": "유효하지 않은 Doubao CLI 경로입니다.",
+      "Douyin query was canceled.": "Douyin 쿼리가 취소되었습니다.",
+      "Douyin query timed out while waiting for Doubao CLI.": "Doubao CLI 응답 대기 중 시간이 초과되었습니다.",
+      "Douyin query output exceeded the maximum size limit.": "Douyin 쿼리 출력이 최대 크기 제한을 초과했습니다.",
       "Install Grok CLI": "Grok CLI 설치",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
       "Downloading Grok CLI… {percent}%": "Grok CLI 다운로드 중… {percent}%",
@@ -13394,6 +13460,28 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Install Doubao CLI": "Instalar Doubao CLI",
+      "Downloading Doubao CLI…": "Descargando Doubao CLI…",
+      "Downloading Doubao CLI… {percent}%": "Descargando Doubao CLI… {percent}%",
+      "Setting up Doubao CLI…": "Configurando Doubao CLI…",
+      "Doubao CLI": "Doubao CLI",
+      "Doubao CLI path": "Ruta de Doubao CLI",
+      "Doubao sign-in QR code": "Código QR de inicio de sesión de Doubao",
+      "Scan with the Doubao app on your phone and confirm.": "Escanea con la app de Doubao en tu teléfono y confirma.",
+      "Switch account": "Cambiar de cuenta",
+      "Auto-installs Doubao CLI and signs in by QR code": "Instala Doubao CLI automáticamente e inicia sesión por código QR",
+      "Uses Doubao CLI built-in search — no Douyin API key required": "Usa la búsqueda integrada de Doubao CLI — sin clave API de Douyin",
+      "Search Douyin videos, creators, and comments via Doubao CLI": "Busca videos, creadores y comentarios de Douyin con Doubao CLI",
+      "Doubao CLI is not installed.": "Doubao CLI no está instalado.",
+      "Doubao CLI is not signed in.": "Doubao CLI no ha iniciado sesión.",
+      "Doubao CLI session expired or is not signed in. Scan the QR code to reconnect Douyin.": "La sesión de Doubao CLI expiró o no está iniciada. Escanea el código QR para reconectar Douyin.",
+      "Could not install Doubao CLI.": "No se pudo instalar Doubao CLI.",
+      "Doubao CLI sign-in failed. Try again.": "Error al iniciar sesión en Doubao CLI. Inténtalo de nuevo.",
+      "Doubao CLI sign-in did not complete. Try again.": "No se completó el inicio de sesión en Doubao CLI. Inténtalo de nuevo.",
+      "Invalid Doubao CLI path.": "Ruta de Doubao CLI no válida.",
+      "Douyin query was canceled.": "Se canceló la consulta de Douyin.",
+      "Douyin query timed out while waiting for Doubao CLI.": "Se agotó el tiempo de espera de Doubao CLI para la consulta de Douyin.",
+      "Douyin query output exceeded the maximum size limit.": "La salida de la consulta de Douyin superó el límite máximo.",
       "Install Grok CLI": "Instalar Grok CLI",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Descargando Grok CLI… {percent}%",
@@ -18018,6 +18106,28 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Install Doubao CLI": "Installer Doubao CLI",
+      "Downloading Doubao CLI…": "Téléchargement de Doubao CLI…",
+      "Downloading Doubao CLI… {percent}%": "Téléchargement de Doubao CLI… {percent}%",
+      "Setting up Doubao CLI…": "Configuration de Doubao CLI…",
+      "Doubao CLI": "Doubao CLI",
+      "Doubao CLI path": "Chemin de Doubao CLI",
+      "Doubao sign-in QR code": "Code QR de connexion Doubao",
+      "Scan with the Doubao app on your phone and confirm.": "Scannez avec l’application Doubao sur votre téléphone et confirmez.",
+      "Switch account": "Changer de compte",
+      "Auto-installs Doubao CLI and signs in by QR code": "Installe Doubao CLI automatiquement et se connecte par code QR",
+      "Uses Doubao CLI built-in search — no Douyin API key required": "Utilise la recherche intégrée de Doubao CLI — aucune clé API Douyin requise",
+      "Search Douyin videos, creators, and comments via Doubao CLI": "Rechercher des vidéos, créateurs et commentaires Douyin via Doubao CLI",
+      "Doubao CLI is not installed.": "Doubao CLI n’est pas installé.",
+      "Doubao CLI is not signed in.": "Doubao CLI n’est pas connecté.",
+      "Doubao CLI session expired or is not signed in. Scan the QR code to reconnect Douyin.": "La session Doubao CLI a expiré ou n’est pas connectée. Scannez le code QR pour reconnecter Douyin.",
+      "Could not install Doubao CLI.": "Impossible d’installer Doubao CLI.",
+      "Doubao CLI sign-in failed. Try again.": "La connexion à Doubao CLI a échoué. Réessayez.",
+      "Doubao CLI sign-in did not complete. Try again.": "La connexion à Doubao CLI ne s’est pas terminée. Réessayez.",
+      "Invalid Doubao CLI path.": "Chemin Doubao CLI invalide.",
+      "Douyin query was canceled.": "La requête Douyin a été annulée.",
+      "Douyin query timed out while waiting for Doubao CLI.": "Délai dépassé en attendant Doubao CLI pour la requête Douyin.",
+      "Douyin query output exceeded the maximum size limit.": "La sortie de la requête Douyin a dépassé la limite de taille.",
       "Install Grok CLI": "Installer Grok CLI",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Téléchargement de Grok CLI… {percent}%",
@@ -22597,6 +22707,28 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Install Doubao CLI": "Doubao CLI installieren",
+      "Downloading Doubao CLI…": "Doubao CLI wird heruntergeladen…",
+      "Downloading Doubao CLI… {percent}%": "Doubao CLI wird heruntergeladen… {percent}%",
+      "Setting up Doubao CLI…": "Doubao CLI wird eingerichtet…",
+      "Doubao CLI": "Doubao CLI",
+      "Doubao CLI path": "Doubao CLI-Pfad",
+      "Doubao sign-in QR code": "Doubao-Anmelde-QR-Code",
+      "Scan with the Doubao app on your phone and confirm.": "Mit der Doubao-App auf dem Smartphone scannen und bestätigen.",
+      "Switch account": "Konto wechseln",
+      "Auto-installs Doubao CLI and signs in by QR code": "Installiert Doubao CLI automatisch und meldet sich per QR-Code an",
+      "Uses Doubao CLI built-in search — no Douyin API key required": "Nutzt die integrierte Doubao CLI-Suche — kein Douyin-API-Schlüssel nötig",
+      "Search Douyin videos, creators, and comments via Doubao CLI": "Douyin-Videos, Creator und Kommentare über Doubao CLI durchsuchen",
+      "Doubao CLI is not installed.": "Doubao CLI ist nicht installiert.",
+      "Doubao CLI is not signed in.": "Doubao CLI ist nicht angemeldet.",
+      "Doubao CLI session expired or is not signed in. Scan the QR code to reconnect Douyin.": "Die Doubao CLI-Sitzung ist abgelaufen oder nicht angemeldet. QR-Code scannen, um Douyin erneut zu verbinden.",
+      "Could not install Doubao CLI.": "Doubao CLI konnte nicht installiert werden.",
+      "Doubao CLI sign-in failed. Try again.": "Doubao CLI-Anmeldung fehlgeschlagen. Erneut versuchen.",
+      "Doubao CLI sign-in did not complete. Try again.": "Doubao CLI-Anmeldung wurde nicht abgeschlossen. Erneut versuchen.",
+      "Invalid Doubao CLI path.": "Ungültiger Doubao CLI-Pfad.",
+      "Douyin query was canceled.": "Douyin-Abfrage wurde abgebrochen.",
+      "Douyin query timed out while waiting for Doubao CLI.": "Zeitüberschreitung beim Warten auf Doubao CLI.",
+      "Douyin query output exceeded the maximum size limit.": "Ausgabe der Douyin-Abfrage überschreitet das Größenlimit.",
       "Install Grok CLI": "Grok CLI installieren",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
       "Downloading Grok CLI… {percent}%": "Grok CLI wird heruntergeladen… {percent}%",
@@ -39916,7 +40048,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       });
       throw error;
     }),
-    connectorDisconnect: (id) => after(call2("connector-disconnect", { id })),
+    connectorDisconnect: (id, payload = {}) => after(call2("connector-disconnect", { id, ...payload })),
     connectorRetry: (id) => call2("connector-retry", { id }).then((value) => after(Promise.resolve(value)), async (error) => {
       await after(Promise.resolve()).catch(() => {
       });
@@ -73561,7 +73693,7 @@ function BotConnectors({ bot, roster, actions, run: run2, Card, disabled = false
       }
     });
   };
-  const bridged = list.filter((c) => c.bridged === true || c.id === "x");
+  const bridged = list.filter((c) => c.bridged === true || c.id === "x" || c.id === "douyin");
   const visible = local ? [...mailRow, ...bridged] : [...list, ...mailRow];
   if (visible.length === 0) return null;
   const content = visible.map((connector) => switchFor(connector));
@@ -74275,6 +74407,12 @@ var AmapMark = mark(
   path("M20.6 3.4L9.1 14.4l1.1 5.8 3.2-3.7 7.2-13.1Z", "#1565C0"),
   path("M20.6 3.4l-7.2 13.1 4.8 3.9 2.4-17Z", "#1E88E5")
 );
+var DOUYIN_NOTE = "M15.6 3.2v9.9a4.6 4.6 0 1 1-3.3-4.4v3a1.9 1.9 0 1 0 1.4 1.8V3.2h2.7a4.7 4.7 0 0 0 4.2 4.1v2.6a7.3 7.3 0 0 1-5-2z";
+var DouyinMark = () => svg(
+  (0, import_react55.createElement)("g", { transform: "translate(-1.1 -0.9)" }, path(DOUYIN_NOTE, "#25F4EE")),
+  (0, import_react55.createElement)("g", { transform: "translate(1.1 0.9)" }, path(DOUYIN_NOTE, "#FE2C55")),
+  path(DOUYIN_NOTE, "var(--bt-mark-ink)")
+);
 var envelope = (fill2) => mark(
   path("M3.2 5.2h17.6c.7 0 1.3.4 1.6 1L12 13.4 1.6 6.2c.3-.6.9-1 1.6-1Z", fill2),
   path("M1.6 8.2l9.7 6.7a1.2 1.2 0 0 0 1.4 0l9.7-6.7v8.6a2 2 0 0 1-2 2H3.6a2 2 0 0 1-2-2V8.2Z", fill2)
@@ -74300,6 +74438,7 @@ var MARKS = {
   context7: Context7Mark,
   mslearn: MslearnMark,
   amap: AmapMark,
+  douyin: DouyinMark,
   mail: EnvelopeBlue,
   "mail-163": EnvelopeRed,
   "mail-126": EnvelopeRed,
@@ -74321,18 +74460,24 @@ function ConnectorMark({ connector }) {
   for (const ch of String(connector.id)) hash = hash * 31 + ch.charCodeAt(0) >>> 0;
   return (0, import_react56.createElement)("span", { className: "bt-connector-mono", style: { "--bt-hue": hash % 360 }, "aria-hidden": true }, (connector.name ?? "?").slice(0, 1).toUpperCase());
 }
-function cliSetupText(setup) {
+function cliSetupText(setup, connector) {
   if (!setup) return null;
+  const isDoubao = setup.cliName === "Doubao CLI" || connector?.auth?.cli === "doubao";
   if (setup.phase === "downloading") {
+    if (isDoubao) {
+      return typeof setup.progress === "number" ? t("Downloading Doubao CLI… {percent}%", { percent: setup.progress }) : t("Downloading Doubao CLI…");
+    }
     return typeof setup.progress === "number" ? t("Downloading Grok CLI… {percent}%", { percent: setup.progress }) : t("Downloading Grok CLI…");
   }
-  if (setup.phase === "verifying") return t("Setting up Grok CLI…");
+  if (setup.phase === "verifying") {
+    return isDoubao ? t("Setting up Doubao CLI…") : t("Setting up Grok CLI…");
+  }
   return null;
 }
 function statusText2(connector) {
   if (connector.state === "connecting") {
     if (connector.pending) return t("Waiting for sign-in…");
-    return cliSetupText(connector.cli?.setup) ?? t("Connecting…");
+    return cliSetupText(connector.cli?.setup, connector) ?? t("Connecting…");
   }
   if (connector.state === "needs-sign-in") return t("Sign in again");
   if (connector.state === "needs-client") return t("This service needs an app client ID");
@@ -74405,10 +74550,44 @@ function DevicePanel({ connector, actions, run: run2, onUseToken }) {
     )
   );
 }
+function QrPanel({ connector, actions, run: run2 }) {
+  const raw = connector.pending?.qrDataUrl;
+  const src = typeof raw === "string" && raw.startsWith("data:image/png;base64,") ? raw : "";
+  return (0, import_react56.createElement)(
+    "div",
+    { className: "bt-connector-form" },
+    (0, import_react56.createElement)(
+      "div",
+      { className: "bt-connector-qr" },
+      src ? (0, import_react56.createElement)(
+        "span",
+        { className: "bt-connector-qr-frame" },
+        (0, import_react56.createElement)("img", {
+          className: "bt-connector-qr-img",
+          src,
+          alt: t("Doubao sign-in QR code"),
+          width: 140,
+          height: 140
+        })
+      ) : null,
+      (0, import_react56.createElement)(
+        "div",
+        { className: "bt-connector-qr-copy" },
+        (0, import_react56.createElement)("span", { className: "bt-connector-wait" }, t("Scan with the Doubao app on your phone and confirm.")),
+        (0, import_react56.createElement)(
+          "div",
+          { className: "bt-connector-form-row" },
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void run2(actions.connectorCancel(connector.id)) }, t("Cancel"))
+        )
+      )
+    )
+  );
+}
 function SignInPanel({ connector, actions, run: run2, onUseToken }) {
   const kind = connector.pending?.kind;
   if (kind === "browser") return (0, import_react56.createElement)(BrowserPanel, { connector, actions, run: run2 });
   if (kind === "device") return (0, import_react56.createElement)(DevicePanel, { connector, actions, run: run2, onUseToken });
+  if (kind === "qr") return (0, import_react56.createElement)(QrPanel, { connector, actions, run: run2 });
   return null;
 }
 function ClientPanel({ connector, actions, run: run2 }) {
@@ -74771,6 +74950,128 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
     )
   );
 }
+function DouyinCliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy = false }) {
+  const cli = connector.cli ?? {};
+  const [command, setCommand] = (0, import_react56.useState)(cli.command ?? "");
+  const [showPath, setShowPath] = (0, import_react56.useState)(Boolean(cli.command));
+  (0, import_react56.useEffect)(() => {
+    setCommand(cli.command ?? "");
+    if (cli.command) setShowPath(true);
+  }, [cli.command]);
+  const dirty = command.trim() !== (cli.command ?? "");
+  const settingUp = connector.state === "connecting" && Boolean(cli.setup);
+  if (settingUp || connector.pending) return null;
+  const ready = connector.state === "ready";
+  if (ready) {
+    if (readOnly) return null;
+    return (0, import_react56.createElement)(
+      "div",
+      { className: "bt-connector-form" },
+      !showPath ? (0, import_react56.createElement)(
+        "div",
+        { className: "bt-connector-form-row" },
+        (0, import_react56.createElement)(
+          "span",
+          { className: "bt-x-links" },
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => setShowPath(true) }, t("Custom CLI path")),
+          (0, import_react56.createElement)("button", {
+            type: "button",
+            className: "bt-connector-link",
+            disabled: busy,
+            onClick: () => void run2(actions.connectorDisconnect(connector.id, { logout: true }))
+          }, t("Switch account"))
+        )
+      ) : (0, import_react56.createElement)(
+        "div",
+        { className: "bt-connector-form-row" },
+        (0, import_react56.createElement)("input", {
+          className: "bt-input",
+          "aria-label": t("Doubao CLI path"),
+          placeholder: "doubao",
+          value: command,
+          spellCheck: false,
+          autoComplete: "off",
+          onChange: (e) => setCommand(e.target.value)
+        }),
+        dirty ? (0, import_react56.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: busy,
+          onClick: () => void run2(actions.connectorSet(connector.id, { command: command.trim() }), () => {
+            if (!command.trim()) setShowPath(false);
+          })
+        }, t("Save")) : null,
+        !cli.command && !dirty ? (0, import_react56.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          onClick: () => setShowPath(false)
+        }, t("Cancel")) : null
+      )
+    );
+  }
+  if (readOnly) return null;
+  const canInstallManaged = Boolean(cli.command) && cli.installed === false;
+  const cliSummary = t("Auto-installs Doubao CLI and signs in by QR code");
+  const cliHint = t("Uses Doubao CLI built-in search — no Douyin API key required");
+  const cliActionLabel = busy ? t("Connecting…") : connector.state === "needs-sign-in" ? t("Sign in again") : connector.state === "error" ? t("Try again") : t("Connect");
+  return (0, import_react56.createElement)(
+    "div",
+    { className: "bt-connector-form bt-x-form" },
+    (0, import_react56.createElement)(
+      "div",
+      { className: "bt-douyin-body" },
+      showPath ? [
+        (0, import_react56.createElement)(
+          "div",
+          { key: "path", className: "bt-x-path-row" },
+          (0, import_react56.createElement)("input", {
+            className: "bt-input",
+            "aria-label": t("Doubao CLI path"),
+            placeholder: "doubao",
+            value: command,
+            spellCheck: false,
+            autoComplete: "off",
+            disabled: busy,
+            onChange: (e) => setCommand(e.target.value)
+          }),
+          dirty ? (0, import_react56.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: busy,
+            onClick: () => void run2(actions.connectorSet(connector.id, { command: command.trim() }), () => {
+              if (!command.trim()) setShowPath(false);
+            })
+          }, t("Save")) : null,
+          !cli.command && !dirty ? (0, import_react56.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            onClick: () => setShowPath(false)
+          }, t("Cancel")) : null
+        ),
+        (0, import_react56.createElement)("span", { key: "hint", className: "bt-x-hint", title: cliHint }, cliHint)
+      ] : [
+        (0, import_react56.createElement)("span", { key: "summary", className: "bt-x-summary", title: cliSummary }, cliSummary),
+        (0, import_react56.createElement)("span", { key: "hint", className: "bt-x-hint", title: cliHint }, cliHint)
+      ]
+    ),
+    (0, import_react56.createElement)(
+      "div",
+      { className: "bt-connector-form-row bt-x-foot" },
+      (0, import_react56.createElement)(
+        "span",
+        { className: "bt-x-links" },
+        canInstallManaged ? (0, import_react56.createElement)("button", { key: "install", type: "button", className: "bt-connector-link", disabled: busy, onClick: () => void run2(actions.connectorConnect(connector.id, { mode: "cli", install: true })) }, t("Install Doubao CLI")) : null,
+        !showPath ? (0, import_react56.createElement)("button", { key: "path", type: "button", className: "bt-connector-link", onClick: () => setShowPath(true) }, t("Custom CLI path")) : null
+      ),
+      (0, import_react56.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-soft-sm",
+        disabled: busy,
+        onClick: onCliConnect
+      }, cliActionLabel)
+    )
+  );
+}
 function ConnectorRow({ connector, actions, readOnly = false, initialError = null }) {
   const [form, setForm] = (0, import_react56.useState)(null);
   const [busy, setBusy] = (0, import_react56.useState)(false);
@@ -74804,8 +75105,13 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   const locked = busy || readOnly;
   const row = (0, import_react56.useRef)(null);
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ""}`);
+  const isDoubaoCli = connector.auth?.kind === "cli" && connector.auth?.cli === "doubao";
   const signIn = () => {
     if (readOnly) return;
+    if (isDoubaoCli) {
+      void run2(actions.connectorConnect(connector.id, { mode: "cli" }));
+      return;
+    }
     const win = reserveWindow();
     void run2(actions.connectorConnect(connector.id, connector.auth?.kind === "cli" ? { mode: "cli" } : {}), (view) => openSignIn(win, connector.id, view), () => win.close());
   };
@@ -74864,7 +75170,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
     (0, import_react56.createElement)(SignInPanel, { connector, actions, run: run2, onUseToken: () => {
       if (!readOnly) setForm("token");
     } }),
-    connector.auth?.kind === "cli" ? (0, import_react56.createElement)(CliPanel, { connector, actions, run: run2, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => {
+    connector.auth?.kind === "cli" ? isDoubaoCli ? (0, import_react56.createElement)(DouyinCliPanel, { connector, actions, run: run2, onCliConnect: signIn, readOnly, busy }) : (0, import_react56.createElement)(CliPanel, { connector, actions, run: run2, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => {
       setXMode(next);
       setError(null);
     } }) : null,
@@ -75490,6 +75796,12 @@ var CONNECTOR_CSS = `
 .bt-connector-chips .bt-secret-seg[aria-pressed=true]{background:var(--bt-active)}
 .bt-connector-ro{padding-left:48px}
 .bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.bt-connector-qr{display:flex;flex-wrap:wrap;align-items:center;gap:12px;min-width:0}
+.bt-connector-qr-frame{flex:none;display:inline-flex;align-items:center;justify-content:center;padding:8px;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-qr-paper)}
+.bt-connector-qr-img{display:block;width:140px;height:140px;border-radius:4px}
+.bt-connector-qr-copy{flex:1 1 150px;min-width:0;display:flex;flex-direction:column;gap:8px}
+.bt-app .bt-connector-qr-img{width:112px;height:112px}
+.bt-douyin-body{display:flex;flex-direction:column;justify-content:center;gap:6px;min-height:48px;min-width:0}
 .bt-connector-copied:empty{display:none}
 .bt-connector-copied-text{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);animation:bt-veil-in .2s ease-out}
 .bt-connector-copied-text svg{flex:none;width:13px;height:13px;color:var(--bt-green)}
@@ -88759,7 +89071,7 @@ function tileStatus(app) {
   if (app.state === "ready") return app.account ?? null;
   if (app.state === "connecting") {
     if (app.pending) return t("Waiting for sign-in…");
-    return cliSetupText(app.cli?.setup) ?? t("Connecting…");
+    return cliSetupText(app.cli?.setup, app) ?? t("Connecting…");
   }
   if (app.state === "needs-sign-in") return t("Sign in again");
   if (app.state === "needs-client") return t("This service needs an app client ID");
@@ -88784,6 +89096,10 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     const auth = app.auth ?? {};
     if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
     if (auth.kind === "cli") {
+      if (auth.cli === "doubao") {
+        onSignIn();
+        return void run2(actions.connectorConnect(app.id, { mode: "cli" }), void 0, (failure) => onOpen(failure?.message ?? String(failure)));
+      }
       if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
       onSignIn();
       const win = reserveWindow();
@@ -89096,7 +89412,7 @@ var CONNECTORS_PAGE_CSS = `
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
 .bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
 .bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:60px}
-.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0}
+.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:12px}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}

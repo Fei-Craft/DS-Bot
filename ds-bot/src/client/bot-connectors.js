@@ -33,7 +33,7 @@ export function BotConnectors({ bot, roster, actions, run, Card, disabled = fals
       },
     })
   }
-  const bridged = list.filter(c => c.bridged === true || c.id === 'x')
+  const bridged = list.filter(c => c.bridged === true || c.id === 'x' || c.id === 'douyin')
   const visible = local ? [...mailRow, ...bridged] : [...list, ...mailRow]
   if (visible.length === 0) return null
   const content = visible.map(connector => switchFor(connector))

@@ -41,7 +41,7 @@ function tileStatus(app) {
   if (app.state === 'ready') return app.account ?? null
   if (app.state === 'connecting') {
     if (app.pending) return t('Waiting for sign-in…')
-    return cliSetupText(app.cli?.setup) ?? t('Connecting…')
+    return cliSetupText(app.cli?.setup, app) ?? t('Connecting…')
   }
   if (app.state === 'needs-sign-in') return t('Sign in again')
   if (app.state === 'needs-client') return t('This service needs an app client ID')
@@ -65,6 +65,10 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     const auth = app.auth ?? {}
     if (app.id === 'mail' || auth.kind === 'key' || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
     if (auth.kind === 'cli') {
+      if (auth.cli === 'doubao') {
+        onSignIn()
+        return void run(actions.connectorConnect(app.id, { mode: 'cli' }), undefined, (failure) => onOpen(failure?.message ?? String(failure)))
+      }
       if (app.state === 'off' || app.mode === 'api' || app.mode === 'oauth') return onOpen()
       onSignIn()
       const win = reserveWindow()
@@ -327,7 +331,7 @@ export const CONNECTORS_PAGE_CSS = `
 @keyframes bt-app-done{0%{opacity:.4;transform:scale(.94)}100%{opacity:1;transform:none}}
 .bt-app[data-signing]{flex-wrap:wrap;padding-bottom:12px}
 .bt-app[data-signing] .bt-app-main{flex-basis:100%;min-height:60px}
-.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0}
+.bt-app[data-signing] .bt-connector-form{flex:1 0 100%;min-width:0;padding-left:0}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:12px}
 .bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}

@@ -14,6 +14,7 @@ import * as oauth from './oauth.js'
 import { createGateway, isAllowedConnectorUrl } from './gateway.js'
 import { install as installMail } from './mail/index.js'
 import { install as installX, X_TOOL_NAMES } from './x/index.js'
+import { install as installDouyin, DOUYIN_TOOL_NAMES } from './douyin/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
 import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
@@ -65,6 +66,7 @@ export function install(rt) {
   const gateways = { gw: null }
   const pluginP = { p: null }
   let xApi = null
+  let douyinApi = null
 
   // An added remote server that signs in with OAuth takes the same shape as a
   // catalog OAuth entry, so credentials, mounts, refresh, and rows need no
@@ -74,21 +76,27 @@ export function install(rt) {
     if (custom.oauth !== true || custom.url === undefined) return added
     return { ...added, auth: { kind: 'oauth' }, remote: { url: custom.url } }
   }
+  // Preserve any pre-existing user custom connector with id `douyin` instead of
+  // shadowing it or deleting its config when the built-in Douyin connector exists.
+  const hasCustomDouyin = () => Boolean(state.connectors?.douyin?.custom)
+  const isBuiltinDouyin = id => id === 'douyin' && !hasCustomDouyin()
+
   const entries = () => {
-    const list = [...CATALOG.filter(entry => entry.id !== 'github' || options !== null)]
+    const list = [...CATALOG.filter(entry => (entry.id !== 'github' || options !== null) && (entry.id !== 'douyin' || !hasCustomDouyin()))]
     for (const [id, saved] of Object.entries(state.connectors ?? {})) {
       if (saved?.custom) list.push(customEntry(id, saved.custom))
     }
     return list
   }
   const entryFor = (id) => {
+    const custom = state.connectors?.[id]?.custom
+    if (id === 'douyin' && custom !== undefined) return customEntry(id, custom)
     const catalog = entryOf(id)
     // rt.config.github keeps its url/api overrides from the old single connector.
     if (catalog !== undefined && id === 'github' && options?.url !== undefined) {
       return { ...catalog, remote: { url: options.url } }
     }
     if (catalog !== undefined) return catalog
-    const custom = state.connectors?.[id]?.custom
     if (custom !== undefined) return customEntry(id, custom)
     return undefined
   }
@@ -119,6 +127,7 @@ export function install(rt) {
     const entry = entryFor(id)
     if (entry === undefined) return false
     if (entry.id === 'x') return xApi?.isEnabled?.() ?? state.connectors?.x?.enabled === true
+    if (isBuiltinDouyin(entry.id)) return douyinApi?.isEnabled?.() ?? state.connectors?.douyin?.enabled === true
     if (entry.auth.kind === 'none') return state.connectors?.[id] !== undefined
     return credentialOf(id) !== undefined
   }
@@ -259,6 +268,7 @@ export function install(rt) {
 
   const connectorState = (id) => {
     if (id === 'x') return xApi?.currentState?.() ?? { state: 'off' }
+    if (isBuiltinDouyin(id)) return douyinApi?.currentState?.() ?? { state: 'off' }
     const mount = mounts.get(id)
     const status = statuses.get(id)
     const connected = hasCredential(id)
@@ -340,7 +350,7 @@ export function install(rt) {
       for (const match of raw.matchAll(/\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g)) names.add(match[1])
     }
     for (const entry of entries()) {
-      if (entry.id === 'mail' || entry.id === 'x' || id !== undefined && entry.id !== id) continue
+      if (entry.id === 'mail' || entry.id === 'x' || isBuiltinDouyin(entry.id) || id !== undefined && entry.id !== id) continue
       if (state.connectors?.[entry.id] === undefined) continue
       if (entry.auth.kind === 'oauth') names.add(tokenSecretOf(entry.id))
       if (entry.auth.kind === 'key') names.add(keySecretOf(entry.id))
@@ -368,7 +378,7 @@ export function install(rt) {
       if (force || missing) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
-      if (entry.id === 'mail' || entry.id === 'x' || !hasCredential(entry.id)) continue
+      if (entry.id === 'mail' || entry.id === 'x' || isBuiltinDouyin(entry.id) || !hasCredential(entry.id)) continue
       await mountOne(entry.id)
     }
   }
@@ -381,7 +391,10 @@ export function install(rt) {
     const x = Promise.resolve()
       .then(() => xApi?.sync?.(force))
       .catch(error => rt.warn('ds-bot: connectors (x): %s', reason(error)))
-    return Promise.all([mcp, x]).then(() => {})
+    const douyin = Promise.resolve()
+      .then(() => (hasCustomDouyin() ? undefined : douyinApi?.sync?.(force)))
+      .catch(error => rt.warn('ds-bot: connectors (douyin): %s', reason(error)))
+    return Promise.all([mcp, x, douyin]).then(() => {})
   }
 
   async function restartMount(id) {
@@ -1037,7 +1050,9 @@ export function install(rt) {
     ? 'mail_*'
     : id === 'x'
       ? (xApi?.activeToolNames?.().join(', ') || X_TOOL_NAMES.join(', '))
-      : `mcp__${id}__*`)
+      : isBuiltinDouyin(id)
+        ? (douyinApi?.activeToolNames?.().join(', ') || DOUYIN_TOOL_NAMES.join(', '))
+        : `mcp__${id}__*`)
   const settleRequests = async (id) => {
     const notes = []
     for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
@@ -1175,8 +1190,11 @@ export function install(rt) {
       if (id === 'x' && xApi.currentState().state === 'connecting' && state.connectors?.x?.mode !== 'api' && state.connectors?.x?.mode !== 'oauth') {
         await xApi.refreshProbe({ force: false }).catch(() => {})
       }
-      const connected = id === 'mail' ? mailHasAccounts() : id === 'x' ? xApi.isReady() : hasCredential(id)
-      const signIn = id === 'x' ? xApi.currentState().state === 'needs-sign-in' : statuses.get(id)?.state === 'needs-sign-in'
+      if (isBuiltinDouyin(id) && douyinApi.currentState().state === 'connecting') {
+        await douyinApi.refreshProbe({ force: false }).catch(() => {})
+      }
+      const connected = id === 'mail' ? mailHasAccounts() : id === 'x' ? xApi.isReady() : isBuiltinDouyin(id) ? douyinApi.isReady() : hasCredential(id)
+      const signIn = id === 'x' ? xApi.currentState().state === 'needs-sign-in' : isBuiltinDouyin(id) ? douyinApi.currentState().state === 'needs-sign-in' : statuses.get(id)?.state === 'needs-sign-in'
       if (connected && !signIn && !offFor(id).includes(bot.id)) {
         return `${entry.name} is already connected; use its tools (${toolHint(id)}).`
       }
@@ -1290,6 +1308,7 @@ export function install(rt) {
 
   const rowFor = (entry) => {
     if (entry.id === 'x') return xApi.rowFor(entry)
+    if (isBuiltinDouyin(entry.id)) return douyinApi.rowFor(entry)
     const saved = state.connectors?.[entry.id]
     const { state: state_, error } = connectorState(entry.id)
     const connected = hasCredential(entry.id)
@@ -1336,6 +1355,10 @@ export function install(rt) {
         const rawClientSecret = typeof body.clientSecret === 'string' ? body.clientSecret : ''
         if (refInput !== '' || matchSecretRefs(rawBearer).length > 0 || matchSecretRefs(rawClientSecret).length > 0) throw new Error(HTTP_SECRET_REF_ERROR)
         await xApi.connect(body)
+        return connectorsView()
+      }
+      if (isBuiltinDouyin(entry.id)) {
+        await douyinApi.connect(body)
         return connectorsView()
       }
       if (entry.auth.kind === 'none') {
@@ -1390,6 +1413,10 @@ export function install(rt) {
         await xApi.disconnect()
         return connectorsView()
       }
+      if (isBuiltinDouyin(entry.id)) {
+        await douyinApi.disconnect(body)
+        return connectorsView()
+      }
       await updateCredentials(entry.id, async () => {
         await endPending(entry.id)
         await dropSecrets(entry.id)
@@ -1409,6 +1436,10 @@ export function install(rt) {
         await xApi.retry()
         return connectorsView()
       }
+      if (isBuiltinDouyin(entry.id)) {
+        await douyinApi.retry()
+        return connectorsView()
+      }
       statuses.delete(entry.id)
       await rt.loadSecrets()
       await sync(true)
@@ -1418,6 +1449,10 @@ export function install(rt) {
       const entry = known(body.id)
       if (entry.id === 'x') {
         await xApi.cancel()
+        return connectorsView()
+      }
+      if (isBuiltinDouyin(entry.id)) {
+        await douyinApi.cancel()
         return connectorsView()
       }
       const previous = pendings.get(entry.id)?.previousStatus
@@ -1481,6 +1516,10 @@ export function install(rt) {
       const entry = known(body.id)
       if (entry.id === 'x') {
         await xApi.set(body)
+        return connectorsView()
+      }
+      if (isBuiltinDouyin(entry.id)) {
+        await douyinApi.set(body)
         return connectorsView()
       }
       const patch = {}
@@ -1613,6 +1652,11 @@ export function install(rt) {
       load: () => rt.loadSecrets(),
     },
   })
+  douyinApi = installDouyin(rt, {
+    offFor,
+    reason,
+    settleRequests,
+  })
 
   const connectorEndpoint = async (endpoint, body) => {
     await rt.loadSecrets()
@@ -1634,7 +1678,7 @@ export function install(rt) {
       mounts.clear()
       const gw = gateways.gw
       gateways.gw = null
-      return Promise.all([...released, ...closing, gw?.close(), mailApi.dispose(), xApi.dispose()])
+      return Promise.all([...released, ...closing, gw?.close(), mailApi.dispose(), xApi.dispose(), douyinApi.dispose()])
     }
   }, 'ds-bot: connectors')
 
@@ -1648,6 +1692,7 @@ export function install(rt) {
         if (!offFor(entry.id).includes(botId)) continue
         if (entry.id === 'mail') prefixes.push('mail_')
         else if (entry.id === 'x') prefixes.push(...X_TOOL_NAMES)
+        else if (isBuiltinDouyin(entry.id)) prefixes.push(...DOUYIN_TOOL_NAMES)
         else prefixes.push(`mcp__${entry.id}__`)
       }
       return prefixes
