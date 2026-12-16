@@ -4,6 +4,14 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_call:
+    inputs:
+      force_full:
+        description: 'Run the full test matrix even while the pull request is a draft'
+        required: false
+        default: false
+        type: boolean
   schedule:
     # Daily full cross-platform verification at 19:00 UTC (03:00 +08:00) targeting dev
     # so Windows, Node 22, browser tests and Docker (:dev) stay verified. Caches remain
@@ -26,11 +34,13 @@ permissions:
 # Heavy desktop packaging and native mobile builds live in package.yml.
 concurrency:
   group: >-
-    ${{ github.event_name == 'schedule' && 'test-nightly-dev'
-        || (github.event_name == 'workflow_dispatch'
-            && format('test-dispatch-{0}', github.event.inputs.ref || github.ref)
-            || format('test-{0}', github.ref)) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
+    ${{ (github.event_name == 'workflow_call' && inputs.force_full == true)
+        && format('test-draft-full-{0}', github.ref)
+        || (github.event_name == 'schedule' && 'test-nightly-dev'
+            || (github.event_name == 'workflow_dispatch'
+                && format('test-dispatch-{0}', github.event.inputs.ref || github.ref)
+                || format('test-{0}', github.ref))) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_call' && inputs.force_full == true) || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
 
 jobs:
   changes:
@@ -41,6 +51,7 @@ jobs:
       full: ${{ steps.filter.outputs.full }}
       hotfix: ${{ steps.filter.outputs.hotfix }}
       release_pr: ${{ steps.filter.outputs.release_pr }}
+      draft_light: ${{ steps.filter.outputs.draft_light }}
       ds_bot: ${{ steps.filter.outputs.ds_bot }}
       ds_bot_browser: ${{ steps.filter.outputs.ds_bot_browser }}
       ds_bot_win: ${{ steps.filter.outputs.ds_bot_win }}
@@ -66,6 +77,8 @@ jobs:
           BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          FORCE_FULL: ${{ inputs.force_full }}
           IS_SAME_REPO: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           PR_HOTFIX: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'release/hotfix') }}
           GH_TOKEN: ${{ github.token }}
@@ -76,6 +89,11 @@ jobs:
           main_push=false
           hotfix=false
           release_pr=false
+          draft_light=false
+
+          if [ "$EVENT" = "pull_request" ] && [ "${PR_DRAFT:-}" = "true" ] && [ "${FORCE_FULL:-}" != "true" ]; then
+            draft_light=true
+          fi
 
           if [ "$EVENT" = "pull_request" ] && [ "$BASE_REF" = "main" ]; then
             if [ "$PR_HOTFIX" = "true" ]; then
@@ -92,7 +110,7 @@ jobs:
             fi
           fi
 
-          if [ "$EVENT" = "schedule" ] || [ "$EVENT" = "workflow_dispatch" ] || [ "$release_pr" = "true" ]; then
+          if [ "$EVENT" = "schedule" ] || [ "$EVENT" = "workflow_dispatch" ] || [ "$release_pr" = "true" ] || [ "$FORCE_FULL" = "true" ]; then
             full=true
           elif [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
             # Release PRs already pass the full matrix on BASE_REF=main before merge, and daily
@@ -159,7 +177,7 @@ jobs:
             link=false
             cloud_auth=false
             docker=false
-            if has '^(ds-bot/|link/|cloud-auth/|start\.ps1$|CHANGELOG\.md$|scripts/(alpha-version|check-pure-base-sync|check-release-milestone)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release)\.yml$)'; then ds_bot=true; fi
+            if has '^(ds-bot/|link/|cloud-auth/|start\.ps1$|CHANGELOG\.md$|scripts/(alpha-version|check-pure-base-sync|check-release-milestone)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
             if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
             if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
@@ -194,6 +212,7 @@ jobs:
             echo "full=$full"
             echo "hotfix=$hotfix"
             echo "release_pr=$release_pr"
+            echo "draft_light=$draft_light"
             echo "ds_bot=$ds_bot"
             echo "ds_bot_browser=$ds_bot_browser"
             echo "ds_bot_win=$ds_bot_win"
@@ -209,7 +228,7 @@ jobs:
   test:
     name: ubuntu-latest · Node 24 (${{ matrix.shard }}/3)
     needs: changes
-    if: needs.changes.outputs.ds_bot == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.ds_bot == 'true'
     runs-on: ubuntu-latest
     # Each shard runs roughly one-third of ds-bot's unit tests in ~1–2 minutes.
     timeout-minutes: 15
@@ -259,7 +278,7 @@ jobs:
   test-browser:
     name: Browser tests (ubuntu-latest)
     needs: changes
-    if: needs.changes.outputs.ds_bot_browser == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.ds_bot_browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -305,6 +324,7 @@ jobs:
       # browser is fetched here. `--with-deps` re-installed them through apt on every run, and
       # that download is what pushed this job past its timeout on a loaded runner.
       - name: Install Chromium for the browser tests
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright-core install --only-shell chromium
       - name: Save Playwright Chromium
         if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.playwright-cache.outputs.cache-hit != 'true'
@@ -318,7 +338,7 @@ jobs:
   test-windows:
     name: windows-latest · Node 24 (shard ${{ matrix.shard }}/4)
     needs: changes
-    if: needs.changes.outputs.ds_bot_win == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.ds_bot_win == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
@@ -369,7 +389,7 @@ jobs:
   test-node22:
     name: ubuntu-latest · Node 22
     needs: changes
-    if: needs.changes.outputs.node22 == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.node22 == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -410,7 +430,7 @@ jobs:
   release-milestone:
     name: Release milestone gate
     needs: changes
-    if: needs.changes.outputs.release_pr == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.release_pr == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -474,7 +494,7 @@ jobs:
   app:
     name: Desktop app profile
     needs: changes
-    if: needs.changes.outputs.app_unit == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.app_unit == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -503,7 +523,7 @@ jobs:
   app-windows:
     name: Desktop app unit tests (Windows)
     needs: changes
-    if: needs.changes.outputs.app_unit_win == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.app_unit_win == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -529,7 +549,7 @@ jobs:
   mobile:
     name: Mobile app typecheck
     needs: changes
-    if: needs.changes.outputs.mobile == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.mobile == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -557,7 +577,7 @@ jobs:
   link:
     name: Phone link and Relay Server
     needs: changes
-    if: needs.changes.outputs.link == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.link == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -580,7 +600,7 @@ jobs:
   cloud-auth:
     name: Cloud Auth Worker
     needs: changes
-    if: needs.changes.outputs.cloud_auth == 'true'
+    if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.cloud_auth == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -601,7 +621,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [changes, test, scan]
-    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.scan.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && needs.changes.outputs.docker == 'true' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.outputs.draft_light != 'true' && needs.changes.result == 'success' && needs.scan.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && needs.changes.outputs.docker == 'true' }}
     outputs:
       image_sha: ${{ steps.build-meta.outputs.sha }}
       image_branch: ${{ steps.build-meta.outputs.branch }}
@@ -674,7 +694,7 @@ jobs:
   # Live label/milestone merge gating (needs-product-ok, future Milestone) runs in
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
-    name: Test result
+    name: ${{ inputs.force_full == true && 'Draft full test result' || 'Test result' }}
     needs: [changes, test, test-browser, test-windows, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, docker]
     if: always()
     runs-on: ubuntu-latest
@@ -683,6 +703,7 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           SCAN_RESULT: ${{ needs.scan.result }}
+          DRAFT_LIGHT: ${{ needs.changes.outputs.draft_light }}
           RUN_DS_BOT: ${{ needs.changes.outputs.ds_bot }}
           TEST_RESULT: ${{ needs.test.result }}
           RUN_DS_BOT_BROWSER: ${{ needs.changes.outputs.ds_bot_browser }}
@@ -707,6 +728,10 @@ jobs:
           DOCKER_RESULT: ${{ needs.docker.result }}
         run: |
           set -euo pipefail
+          if [ "$DRAFT_LIGHT" = "true" ]; then
+            echo "::error::Draft pull request: heavy checks were skipped in draft light mode; mark the pull request ready for review to run the full test matrix."
+            exit 1
+          fi
           fail=0
           check() {
             local name="$1" wanted="$2" actual="$3"

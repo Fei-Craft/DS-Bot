@@ -169,6 +169,8 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
         PR_NUMBER: '',
         PR_FULL_PACKAGE: 'false',
         PR_HOTFIX: 'false',
+        PR_DRAFT: '',
+        FORCE_FULL: '',
         GH_TOKEN: '',
         GH_REPO: '',
         ...envOverrides,
@@ -186,6 +188,26 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+function runResultCheck({ results = {}, outputs = {} } = {}) {
+  const wf = loadWorkflow('test.yml')
+  const step = wf.jobs.result.steps.find((s) => s.name === 'Verify required checks')
+  assert.ok(step?.run, 'test.yml: missing result verification step')
+
+  const env = { ...process.env }
+  for (const [key, raw] of Object.entries(step.env || {})) {
+    const expr = String(raw).trim()
+    const match = /^\$\{\{\s*needs\.([\w-]+)\.(result|outputs\.[\w-]+)\s*\}\}$/u.exec(expr)
+    assert.ok(match, `unexpected result env expression for ${key}: ${expr}`)
+    if (match[2] === 'result') {
+      env[key] = results[match[1]] ?? (match[1] === 'changes' || match[1] === 'scan' ? 'success' : 'skipped')
+    } else {
+      env[key] = String(outputs[match[2].slice('outputs.'.length)] ?? 'false')
+    }
+  }
+  const res = spawnSync(BASH_EXE, ['-c', step.run], { encoding: 'utf8', env })
+  return { status: res.status, text: `${res.stdout || ''}\n${res.stderr || ''}` }
 }
 
 describe('CI workflow separation and path classification', () => {
@@ -825,6 +847,7 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/release.yml',
       '.github/workflows/alpha-release.yml',
       '.github/workflows/cut-release.yml',
+      '.github/workflows/run-draft.yml',
       'scripts/alpha-version.mjs',
       'scripts/check-release-milestone.mjs',
     ]) {
@@ -1018,5 +1041,125 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainPkgPush.app_package_linux, 'true')
     assert.equal(mainPkgPush.mobile_ios, 'false')
     assert.equal(mainPkgPush.mobile_android, 'false')
+  })
+})
+
+describe('draft pull request light mode and manual draft full runs', () => {
+  it('exposes the force_full workflow_call input, gates all 11 heavy jobs on draft_light, and keeps the required Test result contract', () => {
+    const wf = loadWorkflow('test.yml')
+
+    assert.deepEqual(wf.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft'])
+    assert.ok(!wf.on.pull_request.types.includes('labeled'), 'the Test workflow must not subscribe to labeled events')
+    assert.equal(wf.on.workflow_call?.inputs?.force_full?.type, 'boolean')
+    assert.equal(wf.on.workflow_call.inputs.force_full.default, false)
+    assert.equal(wf.on.workflow_call.inputs.force_full.required, false)
+
+    assert.match(String(wf.jobs.changes.outputs.draft_light), /steps\.filter\.outputs\.draft_light/)
+    assert.match(String(wf.concurrency.group), /inputs\.force_full/, 'force_full must get its own concurrency lane')
+    assert.match(String(wf.concurrency.group), /test-draft-full-/, 'force_full must not share the normal test-{ref} lane')
+
+    const heavyJobs = Object.keys(wf.jobs)
+      .filter((jobId) => !['changes', 'scan', 'result', 'publish-docker'].includes(jobId))
+      .sort()
+    assert.equal(heavyJobs.length, 11)
+    for (const jobId of heavyJobs) {
+      assert.match(
+        String(wf.jobs[jobId].if || ''),
+        /needs\.changes\.outputs\.draft_light != 'true'/,
+        `test.yml job ${jobId} must be gated off in draft light mode`,
+      )
+    }
+
+    const resultName = String(wf.jobs.result.name)
+    assert.match(resultName, /inputs\.force_full/)
+    assert.match(resultName, /Draft full test result/)
+    assert.match(resultName, /Test result/)
+    assert.match(String(wf.jobs.result.steps[0].env.DRAFT_LIGHT), /needs\.changes\.outputs\.draft_light/)
+    assert.match(String(wf.jobs.result.steps[0].run), /DRAFT_LIGHT.*draft light/isu)
+
+    const installChromium = wf.jobs['test-browser'].steps.find((s) => s.name === 'Install Chromium for the browser tests')
+    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-hit != 'true'")
+    assert.match(String(installChromium.run), /npx playwright-core install --only-shell chromium/u)
+    const browserTests = wf.jobs['test-browser'].steps.find((s) => s.name === 'Browser tests')
+    assert.equal(browserTests.if, undefined, 'browser tests must still run unconditionally')
+  })
+
+  it('skips only the Chromium install on a Playwright cache hit and never skips the browser tests', () => {
+    const wf = loadWorkflow('test.yml')
+    const steps = wf.jobs['test-browser'].steps
+    const installChromium = steps.find((s) => s.name === 'Install Chromium for the browser tests')
+    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-hit != 'true'")
+    assert.match(String(installChromium.run), /npx playwright-core install --only-shell chromium/u)
+    assert.equal(steps.find((s) => s.name === 'Browser tests').if, undefined)
+    assert.match(String(steps.find((s) => s.name === 'Save Playwright Chromium').if), /playwright-cache\.outputs\.cache-hit != 'true'/)
+  })
+
+  it('classifies draft, ready, workflow-change, and forced-full pull request events', () => {
+    const draft = runClassifier('test.yml', ['ds-bot/src/host/turns.js'], { PR_DRAFT: 'true' })
+    assert.equal(draft.draft_light, 'true')
+    assert.equal(draft.ds_bot, 'true')
+
+    const draftDocs = runClassifier('test.yml', ['README.md'], { PR_DRAFT: 'true' })
+    assert.equal(draftDocs.draft_light, 'true')
+    assert.equal(draftDocs.ds_bot, 'false')
+
+    const draftWorkflow = runClassifier('test.yml', ['.github/workflows/test.yml'], { PR_DRAFT: 'true' })
+    assert.equal(draftWorkflow.draft_light, 'true')
+    assert.equal(draftWorkflow.full, 'true')
+
+    const ready = runClassifier('test.yml', ['ds-bot/src/host/turns.js'], { PR_DRAFT: 'false' })
+    assert.equal(ready.draft_light, 'false')
+    assert.equal(ready.ds_bot, 'true')
+    assert.equal(ready.ds_bot_browser, 'false')
+    assert.equal(ready.app_unit, 'true')
+
+    const forced = runClassifier('test.yml', ['README.md'], { PR_DRAFT: 'true', FORCE_FULL: 'true' })
+    assert.equal(forced.draft_light, 'false', 'force_full must override the draft light mode')
+    assert.equal(forced.full, 'true')
+    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node22', 'app_unit', 'app_unit_win', 'mobile', 'link', 'cloud_auth', 'docker']) {
+      assert.equal(forced[key], 'true', `force_full must run the full matrix: ${key}`)
+    }
+
+    const noDraft = runClassifier('test.yml', ['ds-bot/src/host/turns.js'])
+    assert.equal(noDraft.draft_light, 'false')
+  })
+
+  it('isolates run-draft.yml to the ci/run-draft label on draft pull requests', () => {
+    const wf = loadWorkflow('run-draft.yml')
+    assert.equal(wf.name, 'Draft full test (on label)')
+    assert.deepEqual(wf.on.pull_request.types, ['labeled'])
+    assert.equal(wf.jobs.test.uses, './.github/workflows/test.yml')
+    assert.equal(wf.jobs.test.with.force_full, true)
+    assert.match(String(wf.jobs.test.if), /github\.event\.label\.name == 'ci\/run-draft'/)
+    assert.match(String(wf.jobs.test.if), /github\.event\.pull_request\.draft == true/)
+    assert.match(String(wf.concurrency.group), /github\.event\.label\.name == 'ci\/run-draft'/)
+    assert.match(String(wf.concurrency.group), /github\.event\.pull_request\.draft == true/)
+    assert.match(String(wf.concurrency.group), /run-draft-noop-\{0\}/, 'unrelated labels must land in a noop lane')
+    assert.equal(wf.concurrency['cancel-in-progress'], true)
+  })
+
+  it('executes the result script: draft light never passes, required skips or failures fail, and a ready result passes', () => {
+    const ready = runResultCheck({ outputs: { ds_bot: 'true' }, results: { test: 'success' } })
+    assert.equal(ready.status, 0, ready.text)
+
+    const draftLight = runResultCheck({ outputs: { draft_light: 'true', ds_bot: 'true' }, results: { test: 'success' } })
+    assert.notEqual(draftLight.status, 0)
+    assert.match(draftLight.text, /draft light/i)
+
+    const draftDocs = runResultCheck({ outputs: { draft_light: 'true' } })
+    assert.notEqual(draftDocs.status, 0, 'a pure-docs draft still never turns Test result green')
+    assert.match(draftDocs.text, /draft light/i)
+
+    const skipped = runResultCheck({ outputs: { ds_bot: 'true' }, results: { test: 'skipped' } })
+    assert.notEqual(skipped.status, 0)
+    assert.match(skipped.text, /test was required for these changes but ended with 'skipped'/)
+
+    const failed = runResultCheck({ outputs: { ds_bot: 'true' }, results: { test: 'failure' } })
+    assert.notEqual(failed.status, 0)
+    assert.match(failed.text, /test was required for these changes but ended with 'failure'/)
+
+    const missing = runResultCheck({ outputs: { ds_bot: '' } })
+    assert.notEqual(missing.status, 0)
+    assert.match(missing.text, /unexpected requirement flag ''/)
   })
 })

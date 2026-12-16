@@ -166,6 +166,8 @@ node scripts/build-client.mjs --check  # client.js matches src/client
 npm run lint                           # oxlint
 ```
 
+For faster local feedback, run `npm run test:changed` to run only the top-level unit tests affected by your current git changes (staged, unstaged and untracked files; use `--base <ref>` to compare from a merge base, `--list` to print the selection). It follows static imports to find affected `test/*.test.js` files and falls back to the full top-level suite for shared test infrastructure changes. This is a local helper only: it does not replace `npm test`, and CI never runs it.
+
 CI runs `npm test` (sharded across Linux runners, including the generated-bundle checks) and `npm run lint` for pull requests to `dev` that touch `ds-bot/`, `link/`, or `start.ps1` (Docker changes also verify Docker on PRs to `dev`). Cross-platform Windows, Node 22, Docker, and desktop/mobile packaging suites run on the daily `dev` Nightly CI, on release/hotfix pull requests to `main`, and on demand via manual workflow dispatch (the `ci/full-package` PR label also triggers `Package & Native` on demand). CI also scans the tracked files for keys, tokens, personal paths and e-mail addresses, and for material that must stay local. To run the scan yourself, from the repository root:
 
 ```sh
