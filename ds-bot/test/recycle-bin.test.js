@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { classifyCommand, install, splitPatchDeletes } from '../src/host/recycle-bin.js'
 
-function harness({ enabled = true, bot = true, extras = [] } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
+function harness({ enabled = true, bot = true, extras = [], home, sessionFolder } = {}) {
+  if (home === undefined) home = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
   const workspace = join(home, 'workspace')
   mkdirSync(workspace)
   const listeners = []
@@ -20,14 +20,21 @@ function harness({ enabled = true, bot = true, extras = [] } = {}) {
     config: { recycleBin: enabled },
     home,
     isBotSession: id => bot === true && id === 'sess',
-    sessionFolder: () => workspace,
+    sessionFolder: sessionFolder ?? (() => workspace),
     extraDirsOfSession: () => extras,
   })
   return {
     home,
     workspace,
     run: listeners[0],
-    stop: () => rmSync(home, { recursive: true, force: true, maxRetries: 5 }),
+    stop: () => {
+      try {
+        rmSync(realpathSync(home), { recursive: true, force: true, maxRetries: 5 })
+      } catch {
+        // already gone
+      }
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    },
   }
 }
 
@@ -225,4 +232,84 @@ test('a session that is not a Bot still deletes when the recycle bin is on', asy
   assert.equal(called, true)
   assert.equal(existsSync(file), false)
   assert.deepEqual(trashPayloads(env.home), [])
+})
+
+test('an enabled recycle bin refuses a second delete when the trash root is reached through a symlink', async t => {
+  const realHome = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
+  const linkDir = mkdtempSync(join(tmpdir(), 'ds-bot-trash-link-'))
+  const home = join(linkDir, 'home')
+  symlinkSync(realHome, home, 'junction')
+  assert.notEqual(home, realpathSync(home))
+  const env = harness({ home })
+  t.after(() => {
+    env.stop()
+    rmSync(linkDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const moved = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt' }), async () => { throw new Error('ran') })
+  assert.equal(moved.isError, false)
+  const [kept] = trashPayloads(env.home)
+  assert.equal(readFileSync(kept.path, 'utf8'), 'hello')
+  const realPayload = realpathSync(kept.path)
+  const again = await env.run(execOf('bash', env.workspace, { command: `rm ${realPayload}` }), async () => { throw new Error('ran') })
+  assert.equal(again.isError, true)
+  assert.match(String(again.content?.[0]?.text ?? ''), /already in the recycle bin/)
+  assert.equal(existsSync(realPayload), true)
+  assert.equal(readFileSync(realPayload, 'utf8'), 'hello')
+})
+
+test('an enabled recycle bin does not treat a tool workdir or cwd as an allowed root', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const secret = join(env.home, 'secret.txt')
+  writeFileSync(secret, 'keep')
+  for (const args of [
+    { command: 'rm secret.txt', workdir: env.home },
+    { command: 'rm secret.txt', cwd: env.home },
+    { command: `rm ${secret}`, workdir: env.home },
+  ]) {
+    const result = await env.run(execOf('bash', env.workspace, args), async () => { throw new Error('ran') })
+    assert.equal(result.isError, true, JSON.stringify(args))
+    assert.equal(existsSync(secret), true)
+    assert.equal(readFileSync(secret, 'utf8'), 'keep')
+  }
+  assert.deepEqual(trashPayloads(env.home), [])
+})
+
+test('an enabled recycle bin still moves a relative rm from a workdir inside the working folder', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const sub = join(env.workspace, 'sub')
+  mkdirSync(sub)
+  const file = join(sub, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const result = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt', workdir: sub }), async () => { throw new Error('ran') })
+  assert.equal(result.isError, false)
+  assert.equal(existsSync(file), false)
+  assert.equal(readFileSync(trashPayloads(env.home)[0].path, 'utf8'), 'hello')
+})
+
+test('an enabled recycle bin moves a delete from an extra folder', async t => {
+  const extra = mkdtempSync(join(tmpdir(), 'ds-bot-extra-'))
+  t.after(() => rmSync(extra, { recursive: true, force: true, maxRetries: 5 }))
+  const env = harness({ extras: [extra] })
+  t.after(env.stop)
+  const file = join(extra, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const result = await env.run(execOf('bash', env.workspace, { command: `rm ${file}` }), async () => { throw new Error('ran') })
+  assert.equal(result.isError, false)
+  assert.equal(existsSync(file), false)
+  assert.equal(readFileSync(trashPayloads(env.home)[0].path, 'utf8'), 'hello')
+})
+
+test('an enabled recycle bin falls back to the session header cwd when there is no session folder', async t => {
+  const env = harness({ sessionFolder: () => undefined })
+  t.after(env.stop)
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const result = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt' }), async () => { throw new Error('ran') })
+  assert.equal(result.isError, false)
+  assert.equal(existsSync(file), false)
+  assert.equal(readFileSync(trashPayloads(env.home)[0].path, 'utf8'), 'hello')
 })

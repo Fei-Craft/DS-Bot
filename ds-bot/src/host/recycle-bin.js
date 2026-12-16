@@ -363,12 +363,16 @@ async function realRoots(paths) {
   return roots
 }
 
-async function rootsFor(rt, exec, cwd) {
+async function rootsFor(rt, exec) {
   const session = exec.agent?.session ?? { id: exec.agent?.id }
   const id = session.id ?? exec.agent?.id
   const extras = typeof rt.extraDirsOfSession === 'function' ? rt.extraDirsOfSession(id) : []
+  const extraList = Array.isArray(extras) ? extras : []
   const folder = rt.sessionFolder?.(session)
-  return realRoots([folder, cwd, ...(Array.isArray(extras) ? extras : [])])
+  // A tool workdir/cwd only resolves relative paths. Allowed roots are the host
+  // session folder and extra dirs; the session header cwd is only a fallback.
+  if (typeof folder === 'string' && folder !== '') return realRoots([folder, ...extraList])
+  return realRoots([session?.header?.cwd, ...extraList])
 }
 
 function insideRoot(entry, roots) {
@@ -423,7 +427,9 @@ async function recyclePath(token, op, { cwd, roots, trashRoot, tool, sessionId, 
     throw error
   }
   const entry = join(parentReal, basename(absPath))
-  if (insideRoot(entry, [trashRoot]) || resolve(entry) === resolve(trashRoot)) {
+  // trashRoot is join(home, 'trash'); home itself may be a symlink.
+  const realTrash = await realpath(trashRoot).catch(() => resolve(trashRoot))
+  if (insideRoot(entry, [realTrash]) || resolve(entry) === resolve(realTrash)) {
     throw new Error(`${token} is already in the recycle bin`)
   }
   if (!insideRoot(entry, roots)) throw new Error(`${token} is outside the working folders, so it was not moved`)
@@ -492,7 +498,7 @@ export function install(rt) {
         if (split.deletes.length === 0) return next()
         const cwd = cwdOf(rt, exec)
         if (typeof cwd !== 'string' || cwd === '') return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-        const roots = await rootsFor(rt, exec, cwd)
+        const roots = await rootsFor(rt, exec)
         if (roots.length === 0) return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
         const text = await recycleOps([{ paths: split.deletes, recursive: true, force: false, dirOnly: false }], {
           cwd, roots, trashRoot: trashRoot(), tool: name, sessionId: sessionIds(exec)[0], now: new Date(),
@@ -516,7 +522,7 @@ export function install(rt) {
       }
       const cwd = cwdOf(rt, exec)
       if (typeof cwd !== 'string' || cwd === '') return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-      const roots = await rootsFor(rt, exec, cwd)
+      const roots = await rootsFor(rt, exec)
       if (roots.length === 0) return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
       const text = await recycleOps(decision.ops, {
         cwd, roots, trashRoot: trashRoot(), tool: name, sessionId: sessionIds(exec)[0], now: new Date(),
