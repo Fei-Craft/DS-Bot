@@ -339,45 +339,49 @@ export function install(rt, {
     }
   }
 
+  // One base CLI entry's sign-in check, isolated per engine. Also used singly by
+  // the sidebar's controlled warm queue for one explicit route at a time.
+  async function probeEntrySignIn(entry, { force = false } = {}) {
+    if (entry === undefined) return
+    const check = signedInFor(ENGINES[entry.route], entry.path)
+    if (check === undefined) {
+      entry.signedIn = null
+      return
+    }
+    if (!force) {
+      const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
+      if (entry.signedIn !== undefined && now() - entry.signedInAt < ttl) return
+    }
+    if (force || entry.signInProbe === undefined) {
+      const epoch = ++nextProbeEpoch
+      entry.signInEpoch = epoch
+      entry.signInAbort?.abort()
+      const controller = new AbortController()
+      entry.signInAbort = controller
+      const probe = Promise.resolve()
+        .then(() => checkSignIn(entry.path, check, { signal: controller.signal }))
+        .catch(() => null)
+        .then((result) => {
+          if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
+          entry.signedIn = result
+          entry.signedInAt = now()
+        })
+        .finally(() => {
+          if (entry.signInProbe === probe) {
+            delete entry.signInProbe
+            delete entry.signInAbort
+          }
+        })
+      entry.signInProbe = probe
+    }
+    while (entry.signInProbe !== undefined) {
+      await entry.signInProbe
+    }
+  }
   // Asked only when the list of CLIs is about to show, never at start or for a menu.
   async function probeSignIns({ force = false } = {}) {
     await Promise.all([
-      ...[...found.values()].map(async (entry) => {
-        const check = signedInFor(ENGINES[entry.route], entry.path)
-        if (check === undefined) {
-          entry.signedIn = null
-          return
-        }
-        if (!force) {
-          const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
-          if (entry.signedIn !== undefined && now() - entry.signedInAt < ttl) return
-        }
-        if (force || entry.signInProbe === undefined) {
-          const epoch = ++nextProbeEpoch
-          entry.signInEpoch = epoch
-          entry.signInAbort?.abort()
-          const controller = new AbortController()
-          entry.signInAbort = controller
-          const probe = Promise.resolve()
-            .then(() => checkSignIn(entry.path, check, { signal: controller.signal }))
-            .catch(() => null)
-            .then((result) => {
-              if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
-              entry.signedIn = result
-              entry.signedInAt = now()
-            })
-            .finally(() => {
-              if (entry.signInProbe === probe) {
-                delete entry.signInProbe
-                delete entry.signInAbort
-              }
-            })
-          entry.signInProbe = probe
-        }
-        while (entry.signInProbe !== undefined) {
-          await entry.signInProbe
-        }
-      }),
+      ...[...found.values()].map(entry => probeEntrySignIn(entry, { force })),
       ...store().profiles.map(profile => probeProfileSignIn(profile, { force })),
     ])
   }
@@ -1101,6 +1105,36 @@ export function install(rt, {
           if (!Array.isArray(body?.routes)) throw invalid('sidebarWarm requires an explicit routes array')
           await initialScan
           const routes = [...new Set(body.routes.filter(route => typeof route === 'string' && route !== ''))]
+          // A cold start leaves version and sign-in state unknown because the
+          // settings page never opened. The sidebar explicitly names the routes it
+          // tracks, so these two unknown states get one controlled, per-route
+          // version/sign-in probe — the same bounded checks the settings list runs —
+          // before the passive gate decides. `probeEntryVersion` and the sign-in
+          // probes keep their TTL/epoch guards, so a failing CLI costs at most one
+          // attempt per TTL window and a concurrent settings probe is shared.
+          for (const route of routes) {
+            let info = quotaRouteMeta(route)
+            if (!info.exists || (info.reason !== 'unknown-version' && info.reason !== 'unknown-signin')) continue
+            const target = resolveQuotaTarget(route)
+            if (target === null) continue
+            const entry = found.get(target.baseRoute)
+            if (entry === undefined || disposed) continue
+            // A fresh cold start is unknown on both checks: probe the version
+            // first (the gate lists it first), then the sign-in state in the same
+            // pass so one warm cycle fully resolves the route.
+            if (info.reason === 'unknown-version') {
+              await probeEntryVersion(entry)
+              info = quotaRouteMeta(route)
+            }
+            if (info.reason !== 'unknown-signin') continue
+            if (target.isProfile) {
+              const split = splitProfileRoute(route)
+              const profile = split === null ? undefined : store().profiles.find(candidate => candidate?.baseRoute === split.baseRoute && candidate?.id === split.profileId)
+              if (profile !== undefined) await probeProfileSignIn(profile)
+            } else {
+              await probeEntrySignIn(entry)
+            }
+          }
           const skipped = {}
           const warmable = []
           for (const route of routes) {

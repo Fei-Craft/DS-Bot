@@ -467,6 +467,70 @@ test('quota change events keep monotonic generations across a warm batch', async
   }
 })
 
+test('sidebarWarm cold start: unknown version and sign-in state resolve through one controlled probe pass', async (t) => {
+  const { rt } = makeRt(t)
+  let versionProbes = 0
+  let signInProbes = 0
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+    probeVersion: async () => { versionProbes += 1; return { ok: true, version: 'codex-cli 0.120.0' } },
+    probeSignIn: async () => { signInProbes += 1; return true },
+    refreshSearchDirs: async () => {},
+  })
+  // Cold start: the settings page never opened, so no ordinary probing ran.
+  const cold = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: ['local-codex-cli'] })
+  assert.equal(cold.meta['local-codex-cli'].warmable, false)
+  assert.equal(cold.meta['local-codex-cli'].reason, 'unknown-version')
+  assert.equal(versionProbes, 0, 'the passive snapshot itself stays subprocess-free')
+  assert.equal(signInProbes, 0)
+
+  // The controlled warm queue breaks the deadlock: one bounded version probe,
+  // one sign-in probe, then the route enters the batch instead of being skipped.
+  const warm = await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: ['local-codex-cli'] })
+  assert.equal(versionProbes, 1, 'the unknown version gets exactly one controlled probe')
+  assert.equal(signInProbes, 1, 'the sign-in state resolves in the same warm pass')
+  assert.ok('local-codex-cli' in warm.quotas, 'the resolved route is warmed, not skipped')
+  assert.equal(warm.skipped['local-codex-cli'], undefined)
+
+  // After the resolution a fresh passive snapshot reports the route warmable.
+  const after = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: ['local-codex-cli'] })
+  assert.equal(after.meta['local-codex-cli'].warmable, true)
+  assert.equal(after.meta['local-codex-cli'].reason, null)
+
+  // A repeated warm inside the TTLs does not re-probe version or sign-in.
+  await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: ['local-codex-cli'] })
+  assert.equal(versionProbes, 1, 'the version probe TTL suppresses repeated probing')
+  assert.equal(signInProbes, 1, 'the sign-in TTL suppresses repeated probing')
+})
+
+test('sidebarWarm cold start with a signed-out CLI resolves the probe and stays skipped', async (t) => {
+  const { rt } = makeRt(t)
+  let versionProbes = 0
+  let signInProbes = 0
+  installLocalAgents(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/usr/local/bin/codex' : undefined),
+    probeVersion: async () => { versionProbes += 1; return { ok: true, version: 'codex-cli 0.120.0' } },
+    probeSignIn: async () => { signInProbes += 1; return false },
+    refreshSearchDirs: async () => {},
+  })
+  const warm = await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: ['local-codex-cli'] })
+  assert.equal(versionProbes, 1)
+  assert.equal(signInProbes, 1, 'the unknown sign-in state is probed once, then enforced')
+  assert.equal(warm.skipped['local-codex-cli'].reason, 'not-signed-in')
+  assert.deepEqual(warm.quotas, {}, 'a signed-out CLI never enters the quota batch')
+})
+
+test('sidebarWarm cold start resolves profile routes through their own sign-in probe', async (t) => {
+  const { rt } = makeRt(t, { profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work' }] })
+  installWithCodex(rt)
+  const warm = await rt.localAgentsEndpoint('local-agent-quotas', {
+    sidebarWarm: true,
+    routes: ['local-codex-cli@work'],
+  })
+  assert.ok('local-codex-cli@work' in warm.quotas, 'a profile route warms after its controlled resolution')
+  assert.equal(warm.skipped['local-codex-cli@work'], undefined)
+})
+
 test('profile routes stay isolated in cache: distinct readings never cross accounts', async (t) => {
   const { rt } = makeRt(t, {
     profiles: [
