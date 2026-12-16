@@ -279,9 +279,34 @@ function isRelevantSource(pluginRelPath) {
   return pluginRelPath.startsWith('src/') || pluginRelPath.startsWith('scripts/') || (!pluginRelPath.includes('/') && pluginRelPath.endsWith('.js'))
 }
 
+export function stripComments(source) {
+  const out = []
+  let state = 'code'
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]
+    const next = source[i + 1]
+    if (state === 'code') {
+      if (ch === '/' && next === '/') { state = 'line'; i += 1; continue }
+      if (ch === '/' && next === '*') { state = 'block'; i += 1; continue }
+      if (ch === "'" || ch === '"' || ch === '`') state = ch === "'" ? 'single' : ch === '"' ? 'double' : 'template'
+      out.push(ch)
+    } else if (state === 'line') {
+      if (ch === '\n') { out.push('\n'); state = 'code' }
+    } else if (state === 'block') {
+      if (ch === '*' && next === '/') { i += 1; state = 'code' }
+      else if (ch === '\n') out.push('\n')
+    } else {
+      out.push(ch)
+      if (ch === '\\') { i += 1; if (i < source.length) out.push(source[i]) }
+      else if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'template' && ch === '`')) state = 'code'
+    }
+  }
+  return out.join('')
+}
+
 function hasNonLiteralDynamicImport(pluginRoot, pluginRelPath) {
   try {
-    const source = readFileSync(join(pluginRoot, pluginRelPath), 'utf8')
+    const source = stripComments(readFileSync(join(pluginRoot, pluginRelPath), 'utf8'))
     return /\bimport\s*\((?!\s*['"])/u.test(source)
   } catch {
     return false
@@ -347,7 +372,7 @@ export function selectAffectedTests(changedFiles, { pluginRoot = PLUGIN_ROOT, gr
 
     if (pluginRel !== null && isFile(join(pluginRoot, pluginRel)) && /^test\/[^/]+\.test\.js$/u.test(pluginRel)) {
       selected.add(pluginRel)
-      matched = true
+      continue
     }
 
     if (pluginRel !== null) {
@@ -371,6 +396,7 @@ export function selectAffectedTests(changedFiles, { pluginRoot = PLUGIN_ROOT, gr
 
     if (repoPath.startsWith('.github/workflows/') || ['scripts/alpha-version.mjs', 'scripts/check-release-milestone.mjs', 'scripts/check-pure-base-sync.mjs'].includes(repoPath)) {
       addTestIfExists(pluginRoot, selected, WORKFLOW_TEST)
+      if (repoPath === 'scripts/check-release-milestone.mjs') addTestIfExists(pluginRoot, selected, 'test/release-milestone.test.js')
       matched = true
     }
 

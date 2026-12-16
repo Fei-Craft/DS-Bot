@@ -15,6 +15,7 @@ import {
   resolveImportSpecifier,
   runTestProcess,
   selectAffectedTests,
+  stripComments,
 } from '../scripts/test-changed.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -214,6 +215,7 @@ describe('test-changed dependency graph and selection', () => {
       'test/composer-slot-guard.test.js': '',
       'test/style-debt.test.js': '',
       'test/ci-workflows.test.js': '',
+      'test/release-milestone.test.js': '',
       'test/read-theme.test.js': "readFileSync(new URL('../src/client/theme.js', import.meta.url))\n",
       'src/client/theme.js': 'export const theme = 1\n',
     })
@@ -227,6 +229,35 @@ describe('test-changed dependency graph and selection', () => {
       assert.ok(client.tests.includes('test/read-theme.test.js'))
       const workflow = selectAffectedTests([{ path: '.github/workflows/test.yml' }], { pluginRoot: root })
       assert.deepEqual(workflow.tests, ['test/ci-workflows.test.js'])
+      const releaseMilestone = selectAffectedTests([{ path: 'scripts/check-release-milestone.mjs' }], { pluginRoot: root })
+      assert.deepEqual(releaseMilestone.tests, ['test/ci-workflows.test.js', 'test/release-milestone.test.js'])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not fall back to all tests for a changed top-level test file whose text contains non-literal import syntax', () => {
+    const root = makePluginFixture({ 'test/dynamic-text.test.js': "const text = 'import(x)'\n" })
+    try {
+      const result = selectAffectedTests([{ path: 'ds-bot/test/dynamic-text.test.js' }], { pluginRoot: root })
+      assert.equal(result.mode, 'selected')
+      assert.deepEqual(result.tests, ['test/dynamic-text.test.js'])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('strips comments before treating non-literal dynamic imports as unparseable source', () => {
+    const root = makePluginFixture({
+      'test/comment.test.js': "import '../src/comment-only.js'\n",
+      'src/comment-only.js': '// import(foo)\n/* import(bar) */\nexport const comment = 1\n',
+    })
+    try {
+      const result = selectAffectedTests([{ path: 'ds-bot/src/comment-only.js' }], { pluginRoot: root })
+      assert.equal(result.mode, 'selected')
+      assert.deepEqual(result.tests, ['test/comment.test.js'])
+      assert.doesNotMatch(stripComments('// import(foo)\nconst a = "x // y"\n/* import(bar) */\n'), /import\(/u)
+      assert.match(stripComments('const a = "x // y"\n'), /x \/\/ y/u)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

@@ -34,13 +34,13 @@ permissions:
 # Heavy desktop packaging and native mobile builds live in package.yml.
 concurrency:
   group: >-
-    ${{ (github.event_name == 'workflow_call' && inputs.force_full == true)
+    ${{ inputs.force_full
         && format('test-draft-full-{0}', github.ref)
         || (github.event_name == 'schedule' && 'test-nightly-dev'
             || (github.event_name == 'workflow_dispatch'
                 && format('test-dispatch-{0}', github.event.inputs.ref || github.ref)
                 || format('test-{0}', github.ref))) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_call' && inputs.force_full == true) || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || inputs.force_full || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
 
 jobs:
   changes:
@@ -694,7 +694,7 @@ jobs:
   # Live label/milestone merge gating (needs-product-ok, future Milestone) runs in
   # pr-merge-guard.yml via the independent "PR merge guard" commit status.
   result:
-    name: ${{ inputs.force_full == true && 'Draft full test result' || 'Test result' }}
+    name: ${{ inputs.force_full && 'Draft full test result' || 'Test result' }}
     needs: [changes, test, test-browser, test-windows, test-node22, release-milestone, scan, app, app-windows, mobile, link, cloud-auth, docker]
     if: always()
     runs-on: ubuntu-latest
@@ -728,10 +728,6 @@ jobs:
           DOCKER_RESULT: ${{ needs.docker.result }}
         run: |
           set -euo pipefail
-          if [ "$DRAFT_LIGHT" = "true" ]; then
-            echo "::error::Draft pull request: heavy checks were skipped in draft light mode; mark the pull request ready for review to run the full test matrix."
-            exit 1
-          fi
           fail=0
           check() {
             local name="$1" wanted="$2" actual="$3"
@@ -752,6 +748,10 @@ jobs:
           }
           check "changes" "true" "$CHANGES_RESULT"
           check "scan" "true" "$SCAN_RESULT"
+          if [ "$DRAFT_LIGHT" = "true" ]; then
+            echo "::error::Draft pull request: heavy checks were skipped in draft light mode; mark the pull request ready for review to run the full test matrix."
+            exit 1
+          fi
           check "test" "$RUN_DS_BOT" "$TEST_RESULT"
           check "test-browser" "$RUN_DS_BOT_BROWSER" "$TEST_BROWSER_RESULT"
           check "test-windows" "$RUN_DS_BOT_WIN" "$TEST_WIN_RESULT"

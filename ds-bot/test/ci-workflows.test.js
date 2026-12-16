@@ -1057,6 +1057,10 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.match(String(wf.jobs.changes.outputs.draft_light), /steps\.filter\.outputs\.draft_light/)
     assert.match(String(wf.concurrency.group), /inputs\.force_full/, 'force_full must get its own concurrency lane')
     assert.match(String(wf.concurrency.group), /test-draft-full-/, 'force_full must not share the normal test-{ref} lane')
+    assert.doesNotMatch(String(wf.concurrency.group), /github\.event_name == 'workflow_call'/, 'workflow_call keeps the caller event_name; judge inputs.force_full directly')
+    assert.match(String(wf.concurrency['cancel-in-progress']), /inputs\.force_full/)
+    assert.doesNotMatch(String(wf.concurrency['cancel-in-progress']), /github\.event_name == 'workflow_call'/)
+    assert.doesNotMatch(String(wf.jobs.result.name), /github\.event_name == 'workflow_call'/)
 
     const heavyJobs = Object.keys(wf.jobs)
       .filter((jobId) => !['changes', 'scan', 'result', 'publish-docker'].includes(jobId))
@@ -1075,7 +1079,10 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.match(resultName, /Draft full test result/)
     assert.match(resultName, /Test result/)
     assert.match(String(wf.jobs.result.steps[0].env.DRAFT_LIGHT), /needs\.changes\.outputs\.draft_light/)
-    assert.match(String(wf.jobs.result.steps[0].run), /DRAFT_LIGHT.*draft light/isu)
+    const resultRun = String(wf.jobs.result.steps[0].run)
+    assert.match(resultRun, /DRAFT_LIGHT.*draft light/isu)
+    assert.ok(resultRun.indexOf('check "changes" "true" "$CHANGES_RESULT"') < resultRun.indexOf('if [ "$DRAFT_LIGHT" = "true" ]'))
+    assert.ok(resultRun.indexOf('check "scan" "true" "$SCAN_RESULT"') < resultRun.indexOf('if [ "$DRAFT_LIGHT" = "true" ]'))
 
     const installChromium = wf.jobs['test-browser'].steps.find((s) => s.name === 'Install Chromium for the browser tests')
     assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-hit != 'true'")
@@ -1149,6 +1156,16 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const draftDocs = runResultCheck({ outputs: { draft_light: 'true' } })
     assert.notEqual(draftDocs.status, 0, 'a pure-docs draft still never turns Test result green')
     assert.match(draftDocs.text, /draft light/i)
+
+    const draftScanFailure = runResultCheck({ outputs: { draft_light: 'true' }, results: { scan: 'failure' } })
+    assert.notEqual(draftScanFailure.status, 0)
+    assert.match(draftScanFailure.text, /scan was required for these changes but ended with 'failure'/)
+    assert.ok(draftScanFailure.text.indexOf('scan was required') < draftScanFailure.text.indexOf('draft light'), 'the real scan result must be reported before the draft light notice')
+
+    const draftChangesFailure = runResultCheck({ outputs: { draft_light: 'true' }, results: { changes: 'failure' } })
+    assert.notEqual(draftChangesFailure.status, 0)
+    assert.match(draftChangesFailure.text, /changes was required for these changes but ended with 'failure'/)
+    assert.ok(draftChangesFailure.text.indexOf('changes was required') < draftChangesFailure.text.indexOf('draft light'))
 
     const skipped = runResultCheck({ outputs: { ds_bot: 'true' }, results: { test: 'skipped' } })
     assert.notEqual(skipped.status, 0)
