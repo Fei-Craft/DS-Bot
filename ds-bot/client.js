@@ -28263,7 +28263,7 @@ function startSidebarQuotaSync(routes, { reconcileMs = SIDEBAR_QUOTA_RECONCILE_M
     if (sidebarTrackedRoutes.length > 0 && sidebarTrackedRoutes.every((route) => routes.includes(route))) sidebarTrackedRoutes = [];
   };
 }
-var SIDEBAR_QUOTA_RECONCILE_MS, SIDEBAR_QUOTA_WARM_MS, SIDEBAR_QUOTA_WARM_START_DELAY_MS, SIDEBAR_QUOTA_TTL_MS, sidebarTrackedRoutes, sidebarReconcileInFlight, sidebarWarmInFlight, sidebarQuotaNeedsWarm;
+var SIDEBAR_QUOTA_RECONCILE_MS, SIDEBAR_QUOTA_WARM_MS, SIDEBAR_QUOTA_WARM_START_DELAY_MS, SIDEBAR_QUOTA_TTL_MS, sidebarTrackedRoutes, sidebarReconcileInFlight, sidebarWarmInFlight, sidebarQuotaWarmableEnough, sidebarQuotaNeedsWarm;
 var init_quota_sync = __esm({
   "src/client/quota-sync.js"() {
     init_api();
@@ -28276,9 +28276,14 @@ var init_quota_sync = __esm({
     sidebarTrackedRoutes = [];
     sidebarReconcileInFlight = null;
     sidebarWarmInFlight = null;
+    sidebarQuotaWarmableEnough = (meta) => {
+      if (meta === null || meta === void 0 || meta.exists !== true) return false;
+      if (meta.warmable === true) return true;
+      return meta.reason === "unknown-version" || meta.reason === "unknown-signin";
+    };
     sidebarQuotaNeedsWarm = (route) => {
       const state = getSidebarQuotaState(route);
-      if (state.meta === null || state.meta.warmable !== true) return false;
+      if (!sidebarQuotaWarmableEnough(state.meta)) return false;
       if (state.view === null || state.view === void 0) return true;
       if (state.view.stale === true) return true;
       const fetchedAt = state.view.fetchedAt;
@@ -32406,6 +32411,7 @@ function sidebarQuotaHead(route, view, titleText) {
 function SidebarQuotaPopover({ route, view, place, popRef, titleText = "", onMouseEnter, onMouseLeave }) {
   const bodyRef = (0, import_react68.useRef)(null);
   useScrollFade(bodyRef, { axis: "y", active: true });
+  const stop = (event) => event.stopPropagation();
   return (0, import_react_dom16.createPortal)((0, import_react68.createElement)("div", {
     ref: popRef,
     id: "bt-sq-pop",
@@ -32414,6 +32420,8 @@ function SidebarQuotaPopover({ route, view, place, popRef, titleText = "", onMou
     role: "region",
     "aria-label": t("Quotas"),
     style: place.style,
+    onClick: stop,
+    onContextMenu: stop,
     onMouseEnter,
     onMouseLeave
   }, (0, import_react68.createElement)(
@@ -82893,9 +82901,15 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       onDragOver: canDropPin ? (event) => onDragOverRow(event, id) : void 0,
       onDrop: canDropPin ? (event) => onDropRow(event, id) : void 0,
       onKeyDown: canDropPin && onKeyDownRow ? (event) => onKeyDownRow(event, id) : void 0,
+      // The truncated-name title is a wide-layout measure only: the rail has no
+      // .bt-row-title, so nameIfCut would just erase the native fallback title.
+      // When the popover can open, any title nameIfCut wrote earlier must go,
+      // or the native tooltip overlaps the popover.
       onMouseEnter: quotaRoute ? (event) => {
         quotaHover.onMouseEnter();
+        if (!wide) return;
         if (!quotaHover.canOpen) nameIfCut(event);
+        else event.currentTarget.removeAttribute("title");
       } : wide ? nameIfCut : void 0,
       onMouseLeave: quotaRoute ? () => quotaHover.onMouseLeave() : void 0,
       onFocus: quotaRoute ? quotaHover.onFocus : void 0,
@@ -83576,7 +83590,7 @@ function TeamSidebar(props) {
     () => [...new Set((roster.bots ?? []).map((bot) => bot.engine).filter(isSidebarQuotaRoute))],
     [roster.bots]
   );
-  useSidebarQuotaSync(quotaRoutes, mode !== "hidden" && wideContent);
+  useSidebarQuotaSync(quotaRoutes, mode !== "hidden");
   const updated = useSessions((list) => {
     const stamps = {};
     for (const id of list.ids) {
