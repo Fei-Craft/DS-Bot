@@ -580,6 +580,7 @@ export function UsagePage({ roster, actions, focusId }) {
   const tabs = useRef(null)
   const focus = focusOf(focusId)
   const readOnly = Boolean(roster?.readOnly)
+  const autoQuota = roster?.prefs?.localAgentAutoQuota === true
   const canEditColors = !readOnly && typeof actions?.setPrefs === 'function'
   const showColorEditor = editingColors && canEditColors
   useEscape(() => setEditingColors(false), showColorEditor, { priority: ESCAPE_PRIORITY.MENU })
@@ -799,7 +800,7 @@ export function UsagePage({ roster, actions, focusId }) {
   }
   if (view.rows.length === 0) {
     return h('div', { className: 'bt-us', 'data-tour': 'usage-tabs' },
-      h(UsageQuotasCard, { key: 'quotas' }),
+      h(UsageQuotasCard, { key: 'quotas', autoQuota }),
       h('div', { className: 'bt-us-empty' },
         h(BotMark, { look: MAIN_LOOK, size: 56, live: true }),
         h('b', null, view.scanning ? t('Reading your chats…') : t('No usage yet.')),
@@ -883,7 +884,7 @@ export function UsagePage({ roster, actions, focusId }) {
     const usedModels = ranked(all.models)
     body = [
       h('div', { key: 'sheet', className: 'bt-us-sheet' },
-        h(UsageQuotasCard, { key: 'quotas' }),
+        h(UsageQuotasCard, { key: 'quotas', autoQuota }),
         h(Stats, { key: 'stats', range, total: all.total, previous: all.previous }),
         h(Chart, { key: 'chart', range, columns, series, tipSeries, by, onBy: setBy, onPick: pick }),
         h('div', { key: 'pair', className: 'bt-us-pair' },

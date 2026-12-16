@@ -3861,6 +3861,9 @@ export const KO = {
   "Title": "제목",
   "Owner": "담당자",
   "Plugin": "플러그인",
+  "Check quotas automatically": "할당량 자동 확인",
+  "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "로컬 Agent 또는 사용량 페이지를 연 동안 할당량을 자동으로 새로 고칩니다. 끄면 새로 고침을 누를 때만 확인합니다.",
+  "Not checked yet": "아직 확인 안 함",
 }
 
 export const HOST_ERRORS_KO = [

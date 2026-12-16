@@ -109,6 +109,9 @@ const DICT_OVERRIDES = {
   "Quota exhausted": "額度已用盡",
   "{percent} remaining": "剩餘 {percent}",
   "Resets: {time}": "重設時間：{time}",
+  "Check quotas automatically": "自動查詢額度",
+  "Refresh quotas while Local agents or Usage is open. When off, quotas refresh only when you click Refresh.": "開啟本地 Agent 或用量頁時自動重新整理額度。關閉後，僅在點擊重新整理時查詢。",
+  "Not checked yet": "尚未查詢",
 }
 
 export function toTraditional(text) {
