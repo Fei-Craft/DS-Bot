@@ -18,9 +18,9 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
-import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
+import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, PREFIX_SHAPE_SWITCH_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isDetailLessRequestError, isOutputConfigLimitMessage, isRequestTooLargeMessage, isUnsupportedContentMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
@@ -4890,7 +4890,7 @@ export function install(rt) {
     autoSwitchChains.delete(id)
   }
 
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, prefixShape = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || prefixShape || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
     if (!manualClean && !allowStalled && isStalledSwitchingEntry(agent.id)) return false
@@ -4908,7 +4908,7 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, prefixShape, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -5896,11 +5896,12 @@ export function install(rt) {
     // Transfer runaway-guard and auto-switch chain state only after the move commits so
     // a rollback on save/route failure leaves the old part's counters intact.
     if (resume || job.overflow === true) {
-      const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0 }
+      const prevChain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0, prefixShapeSwitches: 0 }
       autoSwitchChains.delete(agent.id)
       autoSwitchChains.set(freshId, {
         resumeSwitches: job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
+        prefixShapeSwitches: job.prefixShape ? (prevChain.prefixShapeSwitches ?? 0) + 1 : (prevChain.prefixShapeSwitches ?? 0),
         ...(job.overflow === true ? { minReleaseTurn: 2 } : {}),
       })
       if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
@@ -6657,7 +6658,30 @@ export function install(rt) {
       && normalizedCode !== OVERFLOW && normalizedCode !== REQUEST_TOO_LARGE) return next()
     await rt.load()
     const { agent } = payload
-    if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id) || !await overflowed(agent, payload.failure)) return next()
+    if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id)) return next()
+    if (!await overflowed(agent, payload.failure)) {
+      // A refusal that names nothing about the request cannot be repaired in place: the
+      // history itself may be what the endpoint turns down, so a retry on this part fails
+      // the same way and only a fresh part starts below whatever it refuses (#4016). The
+      // first refusal keeps the old behaviour, and a real bad request keeps its own error
+      // because a fresh part would hit it again.
+      if (normalizedCode !== 'INVALID_REQUEST') return next()
+      if (isContentModerationFailure(payload.failure) || isImageUrlRejection(payload.failure)) return next()
+      const refusal = String(payload.failure?.message ?? '')
+      if (isOutputConfigLimitMessage(refusal) || isUnsupportedContentMessage(refusal)) return next()
+      if (localPart(agent.session) || !isPrefixShapeError(payload.failure) || !isDetailLessRequestError(payload.failure)) return next()
+      const recorded = rt.botOf(rt.selfOf(agent.id))?.failures?.[agent.id]
+      if ((recorded?.consecutive ?? 0) < 1 || !isPrefixShapeError(recorded) || !isDetailLessRequestError(recorded)) return next()
+      if ((autoSwitchChains.get(agent.id)?.prefixShapeSwitches ?? 0) >= PREFIX_SHAPE_SWITCH_LIMIT) {
+        autoSwitchChains.delete(agent.id)
+        rt.warn('ds-bot: pausing %s after %d automatic part switch for an undetailed request refusal', agent.id, PREFIX_SHAPE_SWITCH_LIMIT)
+        throw new LlmError('Paused: the model service keeps refusing this conversation before it starts and does not say why. A fresh part did not help, so check the model service or the model settings before continuing.', 'TURN_PAUSED_UNRECOVERABLE')
+      }
+      const entry = rt.liveOf(agent.id)
+      const started = startSwitch(agent, { resume: true, info: entry.info, joined: [...(entry.joined ?? [])], prefixShape: true })
+      if (started !== false) entry.switched = true
+      return undefined
+    }
     if (isSizeError(payload.failure)) {
       const route = agent.session?.requestHeader?.()?.config
       if (route?.provider && route?.model) {

@@ -276,7 +276,32 @@ const UNSUPPORTED_CONTENT_PATTERNS = [
   /\bunsupported\s+(?:image|media|content|file|attachment)\s+type\b/i,
   /\bmodel\s+is\s+not\s+multimodal\b/i,
 ]
-const isUnsupportedContentMessage = message => message !== '' && UNSUPPORTED_CONTENT_PATTERNS.some(pattern => pattern.test(message))
+export const isUnsupportedContentMessage = message => message !== '' && UNSUPPORTED_CONTENT_PATTERNS.some(pattern => pattern.test(message))
+
+// Wording a gateway uses when it turns the whole request down without naming a part of it:
+// `400: {"message":"openai_error","type":"bad_response_status_code"}` or a bare
+// `400 Bad Request`. Nothing in it says what to drop, so the same history cannot be
+// repaired in place and only a fresh part can get past it (#4016).
+const DETAIL_LESS_WORDING = /^(?:bad request|invalid[\s_-]?request(?:[\s_-]?error)?|bad_response_status_code|openai_error|request failed|unknown error|error|status code(?:\s*\(no body\))?)\.?$/i
+
+const detailStrings = (value, out, depth = 0) => {
+  if (depth > 4 || value === null || value === undefined) return out
+  if (typeof value === 'string') out.push(value.trim())
+  else if (Array.isArray(value)) for (const item of value) detailStrings(item, out, depth + 1)
+  else if (typeof value === 'object') for (const item of Object.values(value)) detailStrings(item, out, depth + 1)
+  return out
+}
+
+// True only when the refusal carries no detail at all. A named parameter, tool, or piece of
+// content is a real bad request that a fresh part hits again, so it keeps its own error.
+export function isDetailLessRequestError(error, message = typeof error?.message === 'string' ? error.message : '') {
+  const text = String(message ?? '').trim()
+  if (text === '') return true
+  const body = text.slice(statusFromHead(text).bodyStart)
+  const json = parseEmbeddedJsonObject(body)
+  if (json === undefined) return DETAIL_LESS_WORDING.test(body.trim())
+  return detailStrings(json, []).every(value => value === '' || DETAIL_LESS_WORDING.test(value))
+}
 
 const UNKNOWN_MODEL_PATTERNS = [
   /(?<![a-z0-9_])model_not_found(?![a-z0-9_])/i,

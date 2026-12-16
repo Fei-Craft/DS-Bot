@@ -711,8 +711,10 @@ var init_zh = __esm({
       "Continuing…": "正在继续…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} 的工具调用连续失败或重复循环，已自动暂停。回复指导或点击「继续」。",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} 已连续多次自动换段仍未结束，已自动暂停。回复指导或点击「继续」。",
+      "{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.": "{name} 因为模型服务反复拒绝这段对话且未说明原因，换到新的一段也没有解决，已暂停。继续之前请检查模型服务或模型设置。",
       "Paused to prevent a repeating loop": "已自动暂停以防重复循环",
       "Paused after repeated automatic part switches": "连续多次自动换段后已暂停",
+      "Paused after repeated refusals of this conversation": "这段对话连续多次被拒后已暂停",
       "Technical details": "技术详情",
       Code: "代码",
       "HTTP status": "HTTP 状态码",
@@ -4986,8 +4988,10 @@ var init_ja = __esm({
       "Continuing…": "再開中…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} のツール呼び出しが連続して失敗または反復したため自動一時停止しました。指示を入力するか「続行」をクリックしてください。",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} は連続して複数回の自動パート切り替えを行ったため一時停止しました。指示を入力するか「続行」をクリックしてください。",
+      "{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.": "{name} は、モデルサービスが理由を示さずにこの会話を繰り返し拒否し、新しいパートに切り替えても解決しなかったため一時停止しました。続行する前に、モデルサービスまたはモデル設定を確認してください。",
       "Paused to prevent a repeating loop": "反復ループを防ぐため一時停止しました",
       "Paused after repeated automatic part switches": "連続した自動パート切り替え後に一時停止しました",
+      "Paused after repeated refusals of this conversation": "この会話が繰り返し拒否されたため一時停止しました",
       "Technical details": "技術的な詳細",
       "Code": "コード",
       "HTTP status": "HTTP ステータス",
@@ -9571,8 +9575,10 @@ var init_ko = __esm({
       "Continuing…": "계속하는 중…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name}의 도구 호출이 연속 실패하거나 반복되어 자동 일시 중지되었습니다. 안내를 입력하거나 계속을 클릭하세요.",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name}이(가) 여러 번 연속으로 대화 구간을 전환해 자동 일시 중지되었습니다. 안내를 입력하거나 계속을 클릭하세요.",
+      "{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.": "{name}이(가) 모델 서비스가 이유를 밝히지 않은 채 이 대화를 계속 거부했고 새 파트로 전환해도 해결되지 않아 일시 중지되었습니다. 계속하기 전에 모델 서비스나 모델 설정을 확인하세요.",
       "Paused to prevent a repeating loop": "반복 루프를 방지하기 위해 일시 중지됨",
       "Paused after repeated automatic part switches": "반복된 자동 대화 구간 전환 후 일시 중지됨",
+      "Paused after repeated refusals of this conversation": "이 대화가 반복적으로 거부되어 일시 중지됨",
       "Technical details": "기술 세부 정보",
       Code: "코드",
       "HTTP status": "HTTP 상태 코드",
@@ -14195,8 +14201,10 @@ var init_es = __esm({
       "Continuing…": "Continuando…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} se pausó porque las llamadas a herramientas fallaban o se repetían sin parar. Responde con indicaciones o haz clic en Continuar.",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} se pausó tras cambiar de segmento varias veces seguidas. Responde con indicaciones o haz clic en Continuar.",
+      "{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.": "{name} se pausó porque el servicio del modelo sigue rechazando esta conversación sin explicar por qué y una parte nueva no ayudó. Revisa el servicio del modelo o la configuración del modelo antes de continuar.",
       "Paused to prevent a repeating loop": "Pausado para evitar un bucle repetitivo",
       "Paused after repeated automatic part switches": "Pausado tras varios cambios automáticos de segmento",
+      "Paused after repeated refusals of this conversation": "Pausado tras varios rechazos de esta conversación",
       "Technical details": "Detalles técnicos",
       Code: "Código",
       "HTTP status": "Estado HTTP",
@@ -18813,8 +18821,10 @@ var init_fr = __esm({
       "Continuing…": "Reprise…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} s’est mis en pause car les appels d’outils échouaient ou se répétaient sans cesse. Répondez avec des instructions ou cliquez sur Continuer.",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} s’est mis en pause après plusieurs changements automatiques de segment consécutifs. Répondez avec des instructions ou cliquez sur Continuer.",
+      "{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.": "{name} s’est mis en pause car le service de modèle refuse sans cesse cette conversation sans en donner la raison, et une nouvelle partie n’a pas aidé. Vérifiez le service de modèle ou les réglages du modèle avant de continuer.",
       "Paused to prevent a repeating loop": "Mis en pause pour éviter une boucle répétitive",
       "Paused after repeated automatic part switches": "Mis en pause après plusieurs changements automatiques de segment",
+      "Paused after repeated refusals of this conversation": "Mis en pause après plusieurs refus de cette conversation",
       "Technical details": "Détails techniques",
       "Code": "Code",
       "HTTP status": "Statut HTTP",
@@ -23398,8 +23408,10 @@ var init_de = __esm({
       "Continuing…": "Wird fortgesetzt…",
       "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} wurde pausiert, weil Tool-Aufrufe wiederholt fehlschlugen oder sich wiederholten. Antworte mit Hinweisen oder klicke auf Fortfahren.",
       "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} wurde nach mehreren automatischen Abschnittswechseln pausiert. Antworte mit Hinweisen oder klicke auf Fortfahren.",
+      "{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.": "{name} wurde pausiert, weil der Modelldienst diese Unterhaltung ohne Begründung wiederholt ablehnt und ein neuer Abschnitt nicht geholfen hat. Prüfe den Modelldienst oder die Modelleinstellungen, bevor du fortfährst.",
       "Paused to prevent a repeating loop": "Pausiert, um eine Wiederholungsschleife zu verhindern",
       "Paused after repeated automatic part switches": "Nach wiederholten automatischen Abschnittswechseln pausiert",
+      "Paused after repeated refusals of this conversation": "Nach wiederholter Ablehnung dieser Unterhaltung pausiert",
       "Technical details": "Technische Details",
       Code: "Code",
       "HTTP status": "HTTP-Status",
@@ -29019,6 +29031,7 @@ var FAILURES = {
   MODEL_SWITCH_COMPACTION_FAILED: "The conversation could not be compacted for the model switch",
   TURN_PAUSED_LOOP: "Paused to prevent a repeating loop",
   TURN_PAUSED_SWITCH_LIMIT: "Paused after repeated automatic part switches",
+  TURN_PAUSED_UNRECOVERABLE: "Paused after repeated refusals of this conversation",
   COORDINATION: "The team coordination service hit an error",
   SESSION: "Its group conversation could not open",
   SESSION_RESET: "Its group conversation could not open, so it starts a new one next time"
@@ -75652,6 +75665,8 @@ function failureText(code, { name, provider, status }) {
       return t("{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.", { name });
     case "TURN_PAUSED_SWITCH_LIMIT":
       return t("{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.", { name });
+    case "TURN_PAUSED_UNRECOVERABLE":
+      return t("{name} paused because the model service keeps refusing this conversation without saying why, and a fresh part did not help. Check the model service or the model settings before continuing.", { name });
     default:
       return knownFailure(code) ?? t("This turn failed.");
   }
@@ -75684,6 +75699,7 @@ function fixesFor(code, { canSignIn, official, topUp, onAccount = false }) {
       return ["model"];
     case INPUT_CONTENT_BLOCKED:
     case TOOL_HISTORY_INVALID:
+    case "TURN_PAUSED_UNRECOVERABLE":
     case "INVALID_REPLAY_STATE":
       return ["new-part"];
     case "CONTEXT_WINDOW_EXCEEDED":

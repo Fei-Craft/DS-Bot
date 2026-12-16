@@ -37,6 +37,7 @@ const UNRECOVERABLE_SESSION_FAILURE_CODES = new Set([
   REQUEST_TOO_LARGE,
   TOOL_HISTORY_INVALID,
   INPUT_CONTENT_BLOCKED,
+  'TURN_PAUSED_UNRECOVERABLE',
   'LOCAL_AGENT_SESSION_LOST',
 ])
 // The ones a key set outside a turn can fix, and the ones a sign-in can (unblockBots).

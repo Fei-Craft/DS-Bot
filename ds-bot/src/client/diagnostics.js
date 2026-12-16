@@ -95,6 +95,7 @@ const FAILURES = {
   MODEL_SWITCH_COMPACTION_FAILED: 'The conversation could not be compacted for the model switch',
   TURN_PAUSED_LOOP: 'Paused to prevent a repeating loop',
   TURN_PAUSED_SWITCH_LIMIT: 'Paused after repeated automatic part switches',
+  TURN_PAUSED_UNRECOVERABLE: 'Paused after repeated refusals of this conversation',
   COORDINATION: 'The team coordination service hit an error',
   SESSION: 'Its group conversation could not open',
   SESSION_RESET: 'Its group conversation could not open, so it starts a new one next time',
