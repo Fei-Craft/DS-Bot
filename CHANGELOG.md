@@ -5,6 +5,29 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.4.14] - 2026-12-16
+
+### Added
+
+- **Read-only preview outside Bot workspaces**: enabled read-only preview of files outside a Bot's workspace in the standalone desktop app with strict protected/private data fencing and Win32 kernel handle I/O safety ([#3963](https://github.com/Fei-Craft/DS-Bot/pull/3963)).
+- **WeChat channel file attachments**: added file attachment sending support through the WeChat channel ([#3900](https://github.com/Fei-Craft/DS-Bot/pull/3900)).
+- **Transient IM sender/chat context & named external group delegations**: passed transient IM sender/chat context into Bot turns ([#3887](https://github.com/Fei-Craft/DS-Bot/pull/3887)) and surfaced named external group requests with late-reply settlement across restarts ([#3899](https://github.com/Fei-Craft/DS-Bot/pull/3899)).
+- **Desktop plugin session APIs & local-agent file presentation**: exposed desktop session APIs to DSH client plugins ([#3889](https://github.com/Fei-Craft/DS-Bot/pull/3889)) and bridged native file presentation to local agents ([#3881](https://github.com/Fei-Craft/DS-Bot/pull/3881)).
+
+### Changed
+
+- **Faster desktop first paint**: lazily loaded `dsh-session-services` past first paint and gated external UI plugin sync on the session service preparer ([#3968](https://github.com/Fei-Craft/DS-Bot/pull/3968)).
+
+### Fixed
+
+- **Idle queued message stranding**: prevented queued messages from stranding when idle and allowed sending while idle ([#3949](https://github.com/Fei-Craft/DS-Bot/pull/3949)).
+- **Restored `show_view` card history**: restored settled `show_view` cards and Android view history from chat transcripts ([#3777](https://github.com/Fei-Craft/DS-Bot/pull/3777)).
+- **Mobile duplicate sent bubbles**: reconciled mobile sent messages by request ID to avoid duplicate bubbles ([#3836](https://github.com/Fei-Craft/DS-Bot/pull/3836)).
+- **IM & mobile session folder path fencing**: validated `readSessionFolder` paths and aligned group private fences for outbound IM files and mobile markdown images ([#3951](https://github.com/Fei-Craft/DS-Bot/pull/3951), [#3961](https://github.com/Fei-Craft/DS-Bot/pull/3961)).
+- **WeCom group mentions & classic plugin slot reconciliation**: admitted only wire-present WeCom mentions ([#3698](https://github.com/Fei-Craft/DS-Bot/pull/3698)), suspended slot reconciliation in classic mode ([#3907](https://github.com/Fei-Craft/DS-Bot/pull/3907)), kept deselected installation bundles available for consent recovery ([#3918](https://github.com/Fei-Craft/DS-Bot/pull/3918)), and removed the Windows details drawer divider ([#3912](https://github.com/Fei-Craft/DS-Bot/pull/3912)).
+- **Browser bridge, Tailscale CLI, DSH Windows update & headless SaveFileAction**: fixed browser tab switching and app-view navigation ([#3947](https://github.com/Fei-Craft/DS-Bot/pull/3947)), Tailscale CLI `TERM`/error formatting ([#3948](https://github.com/Fei-Craft/DS-Bot/pull/3948)), Windows `EINVAL` update wedge ([#3950](https://github.com/Fei-Craft/DS-Bot/pull/3950)), and `SaveFileAction` on headless hosts ([#3935](https://github.com/Fei-Craft/DS-Bot/pull/3935)).
+
+
 ## [0.4.13] - 2026-12-15
 
 ### Added

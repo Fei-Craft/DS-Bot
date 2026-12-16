@@ -105162,6 +105162,34 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
   {
+    "version": "0.4.14",
+    "date": "2026-12-16",
+    "notes": {
+      "zh": {
+        "items": [
+          "桌面端支持只读预览工作区之外的文件，打开外链文件更方便",
+          "微信聊天现已支持直接发送文件附件",
+          "优化桌面端启动流程，首次打开更快进入主界面",
+          "修复聊天中排队消息偶尔卡住不发的问题",
+          "修复重开聊天后历史交互卡片内容无法正常显示的问题",
+          "修复手机端发送消息时偶发重复气泡的问题"
+        ],
+        "intro": "支持预览工作区外文件、微信发文件，并提升启动与消息稳定性。"
+      },
+      "en": {
+        "items": [
+          "Desktop app now supports read-only preview for files outside a Bot workspace",
+          "WeChat channel now supports sending file attachments",
+          "Faster desktop app startup by deferring background plugin services past first paint",
+          "Fixed queued chat messages occasionally stalling when idle",
+          "Fixed previously submitted interactive cards disappearing in chat history",
+          "Fixed occasional duplicate message bubbles when sending from mobile"
+        ],
+        "intro": "Preview files outside workspaces, send WeChat files, faster startup, and messaging fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.13",
     "date": "2026-12-15",
     "notes": {
