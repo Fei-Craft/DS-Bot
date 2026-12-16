@@ -6,10 +6,14 @@
 // refused instead of being handed to the real tool.
 import { randomBytes } from 'node:crypto'
 import { cp, lstat, mkdir, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { analyzeShell } from './approval-review.js'
 import { expandHome, within } from './folders.js'
 import { unquote } from './text.js'
+
+// Older DSH releases lack @deepseek-ai/dsh-fs-patch; patch parsing then falls
+// back to the header scanner in splitPatchDeletes.
+const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}))
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'vault_shell', 'terminal_send', 'terminal_open'])
 const SHELL_FIELDS = {
@@ -25,8 +29,14 @@ const CMD_VERBS = new Set(['del', 'erase', 'rd'])
 const NESTED_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'pwsh', 'powershell', 'cmd'])
 const INTERPRETERS = new Set(['python', 'python2', 'python3', 'node', 'nodejs', 'perl', 'ruby', 'php', 'osascript', 'deno', 'bun'])
 const DELETE_SNIPPET = /\b(unlinkSync|rmSync|rmdirSync|removeSync|os\.remove|os\.unlink|shutil\.rmtree|fs\.rm|fs\.unlink|fs\.rmdir|File\.Delete|Directory\.Delete|\.unlink\(|Remove-Item)\b/
-const PATCH_HEADER = /^(\s*)\*\*\*\s+(Begin Patch|End Patch|Add File|Update File|Delete File|Move to):\s*(.*)$/
+// File-level directives sit at column 0. Indented lookalikes are hunk content:
+// a context line starts with one space, an added line with +, a removed one
+// with -, so a whitespace-tolerant header pattern would eat real hunk lines.
+const PATCH_HEADER = /^\*\*\*\s+(Begin Patch|End Patch|Add File|Update File|Delete File|Move to)(?::\s*(.*))?$/
 const MAX_SHELL_DEPTH = 4
+const CONTROL_PREFIXES = new Set(['then', 'do', 'else', 'elif', '!'])
+const LOOP_KEYWORDS = new Set(['for', 'while', 'until'])
+const TERMINATORS = new Set(['done', 'fi', 'esac'])
 
 const commandName = text => String(text ?? '').split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1|com)$/, '')
 const refuse = reason => ({ action: 'refuse', reason })
@@ -140,12 +150,37 @@ function parsePowerShell(rest) {
   return { action: 'trash', ops: [{ paths, recursive, force, dirOnly: false }] }
 }
 
+// Shell grouping markers a scan cannot see as separate tokens: `(rm x)` scans
+// as one token `(rm`. Unquoted grouping characters at a token edge are syntax,
+// never part of a file name, so stripping them exposes the command inside.
+function normalizeGrouping(tokens) {
+  const out = tokens.map(token => ({ ...token }))
+  if (out.length === 0) return out
+  const first = out[0]
+  while (first.text.startsWith('(') || first.text.startsWith('{')) first.text = first.text.slice(1)
+  const last = out.at(-1)
+  while (last !== first && (last.text.endsWith(')') || last.text.endsWith('}')) && last.text.length > 0) {
+    last.text = last.text.slice(0, -1)
+  }
+  if (last === first) {
+    while (first.text.endsWith(')') || first.text.endsWith('}')) first.text = first.text.slice(0, -1)
+  }
+  return out.filter(token => token.text !== '' || token.substitution)
+}
+
+// Substitution analysis misreads expansions as literal: `$x` in a token is
+// dynamic unless the scan proves it came from single quotes or an escape.
+function hasDynamicExpansion(tokens) {
+  return tokens.some(token => /[$`]/.test(token.text) && token.substitution !== false)
+}
+
 function peel(tokens) {
   let i = 0
   while (i < tokens.length) {
     const text = tokens[i].text
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text)) { i += 1; continue }
     const name = commandName(text)
+    if (CONTROL_PREFIXES.has(name)) { i += 1; continue }
     if (name === 'sudo') {
       i += 1
       while (i < tokens.length && tokens[i].text.startsWith('-')) {
@@ -225,7 +260,9 @@ function shellStyle(tool, verb, rest) {
 }
 
 function classifySegment(segment, tool, depth) {
-  const tokens = segment.tokens ?? []
+  const rawTokens = segment.tokens ?? []
+  if (rawTokens.length === 0) return passthrough()
+  const tokens = normalizeGrouping(rawTokens)
   if (tokens.length === 0) return passthrough()
   const peeled = peel(tokens)
   const substituted = tokens.some(token => token.substitution)
@@ -291,9 +328,28 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   if (typeof command !== 'string' || command.trim() === '') return passthrough()
   const segments = analyzeShell(command).segments ?? []
   if (segments.length === 0) return passthrough()
+  // A loop body is opaque to the literal-path scan: its delete verb may run
+  // once per iteration and a variable expansion never names one file. Both
+  // shapes are refused so the model splits the delete into explicit calls.
+  const hasLoop = segments.some((segment) => {
+    const first = normalizeGrouping(segment.tokens ?? [])[0]
+    return first !== undefined && LOOP_KEYWORDS.has(commandName(first.text))
+  })
+  if (hasLoop) {
+    const allTokens = segments.flatMap(segment => normalizeGrouping(segment.tokens ?? []))
+    const mentionsDelete = allTokens.some(token => DELETE_VERBS.has(commandName(token.text)) || commandName(token.text) === 'shred')
+    if (mentionsDelete || hasDynamicExpansion(allTokens)) {
+      return refuse('a delete inside a loop was not run; run the delete as one explicit path at a time')
+    }
+  }
   const ops = []
   let other = false
   for (const segment of segments) {
+    const tokens = normalizeGrouping(segment.tokens ?? [])
+    // Control-flow terminators (`done`, `fi`, `esac`) and bare grouping
+    // markers (`)`, `}`) are not commands.
+    if (tokens.length === 0) continue
+    if (tokens.length === 1 && (TERMINATORS.has(commandName(tokens[0].text)) || /^[)}\]]+$/.test(tokens[0].text))) continue
     const decision = classifySegment(segment, tool, depth)
     if (decision.action === 'refuse') return decision
     if (decision.action === 'trash') ops.push(...decision.ops)
@@ -304,25 +360,48 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   return { action: 'trash', ops }
 }
 
-// Delete File sections of an apply_patch body, and the patch with those sections removed.
-export function splitPatchDeletes(input) {
+// Delete File sections of an apply_patch body, and the patch with those
+// sections removed. Headers match only at column 0: hunk content lines carry a
+// leading space, + or -, so a hunk line quoting patch instructions
+// (` *** Delete File: x` as context) stays in the patch and never names a file
+// to move, and column-0 *** lines are always directives because valid hunk
+// lines cannot start that way. `parsePatch` from @deepseek-ai/dsh-fs-patch
+// decides real operations when it can parse the patch at all; the scanner only
+// carries the text split.
+export function splitPatchDeletes(input, operations) {
   const lines = String(input ?? '').split(/\r?\n/)
   const deletes = []
   const kept = []
   for (const line of lines) {
-    const match = PATCH_HEADER.exec(line)
-    if (match?.[2] === 'Delete File') {
-      const path = unquote(match[3])
+    const header = PATCH_HEADER.exec(line)
+    if (header?.[1] === 'Delete File') {
+      const path = unquote(header[2] ?? '')
       if (path !== '') deletes.push(path)
       continue
     }
     kept.push(line)
   }
+  // The parser's view of delete operations wins over the text scan when both
+  // are available: it follows the exact grammar apply_patch applies.
+  const parsed = Array.isArray(operations)
+    ? operations.filter(op => op?.kind === 'delete').map(op => op.path).filter(path => typeof path === 'string' && path !== '')
+    : undefined
   const hasOtherOps = kept.some(line => {
     const match = PATCH_HEADER.exec(line)
-    return match !== null && match[2] !== 'Begin Patch' && match[2] !== 'End Patch'
+    return match !== null && match[1] !== 'Begin Patch' && match[1] !== 'End Patch'
   })
-  return { deletes, input: kept.join('\n'), hasOtherOps }
+  return { deletes: parsed ?? deletes, input: kept.join('\n'), hasOtherOps }
+}
+
+// parsePatch when available: a patch it rejects is handed to apply_patch
+// unchanged, which reports the syntax error instead of a partial trash move.
+export function parsePatchOperations(input) {
+  if (typeof parsePatch !== 'function') return undefined
+  try {
+    return parsePatch(input)
+  } catch {
+    return null
+  }
 }
 
 function commandText(name, args) {
@@ -343,36 +422,55 @@ function isBotExec(rt, exec) {
   return sessionIds(exec).some(id => rt.isBotSession?.(id) === true)
 }
 
+// Where a relative delete resolves. The live folder the host tracks for the
+// Session (rt.sessionFolder follows working_directory changes) outranks the
+// static cwd written when the Session was created; the header is only the
+// fallback. A persistent terminal runs its own shell with its own current
+// directory, which the host cannot observe, so terminal_send refuses relative
+// delete paths instead of guessing.
 function cwdOf(rt, exec) {
   const args = exec.arguments ?? {}
   if (typeof args.workdir === 'string' && args.workdir !== '') return args.workdir
   if (typeof args.cwd === 'string' && args.cwd !== '') return args.cwd
   const session = exec.agent?.session
-  if (typeof session?.header?.cwd === 'string' && session.header.cwd !== '') return session.header.cwd
   const id = session?.id ?? exec.agent?.id
-  return rt.sessionFolder?.(session ?? { id })
+  const folder = rt.sessionFolder?.(session ?? { id })
+  if (typeof folder === 'string' && folder !== '') return folder
+  if (typeof session?.header?.cwd === 'string' && session.header.cwd !== '') return session.header.cwd
+  return undefined
 }
 
-async function realRoots(paths) {
-  const roots = []
-  for (const path of paths) {
-    if (typeof path !== 'string' || path === '') continue
-    const real = await realpath(path).catch(() => undefined)
-    if (real !== undefined && !roots.includes(real)) roots.push(real)
-  }
-  return roots
-}
-
+// Trusted delete roots: the workspace the sandbox policy resolves for the
+// Session, the Session's live folder, its creation cwd, and its extra folders.
+// A tool workdir/cwd argument only resolves relative paths; it never widens
+// what may be moved.
 async function rootsFor(rt, exec) {
   const session = exec.agent?.session ?? { id: exec.agent?.id }
   const id = session.id ?? exec.agent?.id
   const extras = typeof rt.extraDirsOfSession === 'function' ? rt.extraDirsOfSession(id) : []
   const extraList = Array.isArray(extras) ? extras : []
+  let workspaceRoot
+  try {
+    workspaceRoot = rt.ctx?.get?.('sandboxPolicy')?.resolve?.({ session: exec.agent?.session })?.workspaceRoot
+  } catch {
+    workspaceRoot = undefined
+  }
   const folder = rt.sessionFolder?.(session)
-  // A tool workdir/cwd only resolves relative paths. Allowed roots are the host
-  // session folder and extra dirs; the session header cwd is only a fallback.
-  if (typeof folder === 'string' && folder !== '') return realRoots([folder, ...extraList])
-  return realRoots([session?.header?.cwd, ...extraList])
+  const candidates = [workspaceRoot, folder, session?.header?.cwd, ...extraList]
+  const roots = []
+  const entries = []
+  for (const path of candidates) {
+    if (typeof path !== 'string' || path === '') continue
+    const real = await realpath(path).catch(() => undefined)
+    if (real === undefined || roots.includes(real)) continue
+    roots.push(real)
+    entries.push({ path, real })
+  }
+  // The session workspace is primary: extra folders are the rest. A shell
+  // delete that lands outside the workspace asks, even when the session's live
+  // folder moved into a subdirectory of it.
+  const primary = entries.find(entry => entry.path === session?.header?.cwd)?.real ?? entries[0]?.real
+  return { roots, primary }
 }
 
 function insideRoot(entry, roots) {
@@ -393,7 +491,9 @@ async function place(absPath, { trashRoot, now, tool, sessionId }) {
   const stamp = now.toISOString().replace(/[:.]/g, '')
   const dir = join(trashRoot, `${stamp}-${randomBytes(3).toString('hex')}`)
   const dest = join(dir, 'payload', basename(absPath))
-  await mkdir(join(dir, 'payload'), { recursive: true })
+  // Trash entries carry deleted private files, so the directory is not
+  // group/other-readable on platforms that honor POSIX modes.
+  await mkdir(join(dir, 'payload'), { recursive: true, mode: 0o700 })
   await writeFile(join(dir, 'entry.json'), `${JSON.stringify({
     from: absPath,
     to: dest,
@@ -414,7 +514,10 @@ async function place(absPath, { trashRoot, now, tool, sessionId }) {
   return dest
 }
 
-async function recyclePath(token, op, { cwd, roots, trashRoot, tool, sessionId, now }) {
+// Validate one delete path without touching the file. Splitting validation
+// from the move lets a mixed apply_patch run apply_patch first and only then
+// commit the trash moves, so a refused or failed patch never strands files.
+async function validatePath(token, op, { cwd, roots, trashRoot }) {
   const absPath = resolve(cwd, expandHome(token))
   let parentReal
   try {
@@ -455,19 +558,97 @@ async function recyclePath(token, op, { cwd, roots, trashRoot, tool, sessionId, 
   } else if (op.dirOnly && !op.recursive) {
     throw new Error(`cannot remove ${token}: Not a directory`)
   }
-  const to = await place(absPath, { trashRoot, now, tool, sessionId })
-  return { from: absPath, to }
+  return { from: absPath, entry }
 }
 
-async function recycleOps(ops, context) {
-  const moved = []
+// Everything validatePath accepts, for approval and pre-commit inspection.
+export async function validateOps(ops, context) {
+  const targets = []
   for (const op of ops) {
     if (op.paths.length === 0) throw new Error('a delete is missing a path')
-    for (const token of op.paths) moved.push(await recyclePath(token, op, context))
+    for (const token of op.paths) targets.push(await validatePath(token, op, context))
   }
+  return targets
+}
+
+async function commitTargets(targets, { trashRoot, tool, sessionId, now }) {
+  const moved = []
+  for (const target of targets) {
+    if (target.missing === true || target.skipped === true || target.to !== undefined) {
+      moved.push(target)
+      continue
+    }
+    const to = await place(target.from, { trashRoot, now, tool, sessionId })
+    moved.push({ ...target, to })
+  }
+  return moved
+}
+
+function reportMoved(moved) {
   const lines = moved.filter(item => item.to !== undefined).map(item => `- ${item.from} → ${item.to}`)
   if (lines.length === 0) return 'Nothing was removed. The recycle bin is on; missing paths were left as the delete command would leave them.'
   return ['Moved to the recycle bin:', ...lines].join('\n')
+}
+
+// Read-only windows of the host: a Session in read-only sandbox mode, the
+// read-only span of a scheduled check, or a host that does not hold state.lock.
+// In any of them a delete belongs to the real tool, which refuses it with the
+// original error instead of the recycle bin writing around the boundary.
+function writableNow(rt, exec) {
+  if (rt.readOnly?.() !== undefined) return false
+  if (rt.inScheduledCheck?.() === true) return false
+  try {
+    const session = exec?.agent?.session
+    const mode = rt.ctx?.get?.('sandboxPolicy')?.resolve?.(session === undefined ? {} : { session })?.mode
+    if (mode === 'read-only') return false
+  } catch {
+    return false
+  }
+  return true
+}
+
+// A shell delete into an extra folder asks the user, the same approval the
+// real shell tool would raise for writing outside the workspace. Targets in
+// the primary root (or already missing) are covered by the existing boundary.
+function needsExtraApproval(targets, primaryRoot) {
+  if (primaryRoot === undefined) return false
+  return targets.some((target) => {
+    // Canonical real paths on both sides: a symlinked workspace would read as
+    // outside itself otherwise.
+    if (target.entry === undefined) return false
+    const path = resolve(target.entry)
+    return !within(path, primaryRoot) || path === resolve(primaryRoot)
+  })
+}
+
+async function askApproval(rt, exec, targets) {
+  const approval = rt.ctx?.get?.('approval')
+  const agent = exec.agent
+  const list = targets.filter(target => target.from !== undefined && target.missing !== true && target.skipped !== true).map(target => target.from)
+  const reason = `Delete ${list.length === 1 ? list[0] : `${list.length} paths`} outside the working folder into the recycle bin?`
+  if (approval === undefined || agent?.session === undefined) {
+    throw new Error(`${reason.slice(0, -1)}, and there is no way to ask for approval, so it was not run.`)
+  }
+  const outcome = await (rt.requestActionApproval ?? (request => approval.request(request)))({
+    agent,
+    toolName: exec.name,
+    ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+    reason,
+    displayReason: { en: reason, zh: `把工作文件夹外的 ${list.length === 1 ? list[0] : `${list.length} 个路径`} 删除并移入回收站吗？` },
+    ...(exec.signal ? { signal: exec.signal } : {}),
+  }, { kind: 'recycle-bin-delete', paths: list, arguments: exec.arguments })
+  if (outcome === 'allowed-once') return
+  throw new Error(outcome === 'rejected'
+    ? 'The delete was not allowed, so nothing was moved.'
+    : outcome === 'cancelled'
+      ? 'The approval was cancelled, so nothing was moved.'
+      : 'The delete needs approval, and no one could answer, so nothing was moved.')
+}
+
+// Absolute, or a literal ~/ path: anything else in a terminal depends on the
+// terminal's own current directory, which the host cannot observe.
+function literalAbsolute(token) {
+  return isAbsolute(expandHome(token))
 }
 
 function promptFor(rt, context) {
@@ -494,19 +675,33 @@ export function install(rt) {
       if (name === 'apply_patch') {
         const input = exec.arguments?.input
         if (typeof input !== 'string' || input === '') return next()
-        const split = splitPatchDeletes(input)
+        const operations = parsePatchOperations(input)
+        // A patch the real parser cannot read is apply_patch's error to give.
+        if (operations === null) return next()
+        const split = splitPatchDeletes(input, operations ?? undefined)
         if (split.deletes.length === 0) return next()
+        if (!writableNow(rt, exec)) return next()
         const cwd = cwdOf(rt, exec)
         if (typeof cwd !== 'string' || cwd === '') return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-        const roots = await rootsFor(rt, exec)
+        const { roots } = await rootsFor(rt, exec)
         if (roots.length === 0) return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-        const text = await recycleOps([{ paths: split.deletes, recursive: true, force: false, dirOnly: false }], {
+        const context = {
           cwd, roots, trashRoot: trashRoot(), tool: name, sessionId: sessionIds(exec)[0], now: new Date(),
-        })
-        if (!split.hasOtherOps) return resultOf(text)
+        }
+        const targets = await validateOps([{ paths: split.deletes, recursive: true, force: false, dirOnly: false }], context)
+        if (!split.hasOtherOps) {
+          const moved = await commitTargets(targets, context)
+          return resultOf(reportMoved(moved))
+        }
+        // The other file operations run first, exactly as without the recycle
+        // bin; only their success commits the trash moves, so a patch the
+        // sandbox or the approval flow refuses never strands the deleted files.
         exec.arguments = { ...exec.arguments, input: split.input }
         const result = await next()
-        if (result !== null && typeof result === 'object' && result.isError !== true && Array.isArray(result.content)) {
+        if (result !== null && typeof result === 'object' && result.isError === true) return result
+        const moved = await commitTargets(targets, context)
+        const text = reportMoved(moved)
+        if (result !== null && typeof result === 'object' && Array.isArray(result.content)) {
           return { ...result, content: [...result.content, { type: 'text', text }] }
         }
         return result
@@ -520,14 +715,26 @@ export function install(rt) {
       if (decision.action === 'refuse') {
         return resultOf(`The recycle bin is on, so this delete was not run. ${decision.reason}.`, { error: true })
       }
+      if (!writableNow(rt, exec)) return next()
+      if (name === 'terminal_send') {
+        const relative = decision.ops.some(op => op.paths.some(token => !literalAbsolute(token)))
+        if (relative) {
+          return resultOf('The recycle bin is on, so this delete was not run. A terminal keeps its own current directory, so pass the delete path in full.', { error: true })
+        }
+      }
       const cwd = cwdOf(rt, exec)
       if (typeof cwd !== 'string' || cwd === '') return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-      const roots = await rootsFor(rt, exec)
+      const { roots, primary } = await rootsFor(rt, exec)
       if (roots.length === 0) return resultOf('The recycle bin is on, and this delete has no working folder, so it was not run.', { error: true })
-      const text = await recycleOps(decision.ops, {
+      const context = {
         cwd, roots, trashRoot: trashRoot(), tool: name, sessionId: sessionIds(exec)[0], now: new Date(),
-      })
-      return resultOf(text)
+      }
+      const targets = await validateOps(decision.ops, context)
+      // A shell delete that lands outside the session workspace asks the user,
+      // as the real shell tool would for writing outside the workspace.
+      if (needsExtraApproval(targets, primary)) await askApproval(rt, exec, targets)
+      const moved = await commitTargets(targets, context)
+      return resultOf(reportMoved(moved))
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, { error: true })
