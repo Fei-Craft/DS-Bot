@@ -11,10 +11,10 @@
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
 import { execFile, spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, readlink, realpath } from 'node:fs/promises'
-import { tmpdir, userInfo } from 'node:os'
-import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 import { satisfies } from 'semver'
@@ -56,6 +56,7 @@ const latchedUnsupportedGrok = new Set()
 export function resetQuotaLatches() {
   latchedUnsupportedAgy.clear()
   latchedUnsupportedGrok.clear()
+  cachedWindowsPrincipal = undefined
 }
 
 function resetTimeIso(value) {
@@ -202,12 +203,36 @@ const ANTIGRAVITY_STAGED_PID_RE = /^dsb-agy-quota-(\d+)-/
 const ORPHAN_STAGED_HOME_MAX_AGE_MS = 5 * 60_000
 const ORPHAN_SWEEP_INTERVAL_MS = 60_000
 const WINDOWS_ACL_TIMEOUT_MS = 5_000
-const WINDOWS_SID_RE = /\b(S-1-\d+(?:-\d+)+)\b/
+const WINDOWS_DRIVE_ROOT_RE = /^[A-Za-z]:[\\/]/
+const WINDOWS_SID_EXACT_RE = /^S-1-\d+(?:-\d+)+$/
+const WINDOWS_SID_PRINCIPAL_RE = /^\*S-1-\d+(?:-\d+)+$/
 
-const activeStagedHomes = new Set()
+const activeStagedHomes = new Map()
 const lastOrphanSweepAt = new Map()
 let exitCleanupRegistered = false
 let cachedWindowsPrincipal
+
+function currentEffectiveUid() {
+  if (typeof process.geteuid === 'function') return process.geteuid()
+  if (typeof process.getuid === 'function') return process.getuid()
+  return null
+}
+
+function inodeKeyOf(stat) {
+  if (stat === undefined || stat === null) return null
+  if (typeof stat.dev !== 'number' || typeof stat.ino !== 'number' || stat.ino === 0) return null
+  return `${stat.dev}:${stat.ino}`
+}
+
+function isWindowsReparsePointSync(target, platform = process.platform) {
+  if (platform !== 'win32') return false
+  try {
+    readlinkSync(target)
+    return true
+  } catch {
+    return false
+  }
+}
 
 async function isWindowsReparsePoint(target) {
   if (process.platform !== 'win32') return false
@@ -215,16 +240,24 @@ async function isWindowsReparsePoint(target) {
 }
 
 async function verifiedRealDir(dir) {
+  if (dir.includes('\0')) return null
   const resolved = resolve(dir)
   const stat = await lstat(resolved).catch(() => undefined)
   if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) return null
   if (await isWindowsReparsePoint(resolved)) return null
   const real = await realpath(resolved).catch(() => undefined)
-  return typeof real === 'string' && real !== '' ? real : null
+  if (typeof real !== 'string' || real === '') return null
+  // Re-verify the canonical path matches the same non-link directory inode we
+  // inspected before realpath(), closing the swap window between lstat and realpath.
+  const realStat = await lstat(real).catch(() => undefined)
+  if (realStat === undefined || realStat.isSymbolicLink() || !realStat.isDirectory()) return null
+  if (await isWindowsReparsePoint(real)) return null
+  if (realStat.dev !== stat.dev || realStat.ino !== stat.ino) return null
+  return real
 }
 
 async function stagedAntigravityToken(profileDir) {
-  if (typeof profileDir !== 'string' || profileDir.trim() === '') return undefined
+  if (typeof profileDir !== 'string' || profileDir.trim() === '' || profileDir.includes('\0')) return undefined
   const profileReal = await verifiedRealDir(profileDir)
   if (profileReal === null) return undefined
   const appDir = join(profileReal, 'antigravity-acp')
@@ -244,6 +277,7 @@ async function stagedAntigravityToken(profileDir) {
       return undefined
     }
     if (entryStat.isSymbolicLink() || !entryStat.isFile()) return undefined
+    if (await isWindowsReparsePoint(file)) return undefined
     try {
       const bytes = await readFileWithinRoot(profileReal, file, ANTIGRAVITY_TOKEN_MAX_BYTES)
       return bytes.length === 0 ? undefined : bytes
@@ -265,49 +299,97 @@ function isProcessAlive(pid) {
   }
 }
 
-function windowsSystemTool(name) {
-  const root = process.env.SystemRoot || process.env.windir
-  return typeof root === 'string' && root.trim() !== ''
-    ? join(root.trim(), 'System32', name)
-    : name
+function windowsSystemTool(name, { platform = process.platform, env = process.env } = {}) {
+  const root = String(env.SystemRoot || env.windir || '').trim()
+  if (WINDOWS_DRIVE_ROOT_RE.test(root) && !root.includes('\0') && !/[\r\n]/.test(root) && !root.split(/[\\/]+/).includes('..')) {
+    return win32.join(root, 'System32', name)
+  }
+  // On real Windows, never fall back to PATH/CWD lookup for ACL-hardening binaries.
+  if (process.platform === 'win32' && platform === 'win32') {
+    throw new Error(`SystemRoot is unavailable for ${name}`)
+  }
+  return name
 }
 
-async function resolveWindowsAclPrincipal({ signal, runCommand = execFileAsync } = {}) {
+function parseCsvSingleLine(line) {
+  const fields = []
+  let index = 0
+  while (index <= line.length) {
+    if (line[index] === '"') {
+      index += 1
+      let value = ''
+      let closed = false
+      while (index < line.length) {
+        if (line[index] === '"') {
+          if (line[index + 1] === '"') {
+            value += '"'
+            index += 2
+          } else {
+            index += 1
+            closed = true
+            break
+          }
+        } else {
+          value += line[index]
+          index += 1
+        }
+      }
+      if (!closed) return null
+      fields.push(value)
+      if (index === line.length) break
+      if (line[index] !== ',') return null
+      index += 1
+    } else {
+      const start = index
+      while (index < line.length && line[index] !== ',') {
+        if (line[index] === '"') return null
+        index += 1
+      }
+      fields.push(line.slice(start, index))
+      if (index === line.length) break
+      index += 1
+    }
+  }
+  return fields
+}
+
+function parseWhoamiSidPrincipal(stdout) {
+  const cleaned = String(stdout ?? '').replace(/^\uFEFF/, '')
+  const lines = cleaned.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '')
+  if (lines.length !== 1) return null
+  const fields = parseCsvSingleLine(lines[0])
+  if (fields === null || fields.length !== 2) return null
+  const sid = fields[1].trim()
+  return WINDOWS_SID_EXACT_RE.test(sid) ? `*${sid}` : null
+}
+
+// Resolves the current process user's exact Windows SID via `whoami.exe /user /fo csv /nh`.
+// Never falls back to USERDOMAIN/username (a same-named local/domain account could receive
+// the staged credential ACL), never caches failures, and fails closed on any error or
+// unparseable output.
+async function resolveWindowsAclPrincipal({ platform = process.platform, signal, runCommand = execFileAsync } = {}) {
   const useCache = runCommand === execFileAsync
   if (useCache && cachedWindowsPrincipal !== undefined) return cachedWindowsPrincipal
-  try {
-    const { stdout } = await runCommand(windowsSystemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
-      timeout: WINDOWS_ACL_TIMEOUT_MS,
-      windowsHide: true,
-      signal,
-    })
-    const match = WINDOWS_SID_RE.exec(String(stdout ?? ''))
-    if (match !== null) {
-      const sidPrincipal = `*${match[1]}`
-      if (useCache) cachedWindowsPrincipal = sidPrincipal
-      return sidPrincipal
-    }
-  } catch (error) {
-    if (signal?.aborted) throw error
-  }
   if (signal?.aborted) throw new Error('aborted while resolving Windows ACL principal')
-  const username = userInfo().username?.trim() ?? ''
-  if (username === '' || username.includes('\0') || /[\r\n"*:<>|/?]/.test(username)) {
-    throw new Error('unable to resolve Windows user principal for staged ACL')
+  const { stdout } = await runCommand(windowsSystemTool('whoami.exe', { platform }), ['/user', '/fo', 'csv', '/nh'], {
+    timeout: WINDOWS_ACL_TIMEOUT_MS,
+    maxBuffer: 16 * 1024,
+    windowsHide: true,
+    signal,
+  })
+  const sidPrincipal = parseWhoamiSidPrincipal(stdout)
+  if (sidPrincipal === null) {
+    throw new Error('unable to parse Windows user SID for staged ACL')
   }
-  const domain = process.env.USERDOMAIN?.trim() ?? ''
-  const principal = domain !== '' && !domain.includes('\0') && !/[\r\n"*:<>|/?\\]/.test(domain)
-    ? `${domain}\\${username}`
-    : username
-  if (useCache) cachedWindowsPrincipal = principal
-  return principal
+  if (useCache) cachedWindowsPrincipal = sidPrincipal
+  return sidPrincipal
 }
 
 // Locks down the empty throwaway HOME before any subdirectory or token byte is
 // written. On POSIX, `0o700` restricts directory traversal to the current UID; on
 // Windows, POSIX mode bits do not enforce NTFS DACLs, so we strip inherited ACEs
-// from `%TEMP%` and grant `(OI)(CI)F` exclusively to the current user SID/account
-// so every child (including the token file) inherits an owner-only DACL. Failing
+// from `%TEMP%` and grant `(OI)(CI)F` exclusively to the verified `*<SID>` so
+// every child (including the token file) inherits an owner-only DACL. Failing
 // closed ensures credentials are never written to an unhardened directory.
 async function hardenStagedDirectory(tmpHome, {
   platform = process.platform,
@@ -318,17 +400,18 @@ async function hardenStagedDirectory(tmpHome, {
   if (platform === 'win32') {
     const principal = resolvePrincipal !== undefined
       ? await resolvePrincipal()
-      : await resolveWindowsAclPrincipal({ signal, runCommand })
-    if (typeof principal !== 'string' || principal.trim() === '') {
-      throw new Error('empty Windows ACL principal')
+      : await resolveWindowsAclPrincipal({ platform, signal, runCommand })
+    if (typeof principal !== 'string' || !WINDOWS_SID_PRINCIPAL_RE.test(principal)) {
+      throw new Error('invalid Windows SID principal for staged ACL')
     }
-    await runCommand(windowsSystemTool('icacls.exe'), [
+    await runCommand(windowsSystemTool('icacls.exe', { platform }), [
       tmpHome,
       '/inheritance:r',
       '/grant:r',
       `${principal}:(OI)(CI)F`,
     ], {
       timeout: WINDOWS_ACL_TIMEOUT_MS,
+      maxBuffer: 64 * 1024,
       windowsHide: true,
       signal,
     })
@@ -337,16 +420,57 @@ async function hardenStagedDirectory(tmpHome, {
   chmodSync(tmpHome, 0o700)
 }
 
-function unlinkStagedTokenIfSafe(tmpHome, rm) {
+function isSafeOwnedStagedDir(target, { platform = process.platform, uid = currentEffectiveUid() } = {}) {
+  const stat = lstatSync(target, { throwIfNoEntry: false })
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) return null
+  if (isWindowsReparsePointSync(target, platform)) return null
+  if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) return null
+  return stat
+}
+
+function registerActiveStagedHome(tmpHome, initialStat) {
+  const resolved = resolve(tmpHome)
+  let realPath = null
+  try {
+    realPath = realpathSync(resolved)
+  } catch {}
+  activeStagedHomes.set(resolved, {
+    key: resolved,
+    path: tmpHome,
+    realPath,
+    inodeKey: inodeKeyOf(initialStat),
+  })
+  return resolved
+}
+
+function isActiveStagedHome(candidate, stat) {
+  if (activeStagedHomes.size === 0) return false
+  const resolved = resolve(candidate)
+  if (activeStagedHomes.has(resolved)) return true
+  const inodeKey = inodeKeyOf(stat)
+  let realPath = null
+  try {
+    realPath = realpathSync(resolved)
+  } catch {}
+  for (const entry of activeStagedHomes.values()) {
+    if (entry.path === candidate || entry.key === resolved) return true
+    if (inodeKey !== null && entry.inodeKey !== null && entry.inodeKey === inodeKey) return true
+    if (realPath !== null && (entry.realPath === realPath || entry.key === realPath)) return true
+  }
+  return false
+}
+
+function unlinkStagedTokenIfSafe(tmpHome, rm, { platform = process.platform, uid = currentEffectiveUid() } = {}) {
+  if (isSafeOwnedStagedDir(tmpHome, { platform, uid }) === null) return
   const geminiDir = join(tmpHome, '.gemini')
-  const geminiStat = lstatSync(geminiDir, { throwIfNoEntry: false })
-  if (geminiStat === undefined || geminiStat.isSymbolicLink() || !geminiStat.isDirectory()) return
+  if (isSafeOwnedStagedDir(geminiDir, { platform, uid }) === null) return
   const cliDir = join(geminiDir, 'antigravity-cli')
-  const cliStat = lstatSync(cliDir, { throwIfNoEntry: false })
-  if (cliStat === undefined || cliStat.isSymbolicLink() || !cliStat.isDirectory()) return
+  if (isSafeOwnedStagedDir(cliDir, { platform, uid }) === null) return
   const tokenPath = join(cliDir, 'antigravity-oauth-token')
   const tokenStat = lstatSync(tokenPath, { throwIfNoEntry: false })
   if (tokenStat === undefined || tokenStat.isSymbolicLink() || !tokenStat.isFile()) return
+  if (isWindowsReparsePointSync(tokenPath, platform)) return
+  if (uid !== null && typeof tokenStat.uid === 'number' && tokenStat.uid !== uid) return
   rm(tokenPath, { force: true })
 }
 
@@ -358,19 +482,30 @@ function unlinkStagedTokenIfSafe(tmpHome, rm) {
 const STAGED_CLEANUP_RETRIES = 5
 const STAGED_CLEANUP_RETRY_DELAY_MS = 200
 
-function cleanupStagedHome(tmpHome, { rm = rmSync, retry = true, onDone } = {}) {
+function cleanupStagedHome(tmpHome, {
+  rm = rmSync,
+  retry = true,
+  platform = process.platform,
+  uid = currentEffectiveUid(),
+  onDone,
+} = {}) {
   const attempt = () => {
+    const stat = lstatSync(tmpHome, { throwIfNoEntry: false })
+    if (stat === undefined) return false
+    if (stat.isSymbolicLink() || !stat.isDirectory() || isWindowsReparsePointSync(tmpHome, platform)) return false
+    if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) return false
     // The credential copy goes first so that even a partially-failing removal
     // still drops the secret bytes before anything else.
     try {
-      unlinkStagedTokenIfSafe(tmpHome, rm)
+      unlinkStagedTokenIfSafe(tmpHome, rm, { platform, uid })
     } catch {}
     rm(tmpHome, { recursive: true, force: true, maxRetries: retry ? STAGED_CLEANUP_RETRIES : 0, retryDelay: 50 })
+    return true
   }
   try {
-    attempt()
+    const cleaned = attempt()
     onDone?.()
-    return true
+    return cleaned
   } catch {
     if (!retry) {
       onDone?.()
@@ -401,8 +536,8 @@ function ensureExitCleanupRegistered() {
   if (exitCleanupRegistered) return
   exitCleanupRegistered = true
   process.once('exit', () => {
-    for (const dir of Array.from(activeStagedHomes)) {
-      cleanupStagedHome(dir, { retry: false, onDone: () => activeStagedHomes.delete(dir) })
+    for (const entry of Array.from(activeStagedHomes.values())) {
+      cleanupStagedHome(entry.path, { retry: false, onDone: () => activeStagedHomes.delete(entry.key) })
     }
   })
 }
@@ -418,11 +553,13 @@ export function sweepOrphanStagedAntigravityHomes({
   now = Date.now,
   isPidAlive = isProcessAlive,
   rm = rmSync,
-  uid = typeof process.getuid === 'function' ? process.getuid() : null,
+  platform = process.platform,
+  uid = currentEffectiveUid(),
 } = {}) {
+  const resolvedBase = resolve(baseDir)
   let entries
   try {
-    entries = readdirSync(baseDir)
+    entries = readdirSync(resolvedBase)
   } catch {
     return 0
   }
@@ -430,8 +567,7 @@ export function sweepOrphanStagedAntigravityHomes({
   let removed = 0
   for (const name of entries) {
     if (!name.startsWith(ANTIGRAVITY_STAGED_PREFIX)) continue
-    const candidate = join(baseDir, name)
-    if (activeStagedHomes.has(candidate)) continue
+    const candidate = join(resolvedBase, name)
     let stat
     try {
       stat = lstatSync(candidate)
@@ -439,38 +575,39 @@ export function sweepOrphanStagedAntigravityHomes({
       continue
     }
     if (stat.isSymbolicLink() || !stat.isDirectory()) continue
-    if (process.platform === 'win32') {
-      try {
-        readlinkSync(candidate)
-        continue
-      } catch {}
-    }
+    if (isWindowsReparsePointSync(candidate, platform)) continue
+    if (isActiveStagedHome(candidate, stat)) continue
     if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) continue
     const pidMatch = ANTIGRAVITY_STAGED_PID_RE.exec(name)
     const ageMs = currentTime - stat.mtimeMs
     let orphan = false
     if (pidMatch !== null) {
       const ownerPid = Number(pidMatch[1])
-      if (ownerPid === process.pid || !isPidAlive(ownerPid) || ageMs >= maxAgeMs) {
+      if (Number.isSafeInteger(ownerPid) && ownerPid > 0) {
+        if (ownerPid === process.pid || !isPidAlive(ownerPid) || ageMs >= maxAgeMs) {
+          orphan = true
+        }
+      } else if (ageMs >= maxAgeMs) {
         orphan = true
       }
     } else if (ageMs >= maxAgeMs) {
       orphan = true
     }
     if (!orphan) continue
-    if (cleanupStagedHome(candidate, { rm, retry: false })) removed += 1
+    if (cleanupStagedHome(candidate, { rm, retry: false, platform, uid })) removed += 1
   }
   return removed
 }
 
 function maybeSweepOrphanStagedHomes(baseDir) {
+  const key = resolve(baseDir)
   const currentTime = Date.now()
-  const last = lastOrphanSweepAt.get(baseDir) ?? 0
+  const last = lastOrphanSweepAt.get(key) ?? 0
   if (currentTime - last < ORPHAN_SWEEP_INTERVAL_MS) return
   if (lastOrphanSweepAt.size >= 64) lastOrphanSweepAt.clear()
-  lastOrphanSweepAt.set(baseDir, currentTime)
+  lastOrphanSweepAt.set(key, currentTime)
   try {
-    sweepOrphanStagedAntigravityHomes({ baseDir })
+    sweepOrphanStagedAntigravityHomes({ baseDir: key })
   } catch {}
 }
 
@@ -507,19 +644,25 @@ export async function probeAntigravityQuota(path, {
   if (profileDir !== undefined) {
     token = await stagedAntigravityToken(profileDir)
     if (token === undefined) return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
-    if (signal?.aborted) return { status: 'error', error: 'probe-failed' }
+    if (signal?.aborted) {
+      token.fill(0)
+      return { status: 'error', error: 'probe-failed' }
+    }
   }
   let tmpHome
+  let activeKey
   try {
     if (token !== undefined) {
-      maybeSweepOrphanStagedHomes(stagingBaseDir)
+      const resolvedStagingBase = resolve(stagingBaseDir)
+      maybeSweepOrphanStagedHomes(resolvedStagingBase)
       // From here on the staged tree exists conceptually: staging, hardening,
       // probing and cleanup share this one try/finally, and any staging or ACL
       // failure fails closed without ever writing token bytes into an unhardened
       // directory or masking cleanup in the finally below.
       try {
-        tmpHome = mkdtempSync(join(stagingBaseDir, `${ANTIGRAVITY_STAGED_PREFIX}${process.pid}-`))
-        activeStagedHomes.add(tmpHome)
+        tmpHome = mkdtempSync(join(resolvedStagingBase, `${ANTIGRAVITY_STAGED_PREFIX}${process.pid}-`))
+        const initialStat = lstatSync(tmpHome)
+        activeKey = registerActiveStagedHome(tmpHome, initialStat)
         ensureExitCleanupRegistered()
         await hardenStagedDirectory(tmpHome, {
           platform,
@@ -527,6 +670,12 @@ export async function probeAntigravityQuota(path, {
           runCommand: hardenCommand,
           resolvePrincipal: hardenPrincipal,
         })
+        if (signal?.aborted) return { status: 'error', error: 'probe-failed' }
+        // Confirm tmpHome was not swapped for a symlink/junction during async ACL hardening.
+        const postHardenStat = isSafeOwnedStagedDir(tmpHome, { platform })
+        if (postHardenStat === null || postHardenStat.dev !== initialStat.dev || postHardenStat.ino !== initialStat.ino) {
+          return { status: 'error', error: 'probe-failed' }
+        }
         const geminiDir = join(tmpHome, '.gemini')
         const stagedDir = join(geminiDir, 'antigravity-cli')
         const stagedTokenPath = join(stagedDir, 'antigravity-oauth-token')
@@ -536,12 +685,14 @@ export async function probeAntigravityQuota(path, {
           chmodSync(geminiDir, 0o700)
           chmodSync(stagedDir, 0o700)
         }
-        writeFileSync(stagedTokenPath, token, { mode: 0o600 })
+        writeFileSync(stagedTokenPath, token, { mode: 0o600, flag: 'wx' })
         if (platform !== 'win32') {
           chmodSync(stagedTokenPath, 0o600)
         }
       } catch {
         return { status: 'error', error: 'probe-failed' }
+      } finally {
+        token.fill(0)
       }
     }
     // Keep the default global account free of AGY_CLI_FORCE_FILE_TOKEN_STORAGE so
@@ -596,7 +747,10 @@ export async function probeAntigravityQuota(path, {
     if (tmpHome !== undefined) {
       cleanupStagedHome(tmpHome, {
         rm: cleanupRm,
-        onDone: () => activeStagedHomes.delete(tmpHome),
+        platform,
+        onDone: () => {
+          if (activeKey !== undefined) activeStagedHomes.delete(activeKey)
+        },
       })
     }
   }

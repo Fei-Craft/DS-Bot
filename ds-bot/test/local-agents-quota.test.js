@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -869,6 +869,159 @@ console.log(JSON.stringify(${JSON.stringify(AGY_PROFILE_OK)}))`)
   assert.deepEqual(readdirSync(stagingBaseDir), [], 'empty staged directory must still be cleaned up after ACL failure')
 })
 
+test('Antigravity Windows ACL fails closed on whoami error, timeout, or invalid output without falling back to USERDOMAIN/username', async t => {
+  const previousUserDomain = process.env.USERDOMAIN
+  process.env.USERDOMAIN = 'CORP'
+  t.after(() => {
+    if (previousUserDomain === undefined) delete process.env.USERDOMAIN
+    else process.env.USERDOMAIN = previousUserDomain
+  })
+
+  const profileDir = agyProfileDir(t)
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-winfail-'))
+  t.after(() => rmSync(stagingBaseDir, { recursive: true, force: true }))
+  const winCli = capturingAgy(t)
+
+  const badWhoamiCases = [
+    ['whoami error', async () => { throw new Error('whoami ENOENT') }],
+    ['whoami timeout', async () => {
+      const error = new Error('Command timed out')
+      error.code = 'ETIMEDOUT'
+      error.killed = true
+      throw error
+    }],
+    ['empty stdout', async () => ({ stdout: '', stderr: '' })],
+    ['non-SID second column', async () => ({ stdout: '"CORP\\alice","not-a-sid"\r\n', stderr: '' })],
+    ['SID-like username with non-SID second column', async () => ({ stdout: '"CORP\\S-1-5-21-1-2-3-999","CORP\\alice"\r\n', stderr: '' })],
+    ['trailing text in SID column', async () => ({ stdout: '"CORP\\alice","S-1-5-21-1-2-3-1001 extra"\r\n', stderr: '' })],
+    ['single column only', async () => ({ stdout: '"S-1-5-21-1-2-3-1001"\r\n', stderr: '' })],
+    ['multi-line output', async () => ({ stdout: '"CORP\\alice","S-1-5-21-1-2-3-1001"\r\n"CORP\\bob","S-1-5-21-1-2-3-1002"\r\n', stderr: '' })],
+    ['unclosed CSV quote', async () => ({ stdout: '"CORP\\alice","S-1-5-21-1-2-3-1001\r\n', stderr: '' })],
+  ]
+
+  for (const [label, respondWhoami] of badWhoamiCases) {
+    rmSync(winCli.capture, { force: true })
+    let icaclsCalled = false
+    let sawTokenInStaging = false
+    const view = await probeAntigravityQuota(winCli.path, {
+      profileDir,
+      version: 'agy 1.5.22',
+      platform: 'win32',
+      stagingBaseDir,
+      hardenCommand: async (file) => {
+        if (/icacls\.exe$/i.test(file)) {
+          icaclsCalled = true
+          throw new Error('icacls must never be invoked without a verified SID')
+        }
+        if (/whoami\.exe$/i.test(file)) {
+          for (const entry of readdirSync(stagingBaseDir)) {
+            if (existsSync(join(stagingBaseDir, entry, '.gemini'))) sawTokenInStaging = true
+          }
+          return respondWhoami()
+        }
+        throw new Error(`unexpected harden command: ${file}`)
+      },
+    })
+    assert.deepEqual(view, { status: 'error', error: 'probe-failed' }, `${label} must fail closed`)
+    assert.equal(icaclsCalled, false, `${label} must never invoke icacls or fall back to USERDOMAIN/username`)
+    assert.equal(sawTokenInStaging, false, `${label} must never write token bytes before ACL succeeds`)
+    assert.equal(existsSync(winCli.capture), false, `${label} must never spawn agy`)
+    assert.deepEqual(readdirSync(stagingBaseDir), [], `${label} must leave no residual staged directory`)
+  }
+
+  // Non-*SID principal values are also rejected before icacls is ever called.
+  for (const badPrincipal of ['CORP\\alice', 'alice', 'S-1-5-21-100-200-300-1001', '*S-1-5', '']) {
+    rmSync(winCli.capture, { force: true })
+    let icaclsCalled = false
+    const view = await probeAntigravityQuota(winCli.path, {
+      profileDir,
+      version: 'agy 1.5.22',
+      platform: 'win32',
+      stagingBaseDir,
+      hardenPrincipal: async () => badPrincipal,
+      hardenCommand: async () => {
+        icaclsCalled = true
+        return { stdout: '', stderr: '' }
+      },
+    })
+    assert.deepEqual(view, { status: 'error', error: 'probe-failed' })
+    assert.equal(icaclsCalled, false, `principal "${badPrincipal}" must be rejected before icacls`)
+    assert.equal(existsSync(winCli.capture), false)
+    assert.deepEqual(readdirSync(stagingBaseDir), [])
+  }
+
+  // Recovery after failure: prior whoami failures are never cached, and a quoted CSV
+  // username containing commas/escaped quotes still resolves the verified second-column SID.
+  rmSync(winCli.capture, { force: true })
+  const recoveryCalls = []
+  const recovered = await probeAntigravityQuota(winCli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    platform: 'win32',
+    stagingBaseDir,
+    hardenCommand: async (file, args) => {
+      recoveryCalls.push({ file, args })
+      if (/whoami\.exe$/i.test(file)) {
+        return { stdout: '\uFEFF"CORP\\alice, ""ops""","S-1-5-21-100-200-300-1001"\r\n', stderr: '' }
+      }
+      if (/icacls\.exe$/i.test(file)) {
+        return { stdout: 'processed 1 files\r\n', stderr: '' }
+      }
+      throw new Error(`unexpected harden command: ${file}`)
+    },
+  })
+  assert.equal(recovered.status, 'ok')
+  assert.equal(recoveryCalls.length, 2)
+  assert.equal(recoveryCalls[1].args[3], '*S-1-5-21-100-200-300-1001:(OI)(CI)F')
+  assert.deepEqual(readdirSync(stagingBaseDir), [])
+})
+
+test('Antigravity staged-home cleanup retry refuses to follow a symlink swap into a victim directory', async t => {
+  if (process.platform === 'win32') {
+    t.skip('symlink creation needs elevated privileges on Windows')
+    return
+  }
+  const victimDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-victim-home-'))
+  t.after(() => rmSync(victimDir, { recursive: true, force: true }))
+  const victimToken = join(victimDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
+  mkdirSync(join(victimDir, '.gemini', 'antigravity-cli'), { recursive: true })
+  writeFileSync(victimToken, 'victim-secret-keep')
+
+  const stagingBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-swap-'))
+  t.after(() => rmSync(stagingBaseDir, { recursive: true, force: true }))
+  const profileDir = agyProfileDir(t)
+  const cli = capturingAgy(t)
+  let swappedPath = null
+  let rmCalls = 0
+  const swappingRm = (target, options) => {
+    if (typeof target === 'string' && target.includes('dsb-agy-quota-') && options?.recursive === true) {
+      rmCalls += 1
+      if (rmCalls === 1) {
+        swappedPath = target
+        rmSync(target, { recursive: true, force: true })
+        symlinkSync(victimDir, target)
+        const error = new Error('staged home is busy')
+        error.code = 'EBUSY'
+        throw error
+      }
+    }
+    return rmSync(target, options)
+  }
+
+  const view = await probeAntigravityQuota(cli.path, {
+    profileDir,
+    version: 'agy 1.5.22',
+    stagingBaseDir,
+    cleanupRm: swappingRm,
+  })
+  assert.equal(view.status, 'ok')
+  assert.ok(swappedPath !== null)
+  // Wait past the first 200ms retry attempt so the retry callback actually runs against the symlink.
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.equal(readFileSync(victimToken, 'utf8'), 'victim-secret-keep', 'cleanup retry must never traverse a swapped symlink to unlink victim files')
+  assert.ok(lstatSync(swappedPath).isSymbolicLink(), 'cleanup retry must leave the unexpected symlink untouched')
+})
+
 test('sweepOrphanStagedAntigravityHomes reaps crash orphans while preserving live peers, active probes, and symlinks', async t => {
   const baseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-sweep-'))
   t.after(() => rmSync(baseDir, { recursive: true, force: true }))
@@ -884,6 +1037,7 @@ test('sweepOrphanStagedAntigravityHomes reaps crash orphans while preserving liv
   }
 
   const deadPidDir = makeStaged('dsb-agy-quota-999999-dead01', 0)
+  const invalidPidFreshDir = makeStaged('dsb-agy-quota-0-invalid01', 0)
   const liveFreshDir = makeStaged('dsb-agy-quota-424242-live01', 0)
   const liveStaleDir = makeStaged('dsb-agy-quota-424242-old01', 10 * 60_000)
   const legacyFreshDir = makeStaged('dsb-agy-quota-legnew', 0)
@@ -901,6 +1055,7 @@ test('sweepOrphanStagedAntigravityHomes reaps crash orphans while preserving liv
   })
   assert.equal(removed, 3)
   assert.equal(existsSync(deadPidDir), false, 'dead PID staged HOME must be reaped immediately')
+  assert.equal(existsSync(invalidPidFreshDir), true, 'fresh directory with invalid PID 0 must fall back to age-based reaping')
   assert.equal(existsSync(liveFreshDir), true, 'fresh staged HOME owned by a live peer PID must be preserved')
   assert.equal(existsSync(liveStaleDir), false, 'stale staged HOME exceeding maxAgeMs must be reaped even if PID was reused')
   assert.equal(existsSync(legacyFreshDir), true, 'fresh legacy non-PID staged HOME must be preserved')
@@ -911,7 +1066,8 @@ test('sweepOrphanStagedAntigravityHomes reaps crash orphans while preserving liv
     assert.ok(lstatSync(symlinkCandidate).isSymbolicLink(), 'symlink entries must be skipped')
   }
 
-  // Active in-flight staged HOME belonging to THIS process must survive a concurrent sweep.
+  // Active in-flight staged HOME belonging to THIS process must survive a concurrent sweep,
+  // even when swept through a canonicalized or unnormalized alias of stagingBaseDir.
   const activeBaseDir = mkdtempSync(join(tmpdir(), 'dsbot-agy-active-'))
   t.after(() => rmSync(activeBaseDir, { recursive: true, force: true }))
   const profileDir = agyProfileDir(t)
@@ -931,6 +1087,8 @@ const wait = setInterval(() => {
   assert.ok(existsSync(slowCli.capture), 'slow probe should have staged its HOME')
   const activeHome = readCapture(slowCli).home
   assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: activeBaseDir, maxAgeMs: 0, isPidAlive: () => false }), 0, 'in-flight staged HOME must not be swept')
+  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: realpathSync(activeBaseDir), maxAgeMs: 0, isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via realpath alias')
+  assert.equal(sweepOrphanStagedAntigravityHomes({ baseDir: `${activeBaseDir}/.`, maxAgeMs: 0, isPidAlive: () => false }), 0, 'in-flight staged HOME must survive sweeps via unnormalized alias')
   assert.equal(existsSync(activeHome), true, 'in-flight staged HOME remains intact until probe exits')
   writeFileSync(releaseFile, 'go')
   const view = await probe
