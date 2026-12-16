@@ -1099,10 +1099,6 @@ export function install(rt) {
     // Defence in depth for the same invariant: never resolve secrets or open a connection for a
     // Bot that cannot receive the tool (#3895).
     if (runsOnLocalAgent(bot)) return
-    const drop = async () => {
-      await disposeMount(agentMounts.get(name))
-      agentMounts.delete(name)
-    }
     try {
       if (!desiredFor(agent, botOfSession(sessionId)).has(name)) {
         invalidateMountAttempt(agent, name)
