@@ -9,6 +9,7 @@
 // window #1170 is about. A test can additionally pass --drop-mid-tool-input
 // to model the input falling on the floor entirely (the failure mode the fix
 // must no longer trigger).
+import { spawnSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 
 const sessionId = `claude-${Math.random().toString(36).slice(2)}`
@@ -72,6 +73,26 @@ function handle(message) {
     }
     const images = blocks.filter(block => block.type === 'image').map(block => ({ mediaType: block.source.media_type, data: block.source.data }))
     const text = blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+    if (text.includes('show-shell-env')) {
+      const probe = spawnSync(process.execPath, ['-e', `
+        const { existsSync, readFileSync } = require('node:fs');
+        const filePath = process.env.DSH_SECRET_FILE_ENV_PROBE;
+        const fileGranted = typeof filePath === 'string' && existsSync(filePath) && readFileSync(filePath, 'utf8') === 'scoped-file-value';
+        console.log(JSON.stringify({
+          granted: process.env.DSH_SECRET_ENV_PROBE === 'scoped-test-value',
+          rotated: process.env.DSH_SECRET_ENV_PROBE === 'rotated-test-value',
+          inherited: process.env.DSH_SECRET_ENV_PROBE === 'unscoped-test-value',
+          internal: process.env.DSH_INTERNAL_PROBE !== undefined,
+          otherBot: process.env.DSH_SECRET_OTHER_PROBE === 'other-bot-value',
+          fileGranted,
+          pid: process.ppid,
+        }));
+      `], { encoding: 'utf8' })
+      const textOut = (probe.stdout ?? '').trim()
+      send({ type: 'assistant', message: { content: [{ type: 'text', text: textOut }] } })
+      send({ type: 'result', subtype: 'success', session_id: sessionId, result: textOut, usage: { input_tokens: 10, output_tokens: 5 } })
+      return
+    }
     if (text.includes('stall-claude-tool')) {
       send({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash' }] } })
       if (text.includes('after-result')) {

@@ -5247,3 +5247,285 @@ test('RIGHT_PANE_TAB_SLOT respects optional teamOnly filter and passes visible/a
     for (const dispose of disposers) dispose()
   }
 })
+
+test('Outside-workspace file preview shows Outside workspace badge, skips watch/Open-in-App, supports reveal & relative links, and renders failed path on protected-data refusal', async () => {
+  // 1. resolveRelativePreviewPath preserves POSIX, Windows, and ~/ roots, and confines outside ../ traversal.
+  assert.equal(resolveRelativePreviewPath('./sibling.md', '/var/demo/notes'), '/var/demo/notes/sibling.md')
+  assert.equal(resolveRelativePreviewPath('../other.md', '/var/demo/notes'), '/var/demo/other.md')
+  assert.equal(resolveRelativePreviewPath('../../../../etc/hosts', '/tmp'), '/etc/hosts')
+  assert.equal(resolveRelativePreviewPath('./a.md', '/'), '/a.md')
+  assert.equal(resolveRelativePreviewPath('../other.md', 'C:/work/demo/notes'), 'C:/work/demo/other.md')
+  assert.equal(resolveRelativePreviewPath('../../../other.md', 'C:/notes'), 'C:/other.md')
+  assert.equal(resolveRelativePreviewPath('~/docs/a.md', '/var/demo/notes'), '~/docs/a.md')
+  assert.equal(resolveRelativePreviewPath('./sibling.md', '/var/demo/notes', { confineToBase: true }), '/var/demo/notes/sibling.md')
+  assert.equal(resolveRelativePreviewPath('../secret.txt', '/var/demo/notes', { confineToBase: true }), '../secret.txt')
+  assert.equal(resolveRelativePreviewPath('sub/../../secret.txt', '/var/demo/notes', { confineToBase: true }), '../secret.txt')
+  assert.equal(resolveRelativePreviewPath('~/docs/a.md', '/var/demo/notes', { confineToBase: true }), '~/docs/a.md')
+
+  const calls = []
+  sandbox.__testCall = async (endpoint, body) => {
+    calls.push({ endpoint, body })
+    if (endpoint === 'workspace-read' && body.path === '/outside/notes/guide.md') {
+      return {
+        kind: 'markdown',
+        name: 'guide.md',
+        path: '/outside/notes/guide.md',
+        root: null,
+        outsideWorkspace: true,
+        size: 42,
+        text: '# Outside Guide\nRead [sibling](./sibling.md)\n',
+      }
+    }
+    if (endpoint === 'workspace-read' && body.path === '/outside/notes/sibling.md') {
+      return {
+        kind: 'markdown',
+        name: 'sibling.md',
+        path: '/outside/notes/sibling.md',
+        root: null,
+        outsideWorkspace: true,
+        size: 16,
+        text: '# Sibling Note\n',
+      }
+    }
+    if (endpoint === 'workspace-read' && body.path === '../escape.txt') {
+      throw Object.assign(new Error('Path is outside the active workspace'), { code: 'bot/refused' })
+    }
+    if (endpoint === 'workspace-read' && body.path === '~/home-note.md') {
+      return {
+        kind: 'markdown',
+        name: 'home-note.md',
+        path: '/var/demo/home-note.md',
+        root: null,
+        outsideWorkspace: true,
+        size: 14,
+        text: '# Home Note\n',
+      }
+    }
+    if (endpoint === 'workspace-read' && body.path === '/var/demo/.dsh/bot/secrets.json') {
+      throw Object.assign(new Error('Path is inside protected data'), { code: 'bot/refused' })
+    }
+    if (endpoint === 'workspace-read' && body.path === '/outside/folder') {
+      return {
+        kind: 'dir',
+        name: 'folder',
+        path: '/outside/folder',
+        root: null,
+        outsideWorkspace: true,
+      }
+    }
+    if (endpoint === 'workspace-open') return { ok: true, action: body.action, path: body.path, outsideWorkspace: true }
+    return {}
+  }
+
+  const team = createTeam()
+  team.actions.openSession('b1')
+  team.actions.openFile({ path: '/outside/notes/guide.md', sessionId: 'b1' })
+
+  const uiProbe = mount(() => ({ type: 'probe', props: team.hooks.useUi(s => s.rightPanel) }), {})
+  const body = mount(WorkspacePaneBody, { sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+  try {
+    body.render()
+    await tick()
+    let tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+
+    // Outside workspace badge + full path are visible, and zero workspace-watch RPCs were sent.
+    const outsideBadge = all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-badge-outside'))[0]
+    assert.ok(outsideBadge, 'outside-workspace preview must render the Outside workspace badge')
+    assert.equal(textOf(outsideBadge), 'Outside workspace')
+    const pathEl = all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-path'))[0]
+    assert.equal(pathEl?.props?.title, '/outside/notes/guide.md')
+    assert.equal(calls.some(c => c.endpoint === 'workspace-watch'), false, 'outside-workspace preview must not call workspace-watch')
+
+    // Show in folder is available and dispatches workspace-open(reveal) without root/expectedRoot.
+    const revealBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Show in folder')[0]
+    assert.ok(revealBtn, 'Show in folder must remain enabled for outside-workspace previews')
+    revealBtn.props.onClick()
+    await tick()
+    const revealCall = calls.find(c => c.endpoint === 'workspace-open')
+    assert.ok(revealCall)
+    assert.equal(revealCall.body.action, 'reveal')
+    assert.equal(revealCall.body.path, '/outside/notes/guide.md')
+    assert.equal(revealCall.body.root, undefined)
+    assert.equal(revealCall.body.expectedRoot, undefined)
+
+    // Auto-refresh and Open in app are absent from the More menu, while Download stays available.
+    tree = openPreviewMore(body, tree)
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Auto-refresh').length, 0)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0)
+    assert.equal(all(tree, n => n.type === 'button' && /Download/.test(textOf(n))).length, 1)
+
+    // workspace-changed events on the Bot's workspace never flag an outside-workspace preview as Updated.
+    team.chat.emit('workspace-changed', { root: '/repo', overflow: true, paths: [] })
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(all(tree, n => n.type === 'button' && /Updated · Reload/.test(textOf(n))).length, 0)
+
+    // Relative Markdown link inside an outside-workspace file resolves within baseDir, keeps ~/ verbatim,
+    // and keeps escaping ../ traversal relative so Host enforces its relative-traversal refusal.
+    const mdNode = all(tree, n => typeof n.props?.onOpenFile === 'function' && n.props?.text?.includes('./sibling.md'))[0]
+    assert.ok(mdNode, 'MarkdownText must receive onOpenFile handler')
+    mdNode.props.onOpenFile('../escape.txt')
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    assert.equal(calls.some(c => c.endpoint === 'workspace-read' && c.body.path === '../escape.txt'), true, 'escaping ../ link in outside markdown must stay relative instead of turning into an unrooted absolute path')
+    mdNode.props.onOpenFile('~/home-note.md')
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    assert.equal(calls.some(c => c.endpoint === 'workspace-read' && c.body.path === '~/home-note.md'), true, '~/ link in markdown must be passed verbatim to Host')
+    mdNode.props.onOpenFile('./sibling.md')
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(calls.some(c => c.endpoint === 'workspace-read' && c.body.path === '/outside/notes/sibling.md' && c.body.root === undefined), true)
+    assert.match(textOf(tree), /Sibling Note/)
+
+    // Protected-data refusal shows the error + requested path without Retry / Reveal / Open actions.
+    team.actions.openFile({ path: '/var/demo/.dsh/bot/secrets.json', sessionId: 'b1' })
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.match(textOf(tree), /Path is inside protected data/)
+    const errPathEl = all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-rp-error-path')).at(-1)
+    assert.equal(errPathEl?.props?.title, '/var/demo/.dsh/bot/secrets.json')
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n) === 'Retry').length, 0)
+    assert.equal(all(tree, n => n.type === 'button' && /Show in folder/.test(textOf(n))).length, 0)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0)
+
+    // Opening an outside-workspace folder path without trailing slash closes the preview tab and
+    // reveals it in the OS file manager via workspace-open(action: 'reveal') rather than Files tree.
+    const opensBeforeDir = calls.filter(c => c.endpoint === 'workspace-open').length
+    team.actions.openFile({ path: '/outside/folder', sessionId: 'b1' })
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    const afterDirOpens = calls.filter(c => c.endpoint === 'workspace-open')
+    assert.equal(afterDirOpens.length, opensBeforeDir + 1)
+    assert.equal(afterDirOpens.at(-1).body.action, 'reveal')
+    assert.equal(afterDirOpens.at(-1).body.path, '/outside/folder')
+    assert.equal(afterDirOpens.at(-1).body.root, undefined)
+    assert.equal(uiProbe.render().props.tabs.some(tab => tab.path === '/outside/folder'), false)
+  } finally {
+    body.unmount()
+    uiProbe.unmount()
+  }
+})
+
+test('Open absolute file preview re-evaluates outsideWorkspace badge, watch registration, and Open-in-App bidirectionally when extraDirs change', async () => {
+  let extraDirs = []
+  const calls = []
+  let watchSeq = 0
+  const prevDesktopApi = sandbox.window.dsBotDesktop
+  sandbox.window.dsBotDesktop = { openInApp: async () => ({ ok: true }) }
+  sandbox.__testCall = async (endpoint, body) => {
+    calls.push({ endpoint, body })
+    if (endpoint === 'workspace-read' && body.path === '/extra-proj/guide.md') {
+      const inside = extraDirs.includes('/extra-proj')
+      return inside
+        ? {
+          kind: 'markdown',
+          name: 'guide.md',
+          path: 'guide.md',
+          root: '/extra-proj',
+          size: 24,
+          text: '# Extra Guide\n',
+        }
+        : {
+          kind: 'markdown',
+          name: 'guide.md',
+          path: '/extra-proj/guide.md',
+          root: null,
+          outsideWorkspace: true,
+          size: 24,
+          text: '# Extra Guide\n',
+        }
+    }
+    if (endpoint === 'workspace-watch') {
+      watchSeq += 1
+      return { watchId: `w-${watchSeq}`, root: body.root || '/extra-proj' }
+    }
+    if (endpoint === 'workspace-unwatch') return { ok: true, removed: true }
+    return {}
+  }
+
+  const baseTeam = createTeam()
+  const makeRoster = () => ({
+    byId: { b1: { id: 'b1', name: 'Chief', sessionId: 'b1', workDir: '/repo', extraDirs: [...extraDirs] } },
+    roomsById: {},
+    bots: [{ id: 'b1', name: 'Chief', sessionId: 'b1', workDir: '/repo', extraDirs: [...extraDirs] }],
+    rooms: [],
+  })
+  const team = {
+    ...baseTeam,
+    useRoster: (selector = s => s) => selector(makeRoster()),
+  }
+  baseTeam.actions.openSession('b1')
+  baseTeam.actions.openFile({ path: '/extra-proj/guide.md', sessionId: 'b1' })
+
+  const uiProbe = mount(() => ({ type: 'probe', props: baseTeam.hooks.useUi(s => s.rightPanel) }), {})
+  const body = mount(WorkspacePaneBody, { sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+  try {
+    // 1. Initially outside workspace: badge shown, no watch registered, Open in app hidden.
+    body.render()
+    await tick()
+    let tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-badge-outside')).length, 1)
+    assert.equal(calls.filter(c => c.endpoint === 'workspace-watch').length, 0)
+    tree = openPreviewMore(body, tree)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0)
+
+    // 2. Add `/extra-proj` to extraDirs -> folderScopeKey changes -> silently re-reads -> badge hides, watch registers, Open in app appears.
+    extraDirs = ['/extra-proj']
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-badge-outside')).length, 0, 'badge must clear when folder enters extraDirs')
+    assert.equal(calls.filter(c => c.endpoint === 'workspace-watch').length, 1, 'watch must register once file enters workspace')
+    tree = openPreviewMore(body, tree)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 1, 'Open in app must appear once file enters workspace')
+
+    // 3. Remove `/extra-proj` from extraDirs -> folderScopeKey changes again -> silently re-reads -> badge returns, watch unwatches, Open in app hides.
+    extraDirs = []
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.equal(all(tree, n => typeof n.props?.className === 'string' && n.props.className.includes('dsb-pv-badge-outside')).length, 1, 'badge must return when folder leaves extraDirs')
+    assert.ok(calls.some(c => c.endpoint === 'workspace-unwatch' && c.body.watchId === 'w-1'), 'watch must be torn down when file leaves workspace')
+    tree = openPreviewMore(body, tree)
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0, 'Open in app must hide when file leaves workspace')
+
+    // 4. Rooted preview tab whose explicit `root` is removed from extraDirs shows permission refusal without Retry / Show in folder / Open in app.
+    extraDirs = ['/extra-proj']
+    const prevTestCall = sandbox.__testCall
+    sandbox.__testCall = async (endpoint, body) => {
+      if (endpoint === 'workspace-read' && body.root === '/extra-proj') {
+        calls.push({ endpoint, body })
+        if (!extraDirs.includes('/extra-proj')) {
+          throw Object.assign(new Error('Workspace folder is not allowed for this session'), { code: 'bot/refused' })
+        }
+        return { kind: 'markdown', name: 'rooted.md', path: 'rooted.md', root: '/extra-proj', size: 12, text: '# Rooted\n' }
+      }
+      return prevTestCall(endpoint, body)
+    }
+    baseTeam.actions.openFile({ path: 'rooted.md', root: '/extra-proj', sessionId: 'b1' })
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.match(textOf(tree), /Rooted/)
+
+    extraDirs = []
+    body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    await tick()
+    tree = body.render({ sessionId: 'b1', panel: uiProbe.render().props, team, visible: true })
+    assert.match(textOf(tree), /Workspace folder is not allowed for this session/)
+    assert.equal(all(tree, n => n.type === 'button' && textOf(n) === 'Retry').length, 0, 'revoked explicit root refusal must hide Retry')
+    assert.equal(all(tree, n => n.type === 'button' && /Show in folder/.test(textOf(n))).length, 0, 'revoked explicit root refusal must hide Show in folder')
+    assert.equal(all(tree, n => n.type === 'button' && /Open in app/.test(textOf(n))).length, 0, 'revoked explicit root refusal must hide Open in app')
+  } finally {
+    body.unmount()
+    uiProbe.unmount()
+    if (prevDesktopApi === undefined) delete sandbox.window.dsBotDesktop
+    else sandbox.window.dsBotDesktop = prevDesktopApi
+  }
+})
