@@ -113,9 +113,21 @@ export function reconcileSidebarQuotas(routes = null) {
   return pending
 }
 
+// A cold start never opens the settings page, so version and sign-in probes
+// have not run: the passive gate then reports `warmable: false` for every
+// existing route and nothing would ever warm. These two reasons mean "not yet
+// checked", not "cannot warm" — the host's sidebarWarm branch performs one
+// controlled probe for them, so the client sends such routes instead of
+// filtering the whole sidebar out.
+const sidebarQuotaWarmableEnough = meta => {
+  if (meta === null || meta === undefined || meta.exists !== true) return false
+  if (meta.warmable === true) return true
+  return meta.reason === 'unknown-version' || meta.reason === 'unknown-signin'
+}
+
 const sidebarQuotaNeedsWarm = (route) => {
   const state = getSidebarQuotaState(route)
-  if (state.meta === null || state.meta.warmable !== true) return false
+  if (!sidebarQuotaWarmableEnough(state.meta)) return false
   if (state.view === null || state.view === undefined) return true
   if (state.view.stale === true) return true
   const fetchedAt = state.view.fetchedAt
