@@ -63,7 +63,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const connect = () => {
     if (readOnly) return undefined
     const auth = app.auth ?? {}
-    if (app.id === 'mail' || auth.kind === 'key' || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
+    if (app.id === 'mail' || auth.kind === 'key' || auth.kind === 'webhook' || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
     if (auth.kind === 'cli') {
       if (app.state === 'off' || app.mode === 'api' || app.mode === 'oauth') return onOpen()
       onSignIn()

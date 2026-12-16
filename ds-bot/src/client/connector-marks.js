@@ -142,6 +142,12 @@ const AmapMark = mark(
   path('M20.6 3.4L9.1 14.4l1.1 5.8 3.2-3.7 7.2-13.1Z', '#1565C0'),
   path('M20.6 3.4l-7.2 13.1 4.8 3.9 2.4-17Z', '#1E88E5'))
 
+// Grok Bot: minimal original open-ring + diagonal slash emblem.
+const GrokBotMark = () => svg(
+  h('circle', { cx: 12, cy: 12, r: 8.2, stroke: 'var(--bt-mark-ink)', strokeWidth: 2.1, strokeDasharray: '38 14', strokeLinecap: 'round' }),
+  h('path', { d: 'M8.4 15.6L15.6 8.4', stroke: 'var(--bt-mark-ink)', strokeWidth: 2.1, strokeLinecap: 'round' }),
+  h('circle', { cx: 16.4, cy: 16.4, r: 1.9, fill: 'var(--bt-mark-ink)' }))
+
 // The mailbox and the mail providers with no separate symbol.
 const envelope = fill => mark(
   path('M3.2 5.2h17.6c.7 0 1.3.4 1.6 1L12 13.4 1.6 6.2c.3-.6.9-1 1.6-1Z', fill),
@@ -168,6 +174,7 @@ export const MARKS = {
   context7: Context7Mark,
   mslearn: MslearnMark,
   amap: AmapMark,
+  'grok-bot': GrokBotMark,
   mail: EnvelopeBlue,
   'mail-163': EnvelopeRed,
   'mail-126': EnvelopeRed,

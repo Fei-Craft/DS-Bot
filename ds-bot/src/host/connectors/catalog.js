@@ -11,7 +11,8 @@
 //           steps the client form explains before they paste it.
 //   key   — an API key in a header (`header`, optional `prefix`) or a query
 //           parameter (`query`); `keyUrl` is where the user gets one.
-//   cli   — backed by a local CLI (such as Grok CLI for X public search).
+//   cli     — backed by a local CLI (such as Grok CLI for X public search).
+//   webhook — triggers remote webhook routines and receives bidirectional callbacks.
 // `headers` are extra static headers; `whoami` reads the account name after
 // sign-in for the row.
 
@@ -75,6 +76,11 @@ export const CATALOG = [
     id: 'x', name: 'X', category: 'search',
     about: 'Search, read, and post on X',
     auth: { kind: 'cli', cli: 'grok' },
+  },
+  {
+    id: 'grok-bot', name: 'Grok Bot', category: 'work',
+    about: 'Trigger Grok Bot webhook routines and receive callback replies',
+    auth: { kind: 'webhook' },
   },
   { id: 'mail', name: 'Mailbox', category: 'mail', about: 'Read and send email over IMAP and SMTP', auth: { kind: 'none' } },
 ]

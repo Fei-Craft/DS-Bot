@@ -52,6 +52,9 @@ function statusText(connector) {
   if (connector.state === 'needs-client') return t('This service needs an app client ID')
   if (connector.state === 'error') return t('Could not connect: {error}', { error: hostText(connector.error ?? '') })
   if (connector.state === 'ready') {
+    if (connector.auth?.kind === 'webhook' && connector.account) {
+      return connector.tools > 0 ? `${connector.account} · ${t('{count} tools', { count: connector.tools })}` : connector.account
+    }
     const who = connector.account ? t('Connected as {account}', { account: connector.account }) : t('Connected')
     return connector.tools > 0 ? `${who} · ${t('{count} tools', { count: connector.tools })}` : who
   }
@@ -81,10 +84,13 @@ function BrowserPanel({ connector, actions, run }) {
 const MAX_CODE_COPIES = 50
 export const codeCopies = new Map()
 const copyWatchers = new Set()
-const copyCode = code => navigator.clipboard?.writeText(code).then(() => {
-  lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES)
-  for (const watcher of copyWatchers) watcher()
-}, () => {})
+const copyCode = code => (navigator.clipboard?.writeText
+  ? navigator.clipboard.writeText(code).then(() => {
+    lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES)
+    for (const watcher of copyWatchers) watcher()
+    return true
+  }, () => false)
+  : Promise.resolve(false))
 const watchCopies = (watcher) => { copyWatchers.add(watcher); return () => copyWatchers.delete(watcher) }
 
 function DevicePanel({ connector, actions, run, onUseToken }) {
@@ -422,6 +428,225 @@ function CliPanel({ connector, actions, run, onCliConnect, readOnly, busy = fals
         }, cliActionLabel)))
 }
 
+function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false }) {
+  const grok = connector.grokBot ?? {}
+  const targets = grok.targets ?? []
+  const cb = grok.callback ?? {}
+  const recent = grok.recentRequests ?? []
+
+  const [adding, setAdding] = useState(targets.length === 0)
+  const [name, setName] = useState('')
+  const [webhookUrl, setWebhookUrl] = useState('')
+  const [secret, setSecret] = useState('')
+  const [description, setDescription] = useState('')
+  const [publicBaseUrl, setPublicBaseUrl] = useState(cb.publicBaseUrl ?? '')
+  const [listenPort, setListenPort] = useState(String(cb.listenPort ?? 17842))
+  const [testNote, setTestNote] = useState(null)
+  const [secretFeedback, setSecretFeedback] = useState(null)
+
+  useEffect(() => {
+    if (targets.length === 0) setAdding(true)
+  }, [targets.length])
+  useEffect(() => {
+    setPublicBaseUrl(cb.publicBaseUrl ?? '')
+  }, [cb.publicBaseUrl])
+  useEffect(() => {
+    if (cb.listenPort !== undefined) setListenPort(String(cb.listenPort))
+  }, [cb.listenPort])
+
+  const callbackUrl = cb.callbackUrl ?? ''
+  const routinePrompt = grok.routinePrompt ?? ''
+  const urlCopies = useSyncExternalStore(watchCopies, () => codeCopies.get(callbackUrl) ?? 0)
+  const promptCopies = useSyncExternalStore(watchCopies, () => codeCopies.get(routinePrompt) ?? 0)
+
+  const canAdd = !busy && !readOnly && name.trim() !== '' && webhookUrl.trim() !== '' && secret.trim() !== ''
+  const cbDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? '') || listenPort.trim() !== String(cb.listenPort ?? 17842)
+
+  const submitTarget = () => {
+    if (!canAdd) return
+    void run(
+      actions.connectorConnect(connector.id, {
+        name: name.trim(),
+        webhookUrl: webhookUrl.trim(),
+        secret: secret.trim(),
+        ...(description.trim() !== '' ? { description: description.trim() } : {}),
+      }),
+      () => {
+        setName('')
+        setWebhookUrl('')
+        setSecret('')
+        setDescription('')
+        setAdding(false)
+      },
+    )
+  }
+
+  const saveCallback = () => {
+    if (busy || readOnly) return
+    const parsedPort = /^\d+$/.test(listenPort.trim()) ? Number(listenPort.trim()) : listenPort.trim()
+    void run(actions.connectorSet(connector.id, {
+      callback: {
+        publicBaseUrl: publicBaseUrl.trim(),
+        listenPort: parsedPort,
+      },
+    }))
+  }
+
+  const testTarget = (target) => {
+    if (busy || readOnly) return
+    setTestNote(null)
+    void run(
+      actions.connectorConnect(connector.id, { action: 'test-target', targetId: target.id }),
+      (res) => {
+        const status = res?.testResult?.status
+        setTestNote({ id: target.id, text: status ? t('Delivered (HTTP {status})', { status }) : t('Delivered') })
+      },
+    )
+  }
+
+  const copyCallbackSecret = (rotate = false) => {
+    if (busy || readOnly) return
+    setSecretFeedback(null)
+    void run(
+      actions.connectorConnect(connector.id, { action: rotate ? 'rotate-callback-secret' : 'reveal-callback-secret' }),
+      (res) => {
+        if (typeof res?.callbackSecret === 'string' && res.callbackSecret !== '') {
+          void copyCode(res.callbackSecret).then((copied) => {
+            if (copied) {
+              setSecretFeedback({ ok: true, text: rotate ? t('Rotated and copied') : t('Copied to clipboard') })
+            } else {
+              setSecretFeedback({ ok: false, text: rotate ? t('Secret rotated, but clipboard copy failed') : t('Could not copy to clipboard') })
+            }
+          })
+        }
+      },
+    )
+  }
+
+  return h('div', { className: 'bt-connector-form bt-grokbot-form' },
+    targets.length > 0 ? h('div', { className: 'bt-grokbot-list' },
+      targets.map(target => h('div', { key: target.id, className: 'bt-mail-rule bt-grokbot-target' },
+        h('span', { className: 'bt-connector-text' },
+          h('span', { className: 'bt-mail-rule-name' }, target.name, h('span', { className: 'bt-tag' }, target.id)),
+          h('span', { className: 'bt-connector-status' }, [
+            target.host,
+            target.description,
+            testNote?.id === target.id ? testNote.text : '',
+          ].filter(Boolean).join(' · '))),
+        h('span', { className: 'bt-connector-actions' },
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => testTarget(target) }, t('Test')),
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => void run(actions.connectorSet(connector.id, { removeTargetId: target.id })) }, t('Remove')))))) : null,
+
+    !readOnly && adding
+      ? h('div', { className: 'bt-grokbot-add' },
+        h('div', { className: 'bt-provider-pair' },
+          h('input', {
+            className: 'bt-input',
+            'aria-label': t('Grok Bot name'),
+            placeholder: t('Grok Bot name'),
+            value: name,
+            autoComplete: 'off',
+            disabled: busy,
+            onChange: e => setName(e.target.value),
+          }),
+          h('input', {
+            className: 'bt-input',
+            'aria-label': t('Description (optional)'),
+            placeholder: t('Description (optional)'),
+            value: description,
+            autoComplete: 'off',
+            disabled: busy,
+            onChange: e => setDescription(e.target.value),
+          })),
+        h('input', {
+          className: 'bt-input',
+          'aria-label': t('Webhook URL'),
+          placeholder: 'https://grok.com/api/v1/automations/webhook/…',
+          value: webhookUrl,
+          spellCheck: false,
+          autoComplete: 'off',
+          disabled: busy,
+          onChange: e => setWebhookUrl(e.target.value),
+        }),
+        h('label', { className: 'bt-q-field bt-secret-field bt-x-field' },
+          h(MaskedInput, {
+            value: secret,
+            onChange: setSecret,
+            onEnter: submitTarget,
+            label: t('Signing secret (whsec_…)'),
+            disabled: busy,
+          })),
+        h('div', { className: 'bt-connector-form-row' },
+          h('span', { className: 'bt-connector-wait' }),
+          targets.length > 0 ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => setAdding(false) }, t('Cancel')) : null,
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canAdd, onClick: submitTarget }, busy ? t('Connecting…') : (targets.length > 0 ? t('Add') : t('Connect')))))
+      : (!readOnly ? h('div', { className: 'bt-connector-form-row' },
+        h('button', { type: 'button', className: 'bt-connector-link', disabled: busy, onClick: () => setAdding(true) }, t('Add Grok Bot'))) : null),
+
+    targets.length > 0 ? h('div', { className: 'bt-grokbot-cb' },
+      h(SwitchRow, {
+        label: t('Bidirectional callback'),
+        on: cb.enabled !== false,
+        disabled: busy || readOnly,
+        onChange: checked => void run(actions.connectorSet(connector.id, { callback: { enabled: checked } })),
+      }),
+      cb.enabled !== false ? [
+        callbackUrl ? h('div', { key: 'uri', className: 'bt-x-uri-row' },
+          h('span', { className: 'bt-x-uri-label' }, t('Callback URL')),
+          h('code', { className: 'bt-connector-uri bt-x-uri' }, callbackUrl),
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void copyCode(callbackUrl) }, t('Copy')),
+          h('span', { className: 'bt-connector-copied', role: 'status' },
+            urlCopies > 0 ? h('span', { key: urlCopies, className: 'bt-connector-copied-text' }, h(CheckIcon), t('Copied')) : null)) : null,
+        h('div', { key: 'net', className: 'bt-grokbot-net' },
+          h('input', {
+            className: 'bt-input',
+            'aria-label': t('Public callback URL'),
+            placeholder: t('Public callback URL (optional, https://…)'),
+            value: publicBaseUrl,
+            spellCheck: false,
+            autoComplete: 'off',
+            disabled: busy || readOnly,
+            onChange: e => setPublicBaseUrl(e.target.value),
+          }),
+          h('input', {
+            className: 'bt-input bt-grokbot-port',
+            'aria-label': t('Callback port'),
+            placeholder: '17842',
+            value: listenPort,
+            spellCheck: false,
+            autoComplete: 'off',
+            disabled: busy || readOnly,
+            onChange: e => setListenPort(e.target.value),
+          }),
+          cbDirty && !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: saveCallback }, t('Save')) : null),
+        h(SwitchRow, {
+          key: 'sig',
+          label: t('Require HMAC signature'),
+          on: cb.requireSignature === true,
+          disabled: busy || readOnly,
+          onChange: checked => void run(actions.connectorSet(connector.id, { callback: { requireSignature: checked } })),
+        }),
+        h('div', { key: 'tools', className: 'bt-connector-form-row bt-grokbot-actions' },
+          h('span', { className: 'bt-x-links' },
+            h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t('Copy callback secret')),
+            h('button', { type: 'button', className: 'bt-connector-link', disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t('Rotate secret')),
+            routinePrompt ? h('button', { type: 'button', className: 'bt-connector-link', onClick: () => void copyCode(routinePrompt) }, t('Copy routine prompt')) : null),
+          h('span', { className: 'bt-connector-copied', role: secretFeedback?.ok === false ? 'alert' : 'status' },
+            secretFeedback
+              ? (secretFeedback.ok
+                ? h('span', { key: secretFeedback.text, className: 'bt-connector-copied-text' }, h(CheckIcon), secretFeedback.text)
+                : h('span', { key: secretFeedback.text, className: 'bt-grokbot-copy-err' }, secretFeedback.text))
+              : (promptCopies > 0 ? h('span', { key: promptCopies, className: 'bt-connector-copied-text' }, h(CheckIcon), t('Copied')) : null))),
+      ] : null) : null,
+
+    recent.length > 0 ? h('div', { className: 'bt-grokbot-recent' },
+      h('div', { className: 'bt-mail-rules-title' }, t('Recent callbacks')),
+      recent.map(item => h('div', { key: item.id, className: 'bt-grokbot-req' },
+        h('span', { className: 'bt-grokbot-req-name' }, item.targetName),
+        h('span', { className: 'bt-tag' }, item.status),
+        h('span', { className: 'bt-connector-status' }, item.replyPreview || item.error || item.id.slice(0, 8))))) : null)
+}
+
 export function ConnectorRow({ connector, actions, readOnly = false, initialError = null }) {
   const [form, setForm] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -446,6 +671,7 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
   const pending = connector.pending
   const installingCli = connector.state === 'connecting' && Boolean(connector.cli?.setup) && !pending
   const isDualSetup = connector.auth?.kind === 'cli' && !readOnly && connector.state !== 'ready' && !installingCli && !pending
+  const isWebhookSetup = connector.auth?.kind === 'webhook'
   const locked = busy || readOnly
   const row = useRef(null)
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ''}`)
@@ -467,6 +693,7 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
   if (pending || form || connector.state === 'needs-client') actionsNode = null
   else if (installingCli) actionsNode = button(t('Cancel'), () => void run(actions.connectorCancel(connector.id)))
   else if (isDualSetup) actionsNode = on ? button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id))) : null
+  else if (isWebhookSetup && !on) actionsNode = null
   else if (connector.state === 'needs-sign-in') actionsNode = [button(t('Sign in again'), signIn), button(t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
   else if (connector.state === 'error') actionsNode = [button(t('Try again'), connector.auth?.kind === 'cli' ? signIn : () => void run(actions.connectorRetry(connector.id))), button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))]
   else if (on) actionsNode = button(connector.custom ? t('Remove') : t('Disconnect'), () => void run(actions.connectorDisconnect(connector.id)))
@@ -491,6 +718,7 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
       h(SwitchRow, { label: t('Read-only'), on: connector.readOnly === true, disabled: readOnly, onChange: checked => { if (!readOnly) void run(actions.connectorSet(connector.id, { readOnly: checked })) } })) : null,
     h(SignInPanel, { connector, actions, run, onUseToken: () => { if (!readOnly) setForm('token') } }),
     connector.auth?.kind === 'cli' ? h(CliPanel, { connector, actions, run, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => { setXMode(next); setError(null) } }) : null,
+    connector.auth?.kind === 'webhook' ? h(GrokBotPanel, { connector, actions, run, readOnly, busy }) : null,
     !readOnly && connector.state === 'needs-client' && !pending?.kind ? h(ClientPanel, { connector, actions, run }) : null,
     !readOnly && form === 'token' ? h(TokenPanel, { connector, actions, run, onDone: () => { setForm(null); setError(null) } }) : null,
     error ? h('div', { className: 'bt-connector-error', role: 'alert' }, hostText(error)) : null)
@@ -1022,6 +1250,18 @@ export const CONNECTOR_CSS = `
 .bt-x-hint{font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-x-links{display:inline-flex;align-items:center;gap:12px;min-width:0}
 .bt-x-foot{min-height:28px}
+.bt-grokbot-form{gap:10px}
+.bt-grokbot-list,.bt-grokbot-add,.bt-grokbot-cb,.bt-grokbot-recent{display:flex;flex-direction:column;gap:8px}
+.bt-grokbot-target .bt-mail-rule-name{display:inline-flex;align-items:center;gap:6px}
+.bt-grokbot-cb,.bt-grokbot-recent{padding-top:8px;border-top:1px solid var(--bt-line)}
+.bt-grokbot-net{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-grokbot-net .bt-input{flex:1;min-width:0}
+.bt-grokbot-net .bt-grokbot-port{flex:0 0 88px}
+.bt-grokbot-actions{justify-content:space-between;flex-wrap:wrap}
+.bt-grokbot-copy-err{font-size:12px;line-height:16px;color:var(--bt-danger)}
+.bt-grokbot-req{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px;line-height:16px}
+.bt-grokbot-req-name{flex:none;font-weight:500;color:var(--bt-ink)}
+.bt-grokbot-req .bt-connector-status{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-mail-rule-wrap{position:relative;display:inline-flex;align-items:center}
 .bt-mail-rule-btn{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-mail-rule-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}

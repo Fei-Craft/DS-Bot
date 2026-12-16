@@ -49,6 +49,26 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Trigger Grok Bot webhook routines and receive callback replies": "触发 Grok Bot Webhook 例程并接收双向回调回复",
+      "Delivered (HTTP {status})": "已送达（HTTP {status}）",
+      "Delivered": "已送达",
+      "Rotated and copied": "已轮换并复制",
+      "Secret rotated, but clipboard copy failed": "密钥已轮换，但写入剪贴板失败",
+      "Could not copy to clipboard": "无法复制到剪贴板",
+      "Grok Bot name": "Grok Bot 名称",
+      "Description (optional)": "用途说明（可选）",
+      "Webhook URL": "Webhook 地址",
+      "Signing secret (whsec_…)": "签名密钥（whsec_…）",
+      "Add Grok Bot": "添加 Grok Bot",
+      "Bidirectional callback": "双向回调接收",
+      "Public callback URL": "公网回调地址",
+      "Public callback URL (optional, https://…)": "公网回调地址（可选，https://…）",
+      "Callback port": "回调端口",
+      "Require HMAC signature": "强制要求 HMAC 签名",
+      "Copy callback secret": "复制回调密钥",
+      "Rotate secret": "轮换密钥",
+      "Copy routine prompt": "复制例程指令模板",
+      "Recent callbacks": "最近回调",
       "Install Grok CLI": "安装 Grok CLI",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
       "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -4191,6 +4211,26 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Trigger Grok Bot webhook routines and receive callback replies": "Grok Bot の Webhook ルーチンを実行し、双方向コールバック返信を受信",
+      "Delivered (HTTP {status})": "送信完了（HTTP {status}）",
+      "Delivered": "送信完了",
+      "Rotated and copied": "更新してコピーしました",
+      "Secret rotated, but clipboard copy failed": "シークレットは更新されましたが、クリップボードへのコピーに失敗しました",
+      "Could not copy to clipboard": "クリップボードにコピーできませんでした",
+      "Grok Bot name": "Grok Bot 名",
+      "Description (optional)": "説明（任意）",
+      "Webhook URL": "Webhook URL",
+      "Signing secret (whsec_…)": "署名シークレット（whsec_…）",
+      "Add Grok Bot": "Grok Bot を追加",
+      "Bidirectional callback": "双方向コールバック受信",
+      "Public callback URL": "公開コールバック URL",
+      "Public callback URL (optional, https://…)": "公開コールバック URL（任意、https://…）",
+      "Callback port": "コールバックポート",
+      "Require HMAC signature": "HMAC 署名を必須にする",
+      "Copy callback secret": "コールバックシークレットをコピー",
+      "Rotate secret": "シークレットを更新",
+      "Copy routine prompt": "ルーチン用プロンプトをコピー",
+      "Recent callbacks": "最近のコールバック",
       "Install Grok CLI": "Grok CLI をインストール",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
       "Downloading Grok CLI… {percent}%": "Grok CLI をダウンロード中… {percent}%",
@@ -8770,6 +8810,26 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Trigger Grok Bot webhook routines and receive callback replies": "Grok Bot Webhook 루틴을 실행하고 양방향 콜백 응답을 수신",
+      "Delivered (HTTP {status})": "전송됨 (HTTP {status})",
+      "Delivered": "전송됨",
+      "Rotated and copied": "교체 후 복사됨",
+      "Secret rotated, but clipboard copy failed": "시크릿은 교체되었지만 클립보드 복사에 실패했습니다",
+      "Could not copy to clipboard": "클립보드에 복사할 수 없습니다",
+      "Grok Bot name": "Grok Bot 이름",
+      "Description (optional)": "설명(선택 사항)",
+      "Webhook URL": "Webhook URL",
+      "Signing secret (whsec_…)": "서명 시크릿 (whsec_…)",
+      "Add Grok Bot": "Grok Bot 추가",
+      "Bidirectional callback": "양방향 콜백 수신",
+      "Public callback URL": "공개 콜백 URL",
+      "Public callback URL (optional, https://…)": "공개 콜백 URL (선택 사항, https://…)",
+      "Callback port": "콜백 포트",
+      "Require HMAC signature": "HMAC 서명 필수",
+      "Copy callback secret": "콜백 시크릿 복사",
+      "Rotate secret": "시크릿 교체",
+      "Copy routine prompt": "루틴 프롬프트 복사",
+      "Recent callbacks": "최근 콜백",
       "Install Grok CLI": "Grok CLI 설치",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
       "Downloading Grok CLI… {percent}%": "Grok CLI 다운로드 중… {percent}%",
@@ -13394,6 +13454,26 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Trigger Grok Bot webhook routines and receive callback replies": "Activar rutinas webhook de Grok Bot y recibir respuestas por callback",
+      "Delivered (HTTP {status})": "Entregado (HTTP {status})",
+      "Delivered": "Entregado",
+      "Rotated and copied": "Rotado y copiado",
+      "Secret rotated, but clipboard copy failed": "Secreto rotado, pero falló la copia al portapapeles",
+      "Could not copy to clipboard": "No se pudo copiar al portapapeles",
+      "Grok Bot name": "Nombre de Grok Bot",
+      "Description (optional)": "Descripción (opcional)",
+      "Webhook URL": "URL del webhook",
+      "Signing secret (whsec_…)": "Secreto de firma (whsec_…)",
+      "Add Grok Bot": "Añadir Grok Bot",
+      "Bidirectional callback": "Callback bidireccional",
+      "Public callback URL": "URL pública de callback",
+      "Public callback URL (optional, https://…)": "URL pública de callback (opcional, https://…)",
+      "Callback port": "Puerto de callback",
+      "Require HMAC signature": "Exigir firma HMAC",
+      "Copy callback secret": "Copiar secreto de callback",
+      "Rotate secret": "Rotar secreto",
+      "Copy routine prompt": "Copiar prompt de rutina",
+      "Recent callbacks": "Callbacks recientes",
       "Install Grok CLI": "Instalar Grok CLI",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Descargando Grok CLI… {percent}%",
@@ -18018,6 +18098,26 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Trigger Grok Bot webhook routines and receive callback replies": "Déclencher des routines webhook Grok Bot et recevoir les réponses par callback",
+      "Delivered (HTTP {status})": "Livré (HTTP {status})",
+      "Delivered": "Livré",
+      "Rotated and copied": "Renouvelé et copié",
+      "Secret rotated, but clipboard copy failed": "Secret renouvelé, mais la copie dans le presse-papiers a échoué",
+      "Could not copy to clipboard": "Impossible de copier dans le presse-papiers",
+      "Grok Bot name": "Nom du Grok Bot",
+      "Description (optional)": "Description (optionnel)",
+      "Webhook URL": "URL du webhook",
+      "Signing secret (whsec_…)": "Secret de signature (whsec_…)",
+      "Add Grok Bot": "Ajouter un Grok Bot",
+      "Bidirectional callback": "Callback bidirectionnel",
+      "Public callback URL": "URL publique de callback",
+      "Public callback URL (optional, https://…)": "URL publique de callback (optionnel, https://…)",
+      "Callback port": "Port de callback",
+      "Require HMAC signature": "Exiger une signature HMAC",
+      "Copy callback secret": "Copier le secret de callback",
+      "Rotate secret": "Renouveler le secret",
+      "Copy routine prompt": "Copier le prompt de routine",
+      "Recent callbacks": "Callbacks récents",
       "Install Grok CLI": "Installer Grok CLI",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Téléchargement de Grok CLI… {percent}%",
@@ -22597,6 +22697,26 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Trigger Grok Bot webhook routines and receive callback replies": "Grok-Bot-Webhook-Routinen auslösen und Rückrufantworten empfangen",
+      "Delivered (HTTP {status})": "Zugestellt (HTTP {status})",
+      "Delivered": "Zugestellt",
+      "Rotated and copied": "Erneuert und kopiert",
+      "Secret rotated, but clipboard copy failed": "Secret erneuert, aber Kopieren in die Zwischenablage fehlgeschlagen",
+      "Could not copy to clipboard": "Konnte nicht in die Zwischenablage kopiert werden",
+      "Grok Bot name": "Grok-Bot-Name",
+      "Description (optional)": "Beschreibung (optional)",
+      "Webhook URL": "Webhook-URL",
+      "Signing secret (whsec_…)": "Signatur-Secret (whsec_…)",
+      "Add Grok Bot": "Grok Bot hinzufügen",
+      "Bidirectional callback": "Bidirektionaler Callback",
+      "Public callback URL": "Öffentliche Callback-URL",
+      "Public callback URL (optional, https://…)": "Öffentliche Callback-URL (optional, https://…)",
+      "Callback port": "Callback-Port",
+      "Require HMAC signature": "HMAC-Signatur erforderlich",
+      "Copy callback secret": "Callback-Secret kopieren",
+      "Rotate secret": "Secret erneuern",
+      "Copy routine prompt": "Routine-Prompt kopieren",
+      "Recent callbacks": "Letzte Callbacks",
       "Install Grok CLI": "Grok CLI installieren",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
       "Downloading Grok CLI… {percent}%": "Grok CLI wird heruntergeladen… {percent}%",
@@ -74275,6 +74395,11 @@ var AmapMark = mark(
   path("M20.6 3.4L9.1 14.4l1.1 5.8 3.2-3.7 7.2-13.1Z", "#1565C0"),
   path("M20.6 3.4l-7.2 13.1 4.8 3.9 2.4-17Z", "#1E88E5")
 );
+var GrokBotMark = () => svg(
+  (0, import_react55.createElement)("circle", { cx: 12, cy: 12, r: 8.2, stroke: "var(--bt-mark-ink)", strokeWidth: 2.1, strokeDasharray: "38 14", strokeLinecap: "round" }),
+  (0, import_react55.createElement)("path", { d: "M8.4 15.6L15.6 8.4", stroke: "var(--bt-mark-ink)", strokeWidth: 2.1, strokeLinecap: "round" }),
+  (0, import_react55.createElement)("circle", { cx: 16.4, cy: 16.4, r: 1.9, fill: "var(--bt-mark-ink)" })
+);
 var envelope = (fill2) => mark(
   path("M3.2 5.2h17.6c.7 0 1.3.4 1.6 1L12 13.4 1.6 6.2c.3-.6.9-1 1.6-1Z", fill2),
   path("M1.6 8.2l9.7 6.7a1.2 1.2 0 0 0 1.4 0l9.7-6.7v8.6a2 2 0 0 1-2 2H3.6a2 2 0 0 1-2-2V8.2Z", fill2)
@@ -74300,6 +74425,7 @@ var MARKS = {
   context7: Context7Mark,
   mslearn: MslearnMark,
   amap: AmapMark,
+  "grok-bot": GrokBotMark,
   mail: EnvelopeBlue,
   "mail-163": EnvelopeRed,
   "mail-126": EnvelopeRed,
@@ -74338,6 +74464,9 @@ function statusText2(connector) {
   if (connector.state === "needs-client") return t("This service needs an app client ID");
   if (connector.state === "error") return t("Could not connect: {error}", { error: hostText(connector.error ?? "") });
   if (connector.state === "ready") {
+    if (connector.auth?.kind === "webhook" && connector.account) {
+      return connector.tools > 0 ? `${connector.account} · ${t("{count} tools", { count: connector.tools })}` : connector.account;
+    }
     const who = connector.account ? t("Connected as {account}", { account: connector.account }) : t("Connected");
     return connector.tools > 0 ? `${who} · ${t("{count} tools", { count: connector.tools })}` : who;
   }
@@ -74367,11 +74496,11 @@ function BrowserPanel({ connector, actions, run: run2 }) {
 var MAX_CODE_COPIES = 50;
 var codeCopies = /* @__PURE__ */ new Map();
 var copyWatchers = /* @__PURE__ */ new Set();
-var copyCode = (code) => navigator.clipboard?.writeText(code).then(() => {
+var copyCode = (code) => navigator.clipboard?.writeText ? navigator.clipboard.writeText(code).then(() => {
   lruSet(codeCopies, code, (codeCopies.get(code) ?? 0) + 1, MAX_CODE_COPIES);
   for (const watcher of copyWatchers) watcher();
-}, () => {
-});
+  return true;
+}, () => false) : Promise.resolve(false);
 var watchCopies = (watcher) => {
   copyWatchers.add(watcher);
   return () => copyWatchers.delete(watcher);
@@ -74771,6 +74900,263 @@ function CliPanel({ connector, actions, run: run2, onCliConnect, readOnly, busy 
     )
   );
 }
+function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = false }) {
+  const grok = connector.grokBot ?? {};
+  const targets = grok.targets ?? [];
+  const cb = grok.callback ?? {};
+  const recent = grok.recentRequests ?? [];
+  const [adding, setAdding] = (0, import_react56.useState)(targets.length === 0);
+  const [name, setName] = (0, import_react56.useState)("");
+  const [webhookUrl, setWebhookUrl] = (0, import_react56.useState)("");
+  const [secret, setSecret] = (0, import_react56.useState)("");
+  const [description, setDescription] = (0, import_react56.useState)("");
+  const [publicBaseUrl, setPublicBaseUrl] = (0, import_react56.useState)(cb.publicBaseUrl ?? "");
+  const [listenPort, setListenPort] = (0, import_react56.useState)(String(cb.listenPort ?? 17842));
+  const [testNote, setTestNote] = (0, import_react56.useState)(null);
+  const [secretFeedback, setSecretFeedback] = (0, import_react56.useState)(null);
+  (0, import_react56.useEffect)(() => {
+    if (targets.length === 0) setAdding(true);
+  }, [targets.length]);
+  (0, import_react56.useEffect)(() => {
+    setPublicBaseUrl(cb.publicBaseUrl ?? "");
+  }, [cb.publicBaseUrl]);
+  (0, import_react56.useEffect)(() => {
+    if (cb.listenPort !== void 0) setListenPort(String(cb.listenPort));
+  }, [cb.listenPort]);
+  const callbackUrl = cb.callbackUrl ?? "";
+  const routinePrompt = grok.routinePrompt ?? "";
+  const urlCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(callbackUrl) ?? 0);
+  const promptCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(routinePrompt) ?? 0);
+  const canAdd = !busy && !readOnly && name.trim() !== "" && webhookUrl.trim() !== "" && secret.trim() !== "";
+  const cbDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? "") || listenPort.trim() !== String(cb.listenPort ?? 17842);
+  const submitTarget = () => {
+    if (!canAdd) return;
+    void run2(
+      actions.connectorConnect(connector.id, {
+        name: name.trim(),
+        webhookUrl: webhookUrl.trim(),
+        secret: secret.trim(),
+        ...description.trim() !== "" ? { description: description.trim() } : {}
+      }),
+      () => {
+        setName("");
+        setWebhookUrl("");
+        setSecret("");
+        setDescription("");
+        setAdding(false);
+      }
+    );
+  };
+  const saveCallback = () => {
+    if (busy || readOnly) return;
+    const parsedPort = /^\d+$/.test(listenPort.trim()) ? Number(listenPort.trim()) : listenPort.trim();
+    void run2(actions.connectorSet(connector.id, {
+      callback: {
+        publicBaseUrl: publicBaseUrl.trim(),
+        listenPort: parsedPort
+      }
+    }));
+  };
+  const testTarget = (target) => {
+    if (busy || readOnly) return;
+    setTestNote(null);
+    void run2(
+      actions.connectorConnect(connector.id, { action: "test-target", targetId: target.id }),
+      (res) => {
+        const status = res?.testResult?.status;
+        setTestNote({ id: target.id, text: status ? t("Delivered (HTTP {status})", { status }) : t("Delivered") });
+      }
+    );
+  };
+  const copyCallbackSecret = (rotate = false) => {
+    if (busy || readOnly) return;
+    setSecretFeedback(null);
+    void run2(
+      actions.connectorConnect(connector.id, { action: rotate ? "rotate-callback-secret" : "reveal-callback-secret" }),
+      (res) => {
+        if (typeof res?.callbackSecret === "string" && res.callbackSecret !== "") {
+          void copyCode(res.callbackSecret).then((copied) => {
+            if (copied) {
+              setSecretFeedback({ ok: true, text: rotate ? t("Rotated and copied") : t("Copied to clipboard") });
+            } else {
+              setSecretFeedback({ ok: false, text: rotate ? t("Secret rotated, but clipboard copy failed") : t("Could not copy to clipboard") });
+            }
+          });
+        }
+      }
+    );
+  };
+  return (0, import_react56.createElement)(
+    "div",
+    { className: "bt-connector-form bt-grokbot-form" },
+    targets.length > 0 ? (0, import_react56.createElement)(
+      "div",
+      { className: "bt-grokbot-list" },
+      targets.map((target) => (0, import_react56.createElement)(
+        "div",
+        { key: target.id, className: "bt-mail-rule bt-grokbot-target" },
+        (0, import_react56.createElement)(
+          "span",
+          { className: "bt-connector-text" },
+          (0, import_react56.createElement)("span", { className: "bt-mail-rule-name" }, target.name, (0, import_react56.createElement)("span", { className: "bt-tag" }, target.id)),
+          (0, import_react56.createElement)("span", { className: "bt-connector-status" }, [
+            target.host,
+            target.description,
+            testNote?.id === target.id ? testNote.text : ""
+          ].filter(Boolean).join(" · "))
+        ),
+        (0, import_react56.createElement)(
+          "span",
+          { className: "bt-connector-actions" },
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => testTarget(target) }, t("Test")),
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => void run2(actions.connectorSet(connector.id, { removeTargetId: target.id })) }, t("Remove"))
+        )
+      ))
+    ) : null,
+    !readOnly && adding ? (0, import_react56.createElement)(
+      "div",
+      { className: "bt-grokbot-add" },
+      (0, import_react56.createElement)(
+        "div",
+        { className: "bt-provider-pair" },
+        (0, import_react56.createElement)("input", {
+          className: "bt-input",
+          "aria-label": t("Grok Bot name"),
+          placeholder: t("Grok Bot name"),
+          value: name,
+          autoComplete: "off",
+          disabled: busy,
+          onChange: (e) => setName(e.target.value)
+        }),
+        (0, import_react56.createElement)("input", {
+          className: "bt-input",
+          "aria-label": t("Description (optional)"),
+          placeholder: t("Description (optional)"),
+          value: description,
+          autoComplete: "off",
+          disabled: busy,
+          onChange: (e) => setDescription(e.target.value)
+        })
+      ),
+      (0, import_react56.createElement)("input", {
+        className: "bt-input",
+        "aria-label": t("Webhook URL"),
+        placeholder: "https://grok.com/api/v1/automations/webhook/…",
+        value: webhookUrl,
+        spellCheck: false,
+        autoComplete: "off",
+        disabled: busy,
+        onChange: (e) => setWebhookUrl(e.target.value)
+      }),
+      (0, import_react56.createElement)(
+        "label",
+        { className: "bt-q-field bt-secret-field bt-x-field" },
+        (0, import_react56.createElement)(MaskedInput, {
+          value: secret,
+          onChange: setSecret,
+          onEnter: submitTarget,
+          label: t("Signing secret (whsec_…)"),
+          disabled: busy
+        })
+      ),
+      (0, import_react56.createElement)(
+        "div",
+        { className: "bt-connector-form-row" },
+        (0, import_react56.createElement)("span", { className: "bt-connector-wait" }),
+        targets.length > 0 ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setAdding(false) }, t("Cancel")) : null,
+        (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !canAdd, onClick: submitTarget }, busy ? t("Connecting…") : targets.length > 0 ? t("Add") : t("Connect"))
+      )
+    ) : !readOnly ? (0, import_react56.createElement)(
+      "div",
+      { className: "bt-connector-form-row" },
+      (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy, onClick: () => setAdding(true) }, t("Add Grok Bot"))
+    ) : null,
+    targets.length > 0 ? (0, import_react56.createElement)(
+      "div",
+      { className: "bt-grokbot-cb" },
+      (0, import_react56.createElement)(SwitchRow, {
+        label: t("Bidirectional callback"),
+        on: cb.enabled !== false,
+        disabled: busy || readOnly,
+        onChange: (checked) => void run2(actions.connectorSet(connector.id, { callback: { enabled: checked } }))
+      }),
+      cb.enabled !== false ? [
+        callbackUrl ? (0, import_react56.createElement)(
+          "div",
+          { key: "uri", className: "bt-x-uri-row" },
+          (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, t("Callback URL")),
+          (0, import_react56.createElement)("code", { className: "bt-connector-uri bt-x-uri" }, callbackUrl),
+          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void copyCode(callbackUrl) }, t("Copy")),
+          (0, import_react56.createElement)(
+            "span",
+            { className: "bt-connector-copied", role: "status" },
+            urlCopies > 0 ? (0, import_react56.createElement)("span", { key: urlCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
+          )
+        ) : null,
+        (0, import_react56.createElement)(
+          "div",
+          { key: "net", className: "bt-grokbot-net" },
+          (0, import_react56.createElement)("input", {
+            className: "bt-input",
+            "aria-label": t("Public callback URL"),
+            placeholder: t("Public callback URL (optional, https://…)"),
+            value: publicBaseUrl,
+            spellCheck: false,
+            autoComplete: "off",
+            disabled: busy || readOnly,
+            onChange: (e) => setPublicBaseUrl(e.target.value)
+          }),
+          (0, import_react56.createElement)("input", {
+            className: "bt-input bt-grokbot-port",
+            "aria-label": t("Callback port"),
+            placeholder: "17842",
+            value: listenPort,
+            spellCheck: false,
+            autoComplete: "off",
+            disabled: busy || readOnly,
+            onChange: (e) => setListenPort(e.target.value)
+          }),
+          cbDirty && !readOnly ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: saveCallback }, t("Save")) : null
+        ),
+        (0, import_react56.createElement)(SwitchRow, {
+          key: "sig",
+          label: t("Require HMAC signature"),
+          on: cb.requireSignature === true,
+          disabled: busy || readOnly,
+          onChange: (checked) => void run2(actions.connectorSet(connector.id, { callback: { requireSignature: checked } }))
+        }),
+        (0, import_react56.createElement)(
+          "div",
+          { key: "tools", className: "bt-connector-form-row bt-grokbot-actions" },
+          (0, import_react56.createElement)(
+            "span",
+            { className: "bt-x-links" },
+            (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t("Copy callback secret")),
+            (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t("Rotate secret")),
+            routinePrompt ? (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", onClick: () => void copyCode(routinePrompt) }, t("Copy routine prompt")) : null
+          ),
+          (0, import_react56.createElement)(
+            "span",
+            { className: "bt-connector-copied", role: secretFeedback?.ok === false ? "alert" : "status" },
+            secretFeedback ? secretFeedback.ok ? (0, import_react56.createElement)("span", { key: secretFeedback.text, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), secretFeedback.text) : (0, import_react56.createElement)("span", { key: secretFeedback.text, className: "bt-grokbot-copy-err" }, secretFeedback.text) : promptCopies > 0 ? (0, import_react56.createElement)("span", { key: promptCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
+          )
+        )
+      ] : null
+    ) : null,
+    recent.length > 0 ? (0, import_react56.createElement)(
+      "div",
+      { className: "bt-grokbot-recent" },
+      (0, import_react56.createElement)("div", { className: "bt-mail-rules-title" }, t("Recent callbacks")),
+      recent.map((item) => (0, import_react56.createElement)(
+        "div",
+        { key: item.id, className: "bt-grokbot-req" },
+        (0, import_react56.createElement)("span", { className: "bt-grokbot-req-name" }, item.targetName),
+        (0, import_react56.createElement)("span", { className: "bt-tag" }, item.status),
+        (0, import_react56.createElement)("span", { className: "bt-connector-status" }, item.replyPreview || item.error || item.id.slice(0, 8))
+      ))
+    ) : null
+  );
+}
 function ConnectorRow({ connector, actions, readOnly = false, initialError = null }) {
   const [form, setForm] = (0, import_react56.useState)(null);
   const [busy, setBusy] = (0, import_react56.useState)(false);
@@ -74801,6 +75187,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   const pending = connector.pending;
   const installingCli = connector.state === "connecting" && Boolean(connector.cli?.setup) && !pending;
   const isDualSetup = connector.auth?.kind === "cli" && !readOnly && connector.state !== "ready" && !installingCli && !pending;
+  const isWebhookSetup = connector.auth?.kind === "webhook";
   const locked = busy || readOnly;
   const row = (0, import_react56.useRef)(null);
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ""}`);
@@ -74824,6 +75211,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
   if (pending || form || connector.state === "needs-client") actionsNode = null;
   else if (installingCli) actionsNode = button(t("Cancel"), () => void run2(actions.connectorCancel(connector.id)));
   else if (isDualSetup) actionsNode = on2 ? button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id))) : null;
+  else if (isWebhookSetup && !on2) actionsNode = null;
   else if (connector.state === "needs-sign-in") actionsNode = [button(t("Sign in again"), signIn), button(t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else if (connector.state === "error") actionsNode = [button(t("Try again"), connector.auth?.kind === "cli" ? signIn : () => void run2(actions.connectorRetry(connector.id))), button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)))];
   else if (on2) actionsNode = button(connector.custom ? t("Remove") : t("Disconnect"), () => void run2(actions.connectorDisconnect(connector.id)));
@@ -74868,6 +75256,7 @@ function ConnectorRow({ connector, actions, readOnly = false, initialError = nul
       setXMode(next);
       setError(null);
     } }) : null,
+    connector.auth?.kind === "webhook" ? (0, import_react56.createElement)(GrokBotPanel, { connector, actions, run: run2, readOnly, busy }) : null,
     !readOnly && connector.state === "needs-client" && !pending?.kind ? (0, import_react56.createElement)(ClientPanel, { connector, actions, run: run2 }) : null,
     !readOnly && form === "token" ? (0, import_react56.createElement)(TokenPanel, { connector, actions, run: run2, onDone: () => {
       setForm(null);
@@ -75510,6 +75899,18 @@ var CONNECTOR_CSS = `
 .bt-x-hint{font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-x-links{display:inline-flex;align-items:center;gap:12px;min-width:0}
 .bt-x-foot{min-height:28px}
+.bt-grokbot-form{gap:10px}
+.bt-grokbot-list,.bt-grokbot-add,.bt-grokbot-cb,.bt-grokbot-recent{display:flex;flex-direction:column;gap:8px}
+.bt-grokbot-target .bt-mail-rule-name{display:inline-flex;align-items:center;gap:6px}
+.bt-grokbot-cb,.bt-grokbot-recent{padding-top:8px;border-top:1px solid var(--bt-line)}
+.bt-grokbot-net{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-grokbot-net .bt-input{flex:1;min-width:0}
+.bt-grokbot-net .bt-grokbot-port{flex:0 0 88px}
+.bt-grokbot-actions{justify-content:space-between;flex-wrap:wrap}
+.bt-grokbot-copy-err{font-size:12px;line-height:16px;color:var(--bt-danger)}
+.bt-grokbot-req{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px;line-height:16px}
+.bt-grokbot-req-name{flex:none;font-weight:500;color:var(--bt-ink)}
+.bt-grokbot-req .bt-connector-status{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-mail-rule-wrap{position:relative;display:inline-flex;align-items:center}
 .bt-mail-rule-btn{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 8px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-mail-rule-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
@@ -88782,7 +89183,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
   const connect = () => {
     if (readOnly) return void 0;
     const auth = app.auth ?? {};
-    if (app.id === "mail" || auth.kind === "key" || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
+    if (app.id === "mail" || auth.kind === "key" || auth.kind === "webhook" || auth.kind === "oauth" && auth.token && !auth.client?.id) return onOpen();
     if (auth.kind === "cli") {
       if (app.state === "off" || app.mode === "api" || app.mode === "oauth") return onOpen();
       onSignIn();

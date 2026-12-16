@@ -708,7 +708,7 @@ export const STORAGE_MANIFEST = Object.freeze([
     owner: 'src/host/connectors/index.js',
     writeDiscipline: 'dir-entries',
     writeLeaseRequired: true,
-    recovery: 'Connector-owned storage namespace. Holds per-connector credential stores written by the connectors themselves (e.g. the X connector Grok CLI auth.json under connectors/x/grok); the credential file is wiped on disconnect and rebuilt by an explicit sign-in. Always fenced from every Bot in every team as host-owned credential state.',
+    recovery: 'Connector-owned storage namespace. Holds per-connector state and credential stores written by the connectors themselves (e.g. the X connector Grok CLI auth.json under connectors/x/grok, and Grok Bot connector pending callback tracking under connectors/grok-bot/requests.json); wiped on disconnect. Always fenced from every Bot in every team as host-owned state.',
     rebuildable: false,
     hideFromBots: true,
     moveWithData: true,
