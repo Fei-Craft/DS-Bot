@@ -5569,6 +5569,11 @@ export function install(rt) {
         if (bot) throw closed(bot, 'turns')
         return
       }
+      case 'delete_bot': {
+        const bot = target(args.bot)
+        if (bot) throw closed(bot, 'profile')
+        return
+      }
       case 'attach_capability':
       case 'detach_capability': {
         const bot = target(args.bot)

@@ -230,7 +230,7 @@ test('team-admin filtering preserves other tools and sessions, including empty a
   t.after(host.stop)
   await host.call('state', {})
   const names = BUILTIN_PACKS['team-admin'].tools
-  assert.deepEqual(names, ['create_bot', 'stop_bot', 'create_group', 'delete_group'])
+  assert.deepEqual(names, ['create_bot', 'delete_bot', 'stop_bot', 'create_group', 'delete_group'])
   const filter = host.ctx.listeners.get('llm/stream').find(fn => fn.name === 'filterBuiltinTools')
   assert.ok(filter)
   host.ctx.llm.stream = options => filter(options, () => options)
@@ -295,7 +295,17 @@ for (const main of [false, true]) {
       await agent.whenIdle()
       assert.equal(seen.length, 3)
       for (const [index, tools] of seen.entries()) {
-        for (const name of BUILTIN_PACKS['team-admin'].tools) assert.equal(tools.includes(name), index < 2 ? main : !main, `${name} at request ${index}`)
+        for (const name of BUILTIN_PACKS['team-admin'].tools) {
+          const expectTeamAdmin = index < 2 ? main : !main
+          // delete_bot also rides on team composition: once every Bot is a Main Bot
+          // (or private), there is nothing left to delete and the tool is pruned —
+          // rooms do not keep it alive; only the local-codex-cli engine, whose cached
+          // first tools/list can never gain it back mid-session, is exempt.
+          const engineExempt = rt.engineOfBot?.(rt.botOf(rt.selfOf(id))) === 'local-codex-cli'
+          const deletable = Object.values(rt.state.bots).some(bot => bot.private !== true && !rt.state.mainBotIds.includes(bot.id))
+          const expect = name === 'delete_bot' ? expectTeamAdmin && (engineExempt || deletable) : expectTeamAdmin
+          assert.equal(tools.includes(name), expect, `${name} at request ${index}`)
+        }
         for (const name of ['update_bot', 'update_group', 'list_bot_models']) assert.ok(tools.includes(name), `${name} stays available at request ${index}`)
         assert.ok(tools.includes('list_bots'))
         assert.ok(tools.includes('save_capability'))

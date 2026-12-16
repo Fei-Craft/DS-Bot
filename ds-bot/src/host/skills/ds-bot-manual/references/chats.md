@@ -13,6 +13,7 @@ Use **Settings → Group chats** to inspect and change groups. In a chat's **+**
 - `update_group` changes name, notice, photo, members, admin, reply mode or work_dir. A Main Bot can manage any group; the group's admin can manage its group, but only a Main Bot can change its working folder or sidebar section.
 - `post_to_group` posts from outside a group. A plain update is visible without waking anyone. `intent: "notice"` keeps even @names passive. Use `intent: "request"` to start a discussion as Main Bot or admin, or name the members who should answer. A Main Bot can post to any group.
 - `delete_group` archives a group and is Main Bot only. Use it only when the user asks.
+- `delete_bot` removes a Bot (stopping its open work, archiving its memory and history) and is Main Bot only. Use it only when the user asks.
 - `group_goal` manages staged goals. The admin normally runs it. Load goal-grill before starting: align objective, acceptance, constraints, stages and assigned tasks with the user.
 - `group_task` tracks what members are working on and their progress on the shared task board. `group_todo` manages the group's shared checklist.
 

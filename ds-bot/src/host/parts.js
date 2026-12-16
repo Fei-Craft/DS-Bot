@@ -7497,7 +7497,7 @@ export function install(rt) {
     ask_back: 'Asking a teammate', answer_work: 'Answering a teammate',
     cancel_work: 'Cancelling delegated work', note_bot: 'Leaving a note',
     stop_bot: 'Stopping another Bot',
-    create_bot: 'Creating a Bot', update_bot: 'Updating a Bot',
+    create_bot: 'Creating a Bot', update_bot: 'Updating a Bot', delete_bot: 'Deleting a Bot',
     create_group: 'Creating a group', update_group: 'Updating the group',
     delete_group: 'Deleting the group', post_to_group: 'Posting in the group',
     list_bots: 'Checking the team', read_group_chat: 'Reading a group chat',

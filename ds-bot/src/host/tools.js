@@ -1506,6 +1506,73 @@ export function install(rt) {
     },
   }))
 
+  rt.teamTools.push(defineTool({
+    name: 'delete_bot',
+    description: 'Main Bot only. Delete a Bot from the team: its open work is stopped, it leaves every group, and its memory and history are archived. Asks the user to confirm first. Only when the user asks.',
+    parameters: {
+      bot: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const self = rt.selfOf(exec.agent?.id)
+      if (!rt.isMain(self)) return 'Only a Main Bot can delete Bots. Ask the Main Bot instead.'
+      const target = rt.findBot(args.bot)
+      if (target === undefined) return `No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`
+      if (target.private === true) return `${target.name} is a private Bot, and other Bots cannot delete it.`
+      try {
+        // Fence the deletion up front: a read-only host or one that lost the state lock
+        // must fail before anything is stopped, archived, or removed, like deleteRoom.
+        if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+          rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
+        }
+      } catch (error) {
+        return `Could not delete the Bot: ${error.message}`
+      }
+      // Deleting is irreversible, so the user confirms on a host-level approval card before
+      // the Bot's turns are killed and its profile leaves the team.
+      const approval = rt.requestActionApproval ?? ((request) => {
+        if (exec.agent?.session === undefined) throw new Error('A delete needs the user\'s approval, and there is no way to ask for it here, so it was not done.')
+        return ctx.get('approval').request(request)
+      })
+      const reason = `Delete the Bot ${target.name} from the team? Its open work is stopped and its memory and history are archived.`
+      let outcome
+      try {
+        outcome = await approval({
+          agent: exec.agent,
+          toolName: exec.name,
+          ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+          reason,
+          displayReason: { en: reason, zh: `从团队删除机器人 ${target.name} 吗？它的在途工作会被停止，记忆与历史会归档。` },
+          ...(exec.signal ? { signal: exec.signal } : {}),
+        }, { kind: 'team', bot: target.name, arguments: exec.arguments })
+      } catch {
+        return 'The approval service was unavailable, so nothing was deleted.'
+      }
+      if (outcome !== 'allowed-once') return outcome === 'rejected'
+        ? `The user did not allow deleting ${target.name}, so nothing was deleted.`
+        : `The deletion approval was not answered, so nothing was deleted.`
+      try {
+        // The approval card can hang for a long time: re-check the fences before deleting,
+        // because the caller may have lost its Main role, the target may have been deleted or
+        // turned private in the GUI, or the host may have gone read-only or lost the state
+        // lock while the card was open.
+        await rt.load()
+        if (!rt.isMain(rt.selfOf(exec.agent?.id))) return 'Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore, so nothing was deleted.'
+        const live = rt.botOf(target.id)
+        if (live === undefined) return `${target.name} was already deleted, so there was nothing left to do.`
+        if (live.private === true) return `${target.name} became a private Bot while the approval was open, and other Bots cannot delete it.`
+        if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+          rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
+        }
+        await rt.deleteBot(live.id)
+        return `Deleted ${target.name}. Its open work was stopped and its memory and history are archived.`
+      } catch (error) {
+        return `Could not delete the Bot: ${error.message}`
+      }
+    },
+  }))
+
   ctx.on('tools/execute', async (exec, next) => {
     const cd = exec.name === WORKING_DIRECTORY_TOOL && typeof exec.arguments?.cd === 'string' ? exec.arguments.cd : ''
     const session = exec.agent?.session
@@ -2206,6 +2273,7 @@ export function install(rt) {
   const scopeOf = id => rt.toolScopeForTurn?.(id) ?? {
     main: rt.isMain(rt.selfOf(id)),
     hasRooms: Object.keys(state.rooms ?? {}).length > 0,
+    hasDeletableBots: Object.values(state.bots ?? {}).some(bot => bot.private !== true && !rt.isMain(bot.id)),
     inRoom: rt.roomsOf?.(rt.selfOf(id))?.length > 0,
     isGroup: rt.groupOwners?.has(id) === true,
     isTask: rt.taskOwners?.has(id) === true,
@@ -2214,17 +2282,21 @@ export function install(rt) {
     hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
   }
   // Codex caches tools/list and does not listen for the MCP list_changed notification.
-  const mainGroupToolsAvailable = (id, scope) => {
-    if (scope.hasRooms) return true
+  const isCodexCliSession = (id) => {
     const route = rt.engineOfBot?.(rt.botOf(rt.selfOf(id)))
     return (splitProfileRoute(route)?.baseRoute ?? route) === 'local-codex-cli'
   }
+  const mainGroupToolsAvailable = (id, scope) => scope.hasRooms || isCodexCliSession(id)
+  // Codex CLI caches the first tools/list and ignores MCP list_changed, so a Main Bot there
+  // must never lose delete_bot mid-session: exempt only that engine from the
+  // no-deletable-Bot pruning — rooms do not keep delete_bot alive.
+  const mainDeleteBotAvailable = (id, scope) => scope.hasDeletableBots !== false || isCodexCliSession(id)
   const scopeKeyOf = (id) => {
     const s = scopeOf(id)
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.main && !mainDeleteBotAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2245,6 +2317,10 @@ export function install(rt) {
       for (const name of GROUP_ONLY_TOOLS) hidden.add(name)
       hidden.add('delete_group')
     }
+    // delete_bot rides with delete_group's on-demand pruning: with no deletable Bot left,
+    // the Main-only tool would only bloat every request — except on Codex CLI, which
+    // caches its first tool list and can never gain it back mid-session.
+    if (s.main && s.hasDeletableBots === false && !mainDeleteBotAvailable(id, s)) hidden.add('delete_bot')
     if (s.isGroup || s.hasTaskRoom) {
       hidden.add('prepare_ds_bot_issue')
     }

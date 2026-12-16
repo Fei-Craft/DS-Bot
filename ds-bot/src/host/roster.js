@@ -2092,6 +2092,11 @@ export function install(rt) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (rt.isMain(id)) throw new Error('A Main Bot cannot be deleted; remove its Main Bot role first')
+    // Fence the deletion with the team write lease up front: a read-only host or one that
+    // lost the state lock must fail before any turn is stopped or any Session archived.
+    if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+      rt.assertTeamWriteLease(rt.teamWriteLease(), 'deleteBot')
+    }
     deleting.add(id)
     try {
       sentKickoffs.delete(id)

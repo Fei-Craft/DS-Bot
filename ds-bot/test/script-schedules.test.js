@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -124,6 +124,7 @@ function setupHost(t, { ptcRuntime, tools = [], approvalDecision = 'allowed-once
   }
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
   const rt = createRuntime(ctx, { home, memoryReview: false })
   if (readOnly) {
     rt.readOnly = () => 'Read-only test window'
@@ -1159,4 +1160,35 @@ test('script-schedules mutateStore aborts Windows busy retry cleanly and removes
     fsp.writeFile = origWriteFile
     syncBuiltinESMExports()
   }
+})
+test('deleting a Bot drops its check scripts synchronously and skips the store when it has none', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+
+  // 1. A Bot with no check scripts deletes without ever creating the store file.
+  const bare = setupHost(t, { ptcRuntime, team })
+  await bare.call('state', {})
+  await bare.rt.deleteBot('w1')
+  assert.equal(existsSync(join(bare.home, SCRIPT_SCHEDULES_FILE)), false, 'no store write for a Bot with no check scripts')
+  assert.equal(bare.rt.botOf('w1'), undefined)
+
+  // 2. A Bot with one check script: the hook is awaited by roster.deleteBot, so by the
+  //    time it returns the persisted store no longer lists the deleted Bot's task.
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+  const before = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.equal(before.tasks.filter(task => task.target?.botId === 'w1').length, 1)
+
+  await rt.deleteBot('w1')
+  assert.equal(rt.botOf('w1'), undefined)
+  const after = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.equal(after.tasks.filter(task => task.target?.botId === 'w1').length, 0, 'the deleted Bot\'s task left the store')
+  assert.ok(after.tasks.length < before.tasks.length)
 })
