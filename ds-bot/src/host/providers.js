@@ -1092,8 +1092,15 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         || (draftApi !== undefined && savedApi !== undefined && draftApi !== savedApi)
       )
 
+      // Built-in catalog routes such as OpenCode Go keep the endpoint inside the
+      // adapter and store no provider-level base URL. A typed key, a removed key,
+      // or a route that exists only through its native credential must not fall
+      // through to an HTTP probe that asks for an endpoint the provider never had.
+      const builtinWithoutEndpoint = entry?.declared === false
+        && family === 'pi-ai'
+        && !(draftURL ?? savedBaseURL)
       const canUseStream = entry !== undefined
-        && profile !== undefined
+        && (profile !== undefined || entry.declared === false)
         && !drafted
         && typedKey === undefined
         && !keyRemoved
@@ -1102,13 +1109,6 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       if (canUseStream) {
         const catalog = await rt.catalog({ fresh: true })
         const listed = catalog.some(item => item.provider === provider && item.id === model)
-        // Built-in catalog routes such as OpenCode Go keep the endpoint inside the
-        // adapter and store no provider-level base URL. A model id the user edited
-        // or typed, such as deepseek-v4.1-flash-free, is not in that list, so the
-        // HTTP fallback then asks for an endpoint the provider never had.
-        const builtinWithoutEndpoint = entry.declared === false
-          && family === 'pi-ai'
-          && !(draftURL ?? savedBaseURL)
         if (listed || builtinWithoutEndpoint) {
           const secret = await resolveStoredKey(entry, profile, credentials).catch(() => undefined)
           const result = await probeStreamModel({ llm: ctx.llm, provider, model, signal: controller.signal, secret })
@@ -1116,7 +1116,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         }
       }
 
-      if (provider === CHATGPT_PROVIDER || (entry !== undefined && family !== 'pi-ai' && family !== 'deepseek')) {
+      if (provider === CHATGPT_PROVIDER || (entry !== undefined && family !== 'pi-ai' && family !== 'deepseek') || builtinWithoutEndpoint) {
         return { ok: false, mode: 'model', model, latencyMs: elapsed(), code: 'UNSUPPORTED', error: 'Save changes first to test this model' }
       }
       const targetURL = draftURL ?? savedBaseURL

@@ -790,6 +790,76 @@ test('testProvider uses the built-in route for an unlisted model id when the pro
   assert.deepEqual(calls.map(call => call.model), ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-free'])
 })
 
+test('testProvider does not ask a built-in route without an endpoint to fill one in', async () => {
+  const user = {
+    providers: {
+      'opencode-go': {
+        apiKeyEnv: 'OPENCODE_GO_API_KEY',
+        models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1214' }],
+      },
+    },
+  }
+  const { rt } = dsh({
+    user,
+    keys: { OPENCODE_GO_API_KEY: 'sk-test-not-real' },
+    catalog: { 'opencode-go': ['deepseek-v4.1-flash'] },
+  })
+  rt.ctx.llm.stream = async function* stream() {
+    yield { type: 'text-delta', text: 'OK' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const unsavedKey = await rt.testProvider({ provider: 'opencode-go', model: 'deepseek-v4.1-flash-free', key: 'sk-typed-not-real' })
+  assert.equal(unsavedKey.ok, false)
+  assert.equal(unsavedKey.code, 'UNSUPPORTED')
+  assert.equal(unsavedKey.error, 'Save changes first to test this model')
+  const removedKey = await rt.testProvider({ provider: 'opencode-go', model: 'deepseek-v4.1-flash-free', key: null })
+  assert.equal(removedKey.code, 'UNSUPPORTED')
+  assert.equal(removedKey.error, 'Save changes first to test this model')
+
+  const activated = dsh({
+    keys: { OPENCODE_API_KEY: 'sk-env-not-real' },
+    catalog: { 'opencode-go': ['deepseek-v4.1-flash'] },
+  })
+  const listProviders = activated.rt.ctx.llm.listProviders
+  const listConfigurable = activated.rt.ctx.llm.listConfigurableProviders
+  activated.rt.ctx.llm.listProviders = () => [...listProviders(), { id: 'opencode-go', name: 'OpenCode Go' }]
+  activated.rt.ctx.llm.listConfigurableProviders = () => listConfigurable().map(entry => (
+    entry.provider === 'opencode-go' ? { ...entry, nativeAuth: { env: ['OPENCODE_API_KEY'], oauth: false } } : entry
+  ))
+  activated.rt.ctx.get('credentials').resolve = async ref => (ref === 'OPENCODE_API_KEY' ? { value: 'sk-env-not-real', source: 'env' } : undefined)
+  const streamed = []
+  activated.rt.ctx.llm.stream = async function* stream(opts) {
+    streamed.push(opts.model)
+    yield { type: 'text-delta', text: 'OK' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const fromEnv = await activated.rt.testProvider({ provider: 'opencode-go', model: 'deepseek-v4.1-flash-free' })
+  assert.equal(fromEnv.ok, true)
+  assert.equal(fromEnv.model, 'deepseek-v4.1-flash-free')
+  assert.deepEqual(streamed, ['deepseek-v4.1-flash-free'])
+
+  const first = dsh({ catalog: { 'opencode-go': ['deepseek-v4.1-flash'] } })
+  const beforeSave = await first.rt.testProvider({ provider: 'opencode-go', model: 'deepseek-v4.1-flash-free', key: 'sk-typed-not-real' })
+  assert.equal(beforeSave.code, 'UNSUPPORTED')
+  assert.equal(beforeSave.error, 'Save changes first to test this model')
+
+  const fetched = []
+  const custom = await rt.testProvider({
+    provider: 'opencode-go',
+    model: 'deepseek-v4.1-flash-free',
+    baseURL: 'https://relay.example/v1',
+    key: 'sk-typed-not-real',
+  }, {
+    fetchImpl: async (url) => {
+      fetched.push(String(url))
+      return { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => '{"id":"ok"}' }
+    },
+  })
+  assert.equal(custom.ok, true)
+  assert.equal(fetched.length, 1)
+  assert.match(fetched[0], /^https:\/\/relay\.example\/v1/)
+})
+
 test('testProvider probes drafts across protocols with no redirects, retries max_completion_tokens, rejects non-JSON/HTML/proxy errors, and isolates stored keys', async () => {
   const user = {
     providers: {
