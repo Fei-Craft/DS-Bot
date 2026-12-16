@@ -85,6 +85,11 @@ function sidebarQuotaHead(route, view, titleText) {
 export function SidebarQuotaPopover({ route, view, place, popRef, titleText = '', onMouseEnter, onMouseLeave }) {
   const bodyRef = useRef(null)
   useScrollFade(bodyRef, { axis: 'y', active: true })
+  // The popover is a portal in the DOM but stays inside the row <button> in the
+  // React tree: without stopping them here, a click bubbles into the row's
+  // openSession and a right-click opens the Bot menu while the user only meant
+  // to select text on the card.
+  const stop = event => event.stopPropagation()
   return createPortal(h('div', {
     ref: popRef,
     id: 'bt-sq-pop',
@@ -93,6 +98,8 @@ export function SidebarQuotaPopover({ route, view, place, popRef, titleText = ''
     role: 'region',
     'aria-label': t('Quotas'),
     style: place.style,
+    onClick: stop,
+    onContextMenu: stop,
     onMouseEnter,
     onMouseLeave,
   }, h('div', { ref: bodyRef, className: 'bt-la-q-body' },

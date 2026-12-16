@@ -150,6 +150,50 @@ test('sidebar quota sync reads cachedOnly first and defers the first sidebarWarm
   }
 })
 
+test('cold-start unknown-version/unknown-signin routes enter the warm queue instead of deadlocking', async () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const calls = []
+  const savedFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    const request = JSON.parse(init.body)
+    calls.push(request)
+    if (request.endpoint === 'local-agent-quotas' && request.payload.sidebarWarm === true) {
+      return { ok: true, json: async () => ({ ok: true, value: { quotas: {}, skipped: {} } }) }
+    }
+    throw new Error(`unexpected endpoint ${request.endpoint}`)
+  }
+  try {
+    // The passive snapshot for a route whose CLI version was never probed.
+    absorbSidebarQuotaSnapshot({
+      quotas: { 'local-codex-cli': null, 'local-grok-cli': null, 'local-codex-cli@work': null, 'local-antigravity@default': null },
+      meta: {
+        'local-codex-cli': { exists: true, warmable: false, reason: 'unknown-version' },
+        'local-grok-cli': { exists: true, warmable: false, reason: 'unknown-signin' },
+        'local-codex-cli@work': { exists: true, warmable: false, reason: 'unknown-signin' },
+        'local-antigravity@default': { exists: false, warmable: false, reason: 'no-capability' },
+      },
+    })
+    await warmSidebarQuotas(['local-codex-cli', 'local-grok-cli', 'local-codex-cli@work', 'local-antigravity@default'])
+    assert.equal(calls.length, 1, 'the unresolved routes still reach the controlled warm endpoint')
+    assert.deepEqual(
+      calls[0].payload.routes.sort(),
+      ['local-codex-cli', 'local-codex-cli@work', 'local-grok-cli'],
+      'unknown-version and unknown-signin routes warm; no-capability ones do not',
+    )
+    // A route already proven non-warmable for a stable reason stays out.
+    absorbSidebarQuotaWarm({
+      quotas: {},
+      skipped: { 'local-claude-code': { exists: true, warmable: false, reason: 'version', view: null } },
+    })
+    calls.length = 0
+    await warmSidebarQuotas(['local-claude-code'])
+    assert.equal(calls.length, 0, 'a genuinely too-old CLI is never sent to the warm endpoint')
+  } finally {
+    globalThis.fetch = savedFetch
+    resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  }
+})
+
 test('a refused quota endpoint (remote/Web client) latches the sidebar quota off for the window', async () => {
   resetSidebarQuotaStore(); resetSidebarQuotaSync()
   const calls = []
@@ -276,6 +320,123 @@ test('wide BotRow puts the fixed 52px slot after the body; tile adds the 64px sl
   const [closedRailRow] = walk(api.TeamSidebar({ ...props(null), useSidebarPref: pick => pick('rail') }), node => node.type?.name === 'BotRow')
   const closedRail = closedRailRow.type(closedRailRow.props)
   assert.equal(closedRail.props.title, 'Writer', 'the rail keeps a native title when the popover cannot open')
+})
+
+// Stateless TeamSidebar harness shared by the rail-sync and native-title
+// regression tests below: the component renders once per probe, hooks do not run.
+async function sidebarHarness(useEffectMock = () => {}) {
+  const code = await loadClientBundle(`
+    export { TeamSidebar } from './src/client/sidebar.js'
+    export { resetSidebarQuotaStore } from './src/client/quota-store.js'\n    export { absorbSidebarQuotaSnapshot } from './src/client/quota-sync.js'
+  `)
+  const react = {
+    createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
+    useContext: ctx => ctx.value, useCallback: fn => fn,
+    useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: Symbol('Fragment'),
+    useEffect: useEffectMock, useLayoutEffect() {}, useState: initial => [initial, () => {}],
+    useMemo: make => make(), useRef: current => ({ current }), useId: () => 'id',
+  }
+  const module = { exports: {} }
+  runInNewContext(code, { module, exports: module.exports, window: { innerWidth: 1280 }, require: name => (name === 'react' ? react : {}) })
+  return module.exports
+}
+
+const sidebarWalk = (node, match, out = []) => {
+  if (Array.isArray(node)) { node.forEach(child => sidebarWalk(child, match, out)); return out }
+  if (!node || typeof node !== 'object') return out
+  if (match(node)) out.push(node)
+  sidebarWalk(node.props?.children, match, out)
+  return out
+}
+
+const sidebarBotProps = (pref, mainBotId = null) => {
+  const bot = { id: 'writer', name: 'Writer', engine: 'local-codex-cli', createdAt: 1 }
+  return {
+    useSidebarPref: pick => pick(pref),
+    actions: Object.fromEntries(['openSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
+    useRoster: pick => pick({ bots: [bot], rooms: [], agents: [], byId: { writer: bot }, mainBotId, ready: true, exchangeTurns: {} }),
+    useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
+    useSessions: pick => pick({ ids: [], byId: {} }), useUpdate: () => ({}),
+    useSessionStatus: pick => pick(new Map()), useSessionRetainInfo: () => null,
+    useActivity: pick => pick({}), useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
+  }
+}
+
+test('quota sync stays active in the rail layout and only stops when the column hides', async () => {
+  const effects = []
+  const api = await sidebarHarness((fn, deps) => effects.push({ fn, deps }))
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const syncDepsOf = pref => {
+    effects.length = 0
+    api.TeamSidebar(sidebarBotProps(pref))
+    const sync = effects.find(entry => Array.isArray(entry.deps) && entry.deps.length === 2 && typeof entry.deps[1] === 'string' && entry.deps[1].startsWith('["local-'))
+    return sync?.deps
+  }
+  assert.deepEqual(syncDepsOf('rail')?.[0], true, 'rail layout keeps sidebar quota sync active')
+  assert.deepEqual(syncDepsOf('open')?.[0], true, 'wide layout keeps sidebar quota sync active')
+  assert.deepEqual(syncDepsOf('hidden')?.[0], false, 'only a hidden column stops quota sync')
+})
+
+test('rail native title survives hover while wide canOpen hover clears the imperative truncation title', async () => {
+  const api = await sidebarHarness()
+  // No quota snapshot: the popover cannot open, the rail must keep its native title.
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const railTree = api.TeamSidebar(sidebarBotProps('rail'))
+  const [railRow] = sidebarWalk(railTree, node => node.type?.name === 'BotRow' || (typeof node.type === 'object' && node.type?.type?.name === 'BotRow'))
+  const railOut = (railRow.type?.type ?? railRow.type)(railRow.props)
+  assert.equal(railOut.props.title, 'Writer')
+  const row = {
+    title: 'Writer',
+    removed: [],
+    querySelector: () => null,
+    getAttribute: () => null,
+    removeAttribute(name) { this.removed.push(name); delete this[name] },
+  }
+  railOut.props.onMouseEnter({ currentTarget: row })
+  assert.equal(row.title, 'Writer', 'the rail hover must never erase the native fallback title')
+  assert.deepEqual(row.removed, [])
+
+  // Wide + popover available: a truncation title nameIfCut wrote while the quota
+  // was unresolved must be cleared, or it overlaps the popover.
+  api.absorbSidebarQuotaSnapshot({
+    quotas: { 'local-codex-cli': okView(0.5) },
+    meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } },
+  })
+  const wideTree = api.TeamSidebar(sidebarBotProps('open'))
+  const [wideRow] = sidebarWalk(wideTree, node => node.type?.name === 'BotRow' || (typeof node.type === 'object' && node.type?.type?.name === 'BotRow'))
+  const wideOut = (wideRow.type?.type ?? wideRow.type)(wideRow.props)
+  const wideTarget = {
+    title: 'Writer',
+    removed: [],
+    querySelector: () => null,
+    getAttribute: () => null,
+    removeAttribute(name) { this.removed.push(name); delete this[name] },
+  }
+  wideOut.props.onMouseEnter({ currentTarget: wideTarget })
+  assert.deepEqual(wideTarget.removed, ['title'], 'hovering with an openable popover clears the imperative truncation title')
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
+})
+
+test('the sidebar quota popover stops click and contextmenu propagation into the row button', async () => {
+  const code = await loadClientBundle(`
+    export { SidebarQuotaPopover } from './src/client/sidebar-quota-popover.js'
+  `)
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } }),
+    useRef: current => ({ current }), useEffect() {}, useLayoutEffect() {},
+  }
+  const module = { exports: {} }
+  runInNewContext(code, { module, exports: module.exports, document: { body: {} }, require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}) })
+  const { SidebarQuotaPopover } = module.exports
+  const portal = SidebarQuotaPopover({ route: 'local-codex-cli', view: okView(0.5), place: { style: {}, side: 'right' }, popRef: { current: null } })
+  assert.equal(portal.props.className, 'bt-la-q-pop')
+  for (const prop of ['onClick', 'onContextMenu']) {
+    assert.equal(typeof portal.props[prop], 'function', `${prop} is intercepted on the popover root`)
+    let stopped = false
+    portal.props[prop]({ stopPropagation() { stopped = true } })
+    assert.equal(stopped, true, `${prop} stops propagation so it cannot reach the row's openSession or menu`)
+  }
 })
 
 test('the sidebar quota hover opens the shared QuotaStrip popover without a refresh control', async () => {

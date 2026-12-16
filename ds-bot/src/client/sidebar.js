@@ -211,7 +211,16 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     onDragOver: canDropPin ? event => onDragOverRow(event, id) : undefined,
     onDrop: canDropPin ? event => onDropRow(event, id) : undefined,
     onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, id) : undefined,
-    onMouseEnter: quotaRoute ? (event) => { quotaHover.onMouseEnter(); if (!quotaHover.canOpen) nameIfCut(event) } : (wide ? nameIfCut : undefined),
+    // The truncated-name title is a wide-layout measure only: the rail has no
+    // .bt-row-title, so nameIfCut would just erase the native fallback title.
+    // When the popover can open, any title nameIfCut wrote earlier must go,
+    // or the native tooltip overlaps the popover.
+    onMouseEnter: quotaRoute ? (event) => {
+      quotaHover.onMouseEnter()
+      if (!wide) return
+      if (!quotaHover.canOpen) nameIfCut(event)
+      else event.currentTarget.removeAttribute('title')
+    } : (wide ? nameIfCut : undefined),
     onMouseLeave: quotaRoute ? () => quotaHover.onMouseLeave() : undefined,
     onFocus: quotaRoute ? quotaHover.onFocus : undefined, onBlur: quotaRoute ? quotaHover.onBlur : undefined,
     onClick: () => actions.openSession(id), onContextMenu,
@@ -842,7 +851,10 @@ export function TeamSidebar(props) {
     () => [...new Set((roster.bots ?? []).map(bot => bot.engine).filter(isSidebarQuotaRoute))],
     [roster.bots],
   )
-  useSidebarQuotaSync(quotaRoutes, mode !== 'hidden' && wideContent)
+  // The rail renders quota popovers and aria summaries too, so quota sync must
+  // stay on in every visible layout — not just the wide list. Only a fully
+  // hidden column stops the reconcile and warm timers.
+  useSidebarQuotaSync(quotaRoutes, mode !== 'hidden')
   const updated = useSessions(list => {
     const stamps = {}
     for (const id of list.ids) {
