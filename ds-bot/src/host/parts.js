@@ -3058,11 +3058,15 @@ export function install(rt) {
       try {
         const checkAgent = await rt.resolveAgent(sessionId)
         if (isAgentIdle(checkAgent)) return true
-        if (typeof checkAgent.whenIdle === 'function') {
+        // whenIdle() resolves as soon as agent.status is idle, even while
+        // rt.live still holds a turn. Racing it in that window would spin the
+        // microtask queue until the deadline and leak the 100ms timer each pass.
+        if (checkAgent.status !== 'idle' && typeof checkAgent.whenIdle === 'function') {
+          let timer
           await Promise.race([
             Promise.resolve(checkAgent.whenIdle()).catch(() => {}),
-            new Promise(resolve => setTimeout(resolve, 100)),
-          ])
+            new Promise(resolve => { timer = setTimeout(resolve, 100) }),
+          ]).finally(() => clearTimeout(timer))
         } else {
           await new Promise(resolve => setTimeout(resolve, 50))
         }

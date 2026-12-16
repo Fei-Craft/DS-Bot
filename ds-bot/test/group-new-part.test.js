@@ -651,6 +651,40 @@ test('force reports stop-unconfirmed when the turn never settles, and stop-faile
   assert.deepEqual(stopFailed.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-failed' }])
 })
 
+test('waitForSessionIdle polls with macrotasks when status is idle but a live turn remains', async (t) => {
+  const host = openGroupHost(t)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+
+  const agent = host.agents.get('g-b2-1')
+  agent.status = 'idle'
+  let whenIdleCalls = 0
+  agent.whenIdle = async () => { whenIdleCalls += 1 }
+  host.rt.live.set('g-b2-1', { turn: 7, since: Date.now() })
+
+  const origStop = host.rt.stopMemberWork
+  host.rt.stopMemberWork = async () => true
+  t.after(() => { host.rt.stopMemberWork = origStop })
+
+  let timerFired = false
+  const probe = setTimeout(() => { timerFired = true }, 20)
+  t.after(() => clearTimeout(probe))
+  setTimeout(() => { host.rt.live.delete('g-b2-1') }, 80)
+
+  const started = Date.now()
+  const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  const elapsed = Date.now() - started
+
+  assert.equal(forced.ok, true)
+  assert.deepEqual(forced.value.skipped, [])
+  assert.equal(forced.value.switched.length, 1)
+  assert.equal(forced.value.switched[0].botId, 'b2')
+  assert.ok(whenIdleCalls < 10, `expected bounded whenIdle checks after idle confirmation, got ${whenIdleCalls}`)
+  assert.equal(timerFired, true, 'a microtask spin would starve this macrotask timer')
+  assert.ok(elapsed >= 50, 'idle confirmation must wait on macrotask polls, not resolve in a microtask storm')
+  assert.ok(elapsed < 1000, `expected a short poll after the live turn dropped, took ${elapsed}ms`)
+})
+
 test('DM new-part force stops a busy chat and rotates; unconfirmed stop is refused without rotating', async (t) => {
   const host = openGroupHost(t)
   const { rt } = host
