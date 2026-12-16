@@ -7,6 +7,7 @@ import { FishLogo } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { FolderMenu } from '../../../ds-bot/src/client/folder-menu.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArchiveIcon, ChevronRightIcon, DotsIcon, FolderIcon, GlobeIcon, PencilIcon, PeopleIcon, PlusIcon, SidebarIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { useAutoHideScrollbar } from '../../../ds-bot/src/client/motion.js'
 import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { classicListRow, readListView } from './classic-list-model.js'
@@ -151,6 +152,8 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     void Promise.resolve(promise).catch(error => actions.reportError?.(error, 'agent-session'))
   }
 
+  const onListScroll = useAutoHideScrollbar()
+
   if (!wide) {
     return h('div', { className: 'dsb-classic-rail', 'data-classic-sidebar': 'rail' },
       h('button', {
@@ -185,7 +188,7 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
     h('span', { className: 'dsb-classic-new-ico', 'aria-hidden': true }, h(PlusIcon)),
     h('span', { className: 'dsb-classic-new-label' }, t('New session'))),
     h(ClassicListOptions, { view, change: actions.setClassicListView }),
-    h('div', { className: 'dsb-classic-list' },
+    h('div', { className: 'dsb-classic-list', onScroll: onListScroll },
       pluginRows,
       h(ClassicList, {
         sessions, ready: roster.ready && sessions.every(row => row.at > 0), rosterKey: JSON.stringify(sessionIds), view, change: actions.setClassicListView, actions, readOnly,

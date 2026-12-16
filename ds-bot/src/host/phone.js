@@ -24,6 +24,7 @@ import {
   pairingUri,
   randomToken,
   sealPushEnvelope,
+  withBinary,
 } from '../../link.js'
 import {
   DEFAULT_DIRECT_PORT,
@@ -54,6 +55,8 @@ import {
   relayAuthInfoUrl,
 } from '../shared/cloud-auth-issuer.js'
 import { computerOnlyError, unclassifiedRemoteError } from '../shared/remote-endpoints.js'
+
+const RAW_BYTES = Symbol.for('dsbot.host.rawBytes')
 
 const FILE = 'phone.json'
 const PHONE_MODES = new Set(['official', 'custom-relay', 'tailscale', 'ssh'])
@@ -493,56 +496,72 @@ export function install(rt, {
     for (const entry of pending) running.emit('stream', entry)
   }
 
-  const reconcileFeed = () => {
+  // Forwards one feed event to the connected devices. Live rapid stream deltas are
+  // coalesced per attempt (see the flush helpers above); replayed frames bypass the
+  // buffers because they carry the accumulated text as one snapshot, and buffering
+  // them behind live deltas would corrupt the rebuild.
+  const forwardFeedEvent = (running, event, payload, { coalesce = true } = {}) => {
+    if (event === 'terminal' || event === 'terminal-exit' || event === 'jobs' || event === 'workspace-changed') return
+    if (readyCount > 0) {
+      if (coalesce && event === 'stream'
+        && payload !== null
+        && typeof payload === 'object'
+        && payload.phase === undefined
+        && typeof payload.text === 'string'
+        && typeof payload.sessionId === 'string'
+        && typeof payload.attemptId === 'string') {
+        const key = `${payload.sessionId}\0${payload.attemptId}`
+        const existing = streamBuffers.get(key)
+        if (existing !== undefined) {
+          existing.text += payload.text
+          if (existing.text.length >= STREAM_COALESCE_MAX_CHARS) flushStreamKey(running, key)
+        } else {
+          streamBuffers.set(key, { ...payload })
+          if (payload.text.length >= STREAM_COALESCE_MAX_CHARS) {
+            flushStreamKey(running, key)
+          } else if (streamFlushTimer === null) {
+            streamFlushTimer = setTimeout(() => flushAllStreams(running), STREAM_COALESCE_MS)
+            streamFlushTimer.unref?.()
+          }
+        }
+      } else {
+        if (coalesce && event === 'stream' && payload && typeof payload.sessionId === 'string' && typeof payload.attemptId === 'string') {
+          flushStreamKey(running, `${payload.sessionId}\0${payload.attemptId}`)
+        } else if (coalesce && (event === 'message' || event === 'room')) {
+          flushAllStreams(running)
+        }
+        if (event === 'live') {
+          running.emit(event, remoteState(payload, { browser: true }), (targetDeviceId) => {
+            const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
+            return remoteState(payload, { browser: target?.kind !== 'phone' })
+          })
+        } else {
+          running.emit(event, payload)
+        }
+      }
+    }
+    if (event === 'notice') enqueueOfflinePushes(payload)
+  }
+
+  const reconcileFeed = (replay = false) => {
     const running = link
     const wantFeed = running !== null && (readyCount > 0 || hasPushDevices())
     if (wantFeed && feedUntap === null) {
-      feedUntap = rt.feedTap((event, payload) => {
-        if (event === 'terminal' || event === 'terminal-exit' || event === 'jobs' || event === 'workspace-changed') return
-        if (readyCount > 0) {
-          if (event === 'stream'
-            && payload !== null
-            && typeof payload === 'object'
-            && payload.phase === undefined
-            && typeof payload.text === 'string'
-            && typeof payload.sessionId === 'string'
-            && typeof payload.attemptId === 'string') {
-            const key = `${payload.sessionId}\0${payload.attemptId}`
-            const existing = streamBuffers.get(key)
-            if (existing !== undefined) {
-              existing.text += payload.text
-              if (existing.text.length >= STREAM_COALESCE_MAX_CHARS) flushStreamKey(running, key)
-            } else {
-              streamBuffers.set(key, { ...payload })
-              if (payload.text.length >= STREAM_COALESCE_MAX_CHARS) {
-                flushStreamKey(running, key)
-              } else if (streamFlushTimer === null) {
-                streamFlushTimer = setTimeout(() => flushAllStreams(running), STREAM_COALESCE_MS)
-                streamFlushTimer.unref?.()
-              }
-            }
-          } else {
-            if (event === 'stream' && payload && typeof payload.sessionId === 'string' && typeof payload.attemptId === 'string') {
-              flushStreamKey(running, `${payload.sessionId}\0${payload.attemptId}`)
-            } else if (event === 'message' || event === 'room') {
-              flushAllStreams(running)
-            }
-            if (event === 'live') {
-              running.emit(event, remoteState(payload, { browser: true }), (targetDeviceId) => {
-                const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-                return remoteState(payload, { browser: target?.kind !== 'phone' })
-              })
-            } else {
-              running.emit(event, payload)
-            }
-          }
-        }
-        if (event === 'notice') enqueueOfflinePushes(payload)
-      })
+      feedUntap = rt.feedTap((event, payload) => forwardFeedEvent(running, event, payload))
     } else if (!wantFeed && feedUntap !== null) {
       clearStreamBuffers()
       feedUntap()
       feedUntap = null
+    }
+    // A device that (re)connects mid-turn missed the stream frames already published.
+    // Replaying the feed opening re-sends the accumulated reply text to every connected
+    // device; the ones already tracking it rebuild the same text, the newcomer catches up.
+    // Pending coalesced live deltas flush first and the replay bypasses the buffers:
+    // its `start` frame resets the client's accumulation and its text frame carries the
+    // full snapshot, so a buffered partial delta must never land after it.
+    if (replay && running !== null && readyCount > 0 && typeof rt.replayFeed === 'function') {
+      flushAllStreams(running)
+      rt.replayFeed((event, payload) => forwardFeedEvent(running, event, payload, { coalesce: false }))
     }
   }
 
@@ -758,7 +777,7 @@ export function install(rt, {
     }
     return undefined
   }
-  const callBot = async (params, signal, deviceId) => {
+  const callBot = async (params, signal, deviceId, { binary, supportsBinary = false } = {}) => {
     const endpoint = String(params?.endpoint ?? '')
     // Fail closed if the calling device is missing, unknown, or was revoked.
     const device = typeof deviceId === 'string' && deviceId !== ''
@@ -792,15 +811,23 @@ export function install(rt, {
     }
     const wanted = params?.state !== null && typeof params?.state === 'object' && !Array.isArray(params.state) ? params.state : undefined
     const before = rt.state.revision
-    const answer = await serve(endpoint, params?.payload ?? null, signal)
+    const answer = await serve(endpoint, params?.payload ?? null, signal, {
+      deviceId: device.deviceId,
+      ...(binary !== undefined ? { binary } : {}),
+      supportsBinary,
+    })
     const result = endpoint === 'state' && answer?.ok === true
       ? { ...answer, value: remoteState(answer.value, { browser }) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
         : answer
-    if (wanted === undefined || result?.ok !== true || rt.state.revision === before) return result
-    const state = await serve('state', wanted, signal).then(answer => (answer?.ok === true ? answer.value : undefined), () => undefined)
-    return state === undefined ? result : { ...result, state: remoteState(state, { browser }) }
+    const rawBytes = supportsBinary && result?.ok === true && result.value?.[RAW_BYTES] instanceof Uint8Array
+      ? result.value[RAW_BYTES]
+      : undefined
+    const wrap = (payload) => (rawBytes !== undefined ? withBinary(payload, rawBytes) : payload)
+    if (wanted === undefined || result?.ok !== true || rt.state.revision === before) return wrap(result)
+    const state = await serve('state', wanted, signal, { deviceId: device.deviceId }).then(answer => (answer?.ok === true ? answer.value : undefined), () => undefined)
+    return wrap(state === undefined ? result : { ...result, state: remoteState(state, { browser }) })
   }
 
   const clearDirectRetry = () => {
@@ -860,15 +887,16 @@ export function install(rt, {
     admits: (deviceId, key) => registry.admits(deviceId, key),
     authorize: (deviceId, key, hello) => registry.authorize(deviceId, key, hello),
     handle: (method, params, request) => method === 'bot'
-      ? callBot(params, request.signal, request.deviceId)
+      ? callBot(params, request.signal, request.deviceId, { binary: request.binary, supportsBinary: request.supportsBinary === true })
       : Promise.reject(Object.assign(new Error(`Unknown method ${method}`), { code: 'METHOD_NOT_FOUND' })),
     // Feed events ride the link while a phone is connected, and also when an
     // offline phone has an E2E push subscription registered.
     onReadyCount: count => {
       if (myGen !== runGen) return
+      const joined = count > readyCount
       readyCount = count
       if (count <= 0) clearStreamBuffers()
-      reconcileFeed()
+      reconcileFeed(joined)
     },
     onStatus: () => {
       if (myGen !== runGen) return

@@ -83,18 +83,22 @@ async function authorizeBrowserAction(rt, exec, botId, action) {
   if (action.kind === 'payment') {
     throw new Error(`This looks like a payment ("${action.label}" on ${action.host}). The user makes payments themselves: call browser_handoff with reason "payment" and stop. Nothing was done.`)
   }
-  if (!GRANT_KINDS.has(action.kind) || grantAllows(bot, action)) return
-
-  const approval = rt.ctx.get?.('approval')
-  const agent = exec.agent
-  if (approval === undefined || agent?.session === undefined) {
-    throw new Error(`This action needs the user's approval, and there is no way to ask here, so nothing was done.`)
-  }
   const verbs = {
     post: { en: 'post', zh: '发布内容' },
     upload: { en: 'upload files', zh: '上传文件' },
     download: { en: 'download a file', zh: '下载文件' },
     delete: { en: 'delete something', zh: '删除内容' },
+  }
+  if (GRANT_KINDS.has(action.kind) && rt.inScheduledCheck?.()) {
+    throw new Error(`Scheduled check scripts are read-only and cannot ${verbs[action.kind].en} on ${action.host}. Nothing was done.`)
+  }
+  if (!GRANT_KINDS.has(action.kind) || grantAllows(bot, action)) return
+  if (exec.signal?.aborted) throw new Error('The approval was cancelled. Nothing was done.')
+
+  const approval = rt.ctx.get?.('approval')
+  const agent = exec.agent
+  if (approval === undefined || agent?.session === undefined) {
+    throw new Error(`This action needs the user's approval, and there is no way to ask here, so nothing was done.`)
   }
   const verb = verbs[action.kind]
   const reason = `Let ${bot.name} ${verb.en} on ${action.host}: "${action.label}"?`
@@ -117,7 +121,7 @@ async function authorizeBrowserAction(rt, exec, botId, action) {
   }
   if (outcome === 'allowed-once') return
   if (outcome === 'rejected') {
-    throw new Error(`The user did not approve ${action.label} on ${action.host}. Do not try this action again unless the user asks. Nothing was done.`)
+    throw new Error(`The action "${action.label}" on ${action.host} was not approved (either the user declined it or approval prompts are disabled in this session). Do not try this action again unless the user asks. Nothing was done.`)
   }
   if (outcome === 'cancelled') throw new Error('The approval was cancelled. Nothing was done.')
   throw new Error('The approval could not be obtained. Nothing was done.')
@@ -125,31 +129,31 @@ async function authorizeBrowserAction(rt, exec, botId, action) {
 
 const BUILTIN_BROWSER_META = {
   refs: {
-    name: 'Playwright (Refs)',
+    name: 'Playwright Refs',
     description: 'Built-in Playwright browser with numbered snapshots, click/type by ref, screenshots, per-Bot profiles, and safety grants.',
     locales: {
       zh: {
-        name: 'Playwright（编号操作）',
+        name: 'Playwright 编号模式',
         description: '内置 Playwright 浏览器：快照编号点击与填写、截图、每 Bot 独立登录态与安全预授权。',
       },
     },
   },
   script: {
-    name: 'Playwright (Script)',
+    name: 'Playwright Script',
     description: 'Built-in Playwright browser that runs a single JavaScript snippet per turn with helper utilities, per-Bot profiles, and safety grants.',
     locales: {
       zh: {
-        name: 'Playwright（脚本执行）',
+        name: 'Playwright 脚本模式',
         description: '内置 Playwright 浏览器：单步提交 JS 脚本操作页面，支持每 Bot 独立登录态与安全预授权。',
       },
     },
   },
   task: {
-    name: 'Playwright (Task)',
+    name: 'Playwright Task',
     description: 'Built-in Playwright browser that delegates multi-step browsing goals to an internal browser runner using the Bot model.',
     locales: {
       zh: {
-        name: 'Playwright（子任务）',
+        name: 'Playwright 任务模式',
         description: '内置 Playwright 浏览器：接收目标由内部自动执行多步浏览并交回结果，支持每 Bot 独立登录态。',
       },
     },
@@ -267,7 +271,7 @@ export function install(rt) {
     slot: 'browser',
     supportsGrants: false,
     controlsPane: false,
-    toolPrefixes: ['read_browser'],
+    toolPrefixes: ['read_browser', 'open_browser'],
     locales: {
       zh: {
         name: '只读浏览器',

@@ -631,6 +631,310 @@ test('a rate limit without a Retry-After header is still retryable', async (t) =
   assert.equal(error.retryAfter, undefined, 'no hint without the header')
 })
 
+// -------------------------------------------------------- stalled error bodies
+// A response that carries any HTTP status at all is a definite answer: Slack
+// refused the request and nothing was delivered. When the error body itself
+// stalls (or the stream resets) and the read aborts or times out, the verdict
+// must be rebuilt from the status and headers — permanent 4xx stays permanent,
+// 429 keeps its Retry-After, 503/408 stay retryable — instead of surfacing as
+// a bare transport error that retries a 401 forever, or worse, being wrapped
+// as `unknown` so the send queue drops an image reply Slack never accepted.
+
+// A fake Slack whose paths answer from `respond`: `{ stall: status, headers }`
+// flushes headers (and a partial body) but never finishes; `{ reset: status }`
+// destroys the socket mid-body; anything else is the usual JSON body. Connects
+// and uploads are answered normally so sends reach the endpoint under test.
+async function stalledSlack(respond) {
+  const wss = await fakeWsServer({ onSocket(ws) { ws.send(JSON.stringify({ type: 'hello' })) } })
+  const http = createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      const method = req.url?.slice(1) ?? ''
+      const instruction = respond(method)
+      if (instruction?.stall !== undefined) {
+        res.writeHead(instruction.stall, { 'content-type': 'application/json', ...instruction.headers })
+        res.write('{"ok":false,')
+        res.flushHeaders()
+        return
+      }
+      if (instruction?.reset !== undefined) {
+        res.writeHead(instruction.reset, { 'content-type': 'application/json', ...instruction.headers })
+        res.write('{"ok":false,')
+        res.flushHeaders()
+        setImmediate(() => { try { res.socket.destroy() } catch { /* down */ } })
+        return
+      }
+      const fallback = method === 'auth.test'
+        ? { ok: true, user_id: 'U81', user: 'fakebot' }
+        : method === 'apps.connections.open'
+          ? { ok: true, url: wss.url }
+          : { ok: true, ts: '1700.1' }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(instruction?.body ?? fallback))
+    })
+  })
+  await new Promise(resolve => http.listen(0, '127.0.0.1', resolve))
+  return {
+    api: `http://127.0.0.1:${http.address().port}`,
+    wsUrl: wss.url,
+    sockets: wss.sockets,
+    close: () => { wss.close(); http.closeAllConnections?.(); http.close() },
+  }
+}
+
+const TIMEOUT_ENV = (fake) => ({
+  fetch: globalThis.fetch,
+  WebSocket: globalThis.WebSocket,
+  config: { api: fake.api, fetchTimeoutMs: 250 },
+  log: { warn() {} },
+})
+const NOOP_HANDLERS = { onMessage() {}, onAction() {}, onStatus() {} }
+
+// Connects an adapter over the stalled fixture, runs `act`, and stops it.
+const captureStalled = async (t, fake, act) => {
+  const handle = slack.connect({ appToken: 'xapp-1', botToken: 'xoxb-1' }, TIMEOUT_ENV(fake), NOOP_HANDLERS)
+  t.after(() => handle.stop())
+  try {
+    await act(handle)
+    return undefined
+  } catch (error) {
+    return error
+  }
+}
+
+test('a non-2xx error page whose body stalls keeps its status and verdict instead of degrading to a bare transport error', async (t) => {
+  for (const [label, instruction, check] of [
+    ['a stalled 429 keeps its Retry-After and stays retryable', { stall: 429, headers: { 'retry-after': '3' } }, (error) => {
+      assert.equal(error.permanent, false, 'a 429 is retryable')
+      assert.equal(error.unknown, undefined, 'a definite refusal is never unknown')
+      assert.equal(error.status, 429, 'the status survives the stalled error body')
+      assert.equal(error.retryAfter, 3, 'the Retry-After hint survives the stalled error body')
+      assert.equal(error.cause?.name, 'TimeoutError', 'the transport error is kept as the cause')
+    }],
+    ['a stalled 503 stays retryable with its status', { stall: 503 }, (error) => {
+      assert.equal(error.permanent, false, 'a 503 is retryable')
+      assert.equal(error.unknown, undefined, 'a definite refusal is never unknown')
+      assert.equal(error.status, 503, 'the status survives the stalled error body')
+    }],
+    ['a stalled 403 is permanent instead of retrying forever', { stall: 403 }, (error) => {
+      assert.equal(error.permanent, true, 'a definite 403 refusal is permanent even when its body never finishes')
+      assert.equal(error.unknown, undefined, 'a definite refusal is never unknown')
+      assert.equal(error.status, 403, 'the status survives the stalled error body')
+    }],
+    ['a reset 401 stream is permanent instead of retrying forever', { reset: 401 }, (error) => {
+      assert.equal(error.permanent, true, 'a definite 401 refusal is permanent even when its body resets')
+      assert.equal(error.status, 401, 'the status survives the reset error body')
+    }],
+  ]) {
+    for (const [method, act] of [
+      ['chat.postMessage', handle => handle.send({ key: 'D1', kind: 'direct' }, { text: 'hello' })],
+      ['chat.update', handle => handle.edit({ key: 'D1', kind: 'direct' }, '9.9', { text: 'done' })],
+    ]) {
+      const fake = await stalledSlack(() => instruction)
+      t.after(() => fake.close())
+      const error = await captureStalled(t, fake, act)
+      assert.ok(error instanceof Error, `${label} on ${method} throws`)
+      check(error)
+    }
+  }
+})
+
+test('a non-2xx stalled body on files.completeUploadExternal keeps its verdict instead of dropping the image as unknown', async (t) => {
+  const img = { data: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mediaType: 'image/png', name: 'a.png' }
+  for (const [label, instruction, check] of [
+    ['a stalled 503 stays retryable and never unknown', { stall: 503 }, (error) => {
+      assert.equal(error.permanent, false, 'a 503 is retryable')
+      assert.equal(error.unknown, undefined, 'a refused image must not be dropped as unknown')
+      assert.equal(error.status, 503, 'the status survives the stalled error body')
+    }],
+    ['a stalled 429 keeps its Retry-After', { stall: 429, headers: { 'retry-after': '2' } }, (error) => {
+      assert.equal(error.permanent, false, 'a 429 is retryable')
+      assert.equal(error.unknown, undefined, 'a refused image must not be dropped as unknown')
+      assert.equal(error.retryAfter, 2, 'the Retry-After hint survives the stalled error body')
+    }],
+    ['a stalled 400 is permanent instead of retrying a refused image', { stall: 400 }, (error) => {
+      assert.equal(error.permanent, true, 'a definite 400 refusal is permanent even when its body never finishes')
+      assert.equal(error.unknown, undefined, 'a refused image must not be dropped as unknown')
+      assert.equal(error.status, 400, 'the status survives the stalled error body')
+    }],
+  ]) {
+    const fake = await stalledSlack((method) => {
+      if (method === 'files.getUploadURLExternal') return { body: { ok: true, file_id: 'F1', upload_url: `${fake.api}/upload` } }
+      if (method === 'upload') return { body: { ok: true } }
+      if (method === 'files.completeUploadExternal') return instruction
+      return undefined
+    })
+    t.after(() => fake.close())
+    // The fixture needs its own api URL before respond() can use it, so the
+    // closure above reads `fake` lazily — the connect below happens after.
+    const error = await captureStalled(t, fake, handle => handle.sendImage({ key: 'C1', kind: 'group' }, img))
+    assert.ok(error instanceof Error, `${label} throws`)
+    check(error)
+  }
+})
+
+test('a stalled permanent refusal on files.completeUploadExternal keeps its verdict even when stop() races the error body', async (t) => {
+  const fake = await stalledSlack((method) => {
+    if (method === 'files.getUploadURLExternal') return { body: { ok: true, file_id: 'F1', upload_url: `${fake.api}/upload` } }
+    if (method === 'upload') return { body: { ok: true } }
+    if (method === 'files.completeUploadExternal') return { stall: 400 }
+    return undefined
+  })
+  t.after(() => fake.close())
+  let completeHeadArrived
+  const completeHead = new Promise(resolve => { completeHeadArrived = resolve })
+  const observingFetch = async (url, init) => {
+    const response = await globalThis.fetch(url, init)
+    if (String(url).endsWith('/files.completeUploadExternal')) completeHeadArrived()
+    return response
+  }
+  const handle = slack.connect(
+    { appToken: 'xapp-1', botToken: 'xoxb-1' },
+    { ...TIMEOUT_ENV(fake), fetch: observingFetch },
+    NOOP_HANDLERS,
+  )
+  t.after(() => handle.stop())
+  const img = { data: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mediaType: 'image/png', name: 'a.png' }
+  const sending = handle.sendImage({ key: 'C1', kind: 'group' }, img)
+  await completeHead
+  handle.stop()
+  // There is no point handing the restarted connection an image Slack already
+  // refused: the permanent verdict survives the race with stop().
+  await assert.rejects(sending, error => error?.permanent === true && error?.status === 400 && error?.unknown !== true && error?.stopped !== true)
+})
+
+test('stop() during a stalled transient non-2xx error body on files.completeUploadExternal stays a retryable interruption', async (t) => {
+  const fake = await stalledSlack((method) => {
+    if (method === 'files.getUploadURLExternal') return { body: { ok: true, file_id: 'F1', upload_url: `${fake.api}/upload` } }
+    if (method === 'upload') return { body: { ok: true } }
+    if (method === 'files.completeUploadExternal') return { stall: 503 }
+    return undefined
+  })
+  t.after(() => fake.close())
+  let completeHeadArrived
+  const completeHead = new Promise(resolve => { completeHeadArrived = resolve })
+  const observingFetch = async (url, init) => {
+    const response = await globalThis.fetch(url, init)
+    if (String(url).endsWith('/files.completeUploadExternal')) completeHeadArrived()
+    return response
+  }
+  const handle = slack.connect(
+    { appToken: 'xapp-1', botToken: 'xoxb-1' },
+    { ...TIMEOUT_ENV(fake), fetch: observingFetch },
+    NOOP_HANDLERS,
+  )
+  t.after(() => handle.stop())
+  const img = { data: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mediaType: 'image/png', name: 'a.png' }
+  const sending = handle.sendImage({ key: 'C1', kind: 'group' }, img)
+  await completeHead
+  handle.stop()
+  // A transient 503 interrupted by stop() stays retryable WITHOUT stopped/unknown:
+  // the restarted connection preserves the image reply instead of dropping it.
+  await assert.rejects(sending, error => /stopped before delivery/i.test(error?.message ?? '') && error?.stopped !== true && error?.permanent !== true && error?.unknown !== true)
+})
+
+test('a stalled 401 on files.getUploadURLExternal is permanent instead of retrying forever', async (t) => {
+  const fake = await stalledSlack((method) => {
+    if (method === 'files.getUploadURLExternal') return { stall: 401 }
+    return undefined
+  })
+  t.after(() => fake.close())
+  const img = { data: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mediaType: 'image/png', name: 'a.png' }
+  const error = await captureStalled(t, fake, handle => handle.sendImage({ key: 'C1', kind: 'group' }, img))
+  assert.ok(error instanceof Error, 'the image send throws')
+  assert.equal(error.permanent, true, 'a definite 401 refusal is permanent even when its body never finishes')
+  assert.equal(error.status, 401, 'the status survives the stalled error body')
+  assert.equal(error.unknown, undefined, 'a definite refusal is never unknown')
+})
+
+test('a stalled 403 error page on apps.connections.open is permanent and never reconnects', async (t) => {
+  let opened = 0
+  const fake = await stalledSlack((method) => {
+    if (method === 'apps.connections.open') {
+      opened += 1
+      return { stall: 403 }
+    }
+    return undefined
+  })
+  t.after(() => fake.close())
+  const statuses = []
+  const handle = slack.connect({ appToken: 'xapp-1', botToken: 'xoxb-1' }, TIMEOUT_ENV(fake), { onMessage() {}, onAction() {}, onStatus: status => statuses.push(status) })
+  t.after(() => handle.stop())
+  await until(() => statuses.some(status => status.state === 'error'))
+  // A bare transport error carried no verdict and reconnected forever; the
+  // definite 403 is permanent even though its error page never finished, so
+  // apps.connections.open is never retried and no socket is opened.
+  await new Promise(done => setTimeout(done, 900))
+  assert.equal(opened, 1, 'apps.connections.open is not retried for a permanent failure')
+  assert.equal(fake.sockets.length, 0, 'no socket is opened')
+})
+
+test('a stalled 429 error page on apps.connections.open still recovers through its retry', async (t) => {
+  let opened = 0
+  const fake = await stalledSlack((method) => {
+    if (method === 'apps.connections.open') {
+      opened += 1
+      if (opened === 1) return { stall: 429, headers: { 'retry-after': '1' } }
+    }
+    return undefined
+  })
+  t.after(() => fake.close())
+  const statuses = []
+  const handle = slack.connect({ appToken: 'xapp-1', botToken: 'xoxb-1' }, TIMEOUT_ENV(fake), { onMessage() {}, onAction() {}, onStatus: status => statuses.push(status) })
+  t.after(() => handle.stop())
+  const ws = await until(() => fake.sockets[0])
+  assert.ok(ws !== undefined, 'the socket connects once the rate limit lifts')
+  assert.ok(opened >= 2, 'apps.connections.open was retried')
+  await until(() => statuses.some(status => status.state === 'ready'))
+})
+
+test('a non-2xx answer carrying a success body is a refusal, never a phantom delivery', async (t) => {
+  // An edge proxy can replay a cached success page with a failing status. The
+  // HTTP status is part of the verdict, so neither chat.postMessage nor
+  // files.completeUploadExternal may treat it as delivered.
+  for (const [method, answer] of [
+    ['chat.postMessage', { raw: '{"ok":true,"ts":"1700.9"}', status: 500, headers: { 'content-type': 'application/json' } }],
+    ['chat.update', { raw: '{"ok":true}', status: 502, headers: { 'content-type': 'application/json' } }],
+  ]) {
+    const fake = await fakeSlack()
+    t.after(() => fake.close())
+    const handle = slack.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+    t.after(() => handle.stop())
+    await until(() => fake.sockets[0])
+    fake.replies[method] = answer
+    const act = method === 'chat.postMessage'
+      ? () => handle.send({ key: 'D1', kind: 'direct' }, { text: 'hello' })
+      : () => handle.edit({ key: 'D1', kind: 'direct' }, '9.9', { text: 'done' })
+    await assert.rejects(act, error => error?.permanent === false && error?.status === answer.status)
+    delete fake.replies[method]
+  }
+})
+
+test('Retry-After as an HTTP-date converts to seconds, while zero, past, and garbage stay no hint', async (t) => {
+  const fake = await fakeSlack()
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  const send = () => handle.send({ key: 'D1', kind: 'direct' }, { text: 'hello' })
+  const rateLimited = headers => ({ status: 429, raw: '{"ok":false,"error":"ratelimited"}', headers: { 'retry-after': '1', ...headers, 'content-type': 'application/json' } })
+
+  const dated = await captureFailure(fake, 'chat.postMessage',
+    rateLimited({ 'retry-after': new Date(Date.now() + 10_000).toUTCString() }), send)
+  assert.equal(dated.permanent, false, 'a 429 stays retryable')
+  assert.ok(dated.retryAfter >= 7 && dated.retryAfter <= 11, `an HTTP-date ten seconds out converts to about ten seconds, got ${dated.retryAfter}`)
+
+  const past = await captureFailure(fake, 'chat.postMessage',
+    rateLimited({ 'retry-after': new Date(Date.now() - 10_000).toUTCString() }), send)
+  assert.equal(past.retryAfter, undefined, 'a past HTTP-date is no hint')
+
+  const zero = await captureFailure(fake, 'chat.postMessage', rateLimited({ 'retry-after': '0' }), send)
+  assert.equal(zero.retryAfter, undefined, 'zero seconds is no hint')
+
+  const garbage = await captureFailure(fake, 'chat.postMessage', rateLimited({ 'retry-after': 'soon' }), send)
+  assert.equal(garbage.retryAfter, undefined, 'an unreadable value is no hint')
+})
+
 test('stop() aborts an in-flight chat.postMessage (headers or stalled body) and never reports success', async (t) => {
   const stalledSockets = new Set()
   let postEntered

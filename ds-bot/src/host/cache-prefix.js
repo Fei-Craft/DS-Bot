@@ -1091,6 +1091,7 @@ const VOLATILE_PINNABLE_PREFIXES = [
   'mcp:',
   'plugin:',
   'ds-bot-browser-slot:',
+  'ds-bot-plugin-slot-',
 ]
 
 export function isCoreMutablePromptSection(name) {

@@ -4,66 +4,47 @@
 import { Suspense, createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { SelectMenu } from '../../../ds-bot/src/client/select-menu.js'
-import { bustImportUrl } from './import-url.js'
+import { PAGE_LOADING } from '../../../ds-bot/src/client/motion.js'
 import { LANGUAGE_OPTIONS, getAppLocale } from './locale.js'
 import { pluginRuntime, usePlugins } from './plugin-runtime.js'
-import { createRetryableLazy } from './retryable-lazy.js'
+import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 export { createRetryableLazy }
 import {
   SETTINGS_GENERAL_ITEM_SLOT,
+  SETTINGS_SECTION_ICON_SLOT,
   SETTINGS_SECTION_SLOT,
+  SlotComponent,
   SlotErrorBoundary,
   slots as defaultSlots,
   useSlotEntries,
 } from './slots.js'
 
-export const SETTINGS_SECTION_ICON_SLOT = 'settings.section.icon'
+export { SETTINGS_SECTION_ICON_SLOT }
 export const SETTINGS_ACTION_SLOT = 'settings.action'
 
-let lastFailedEngineChunkUrl = null
+const ENGINE_SETTINGS_CHUNK_RE = /\/engine-settings(?:-[^/?#]+)?\.js(?:$|[?#])/i
+const defaultLoadEngineSettings = createChunkLoader(
+  () => import('./engine-settings.js'),
+  ENGINE_SETTINGS_CHUNK_RE,
+)
+const LazySelectMenu = createRetryableLazy(
+  createChunkLoader(
+    () => import('../../../ds-bot/src/client/select-menu.js'),
+    /\/select-menu(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  ),
+  mod => mod.SelectMenu,
+)
 
-function findEngineChunkUrl(error) {
-  const fromMessage = /https?:\/\/[^\s'")]+\/engine-settings[^?\s'")#]*\.js/i.exec(String(error?.message ?? error ?? ''))?.[0]
-  if (fromMessage) return fromMessage
-  try {
-    const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const name = String(entries[i]?.name ?? '')
-      if (/\/engine-settings(?:-[^/?#]+)?\.js(?:$|[?#])/i.test(name)) return name
-    }
-  } catch {
-    // Ignore restricted performance API environments.
-  }
-  return null
-}
+const LazyFallback = () => h('div', { className: 'dsb-engine-loading', role: 'status', [PAGE_LOADING]: '' }, t('Loading…'))
 
-function defaultLoadEngineSettings(attempt = 0) {
-  if (attempt > 0) {
-    const chunkUrl = lastFailedEngineChunkUrl || findEngineChunkUrl(null)
-    if (chunkUrl) {
-      const busted = bustImportUrl(chunkUrl, attempt)
-      return import(/* @vite-ignore */ busted).catch((err) => {
-        lastFailedEngineChunkUrl = findEngineChunkUrl(err) || chunkUrl
-        throw err
-      })
-    }
-  }
-  return import('./engine-settings.js').catch((err) => {
-    lastFailedEngineChunkUrl = findEngineChunkUrl(err) || lastFailedEngineChunkUrl
-    throw err
-  })
-}
-
-const LazyFallback = () => h('div', { className: 'dsb-engine-loading', role: 'status' }, t('Loading…'))
-
-function InjectedSettingsSlot({ entry, owner }) {
-  return h(entry.component, { ...entry.inject(), ...owner })
-}
-
-function renderSlotComponent(entry, props, slotName, isLazy = true) {
+function renderSlotComponent(entry, props, slotName, isLazy = true, registry = defaultSlots) {
   const Component = entry.component
-  const child = entry.inject ? h(InjectedSettingsSlot, { entry, owner: props }) : h(Component, props)
+  const needsAdapter = Boolean(entry.inject || entry.locale || entry.store || entry.children)
+  const inner = needsAdapter
+    ? h(SlotComponent, { entry, owner: props, registry })
+    : h(Component, props)
+  const isExternalSection = slotName.startsWith(`${SETTINGS_SECTION_SLOT}:`) && entry.pluginId !== 'ds-bot.engine-settings'
+  const child = isExternalSection ? h('div', { className: 'dsb-dsh-plugin-surface' }, inner) : inner
   return h(SlotErrorBoundary, {
     slotName,
     resetKey: slotName,
@@ -89,7 +70,7 @@ function sectionLabel(entry) {
 /**
  * Synchronous Language switcher rendered inside `Settings → General → Basics`.
  */
-export function LanguageGeneralItem() {
+export function LanguageGeneralItem({ SelectMenu } = {}) {
   const service = getAppLocale()
   const [preference, setPreference] = useState(() => service?.getLocale?.().preference ?? 'auto')
   useEffect(() => {
@@ -98,15 +79,16 @@ export function LanguageGeneralItem() {
     return service.subscribe(next => setPreference(next.preference))
   }, [service])
   if (!service) return null
+  const menuProps = {
+    'aria-label': t('Language'),
+    value: preference,
+    options: LANGUAGE_OPTIONS.map(([id, nativeLabel]) => ({ value: id, label: nativeLabel ?? t('System default') })),
+    onChange: next => { service.setLocale(next) },
+  }
   return h('div', { className: 'bt-set-row' },
     h('div', { className: 'bt-set-copy' }, h('span', null, t('Language'))),
     h('div', { className: 'bt-set-control' },
-      h(SelectMenu, {
-        'aria-label': t('Language'),
-        value: preference,
-        options: LANGUAGE_OPTIONS.map(([id, nativeLabel]) => ({ value: id, label: nativeLabel ?? t('System default') })),
-        onChange: next => { service.setLocale(next) },
-      })))
+      SelectMenu ? h(SelectMenu, menuProps) : h(Suspense, { fallback: null }, h(LazySelectMenu, menuProps))))
 }
 
 function isLoopbackPage() {
@@ -275,12 +257,12 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
             return fallback
           }
           const merged = { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }
-          return renderSlotComponent(match, merged, `${name}:${only}`, match.meta?.sync !== true)
+          return renderSlotComponent(match, merged, `${name}:${only}`, match.meta?.sync !== true, registry)
         }
         if (list.length === 0) return fallback
         return list.map((entry, idx) => h('span', { key: entry.id ?? idx, className: 'dsb-slot-item' },
-          renderSlotComponent(entry, { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true)))
+          renderSlotComponent(entry, { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true, registry)))
       },
     }
-  }, [sectionEntries, iconEntries, itemEntries, actionEntries, plugins, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
+  }, [sectionEntries, iconEntries, itemEntries, actionEntries, plugins, registry, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
 }

@@ -1,7 +1,8 @@
 // Local loopback HTTP/CONNECT proxy bridge in the Electron main process.
 //
-// Both the main process (`createFetch()`) and the DSH Host child process (`hostEnv()`) route
-// outbound HTTP(S) traffic through this bridge so every request honors:
+// The main process (`createFetch()`), Electron's own net requests of the updater
+// (`sessionProxy()`) and the DSH Host child process (`applyHostEnv()`) route outbound HTTP(S)
+// traffic through this bridge so every request honors:
 // 1) DS Bot's proxy setting (`system` / `custom` / `direct`) with live hot-switching,
 // 2) macOS/Windows/Linux OS system proxy, PAC scripts, HTTP/HTTPS proxies, and SOCKS4/SOCKS5
 //    (including remote DNS resolution via SOCKS5 ATYP 0x03),
@@ -24,6 +25,7 @@ import {
 } from './proxy-prefs.mjs'
 
 const CONNECT_TIMEOUT_MS = 15_000
+const DEFAULT_HEADERS_TIMEOUT_MS = 0
 const EXPECT_CONTINUE_TIMEOUT_MS = 500
 const MAX_UPSTREAM_HEADER_BYTES = 16 * 1024
 const LOOPBACK_NO_PROXY = 'localhost,127.0.0.1,::1,[::1],0.0.0.0'
@@ -503,6 +505,7 @@ const ALLOWED_BAD_GATEWAY_CODES = new Set([
 function safeBadGatewayReason(error) {
   const msg = error instanceof Error ? error.message : ''
   if (msg === 'Connection timed out'
+    || msg === 'TLS handshake timed out'
     || msg === 'Upstream request timed out'
     || msg === 'Proxy handshake timed out'
     || msg === 'Proxy connection closed during handshake'
@@ -531,6 +534,7 @@ function safeBadGatewayReason(error) {
  *   resolveSystemProxy?: (url: string) => Promise<string>,
  *   getEnvProxy?: () => { http: any, https: any, noProxy: string },
  *   timeoutMs?: number,
+ *   headersTimeoutMs?: number,
  *   allowLoopbackTargets?: boolean,
  *   log?: { warn?: Function, error?: Function },
  * }} options
@@ -540,9 +544,15 @@ export async function createProxyBridge({
   resolveSystemProxy = async () => 'DIRECT',
   getEnvProxy = () => readEnvProxyConfig(process.env),
   timeoutMs = CONNECT_TIMEOUT_MS,
+  headersTimeoutMs = DEFAULT_HEADERS_TIMEOUT_MS,
   allowLoopbackTargets = false,
   log = console,
+  badGatewayLogWindowMs = 60_000,
+  now = Date.now,
 } = {}) {
+  const effectiveHeadersTimeoutMs = Number.isFinite(headersTimeoutMs) && headersTimeoutMs > 0
+    ? headersTimeoutMs
+    : 0
   const secret = randomBytes(24).toString('hex')
   const expectedAuth = `Basic ${Buffer.from(`dsbot:${secret}`).toString('base64')}`
   const activeSockets = new Set()
@@ -572,7 +582,7 @@ export async function createProxyBridge({
     && isLoopbackHost(candidate.host)
     && Number(candidate.port) === bridgePort
 
-  const SYSTEM_PROXY_TTL_MS = 5_000
+  const SYSTEM_PROXY_TTL_MS = 30_000
   const SYSTEM_PROXY_LOOKUP_TIMEOUT_MS = 10_000
   const MAX_SYSTEM_PROXY_CACHE = 256
   const systemProxyCache = new Map()
@@ -656,11 +666,51 @@ export async function createProxyBridge({
     return resolved
   }
 
+  const MAX_BAD_GATEWAY_LOG_WINDOW_MS = 5 * 60_000
+  const MAX_BAD_GATEWAY_LOG_KEYS = 256
+  const effectiveBadGatewayWindowMs = Number.isFinite(badGatewayLogWindowMs) && badGatewayLogWindowMs > 0
+    ? badGatewayLogWindowMs
+    : 0
+  const maxBadGatewayWindowMs = Math.max(MAX_BAD_GATEWAY_LOG_WINDOW_MS, effectiveBadGatewayWindowMs)
+  const badGatewayLogState = new Map()
+
   const warnBadGateway = (method, host, port, error) => {
     const rawCode = typeof error?.code === 'string' ? error.code : ''
     const code = ALLOWED_BAD_GATEWAY_CODES.has(rawCode) ? rawCode : 'UPSTREAM_ERROR'
     const reason = safeBadGatewayReason(error)
-    log?.warn?.(`DS Bot: proxy bridge 502 for ${method} ${formatHost(host)}:${String(port)} (${code}: ${reason})`)
+    const summary = `${method} ${formatHost(host)}:${String(port)} (${code}: ${reason})`
+    if (effectiveBadGatewayWindowMs === 0) {
+      log?.warn?.(`DS Bot: proxy bridge 502 for ${summary}`)
+      return
+    }
+    const currentTime = now()
+    if (!Number.isFinite(currentTime)) {
+      log?.warn?.(`DS Bot: proxy bridge 502 for ${summary}`)
+      return
+    }
+    const entry = badGatewayLogState.get(summary)
+    const elapsed = entry === undefined ? Infinity : currentTime - entry.lastLoggedAt
+    if (entry !== undefined && elapsed >= 0 && elapsed < entry.windowMs) {
+      entry.suppressed += 1
+      badGatewayLogState.delete(summary)
+      badGatewayLogState.set(summary, entry)
+      return
+    }
+    const suppressed = entry ? entry.suppressed : 0
+    let nextWindowMs = effectiveBadGatewayWindowMs
+    if (entry !== undefined && elapsed >= 0 && elapsed < maxBadGatewayWindowMs * 2) {
+      nextWindowMs = suppressed > 0
+        ? Math.min(entry.windowMs * 2, maxBadGatewayWindowMs)
+        : entry.windowMs
+    }
+    badGatewayLogState.delete(summary)
+    if (badGatewayLogState.size >= MAX_BAD_GATEWAY_LOG_KEYS) {
+      const oldestKey = badGatewayLogState.keys().next().value
+      if (oldestKey !== undefined) badGatewayLogState.delete(oldestKey)
+    }
+    badGatewayLogState.set(summary, { lastLoggedAt: currentTime, windowMs: nextWindowMs, suppressed: 0 })
+    const suffix = suppressed > 0 ? ` (suppressed ${String(suppressed)} similar warnings)` : ''
+    log?.warn?.(`DS Bot: proxy bridge 502 for ${summary}${suffix}`)
   }
 
   const handleHttpRequest = (req, res, { expectContinue = false } = {}) => {
@@ -702,9 +752,11 @@ export async function createProxyBridge({
     let clientNeverSentBody = false
     let continueSent = false
     let continueTimer
+    let tlsHandshakeTimer
     let upstreamCloseTimer
     let upstreamReq
     let upstreamSocket
+    let upstreamTlsSocket
 
     const clientSocket = req.socket
     let clientCloseGuarded = false
@@ -718,6 +770,13 @@ export async function createProxyBridge({
       if (continueTimer) {
         clearTimeout(continueTimer)
         continueTimer = undefined
+      }
+    }
+
+    const clearTlsHandshakeTimer = () => {
+      if (tlsHandshakeTimer) {
+        clearTimeout(tlsHandshakeTimer)
+        tlsHandshakeTimer = undefined
       }
     }
 
@@ -769,11 +828,13 @@ export async function createProxyBridge({
 
     const destroyUpstream = () => {
       clearContinueWait()
+      clearTlsHandshakeTimer()
       clearUpstreamCloseTimer()
       detachClientCloseGuard()
       req.off('readable', onEarlyClientBody)
       if (upstreamReq) req.unpipe(upstreamReq)
       upstreamReq?.destroy()
+      upstreamTlsSocket?.destroy()
       if (upstreamSocket) {
         detachPreHandoffGuard(upstreamSocket)
         upstreamSocket.destroy()
@@ -830,6 +891,39 @@ export async function createProxyBridge({
         closeUpstream: !hasIncomingRequestBody(req.headers),
       })
       const transport = target.protocol === 'https:' ? https : http
+      const createTargetConnection = (socket) => {
+        if (target.protocol !== 'https:') return socket
+        const tlsSocket = trackSocket(tls.connect(tlsTargetOptions(socket, targetHost)))
+        upstreamTlsSocket = tlsSocket
+        let timer
+        const detachHandshake = () => {
+          if (timer) {
+            clearTimeout(timer)
+            if (tlsHandshakeTimer === timer) tlsHandshakeTimer = undefined
+            timer = undefined
+          }
+          tlsSocket.off('secureConnect', onHandshakeDone)
+          tlsSocket.off('close', detachHandshake)
+        }
+        const onHandshakeDone = () => {
+          detachHandshake()
+          if (upstreamTlsSocket !== tlsSocket) return
+          if (effectiveHeadersTimeoutMs > 0 && !responseReceived && !aborted && !closed && upstreamReq && !upstreamReq.destroyed) {
+            upstreamReq.setTimeout(effectiveHeadersTimeoutMs)
+          }
+        }
+        timer = setTimeout(() => {
+          if (tlsHandshakeTimer === timer) tlsHandshakeTimer = undefined
+          timer = undefined
+          detachHandshake()
+          tlsSocket.destroy(new Error('TLS handshake timed out'))
+        }, timeoutMs)
+        timer.unref?.()
+        tlsHandshakeTimer = timer
+        tlsSocket.once('secureConnect', onHandshakeDone)
+        tlsSocket.once('close', detachHandshake)
+        return tlsSocket
+      }
 
       let lastError
       for (const candidate of candidates) {
@@ -851,7 +945,7 @@ export async function createProxyBridge({
               method: req.method,
               path: `${target.pathname}${target.search}`,
               headers,
-              createConnection: () => (target.protocol === 'https:' ? trackSocket(tls.connect(tlsTargetOptions(socket, targetHost))) : socket),
+              createConnection: () => createTargetConnection(socket),
             })
             break
           }
@@ -888,13 +982,18 @@ export async function createProxyBridge({
             method: req.method,
             path: `${target.pathname}${target.search}`,
             headers,
-            createConnection: () => (target.protocol === 'https:' ? trackSocket(tls.connect(tlsTargetOptions(socket, targetHost))) : socket),
+            createConnection: () => createTargetConnection(socket),
           })
           break
         } catch (error) {
           // The socket is pre-dialed before the request adopts it, so a throw after the dial
           // (e.g. request construction) must not leak it; the error handler below would only
           // destroy it once every candidate has failed.
+          clearTlsHandshakeTimer()
+          if (upstreamTlsSocket) {
+            upstreamTlsSocket.destroy()
+            upstreamTlsSocket = undefined
+          }
           if (upstreamSocket) {
             detachPreHandoffGuard(upstreamSocket)
             upstreamSocket.destroy()
@@ -909,9 +1008,14 @@ export async function createProxyBridge({
         throw lastError ?? new Error('No proxy candidate succeeded')
       }
 
-      // ClientRequest ignores options.timeout when agent is unset with a custom
-      // createConnection, so arm the socket timeout explicitly (disarmed on response).
-      upstreamReq.setTimeout(timeoutMs)
+      // `timeoutMs` bounds only connect/proxy/TLS handshakes (matching HTTPS CONNECT tunnels).
+      // Leave HTTP response-header waiting to the caller unless `headersTimeoutMs` is explicitly
+      // configured, so slow plain-HTTP LLM gateways (reasoning TTFT > 15s) are not cut off with 502.
+      // ClientRequest ignores options.timeout when agent is unset with a custom createConnection,
+      // so arm the optional timer explicitly (for forwarded `https:`, armed on `secureConnect`).
+      if (effectiveHeadersTimeoutMs > 0 && !upstreamTlsSocket) {
+        upstreamReq.setTimeout(effectiveHeadersTimeoutMs)
+      }
 
       // Keep the single-use socket writable across an early response end when upstream did not
       // ask to close yet; maybeCloseUpstream() closes the socket once both upload and response end.
@@ -1023,6 +1127,7 @@ export async function createProxyBridge({
         sendBadGateway(error)
       })
       upstreamReq.on('timeout', () => {
+        if (responseReceived) return
         clearContinueWait()
         upstreamReq.destroy(new Error('Upstream request timed out'))
         upstreamSocket?.destroy()
@@ -1157,25 +1262,65 @@ export async function createProxyBridge({
     return undiciPromise
   }
 
-  const createFetch = () => async (input, init) => {
-    const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
-    let useDirect = false
-    if (typeof rawUrl === 'string') {
+  const createFetch = ({ headersTimeoutMs: fetchHeadersTimeoutOption = effectiveHeadersTimeoutMs } = {}) => {
+    const fetchHeadersTimeoutMs = Number.isFinite(fetchHeadersTimeoutOption) && fetchHeadersTimeoutOption > 0
+      ? fetchHeadersTimeoutOption
+      : 0
+    return async (input, init) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
+      let useDirect = false
+      if (typeof rawUrl === 'string') {
+        try {
+          const parsed = new URL(rawUrl)
+          if (!allowLoopbackTargets && isLoopbackHost(parsed.hostname)) useDirect = true
+        } catch { /* let fetch report invalid URL */ }
+      }
+      const mod = await ensureUndici()
+      const dispatcher = useDirect ? directDispatcher : proxyDispatcher
+      if (fetchHeadersTimeoutMs <= 0) {
+        return mod.fetch(input, init ? { ...init, dispatcher } : { dispatcher })
+      }
+      const timeoutController = new AbortController()
+      const timer = setTimeout(() => {
+        timeoutController.abort(new Error('Request headers timed out'))
+      }, fetchHeadersTimeoutMs)
+      timer.unref?.()
+      const callerSignal = init?.signal ?? (input && typeof input === 'object' && 'signal' in input ? input.signal : undefined)
+      const signal = callerSignal
+        ? AbortSignal.any([callerSignal, timeoutController.signal])
+        : timeoutController.signal
       try {
-        const parsed = new URL(rawUrl)
-        if (!allowLoopbackTargets && isLoopbackHost(parsed.hostname)) useDirect = true
-      } catch { /* let fetch report invalid URL */ }
+        return await mod.fetch(input, init ? { ...init, dispatcher, signal } : { dispatcher, signal })
+      } finally {
+        clearTimeout(timer)
+      }
     }
-    const mod = await ensureUndici()
-    const dispatcher = useDirect ? directDispatcher : proxyDispatcher
-    return mod.fetch(input, init ? { ...init, dispatcher } : { dispatcher })
   }
+
+  // Electron's own net stack (electron-updater on Windows and in an AppImage) cannot take an
+  // undici dispatcher, so its session reaches the bridge as a fixed proxy instead and answers
+  // the bridge's Basic challenge through the request's `login` event.
+  const sessionProxy = () => (closed
+    ? null
+    : {
+        mode: 'fixed_servers',
+        proxyRules: `http=127.0.0.1:${String(bridgePort)};https=127.0.0.1:${String(bridgePort)}`,
+      })
+  const answerLogin = authInfo => (!closed
+    && authInfo?.isProxy === true
+    && String(authInfo.scheme ?? '').toLowerCase() === 'basic'
+    && authInfo.realm === 'DS Bot'
+    && stripBrackets(authInfo.host) === '127.0.0.1'
+    && Number(authInfo.port) === bridgePort
+    ? { username: 'dsbot', password: secret }
+    : null)
 
   const close = async () => {
     if (closed) return
     closed = true
     for (const socket of activeSockets) socket.destroy()
     activeSockets.clear()
+    badGatewayLogState.clear()
     for (const dispatcher of activeDispatchers) {
       try { await dispatcher.close() } catch { /* ignore close errors */ }
     }
@@ -1184,5 +1329,5 @@ export async function createProxyBridge({
     await new Promise(resolve => server.close(() => resolve()))
   }
 
-  return { port: bridgePort, proxyUrl, applyHostEnv, createFetch, close }
+  return { port: bridgePort, proxyUrl, applyHostEnv, createFetch, sessionProxy, answerLogin, close }
 }
