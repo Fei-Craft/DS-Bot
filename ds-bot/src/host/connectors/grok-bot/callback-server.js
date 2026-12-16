@@ -133,19 +133,26 @@ export function createCallbackServer({
   const sockets = new Set()
   const seenWebhookIds = new Map()
 
-  function rememberWebhookId(id, nowSec) {
+  function pruneSeenWebhookIds(nowSec) {
     const cutoff = nowSec - SIGNATURE_TOLERANCE_SEC * 2
     for (const [seenId, seenAt] of seenWebhookIds) {
       if (seenAt < cutoff) seenWebhookIds.delete(seenId)
       else break
     }
-    if (seenWebhookIds.has(id)) return false
+  }
+
+  function hasSeenWebhookId(id, nowSec) {
+    pruneSeenWebhookIds(nowSec)
+    return seenWebhookIds.has(id)
+  }
+
+  function rememberWebhookId(id, nowSec) {
+    pruneSeenWebhookIds(nowSec)
     seenWebhookIds.set(id, nowSec)
     while (seenWebhookIds.size > MAX_SEEN_WEBHOOK_IDS) {
       const oldest = seenWebhookIds.keys().next().value
       seenWebhookIds.delete(oldest)
     }
-    return true
   }
 
   async function handleRequest(req, res) {
@@ -250,7 +257,7 @@ export function createCallbackServer({
     }
 
     if (authenticatedVia === 'hmac' && sigResult?.webhookId) {
-      if (!rememberWebhookId(sigResult.webhookId, nowSec)) {
+      if (hasSeenWebhookId(sigResult.webhookId, nowSec)) {
         sendJson(res, 409, { ok: false, error: 'Duplicate webhook-id' })
         return
       }
@@ -281,6 +288,11 @@ export function createCallbackServer({
       if (outcome?.httpStatus && outcome.httpStatus >= 400) {
         sendJson(res, outcome.httpStatus, { ok: false, error: outcome.error || 'Callback rejected' })
         return
+      }
+      // Record webhook-id only after the callback is durably accepted so a
+      // 503 retry with the same webhook-id can succeed.
+      if (authenticatedVia === 'hmac' && sigResult?.webhookId) {
+        rememberWebhookId(sigResult.webhookId, nowSec)
       }
       sendJson(res, 200, {
         ok: true,

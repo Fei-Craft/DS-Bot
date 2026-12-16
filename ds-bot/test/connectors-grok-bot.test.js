@@ -10,6 +10,7 @@ import {
   generateWebhookSecret,
   signStandardWebhook,
   targetSecretName,
+  validateListenHost,
   validatePublicBaseUrl,
   validateWebhookUrl,
   verifyStandardWebhook,
@@ -120,6 +121,9 @@ test('URL validation enforces https (allowing loopback for local dev) and reject
   assert.throws(() => validateWebhookUrl('https://user:pass@grok.com/hook'), /credentials/)
   assert.equal(validatePublicBaseUrl('https://cb.example.com///'), 'https://cb.example.com')
   assert.throws(() => validatePublicBaseUrl('http://public.example.com'), /https:\/\//)
+  assert.equal(validateListenHost('::1'), '::1')
+  assert.equal(validateListenHost('[::1]'), '::1')
+  assert.throws(() => validateListenHost('localhost:8080'), /Invalid callback listen host/)
 })
 
 test('built-in Grok Bot connector supports signed outbound triggers, async & sync callbacks, HMAC enforcement, cancel, and clean disconnect', async (t) => {

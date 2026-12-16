@@ -2,6 +2,7 @@
 // Grok Bot connector (outbound webhook trigger signing + inbound callback
 // signature / reply-token verification).
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
 
 export const DEFAULT_CALLBACK_HOST = '127.0.0.1'
 export const DEFAULT_CALLBACK_PORT = 17842
@@ -59,9 +60,11 @@ export function validatePublicBaseUrl(raw) {
 export function validateListenHost(raw) {
   const text = String(raw ?? '').trim()
   if (text === '') return DEFAULT_CALLBACK_HOST
-  // Allow IPv4, hostnames, and IPv6 literals (with or without brackets).
   const stripped = text.startsWith('[') && text.endsWith(']') ? text.slice(1, -1) : text
   if (stripped === '' || /[\s/\\?#@]/.test(stripped) || stripped.length > 128) {
+    throw new Error('Invalid callback listen host')
+  }
+  if (stripped.includes(':') && isIP(stripped) !== 6) {
     throw new Error('Invalid callback listen host')
   }
   return stripped

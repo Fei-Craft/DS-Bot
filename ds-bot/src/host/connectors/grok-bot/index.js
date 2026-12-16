@@ -122,6 +122,7 @@ export function install(rt, host) {
   const replyWaiters = new Map()
   const deliveryTimers = new Map()
   const deliveryInFlight = new Set()
+  const callbackQueues = new Map()
   let receivedCount = 0
   let requestsLoaded = false
   let persistQueue = Promise.resolve()
@@ -182,8 +183,9 @@ export function install(rt, host) {
   }
 
   async function savePatch(patch) {
-    const previous = state.connectors
-    const current = isPlainObject(saved()) ? saved() : {}
+    const hadEntry = state.connectors !== undefined && Object.hasOwn(state.connectors, 'grok-bot')
+    const prevEntry = hadEntry ? state.connectors['grok-bot'] : undefined
+    const current = isPlainObject(prevEntry) ? prevEntry : {}
     state.connectors = {
       ...(state.connectors ?? {}),
       'grok-bot': { ...current, ...patch },
@@ -191,7 +193,11 @@ export function install(rt, host) {
     try {
       await rt.save()
     } catch (error) {
-      state.connectors = previous
+      if (hadEntry) {
+        state.connectors = { ...(state.connectors ?? {}), 'grok-bot': prevEntry }
+      } else if (state.connectors !== undefined) {
+        delete state.connectors['grok-bot']
+      }
       throw error
     }
   }
@@ -418,85 +424,117 @@ export function install(rt, host) {
     return jobs.length > 0 ? Promise.allSettled(jobs) : Promise.resolve()
   }
 
+  function serializeCallbackForRequest(requestId, task) {
+    const prev = callbackQueues.get(requestId) ?? Promise.resolve()
+    const current = prev.catch(() => {}).then(task)
+    callbackQueues.set(requestId, current)
+    const cleanup = () => {
+      if (callbackQueues.get(requestId) === current) callbackQueues.delete(requestId)
+    }
+    current.then(cleanup, cleanup)
+    return current
+  }
+
+  function restoreRecord(record, snapshot) {
+    for (const k of Object.keys(record)) delete record[k]
+    Object.assign(record, snapshot)
+  }
+
   async function handleInboundCallback({ requestId, status, reply, error, authenticatedVia, receivedAt }) {
-    if (disposed || !isHostWritable()) {
-      return { httpStatus: 503, error: 'Host is read-only' }
-    }
-    await loadRequestsOnce()
-    if (disposed || !isHostWritable()) {
-      return { httpStatus: 503, error: 'Host is read-only' }
-    }
-    const record = requests.get(requestId)
-    if (!record) return { status: 'unknown', ignored: true }
-
-    if (record.status === 'canceled' || record.status === 'timed_out') {
-      return { status: record.status, ignored: true }
-    }
-    if (record.status === 'completed' || record.status === 'failed') {
-      if (record.deliveryState === 'pending') {
-        void attemptAsyncDelivery(record)
+    return serializeCallbackForRequest(requestId, async () => {
+      if (disposed || !isHostWritable()) {
+        return { httpStatus: 503, error: 'Host is read-only' }
       }
-      return { status: record.status, duplicate: true }
-    }
+      await loadRequestsOnce()
+      if (disposed || !isHostWritable()) {
+        return { httpStatus: 503, error: 'Host is read-only' }
+      }
+      const record = requests.get(requestId)
+      if (!record) return { status: 'unknown', ignored: true }
 
-    receivedCount += 1
-    record.updatedAt = receivedAt
-    record.authenticatedVia = authenticatedVia
+      if (record.status === 'canceled' || record.status === 'timed_out') {
+        return { status: record.status, ignored: true }
+      }
+      if (record.status === 'completed' || record.status === 'failed') {
+        if (record.deliveryState === 'pending') {
+          void attemptAsyncDelivery(record)
+        }
+        return { status: record.status, duplicate: true }
+      }
 
-    if (status === 'progress') {
-      const text = clampString(reply || error || 'Working…', MAX_PROGRESS_CHARS)
-      record.progress = [...(record.progress ?? []), { at: receivedAt, text }].slice(-MAX_PROGRESS_ENTRIES)
-      void persistRequestsNow()
-      rt.notifyLive?.()
-      return { status: 'progress' }
-    }
-
-    const terminalStatus = status === 'failed' ? 'failed' : (status === 'canceled' ? 'canceled' : 'completed')
-    const snapshot = { ...record, progress: Array.isArray(record.progress) ? [...record.progress] : [] }
-    const prevReceivedCount = receivedCount
-
-    record.status = terminalStatus
-    record.completedAt = receivedAt
-    if (reply) record.reply = clampString(reply, MAX_REPLY_CHARS)
-    if (error) record.error = clampString(error, MAX_PROGRESS_CHARS)
-    delete record.replyTokenHash
-
-    const waiter = replyWaiters.get(requestId)
-    if (waiter) {
-      record.deliveryState = 'sync'
-      replyWaiters.delete(requestId)
-      clearTimeout(waiter.timer)
-      waiter.cleanup?.()
-      waiter.resolve({ settled: true, record })
-      void persistRequestsNow()
-      rt.notifyLive?.()
-      return { status: terminalStatus }
-    }
-
-    if (terminalStatus !== 'canceled') {
-      record.deliveryState = 'pending'
-      record.deliveryAttempts = 0
-      try {
-        await persistRequestsNow({ throwOnError: true })
-      } catch (persistErr) {
-        // Restore pending state and replyTokenHash on ANY persistence error
-        // (lock loss, ENOSPC, I/O error) so the caller receives 503 and can retry.
-        Object.keys(record).forEach((k) => { delete record[k] })
-        Object.assign(record, snapshot)
-        receivedCount = prevReceivedCount
-        return {
-          httpStatus: 503,
-          error: persistErr?.code === 'ELOCKLOST'
-            ? 'Host is read-only'
-            : 'Could not persist callback state; retry later',
+      const snapshot = { ...record, progress: Array.isArray(record.progress) ? [...record.progress] : [] }
+      const persistOrRollback = async () => {
+        try {
+          await persistRequestsNow({ throwOnError: true })
+          return null
+        } catch (persistErr) {
+          restoreRecord(record, snapshot)
+          receivedCount = Math.max(0, receivedCount - 1)
+          return {
+            httpStatus: 503,
+            error: persistErr?.code === 'ELOCKLOST'
+              ? 'Host is read-only'
+              : 'Could not persist callback state; retry later',
+          }
         }
       }
-      await attemptAsyncDelivery(record)
-    } else {
-      await persistRequestsNow()
-    }
-    rt.notifyLive?.()
-    return { status: terminalStatus }
+
+      receivedCount += 1
+      record.updatedAt = receivedAt
+      record.authenticatedVia = authenticatedVia
+
+      if (status === 'progress') {
+        const text = clampString(reply || error || 'Working…', MAX_PROGRESS_CHARS)
+        record.progress = [...(record.progress ?? []), { at: receivedAt, text }].slice(-MAX_PROGRESS_ENTRIES)
+        const errResp = await persistOrRollback()
+        if (errResp) return errResp
+        rt.notifyLive?.()
+        return { status: 'progress' }
+      }
+
+      const terminalStatus = status === 'failed' ? 'failed' : (status === 'canceled' ? 'canceled' : 'completed')
+      record.status = terminalStatus
+      record.completedAt = receivedAt
+      if (reply) record.reply = clampString(reply, MAX_REPLY_CHARS)
+      if (error) record.error = clampString(error, MAX_PROGRESS_CHARS)
+      delete record.replyTokenHash
+
+      const hasSyncWaiter = replyWaiters.has(requestId)
+      if (hasSyncWaiter) {
+        record.deliveryState = 'sync'
+        const errResp = await persistOrRollback()
+        if (errResp) return errResp
+        const waiter = replyWaiters.get(requestId)
+        if (waiter) {
+          replyWaiters.delete(requestId)
+          clearTimeout(waiter.timer)
+          waiter.cleanup?.()
+          waiter.resolve({ settled: true, record })
+        } else if (terminalStatus !== 'canceled') {
+          // Waiter timed out/aborted while persistRequestsNow was in flight:
+          // hand off to durable async delivery so the reply is never lost.
+          record.deliveryState = 'pending'
+          record.deliveryAttempts = 0
+          await persistRequestsNow()
+          await attemptAsyncDelivery(record)
+        }
+        rt.notifyLive?.()
+        return { status: terminalStatus }
+      }
+
+      if (terminalStatus !== 'canceled') {
+        record.deliveryState = 'pending'
+        record.deliveryAttempts = 0
+        const errResp = await persistOrRollback()
+        if (errResp) return errResp
+        await attemptAsyncDelivery(record)
+      } else {
+        const errResp = await persistOrRollback()
+        if (errResp) return errResp
+      }
+      rt.notifyLive?.()
+      return { status: terminalStatus }
+    })
   }
 
   const callbackServer = createCallbackServer({
@@ -858,6 +896,12 @@ export function install(rt, host) {
           }))
         } catch (error) {
           waiterHandle?.cancel()
+          // If the remote already delivered a terminal callback before the
+          // outbound POST timed out or dropped, return that settled reply
+          // instead of discarding it.
+          if (record.status === 'completed' || record.status === 'failed') {
+            return formatStatusEntry(record)
+          }
           if (record.status === 'pending') {
             record.status = 'failed'
             record.completedAt = Date.now()
@@ -1232,9 +1276,16 @@ export function install(rt, host) {
       }
 
       const currentTargets = targetsOf()
-      if (state.connectors?.['grok-bot'] !== undefined) {
+      const hadEntry = state.connectors !== undefined && Object.hasOwn(state.connectors, 'grok-bot')
+      const prevEntry = hadEntry ? state.connectors['grok-bot'] : undefined
+      if (hadEntry) {
         delete state.connectors['grok-bot']
-        await rt.save()
+        try {
+          await rt.save()
+        } catch (saveError) {
+          state.connectors = { ...(state.connectors ?? {}), 'grok-bot': prevEntry }
+          throw saveError
+        }
       }
 
       await callbackServer.stop()
