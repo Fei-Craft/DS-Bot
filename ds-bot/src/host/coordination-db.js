@@ -1053,6 +1053,11 @@ export function openCoordinationDb({
       )
   `)
 
+  // Null-safe SQL predicates (using `IS` / `IS NOT` instead of `NOT (...)` so NULL
+  // `payload_json` or absent `$.targetSessionId` never evaluates to SQL UNKNOWN).
+  const IS_SCOPED_NOTE_SQL = "(kind = 'note' AND json_type(payload_json, '$.targetSessionId') IS 'text' AND json_extract(payload_json, '$.targetSessionId') IS NOT '')"
+  const IS_UNSCOPED_ROW_SQL = "(kind <> 'note' OR json_type(payload_json, '$.targetSessionId') IS NOT 'text' OR json_extract(payload_json, '$.targetSessionId') IS '')"
+
   const stmt = {
     getWork: db.prepare('SELECT * FROM works WHERE work_id = ?'),
     getWorkByRef: db.prepare('SELECT * FROM works WHERE work_ref = ?'),
@@ -1070,6 +1075,32 @@ export function openCoordinationDb({
     listActiveWorksBySession: db.prepare(
       "SELECT * FROM works WHERE session_id = ? AND status NOT IN ('done', 'failed', 'stopped') ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, updated_at DESC LIMIT ?",
     ),
+    listWorksWithUnreadNotesBySession: db.prepare(hasInboxArchived
+      ? `
+      SELECT * FROM works
+      WHERE session_id = ?
+        AND EXISTS (
+          SELECT 1 FROM inbox
+          WHERE inbox.work_id = works.work_id
+            AND inbox.read_at IS NULL
+            AND inbox.archived = 0
+            AND inbox.kind = 'note'
+        )
+      ORDER BY created_at ASC, work_id ASC
+      LIMIT ?
+    `
+      : `
+      SELECT * FROM works
+      WHERE session_id = ?
+        AND EXISTS (
+          SELECT 1 FROM inbox
+          WHERE inbox.work_id = works.work_id
+            AND inbox.read_at IS NULL
+            AND inbox.kind = 'note'
+        )
+      ORDER BY created_at ASC, work_id ASC
+      LIMIT ?
+    `),
     getWorkByAddress: db.prepare(
       "SELECT * FROM works WHERE logical_address = ? ORDER BY CASE WHEN status NOT IN ('done', 'failed', 'stopped') THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
     ),
@@ -1097,22 +1128,31 @@ export function openCoordinationDb({
     nextInboxSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM inbox WHERE work_id = ?'),
     maxInboxSeq: db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM inbox WHERE work_id = ?'),
     countInboxByIdempotencyKey: db.prepare(
-      'SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND dsh_idempotency_key = ?',
+      "SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND dsh_idempotency_key = ? AND kind <> 'note'",
     ),
     ackInboxByIdempotencyKey: db.prepare(
-      'UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ?',
+      "UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ? AND kind <> 'note'",
+    ),
+    countInboxByIdempotencyKeyForSession: db.prepare(
+      `SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND dsh_idempotency_key = ? AND ${IS_SCOPED_NOTE_SQL} AND json_extract(payload_json, '$.targetSessionId') = ?`,
+    ),
+    ackInboxByIdempotencyKeyForSession: db.prepare(
+      `UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ? AND ${IS_SCOPED_NOTE_SQL} AND json_extract(payload_json, '$.targetSessionId') = ?`,
+    ),
+    minUnreadScopedNoteSeq: db.prepare(
+      `SELECT MIN(seq) AS min_seq FROM inbox WHERE work_id = ? AND read_at IS NULL AND ${IS_SCOPED_NOTE_SQL}`,
     ),
     contiguousConsumedSeq: db.prepare(hasInboxArchived
       ? `
       SELECT COALESCE(
         (SELECT MIN(seq) - 1 FROM inbox WHERE work_id = ? AND read_at IS NULL),
-        (SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE work_id = ? AND archived = 0)
+        (SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE work_id = ? AND archived = 0 AND read_at IS NOT NULL)
       ) AS contiguous_seq
     `
       : `
       SELECT COALESCE(
         (SELECT MIN(seq) - 1 FROM inbox WHERE work_id = ? AND read_at IS NULL),
-        (SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE work_id = ?)
+        (SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE work_id = ? AND read_at IS NOT NULL)
       ) AS contiguous_seq
     `),
     maxWakingInboxSeq: db.prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM inbox WHERE work_id = ? AND kind <> 'note'"),
@@ -1142,7 +1182,11 @@ export function openCoordinationDb({
     `),
     getInboxRow: db.prepare('SELECT * FROM inbox WHERE work_id = ? AND seq = ?'),
     unreadInbox: db.prepare('SELECT * FROM inbox WHERE work_id = ? AND read_at IS NULL ORDER BY seq ASC'),
-    ackInbox: db.prepare('UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ?'),
+    // Session-scoped notes carry `payload.targetSessionId` in a shared container
+    // (such as `fg:<botId>`) and are acknowledged individually via `ackInboxSeq`
+    // when their target session commits `user/message`.
+    ackInbox: db.prepare(`UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ? AND ${IS_UNSCOPED_ROW_SQL}`),
+    ackInboxWaking: db.prepare("UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ? AND kind <> 'note'"),
     ackInboxExact: db.prepare('UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq = ?'),
     bumpRevision: db.prepare('UPDATE works SET revision = revision + 1, updated_at = ? WHERE work_id = ?'),
     upsertReady: db.prepare(`
@@ -2348,6 +2392,17 @@ export function openCoordinationDb({
     return Object.keys(cleaned).length > 0 ? toJson(cleaned) : null
   }
 
+  const withClaimBatchMeta = (metaJson, priorReadSeqs) => {
+    const base = withoutRequeuedClaimMeta(metaJson)
+    const meta = fromJson(base)
+    const hasPrior = Array.isArray(priorReadSeqs) && priorReadSeqs.length > 0
+    if (!hasPrior && meta?.claimedPriorReadSeqs === undefined) return base
+    const cleaned = { ...meta }
+    if (hasPrior) cleaned.claimedPriorReadSeqs = priorReadSeqs
+    else delete cleaned.claimedPriorReadSeqs
+    return Object.keys(cleaned).length > 0 ? toJson(cleaned) : null
+  }
+
   function claimReady({
     botId,
     workId,
@@ -2383,14 +2438,29 @@ export function openCoordinationDb({
         const claimToken = `clm_${idGenerator()}`
         const maxSeq = stmt.maxInboxSeq.get(work.work_id).max_seq
         const unreadRows = stmt.unreadInbox.all(work.work_id)
+        const unread = unreadRows.map(mapInbox)
+        const unreadMessages = unread.filter(msg => msg.kind !== 'note')
+        const notes = unread.filter(msg => msg.kind === 'note')
+        const firstUnreadWakingSeq = unreadMessages[0]?.seq
+        const wakingBoundary = firstUnreadWakingSeq !== undefined
+          ? firstUnreadWakingSeq - 1
+          : stmt.maxWakingInboxSeq.get(work.work_id).max_seq
+        const claimedFromSeq = Math.max(work.last_consumed_seq ?? 0, wakingBoundary)
+        const preReadRequestSeqs = firstUnreadWakingSeq !== undefined && maxSeq > firstUnreadWakingSeq
+          ? prepareCached(
+              "SELECT seq FROM inbox WHERE work_id = ? AND seq > ? AND seq <= ? AND read_at IS NOT NULL AND kind IN ('request', 'revise') ORDER BY seq ASC",
+            ).all(work.work_id, claimedFromSeq, maxSeq).map(row => row.seq)
+          : []
 
         stmt.deleteReady.run(work.work_id)
-        // `claimed_from_seq` freezes the contiguous consumed watermark at claim time:
-        // it partitions the inbox EXACTLY — every request/revise row with `seq <=` it was
-        // consumed by an earlier turn's batch, so batch membership never has to be inferred
-        // from `read_at` timestamps (which collide within one millisecond and are absent on
-        // an unclaimed work). NULL on rows claimed before this column existed.
-        const nextMetaJson = withoutRequeuedClaimMeta(work.meta_json)
+        // `claimed_from_seq` freezes the waking claim batch boundary separately from the
+        // all-inbox `last_consumed_seq` watermark (which `capConsumedWatermark` keeps below
+        // any earlier unread session-scoped note). Every request/revise row with `seq <=` it
+        // was already consumed by an earlier batch, and any pre-read/dropped request/revise
+        // row sitting inside a non-contiguous span is recorded in `meta.claimedPriorReadSeqs`
+        // so `inflightRequestsOf` never misclassifies finished rows as in-flight. NULL on
+        // rows claimed before this column existed.
+        const nextMetaJson = withClaimBatchMeta(work.meta_json, preReadRequestSeqs)
         db.prepare(`
           UPDATE works
           SET status = 'running',
@@ -2404,16 +2474,15 @@ export function openCoordinationDb({
               meta_json = ?,
               updated_at = ?
           WHERE work_id = ?
-        `).run(claimToken, toSql(owner), ts, maxSeq, work.last_consumed_seq ?? 0, ts, nextMetaJson, ts, work.work_id)
+        `).run(claimToken, toSql(owner), ts, maxSeq, claimedFromSeq, ts, nextMetaJson, ts, work.work_id)
 
-        const unread = unreadRows.map(mapInbox)
         return {
           work: mapWork(stmt.getWork.get(work.work_id)),
           claimToken,
           claimedRevision: work.revision,
           claimedInboxSeq: maxSeq,
-          unreadMessages: unread.filter(msg => msg.kind !== 'note'),
-          notes: unread.filter(msg => msg.kind === 'note'),
+          unreadMessages,
+          notes,
         }
       }
       return undefined
@@ -2514,6 +2583,7 @@ export function openCoordinationDb({
         },
       }
       delete nextMeta.requeuedClaim
+      delete nextMeta.claimedPriorReadSeqs
       db.prepare(`
         UPDATE works
         SET status = 'running',
@@ -2657,7 +2727,14 @@ export function openCoordinationDb({
     })
   }
 
-  function ackInbox(workId, throughSeq, { claimToken, turn } = {}) {
+  // Keep `last_consumed_seq` from advancing past any unread session-scoped note skipped
+  // by range acks, while leaving watermark progression untouched when none exist.
+  const capConsumedWatermark = (workId, bound) => {
+    const minScoped = stmt.minUnreadScopedNoteSeq.get(workId)?.min_seq
+    return minScoped !== null && minScoped !== undefined ? Math.min(bound, minScoped - 1) : bound
+  }
+
+  function ackInbox(workId, throughSeq, { claimToken, turn, includeNotes = true } = {}) {
     nonEmptyString(workId, 'workId')
     return transaction(() => {
       const work = stmt.getWork.get(workId)
@@ -2667,7 +2744,9 @@ export function openCoordinationDb({
       }
       const ts = now()
       const bound = Math.max(0, Math.trunc(throughSeq))
-      stmt.ackInbox.run(ts, workId, bound)
+      if (includeNotes === false) stmt.ackInboxWaking.run(ts, workId, bound)
+      else stmt.ackInbox.run(ts, workId, bound)
+      const consumedBound = capConsumedWatermark(workId, bound)
       db.prepare(`
         UPDATE works
         SET last_consumed_seq = MAX(last_consumed_seq, ?),
@@ -2675,7 +2754,7 @@ export function openCoordinationDb({
             active_turn = COALESCE(?, active_turn),
             updated_at = ?
         WHERE work_id = ?
-      `).run(bound, bound, toSql(turn), ts, workId)
+      `).run(consumedBound, bound, toSql(turn), ts, workId)
       return mapWork(stmt.getWork.get(workId))
     })
   }
@@ -2790,7 +2869,7 @@ export function openCoordinationDb({
         db.prepare(`
           UPDATE inbox
           SET dsh_idempotency_key = COALESCE(dsh_idempotency_key, ?)
-          WHERE work_id = ? AND seq <= ? AND read_at IS NULL
+          WHERE work_id = ? AND seq <= ? AND read_at IS NULL AND kind <> 'note'
         `).run(idempotencyKey, workId, batchThroughSeq)
       }
       const meta = fromJson(work.meta_json) ?? {}
@@ -2854,6 +2933,7 @@ export function openCoordinationDb({
     resolveResultRef,
     expectedClaimToken,
     expectedDeliveryKey,
+    targetSessionId,
   }) {
     nonEmptyString(workId, 'workId')
     if (!deliveryStatus || typeof deliveryStatus !== 'object') {
@@ -2890,17 +2970,29 @@ export function openCoordinationDb({
       const consumed = deliveryStatus.consumed === true
       const interruptedTools = Array.isArray(deliveryStatus.interruptedTools) ? deliveryStatus.interruptedTools : []
       const deliveryKey = deliveryStatus.idempotencyKey ?? work.active_delivery_key
+      const rawTargetSessionId = targetSessionId ?? deliveryStatus.targetSessionId
+      const scopedTargetSessionId = typeof rawTargetSessionId === 'string' && rawTargetSessionId !== ''
+        ? rawTargetSessionId
+        : undefined
       const hasKeyedRows = typeof deliveryKey === 'string' && deliveryKey !== ''
-        && stmt.countInboxByIdempotencyKey.get(workId, deliveryKey).n > 0
+        && (scopedTargetSessionId !== undefined
+          ? stmt.countInboxByIdempotencyKeyForSession.get(workId, deliveryKey, scopedTargetSessionId).n > 0
+          : stmt.countInboxByIdempotencyKey.get(workId, deliveryKey).n > 0)
       const consumeDelivered = () => {
         if (hasKeyedRows) {
-          // Exact key-based consumption: ONLY marks inbox rows tagged with THIS deliveryKey,
-          // and advances `last_consumed_seq` only to the contiguous consumed watermark so earlier
-          // unread `result`/`answer`/`note` rows are never swallowed or skipped.
-          stmt.ackInboxByIdempotencyKey.run(ts, workId, deliveryKey)
+          // Exact key-based consumption: ONLY marks inbox rows tagged with THIS deliveryKey
+          // (skipping `targetSessionId`-scoped notes unless matched explicitly), and advances
+          // `last_consumed_seq` only to the contiguous consumed watermark so earlier unread
+          // `result`/`answer`/`note` rows (including unread scoped notes) are never crossed.
+          if (scopedTargetSessionId !== undefined) {
+            stmt.ackInboxByIdempotencyKeyForSession.run(ts, workId, deliveryKey, scopedTargetSessionId)
+          } else {
+            stmt.ackInboxByIdempotencyKey.run(ts, workId, deliveryKey)
+          }
           const contiguous = stmt.contiguousConsumedSeq.get(workId, workId).contiguous_seq
           return Math.max(work.last_consumed_seq, contiguous)
         }
+        if (scopedTargetSessionId !== undefined) return work.last_consumed_seq
         // A card continuation consumes no inbox rows at all. Never let its completed
         // delivery reuse an older batch watermark: that would ack unread input the card
         // turn never saw. Prefer the durable shape recorded when the delivery started;
@@ -2924,9 +3016,11 @@ export function openCoordinationDb({
         if (!carriesInboxInput) return work.last_consumed_seq
         const bound = Math.max(work.last_consumed_seq, work.last_delivered_seq)
         if (bound > work.last_consumed_seq) {
-          stmt.ackInbox.run(ts, workId, bound)
+          // Waking batch deliveries never carry `note` rows; leave unread notes for
+          // their own durable commit checkpoint.
+          stmt.ackInboxWaking.run(ts, workId, bound)
         }
-        return bound
+        return Math.max(work.last_consumed_seq, capConsumedWatermark(workId, bound))
       }
 
       if (status === 'running' || status === 'queued') {
@@ -3238,13 +3332,16 @@ export function openCoordinationDb({
 
       if (ackThroughSeq !== undefined) {
         const bound = Math.max(0, Math.trunc(ackThroughSeq))
-        stmt.ackInbox.run(ts, workId, bound)
+        // Waking turn yield never carries `note` rows; notes are acked individually
+        // after their own durable persistence checkpoint.
+        stmt.ackInboxWaking.run(ts, workId, bound)
+        const consumedBound = capConsumedWatermark(workId, bound)
         db.prepare(`
           UPDATE works
           SET last_consumed_seq = MAX(last_consumed_seq, ?),
               last_delivered_seq = MAX(last_delivered_seq, ?)
           WHERE work_id = ?
-        `).run(bound, bound, workId)
+        `).run(consumedBound, bound, workId)
       }
 
       if (!hasRequeuedClaim && (revisionChanged || unreadWaking) && nextStatus !== 'paused' && nextStatus !== 'needs_verification') {
@@ -3502,13 +3599,16 @@ export function openCoordinationDb({
 
       if (ackThroughSeq !== undefined) {
         const bound = Math.max(0, Math.trunc(ackThroughSeq))
-        stmt.ackInbox.run(ts, workId, bound)
+        // Waking turn settlement never carries `note` rows; preserve unread notes for
+        // session-level replay until their own durable persistence checkpoint succeeds.
+        stmt.ackInboxWaking.run(ts, workId, bound)
+        const consumedBound = capConsumedWatermark(workId, bound)
         db.prepare(`
           UPDATE works
           SET last_consumed_seq = MAX(last_consumed_seq, ?),
               last_delivered_seq = MAX(last_delivered_seq, ?)
           WHERE work_id = ?
-        `).run(bound, bound, workId)
+        `).run(consumedBound, bound, workId)
       }
 
       db.prepare(`
@@ -3794,6 +3894,7 @@ export function openCoordinationDb({
         const meta = fromJson(target.meta_json) ?? {}
         const nextMeta = { ...meta, pauseCount: (Number.isInteger(meta.pauseCount) ? meta.pauseCount : 0) + 1 }
         delete nextMeta.requeuedClaim
+        delete nextMeta.claimedPriorReadSeqs
         updateStmt.run(status, toSql(reason), toJson(detail), toJson(nextMeta), ts, target.work_id)
         stmt.deleteReady.run(target.work_id)
         pausedWorkIds.push(target.work_id)
@@ -5079,6 +5180,13 @@ export function openCoordinationDb({
       : stmt.listWorksBySession.all(sessionId, bounded)
     return rows.map(mapWork)
   }
+  function listWorksWithUnreadNotesBySessionId(sessionId, { limit = 200 } = {}) {
+    ensureOpen()
+    const bounded = limit === null
+      ? -1
+      : (typeof limit === 'number' && Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 200)
+    return stmt.listWorksWithUnreadNotesBySession.all(sessionId, bounded).map(mapWork)
+  }
   function getWorkByLogicalAddress(logicalAddress) {
     ensureOpen()
     return mapWork(stmt.getWorkByAddress.get(logicalAddress))
@@ -5179,20 +5287,129 @@ export function openCoordinationDb({
     if (bounded) args.push(limit)
     return prepareCached(sql).all(...args).map(mapCall)
   }
-  function listInbox(workId, { afterSeq = 0, unreadOnly = false, includeNotes = true, noteGeneration, limit = 200 } = {}) {
+  function listInbox(workId, { afterSeq = 0, unreadOnly = false, includeNotes = true, kind, noteGeneration, targetSessionId, forSessionId, limit = 200 } = {}) {
     ensureOpen()
     const where = ['work_id = ?', 'seq > ?']
     const args = [workId, Math.max(0, Math.trunc(afterSeq))]
     if (unreadOnly) where.push('read_at IS NULL')
+    if (kind !== undefined) {
+      where.push('kind = ?')
+      args.push(kind)
+    }
     if (!includeNotes) where.push("kind <> 'note'")
+    if (targetSessionId !== undefined) {
+      where.push(`(${IS_SCOPED_NOTE_SQL} AND json_extract(payload_json, '$.targetSessionId') = ?)`)
+      args.push(targetSessionId)
+    } else if (forSessionId !== undefined) {
+      where.push(`(${IS_UNSCOPED_ROW_SQL} OR json_extract(payload_json, '$.targetSessionId') = ?)`)
+      args.push(forSessionId)
+    }
     if (noteGeneration !== undefined) {
-      where.push("(kind <> 'note' OR json_extract(payload_json, '$.foregroundGeneration') = ?)")
+      where.push(`(kind <> 'note' OR ${IS_SCOPED_NOTE_SQL} OR json_extract(payload_json, '$.foregroundGeneration') = ?)`)
       args.push(noteGeneration)
     }
     const bounded = typeof limit === 'number' && Number.isFinite(limit)
     const sql = `SELECT * FROM inbox WHERE ${where.join(' AND ')} ORDER BY seq ASC${bounded ? ' LIMIT ?' : ''}`
     if (bounded) args.push(limit)
     return prepareCached(sql).all(...args).map(mapInbox)
+  }
+  function findNoteByKey({ workId, botId, sessionId, dedupKey, idempotencyKey, includeArchived = false } = {}) {
+    ensureOpen()
+    const keys = []
+    if (typeof dedupKey === 'string' && dedupKey !== '') keys.push(['inbox.dedup_key = ?', dedupKey])
+    if (typeof idempotencyKey === 'string' && idempotencyKey !== '') keys.push(['inbox.dsh_idempotency_key = ?', idempotencyKey])
+    if (keys.length === 0) return undefined
+    const keySql = `(${keys.map(([clause]) => clause).join(' OR ')})`
+    const keyArgs = keys.map(([, val]) => val)
+    const archivedSql = !includeArchived && hasInboxArchived ? ' AND inbox.archived = 0' : ''
+    if (typeof workId === 'string' && workId !== '') {
+      const row = prepareCached(
+        `SELECT * FROM inbox WHERE inbox.work_id = ? AND inbox.kind = 'note'${archivedSql} AND ${keySql} ORDER BY CASE WHEN inbox.read_at IS NOT NULL THEN 0 ELSE 1 END, inbox.seq ASC LIMIT 1`,
+      ).get(workId, ...keyArgs)
+      if (row) return mapInbox(row)
+    }
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      const hasBot = typeof botId === 'string' && botId !== ''
+      const botSql = hasBot ? ' AND works.bot_id = ?' : ''
+      const args = hasBot ? [sessionId, botId, ...keyArgs] : [sessionId, ...keyArgs]
+      const row = prepareCached(`
+        SELECT inbox.* FROM inbox
+        JOIN works ON works.work_id = inbox.work_id
+        WHERE works.session_id = ?${botSql}
+          AND works.kind <> 'foreground'
+          AND inbox.kind = 'note'${archivedSql}
+          AND ${keySql}
+        ORDER BY CASE WHEN inbox.read_at IS NOT NULL THEN 0 ELSE 1 END, inbox.created_at ASC, inbox.seq ASC
+        LIMIT 1
+      `).get(...args)
+      if (row) return mapInbox(row)
+    }
+    return undefined
+  }
+  function findUnreadNotesByKey({ workId, sessionId, idempotencyKey, exchangeId } = {}) {
+    ensureOpen()
+    const keyClauses = []
+    const keyArgs = []
+    const hasIdem = typeof idempotencyKey === 'string' && idempotencyKey !== ''
+    const hasEx = typeof exchangeId === 'string' && exchangeId !== ''
+    if (hasIdem) {
+      keyClauses.push('inbox.dsh_idempotency_key = ?')
+      keyArgs.push(idempotencyKey)
+      keyClauses.push('(inbox.dsh_idempotency_key IS NULL AND inbox.dedup_key = ?)')
+      keyArgs.push(idempotencyKey)
+    } else if (hasEx) {
+      keyClauses.push("json_extract(inbox.payload_json, '$.exchangeId') = ?")
+      keyArgs.push(exchangeId)
+    }
+    if (keyClauses.length === 0) return []
+    const keySql = `(${keyClauses.join(' OR ')})`
+    const archivedSql = hasInboxArchived ? ' AND inbox.archived = 0' : ''
+    const results = []
+    const seen = new Set()
+    const pushRow = (row) => {
+      const mapped = mapInbox(row)
+      const rowKey = `${mapped.workId}:${mapped.seq}`
+      if (seen.has(rowKey)) return
+      seen.add(rowKey)
+      results.push(mapped)
+    }
+    if (typeof workId === 'string' && workId !== '') {
+      const rows = prepareCached(`
+        SELECT inbox.* FROM inbox
+        WHERE inbox.work_id = ?
+          AND inbox.kind = 'note'
+          AND inbox.read_at IS NULL${archivedSql}
+          AND ${keySql}
+        ORDER BY inbox.seq ASC
+      `).all(workId, ...keyArgs)
+      for (const row of rows) pushRow(row)
+    }
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      const nonFgRows = prepareCached(`
+        SELECT inbox.* FROM inbox
+        JOIN works ON works.work_id = inbox.work_id
+        WHERE works.session_id = ?
+          AND works.kind <> 'foreground'
+          AND inbox.kind = 'note'
+          AND inbox.read_at IS NULL${archivedSql}
+          AND ${keySql}
+        ORDER BY inbox.created_at ASC, inbox.seq ASC
+      `).all(sessionId, ...keyArgs)
+      for (const row of nonFgRows) pushRow(row)
+      const scopedFgRows = prepareCached(`
+        SELECT inbox.* FROM inbox
+        JOIN works ON works.work_id = inbox.work_id
+        WHERE works.kind = 'foreground'
+          AND inbox.kind = 'note'
+          AND inbox.read_at IS NULL${archivedSql}
+          AND json_type(inbox.payload_json, '$.targetSessionId') IS 'text'
+          AND json_extract(inbox.payload_json, '$.targetSessionId') = ?
+          AND ${keySql}
+        ORDER BY inbox.seq ASC
+      `).all(sessionId, ...keyArgs)
+      for (const row of scopedFgRows) pushRow(row)
+    }
+    return results
   }
   function listWaits({ workId, kind, status, targetId, targetWorkId, limit = 200 } = {}) {
     ensureOpen()
@@ -5353,6 +5570,7 @@ export function openCoordinationDb({
     noteForegroundTurn,
     getWorkBySessionId,
     listWorksBySessionId,
+    listWorksWithUnreadNotesBySessionId,
     getWorkByLogicalAddress,
     listInterruptedWorks,
     listWorks,
@@ -5364,6 +5582,8 @@ export function openCoordinationDb({
     getCall,
     listCalls,
     listInbox,
+    findNoteByKey,
+    findUnreadNotesByKey,
     replaceInboxDeliveryKey,
     listWaits,
     findUserQuestionWaitsByCard,

@@ -873,11 +873,13 @@ export function install(rt) {
   // The rows the active execution was dispatched on (delivered or consumed, still driving
   // the running turn). Batch membership is an exact SEQUENCE range, never a timestamp
   // inference: `(claimed_from_seq, max(claimed_inbox_seq, last_delivered_seq)]`.
-  // `claimed_from_seq` freezes the contiguous consumed watermark at claim time — every
-  // request/revise row an earlier turn consumed has `seq <=` it, because foreground batches
-  // are acked cumulatively in order — so rows of a completed earlier batch can NEVER be
-  // misclassified as in-flight, not even when an ack and the next claim land in the same
-  // millisecond, and a `queued` (unclaimed) work has no active batch at all: only its
+  // `claimed_from_seq` freezes the waking claim batch boundary at claim time — independent
+  // of `last_consumed_seq`, which `capConsumedWatermark` may hold behind an earlier unread
+  // session-scoped note — so rows of a completed earlier batch can NEVER be misclassified
+  // as in-flight, not even when an ack and the next claim land in the same millisecond or
+  // an unread scoped note sits at a lower seq. Any request/revise row already read or
+  // dropped inside a non-contiguous claimed span is listed in `meta.claimedPriorReadSeqs`
+  // and excluded here. A `queued` (unclaimed) work has no active batch at all: only its
   // unread rows are pending. Timestamps play no role: `read_at` is not monotonic across
   // claims (one millisecond can hold an ack and the next claim) and `claimed_at` is NULL on
   // an unclaimed work, so either inference collapses exactly in the cases that matter.
@@ -889,8 +891,11 @@ export function install(rt) {
     if (!Number.isInteger(fromSeq)) return []
     const upto = Math.max(work.claimedInboxSeq ?? 0, work.lastDeliveredSeq ?? 0)
     if (upto <= fromSeq) return []
+    const priorRead = Array.isArray(work.meta?.claimedPriorReadSeqs) && work.meta.claimedPriorReadSeqs.length > 0
+      ? new Set(work.meta.claimedPriorReadSeqs)
+      : undefined
     const rows = []
-    let afterSeq = 0
+    let afterSeq = Math.max(0, fromSeq)
     while (true) {
       const page = db.listInbox(work.workId, { afterSeq, includeNotes: false, limit: 500 })
       if (page.length === 0) break
@@ -899,6 +904,7 @@ export function install(rt) {
         if (msg.seq <= afterSeq) continue
         maxSeq = Math.max(maxSeq, msg.seq)
         if (msg.seq <= fromSeq || msg.seq > upto) continue
+        if (priorRead?.has(msg.seq)) continue
         if (msg.kind !== 'request' && msg.kind !== 'revise') continue
         rows.push(msg)
       }

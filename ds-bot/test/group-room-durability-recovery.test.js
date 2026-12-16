@@ -2331,7 +2331,7 @@ test('PR #3128 R25 P1: inbox drain never pulls plain C into an open reference ro
     await maint
     await agent.whenIdle()
     releaseWriterB.resolve()
-    await settle(() => !host.rt.roomActive(room.id) && host.rt.roomOf(room.id).sessions[chief.id] !== undefined && host.rt.roomOf(room.id).sessions[writer.id] !== undefined, 7000, 'B and C rounds did not finish')
+    await settle(() => !host.rt.roomActive(room.id) && host.rt.roomOf(room.id).sessions[chief.id] !== undefined && host.rt.roomOf(room.id).sessions[writer.id] !== undefined, process.platform === 'win32' ? 15000 : 7000, 'B and C rounds did not finish')
 
     for (const bot of [chief, writer]) {
       const mSid = host.rt.roomOf(room.id).sessions[bot.id]
@@ -2442,7 +2442,7 @@ test('PR #3128 R25 P1: inbox drain never pulls plain C into an open reference ro
 
     // Release `finalizing` -> `startRound` must split `[D, C]` into two strictly separate rounds!
     releaseFinalizingB.resolve()
-    await settle(() => !host.rt.roomActive(room.id) && host.rt.roomOf(room.id).sessions[chief.id] !== undefined, 7000, 'D and C rounds did not finish')
+    await settle(() => !host.rt.roomActive(room.id) && host.rt.roomOf(room.id).sessions[chief.id] !== undefined, process.platform === 'win32' ? 15000 : 7000, 'D and C rounds did not finish')
 
     for (const bot of [chief, writer]) {
       const mSid = host.rt.roomOf(room.id).sessions[bot.id]
