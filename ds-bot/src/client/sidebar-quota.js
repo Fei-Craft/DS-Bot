@@ -9,18 +9,27 @@ export const useSidebarQuota = route => useSyncExternalStore(
   () => getSidebarQuotaState(route),
 )
 
+export function sidebarQuotaRoutesKey(routes) {
+  return JSON.stringify([...new Set((routes ?? []).filter(Boolean))].sort())
+}
+
 // Runs only while the wide sidebar is visible: starts the controlled cachedOnly
 // reconcile plus the timed warm queue and stops when the column hides or unmounts.
+// Depend on the serialized route set, not the array identity: TeamSidebar rebuilds
+// `quotaRoutes` whenever `roster.bots` is a new array, even if the engines did not
+// change, and restarting would drop the first-warm timer and re-issue reconcile.
 export function useSidebarQuotaSync(routes, active) {
+  const routesKey = sidebarQuotaRoutesKey(routes)
   useEffect(() => {
-    if (!active || !routes?.length) return undefined
+    const list = JSON.parse(routesKey)
+    if (!active || !list.length) return undefined
     let live = true
     let stop
     void import('./quota-sync.js').then((module) => {
-      if (live) stop = module.startSidebarQuotaSync(routes)
+      if (live) stop = module.startSidebarQuotaSync(list)
     }).catch(() => {})
     return () => { live = false; stop?.() }
-  }, [active, routes])
+  }, [active, routesKey])
 }
 
 const ARIA_HIDDEN = { 'aria-hidden': 'true' }

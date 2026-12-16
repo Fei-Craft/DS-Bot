@@ -202,7 +202,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-    'data-bot-id': id, title: wide ? undefined : [bot.name, ...statusLines, quotaAria].filter(Boolean).join('\n'),
+    'data-bot-id': id, title: wide || quotaHover.canOpen ? undefined : [bot.name, ...statusLines, quotaAria].filter(Boolean).join('\n'),
     'data-status': wide && statusLines.length > 0 ? statusLines.join('\n') : undefined,
     'data-dragging': dragging ? 'true' : undefined,
     'data-drop-pos': dropPos || undefined,

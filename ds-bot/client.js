@@ -82650,20 +82650,25 @@ var useSidebarQuota = (route) => (0, import_react70.useSyncExternalStore)(
   (listener) => subscribeSidebarQuota(route, listener),
   () => getSidebarQuotaState(route)
 );
+function sidebarQuotaRoutesKey(routes) {
+  return JSON.stringify([...new Set((routes ?? []).filter(Boolean))].sort());
+}
 function useSidebarQuotaSync(routes, active) {
+  const routesKey = sidebarQuotaRoutesKey(routes);
   (0, import_react70.useEffect)(() => {
-    if (!active || !routes?.length) return void 0;
+    const list = JSON.parse(routesKey);
+    if (!active || !list.length) return void 0;
     let live2 = true;
     let stop;
     void Promise.resolve().then(() => (init_quota_sync(), quota_sync_exports)).then((module2) => {
-      if (live2) stop = module2.startSidebarQuotaSync(routes);
+      if (live2) stop = module2.startSidebarQuotaSync(list);
     }).catch(() => {
     });
     return () => {
       live2 = false;
       stop?.();
     };
-  }, [active, routes]);
+  }, [active, routesKey]);
 }
 var ARIA_HIDDEN = { "aria-hidden": "true" };
 function SidebarQuotaSlot({ route, variant = "row" }) {
@@ -82879,7 +82884,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       "aria-label": label,
       "aria-current": active ? "page" : void 0,
       "data-bot-id": id,
-      title: wide ? void 0 : [bot.name, ...statusLines, quotaAria].filter(Boolean).join("\n"),
+      title: wide || quotaHover.canOpen ? void 0 : [bot.name, ...statusLines, quotaAria].filter(Boolean).join("\n"),
       "data-status": wide && statusLines.length > 0 ? statusLines.join("\n") : void 0,
       "data-dragging": dragging ? "true" : void 0,
       "data-drop-pos": dropPos || void 0,

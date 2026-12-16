@@ -271,7 +271,11 @@ test('wide BotRow puts the fixed 52px slot after the body; tile adds the 64px sl
   const [railRow] = walk(railTree, node => node.type?.name === 'BotRow')
   const railOut = railRow.type(railRow.props)
   assert.equal(walk(railOut, node => node.type?.name === 'SidebarQuotaSlot').length, 0)
-  assert.equal(railOut.props.title, 'Writer\n5h 50%')
+  assert.equal(railOut.props.title, undefined, 'the rail title moves to the popover when the popover is available')
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const [closedRailRow] = walk(api.TeamSidebar({ ...props(null), useSidebarPref: pick => pick('rail') }), node => node.type?.name === 'BotRow')
+  const closedRail = closedRailRow.type(closedRailRow.props)
+  assert.equal(closedRail.props.title, 'Writer', 'the rail keeps a native title when the popover cannot open')
 })
 
 test('the sidebar quota hover opens the shared QuotaStrip popover without a refresh control', async () => {
@@ -304,4 +308,56 @@ test('the sidebar quota hover opens the shared QuotaStrip popover without a refr
   assert.ok(!text.includes('bt-la-q-refresh'), 'no onRefresh → no refresh button in the sidebar popover')
   assert.ok(text.includes('42%'))
   harness.unmount()
+})
+
+test('sidebarQuotaRoutesKey is stable for a new array of the same routes', async () => {
+  const code = await loadClientBundle(`
+    export { sidebarQuotaRoutesKey } from './src/client/sidebar-quota.js'
+  `)
+  const module = { exports: {} }
+  runInNewContext(code, { module, exports: module.exports, require: name => (name === 'react' ? { createElement() {}, useEffect() {}, useRef() {}, useState: v => [v, () => {}], useSyncExternalStore: (_s, g) => g() } : {}) })
+  const { sidebarQuotaRoutesKey } = module.exports
+  const a = ['local-claude-code', 'local-codex-cli']
+  const b = ['local-codex-cli', 'local-claude-code']
+  assert.equal(sidebarQuotaRoutesKey(a), sidebarQuotaRoutesKey(b))
+  assert.equal(sidebarQuotaRoutesKey(a), sidebarQuotaRoutesKey([...a]))
+  assert.notEqual(sidebarQuotaRoutesKey(a), sidebarQuotaRoutesKey(['local-codex-cli']))
+  assert.equal(sidebarQuotaRoutesKey([]), '[]')
+})
+
+test('useSidebarQuotaSync does not restart when the routes array identity changes', async () => {
+  const code = await loadClientBundle(`
+    export { useSidebarQuotaSync } from './src/client/sidebar-quota.js'
+    export { resetSidebarQuotaStore } from './src/client/quota-store.js'
+    export { resetSidebarQuotaSync } from './src/client/quota-sync.js'
+  `)
+  const harness = makeStatefulReact()
+  const module = { exports: {} }
+  const calls = []
+  const fetch = async (_url, init) => {
+    calls.push(JSON.parse(init.body))
+    return { ok: true, json: async () => ({ ok: true, value: { quotas: { 'local-codex-cli': null }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } } }) }
+  }
+  runInNewContext(code, {
+    module, exports: module.exports, setTimeout, clearTimeout, setInterval, clearInterval, fetch,
+    require: name => (name === 'react' ? harness.React : {}),
+  })
+  const api = module.exports
+  api.resetSidebarQuotaStore(); api.resetSidebarQuotaSync()
+  try {
+    const Probe = ({ routes }) => { api.useSidebarQuotaSync(routes, true); return null }
+    harness.render(harness.React.createElement(Probe, { routes: ['local-codex-cli'] }))
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const first = calls.length
+    assert.ok(first >= 1, 'the first mount starts a cachedOnly reconcile')
+    harness.render(harness.React.createElement(Probe, { routes: ['local-codex-cli'] }))
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(calls.length, first, 'a new array with the same routes does not restart sync')
+    harness.render(harness.React.createElement(Probe, { routes: ['local-codex-cli', 'local-claude-code'] }))
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.ok(calls.length > first, 'a different route set restarts sync')
+  } finally {
+    harness.unmount()
+    api.resetSidebarQuotaSync()
+  }
 })
