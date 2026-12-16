@@ -1,7 +1,9 @@
 // The plugin's colors switch on body[data-ds-dark-theme], which DSH sets; here the team's
 // appearance sets it: light, dark, or the system's mode when it names none.
 // html[data-ds-theme-source] mirrors the choice so preload's reportLook updates Electron's
-// nativeTheme for macOS vibrancy and Windows 11 Mica.
+// nativeTheme for macOS vibrancy and Windows 11 Mica. It stays the user's own choice even
+// while a plugin override is active: Electron's nativeTheme must not follow a temporary
+// plugin theme into the next cold start.
 //
 // This module owns that baseline. A third-party UI plugin borrows the document for a
 // while through a temporary, per-owner override (setOverride / clearOverride); the
@@ -35,7 +37,10 @@ export function createAppearanceHost(doc = typeof document !== 'undefined' ? doc
   const paint = () => {
     try { doc?.body?.toggleAttribute?.('data-ds-dark-theme', effective() === 'dark') } catch { /* fake doc */ }
     try {
-      const desired = overrides.size > 0 ? effective() : (mode === 'light' || mode === 'dark' ? mode : 'system')
+      // This attribute mirrors the user's own mode only. A plugin override must not
+      // leak into Electron's nativeTheme (preload watches it) or feed back into
+      // matchMedia's result; the plugin scheme is carried by body[data-ds-dark-theme].
+      const desired = mode === 'light' || mode === 'dark' ? mode : 'system'
       if (doc?.documentElement?.dataset) doc.documentElement.dataset.dsThemeSource = desired
       else if (typeof doc?.documentElement?.setAttribute === 'function') doc.documentElement.setAttribute('data-ds-theme-source', desired)
     } catch { /* dataset can be read-only on a test doc */ }

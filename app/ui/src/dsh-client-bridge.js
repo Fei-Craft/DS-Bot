@@ -431,10 +431,30 @@ function dynamicInspectToken(name) {
   }
 }
 
+// Theme tokens are written onto body.style as inline CSS custom properties. Only
+// --dsw-* custom properties belong to DSH's theme contract: a non-custom name like
+// `display` could restyle the whole app, and DS Bot's own --bt-* palette is not a
+// plugin surface.
+const DSW_TOKEN_NAME_RE = /^--dsw-[A-Za-z0-9_-]+$/
+
+function validateThemeTokenName(name, context) {
+  if (typeof name !== 'string' || !name.startsWith('--')) {
+    throw new TypeError(`${context}: token ${JSON.stringify(name)} is not a CSS custom property — theme tokens must be --dsw-* custom properties`)
+  }
+  if (!name.startsWith('--dsw-')) {
+    throw new TypeError(`${context}: token "${name}" is not allowed — theme tokens must be --dsw-* custom properties`)
+  }
+  if (!DSW_TOKEN_NAME_RE.test(name)) {
+    throw new TypeError(`${context}: token "${name}" is not a valid CSS custom property name`)
+  }
+  return name
+}
+
 function validateOverrideTokens(sourceId, tokens) {
   if (!tokens || typeof tokens !== 'object') throw new TypeError('overrideTokens: tokens must be an object')
   const validated = {}
   for (const [name, value] of Object.entries(tokens)) {
+    validateThemeTokenName(name, `theme override from "${sourceId}"`)
     if (typeof value === 'string') {
       throw new TypeError(`theme override "${name}" from "${sourceId}" is a bare string — pass { light: ${JSON.stringify(value)}, dark: ${JSON.stringify(value)} } (repeat the value when it is the same in both palettes); a single value goes illegible when the user switches color scheme`)
     }
@@ -558,7 +578,11 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
     if (!doc) return
     const style = doc.body?.style
     const nextTokens = current.active?.tokens || {}
-    const nextNames = new Set(Object.keys(nextTokens))
+    // Defense in depth: registration validated the names, but a snapshot handed to
+    // applyTokens must never put a name outside the --dsw-* prefix on body.style
+    // (nor a non-custom property) even if a future caller bypasses the entry checks.
+    const nextNames = new Set()
+    for (const name of Object.keys(nextTokens)) if (DSW_TOKEN_NAME_RE.test(name)) nextNames.add(name)
     if (style && typeof style.setProperty === 'function') {
       for (const name of writtenTokens) {
         if (!nextNames.has(name)) { try { style.removeProperty(name) } catch { /* skip */ } }
@@ -588,18 +612,23 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
         reconcileAgain = false
         const next = fieldsOf()
         const nextSignature = signatureOf(next)
-        if (nextSignature !== lastSignature) {
+        const changed = nextSignature !== lastSignature
+        if (changed) {
           lastSignature = nextSignature
           fields = next
           revision += 1
           snapshot = Object.freeze({ ...next, revision })
-          mode.set(snapshot.active.colorScheme)
+        }
+        // Paint the document before any observer runs: a synchronous theme/change
+        // listener must already see the new body[data-ds-dark-theme] and tokens.
+        syncHostOverride()
+        if (changed) {
           applyTokens(snapshot)
+          mode.set(snapshot.active.colorScheme)
           for (const listener of Array.from(listeners)) {
             try { listener(snapshot) } catch { /* one subscriber must not break the rest */ }
           }
         }
-        syncHostOverride()
       } while (reconcileAgain)
     } finally {
       reconciling -= 1
@@ -642,6 +671,7 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
     if (typeof definition.id !== 'string' || !definition.id) throw new Error('theme definition needs a string id')
     if (hasTheme(definition.id)) throw new Error(`theme "${definition.id}" is already registered`)
     const icons = validateThemeIcons(definition.id, definition.icons, iconSymbols)
+    for (const name of Object.keys(definition.tokens || {})) validateThemeTokenName(name, `theme "${definition.id}"`)
     const theme = Object.freeze({
       ...definition,
       colorScheme: definition.colorScheme === 'dark' ? 'dark' : 'light',
@@ -749,6 +779,14 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
     dispose() {
       stopHost()
       listeners.clear()
+      // Remove every token this bridge put on body.style; a reload must not inherit
+      // them through a fresh bridge that did not write them itself.
+      const style = doc?.body?.style
+      if (style && typeof style.removeProperty === 'function') {
+        for (const name of writtenTokens) {
+          try { style.removeProperty(name) } catch { /* keep clearing the rest */ }
+        }
+      }
       writtenTokens = new Set()
       host.clearOverride(hostOwner)
     },
@@ -866,7 +904,26 @@ export function createDshClientLoader({
     }
     if (spec === '@deepseek-ai/dsh-client-ui-theme') {
       const themeService = sharedThemeBridge.service
-      const useTheme = () => React.useSyncExternalStore(themeService.subscribe, themeService.getTheme)
+      // DSH's ThemeRuntime.useTheme is SnapshotSelectorHook<ThemeSnapshot>: an
+      // optional selector (and equality function) picks a part of the snapshot, e.g.
+      // useTheme(s => s.active.colorScheme). getSnapshot stays the stable
+      // service.getTheme, so a selector returning a fresh object cannot make React
+      // loop; the last selection is kept until the snapshot actually changes.
+      const useTheme = (selector, isEqual) => {
+        const snapshot = React.useSyncExternalStore(themeService.subscribe, themeService.getTheme)
+        const memo = React.useRef(null)
+        if (typeof selector !== 'function') return snapshot
+        const previous = memo.current
+        if (previous && previous.snapshot === snapshot && previous.selector === selector) return previous.value
+        const next = selector(snapshot)
+        if (previous && typeof isEqual === 'function' && isEqual(previous.value, next)) {
+          previous.snapshot = snapshot
+          previous.selector = selector
+          return previous.value
+        }
+        memo.current = { snapshot, selector, value: next }
+        return next
+      }
       return {
         useTheme,
         useThemeSnapshot: useTheme,
@@ -991,10 +1048,12 @@ export function createDshClientLoader({
         if (factories.has(normalized)) {
           // A sibling chunk/subpackage that registered itself via
           // __ModuleLoader__.load is materialized here, attributed to the main
-          // plugin so its styles and assets stay scoped to it. It gets no inject:
-          // the owner's inject map is for the plugin's own declared specs.
+          // plugin so its styles and assets stay scoped to it. It has no
+          // package.json of its own and relies on the main plugin's
+          // dsh.client.inject declaration, so it shares the owner's resolved
+          // inject map (siblingCaches are per owner).
           rememberSibling(ownerId, normalized)
-          return materialize(normalized, ownerId, seeds, null, true)
+          return materialize(normalized, ownerId, seeds, inject, true)
         }
         if (inject?.declared?.has(spec) || inject?.declared?.has(normalized)) {
           throw new Error(`dsh-bridge: plugin "${ownerId}" declared inject "${spec}" but DS Bot has no provider for it`)

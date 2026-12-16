@@ -1624,3 +1624,219 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
   }])
   mod.resetExternalUiPluginsForTest()
 })
+
+test('the theme source attribute mirrors the user mode while a plugin override is active', () => {
+  const { mod, sandbox } = loadBundleModule()
+  const state = { source: 'light', dark: false }
+  const doc = {
+    body: {
+      hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
+      toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
+    },
+    documentElement: {
+      dataset: {
+        get dsThemeSource() { return state.source },
+        set dsThemeSource(value) { state.source = value },
+      },
+    },
+  }
+  let darkBySystem = false
+  let mediaListener = null
+  sandbox.matchMedia = () => ({
+    get matches() { return darkBySystem },
+    addEventListener: (type, listener) => { if (type === 'change') mediaListener = listener },
+  })
+
+  const host = mod.appearanceHostFor(doc)
+  const bridge = mod.createThemeBridge(doc)
+  const scope = bridge.scope('source-probe')
+  assert.equal(state.source, 'light')
+  assert.equal(state.dark, false)
+
+  // A plugin override paints body[data-ds-dark-theme] but must not move the source attribute.
+  scope.setTheme('dark')
+  assert.equal(state.dark, true)
+  assert.equal(state.source, 'light', 'a plugin override cannot leak into Electron nativeTheme')
+
+  host.setMode('system')
+  assert.equal(state.source, 'system')
+  assert.equal(state.dark, false)
+
+  scope.setTheme('dark')
+  assert.equal(state.dark, true)
+  assert.equal(state.source, 'system', 'source stays the user choice')
+  darkBySystem = true
+  mediaListener({ matches: true })
+  assert.equal(bridge.service.getTheme().active.colorScheme, 'dark')
+  assert.equal(state.source, 'system')
+
+  scope.setTheme('system')
+  assert.equal(bridge.service.getTheme().active.colorScheme, 'dark')
+  assert.equal(state.source, 'system')
+
+  scope.setTheme('dark')
+  bridge.releaseOwner('source-probe')
+  assert.equal(bridge.service.getTheme().preference, 'system')
+  assert.equal(bridge.service.getTheme().active.colorScheme, 'dark')
+  assert.equal(state.source, 'system')
+  assert.equal(state.dark, true)
+
+  darkBySystem = false
+  mediaListener({ matches: false })
+  assert.equal(bridge.service.getTheme().active.colorScheme, 'light')
+  assert.equal(state.source, 'system')
+  host.setMode('dark')
+  assert.equal(state.source, 'dark')
+  assert.equal(state.dark, true)
+  bridge.dispose()
+})
+
+test('theme token names must be --dsw-* CSS custom properties at every entry point', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const scope = bridge.scope('token-guard')
+
+  assert.throws(
+    () => scope.register({ id: 'bad-plain-name', colorScheme: 'light', tokens: { display: 'block' } }),
+    /token "display" is not a CSS custom property/,
+  )
+  assert.throws(
+    () => scope.register({ id: 'bad-prefix-name', colorScheme: 'light', tokens: { '--bt-bg': '#fff' } }),
+    /token "--bt-bg" is not allowed/,
+  )
+  assert.throws(
+    () => scope.register({ id: 'bad-space-name', colorScheme: 'light', tokens: { '--dsw-has space': '#fff' } }),
+    /not a valid CSS custom property name/,
+  )
+  assert.throws(
+    () => scope.overrideTokens('guard', { display: 'block' }),
+    /is not a CSS custom property/,
+  )
+  assert.throws(
+    () => scope.overrideTokens('guard', { '--bt-ink': { light: '#000', dark: '#fff' } }),
+    /is not allowed/,
+  )
+  assert.throws(
+    () => scope.overrideTokens('guard', { '--dsw-has space': { light: '#000', dark: '#fff' } }),
+    /not a valid CSS custom property name/,
+  )
+
+  const disposeOk = scope.register({ id: 'ok-token-theme', colorScheme: 'light', tokens: { '--dsw-ok-1': '#fff' } })
+  assert.equal(typeof disposeOk, 'function')
+  disposeOk()
+  bridge.dispose()
+})
+
+test('dsh-client-bridge dispose removes every token it wrote onto body.style', () => {
+  const { mod } = loadBundleModule()
+  const state = { dark: false }
+  const tokenStore = new Map()
+  const doc = {
+    body: {
+      hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
+      toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
+      style: {
+        setProperty: (name, value) => tokenStore.set(name, value),
+        removeProperty: (name) => tokenStore.delete(name),
+      },
+    },
+    documentElement: { dataset: {} },
+  }
+  const bridge = mod.createThemeBridge(doc)
+  const scope = bridge.scope('dispose-probe')
+  scope.register({
+    id: 'dispose-night',
+    colorScheme: 'dark',
+    tokens: { '--dsw-alias-bg-base': '#000', '--dsw-dispose-extra': '#111' },
+  })
+  scope.setTheme('dispose-night')
+  assert.equal(tokenStore.get('--dsw-alias-bg-base'), '#000')
+  assert.equal(tokenStore.get('--dsw-dispose-extra'), '#111')
+
+  bridge.dispose()
+  assert.equal(tokenStore.size, 0, 'no inline --dsw-* token survives dispose')
+})
+
+test('reconcile paints body[data-ds-dark-theme] before a synchronous theme/change listener runs', () => {
+  const { mod } = loadBundleModule()
+  const state = { dark: false }
+  const tokenStore = new Map()
+  const doc = {
+    body: {
+      hasAttribute: (name) => name === 'data-ds-dark-theme' && state.dark,
+      toggleAttribute: (name, force) => { if (name === 'data-ds-dark-theme') state.dark = !!force },
+      style: {
+        setProperty: (name, value) => tokenStore.set(name, value),
+        removeProperty: (name) => tokenStore.delete(name),
+      },
+    },
+    documentElement: { dataset: {} },
+  }
+  const bridge = mod.createThemeBridge(doc)
+  const scope = bridge.scope('sync-paint')
+  scope.register({ id: 'paint-night', colorScheme: 'dark', tokens: { '--dsw-alias-bg-base': '#000' } })
+
+  const seen = []
+  const off = bridge.service.subscribe((snapshot) => {
+    seen.push({ id: snapshot.active.id, dark: state.dark, token: tokenStore.get('--dsw-alias-bg-base') })
+  })
+  scope.setTheme('paint-night')
+  assert.equal(seen.length, 1)
+  assert.deepEqual(seen[0], { id: 'paint-night', dark: true, token: '#000' })
+  off()
+  bridge.dispose()
+})
+
+test('reconcile queues a listener mutation once instead of re-entering', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const scope = bridge.scope('reentry')
+  const seen = []
+  const unsubscribe = bridge.service.subscribe((snapshot) => {
+    seen.push(snapshot.fontSizes.text)
+    if (seen.length === 1) scope.setFontSize('text', 16)
+  })
+
+  scope.setTheme('dark')
+  assert.deepEqual(seen, [14, 16], 'the listener mutation runs as one queued reconcile, not recursively')
+  assert.equal(bridge.service.getTheme().fontSizes.text, 16)
+  unsubscribe()
+  bridge.dispose()
+})
+
+test('a sibling subpackage can require the dshInject modules declared by its main plugin', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let captured = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'dsh-inject-engine',
+        factory: (require) => {
+          const theme = require('@deepseek-ai/dsh-client-ui-theme')
+          return { useTheme: theme.useTheme, getTheme: theme.getTheme }
+        },
+      })
+      sandbox.__ModuleLoader__.load({
+        id: 'inject-host',
+        factory: (require) => {
+          const engine = require('dsh-inject-engine')
+          return { apply(ctx) { captured = { ctx, engine } } }
+        },
+      })
+    },
+  })
+  const install = await loader.loadDshClientPlugin({
+    id: 'dsh:inject-host',
+    packageName: 'inject-host',
+    url: '/api/inject/client.js',
+    kind: 'dsh-client',
+    dshInject: ['@deepseek-ai/dsh-client-ui-theme'],
+  }, {})
+  install(makeFakeCtx('inject-host'))
+  assert.ok(captured, 'main plugin applied')
+  assert.equal(typeof captured.engine.useTheme, 'function')
+  assert.equal(typeof captured.engine.getTheme, 'function')
+  assert.equal(captured.engine.getTheme().active.id, 'light')
+  loader.dispose()
+})

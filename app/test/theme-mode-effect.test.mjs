@@ -32,6 +32,7 @@ const entryCode = `
   export { createRoot } from 'react-dom/client'
   export { useTheme } from './ui/src/app.js'
   export { appearanceHostFor } from './ui/src/mode.js'
+  export { createDshClientLoader } from './ui/src/dsh-client-bridge.js'
 `
 const { outputFiles } = await build({
   stdin: { contents: entryCode, resolveDir: appDir, loader: 'js' },
@@ -60,7 +61,7 @@ const { outputFiles } = await build({
 
 const bundlePath = join(dir, 'bundle.mjs')
 writeFileSync(bundlePath, outputFiles[0].text)
-const { createElement: h, act, createRoot, useTheme, appearanceHostFor } = await import(pathToFileURL(bundlePath).href)
+const { createElement: h, act, createRoot, useTheme, appearanceHostFor, createDshClientLoader } = await import(pathToFileURL(bundlePath).href)
 
 function Probe({ prefs }) {
   useTheme(prefs, {}, {}, 0)
@@ -91,4 +92,86 @@ test('useTheme keeps a plugin override when only another appearance field change
 
   act(() => root.unmount())
   host.remove()
+})
+
+function makeFakeCtx(id) {
+  const cleanups = []
+  return {
+    id,
+    slots: { register: () => () => {} },
+    effect(fn) {
+      const cleanup = fn()
+      const dispose = () => { if (typeof cleanup === 'function') cleanup() }
+      cleanups.push(dispose)
+      return dispose
+    },
+    get: () => undefined,
+    has: () => false,
+    provide: () => () => {},
+    disposeAll() { for (const dispose of cleanups.splice(0)) dispose() },
+  }
+}
+
+test('the injected theme useTheme takes a selector and the bare call returns the full snapshot', async () => {
+  appearanceHostFor(document).setMode('light')
+  let injected = null
+  const loader = createDshClientLoader({
+    targetGlobal: globalThis,
+    scriptLoader: async () => {
+      globalThis.__ModuleLoader__.load({
+        id: 'use-theme-selector-probe',
+        factory: (require) => {
+          injected = require('@deepseek-ai/dsh-client-ui-theme')
+          return { apply() {} }
+        },
+      })
+    },
+  })
+  const install = await loader.loadDshClientPlugin({
+    id: 'dsh:use-theme-selector-probe',
+    packageName: 'use-theme-selector-probe',
+    url: '/api/use-theme-selector-probe/client.js',
+    kind: 'dsh-client',
+    dshInject: ['@deepseek-ai/dsh-client-ui-theme'],
+  }, {})
+  install(makeFakeCtx('use-theme-selector-probe'))
+  assert.ok(injected)
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const seen = []
+  const objects = []
+  const pickScheme = (s) => s.active.colorScheme
+  const pickObject = (s) => ({ colorScheme: s.active.colorScheme })
+  const eq = (a, b) => a.colorScheme === b.colorScheme
+  function ThemeProbe() {
+    const full = injected.useTheme()
+    const scheme = injected.useTheme(pickScheme)
+    const obj = injected.useTheme(pickObject, eq)
+    objects.push(obj)
+    seen.push({ scheme, pref: full.preference, full })
+    return null
+  }
+
+  act(() => root.render(h(ThemeProbe)))
+  assert.equal(seen.at(-1).scheme, 'light')
+  assert.equal(seen.at(-1).pref, 'light')
+  assert.equal(seen.at(-1).full.active.colorScheme, 'light')
+  assert.ok(seen.at(-1).full.themes)
+
+  act(() => injected.setTheme('dark'))
+  assert.equal(seen.at(-1).scheme, 'dark')
+  assert.equal(seen.at(-1).pref, 'dark')
+  const darkObject = objects.at(-1)
+  assert.notEqual(darkObject, objects[0], 'the selector result changed with its slice')
+
+  act(() => injected.setFontSize('text', 16))
+  assert.equal(seen.at(-1).scheme, 'dark')
+  assert.equal(objects.at(-1), darkObject, 'isEqual keeps the previous result when the slice is equal')
+
+  act(() => root.unmount())
+  host.remove()
+  loader.dispose()
 })
