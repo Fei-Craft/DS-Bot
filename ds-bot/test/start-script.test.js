@@ -119,7 +119,10 @@ test('start.ps1 validates TEMP and TMP directories before invoking npm', () => {
   assert.match(assertTempFn, /foreach\s*\(\s*\$name\s+in\s+@\(\s*'TEMP'\s*,\s*'TMP'\s*\)\s*\)/)
   assert.match(assertTempFn, /Test-Path\s+-LiteralPath\s+\$value\s+-PathType\s+Container/)
   assert.match(assertTempFn, /GetEnvironmentVariable\(\$name,\s*'User'\)/)
-  const checkCall = script.indexOf('Assert-TempDirectories', script.indexOf('try {'))
+  const fnEnd = script.indexOf('function Assert-TempDirectories') + assertTempFn.length
+  const mainTry = script.indexOf('try {', fnEnd)
+  assert.notEqual(mainTry, -1, 'start.ps1 has no top-level try block')
+  const checkCall = script.indexOf('Assert-TempDirectories', mainTry)
   const firstInstall = script.indexOf('Install-IfChanged $plugin')
   const buildPlugin = script.indexOf("Invoke-Npm $plugin @('run', 'build')")
   assert.notEqual(checkCall, -1, 'start.ps1 does not call Assert-TempDirectories')
