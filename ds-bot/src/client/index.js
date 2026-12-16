@@ -1,4 +1,4 @@
-import { createElement as h, useLayoutEffect } from 'react'
+import { createElement as h, useLayoutEffect, useSyncExternalStore } from 'react'
 import { call } from './api.js'
 import { isHex, inkText, paintCss } from './inks.js'
 import { DEFAULT_MASK, SHAPES, markupCache, maskOf } from './characters.js'
@@ -965,7 +965,17 @@ export function apply(ctx) {
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: botId => actions.computerAllowForeground(botId),
   }), 'ds-bot: computer bridge')
-  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame, sidebarPref, settingsShellHeld } })
+  // DSH 0.3 stores pending interactions on `uiSession.pendingInteractions`.
+  // Injected views read the source that merges those rows back onto session status.
+  const useMergedSessionStatus = (select) => {
+    const snapshot = useSyncExternalStore(
+      sessionStatus.source.subscribe,
+      sessionStatus.source.getSnapshot,
+      sessionStatus.source.getSnapshot,
+    )
+    return typeof select === 'function' ? select(snapshot) : snapshot
+  }
+  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame, sidebarPref, settingsShellHeld, sessionStatus: sessionStatus.source } })
   // Since DSH 0.2.1-alpha.3 user text is drawn by rules and a content factory, not the
   // primitives' text projection; the user's bubble draws with either (user-message.js).
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === 'function'
@@ -1117,7 +1127,7 @@ export function apply(ctx) {
   const pinActions = (Comp) => {
     let Bound = pinnedComponents.get(Comp)
     if (Bound === undefined) {
-      Bound = props => h(Comp, { ...props, actions })
+      Bound = props => h(Comp, { ...props, actions, useSessionStatus: useMergedSessionStatus })
       Bound.displayName = `DsBot(${Comp.displayName || Comp.name || 'Slot'})`
       pinnedComponents.set(Comp, Bound)
     }
@@ -1131,7 +1141,7 @@ export function apply(ctx) {
       sidebarMounts += 1
       return () => { sidebarMounts -= 1 }
     }, [])
-    return h(TeamSidebar, { ...props, actions })
+    return h(TeamSidebar, { ...props, actions, useSessionStatus: useMergedSessionStatus })
   }
   SidebarSeat.displayName = 'DsBot(TeamSidebar)'
   pinnedComponents.set(SidebarSeat, SidebarSeat)

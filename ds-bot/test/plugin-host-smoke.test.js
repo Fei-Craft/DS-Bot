@@ -1312,6 +1312,59 @@ test('createSessionStatusSource merges split pendingInteractions onto session ro
   assert.equal(plainStatus.listenerCount(), 0)
 })
 
+test('plugin slot components read pendingInteractions merged into useSessionStatus', async (t) => {
+  const domEnv = installDomGlobals(t)
+  const host = await createStrictClientHost(t, { splitDotted: true })
+  const pending = observable(new Map([
+    ['bot-helper', {
+      kind: 'question',
+      id: 'q-helper',
+      questions: [{ id: 'q1', question: 'Ship the fix?', options: ['Yes'] }],
+    }],
+  ]))
+  await host.root.plugin({
+    name: 'host:uiSession.pendingInteractions',
+    apply(c) { c.provide('uiSession.pendingInteractions', pending) },
+  })
+  try {
+    const built = loadBuiltClientBundle(domEnv.window)
+    await host.root.plugin({
+      name: 'ds-bot',
+      inject: built.inject,
+      apply: built.apply,
+    })
+    await delay(40)
+    assert.deepEqual(host.calls.fiberErrors, [], 'pendingInteractions inject must not fail plugin mount')
+
+    const sidebarEntry = host.slots.entries('sidebar.workspaces')[0]
+    const { injected } = buildSlotProps(host, sidebarEntry)
+    assert.equal(
+      injected.hooks.sessionStatus.getSnapshot().get('bot-helper')?.pendingInteraction?.id,
+      'q-helper',
+      'face().hooks.sessionStatus must merge the split pendingInteractions map',
+    )
+    assert.equal(host.sessionStatusStore.getSnapshot().get('bot-helper')?.pendingInteraction, undefined)
+
+    const sidebarHtml = renderInDom(domEnv.document, sidebarEntry.component, buildSlotProps(host, sidebarEntry).props)
+    assert.match(sidebarHtml, /Unread activity/, 'sidebar badge must see the merged pending interaction')
+
+    const tailEntry = host.slots.entries('conversation.input.dock').find(entry => entry.options?.id === 'bot-tail')
+    assert.ok(tailEntry, 'PluginTail must be registered')
+    domEnv.document.body.setAttribute('data-bt-center', '')
+    const flow = domEnv.document.createElement('div')
+    flow.setAttribute('data-bt-flow', '')
+    domEnv.document.body.appendChild(flow)
+    const tailHtml = renderInDom(
+      domEnv.document,
+      tailEntry.component,
+      buildSlotProps(host, tailEntry, { sessionId: 'bot-helper' }).props,
+    )
+    assert.match(tailHtml, /Ship the fix\?/, 'conversation tail must render the blocking question')
+  } finally {
+    domEnv.dispose()
+  }
+})
+
 test('cold start applies active locale synchronously before first state pull and desktop computer labels', async (t) => {
   const computerCalls = []
   const domEnv = installDomGlobals(t, {

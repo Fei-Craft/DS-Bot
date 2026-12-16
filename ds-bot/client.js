@@ -123871,7 +123871,15 @@ ${rules.join("\n")}` : rules.join("\n");
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: (botId) => actions.computerAllowForeground(botId)
   }), "ds-bot: computer bridge");
-  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld } });
+  const useMergedSessionStatus = (select) => {
+    const snapshot = (0, import_react145.useSyncExternalStore)(
+      sessionStatus.source.subscribe,
+      sessionStatus.source.getSnapshot,
+      sessionStatus.source.getSnapshot
+    );
+    return typeof select === "function" ? select(snapshot) : snapshot;
+  };
+  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, sessionStatus: sessionStatus.source } });
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === "function";
   ctx.effect(() => installCommandActions(ctx, { roster, actions }), "ds-bot: bot command actions");
   ctx.inject(["shortcuts"], (scope) => {
@@ -124016,7 +124024,7 @@ ${rules.join("\n")}` : rules.join("\n");
   const pinActions = (Comp) => {
     let Bound = pinnedComponents.get(Comp);
     if (Bound === void 0) {
-      Bound = (props) => (0, import_react145.createElement)(Comp, { ...props, actions });
+      Bound = (props) => (0, import_react145.createElement)(Comp, { ...props, actions, useSessionStatus: useMergedSessionStatus });
       Bound.displayName = `DsBot(${Comp.displayName || Comp.name || "Slot"})`;
       pinnedComponents.set(Comp, Bound);
     }
@@ -124030,7 +124038,7 @@ ${rules.join("\n")}` : rules.join("\n");
         sidebarMounts -= 1;
       };
     }, []);
-    return (0, import_react145.createElement)(TeamSidebar, { ...props, actions });
+    return (0, import_react145.createElement)(TeamSidebar, { ...props, actions, useSessionStatus: useMergedSessionStatus });
   };
   SidebarSeat.displayName = "DsBot(TeamSidebar)";
   pinnedComponents.set(SidebarSeat, SidebarSeat);

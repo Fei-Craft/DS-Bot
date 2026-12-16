@@ -322,17 +322,22 @@ const dsBotEagerCss = {
 // resolve from app/node_modules so CI packaging works without a separate ds-bot install.
 // DSH 0.3.0-rc.2 moved the browser build to the `/client` subpath. The package
 // root is a host stub. Fall back to the root when an older package has no subpath.
+// A missing package returns null so desktop unit tests can load this config
+// without every client package installed or stubbed.
 export function resolveDshClientEntry(pkg, resolve = import.meta.resolve, toPath = fileURLToPath, sep = nativeSep) {
-  try {
-    return toVitePath(toPath(resolve(`${pkg}/client`)), sep)
-  } catch {
-    return toVitePath(toPath(resolve(pkg)), sep)
+  for (const spec of [`${pkg}/client`, pkg]) {
+    try {
+      return toVitePath(toPath(resolve(spec)), sep)
+    } catch {
+      // try the package root, then give up
+    }
   }
+  return null
 }
 const dshClientPrimitivesReal = resolveDshClientEntry('@deepseek-ai/dsh-client-ui-primitives')
 const dshClientSlotsReal = resolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots')
-appResolved.set('@deepseek-ai/dsh-client-ui-primitives/client', dshClientPrimitivesReal)
-appResolved.set('@deepseek-ai/dsh-client-ui-slots/client', dshClientSlotsReal)
+if (dshClientPrimitivesReal) appResolved.set('@deepseek-ai/dsh-client-ui-primitives/client', dshClientPrimitivesReal)
+if (dshClientSlotsReal) appResolved.set('@deepseek-ai/dsh-client-ui-slots/client', dshClientSlotsReal)
 const normalizeTargetMap = (entries, sep = nativeSep) => new Map(
   Array.from(entries, ([key, target]) => [key, toVitePath(target, sep)]),
 )
@@ -351,6 +356,7 @@ export function createOwnPrimitivesPlugin(paths = {}) {
   const settingsEntryPath = normPath(paths.lazySettingsEntry ?? lazySettingsEntry)
   const settingsPagesPath = normPath(paths.lazySettingsPages ?? lazySettingsPages)
   const realPrimitivesPath = normPath(paths.dshClientPrimitivesReal ?? dshClientPrimitivesReal)
+  const realSlotsPath = normPath(paths.dshClientSlotsReal ?? dshClientSlotsReal)
   const resolvedBare = normalizeTargetMap(paths.appResolved ?? appResolved, sep)
   const scopedLazy = normalizeTargetMap(paths.scopedLazyAliases ?? SCOPED_LAZY_ALIASES, sep)
   const uiLazy = normalizeTargetMap(paths.uiLazyAliases ?? UI_LAZY_ALIASES, sep)
@@ -371,8 +377,11 @@ export function createOwnPrimitivesPlugin(paths = {}) {
         || norm.endsWith('/ds-bot/src/client/settings-entry.js')) return settingsEntryPath
       if ((norm === './settings-pages.js' && fromClient)
         || norm.endsWith('/ds-bot/src/client/settings-pages.js')) return settingsPagesPath
-      if (norm === './dsh-client-primitives-entry.js' || norm === `${appUiSrcDir}/dsh-client-primitives-entry.js`) {
+      if (realPrimitivesPath && (norm === './dsh-client-primitives-entry.js' || norm === `${appUiSrcDir}/dsh-client-primitives-entry.js`)) {
         return realPrimitivesPath
+      }
+      if (realSlotsPath && (norm === './dsh-client-slots-entry.js' || norm === `${appUiSrcDir}/dsh-client-slots-entry.js`)) {
+        return realSlotsPath
       }
       const fromDshPrimitives = imp.includes('/@deepseek-ai/dsh-client-ui-primitives/')
       if (fromDshPrimitives && (DSH_PRIMITIVES_SHIMMED_IMPORTS.has(norm) || norm.startsWith('@shikijs/langs/'))) {

@@ -52,8 +52,24 @@ const ALLOWED_PLUGIN_MIME = {
 }
 
 const CORE_PACKAGES = new Set(['ds-bot', '@deepseek-ai/ds-bot', 'dsbot-engine', '@deepseek-ai/dsh-base'])
+// DSH 0.3 browser bundles live in `lib/` next to `client.js`, `client.*.js` chunks,
+// and `assets/` (KaTeX fonts). The file route serves that directory under the package name.
+const CLIENT_SEED_PACKAGES = [
+  '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-slots',
+]
 const OFFICIAL_DSH_PACKAGE_RE = /^@deepseek-ai\/(?:dsh-|cordis(?:$|[-/]))/i
 const BARE_PACKAGE_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
+
+function clientSeedLibDir(name) {
+  try {
+    const root = dirname(fileURLToPath(import.meta.resolve(`${name}/package.json`)))
+    const lib = join(root, 'lib')
+    return existsSync(lib) ? lib : root
+  } catch {
+    return null
+  }
+}
 
 function isOfficialDshPackage(pkgName) {
   const name = typeof pkgName === 'string' ? pkgName.trim() : ''
@@ -837,6 +853,13 @@ export async function discoverUiPlugins({
         dshSource: 'dsh-plugin',
       })
     }
+  }
+
+  for (const name of CLIENT_SEED_PACKAGES) {
+    if (roots.has(name)) continue
+    const rootDir = clientSeedLibDir(name)
+    if (!rootDir) continue
+    roots.set(name, { rootDir, expectedHash: null, gated: false })
   }
 
   return {

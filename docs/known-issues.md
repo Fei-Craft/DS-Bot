@@ -33,19 +33,19 @@ If a session fails to load with `tool/result is outside an open turn` or `tool/r
    # Optional: run fail-all diagnostics to list every violation before repairing
    npm exec --legacy-peer-deps --package=ds-bot \
      --package=@deepseek-ai/cordis@4.2.0 \
-     --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session-format-catalog@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-error@0.3.0-rc.2 \
+     --package=@deepseek-ai/dsh-scope@0.3.0-rc.2 \
+     --package=@deepseek-ai/dsh-session@0.3.0-rc.2 \
+     --package=@deepseek-ai/dsh-session-format-catalog@0.3.0-rc.2 \
      -- ds-bot repair-session --check "/path/to/session.v4.jsonl.zstd"
 
    # Write a validated repaired copy without touching the original
    npm exec --legacy-peer-deps --package=ds-bot \
      --package=@deepseek-ai/cordis@4.2.0 \
-     --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session-format-catalog@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-error@0.3.0-rc.2 \
+     --package=@deepseek-ai/dsh-scope@0.3.0-rc.2 \
+     --package=@deepseek-ai/dsh-session@0.3.0-rc.2 \
+     --package=@deepseek-ai/dsh-session-format-catalog@0.3.0-rc.2 \
      -- ds-bot repair-session "/path/to/session.v4.jsonl.zstd" "/path/to/repaired.zstd"
    ```
 
