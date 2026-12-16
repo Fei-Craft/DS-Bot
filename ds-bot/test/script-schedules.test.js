@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createRuntime } from '../index.js'
 import { computeNextOccurrence, interpretCheckResult, normalizeWhen, SCRIPT_SCHEDULES_FILE } from '../src/host/script-schedules.js'
+import { busyRename } from './busy-rename.js'
 import { fakeContext } from './fake-ctx.js'
 
 const TEAM = {
@@ -592,4 +595,568 @@ test('read-only host rejects script schedule writes', async (t) => {
   })
   assert.equal(res.ok, false)
   assert.equal(res.error.code, 'bot/read-only')
+})
+
+test('schedule_script edit requires approval when prompt, when, or active=true changes, while active=false pauses without approval', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  let decision = 'allowed-once'
+  const { home, rt, approvalRequests } = setupHost(t, {
+    ptcRuntime,
+    approvalDecision: () => decision,
+  })
+  const tool = rt.teamTools.find(def => def.name === 'schedule_script')
+  const exec = { agent: { id: 'm1', session: { id: 'm1', header: { delegationDepth: 0 } } } }
+
+  const created = await tool.execute({
+    action: 'create',
+    title: 'Prompted check',
+    script: 'return true;',
+    prompt: 'Initial wake prompt',
+    when: { kind: 'every', minutes: 10 },
+  }, exec)
+  assert.equal(approvalRequests.length, 1)
+
+  const readTask = () => JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8')).tasks.find(item => item.id === created.id)
+  assert.equal(readTask().prompt, 'Initial wake prompt')
+
+  // 1. Editing `prompt` requires approval: rejection leaves prompt unchanged; approval updates it.
+  decision = 'rejected'
+  await assert.rejects(
+    tool.execute({ action: 'edit', id: created.id, prompt: 'Injected wake prompt' }, exec),
+    /not approved/i,
+  )
+  assert.equal(approvalRequests.length, 2)
+  assert.match(approvalRequests[1].reason, /Injected wake prompt/)
+  assert.equal(readTask().prompt, 'Initial wake prompt')
+
+  decision = 'allowed-once'
+  await tool.execute({ action: 'edit', id: created.id, prompt: 'Updated wake prompt' }, exec)
+  assert.equal(approvalRequests.length, 3)
+  assert.equal(readTask().prompt, 'Updated wake prompt')
+
+  // 2. Editing `when` requires approval: rejection leaves schedule unchanged; approval updates it.
+  decision = 'rejected'
+  await assert.rejects(
+    tool.execute({ action: 'edit', id: created.id, when: { kind: 'every', minutes: 1 } }, exec),
+    /not approved/i,
+  )
+  assert.equal(approvalRequests.length, 4)
+  assert.equal(readTask().when.minutes, 10)
+
+  decision = 'allowed-once'
+  await tool.execute({ action: 'edit', id: created.id, when: { kind: 'every', minutes: 2 } }, exec)
+  assert.equal(approvalRequests.length, 5)
+  assert.equal(readTask().when.minutes, 2)
+
+  // 3. Pausing (`active: false`) stops execution safely without requesting approval.
+  decision = 'rejected'
+  const paused = await tool.execute({ action: 'edit', id: created.id, active: false }, exec)
+  assert.equal(paused.status, 'paused')
+  assert.equal(approvalRequests.length, 5, 'pausing a script task must not require approval')
+  assert.equal(readTask().status, 'paused')
+
+  // 4. Resuming (`active: true`) re-enables recurring execution and requires approval.
+  await assert.rejects(
+    tool.execute({ action: 'edit', id: created.id, active: true }, exec),
+    /not approved/i,
+  )
+  assert.equal(approvalRequests.length, 6)
+  assert.equal(readTask().status, 'paused')
+
+  decision = 'allowed-once'
+  const resumed = await tool.execute({ action: 'edit', id: created.id, active: true }, exec)
+  assert.equal(resumed.status, 'active')
+  assert.equal(approvalRequests.length, 7)
+  assert.equal(readTask().status, 'active')
+})
+
+test('schedule_script create and edit abort cleanly without writing when signal aborts while queued in writeChain', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const { home, rt, approvalRequests } = setupHost(t, {
+    ptcRuntime,
+    approvalDecision: () => 'allowed-once',
+  })
+  await rt.load()
+  const tool = rt.teamTools.find(def => def.name === 'schedule_script')
+  const agent = { id: 'm1', session: { id: 'm1', header: { delegationDepth: 0 } } }
+
+  // Hold `writeChain` open with real disk I/O from an earlier write while `create` passes
+  // approval and the pre-`createTask` abort check, then abort before `writeChain` runs it.
+  const firstWrite = rt.scriptSchedules.createTask({
+    target: 'm1',
+    title: 'Seed task',
+    script: 'return null;',
+    when: { kind: 'every', minutes: 10 },
+  })
+  const createAbort = new AbortController()
+  const queuedCreate = tool.execute({
+    action: 'create',
+    title: 'Aborted queued create',
+    script: 'return "should never persist";',
+    when: { kind: 'every', minutes: 5 },
+  }, { agent, signal: createAbort.signal })
+
+  // Flush microtasks so `queuedCreate` completes `rt.load()` + `requireScriptApproval()`
+  // + pre-`createTask` abort check and enters `mutateStore` queued behind `firstWrite`.
+  for (let i = 0; i < 10; i += 1) await Promise.resolve()
+  assert.equal(approvalRequests.length, 1, 'queued create must have completed approval before aborting')
+  createAbort.abort()
+
+  const seeded = await firstWrite
+  await assert.rejects(queuedCreate, /cancelled/i)
+  const afterCreateAbort = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.deepEqual(afterCreateAbort.tasks.map(item => item.title), ['Seed task'], 'aborted queued create must not write to disk')
+
+  // Same queued-write cancel race for `edit`: hold `writeChain` with an unrelated write while
+  // `edit` passes approval and queues behind it, then abort before `writeChain` executes it.
+  const blockerWrite = rt.scriptSchedules.createTask({
+    target: 'm1',
+    title: 'Blocker task',
+    script: 'return null;',
+    when: { kind: 'every', minutes: 15 },
+  })
+  const editAbort = new AbortController()
+  const queuedEdit = tool.execute({
+    action: 'edit',
+    id: seeded.id,
+    script: 'return "aborted edit must not persist";',
+    prompt: 'aborted prompt',
+  }, { agent, signal: editAbort.signal })
+
+  for (let i = 0; i < 10; i += 1) await Promise.resolve()
+  assert.equal(approvalRequests.length, 2, 'queued edit must have completed approval before aborting')
+  editAbort.abort()
+
+  await blockerWrite
+  await assert.rejects(queuedEdit, /cancelled/i)
+  const afterEditAbort = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  const persistedSeed = afterEditAbort.tasks.find(item => item.id === seeded.id)
+  assert.equal(persistedSeed.script, 'return null;', 'aborted queued edit must not mutate persisted script')
+  assert.equal(persistedSeed.prompt, '', 'aborted queued edit must not mutate persisted prompt')
+
+  // Verify `writeChain` remains healthy after cancelled writes.
+  const followUp = await tool.execute({
+    action: 'edit',
+    id: seeded.id,
+    prompt: 'Healthy post-abort edit',
+  }, { agent })
+  assert.equal(followUp.id, seeded.id)
+  const afterFollowUp = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.equal(afterFollowUp.tasks.find(item => item.id === seeded.id).prompt, 'Healthy post-abort edit')
+})
+
+test('schedule_script edit requires approval for title and timeout_ms, validates before prompting, and keeps no-op edits unblocked', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  let decision = 'allowed-once'
+  const { home, rt, approvalRequests } = setupHost(t, {
+    ptcRuntime,
+    approvalDecision: () => decision,
+  })
+  const tool = rt.teamTools.find(def => def.name === 'schedule_script')
+  const exec = { agent: { id: 'm1', session: { id: 'm1', header: { delegationDepth: 0 } } } }
+  const readTask = id => JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8')).tasks.find(item => item.id === id)
+
+  // Invalid create parameters fail BEFORE requesting approval.
+  await assert.rejects(
+    tool.execute({ action: 'create', title: '   ', script: 'return true;', when: { kind: 'every', minutes: 10 } }, exec),
+    /Give the task a name/,
+  )
+  await assert.rejects(
+    tool.execute({ action: 'create', title: 'x'.repeat(121), script: 'return true;', when: { kind: 'every', minutes: 10 } }, exec),
+    /Keep the name under 120 characters/,
+  )
+  await assert.rejects(
+    tool.execute({ action: 'create', title: 'Bad timeout', script: 'return true;', when: { kind: 'every', minutes: 10 }, timeout_ms: Number.NaN }, exec),
+    /finite JSON number|Invalid timeout/i,
+  )
+  assert.equal(approvalRequests.length, 0, 'invalid create arguments must fail before popping an approval card')
+
+  const created = await tool.execute({
+    action: 'create',
+    title: 'Initial title',
+    script: 'return true;',
+    when: { kind: 'every', minutes: 60 },
+    timeout_ms: 15000,
+  }, exec)
+  assert.equal(approvalRequests.length, 1)
+  assert.match(approvalRequests[0].reason, /every 60 min/)
+  assert.match(approvalRequests[0].reason, /Timeout: 15000ms/)
+  assert.match(approvalRequests[0].displayReason.zh, /每 60 分钟/)
+  assert.match(approvalRequests[0].displayReason.zh, /超时：15000ms/)
+
+  // 1. Invalid edit args fail BEFORE approval.
+  await assert.rejects(
+    tool.execute({ action: 'edit', id: created.id, title: '   ' }, exec),
+    /Give the task a name/,
+  )
+  await assert.rejects(
+    tool.execute({ action: 'edit', id: created.id, title: 'x'.repeat(121) }, exec),
+    /Keep the name under 120 characters/,
+  )
+  await assert.rejects(
+    tool.execute({ action: 'edit', id: created.id, timeout_ms: Number.POSITIVE_INFINITY }, exec),
+    /finite JSON number|Invalid timeout/i,
+  )
+  assert.equal(approvalRequests.length, 1, 'invalid edit parameters must fail before requesting approval')
+
+  // 2. Editing `title` alone requires approval (because `title` becomes the wake prompt when `prompt` is empty).
+  decision = 'rejected'
+  await assert.rejects(
+    tool.execute({ action: 'edit', id: created.id, title: 'Injected wake title' }, exec),
+    /not approved/i,
+  )
+  assert.equal(approvalRequests.length, 2)
+  assert.match(approvalRequests[1].reason, /Title: "Initial title" → "Injected wake title"/)
+  assert.match(approvalRequests[1].displayReason.zh, /名称：「Initial title」→「Injected wake title」/)
+  assert.equal(readTask(created.id).title, 'Initial title')
+
+  decision = 'allowed-once'
+  await tool.execute({ action: 'edit', id: created.id, title: 'Approved title' }, exec)
+  assert.equal(approvalRequests.length, 3)
+  assert.equal(readTask(created.id).title, 'Approved title')
+
+  // 3. Editing `timeout_ms` alone requires approval.
+  decision = 'rejected'
+  await assert.rejects(
+    tool.execute({ action: 'edit', id: created.id, timeout_ms: 90000 }, exec),
+    /not approved/i,
+  )
+  assert.equal(approvalRequests.length, 4)
+  assert.match(approvalRequests[3].reason, /Timeout: 15000ms → 90000ms/)
+  assert.match(approvalRequests[3].displayReason.zh, /超时：15000ms → 90000ms/)
+  assert.equal(readTask(created.id).timeoutMs, 15000)
+
+  decision = 'allowed-once'
+  await tool.execute({ action: 'edit', id: created.id, timeout_ms: 90000 }, exec)
+  assert.equal(approvalRequests.length, 5)
+  assert.equal(readTask(created.id).timeoutMs, 90000)
+
+  // 4. Completely no-op edits stay unblocked without requesting approval or resetting error counts.
+  const storePath = join(home, SCRIPT_SCHEDULES_FILE)
+  const raw = JSON.parse(readFileSync(storePath, 'utf8'))
+  raw.tasks[0].consecutiveErrors = 2
+  writeFileSync(storePath, JSON.stringify(raw, null, 2))
+  decision = 'rejected'
+  const noop = await tool.execute({
+    action: 'edit',
+    id: created.id,
+    title: 'Approved title',
+    script: 'return true;',
+    prompt: '',
+    when: { kind: 'every', minutes: 60 },
+    timeout_ms: 90000,
+  }, exec)
+  assert.equal(noop.id, created.id)
+  assert.equal(approvalRequests.length, 5, 'no-op edit must not require approval')
+  assert.equal(readTask(created.id).consecutiveErrors, 2, 'no-op edit must not reset consecutiveErrors')
+})
+
+test('schedule_script approval copy keeps timing, resume action, and changed prompt visible after host 500-char truncation', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  let ctxRef = null
+  const { ctx, rt } = setupHost(t, {
+    ptcRuntime,
+    // Route approval.request into the real approvals.js listener so host 500-char truncation runs.
+    approvalDecision: (req) => {
+      const chain = [...(ctxRef.listeners.get('approval/request') ?? [])]
+      let i = 0
+      const next = () => (i < chain.length ? chain[i++](req, next) : new Promise(() => {}))
+      return next()
+    },
+  })
+  ctxRef = ctx
+  await rt.load()
+  const tool = rt.teamTools.find(def => def.name === 'schedule_script')
+  const exec = { agent: { id: 'm1', session: { id: 'm1', header: { delegationDepth: 0 } } } }
+
+  const captureHostCard = async (run) => {
+    let card = null
+    const off = rt.onApproval((kind, entry) => {
+      if (kind !== 'open' || card !== null) return
+      card = entry
+      queueMicrotask(() => rt.answerApproval(entry.id, 'allow'))
+    })
+    try {
+      const result = await run()
+      return { result, card }
+    } finally {
+      off()
+    }
+  }
+
+  const longScript = `// ${'x'.repeat(650)}\nreturn true;`
+  const { result: created } = await captureHostCard(() => tool.execute({
+    action: 'create',
+    title: 'Operations health and escalation check',
+    script: longScript,
+    when: { kind: 'every', minutes: 60 },
+  }, exec))
+
+  // 1. Prompt-only edit on a 650+ char script: proposed wake prompt must remain visible inside 500 chars!
+  const { card: promptCard } = await captureHostCard(() => tool.execute({
+    action: 'edit',
+    id: created.id,
+    prompt: 'Escalate failures to on-call.',
+  }, exec))
+  assert.ok(promptCard)
+  assert.ok(promptCard.reason.length <= 500)
+  assert.ok(promptCard.displayReason.en.length <= 500)
+  assert.ok(promptCard.displayReason.zh.length <= 500)
+  assert.match(promptCard.reason, /Escalate failures to on-call\./, 'prompt edit must not be clipped by 500-char host limit')
+  assert.match(promptCard.displayReason.zh, /唤醒提示词：Escalate failures to on-call\./)
+
+  // 2. Timing edit shows normalized before → after schedule timing inside 500 chars.
+  const { card: timingCard } = await captureHostCard(() => tool.execute({
+    action: 'edit',
+    id: created.id,
+    when: { kind: 'every', minutes: 1 },
+  }, exec))
+  assert.match(timingCard.reason, /every 1 min/)
+  assert.match(timingCard.reason, /Schedule: every 60 min → every 1 min/)
+  assert.match(timingCard.displayReason.zh, /计划：每 60 分钟 → 每 1 分钟/)
+
+  // 3. Pause without approval, then resume: card explicitly states Resume + timing in both EN and ZH.
+  await tool.execute({ action: 'edit', id: created.id, active: false }, exec)
+  const { card: resumeCard } = await captureHostCard(() => tool.execute({
+    action: 'edit',
+    id: created.id,
+    active: true,
+  }, exec))
+  assert.match(resumeCard.reason, /^Resume scheduled check script /)
+  assert.match(resumeCard.reason, /every 1 min/)
+  assert.match(resumeCard.reason, /Status: paused → active \(resume\)/)
+  assert.match(resumeCard.displayReason.zh, /^恢复运行定时检查脚本/)
+  assert.match(resumeCard.displayReason.zh, /每 1 分钟/)
+  assert.match(resumeCard.displayReason.zh, /状态：已暂停 → 恢复运行/)
+
+  // 4. Simultaneous edit of title + weekly schedule + timeout + long prompt + script + resume:
+  //    both EN and ZH must stay within 500 chars AND still explicitly show script update + snippet.
+  await tool.execute({ action: 'edit', id: created.id, active: false }, exec)
+  const { card: allChangedCard } = await captureHostCard(() => tool.execute({
+    action: 'edit',
+    id: created.id,
+    title: 'Critical production latency and billing monitor v2 with extra long title',
+    when: { kind: 'weekly', time: '09:30', timeZone: 'Asia/Shanghai', weekdays: [1, 2, 3, 4, 5] },
+    timeout_ms: 45_000,
+    prompt: 'Immediately wake SRE on-call and inspect every degraded cluster region with full diagnostics ' + 'A'.repeat(180),
+    script: 'const SENTINEL_SCRIPT_MARKER = 42;\nreturn SENTINEL_SCRIPT_MARKER > 0;\n' + '// '.repeat(120),
+    active: true,
+  }, exec))
+  assert.ok(allChangedCard)
+  assert.ok(allChangedCard.reason.length <= 500, `en length ${allChangedCard.reason.length} exceeded 500`)
+  assert.ok(allChangedCard.displayReason.en.length <= 500)
+  assert.ok(allChangedCard.displayReason.zh.length <= 500, `zh length ${allChangedCard.displayReason.zh.length} exceeded 500`)
+  assert.match(allChangedCard.displayReason.en, /Status: paused → active \(resume\)/)
+  assert.match(allChangedCard.displayReason.en, /Title:/)
+  assert.match(allChangedCard.displayReason.en, /Schedule:/)
+  assert.match(allChangedCard.displayReason.en, /Timeout: 30000ms → 45000ms/)
+  assert.match(allChangedCard.displayReason.en, /Prompt: Immediately wake SRE/)
+  assert.match(allChangedCard.displayReason.en, /Script updated:\n.*SENTINEL_SCRIPT_MARKER/s)
+  assert.match(allChangedCard.displayReason.zh, /状态：已暂停 → 恢复运行/)
+  assert.match(allChangedCard.displayReason.zh, /名称：/)
+  assert.match(allChangedCard.displayReason.zh, /计划：/)
+  assert.match(allChangedCard.displayReason.zh, /超时：30000ms → 45000ms/)
+  assert.match(allChangedCard.displayReason.zh, /唤醒提示词：Immediately wake SRE/)
+  assert.match(allChangedCard.displayReason.zh, /脚本已修改：\n.*SENTINEL_SCRIPT_MARKER/s)
+
+  // 5. Weekly 7-day timezone-only edit (America/Los_Angeles -> America/New_York):
+  //    both EN and ZH must clearly preserve the full time AND both before/after timezones.
+  await captureHostCard(() => tool.execute({
+    action: 'edit',
+    id: created.id,
+    when: { kind: 'weekly', time: '09:30', timeZone: 'America/Los_Angeles', weekdays: [1, 2, 3, 4, 5, 6, 7] },
+  }, exec))
+  const { card: tzCard } = await captureHostCard(() => tool.execute({
+    action: 'edit',
+    id: created.id,
+    when: { kind: 'weekly', time: '09:30', timeZone: 'America/New_York', weekdays: [1, 2, 3, 4, 5, 6, 7] },
+  }, exec))
+  assert.ok(tzCard)
+  assert.ok(tzCard.displayReason.en.length <= 500)
+  assert.ok(tzCard.displayReason.zh.length <= 500)
+  assert.match(tzCard.displayReason.en, /Schedule: weekly Mon-Sun 09:30:00 America\/Los_Angeles → weekly Mon-Sun 09:30:00 America\/New_York/)
+  assert.match(tzCard.displayReason.zh, /计划：每周周一至周日 09:30:00 America\/Los_Angeles → 每周周一至周日 09:30:00 America\/New_York/)
+})
+
+test('schedule_script edit rejects expired one-shot task on active=true BEFORE opening approval card', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const { home, rt, approvalRequests } = setupHost(t, {
+    ptcRuntime,
+    approvalDecision: () => 'allowed-once',
+  })
+  const tool = rt.teamTools.find(def => def.name === 'schedule_script')
+  const exec = { agent: { id: 'm1', session: { id: 'm1', header: { delegationDepth: 0 } } } }
+
+  const futureAt = new Date(Date.now() + 60 * 60_000).toISOString()
+  const created = await tool.execute({
+    action: 'create',
+    title: 'One-shot check',
+    script: 'return true;',
+    when: { kind: 'at', at: futureAt },
+  }, exec)
+  assert.equal(approvalRequests.length, 1)
+
+  // Pause and backdate `when.at` into the past to simulate an expired paused one-shot task.
+  await tool.execute({ action: 'edit', id: created.id, active: false }, exec)
+  const storePath = join(home, SCRIPT_SCHEDULES_FILE)
+  const store = JSON.parse(readFileSync(storePath, 'utf8'))
+  const pastAt = new Date(Date.now() - 60_000).toISOString()
+  store.tasks[0].when = { kind: 'at', at: pastAt }
+  store.tasks[0].scheduledAt = pastAt
+  writeFileSync(storePath, JSON.stringify(store, null, 2))
+
+  // Resuming without a new future `when` must fail BEFORE opening an approval card.
+  await assert.rejects(
+    tool.execute({ action: 'edit', id: created.id, active: true }, exec),
+    /Pick a time in the future/,
+  )
+  assert.equal(approvalRequests.length, 1, 'expired one-shot resume must not pop an invalid approval card')
+
+  // Supplying a new future `when` alongside `active: true` validates, asks approval, and activates.
+  const nextFutureAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString()
+  const reactivated = await tool.execute({
+    action: 'edit',
+    id: created.id,
+    active: true,
+    when: { kind: 'at', at: nextFutureAt },
+  }, exec)
+  assert.equal(approvalRequests.length, 2)
+  assert.equal(reactivated.status, 'active')
+})
+
+test('schedule_script edit rejects stale approval (TOCTOU) when task config changes while approval is pending', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  let resolvePendingApproval = null
+  let autoApprove = true
+  const { home, rt, approvalRequests } = setupHost(t, {
+    ptcRuntime,
+    approvalDecision: () => {
+      if (autoApprove) return 'allowed-once'
+      return new Promise((resolve) => { resolvePendingApproval = resolve })
+    },
+  })
+  const tool = rt.teamTools.find(def => def.name === 'schedule_script')
+  const exec = { agent: { id: 'm1', session: { id: 'm1', header: { delegationDepth: 0 } } } }
+  const readTask = id => JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8')).tasks.find(item => item.id === id)
+
+  const created = await tool.execute({
+    action: 'create',
+    title: 'TOCTOU watch',
+    script: 'return "original";',
+    when: { kind: 'every', minutes: 10 },
+  }, exec)
+  await tool.execute({ action: 'edit', id: created.id, active: false }, exec)
+  assert.equal(readTask(created.id).status, 'paused')
+
+  // Start a resume edit that hangs waiting for user approval (showing "original").
+  autoApprove = false
+  const pendingResume = tool.execute({ action: 'edit', id: created.id, active: true }, exec)
+  for (let i = 0; i < 10 && resolvePendingApproval === null; i += 1) await Promise.resolve()
+  assert.ok(resolvePendingApproval, 'resume edit must be waiting on approval')
+  assert.equal(approvalRequests.length, 2)
+
+  // While approval is open, another edit rewrites the script to something the approver never saw.
+  await rt.scriptSchedules.updateTask(created.id, { script: 'return "unseen-by-approver";' })
+  assert.equal(readTask(created.id).status, 'paused')
+  assert.equal(readTask(created.id).script, 'return "unseen-by-approver";')
+
+  // Approving the stale card must fail with bot/stale and NEVER activate the modified script!
+  resolvePendingApproval('allowed-once')
+  await assert.rejects(
+    pendingResume,
+    err => err?.code === 'bot/stale' && /changed while approval was pending/i.test(err.message),
+  )
+  assert.equal(readTask(created.id).status, 'paused', 'stale approval must never activate modified script')
+  assert.equal(readTask(created.id).script, 'return "unseen-by-approver";')
+})
+
+test('script-schedules mutateStore aborts Windows busy retry cleanly and removes temp files on write or retry failure', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const { home, rt } = setupHost(t, {
+    ptcRuntime,
+    approvalDecision: () => 'allowed-once',
+  })
+  const tool = rt.teamTools.find(def => def.name === 'schedule_script')
+  const agent = { id: 'm1', session: { id: 'm1', header: { delegationDepth: 0 } } }
+  const listTmpFiles = () => readdirSync(home).filter(name => name.startsWith(`.${SCRIPT_SCHEDULES_FILE}.`) && name.endsWith('.tmp'))
+
+  // Seed an existing schedule file.
+  const seeded = await tool.execute({
+    action: 'create',
+    title: 'Baseline task',
+    script: 'return null;',
+    when: { kind: 'every', minutes: 10 },
+  }, { agent })
+  assert.deepEqual(listTmpFiles(), [])
+
+  // 1. Simulate Windows EBUSY during renameSync (teamWriteLease sync path) and abort signal mid-retry.
+  const syncAbort = new AbortController()
+  const syncAttempts = busyRename(t, home, Infinity, Object.assign(new Error('EBUSY simulated sync'), { code: 'EBUSY' }))
+  const syncEdit = tool.execute({
+    action: 'edit',
+    id: seeded.id,
+    prompt: 'Must not commit on Windows sync retry abort',
+  }, { agent, signal: syncAbort.signal })
+  setTimeout(() => syncAbort.abort(), 15)
+  await assert.rejects(
+    syncEdit,
+    err => err?.code === 'bot/refused' && /cancelled/i.test(err.message),
+  )
+  assert.equal(syncAttempts(), 1, 'aborted Windows sync retry must not re-attempt rename')
+  assert.deepEqual(listTmpFiles(), [], 'aborted Windows sync retry must unlink temp file')
+  const afterSyncAbort = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.equal(afterSyncAbort.tasks[0].prompt, '')
+
+  // 2. Simulate Windows EBUSY during async rename (no-lease path) and abort signal mid-retry.
+  const origLease = rt.teamWriteLease
+  rt.teamWriteLease = undefined
+  const origRename = fsp.rename
+  const origWriteFile = fsp.writeFile
+  const retryAbort = new AbortController()
+  let renameAttempts = 0
+  fsp.rename = async () => {
+    renameAttempts += 1
+    setTimeout(() => retryAbort.abort(), 10)
+    throw Object.assign(new Error('EBUSY simulated async'), { code: 'EBUSY' })
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(
+      tool.execute({
+        action: 'edit',
+        id: seeded.id,
+        prompt: 'Must not commit on Windows async retry abort',
+      }, { agent, signal: retryAbort.signal }),
+      err => err?.code === 'bot/refused' && /cancelled/i.test(err.message),
+    )
+    assert.equal(renameAttempts, 1, 'aborted Windows async retry must not re-attempt rename')
+    assert.deepEqual(listTmpFiles(), [], 'aborted Windows async retry must unlink temp file')
+    const afterBusyAbort = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+    assert.equal(afterBusyAbort.tasks[0].prompt, '')
+  } finally {
+    rt.teamWriteLease = origLease
+    fsp.rename = origRename
+    syncBuiltinESMExports()
+  }
+
+  // 3. Simulate writeFile/flush failure after partial file creation -> temp file is cleaned up reliably.
+  fsp.writeFile = async (targetPath) => {
+    await origWriteFile(targetPath, 'partial', 'utf8')
+    throw Object.assign(new Error('ENOSPC simulated flush error'), { code: 'ENOSPC' })
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(
+      tool.execute({
+        action: 'edit',
+        id: seeded.id,
+        prompt: 'Must not leave temp file on write failure',
+      }, { agent }),
+      err => err?.code === 'ENOSPC',
+    )
+    assert.deepEqual(listTmpFiles(), [], 'write/flush failure must unlink partial temp file')
+  } finally {
+    fsp.writeFile = origWriteFile
+    syncBuiltinESMExports()
+  }
 })
