@@ -39,7 +39,13 @@ import {
 } from './engines.js'
 import { findEngineExecutable, findExecutable, probeEnv, probeSignIn, probeVersion, refreshSearchDirs } from './discover.js'
 import { QuotaFailoverPool, baseRouteOf, formatCooldownRemaining } from './failover.js'
-import { QuotaProbes, parseClaudeRateLimitEvent, parseCodexRateLimits, unsupportedQuota } from './quota.js'
+import {
+  QuotaProbes,
+  parseClaudeRateLimitEvent,
+  parseCodexRateLimits,
+  sweepOrphanStagedAntigravityHomes,
+  unsupportedQuota,
+} from './quota.js'
 
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
@@ -627,6 +633,7 @@ export function install(rt, {
   // Custom agents hold a route whether or not their command resolves yet; a
   // missing one fails at prompt time with a typed error.
   try { applyRoutes() } catch (error) { rt.warn?.('ds-bot: initial local agent registration failed: %s', error) }
+  try { sweepOrphanStagedAntigravityHomes() } catch {}
   const initialScan = scan().catch(error => rt.warn?.('ds-bot: initial local agent scan failed: %s', error))
   // Custom agents arrive with the state load; their routes register then too.
   void rt.load?.().then(() => { if (!disposed) applyRoutes() }).catch(() => {})

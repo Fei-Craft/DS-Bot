@@ -10,12 +10,15 @@
 //   Claude (`rate_limit_event`) sessions refreshes cached meters at zero cost.
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
-import { spawn } from 'node:child_process'
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { execFile, spawn } from 'node:child_process'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { lstat, readlink, realpath } from 'node:fs/promises'
+import { tmpdir, userInfo } from 'node:os'
+import { join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { promisify } from 'node:util'
 import { satisfies } from 'semver'
+import { readFileWithinRoot } from '../safe-file.js'
 import {
   PROBE_FORCE_KILL_AFTER_MS,
   launchOf,
@@ -23,6 +26,8 @@ import {
   runProbeCommand,
   terminateChild,
 } from './discover.js'
+
+const execFileAsync = promisify(execFile)
 
 export const QUOTA_TTL_MS = 60_000
 const UNSUPPORTED_TTL_MS = 5 * 60_000
@@ -174,79 +179,175 @@ function terminateAndWait(child, { processGroup = false, waitMs = 1_500 } = {}) 
 // never leak in, and the real profile directory is only ever read, never written
 // (no symlink back: a concurrent `agy acp` session rotating its token must never race
 // the probe's copy, and the copy must never write into the profile).
+//
 // Reads the token bytes to copy, or undefined when the profile carries no readable
 // credential — in which case the CLI is never even spawned.
 //
-// Every filesystem decision here happens on the one fd the bytes are then read
-// from: the checks and the read can never observe different files (no TOCTOU
-// window), and the fd is closed exactly once in a `finally`. Before even opening,
-// both directory components are pinned: `profileDir` and `<profileDir>/
-// antigravity-acp` must be real directories, not symlinks, and the app's realpath
-// must resolve inside the profile's realpath — otherwise a symlinked parent could
-// make the probe copy credentials out of an entirely different account's folder.
+// Security invariants on source credential reads:
+// 1. `profileDir` and `<profileDir>/antigravity-acp` must be real directories, never
+//    symlinks or Windows junctions/reparse points.
+// 2. Each candidate is `lstat`'d before opening: missing files fall through to the
+//    legacy candidate, while any present non-regular entry (symlink, FIFO, directory,
+//    socket, device) disqualifies the profile immediately without opening or blocking.
+// 3. The actual open and bounded read delegate to `safe-file.js#readFileWithinRoot`,
+//    which opens non-blockingly (`O_NONBLOCK` + `O_NOFOLLOW`), pins the parent
+//    directory chain (`/proc/self/fd` openat on Linux, pinned directory fds + before/
+//    after inode & realpath verification on macOS, reparse-point + inode/realpath
+//    checks on Windows where `O_NOFOLLOW` does not exist), and drains strictly from
+//    the verified file handle up to the 64 KiB cap.
 const ANTIGRAVITY_TOKEN_CANDIDATES = ['antigravity-oauth-token', 'acp_token.json']
 const ANTIGRAVITY_TOKEN_MAX_BYTES = 64 * 1024
+const ANTIGRAVITY_STAGED_PREFIX = 'dsb-agy-quota-'
+const ANTIGRAVITY_STAGED_PID_RE = /^dsb-agy-quota-(\d+)-/
+const ORPHAN_STAGED_HOME_MAX_AGE_MS = 5 * 60_000
+const ORPHAN_SWEEP_INTERVAL_MS = 60_000
+const WINDOWS_ACL_TIMEOUT_MS = 5_000
+const WINDOWS_SID_RE = /\b(S-1-\d+(?:-\d+)+)\b/
 
-function realDirOrNull(dir) {
-  const stat = lstatSync(dir, { throwIfNoEntry: false })
+const activeStagedHomes = new Set()
+const lastOrphanSweepAt = new Map()
+let exitCleanupRegistered = false
+let cachedWindowsPrincipal
+
+async function isWindowsReparsePoint(target) {
+  if (process.platform !== 'win32') return false
+  return readlink(target).then(() => true, () => false)
+}
+
+async function verifiedRealDir(dir) {
+  const resolved = resolve(dir)
+  const stat = await lstat(resolved).catch(() => undefined)
   if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) return null
-  try {
-    return realpathSync(dir)
-  } catch {
-    return null
-  }
+  if (await isWindowsReparsePoint(resolved)) return null
+  const real = await realpath(resolved).catch(() => undefined)
+  return typeof real === 'string' && real !== '' ? real : null
 }
 
-function readAntigravityToken(fd) {
-  // Bounded read through the already-open fd: exactly one byte past the cap proves
-  // oversize, anything smaller is the token. A file swapped or truncated mid-read
-  // either overflows the cap or comes back empty — both are rejected outright.
-  const chunks = []
-  let total = 0
-  const buffer = Buffer.alloc(Math.min(8192, ANTIGRAVITY_TOKEN_MAX_BYTES + 1))
-  for (;;) {
-    const bytesRead = readSync(fd, buffer, 0, buffer.length, null)
-    if (bytesRead === 0) break
-    total += bytesRead
-    if (total > ANTIGRAVITY_TOKEN_MAX_BYTES) return undefined
-    chunks.push(Buffer.from(buffer.subarray(0, bytesRead)))
-  }
-  if (total === 0) return undefined
-  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total)
-}
-
-function stagedAntigravityToken(profileDir) {
+async function stagedAntigravityToken(profileDir) {
   if (typeof profileDir !== 'string' || profileDir.trim() === '') return undefined
-  const profileReal = realDirOrNull(profileDir)
+  const profileReal = await verifiedRealDir(profileDir)
   if (profileReal === null) return undefined
-  const appDir = join(profileDir, 'antigravity-acp')
-  const appReal = realDirOrNull(appDir)
-  if (appReal === null || appReal !== join(profileReal, 'antigravity-acp')) return undefined
+  const appDir = join(profileReal, 'antigravity-acp')
+  const appStat = await lstat(appDir).catch(() => undefined)
+  if (appStat === undefined || appStat.isSymbolicLink() || !appStat.isDirectory()) return undefined
+  if (await isWindowsReparsePoint(appDir)) return undefined
   for (const name of ANTIGRAVITY_TOKEN_CANDIDATES) {
     const file = join(appDir, name)
     // A missing candidate falls through to the next name; a present-but-invalid
-    // one (symlink, directory, oversized, empty) disqualifies the profile.
-    if (lstatSync(file, { throwIfNoEntry: false }) === undefined) continue
-    let fd
+    // one (symlink, FIFO, directory, oversized, empty) disqualifies the profile
+    // before open() is ever attempted.
+    let entryStat
     try {
-      // O_NOFOLLOW refuses the open itself when the leaf is a symlink (POSIX);
-      // where the platform lacks it, the leading lstat above still rejects links,
-      // and fstat below can only describe the real file the fd points at.
-      fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    } catch {
+      entryStat = await lstat(file)
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue
       return undefined
     }
+    if (entryStat.isSymbolicLink() || !entryStat.isFile()) return undefined
     try {
-      const stat = fstatSync(fd)
-      if (!stat.isFile() || stat.size === 0 || stat.size > ANTIGRAVITY_TOKEN_MAX_BYTES) return undefined
-      return readAntigravityToken(fd)
+      const bytes = await readFileWithinRoot(profileReal, file, ANTIGRAVITY_TOKEN_MAX_BYTES)
+      return bytes.length === 0 ? undefined : bytes
     } catch {
       return undefined
-    } finally {
-      try { closeSync(fd) } catch {}
     }
   }
   return undefined
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // EPERM proves the process exists under another user / privilege boundary.
+    return error?.code === 'EPERM'
+  }
+}
+
+function windowsSystemTool(name) {
+  const root = process.env.SystemRoot || process.env.windir
+  return typeof root === 'string' && root.trim() !== ''
+    ? join(root.trim(), 'System32', name)
+    : name
+}
+
+async function resolveWindowsAclPrincipal({ signal, runCommand = execFileAsync } = {}) {
+  const useCache = runCommand === execFileAsync
+  if (useCache && cachedWindowsPrincipal !== undefined) return cachedWindowsPrincipal
+  try {
+    const { stdout } = await runCommand(windowsSystemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+      timeout: WINDOWS_ACL_TIMEOUT_MS,
+      windowsHide: true,
+      signal,
+    })
+    const match = WINDOWS_SID_RE.exec(String(stdout ?? ''))
+    if (match !== null) {
+      const sidPrincipal = `*${match[1]}`
+      if (useCache) cachedWindowsPrincipal = sidPrincipal
+      return sidPrincipal
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error
+  }
+  if (signal?.aborted) throw new Error('aborted while resolving Windows ACL principal')
+  const username = userInfo().username?.trim() ?? ''
+  if (username === '' || username.includes('\0') || /[\r\n"*:<>|/?]/.test(username)) {
+    throw new Error('unable to resolve Windows user principal for staged ACL')
+  }
+  const domain = process.env.USERDOMAIN?.trim() ?? ''
+  const principal = domain !== '' && !domain.includes('\0') && !/[\r\n"*:<>|/?\\]/.test(domain)
+    ? `${domain}\\${username}`
+    : username
+  if (useCache) cachedWindowsPrincipal = principal
+  return principal
+}
+
+// Locks down the empty throwaway HOME before any subdirectory or token byte is
+// written. On POSIX, `0o700` restricts directory traversal to the current UID; on
+// Windows, POSIX mode bits do not enforce NTFS DACLs, so we strip inherited ACEs
+// from `%TEMP%` and grant `(OI)(CI)F` exclusively to the current user SID/account
+// so every child (including the token file) inherits an owner-only DACL. Failing
+// closed ensures credentials are never written to an unhardened directory.
+async function hardenStagedDirectory(tmpHome, {
+  platform = process.platform,
+  signal,
+  runCommand = execFileAsync,
+  resolvePrincipal,
+} = {}) {
+  if (platform === 'win32') {
+    const principal = resolvePrincipal !== undefined
+      ? await resolvePrincipal()
+      : await resolveWindowsAclPrincipal({ signal, runCommand })
+    if (typeof principal !== 'string' || principal.trim() === '') {
+      throw new Error('empty Windows ACL principal')
+    }
+    await runCommand(windowsSystemTool('icacls.exe'), [
+      tmpHome,
+      '/inheritance:r',
+      '/grant:r',
+      `${principal}:(OI)(CI)F`,
+    ], {
+      timeout: WINDOWS_ACL_TIMEOUT_MS,
+      windowsHide: true,
+      signal,
+    })
+    return
+  }
+  chmodSync(tmpHome, 0o700)
+}
+
+function unlinkStagedTokenIfSafe(tmpHome, rm) {
+  const geminiDir = join(tmpHome, '.gemini')
+  const geminiStat = lstatSync(geminiDir, { throwIfNoEntry: false })
+  if (geminiStat === undefined || geminiStat.isSymbolicLink() || !geminiStat.isDirectory()) return
+  const cliDir = join(geminiDir, 'antigravity-cli')
+  const cliStat = lstatSync(cliDir, { throwIfNoEntry: false })
+  if (cliStat === undefined || cliStat.isSymbolicLink() || !cliStat.isDirectory()) return
+  const tokenPath = join(cliDir, 'antigravity-oauth-token')
+  const tokenStat = lstatSync(tokenPath, { throwIfNoEntry: false })
+  if (tokenStat === undefined || tokenStat.isSymbolicLink() || !tokenStat.isFile()) return
+  rm(tokenPath, { force: true })
 }
 
 // Deletes the staged copy of a credential best-effort before dropping the
@@ -257,32 +358,120 @@ function stagedAntigravityToken(profileDir) {
 const STAGED_CLEANUP_RETRIES = 5
 const STAGED_CLEANUP_RETRY_DELAY_MS = 200
 
-function cleanupStagedHome(tmpHome, { rm = rmSync } = {}) {
+function cleanupStagedHome(tmpHome, { rm = rmSync, retry = true, onDone } = {}) {
   const attempt = () => {
     // The credential copy goes first so that even a partially-failing removal
     // still drops the secret bytes before anything else.
     try {
-      rm(join(tmpHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), { force: true })
+      unlinkStagedTokenIfSafe(tmpHome, rm)
     } catch {}
-    rm(tmpHome, { recursive: true, force: true, maxRetries: STAGED_CLEANUP_RETRIES, retryDelay: 50 })
+    rm(tmpHome, { recursive: true, force: true, maxRetries: retry ? STAGED_CLEANUP_RETRIES : 0, retryDelay: 50 })
   }
   try {
     attempt()
+    onDone?.()
+    return true
   } catch {
+    if (!retry) {
+      onDone?.()
+      return false
+    }
     let retriesLeft = STAGED_CLEANUP_RETRIES
-    const retry = () => {
+    const retryAttempt = () => {
       try {
         attempt()
+        onDone?.()
       } catch {
         retriesLeft -= 1
-        if (retriesLeft <= 0) return
-        const timer = setTimeout(retry, STAGED_CLEANUP_RETRY_DELAY_MS)
+        if (retriesLeft <= 0) {
+          onDone?.()
+          return
+        }
+        const timer = setTimeout(retryAttempt, STAGED_CLEANUP_RETRY_DELAY_MS)
         timer.unref?.()
       }
     }
-    const timer = setTimeout(retry, STAGED_CLEANUP_RETRY_DELAY_MS)
+    const timer = setTimeout(retryAttempt, STAGED_CLEANUP_RETRY_DELAY_MS)
     timer.unref?.()
+    return false
   }
+}
+
+function ensureExitCleanupRegistered() {
+  if (exitCleanupRegistered) return
+  exitCleanupRegistered = true
+  process.once('exit', () => {
+    for (const dir of Array.from(activeStagedHomes)) {
+      cleanupStagedHome(dir, { retry: false, onDone: () => activeStagedHomes.delete(dir) })
+    }
+  })
+}
+
+// Removes staged Antigravity HOME directories abandoned by an abnormal exit
+// (`SIGKILL`, crash, power loss). Safe on shared temp directories: skips active
+// in-process probes, symlinks/junctions, directories owned by another POSIX UID,
+// and live peer PIDs younger than `maxAgeMs`. Dead PID-tagged directories are
+// reaped immediately so copied OAuth tokens do not linger until the age ceiling.
+export function sweepOrphanStagedAntigravityHomes({
+  baseDir = tmpdir(),
+  maxAgeMs = ORPHAN_STAGED_HOME_MAX_AGE_MS,
+  now = Date.now,
+  isPidAlive = isProcessAlive,
+  rm = rmSync,
+  uid = typeof process.getuid === 'function' ? process.getuid() : null,
+} = {}) {
+  let entries
+  try {
+    entries = readdirSync(baseDir)
+  } catch {
+    return 0
+  }
+  const currentTime = now()
+  let removed = 0
+  for (const name of entries) {
+    if (!name.startsWith(ANTIGRAVITY_STAGED_PREFIX)) continue
+    const candidate = join(baseDir, name)
+    if (activeStagedHomes.has(candidate)) continue
+    let stat
+    try {
+      stat = lstatSync(candidate)
+    } catch {
+      continue
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) continue
+    if (process.platform === 'win32') {
+      try {
+        readlinkSync(candidate)
+        continue
+      } catch {}
+    }
+    if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) continue
+    const pidMatch = ANTIGRAVITY_STAGED_PID_RE.exec(name)
+    const ageMs = currentTime - stat.mtimeMs
+    let orphan = false
+    if (pidMatch !== null) {
+      const ownerPid = Number(pidMatch[1])
+      if (ownerPid === process.pid || !isPidAlive(ownerPid) || ageMs >= maxAgeMs) {
+        orphan = true
+      }
+    } else if (ageMs >= maxAgeMs) {
+      orphan = true
+    }
+    if (!orphan) continue
+    if (cleanupStagedHome(candidate, { rm, retry: false })) removed += 1
+  }
+  return removed
+}
+
+function maybeSweepOrphanStagedHomes(baseDir) {
+  const currentTime = Date.now()
+  const last = lastOrphanSweepAt.get(baseDir) ?? 0
+  if (currentTime - last < ORPHAN_SWEEP_INTERVAL_MS) return
+  if (lastOrphanSweepAt.size >= 64) lastOrphanSweepAt.clear()
+  lastOrphanSweepAt.set(baseDir, currentTime)
+  try {
+    sweepOrphanStagedAntigravityHomes({ baseDir })
+  } catch {}
 }
 
 // Removes every case-spelling of `name` (plus `undefined` holes): Node copies an
@@ -296,37 +485,72 @@ function dropEnvCaseInsensitive(env, ...names) {
   }
 }
 
-export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TIMEOUT_MS, env = {}, version, profileDir, cleanupRm } = {}) {
+export async function probeAntigravityQuota(path, {
+  signal,
+  timeoutMs = USAGE_TIMEOUT_MS,
+  env = {},
+  version,
+  profileDir,
+  cleanupRm,
+  stagingBaseDir = tmpdir(),
+  platform = process.platform,
+  hardenCommand,
+  hardenPrincipal,
+} = {}) {
   if (latchedUnsupportedAgy.has(path)) {
     return { status: 'unsupported', unsupportedReason: 'version' }
   }
+  if (signal?.aborted) {
+    return { status: 'error', error: 'probe-failed' }
+  }
   let token
   if (profileDir !== undefined) {
-    token = stagedAntigravityToken(profileDir)
+    token = await stagedAntigravityToken(profileDir)
     if (token === undefined) return { status: 'unsupported', unsupportedReason: 'not-signed-in' }
+    if (signal?.aborted) return { status: 'error', error: 'probe-failed' }
   }
   let tmpHome
   try {
-    const overrides = {}
     if (token !== undefined) {
-      // From here on the staged tree exists conceptually: staging, probing and
-      // cleanup share this one try/finally, and a staging failure is reported
-      // without ever touching the probe result — cleanup in the finally below
-      // still removes whatever partial tree was created.
+      maybeSweepOrphanStagedHomes(stagingBaseDir)
+      // From here on the staged tree exists conceptually: staging, hardening,
+      // probing and cleanup share this one try/finally, and any staging or ACL
+      // failure fails closed without ever writing token bytes into an unhardened
+      // directory or masking cleanup in the finally below.
       try {
-        tmpHome = mkdtempSync(join(tmpdir(), 'dsb-agy-quota-'))
-        chmodSync(tmpHome, 0o700)
-        const stagedDir = join(tmpHome, '.gemini', 'antigravity-cli')
-        mkdirSync(stagedDir, { recursive: true })
-        chmodSync(join(tmpHome, '.gemini'), 0o700)
-        chmodSync(stagedDir, 0o700)
-        writeFileSync(join(stagedDir, 'antigravity-oauth-token'), token, { mode: 0o600 })
+        tmpHome = mkdtempSync(join(stagingBaseDir, `${ANTIGRAVITY_STAGED_PREFIX}${process.pid}-`))
+        activeStagedHomes.add(tmpHome)
+        ensureExitCleanupRegistered()
+        await hardenStagedDirectory(tmpHome, {
+          platform,
+          signal,
+          runCommand: hardenCommand,
+          resolvePrincipal: hardenPrincipal,
+        })
+        const geminiDir = join(tmpHome, '.gemini')
+        const stagedDir = join(geminiDir, 'antigravity-cli')
+        const stagedTokenPath = join(stagedDir, 'antigravity-oauth-token')
+        mkdirSync(geminiDir, { mode: 0o700 })
+        mkdirSync(stagedDir, { mode: 0o700 })
+        if (platform !== 'win32') {
+          chmodSync(geminiDir, 0o700)
+          chmodSync(stagedDir, 0o700)
+        }
+        writeFileSync(stagedTokenPath, token, { mode: 0o600 })
+        if (platform !== 'win32') {
+          chmodSync(stagedTokenPath, 0o600)
+        }
       } catch {
         return { status: 'error', error: 'probe-failed' }
       }
     }
-    const agyEnv = probeEnv({ ...env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true', ...overrides })
+    // Keep the default global account free of AGY_CLI_FORCE_FILE_TOKEN_STORAGE so
+    // macOS Keychain / Windows Credential Manager sign-ins continue to work; only
+    // staged named-profile probes force file-backed token storage inside tmpHome.
+    const agyEnv = probeEnv({ ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' })
     if (tmpHome !== undefined) {
+      dropEnvCaseInsensitive(agyEnv, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+      agyEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'
       // agy resolves its home through Go's os.UserHomeDir(): $HOME on POSIX,
       // %USERPROFILE% on Windows — and Go even consults %HOMEDRIVE%%HOMEPATH%
       // when USERPROFILE is unset. The staged pin only holds when every spelling
@@ -334,7 +558,7 @@ export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TI
       // side by side (Node copies the env object verbatim), and Windows'
       // case-insensitive block merges duplicates unpredictably. Strip every
       // case variant first, then write exactly one canonical key.
-      if (process.platform === 'win32') {
+      if (platform === 'win32') {
         dropEnvCaseInsensitive(agyEnv, 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH')
         agyEnv.USERPROFILE = tmpHome
       } else {
@@ -369,7 +593,12 @@ export async function probeAntigravityQuota(path, { signal, timeoutMs = USAGE_TI
     // The staged token copy is a credential: it leaves the filesystem no matter how
     // the probe ended — success, error, timeout, abort or a half-built staging —
     // and a cleanup that itself throws must never overwrite the probe's outcome.
-    if (tmpHome !== undefined) cleanupStagedHome(tmpHome, { rm: cleanupRm })
+    if (tmpHome !== undefined) {
+      cleanupStagedHome(tmpHome, {
+        rm: cleanupRm,
+        onDone: () => activeStagedHomes.delete(tmpHome),
+      })
+    }
   }
 }
 

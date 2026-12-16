@@ -175,8 +175,11 @@ test('profile route parsing, validation, env isolation, and sign-in hints', asyn
 
   const agyDir = join(home, 'cli-profiles', 'agy-work')
   assert.deepEqual(profileEnvFor('local-antigravity', agyDir), { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' })
+  const agyDefaultSpec = engineOf('local-antigravity')
+  assert.equal(agyDefaultSpec.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, 'default Antigravity account must not force file token storage (keeps OS keychain / Credential Manager)')
   const agySpec = engineOf('local-antigravity@work', [], [{ id: 'work', baseRoute: 'local-antigravity', name: 'Work', configDir: agyDir }], { home })
   assert.deepEqual(agySpec.args, ['acp', '--gemini-dir', agyDir, '--app-data-dir', 'antigravity-acp'])
+  assert.equal(agySpec.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1', 'named Antigravity profile forces file token storage')
   assert.equal(agySpec.modelsArgs, undefined, 'Antigravity profile omits global agy models probe')
   // The profile keeps the quota probe: unlike `agy models`, `agy usage` is probed in an
   // isolated staged HOME so it reads exactly this account's copied token. Dropping
