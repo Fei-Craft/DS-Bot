@@ -3861,6 +3861,17 @@ export const KO = {
   "Title": "제목",
   "Owner": "담당자",
   "Plugin": "플러그인",
+  "Reply filtering": "답장 필터링",
+  "Reply filter model": "답장 판단 모델",
+  "AI reply filter": "AI 답장 필터",
+  "Skip intermediate progress and internal Bot chatter before sending to IM": "IM으로 보내기 전에 중간 진행 상황과 Bot 간 내부 대화를 건너뜁니다",
+  "Additional filter instructions (optional)": "추가 필터 지침(선택 사항)",
+  "e.g. Only send final conclusions or errors; skip file paths": "예: 최종 결론이나 오류만 보내고 파일 경로는 생략",
+  "Choose a reply filter model": "답장 판단 모델을 선택하세요",
+  "Choose a model API for IM reply filtering": "IM 답장 필터링에 사용할 모델 API를 선택하세요",
+  "AI reply filtering must be on or off": "AI 답장 필터링은 켜짐 또는 꺼짐이어야 합니다",
+  "Filter instructions must be text": "필터 지침은 텍스트여야 합니다",
+  "Filter instructions must be 500 characters or fewer": "필터 지침은 500자 이하여야 합니다",
 }
 
 export const HOST_ERRORS_KO = [

@@ -3828,6 +3828,17 @@ export const JA = {
   "Title": "タイトル",
   "Owner": "担当",
   "Plugin": "プラグイン",
+  "Reply filtering": "返信フィルタリング",
+  "Reply filter model": "返信判定モデル",
+  "AI reply filter": "AI 返信フィルター",
+  "Skip intermediate progress and internal Bot chatter before sending to IM": "IM へ送信する前に途中の進捗や Bot 間の内部やり取りをスキップします",
+  "Additional filter instructions (optional)": "追加の判定指示（任意）",
+  "e.g. Only send final conclusions or errors; skip file paths": "例：最終結論とエラーのみ送信し、ファイルパスを含む途中経過は省略する",
+  "Choose a reply filter model": "返信判定モデルを選択してください",
+  "Choose a model API for IM reply filtering": "IM 返信フィルタリング用のモデル API を選択してください",
+  "AI reply filtering must be on or off": "AI 返信フィルターはオンまたはオフにしてください",
+  "Filter instructions must be text": "フィルター指示はテキストで入力してください",
+  "Filter instructions must be 500 characters or fewer": "フィルター指示は 500 文字以内で入力してください",
 }
 
 export const HOST_ERRORS_JA = [

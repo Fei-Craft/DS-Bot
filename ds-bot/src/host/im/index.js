@@ -13,11 +13,13 @@ import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
 import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
+import { textOf } from '../text.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
+import { cleanImFilterPrompt, judgeImOutboundReply, USER_CARD_TOOLS } from './reply-gate.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
 
@@ -44,6 +46,8 @@ const WITHHELD_ORIGINS_MAX = 500
 const LAUNCH_ORIGINS_MAX = 200
 const TAINTED_COORD_WORKS_MAX = 500
 const IM_VIA_SEQS_MAX = 500
+const ROUND_STATES_MAX = 500
+const ROUND_LINES_KEEP = 8
 const NUMBERS = /^\s*\d+(\s+\d+)*\s*$/
 // A quoted reply is answered with the message it quotes: the last messages sent
 // to a chat are kept by the ids the platform named them, and only their start.
@@ -1124,6 +1128,7 @@ export function install(rt) {
     else if (origin !== undefined) markWithheldOrigin(sessionId, 'turn origin was dropped or mixed', platformOfOrigin(origin.connId))
     origins.delete(sessionId)
     mixed.add(sessionId)
+    roundStates.delete(sessionId)
     forgetHeldOrigins(sessionId)
     taintCoordForSession(sessionId)
     const droppedRoom = rt.roomOf(sessionId)
@@ -1135,6 +1140,7 @@ export function install(rt) {
     mixed.delete(sessionId)
     nonImTurn.delete(sessionId)
     withheldOrigins.delete(sessionId)
+    roundStates.delete(sessionId)
   }
   const warnWithheldOrigin = (sessionId, turn) => {
     const withheld = withheldOrigins.get(sessionId)
@@ -1542,11 +1548,54 @@ export function install(rt) {
     if (binding !== undefined && bindingOf(liveConn, chatKey) !== binding) return undefined
     return liveConn
   }
-  const sendReply = (origin, body, { sessionId, botId, prefix = '' } = {}) => {
+  // Recent turn/round transcript and outbound-sent count per Session for the
+  // optional outbound AI filter. Captured synchronously when `sendReply` runs
+  // so `turn/end` clearing `roundStates` for the next turn never strips context
+  // from an `afterStage` gate still awaiting its verdict.
+  const roundStates = new Map()
+  const ensureRoundState = (sessionId) => {
+    if (sessionId === undefined) return undefined
+    let entry = roundStates.get(sessionId)
+    if (entry === undefined) {
+      entry = { lines: [], sentCount: 0 }
+      roundStates.set(sessionId, entry)
+      while (roundStates.size > ROUND_STATES_MAX) {
+        roundStates.delete(roundStates.keys().next().value)
+      }
+    }
+    return entry
+  }
+  const pushRoundEntry = (entry, who, text, role = 'bot') => {
+    const trimmed = String(text ?? '').trim()
+    if (entry === undefined || trimmed === '') return
+    entry.lines.push({ role, who, text: trimmed })
+    if (entry.lines.length > ROUND_LINES_KEEP) entry.lines.splice(0, entry.lines.length - ROUND_LINES_KEEP)
+  }
+
+  const sendReply = (origin, body, {
+    sessionId,
+    botId,
+    prefix = '',
+    speaker,
+    itemKind = 'bot',
+    hasWorkToolCallsInStep = false,
+    promptsUserCardInStep = false,
+    roomRouteKind,
+    extraAttachments = false,
+    recentLines,
+  } = {}) => {
     const { conn, chatKey, chat, senderId, binding } = origin
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
     const runner = runners.get(conn.id)
+    const speakerName = speaker ?? rt.botOf(botId)?.name ?? 'Bot'
+    const roundEntry = ensureRoundState(sessionId)
+    const hasExplicitLines = recentLines !== undefined
+    const noteSent = () => {
+      if (roundEntry === undefined) return
+      roundEntry.sentCount += 1
+      if (!hasExplicitLines) pushRoundEntry(roundEntry, speakerName, body, 'bot')
+    }
     const imageLinks = extractLocalMarkdownImages(body)
     const filesPossible = typeof runner?.handle?.sendFile === 'function' || runner?.handle === undefined
     const fileLinks = filesPossible ? extractLocalMarkdownFiles(body) : []
@@ -1554,17 +1603,47 @@ export function install(rt) {
       && (typeof runner?.handle?.sendImage === 'function' || runner?.handle === undefined)
       && imageLinks.length > 0
     const maybeFiles = filesPossible && fileLinks.length > 0
-    if (!maybeImages && !maybeFiles && !outboundStages.has(stageKey)) {
+    const wantsAiFilter = (conn.chats?.[chatKey] ?? chat)?.aiFilter === true
+    if (!wantsAiFilter && !maybeImages && !maybeFiles && !outboundStages.has(stageKey)) {
       enqueue(conn, chatKey, { chat: where, text: `${prefix}${body}` })
+      noteSent()
       return
     }
     afterStage(conn, chatKey, async () => {
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
       if (before === undefined) return
+      const liveChat = before.chats?.[chatKey]
+      if (liveChat?.aiFilter === true) {
+        const contextLines = hasExplicitLines ? recentLines : (roundEntry ? [...roundEntry.lines] : [])
+        const verdict = await judgeImOutboundReply(rt, {
+          connId: conn.id,
+          chatKey,
+          chatKind: liveChat.kind ?? chat.kind,
+          sessionId,
+          speaker: speakerName,
+          itemKind,
+          body,
+          customPrompt: liveChat.aiFilterPrompt ?? '',
+          hasWorkToolCallsInStep,
+          promptsUserCardInStep,
+          roomRouteKind,
+          hasAttachments: maybeImages || maybeFiles || extraAttachments,
+          sentInRound: roundEntry?.sentCount ?? 0,
+          recentLines: contextLines,
+          signal: runner?.abort?.signal,
+        })
+        if (!verdict.send) {
+          if (!verdict.aborted) ctx.logger?.info?.('ds-bot: im reply skipped by AI filter (%s %s)', conn.id, chatKey)
+          return
+        }
+      }
+      const afterGate = originStillValid(conn.id, chatKey, runner, senderId, binding)
+      if (afterGate === undefined) return
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
-        enqueue(before, chatKey, { chat: where, text: `${prefix}${body}` })
+        enqueue(afterGate, chatKey, { chat: where, text: `${prefix}${body}` })
+        noteSent()
         return
       }
       const prepared = await prepareOutboundReply(body, {
@@ -1591,6 +1670,7 @@ export function install(rt) {
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
+      if (fullText !== '' || mediaCount > 0) noteSent()
     })
   }
 
@@ -3135,7 +3215,7 @@ export function install(rt) {
     }
     // The slot is reserved before the async work: a concurrent sync cannot
     // start a second adapter for the same connection.
-    const runner = { handle: undefined, queues: new Map(), typing: undefined }
+    const runner = { handle: undefined, queues: new Map(), typing: undefined, abort: new AbortController() }
     runners.set(conn.id, runner)
     setStatus(conn.id, { state: 'connecting', at: Date.now() })
     try {
@@ -3241,6 +3321,7 @@ export function install(rt) {
       return
     }
     runner.stopped = true
+    runner.abort?.abort()
     if (runner.typing !== undefined) clearInterval(runner.typing)
     const dropOnly = stopped || connections()[id] === undefined
     if (dropOnly) {
@@ -4173,19 +4254,31 @@ export function install(rt) {
           delete data.sent[chatKey]
           scheduleWrite(conn.id)
         }
-      } else if (body.target === null) {
-        rememberPastTarget(resolveTarget(conn, chat))
-        delete chat.target
-      } else if (body.target !== undefined) {
-        const target = body.target
-        if (target.botId !== undefined && rt.botOf(target.botId) === undefined) throw new Error('Choose a Bot or a group')
-        if (target.roomId !== undefined && rt.roomOf(target.roomId) === undefined) throw new Error('Choose a Bot or a group')
-        const nextTarget = target.botId !== undefined ? { botId: String(target.botId) } : { roomId: String(target.roomId) }
-        const prevTarget = resolveTarget(conn, chat)
-        if ((prevTarget?.botId ?? prevTarget?.roomId) !== (nextTarget.botId ?? nextTarget.roomId)) {
-          rememberPastTarget(prevTarget)
+      } else {
+        if (body.aiFilter !== undefined) {
+          if (body.aiFilter === true) chat.aiFilter = true
+          else if (body.aiFilter === false || body.aiFilter === null) delete chat.aiFilter
+          else throw new Error('AI reply filtering must be on or off')
         }
-        chat.target = nextTarget
+        if (body.aiFilterPrompt !== undefined) {
+          const prompt = cleanImFilterPrompt(body.aiFilterPrompt)
+          if (prompt === '') delete chat.aiFilterPrompt
+          else chat.aiFilterPrompt = prompt
+        }
+        if (body.target === null) {
+          rememberPastTarget(resolveTarget(conn, chat))
+          delete chat.target
+        } else if (body.target !== undefined) {
+          const target = body.target
+          if (target.botId !== undefined && rt.botOf(target.botId) === undefined) throw new Error('Choose a Bot or a group')
+          if (target.roomId !== undefined && rt.roomOf(target.roomId) === undefined) throw new Error('Choose a Bot or a group')
+          const nextTarget = target.botId !== undefined ? { botId: String(target.botId) } : { roomId: String(target.roomId) }
+          const prevTarget = resolveTarget(conn, chat)
+          if ((prevTarget?.botId ?? prevTarget?.roomId) !== (nextTarget.botId ?? nextTarget.roomId)) {
+            rememberPastTarget(prevTarget)
+          }
+          chat.target = nextTarget
+        }
       }
       await rt.save()
       return true
@@ -4617,6 +4710,14 @@ export function install(rt) {
             }
           }
         }
+        if (origins.has(session.id) && !mixed.has(session.id) && rt.roomOf(session.id) === undefined) {
+          const inboundText = textOf(event.data?.content)
+          if (inboundText !== '') {
+            const role = source?.kind === SOURCE_KIND ? 'bot' : 'user'
+            const who = role === 'bot' ? (source?.senderName ?? 'Bot') : 'User'
+            pushRoundEntry(ensureRoundState(session.id), who, inboundText, role)
+          }
+        }
       }
     }
     if (event.type === 'turn/end') {
@@ -4724,6 +4825,12 @@ export function install(rt) {
       }
       flushText()
     }
+    const rawBlocks = event.type === 'assistant/message' && Array.isArray(event.data?.message?.content)
+      ? event.data.message.content
+      : []
+    const toolBlocks = rawBlocks.filter(block => block?.type === 'tool-call' || block?.type === 'tool_use')
+    const hasWorkToolCallsInStep = toolBlocks.some(block => !USER_CARD_TOOLS.has(block?.name))
+    const promptsUserCardInStep = toolBlocks.some(block => USER_CARD_TOOLS.has(block?.name))
     for (const item of outboundItems) {
       if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
       if (origin === undefined) {
@@ -4732,7 +4839,14 @@ export function install(rt) {
       }
       const body = item.kind === 'bot' ? item.text : viewCardImText({ title: item.title, view: item.view }) || (item.title ?? '')
       if (item.kind === 'bot' && shouldHideSilentText(body, silentBotTurn)) continue
-      sendReply(origin, body, { sessionId: session.id, botId })
+      sendReply(origin, body, {
+        sessionId: session.id,
+        botId,
+        speaker: rt.botOf(botId)?.name,
+        itemKind: item.kind,
+        hasWorkToolCallsInStep,
+        promptsUserCardInStep,
+      })
     }
   })
 
@@ -4764,7 +4878,24 @@ export function install(rt) {
     const body = rawImText !== undefined
       ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
       : line.text
-    sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+    const priorRoomLines = (room.log ?? [])
+      .filter(entry => entry.kind === undefined && entry.seq !== line.seq && typeof entry.text === 'string' && entry.text.trim() !== '')
+      .slice(-ROUND_LINES_KEEP)
+      .map(entry => ({
+        role: entry.botId === undefined ? 'user' : 'bot',
+        who: entry.who ?? (entry.botId === undefined ? 'User' : 'Bot'),
+        text: entry.text,
+      }))
+    sendReply(origin, body, {
+      sessionId: roomSessionId,
+      botId: line.botId,
+      prefix: `**${line.who}**: `,
+      speaker: line.who,
+      itemKind: rawImText !== undefined ? 'view' : 'bot',
+      roomRouteKind: line.route?.kind ?? 'visible',
+      extraAttachments: Array.isArray(line.presented) && line.presented.length > 0,
+      recentLines: priorRoomLines,
+    })
   })
 
   rt.onApproval((kind, data) => {
@@ -4848,6 +4979,7 @@ export function install(rt) {
       taintedCoordWorks.clear()
       withheldQuestions.clear()
       sentQuestions.clear()
+      roundStates.clear()
       return Promise.all([...runners.keys()].map(stop)).then(async () => {
         await drainOutboundBounded()
         runtimeWritesClosed = true

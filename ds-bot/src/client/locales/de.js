@@ -3861,6 +3861,17 @@ export const DE = {
   "Title": "Titel",
   "Owner": "Zuständig",
   "Plugin": "Plugin",
+  "Reply filtering": "Antwortfilterung",
+  "Reply filter model": "Antwortfilter-Modell",
+  "AI reply filter": "KI-Antwortfilter",
+  "Skip intermediate progress and internal Bot chatter before sending to IM": "Zwischenschritte und interne Bot-Absprachen vor dem Senden an IM überspringen",
+  "Additional filter instructions (optional)": "Zusätzliche Filteranweisungen (optional)",
+  "e.g. Only send final conclusions or errors; skip file paths": "z. B. Nur Endergebnisse oder Fehler senden; Dateipfade weglassen",
+  "Choose a reply filter model": "Wähle ein Antwortfilter-Modell",
+  "Choose a model API for IM reply filtering": "Wähle eine Modell-API für die IM-Antwortfilterung",
+  "AI reply filtering must be on or off": "Die KI-Antwortfilterung muss ein- oder ausgeschaltet sein",
+  "Filter instructions must be text": "Filteranweisungen müssen Text sein",
+  "Filter instructions must be 500 characters or fewer": "Filteranweisungen dürfen höchstens 500 Zeichen lang sein",
 }
 
 export const HOST_ERRORS_DE = [
