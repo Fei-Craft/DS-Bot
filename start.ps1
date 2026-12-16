@@ -75,10 +75,31 @@ function Ensure-MediumIntegrity {
     }
 }
 
+function Assert-TempDirectories {
+    # cmd.exe (invoked by npm.cmd) hangs silently when TEMP points to a missing
+    # directory, and Node/DSH tools fail later in fs.mkdtemp when TEMP or TMP is
+    # invalid. Fail fast with an actionable message before running npm.
+    foreach ($name in @('TEMP', 'TMP')) {
+        $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+        if ([string]::IsNullOrWhiteSpace($value)) { continue }
+        $exists = $false
+        try { $exists = Test-Path -LiteralPath $value -PathType Container } catch { $exists = $false }
+        if (-not $exists) {
+            $hint = "Fix $name or restart your terminal."
+            $userValue = [Environment]::GetEnvironmentVariable($name, 'User')
+            if (-not [string]::IsNullOrWhiteSpace($userValue) -and $userValue -ne $value) {
+                $hint = "This shell still has a stale $name (User setting is '$userValue'). Close all terminal windows (including all Windows Terminal windows) and reopen a fresh shell."
+            }
+            throw "$name does not point to an existing directory: '$value'. $hint"
+        }
+    }
+}
+
 $envNames = @('DS_BOT_HOME', 'DS_BOT_WORKSPACE', 'DS_BOT_SHELL_DATA', 'ELECTRON_RUN_AS_NODE')
 $savedEnv = @{}
 foreach ($name in $envNames) { $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 try {
+    Assert-TempDirectories
     & $node --version
     if ($LASTEXITCODE -ne 0) { throw 'Node.js could not start.' }
     $pluginHash = Get-SourceHash @((Join-Path $plugin 'package.json'), (Join-Path $plugin 'package-lock.json'), (Join-Path $plugin '.npmrc'))
