@@ -319,7 +319,7 @@ export function extendCausalChain(incomingChain, watch, event) {
   }
 }
 
-export function eventSourceMeta(event, watchOrSub, { causalChain } = {}) {
+export function eventSourceMeta(event, watchOrSub, { causalChain, deliveryKey } = {}) {
   const sourceKind = event.source?.kind ?? 'external'
   const trust = normalizeTrust(event.trust, sourceKind)
   const watchId = event.watchId ?? watchOrSub?.watchId ?? (watchOrSub?.kind ? watchOrSub.id : undefined)
@@ -330,6 +330,7 @@ export function eventSourceMeta(event, watchOrSub, { causalChain } = {}) {
     role: 'event',
     eventId: event.id,
     exchangeId: event.id,
+    ...(typeof deliveryKey === 'string' && deliveryKey !== '' ? { deliveryKey } : {}),
     ...(watchId ? { watchId } : {}),
     sourceKind,
     sourceId: event.source?.id ?? '',

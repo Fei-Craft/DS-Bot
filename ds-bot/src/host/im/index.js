@@ -1043,11 +1043,12 @@ export function install(rt) {
     }
     return delivered
   }
-  const imDeliverProactiveNotify = (expectedBinding, rawText, { dedupeScope = '' } = {}) => {
+  const imDeliverProactiveNotify = (expectedBinding, rawText, { dedupeScope = '', deliveryKey } = {}) => {
     const botId = typeof expectedBinding === 'string' && expectedBinding.startsWith('bot:')
       ? expectedBinding.slice(4)
       : undefined
-    return deliverProactive(undefined, expectedBinding, 'event', rawText, { botId, dedupeScope })
+    const effectiveScope = dedupeScope || (typeof deliveryKey === 'string' && deliveryKey !== '' ? `notify:${deliveryKey}` : '')
+    return deliverProactive(undefined, expectedBinding, 'event', rawText, { botId, dedupeScope: effectiveScope })
   }
   const jobImageBytes = (job) => {
     const data = job?.image?.data ?? job?.file?.data

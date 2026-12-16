@@ -197,6 +197,7 @@ export function createEventLedger(rt) {
       ...(decision.target ? { target: decision.target } : {}),
       ...(decision.sessionId ? { sessionId: String(decision.sessionId) } : {}),
       ...(Number.isInteger(decision.coalescedCount) ? { coalescedCount: decision.coalescedCount } : {}),
+      ...(decision.deduplicated === true ? { deduplicated: true } : {}),
     }
     rt.ledger.append(book, record)
     await rt.ledger.written?.(book)

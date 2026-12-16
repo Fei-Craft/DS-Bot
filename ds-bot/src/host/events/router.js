@@ -49,6 +49,8 @@ const DEAD_LETTERS_MAX = 200
 const CONTEXT_QUEUE_MAX_PER_TARGET = 50
 const CONTEXT_QUEUE_TOTAL_MAX = 500
 const NOTIFY_ALERTS_MAX = 40
+const RECEIVED_KEYS_MAX = 4_000
+const MAX_CANDIDATE_PART_SESSIONS = 4
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/
 const QUIET_DRAIN_MS = 30_000
 
@@ -230,7 +232,40 @@ export function createEventRouter(rt, eventLedger, {
   const legacySubsPath = join(dir, 'subscriptions.json')
   const dlqPath = join(dir, 'dead-letters.json')
   const contextQueuePath = join(dir, 'context-queue.json')
+  const notifyAlertsPath = join(dir, 'notify-alerts.json')
   const pendingPath = join(dir, 'pending-deliveries.json')
+
+  function rememberBoundedKey(set, key) {
+    if (typeof key !== 'string' || key === '') return
+    set.delete(key)
+    set.add(key)
+    while (set.size > RECEIVED_KEYS_MAX) {
+      set.delete(set.values().next().value)
+    }
+  }
+
+  function loadKeyedQueue(path) {
+    const raw = readJson(path, [])
+    if (Array.isArray(raw)) {
+      const keys = new Set()
+      for (const item of raw) {
+        if (typeof item?.deliveryKey === 'string' && item.deliveryKey !== '') rememberBoundedKey(keys, item.deliveryKey)
+      }
+      return { items: raw, receivedKeys: keys }
+    }
+    if (raw && typeof raw === 'object') {
+      const items = Array.isArray(raw.items) ? raw.items : []
+      const keys = new Set()
+      if (Array.isArray(raw.receivedKeys)) {
+        for (const k of raw.receivedKeys) rememberBoundedKey(keys, k)
+      }
+      for (const item of items) {
+        if (typeof item?.deliveryKey === 'string' && item.deliveryKey !== '') rememberBoundedKey(keys, item.deliveryKey)
+      }
+      return { items, receivedKeys: keys }
+    }
+    return { items: [], receivedKeys: new Set() }
+  }
 
   function loadInitialWatches() {
     if (existsSync(watchesPath)) {
@@ -251,10 +286,13 @@ export function createEventRouter(rt, eventLedger, {
   let watches = loadInitialWatches()
   let deadLetters = readJson(dlqPath, [])
   if (!Array.isArray(deadLetters)) deadLetters = []
-  let contextQueue = readJson(contextQueuePath, [])
-  if (!Array.isArray(contextQueue)) contextQueue = []
+  const initialContext = loadKeyedQueue(contextQueuePath)
+  let contextQueue = initialContext.items
+  let contextReceivedKeys = initialContext.receivedKeys
+  const initialNotify = loadKeyedQueue(notifyAlertsPath)
+  let notifyAlerts = initialNotify.items
+  let notifyReceivedKeys = initialNotify.receivedKeys
   let pendingDeliveries = loadPendingDeliveries()
-  const notifyAlerts = []
 
   const hourHits = new Map()
   const coalesceMap = new Map()
@@ -309,7 +347,20 @@ export function createEventRouter(rt, eventLedger, {
   }
   const saveWatches = (token) => { writeFenced(watchesPath, watches, token) }
   const saveDlq = (token) => { writeFenced(dlqPath, deadLetters, token) }
-  const saveContextQueue = (token) => { writeFenced(contextQueuePath, contextQueue, token) }
+  const saveContextQueue = (token) => {
+    writeFenced(contextQueuePath, {
+      version: 2,
+      items: contextQueue,
+      receivedKeys: [...contextReceivedKeys],
+    }, token)
+  }
+  const saveNotifyAlerts = (token) => {
+    writeFenced(notifyAlertsPath, {
+      version: 2,
+      items: notifyAlerts,
+      receivedKeys: [...notifyReceivedKeys],
+    }, token)
+  }
   const savePendingDeliveries = (token) => { writeFenced(pendingPath, pendingDeliveries, token) }
 
   const reloadIfReadOnly = () => {
@@ -317,8 +368,12 @@ export function createEventRouter(rt, eventLedger, {
       watches = loadInitialWatches()
       const d = readJson(dlqPath, [])
       if (Array.isArray(d)) deadLetters = d
-      const cq = readJson(contextQueuePath, [])
-      if (Array.isArray(cq)) contextQueue = cq
+      const cq = loadKeyedQueue(contextQueuePath)
+      contextQueue = cq.items
+      contextReceivedKeys = cq.receivedKeys
+      const na = loadKeyedQueue(notifyAlertsPath)
+      notifyAlerts = na.items
+      notifyReceivedKeys = na.receivedKeys
       pendingDeliveries = loadPendingDeliveries()
     }
   }
@@ -384,8 +439,12 @@ export function createEventRouter(rt, eventLedger, {
     watches = loadInitialWatches()
     const d = readJson(dlqPath, [])
     deadLetters = Array.isArray(d) ? d : []
-    const cq = readJson(contextQueuePath, [])
-    contextQueue = Array.isArray(cq) ? cq : []
+    const cq = loadKeyedQueue(contextQueuePath)
+    contextQueue = cq.items
+    contextReceivedKeys = cq.receivedKeys
+    const na = loadKeyedQueue(notifyAlertsPath)
+    notifyAlerts = na.items
+    notifyReceivedKeys = na.receivedKeys
     pendingDeliveries = loadPendingDeliveries()
     eventLedger.resetCaches?.()
     if (!disposed && token) {
@@ -401,11 +460,46 @@ export function createEventRouter(rt, eventLedger, {
 
   function upsertPending(item, token) {
     const idx = pendingDeliveries.findIndex(p => p.deliveryKey === item.deliveryKey || (item.coalesceKey && p.coalesceKey === item.coalesceKey))
-    if (idx >= 0) pendingDeliveries[idx] = item
-    else pendingDeliveries.push(item)
+    if (idx >= 0) {
+      const prev = pendingDeliveries[idx]
+      const prevSessions = Array.isArray(prev?.attemptedSessionIds) ? prev.attemptedSessionIds : []
+      const nextSessions = Array.isArray(item.attemptedSessionIds) ? item.attemptedSessionIds : []
+      const mergedSessions = [...new Set([...prevSessions, ...nextSessions].filter(Boolean))]
+      pendingDeliveries[idx] = {
+        ...item,
+        ...(mergedSessions.length > 0 ? { attemptedSessionIds: mergedSessions } : {}),
+        ...(prev?.targetAccepted && !item.targetAccepted ? { targetAccepted: prev.targetAccepted } : {}),
+      }
+    } else {
+      pendingDeliveries.push(item)
+    }
     if (pendingDeliveries.length > PENDING_DELIVERIES_MAX) {
       pendingDeliveries = pendingDeliveries.slice(pendingDeliveries.length - PENDING_DELIVERIES_MAX)
     }
+    savePendingDeliveries(token)
+  }
+
+  function recordPendingAttemptedSession(deliveryKey, sessionId, token) {
+    if (!deliveryKey || typeof sessionId !== 'string' || sessionId === '') return
+    const item = pendingDeliveries.find(p => p.deliveryKey === deliveryKey)
+    if (!item) return
+    const list = Array.isArray(item.attemptedSessionIds) ? item.attemptedSessionIds : []
+    if (list.includes(sessionId)) return
+    item.attemptedSessionIds = [...list, sessionId]
+    item.updatedAt = Date.now()
+    savePendingDeliveries(token)
+  }
+
+  function markPendingTargetAccepted(deliveryKey, receipt, token) {
+    if (!deliveryKey || !receipt) return
+    const item = pendingDeliveries.find(p => p.deliveryKey === deliveryKey)
+    if (!item) return
+    item.targetAccepted = {
+      outcome: receipt.outcome,
+      ...(receipt.sessionId ? { sessionId: receipt.sessionId } : {}),
+      at: receipt.at ?? Date.now(),
+    }
+    item.updatedAt = Date.now()
     savePendingDeliveries(token)
   }
 
@@ -942,8 +1036,11 @@ export function createEventRouter(rt, eventLedger, {
 
   // --- Silent context queue (`mode: 'context'` -> injected on `agent/pre-step`) ---
   function enqueueContext(event, watch, envelope, sourceMeta, { privateBotId, nowMs = Date.now(), deliveryKey, token } = {}) {
-    if (deliveryKey && contextQueue.some(item => item.deliveryKey === deliveryKey)) {
-      return contextQueue.find(item => item.deliveryKey === deliveryKey)
+    if (deliveryKey && (contextReceivedKeys.has(deliveryKey) || contextQueue.some(item => item.deliveryKey === deliveryKey))) {
+      return {
+        entry: contextQueue.find(item => item.deliveryKey === deliveryKey) ?? null,
+        deduplicated: true,
+      }
     }
     const tKey = targetKey(watch.target)
     const entry = {
@@ -961,6 +1058,7 @@ export function createEventRouter(rt, eventLedger, {
       createdAt: nowMs,
     }
     contextQueue.push(entry)
+    if (deliveryKey) rememberBoundedKey(contextReceivedKeys, deliveryKey)
     // Bound per-target queue to prevent unbounded memory growth.
     const sameTarget = contextQueue.filter(item => item.targetKey === tKey)
     if (sameTarget.length > CONTEXT_QUEUE_MAX_PER_TARGET) {
@@ -971,7 +1069,7 @@ export function createEventRouter(rt, eventLedger, {
       contextQueue = contextQueue.slice(contextQueue.length - CONTEXT_QUEUE_TOTAL_MAX)
     }
     saveContextQueue(token)
-    return entry
+    return { entry, deduplicated: false }
   }
 
   function consumeContextForSession(sessionId) {
@@ -1047,7 +1145,13 @@ export function createEventRouter(rt, eventLedger, {
   }
 
   // --- Notify alerts (`mode: 'notify'` -> Inbox source + optional proactive IM) ---
-  function pushNotifyAlert(event, watch, { nowMs = Date.now() } = {}) {
+  function pushNotifyAlert(event, watch, { nowMs = Date.now(), deliveryKey, token } = {}) {
+    if (deliveryKey && (notifyReceivedKeys.has(deliveryKey) || notifyAlerts.some(a => a.deliveryKey === deliveryKey))) {
+      return {
+        item: notifyAlerts.find(a => a.deliveryKey === deliveryKey) ?? null,
+        deduplicated: true,
+      }
+    }
     const botId = watch.target?.kind === 'bot' ? watch.target.botId : undefined
     const roomId = watch.target?.kind === 'room' ? watch.target.roomId : undefined
     const headline = event.title && event.summary && event.title !== event.summary
@@ -1058,6 +1162,7 @@ export function createEventRouter(rt, eventLedger, {
       kind: 'event-alert',
       group: event.source?.kind === 'watchdog' ? 'fix' : 'suggest',
       ref: event.id,
+      ...(deliveryKey ? { deliveryKey } : {}),
       at: nowMs,
       ...(botId ? { botId, sessionId: rt.chatOf?.(botId) } : {}),
       ...(roomId ? { roomId, sessionId: rt.roomOf?.(roomId) ? rt.sessionOfRoom?.(rt.roomOf(roomId)) : undefined } : {}),
@@ -1065,19 +1170,100 @@ export function createEventRouter(rt, eventLedger, {
     }
     notifyAlerts.unshift(item)
     if (notifyAlerts.length > NOTIFY_ALERTS_MAX) notifyAlerts.length = NOTIFY_ALERTS_MAX
+    if (deliveryKey) rememberBoundedKey(notifyReceivedKeys, deliveryKey)
+    // Persist durable target receipt atomically BEFORE triggering external proactive IM side-effect.
+    saveNotifyAlerts(token)
     rt.inboxChanged?.()
 
     if (watch.target && typeof rt.imDeliverProactiveNotify === 'function') {
       const binding = targetKey(watch.target)
       rt.imDeliverProactiveNotify(binding, text, {
-        dedupeScope: `notify:${watch.id}:${event.id}`,
+        dedupeScope: deliveryKey ? `notify:${deliveryKey}` : `notify:${watch.id}:${event.id}`,
+        ...(deliveryKey ? { deliveryKey } : {}),
       })
     }
-    return item
+    return { item, deduplicated: false }
   }
 
   function inboxItems() {
+    reloadIfReadOnly()
     return notifyAlerts.map(item => ({ ...item }))
+  }
+
+  function liveSessionIdForTarget(target) {
+    if (!target || typeof target !== 'object') return undefined
+    if (target.kind === 'room') {
+      const room = rt.roomOf?.(target.roomId)
+      return room ? rt.sessionOfRoom?.(room) : undefined
+    }
+    if (target.kind === 'bot') {
+      return rt.botOf?.(target.botId) ? rt.chatOf?.(target.botId) : undefined
+    }
+    return undefined
+  }
+
+  function candidateSessionsForTarget(target, attemptedSessionIds = []) {
+    const out = []
+    const add = (sid) => {
+      if (typeof sid === 'string' && sid !== '' && !out.includes(sid)) out.push(sid)
+    }
+    add(liveSessionIdForTarget(target))
+    if (Array.isArray(attemptedSessionIds)) {
+      for (const sid of attemptedSessionIds) add(sid)
+    }
+    if (target?.kind === 'bot') {
+      const bot = rt.botOf?.(target.botId)
+      const segments = Array.isArray(bot?.segments) ? bot.segments.slice(-MAX_CANDIDATE_PART_SESSIONS).reverse() : []
+      for (const seg of segments) add(seg?.sessionId)
+    } else if (target?.kind === 'room') {
+      const room = rt.roomOf?.(target.roomId)
+      const parts = Array.isArray(room?.parts) ? room.parts.slice(-MAX_CANDIDATE_PART_SESSIONS).reverse() : []
+      for (const part of parts) add(part?.sessionId)
+    }
+    return out
+  }
+
+  // Target-boundary idempotency verification: proves whether the target already durably
+  // accepted `deliveryKey` even when the previous host crashed BEFORE appending the
+  // terminal ledger decision.
+  async function checkTargetAlreadyAccepted(watch, deliveryKey, { attemptedSessionIds = [], targetAccepted } = {}) {
+    if (typeof deliveryKey !== 'string' || deliveryKey === '') return null
+    const mode = watch?.mode === 'drive' ? 'wake' : (watch?.mode ?? 'wake')
+
+    if (mode === 'context') {
+      if (contextReceivedKeys.has(deliveryKey) || contextQueue.some(item => item.deliveryKey === deliveryKey)) {
+        return { outcome: 'context_queued', sessionId: liveSessionIdForTarget(watch?.target) }
+      }
+      if (targetAccepted?.outcome) return targetAccepted
+      return null
+    }
+
+    if (mode === 'notify') {
+      if (notifyReceivedKeys.has(deliveryKey) || notifyAlerts.some(item => item.deliveryKey === deliveryKey)) {
+        return { outcome: 'notified', sessionId: undefined }
+      }
+      if (targetAccepted?.outcome) return targetAccepted
+      return null
+    }
+
+    // mode === 'wake': inspect target DSH session(s) directly via cold-read-safe queryDeliveryStatus
+    if (typeof rt.queryDeliveryStatus === 'function' && watch?.target) {
+      const candidates = candidateSessionsForTarget(watch.target, attemptedSessionIds)
+      for (const sid of candidates) {
+        const res = await rt.queryDeliveryStatus(sid, { idempotencyKey: deliveryKey })
+        if (res && typeof res.status === 'string' && res.status !== 'not_found') {
+          return { outcome: 'delivered', sessionId: sid }
+        }
+      }
+    }
+
+    if (targetAccepted?.outcome) {
+      return {
+        outcome: targetAccepted.outcome,
+        sessionId: targetAccepted.sessionId,
+      }
+    }
+    return null
   }
 
   async function deliverToTarget(event, watch, {
@@ -1088,21 +1274,28 @@ export function createEventRouter(rt, eventLedger, {
     deliveryKey,
     token,
   } = {}) {
+    const tKey = targetKey(watch.target)
+    const idemKey = (typeof deliveryKey === 'string' && deliveryKey !== '')
+      ? deliveryKey
+      : deliveryKeyOf(event.id, watch.id, tKey)
     const envelope = await formatEventEnvelope(rt, event, watch, { coalescedCount })
-    const sourceMeta = eventSourceMeta(event, watch, { causalChain })
+    const sourceMeta = eventSourceMeta(event, watch, { causalChain, deliveryKey: idemKey })
     const mode = watch.mode === 'drive' ? 'wake' : (watch.mode ?? 'wake')
 
     if (mode === 'notify') {
-      pushNotifyAlert(event, watch, { nowMs })
-      return { outcome: 'notified', sessionId: undefined }
+      const { deduplicated } = pushNotifyAlert(event, watch, { nowMs, deliveryKey: idemKey, token })
+      return { outcome: 'notified', sessionId: undefined, deduplicated }
     }
 
     if (mode === 'context') {
-      enqueueContext(event, watch, envelope, sourceMeta, { privateBotId, nowMs, deliveryKey, token })
-      const sessionId = watch.target?.kind === 'room'
-        ? (rt.roomOf(watch.target.roomId) ? rt.sessionOfRoom(rt.roomOf(watch.target.roomId)) : undefined)
-        : (watch.target?.kind === 'bot' ? rt.chatOf(watch.target.botId) : undefined)
-      return { outcome: 'context_queued', sessionId }
+      const { deduplicated } = enqueueContext(event, watch, envelope, sourceMeta, {
+        privateBotId,
+        nowMs,
+        deliveryKey: idemKey,
+        token,
+      })
+      const sessionId = liveSessionIdForTarget(watch.target)
+      return { outcome: 'context_queued', sessionId, deduplicated }
     }
 
     // mode === 'wake'
@@ -1110,6 +1303,7 @@ export function createEventRouter(rt, eventLedger, {
       const room = rt.roomOf(watch.target.roomId)
       if (!room) throw new Error(`Group chat ${watch.target.roomId} no longer exists`)
       const sessionId = rt.sessionOfRoom(room)
+      recordPendingAttemptedSession(idemKey, sessionId, token)
       const content = [
         { type: 'text', text: envelope.text },
         ...(envelope.files ?? []).map(attachment => ({ type: 'file', attachment })),
@@ -1119,17 +1313,20 @@ export function createEventRouter(rt, eventLedger, {
         source: {
           ...sourceMeta,
           roomId: room.id,
+          idempotencyKey: idemKey,
+          deliveryKey: idemKey,
         },
       })
       const agent = await rt.resolveAgent(sessionId)
-      agent.followup(message, { idempotencyKey: `event:${watch.id}:${event.id}` })
+      agent.followup(message, { idempotencyKey: idemKey })
       await rt.ctx.sessions.flush(agent.session)
-      return { outcome: 'delivered', sessionId }
+      return { outcome: 'delivered', sessionId, deduplicated: false }
     }
 
     const bot = rt.botOf(watch.target.botId)
     if (!bot) throw new Error(`Bot ${watch.target.botId} no longer exists`)
     const sessionId = rt.chatOf(bot.id)
+    recordPendingAttemptedSession(idemKey, sessionId, token)
     await rt.deliver({
       toId: bot.id,
       sessionId,
@@ -1140,12 +1337,12 @@ export function createEventRouter(rt, eventLedger, {
       role: 'event',
       audience: 'user',
       exchangeId: event.id,
-      idempotencyKey: `event:${watch.id}:${event.id}`,
+      idempotencyKey: idemKey,
       recordExchange: false,
       wake: true,
       eventMeta: sourceMeta,
     })
-    return { outcome: 'delivered', sessionId }
+    return { outcome: 'delivered', sessionId, deduplicated: false }
   }
 
   function rollbackQuotaSlot(watchId, slot) {
@@ -1162,6 +1359,8 @@ export function createEventRouter(rt, eventLedger, {
     isVirtual = false,
     expectedVersion,
     deliveryKey,
+    attemptedSessionIds,
+    targetAccepted,
     skipIdempotencyCheck = false,
     nowMs = Date.now(),
     coalescedCount = 0,
@@ -1181,7 +1380,7 @@ export function createEventRouter(rt, eventLedger, {
       nowMs,
     })) {
       removePending(dKey, activeToken)
-      return { outcome: 'already_delivered', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+      return { ok: true, outcome: 'already_delivered', skipped: true, deduplicated: true, targetKey: tKey, privateTarget: targetPrivate }
     }
     if (inFlightDeliveries.has(dKey)) {
       return { outcome: 'in_flight', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
@@ -1193,6 +1392,57 @@ export function createEventRouter(rt, eventLedger, {
     let liveWatch = watch
 
     try {
+      // 0. Target-boundary idempotency check BEFORE watch-stale/quota/one-shot checks:
+      // if a prior process already durably delivered `dKey` to the target and crashed
+      // before appending the terminal ledger decision, reconcile the ledger and clear
+      // pending WITHOUT re-enqueuing, re-waking, or re-notifying the target.
+      if (!skipIdempotencyCheck) {
+        const pendingEntry = pendingDeliveries.find(p => p.deliveryKey === dKey)
+        const mergedSessions = [
+          ...(Array.isArray(attemptedSessionIds) ? attemptedSessionIds : []),
+          ...(Array.isArray(pendingEntry?.attemptedSessionIds) ? pendingEntry.attemptedSessionIds : []),
+        ]
+        const priorAccepted = targetAccepted ?? pendingEntry?.targetAccepted
+        let alreadyAccepted = null
+        try {
+          alreadyAccepted = await checkTargetAlreadyAccepted(watch, dKey, {
+            attemptedSessionIds: mergedSessions,
+            targetAccepted: priorAccepted,
+          })
+        } catch (queryErr) {
+          if (queryErr?.code === 'ELOCKLOST' || queryErr?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
+            return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+          }
+          // Fail closed: never blindly duplicate-deliver when target delivery status cannot be read.
+          rt.warn?.('ds-bot: deferring delivery %s because target delivery status could not be verified: %s', dKey, queryErr?.message ?? queryErr)
+          return { outcome: 'deferred_status_unknown', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+        }
+        if (!isTokenValid(activeToken)) {
+          return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
+        }
+        if (alreadyAccepted) {
+          await eventLedger.recordDecision({
+            eventId: event.id,
+            deliveryKey: dKey,
+            watchId: watch.id,
+            subId: watch.id,
+            outcome: alreadyAccepted.outcome,
+            deduplicated: true,
+            target: watch.target,
+            ...(alreadyAccepted.sessionId ? { sessionId: alreadyAccepted.sessionId } : {}),
+            ...(coalescedCount > 1 ? { coalescedCount } : {}),
+          }, { privateBotId: decisionPrivateBotId, nowMs })
+          removePending(dKey, activeToken)
+          return {
+            ok: true,
+            outcome: alreadyAccepted.outcome,
+            sessionId: alreadyAccepted.sessionId,
+            deduplicated: true,
+            targetKey: tKey,
+            privateTarget: targetPrivate,
+          }
+        }
+      }
       // 1. Live watch + monotonic version enforcement (P1-5)
       if (!isVirtual) {
         const live = watches.find(w => w.id === watch.id)
@@ -1327,7 +1577,7 @@ export function createEventRouter(rt, eventLedger, {
 
       const outgoingChain = extendCausalChain(event.causalChain, liveWatch, event)
       try {
-        const { outcome, sessionId } = await deliverToTarget(event, liveWatch, {
+        const { outcome, sessionId, deduplicated = false } = await deliverToTarget(event, liveWatch, {
           coalescedCount,
           privateBotId: decisionPrivateBotId,
           nowMs,
@@ -1338,7 +1588,8 @@ export function createEventRouter(rt, eventLedger, {
         if (!isTokenValid(activeToken)) {
           return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
         }
-        if (!isVirtual) {
+        markPendingTargetAccepted(dKey, { outcome, sessionId, at: nowMs }, activeToken)
+        if (!isVirtual && !deduplicated) {
           recordWatchHit(liveWatch.id, { nowMs, token: activeToken })
         }
         await eventLedger.recordDecision({
@@ -1350,9 +1601,17 @@ export function createEventRouter(rt, eventLedger, {
           target: liveWatch.target,
           ...(sessionId ? { sessionId } : {}),
           ...(coalescedCount > 1 ? { coalescedCount } : {}),
+          ...(deduplicated ? { deduplicated: true } : {}),
         }, { privateBotId: decisionPrivateBotId, nowMs })
         removePending(dKey, activeToken)
-        return { outcome, sessionId, targetKey: tKey, privateTarget: targetPrivate }
+        return {
+          ok: true,
+          outcome,
+          sessionId,
+          ...(deduplicated ? { deduplicated: true } : {}),
+          targetKey: tKey,
+          privateTarget: targetPrivate,
+        }
       } catch (error) {
         if (error?.code === 'ELOCKLOST' || error?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
           return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
@@ -1443,7 +1702,7 @@ export function createEventRouter(rt, eventLedger, {
           coalescedCount: item.count,
           token,
         })
-        if (res?.outcome !== 'aborted_lease_lost') {
+        if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'deferred_status_unknown') {
           removePendingKeys(item.deliveryKeys, token)
         }
         drained += 1
@@ -1725,6 +1984,8 @@ export function createEventRouter(rt, eventLedger, {
       event,
       watchId: watch.id,
       watchVersion: versionToEnforce,
+      mode: watch.mode,
+      target: watch.target,
       isVirtual: Boolean(isVirtual),
       ...(isVirtual ? { virtualWatch: watch } : {}),
       targetKey: tKey,
@@ -1907,13 +2168,33 @@ export function createEventRouter(rt, eventLedger, {
           ? item.virtualWatch
           : watches.find(w => w.id === item.watchId)
         if (!targetWatch) {
+          // Even if the watch was deleted after target acceptance and before ledger decision,
+          // reconcile the true terminal outcome rather than recording skipped_stale_watch.
+          const fallbackTarget = item.target ?? (item.targetKey?.startsWith('room:')
+            ? { kind: 'room', roomId: item.targetKey.slice(5) }
+            : (item.targetKey?.startsWith('bot:') ? { kind: 'bot', botId: item.targetKey.slice(4) } : null))
+          const syntheticWatch = { id: item.watchId, mode: item.mode ?? 'wake', target: fallbackTarget }
+          let reconciled = item.targetAccepted ?? null
+          if (!reconciled && contextReceivedKeys.has(item.deliveryKey)) {
+            reconciled = { outcome: 'context_queued' }
+          } else if (!reconciled && notifyReceivedKeys.has(item.deliveryKey)) {
+            reconciled = { outcome: 'notified' }
+          } else if (!reconciled && fallbackTarget) {
+            try {
+              reconciled = await checkTargetAlreadyAccepted(syntheticWatch, item.deliveryKey, {
+                attemptedSessionIds: item.attemptedSessionIds,
+              })
+            } catch {
+              // Fall through to stale check if target session cannot be probed for a deleted watch
+            }
+          }
           await eventLedger.recordDecision({
             eventId: item.eventId,
             deliveryKey: item.deliveryKey,
             watchId: item.watchId,
             subId: item.watchId,
-            outcome: 'skipped_stale_watch',
-            reason: 'Watch deleted before pending delivery recovery',
+            outcome: reconciled?.outcome ?? 'skipped_stale_watch',
+            ...(reconciled ? { deduplicated: true, ...(reconciled.sessionId ? { sessionId: reconciled.sessionId } : {}) } : { reason: 'Watch deleted before pending delivery recovery' }),
           }, { privateBotId: item.privateBotId ?? undefined, nowMs })
           removePending(item.deliveryKey, activeToken)
           pruned += 1
@@ -1924,6 +2205,8 @@ export function createEventRouter(rt, eventLedger, {
           isVirtual: Boolean(item.isVirtual),
           expectedVersion: item.isVirtual ? null : item.watchVersion,
           deliveryKey: item.deliveryKey,
+          attemptedSessionIds: item.attemptedSessionIds,
+          targetAccepted: item.targetAccepted,
           nowMs,
           coalescedCount: Math.max(1, Number(item.coalescedCount) || 1),
           token: activeToken,

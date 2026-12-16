@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -1170,4 +1170,376 @@ test('P2-9: External API POST /v1/events idempotency dedup isolates principals b
   assert.equal(resB2.status, 'duplicate')
   assert.equal(resB2.ledgerEventId, resB1.ledgerEventId)
   assert.equal(h.followups.length, 2, 'exactly one delivery for Token A and one for Token B')
+})
+
+// =============================================================================
+// R2-P1 (Reviewer-Sec): Target-boundary deliveryKey idempotency across crash
+// between durable target acceptance and ledger terminal decision
+// =============================================================================
+test('R2-P1: Target-boundary deliveryKey idempotency prevents duplicate wake (Bot/Room + part switch), context (queued + consumed), and notify/IM after crash before ledger decision', async (t) => {
+  const sharedHome = mkdtempSync(join(tmpdir(), 'dsb-ev-r2-idem-'))
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r2-idem-ws-'))
+  const sessionLogDir = join(sharedHome, '_dsh-session-logs')
+  mkdirSync(sessionLogDir, { recursive: true })
+  t.after(() => {
+    rmSync(sharedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  const team = makeBaseTeam(workRoot)
+  const cleanTeam = { ...team }
+  delete cleanTeam._dirs
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(cleanTeam))
+
+  const readSessionLog = (sid) => {
+    const p = join(sessionLogDir, `${sid}.json`)
+    if (!existsSync(p)) return []
+    return JSON.parse(readFileSync(p, 'utf8'))
+  }
+  const writeSessionLog = (sid, events) => {
+    writeFileSync(join(sessionLogDir, `${sid}.json`), JSON.stringify(events))
+  }
+
+  // Persistent counters across simulated process crashes (representing actual external/target consumptions).
+  const targetDeliveries = []
+  const proactiveImSends = []
+
+  function bootHostWithDurableSessions({ crashAfterFlushFor = null, crashOnNotifyIm = false } = {}) {
+    const agents = new Map()
+    const pendingFlushes = new Map()
+    const sessionQuery = {
+      async observeSession(sid) {
+        return {
+          events: readSessionLog(sid),
+          inheritedEventCount: 0,
+          [Symbol.dispose]() {},
+        }
+      },
+    }
+    const ctx = fakeContext({ services: { agents, sessionQuery } })
+
+    const agentOf = (id) => {
+      if (!agents.has(id)) {
+        agents.set(id, {
+          id,
+          status: 'idle',
+          session: {
+            id,
+            requestHeader: () => undefined,
+            snapshotEvents: () => readSessionLog(id),
+          },
+          followup(msg, opts) {
+            targetDeliveries.push({ sessionId: id, msg, opts })
+            const queued = pendingFlushes.get(id) ?? []
+            queued.push({
+              type: 'agent/inbox/spliced',
+              seq: readSessionLog(id).length + queued.length + 1,
+              data: {
+                target: 'next-turn',
+                start: 0,
+                removedCount: 0,
+                inserted: [{
+                  id: `msg_${targetDeliveries.length}`,
+                  role: 'user',
+                  content: msg.content,
+                  source: msg.source,
+                }],
+              },
+            })
+            pendingFlushes.set(id, queued)
+          },
+          steer(msg, opts) {
+            this.followup(msg, opts)
+          },
+          cancel() {},
+          inbox: { nextStep: [], nextTurn: [], remove: () => false },
+          async whenIdle() {},
+        })
+      }
+      return agents.get(id)
+    }
+
+    let botRoute
+    const origRegister = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (opts) => {
+      if (opts.path === '/api/bot') botRoute = opts
+      return origRegister(opts)
+    }
+
+    Object.assign(ctx, {
+      llm: { listProviders: () => [] },
+      workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
+      sessionController: {
+        prompt: async () => ({ ok: true }),
+        resolveAgent: async (sid) => ({ agent: agentOf(sid) }),
+        selectModel: async () => {},
+        page: async () => ({ events: [], hasMore: false }),
+      },
+      sessions: {
+        async get(id) { return agentOf(id).session },
+        async getEvents(id) { return readSessionLog(id) },
+        async flush(session) {
+          const sid = session?.id
+          if (!sid) return true
+          const buffered = pendingFlushes.get(sid) ?? []
+          if (buffered.length > 0) {
+            const prev = readSessionLog(sid)
+            writeSessionLog(sid, [...prev, ...buffered])
+            pendingFlushes.delete(sid)
+          }
+          // Simulate abrupt process crash AFTER target DSH session durably persisted the message
+          // and BEFORE router writes targetAccepted receipt or appends terminal ledger decision!
+          if (crashAfterFlushFor && crashAfterFlushFor.has(sid)) {
+            const err = new Error('Simulated crash after target session flush')
+            err.code = 'ELOCKLOST'
+            throw err
+          }
+          return true
+        },
+      },
+    })
+
+    const rt = createRuntime(ctx, {
+      home: sharedHome,
+      memoryReview: false,
+      events: { disableTimers: true, allowLoopbackHttp: true },
+    })
+    rt.imDeliverProactiveNotify = (binding, text, opts) => {
+      proactiveImSends.push({ binding, text, opts })
+      if (crashOnNotifyIm) {
+        const err = new Error('Simulated crash right after proactive IM dispatch')
+        err.code = 'ELOCKLOST'
+        throw err
+      }
+      return 1
+    }
+
+    const call = async (endpoint, payload = {}) => {
+      const res = await botRoute.fetch(new Request('http://localhost/api/bot', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint, payload }),
+      }))
+      return res.json()
+    }
+
+    let disposed = false
+    const dispose = async () => {
+      if (disposed) return
+      disposed = true
+      await rt.ledger?.flush?.()
+      await ctx.dispose()
+    }
+    t.after(dispose)
+    return { ctx, rt, call, dispose }
+  }
+
+  // --- Process 1: create watches covering all 4 target boundaries ---
+  const h1 = bootHostWithDurableSessions({
+    crashAfterFlushFor: new Set(['b1', 'r1']),
+    crashOnNotifyIm: true,
+  })
+  await h1.rt.load()
+
+  // Verify notify-alerts.json is fenced from Bots by privacy.js (`tools/execute` read block).
+  const notifyPath = join(sharedHome, 'events', 'notify-alerts.json')
+  const execListeners = h1.ctx.listeners.get('tools/execute') ?? []
+  await assert.rejects(async () => {
+    let idx = 0
+    const next = async () => {
+      if (idx >= execListeners.length) return 'should-not-run'
+      const fn = execListeners[idx++]
+      return await fn({
+        name: 'read',
+        arguments: { file_path: notifyPath },
+        agent: { id: 'b1' },
+      }, next)
+    }
+    return await next()
+  }, /private|data|hidden|refuse|cannot|protected|outside/i, 'notify-alerts.json must be fenced from Bots by privacy.js')
+
+  const wBotWake = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Bot wake crash window',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'bot-wake-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const wRoomWake = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Room wake crash window',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { match: { sourceId: 'room-wake-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const wContextQueued = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Context queued crash window',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'ctx-queued-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const wContextConsumed = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Context already-consumed crash window',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'ctx-consumed-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  const wNotifyIm = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Notify + IM crash window',
+      kind: 'push',
+      mode: 'notify',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'notify-im-src' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+
+  // 1) Bot wake: flush succeeds to disk (`b1.json`), then simulated ELOCKLOST crash happens
+  //    BEFORE `markPendingTargetAccepted` and BEFORE `recordDecision`!
+  const resBot = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'bot-wake-src', name: 'BotWake' },
+    eventType: 'deploy.ok',
+    summary: 'Bot wake accepted before crash',
+    dedupeKey: 'r2-bot-wake-1',
+  })
+  const dKeyBot = h1.rt.events.router.deliveryKeyOf(resBot.event.id, wBotWake.id, 'bot:b1')
+  assert.equal(targetDeliveries.filter(d => d.sessionId === 'b1').length, 1, 'Bot target accepted once in Process 1')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyBot), false, 'Process 1 crashed before ledger terminal decision')
+  assert.ok(h1.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === dKeyBot && !p.targetAccepted), 'pending entry has no targetAccepted receipt yet')
+
+  // Simulate Bot b1 switching to a fresh part (`b1-part2`) AFTER session `b1` accepted dKeyBot!
+  const stateOnDisk = JSON.parse(readFileSync(join(sharedHome, 'state.json'), 'utf8'))
+  stateOnDisk.bots.b1.segments = [{ sessionId: 'b1', endedAt: Date.now() }]
+  stateOnDisk.bots.b1.sessionId = 'b1-part2'
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify(stateOnDisk))
+
+  // 2) Room wake: flush succeeds to disk (`r1.json`), then simulated ELOCKLOST crash happens
+  //    BEFORE `markPendingTargetAccepted` and BEFORE `recordDecision`!
+  const resRoom = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'room-wake-src', name: 'RoomWake' },
+    eventType: 'incident.opened',
+    summary: 'Room wake accepted before crash',
+    dedupeKey: 'r2-room-wake-1',
+  })
+  const dKeyRoom = h1.rt.events.router.deliveryKeyOf(resRoom.event.id, wRoomWake.id, 'room:r1')
+  const roomDelivery = targetDeliveries.find(d => d.sessionId === 'r1')
+  assert.ok(roomDelivery, 'Room target accepted once in Process 1')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyRoom), false, 'Process 1 crashed before room ledger terminal decision')
+
+  // 3) Notify + Proactive IM: `notify-alerts.json` persisted + proactive IM sent once, then crash before ledger decision!
+  const resNotify = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'notify-im-src', name: 'NotifySrc' },
+    eventType: 'budget.warn',
+    summary: 'Notify alert sent before crash',
+    dedupeKey: 'r2-notify-1',
+  })
+  const dKeyNotify = h1.rt.events.router.deliveryKeyOf(resNotify.event.id, wNotifyIm.id, 'bot:b1')
+  assert.equal(proactiveImSends.length, 1, 'Proactive IM sent once in Process 1')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyNotify), false, 'Process 1 crashed before notify ledger terminal decision')
+
+  // 4a & 4b) Context queue: simulate crash right after `context-queue.json` was persisted
+  //          (both still-queued AND already-consumed-by-Bot before crash!), with NO ledger decision!
+  const origRecordDecision = h1.rt.events.ledger.recordDecision
+  let crashContextDecision = true
+  h1.rt.events.ledger.recordDecision = async (decision, opts) => {
+    if (crashContextDecision && decision.outcome === 'context_queued') {
+      const err = new Error('Simulated crash after context-queue write before ledger decision')
+      err.code = 'ELOCKLOST'
+      throw err
+    }
+    return await origRecordDecision(decision, opts)
+  }
+
+  const resCtxQueued = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-queued-src', name: 'CtxQueued' },
+    eventType: 'note.queued',
+    summary: 'Context entry still queued before crash',
+    dedupeKey: 'r2-ctx-queued-1',
+  })
+  const dKeyCtxQueued = h1.rt.events.router.deliveryKeyOf(resCtxQueued.event.id, wContextQueued.id, 'bot:b2')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyCtxQueued), false)
+
+  const resCtxConsumed = await h1.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'ctx-consumed-src', name: 'CtxConsumed' },
+    eventType: 'note.consumed',
+    summary: 'Context entry already consumed before crash',
+    dedupeKey: 'r2-ctx-consumed-1',
+  })
+  const dKeyCtxConsumed = h1.rt.events.router.deliveryKeyOf(resCtxConsumed.event.id, wContextConsumed.id, 'bot:b2')
+  assert.equal(h1.rt.events.ledger.hasTerminalDecision(dKeyCtxConsumed), false)
+
+  // Bot b2 consumes `ctx-consumed` (removing it from `items` in context-queue.json), then restore `ctx-queued` alone.
+  const consumed = h1.rt.events.router.consumeContextForSession('b2')
+  assert.equal(consumed.length, 2)
+  // Put back only `ctx-queued` to test BOTH subcases simultaneously on restart:
+  // `dKeyCtxQueued` is still in `contextQueue`, while `dKeyCtxConsumed` has ALREADY been consumed & popped!
+  h1.rt.events.router.restoreContext(consumed.filter(item => item.deliveryKey === dKeyCtxQueued))
+  crashContextDecision = false
+
+  // Strip `targetAccepted` from pending-deliveries.json on disk to prove recovery relies on true target boundaries!
+  const pendingPath = join(sharedHome, 'events', 'pending-deliveries.json')
+  const rawPending = JSON.parse(readFileSync(pendingPath, 'utf8')).map((item) => {
+    const copy = { ...item }
+    delete copy.targetAccepted
+    return copy
+  })
+  writeFileSync(pendingPath, JSON.stringify(rawPending, null, 2))
+  assert.equal(rawPending.length, 5, 'all 5 un-decided deliveries sit in pending-deliveries.json at crash time')
+
+  await h1.dispose()
+
+  // --- Process 2: cold restart + recoverPendingDeliveries() ---
+  const h2 = bootHostWithDurableSessions()
+  await h2.rt.load()
+  await h2.rt.events.recoverPending()
+
+  // 1) Bot wake (even after part switch b1 -> b1-part2): strictly 1 total delivery, 0 on b1-part2!
+  assert.equal(targetDeliveries.filter(d => d.sessionId === 'b1' || d.sessionId === 'b1-part2').length, 1, 'Bot wake must NOT duplicate on restart recovery (even after part switch)')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyBot), true, 'Bot wake ledger terminal decision must be reconciled')
+  const evBot = h2.rt.events.ledger.readEvent(resBot.event.id)
+  assert.ok(evBot.decisions.some(d => d.deliveryKey === dKeyBot && d.outcome === 'delivered' && d.deduplicated === true))
+
+  // 2) Room wake: strictly 1 total delivery!
+  assert.equal(targetDeliveries.filter(d => d.sessionId === 'r1').length, 1, 'Room wake must NOT duplicate on restart recovery')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyRoom), true, 'Room wake ledger terminal decision must be reconciled')
+  const evRoom = h2.rt.events.ledger.readEvent(resRoom.event.id)
+  assert.ok(evRoom.decisions.some(d => d.deliveryKey === dKeyRoom && d.outcome === 'delivered' && d.deduplicated === true))
+
+  // 3) Notify + Proactive IM: strictly 1 IM send and strictly 1 Inbox alert!
+  assert.equal(proactiveImSends.length, 1, 'Proactive IM must NOT re-send on restart recovery')
+  const alertsAfter = h2.rt.events.router.inboxItems().filter(a => a.ref === resNotify.event.id)
+  assert.equal(alertsAfter.length, 1, 'Inbox alert must NOT duplicate on restart recovery')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyNotify), true, 'Notify ledger terminal decision must be reconciled')
+  const evNotify = h2.rt.events.ledger.readEvent(resNotify.event.id)
+  assert.ok(evNotify.decisions.some(d => d.deliveryKey === dKeyNotify && d.outcome === 'notified' && d.deduplicated === true))
+
+  // 4a & 4b) Context queue: `ctx-queued` stays strictly 1 (not 2!), `ctx-consumed` stays 0 (NOT re-enqueued!)
+  const ctxAfter = h2.rt.events.router.listPendingContext('bot:b2')
+  assert.equal(ctxAfter.filter(c => c.deliveryKey === dKeyCtxQueued).length, 1, 'already-queued context entry must NOT duplicate')
+  assert.equal(ctxAfter.filter(c => c.deliveryKey === dKeyCtxConsumed).length, 0, 'already-consumed context entry must NOT be re-enqueued after crash')
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyCtxQueued), true)
+  assert.equal(h2.rt.events.ledger.hasTerminalDecision(dKeyCtxConsumed), true)
+  const evCtxConsumed = h2.rt.events.ledger.readEvent(resCtxConsumed.event.id)
+  assert.ok(evCtxConsumed.decisions.some(d => d.deliveryKey === dKeyCtxConsumed && d.outcome === 'context_queued' && d.deduplicated === true))
+
+  // All 5 pending entries must now be cleanly reconciled and drained to 0!
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0, 'pending-deliveries queue must be completely drained after reconciliation')
+
+  // Canonical deliveryKey must have been propagated end-to-end onto target wake envelopes
+  assert.equal(targetDeliveries.find(d => d.sessionId === 'b1').opts.idempotencyKey, dKeyBot, 'Bot wake must pass canonical deliveryKey as idempotencyKey')
+  assert.equal(roomDelivery.opts.idempotencyKey, dKeyRoom, 'Room wake must pass canonical deliveryKey as idempotencyKey')
+  assert.equal(roomDelivery.msg.source.idempotencyKey, dKeyRoom, 'Room wake message.source must carry idempotencyKey for cold queryDeliveryStatus')
 })
