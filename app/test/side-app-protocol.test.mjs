@@ -292,6 +292,7 @@ function fakeMainBridge() {
   const opened = []
   const answers = []
   let nextGeneration = 1
+  let lastOpenedGeneration = 0
   let failOpens = 0
   let throwOpens = 0
   let closeCalls = 0
@@ -305,6 +306,7 @@ function fakeMainBridge() {
       if (failOpens > 0) { failOpens -= 1; return Promise.reject(new Error('open failed')) }
       const generation = nextGeneration
       nextGeneration += 1
+      lastOpenedGeneration = generation
       return Promise.resolve(generation)
     },
     send: (message) => { sent.push(message); return true },
@@ -312,10 +314,11 @@ function fakeMainBridge() {
     onAction: (fn) => { action.add(fn); return () => action.delete(fn) },
     onClosed: (fn) => { closed.add(fn); return () => closed.delete(fn) },
     answer: (id, result) => { answers.push([id, result]); return Promise.resolve(true) },
-    close: () => { closeCalls += 1; for (const fn of [...closed]) fn({ reason: 'closed', generation: 1 }) },
+    close: () => { closeCalls += 1; for (const fn of [...closed]) fn({ reason: 'closed', generation: lastOpenedGeneration || 1 }) },
     closeCalls: () => closeCalls,
-    userClose: () => { for (const fn of [...closed]) fn({ reason: 'user-closed', generation: 1 }) },
-    crash: () => { for (const fn of [...closed]) fn({ reason: 'crash', generation: 1 }) },
+    emitClosed: (message) => { for (const fn of [...closed]) fn(message) },
+    userClose: () => { for (const fn of [...closed]) fn({ reason: 'user-closed', generation: lastOpenedGeneration || 1 }) },
+    crash: () => { for (const fn of [...closed]) fn({ reason: 'crash', generation: lastOpenedGeneration || 1 }) },
     failNextOpen: () => { failOpens += 1 },
     throwNextOpen: () => { throwOpens += 1 },
     // What the main process tells the team window; each one changes state, so each is
@@ -511,6 +514,105 @@ test('without the desktop bridge the panel stays where the team window draws it'
     assert.equal(state.sideAppWindowOpen(), false)
   } finally {
     await view.unmount()
+  }
+})
+
+test('switching window-mode sessions while open is in flight keeps the reused window', async () => {
+  const main = fakeMainBridge()
+  let releaseOpen
+  main.open = () => {
+    main.opened.push(true)
+    return new Promise((resolve) => { releaseOpen = resolve })
+  }
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team({
+      roster: {
+        byId: {
+          b1: { id: 'b1', sessionId: 's1', parts: ['s1'] },
+          b2: { id: 'b2', sessionId: 's2', parts: ['s2'] },
+        },
+        roomsById: {},
+        prefs: { sideAppLayout: 'window' },
+        browser: true,
+      },
+    })
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(typeof releaseOpen, 'function', 'the window open is still in flight')
+    assert.equal(main.opened.length, 1)
+    now.state.ui = { ...now.state.ui, details: 'b2' }
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.opened.length, 1, 'an in-flight open is not started again')
+    assert.equal(main.closeCalls(), 0, 'the reused window is not closed')
+    releaseOpen(1)
+    await view.tell(() => {})
+    assert.equal(main.closeCalls(), 0, 'the first open resolving does not close the window')
+    assert.equal(state.sideAppWindowOpen(), true)
+    await view.tell(() => main.ready(1))
+    assert.equal(main.sent.at(-1).payload.pane.id, 'b2')
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('sidebar session switches do not close a window that is not open', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team({
+      roster: {
+        byId: {
+          b1: { id: 'b1', sessionId: 's1', parts: ['s1'] },
+          b2: { id: 'b2', sessionId: 's2', parts: ['s2'] },
+        },
+        roomsById: {},
+        prefs: { sideAppLayout: 'sidebar' },
+        browser: true,
+      },
+    })
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.opened.length, 0)
+    assert.equal(main.closeCalls(), 0)
+    now.state.ui = { ...now.state.ui, details: 'b2' }
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.closeCalls(), 0, 'sidebar mode does not send close on session change')
+    assert.equal(main.opened.length, 0)
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('a late closed event from an old window does not drop the new window', async () => {
+  const main = fakeMainBridge()
+  globalThis.dsBotApp = { sideApp: main }
+  const view = mount()
+  try {
+    const now = team()
+    await view.render({ team: now, actions: now.actions })
+    await view.tell(() => main.ready(1))
+    assert.equal(state.sideAppWindowOpen(), true)
+
+    now.state.roster = { ...now.state.roster, prefs: { ...now.state.roster.prefs, sideAppLayout: 'sidebar' } }
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(state.sideAppWindowOpen(), false)
+
+    now.state.roster = { ...now.state.roster, prefs: { ...now.state.roster.prefs, sideAppLayout: 'window' } }
+    await view.render({ team: now, actions: now.actions })
+    await view.tell(() => main.ready(2))
+    assert.equal(state.sideAppWindowOpen(), true)
+    assert.equal(main.opened.length, 2)
+
+    await view.tell(() => main.emitClosed({ reason: 'closed', generation: 1 }))
+    assert.equal(state.sideAppWindowOpen(), true, 'a stale closed event does not drop the new window')
+    await view.tell(() => main.act({ id: 9, generation: 2, name: 'closePanel', args: [] }))
+    assert.equal(main.answers.at(-1)[1].ok, true, 'the new window still answers actions')
+  } finally {
+    await view.unmount()
+    delete globalThis.dsBotApp
   }
 })
 

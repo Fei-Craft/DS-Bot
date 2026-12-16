@@ -106,6 +106,9 @@ export function SideAppCoordinator({ team, actions }) {
   }
   const generation = useRef(null)
   const epoch = useRef(0)
+  // An open() IPC is in flight until it settles; sideAppWindowOpen() stays false
+  // for that whole wait, so this is what stops a second open of the same window.
+  const openingRef = useRef(false)
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const timer = useRef(0)
@@ -134,6 +137,7 @@ export function SideAppCoordinator({ team, actions }) {
         if (alreadyOpen && !wantsRef.current) {
           epoch.current += 1
           generation.current = null
+          openingRef.current = false
           setOpen(false)
           setSideAppWindowOpen(false)
           bridge.close()
@@ -151,6 +155,7 @@ export function SideAppCoordinator({ team, actions }) {
       if (!wantsRef.current) {
         epoch.current += 1
         generation.current = null
+        openingRef.current = false
         setOpen(false)
         setSideAppWindowOpen(false)
         bridge.close()
@@ -172,8 +177,12 @@ export function SideAppCoordinator({ team, actions }) {
         .catch(() => { /* the team window is gone; its main process settles the request */ })
     })
     const offClosed = bridge.onClosed?.((message = {}) => {
+      // Programmatic close is delivered asynchronously; a late notice from the
+      // window we just replaced must not wipe the one that is open now.
+      if (message.reason === 'closed' && message.generation !== generation.current) return
       epoch.current += 1
       generation.current = null
+      openingRef.current = false
       setOpen(false)
       setSideAppWindowOpen(false)
       if (message.reason === 'user-closed') {
@@ -189,25 +198,33 @@ export function SideAppCoordinator({ team, actions }) {
   useEffect(() => {
     if (!bridge || !aligned) return
     if (!wants) {
+      if (!sideAppWindowOpen() && !openingRef.current) return
       // An open() may still be in flight: sideAppWindowOpen() is false until it
       // resolves, so bump the epoch and close whatever the main process created.
       epoch.current += 1
       generation.current = null
+      openingRef.current = false
       setOpen(false)
       setSideAppWindowOpen(false)
       bridge.close()
       return
     }
-    if (sideAppWindowOpen()) return
+    if (sideAppWindowOpen() || openingRef.current) return
     const attempt = ++epoch.current
+    openingRef.current = true
     void Promise.resolve().then(() => bridge.open()).then((answer) => {
-      if (!wantsRef.current || epoch.current !== attempt) {
-        bridge.close()
+      if (!wantsRef.current) {
+        openingRef.current = false
         generation.current = null
         setOpen(false)
         setSideAppWindowOpen(false)
+        bridge.close()
         return
       }
+      // Still wanted: a later effect (another window-mode session) owns this
+      // window. Closing it here would destroy the instance the main process reused.
+      if (epoch.current !== attempt) return
+      openingRef.current = false
       if (generation.current !== null) return
       if (!Number.isSafeInteger(answer)) {
         reportWindowProblem(t('The Side App window could not be opened. The panel stays in the main window.'))
@@ -217,7 +234,9 @@ export function SideAppCoordinator({ team, actions }) {
       setOpen(true)
       setSideAppWindowOpen(true)
     }).catch(() => {
-      if (epoch.current !== attempt || !wantsRef.current) return
+      if (epoch.current !== attempt) return
+      openingRef.current = false
+      if (!wantsRef.current) return
       reportWindowProblem(t('The Side App window could not be opened. The panel stays in the main window.'))
     })
   }, [bridge, wants, mode, pane?.id, retry, aligned])
