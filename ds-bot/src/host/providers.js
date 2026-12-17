@@ -3,6 +3,7 @@
 // it, the route's key in DSH's credential store under the reference the route names.
 // The providers to add are the ones DSH's directory of configurable providers offers.
 
+import { isIP } from 'node:net'
 import { serviceOf } from './services.js'
 import { CHATGPT_PROVIDER } from './chatgpt.js'
 import { XAI_PLAN_PROVIDER, fallbackXaiReasoningEfforts } from './xai-plan.js'
@@ -19,7 +20,7 @@ import {
   providerMeta,
   reconcileStarterCompat,
 } from './provider-presets.js'
-import { PROTOCOLS, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault } from './provider-schema.js'
+import { PROTOCOLS, geminiLevelsOf, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault, schemaOf } from './provider-schema.js'
 import {
   PROBE_TIMEOUT_MS,
   codeFromStatus,
@@ -48,6 +49,63 @@ const MAX_MODELS = 500
 // `max_completion_tokens`). Every OpenAI-compatible server accepts `system` and
 // `max_tokens`, and reasoning models such as Kimi and DeepSeek require
 // `reasoning_content` on replayed assistant messages.
+//
+// Local OpenAI-compatible vision servers (llama.cpp on loopback or a private LAN
+// address) decode images with stb_image, which has no WebP decoder: any WebP data
+// URL is refused with "Failed to load image or audio file" (#3964). Upstream, an
+// alpha-bearing screenshot is re-encoded to WebP at the request layer whenever it
+// exceeds the route's 1 MiB inline budget, so even a PNG tool screenshot reached
+// llama.cpp as WebP. Raising the byte budget to the attachment normalization
+// target (4 MiB — a ladder target, not a hard cap: the smallest ladder output is
+// kept when nothing fits) makes the request layer pass already-normalized
+// PNG/JPEG bytes through untouched. The pixel budget needs no pin: normalized
+// images are already bounded to pi-ai's 2048^2 default by that same policy.
+// Scope is deliberately partial: uploads already stored as .webp pass through as
+// WebP, and alpha images whose smallest normalized form still exceeds 4 MiB
+// re-encode to WebP upstream. Closing those needs route-level format negotiation
+// in DSH (dsh-attachment-local / dsh-llm-pi-ai), not a budget here.
+// Remote endpoints keep pi-ai's defaults: their payloads get no larger, and
+// hosted vision APIs accept WebP.
+const LOCAL_IMAGE_REQUEST_BUDGET = {
+  requestImageMaxBytes: 4 * 1024 * 1024,
+}
+
+const PRIVATE_IPV4 = /^(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/
+const LOOPBACK_HOSTS = new Set(['localhost', '::1', '0.0.0.0'])
+
+// A host is "local" only when it is a real IP literal in a private/loopback
+// range, or a loopback hostname. Domain names that merely start like a
+// private address (10.gateway.example, 192.168.corp.example, fc00.example)
+// are public DNS names and must not match: gate on `node:net`'s
+// `isIP` first, then check the range. `*.localhost` is loopback by
+// definition (RFC 6761) and always resolves to 127.0.0.0/8.
+
+// IPv6 loopback-adjacent locals: ULA fc00::/7, link-local fe80::/10, and
+// IPv4-mapped ::ffff:a.b.c.d (WHATWG URL normalizes the dotted form to hex
+// groups, e.g. [::ffff:127.0.0.1] -> ::ffff:7f00:1). Callers must already
+// have verified the host is an IPv6 literal via `isIP`.
+function isLocalIpv6(host) {
+  const mapped = host.match(/^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/)
+  if (mapped !== null) {
+    const ipv4 = mapped[1] ?? `${parseInt(mapped[2], 16) >> 8}.${parseInt(mapped[2], 16) & 0xff}.${parseInt(mapped[3], 16) >> 8}.${parseInt(mapped[3], 16) & 0xff}`
+    return isIP(ipv4) === 4 && PRIVATE_IPV4.test(ipv4)
+  }
+  const first = parseInt(host.split(':')[0] || '0', 16)
+  if (Number.isNaN(first)) return false
+  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80
+}
+
+const isLocalEndpoint = (baseURL) => {
+  if (typeof baseURL !== 'string') return false
+  let url
+  try { url = new URL(baseURL) } catch { return false }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  const kind = isIP(host)
+  if (kind === 4) return LOOPBACK_HOSTS.has(host) || PRIVATE_IPV4.test(host)
+  if (kind === 6) return host === '::1' || isLocalIpv6(host)
+  return false
+}
 const CUSTOM_COMPAT = {
   'openai-completions': {
     supportsDeveloperRole: false,
@@ -209,6 +267,52 @@ function compatForRoute(id, profile) {
   return { ...defaults, ...current }
 }
 
+// The route's inline image budget: a local vision server keeps the normalized
+// PNG/JPEG bytes (see LOCAL_IMAGE_REQUEST_BUDGET); anything else inherits pi-ai's
+// defaults by leaving the field unset. Explicit user settings win per field.
+// A route with no recorded protocol is an OpenAI-completions custom route by the
+// same fallback CUSTOM_COMPAT uses, so a local custom profile saved without
+// `api` (DSH Models page legacy) still gets the budget.
+// `profile` here is the effective (base + user merged) route; `explicit` names
+// the layers that carry a hand-set field, so a base-layer preset value is
+// never overwritten by a user-layer endpoint change.
+function imageApiForRoute(id, profile) {
+  const api = typeof profile?.api === 'string'
+    ? profile.api
+    : (typeof profile?.baseURL === 'string' || Array.isArray(profile?.models)) ? catalogProtocol(id) : undefined
+  if (api !== undefined && api !== 'openai-completions') return false
+  if (!isLocalEndpoint(profile?.baseURL)) return false
+  return true
+}
+
+function imageBudgetForRoute(id, profile, explicit) {
+  if (!imageApiForRoute(id, profile)) return undefined
+  const budget = {}
+  for (const field of Object.keys(LOCAL_IMAGE_REQUEST_BUDGET)) {
+    if (explicit?.some(layer => layer[field] !== undefined)) continue
+    const value = LOCAL_IMAGE_REQUEST_BUDGET[field]
+    if (!sameValue(profile[field], value)) budget[field] = value
+  }
+  return Object.keys(budget).length > 0 ? budget : undefined
+}
+
+// Ops writing a machine-filled budget into the user layer at `path` (the
+// provider's settings path). Machine-filled values are write-only by design:
+// once persisted, a value's provenance can never be verified again — writes
+// through DSH's own Models page cannot be intercepted, and even a provenance
+// stamp cannot survive a user editing away and back between observations.
+// So no path in this file ever deletes a budget value: a leftover 4 MiB on a
+// route that moved to a remote endpoint merely keeps larger images inline
+// (a cost the user can see and override), while deleting a value the user
+// actually set is unrecoverable. See #3964 review history.
+function imageBudgetWriteOps(path, budget) {
+  const ops = []
+  for (const [field, value] of Object.entries(budget)) {
+    ops.push({ op: 'set', path: [...path, field], value })
+  }
+  return ops
+}
+
 const stale = () => Object.assign(new Error('The provider settings changed in another window; open the provider again and retry'), { code: 'bot/stale' })
 const whole = value => (Number.isInteger(value) && value > 0 ? value : undefined)
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -235,7 +339,7 @@ const MAX_DELAY_MS = 2_147_483_647
 
 // One model as the page sent it, with the fields this page edits checked and every other
 // field (compatibility switches, descriptions, image limits) kept as stored.
-function cleanModel(raw, family, { withId = true } = {}) {
+function cleanModel(raw, family, { withId = true, preferImageTargetBytes = false } = {}) {
   if (!isRecord(raw)) throw invalid('Every model needs an id')
   const out = {}
   for (const [field, value] of Object.entries(raw)) {
@@ -267,9 +371,17 @@ function cleanModel(raw, family, { withId = true } = {}) {
     else out[inputField] = kinds
   }
   // DeepSeek refuses image limits on a model that takes no images, text-only by default.
-  if (family === 'deepseek' && !(out.inputModalities ?? []).includes('image')) {
-    delete out.imagePixelBudget
-    delete out.imageMaxBytes
+  // DSH 0.3.0 renamed `imageMaxBytes` to `imageTargetBytes`; drop both when images are off,
+  // and migrate legacy `imageMaxBytes` -> `imageTargetBytes` when the active schema uses the new name.
+  if (family === 'deepseek') {
+    if (!(out.inputModalities ?? []).includes('image')) {
+      delete out.imagePixelBudget
+      delete out.imageMaxBytes
+      delete out.imageTargetBytes
+    } else if (preferImageTargetBytes && Object.hasOwn(out, 'imageMaxBytes')) {
+      if (out.imageTargetBytes === undefined) out.imageTargetBytes = out.imageMaxBytes
+      delete out.imageMaxBytes
+    }
   }
   if (family === 'pi-ai' && out.reasoningEfforts !== undefined) {
     const efforts = normalizeReasoningEfforts(out.reasoningEfforts)
@@ -279,10 +391,10 @@ function cleanModel(raw, family, { withId = true } = {}) {
   return out
 }
 
-function cleanModels(raw, family, declared) {
+function cleanModels(raw, family, declared, options = {}) {
   if (!Array.isArray(raw)) throw invalid('The model list must be a list')
   if (raw.length > MAX_MODELS) throw invalid(`At most ${MAX_MODELS} models can be kept`)
-  const models = raw.map(model => cleanModel(model, family))
+  const models = raw.map(model => cleanModel(model, family, options))
   if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
   // An empty list on a catalog route serves the whole catalog again.
   if (models.length === 0) {
@@ -332,7 +444,7 @@ function cleanRetry(raw) {
 }
 
 // A field from the provider page, checked; undefined means put it back to what it inherits.
-function cleanField(field, value, { family, declared, protocols }) {
+function cleanField(field, value, { family, declared, protocols, preferImageTargetBytes = false }) {
   switch (field) {
     case 'displayName': {
       const name = typeof value === 'string' ? value.trim().slice(0, 80) : ''
@@ -344,12 +456,12 @@ function cleanField(field, value, { family, declared, protocols }) {
       if (!protocols.includes(value)) throw invalid(`The protocol must be one of ${protocols.join(', ')}`)
       return value
     case 'models':
-      return cleanModels(value, family, declared)
+      return cleanModels(value, family, declared, { preferImageTargetBytes })
     case 'modelOverrides': {
       if (!isRecord(value)) throw invalid('Model customizations must be an object')
       const out = {}
       for (const [id, override] of Object.entries(value)) {
-        const cleaned = cleanModel(override, family, { withId: false })
+        const cleaned = cleanModel(override, family, { withId: false, preferImageTargetBytes })
         if (Object.keys(cleaned).length > 0) out[id] = cleaned
       }
       return Object.keys(out).length === 0 ? undefined : out
@@ -414,6 +526,57 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     return map
   }
 
+  // DSH's llm-pi-ai schema fills `requestImageMaxBytes: 1 MiB` into every provider when
+  // `settings.describe()` runs `base` through PiAiConfig, so `section.base` is already
+  // default-expanded. Feeding that expanded object into `imageBudgetForRoute`'s explicit
+  // layers would mistake the schema default for a hand-set 1 MiB and skip the local 4 MiB
+  // backfill. `configEditor` is the one seam that exposes the raw inherited configuration
+  // before expansion; when it is unavailable there is no way to distinguish provenance, so
+  // the schema-expanded base must stand as the conservative fallback.
+  const rawPiAiInherited = () => {
+    if (typeof ctx?.get !== 'function') return undefined
+    try {
+      const rows = ctx.get('configEditor')?.configuration?.()
+      const row = Array.isArray(rows) ? rows.find(item => item?.entry?.options?.id === PI_AI) : undefined
+      const inherited = row?.inherited
+      // Anything structurally abnormal cannot prove provenance: an array
+      // `inherited`, a non-object `providers`, or a non-object provider entry
+      // all mean the raw layer is unreadable. Falling through to `undefined`
+      // is the conservative choice — the schema-expanded base then stands in,
+      // so a hand-set budget visible there is never overwritten by a machine
+      // 4 MiB merely because this seam returned garbage.
+      if (!isRecord(inherited)) return undefined
+      const providers = inherited.providers
+      if (providers !== undefined && !isRecord(providers)) return undefined
+      if (isRecord(providers)) {
+        for (const entry of Object.values(providers)) {
+          if (entry !== undefined && !isRecord(entry)) return undefined
+        }
+      }
+      return inherited
+    } catch {
+      return undefined
+    }
+  }
+
+  // Effective route data and explicit provenance layers for pi-ai image-budget decisions.
+  // `baseForEffective`/`userForEffective` may carry schema-expanded endpoint/protocol values;
+  // `baseExplicit`/`userExplicit` are the raw layers used solely to decide whether a human
+  // already chose `requestImageMaxBytes`.
+  const piAiRouteLayers = (id, { userProfile = {}, baseProfile } = {}) => {
+    const user = isRecord(userProfile) ? userProfile : {}
+    const expandedBase = isRecord(baseProfile) ? baseProfile : {}
+    const rawInherited = rawPiAiInherited()
+    const rawBase = rawInherited?.providers?.[id]
+    const explicitBase = rawInherited !== undefined ? (isRecord(rawBase) ? rawBase : {}) : expandedBase
+    return {
+      baseForEffective: expandedBase,
+      userForEffective: user,
+      explicitBase,
+      explicitUser: user,
+    }
+  }
+
   // Backfill compatibility defaults onto custom routes (and catalog routes pointed at a
   // custom gateway) that were saved before DS Bot wrote `compat`, or added through DSH's
   // own Models page. Explicit user settings win per field.
@@ -424,10 +587,27 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const section = sections(found.settings).get(PI_AI)
     const userProviders = section?.user?.providers
     if (!userProviders || typeof userProviders !== 'object') return
+    const baseProviders = section?.base?.providers && typeof section.base.providers === 'object' ? section.base.providers : {}
     const ops = []
     for (const [id, profile] of Object.entries(userProviders)) {
+      if (!isRecord(profile)) continue
       const nextCompat = compatForRoute(id, profile)
       if (nextCompat !== undefined) ops.push({ op: 'set', path: ['providers', id, 'compat'], value: nextCompat })
+      // Judge locality and existing budgets on the effective (base + user)
+      // route, not the raw user layer: a preset in `base` may already carry
+      // the endpoint or an explicit budget, and a user-layer endpoint change
+      // must never silently overwrite it. The explicit side reads the raw
+      // inherited config before PiAiConfig expands schema defaults, so the
+      // schema's own 1 MiB is never mistaken for a hand-set value.
+      const layers = piAiRouteLayers(id, { userProfile: profile, baseProfile: baseProviders[id] })
+      const effective = { ...layers.baseForEffective, ...layers.userForEffective }
+      const budget = imageBudgetForRoute(id, effective, [layers.explicitBase, layers.explicitUser])
+      if (budget !== undefined) {
+        ops.push(...imageBudgetWriteOps(['providers', id], budget))
+      }
+      // No cleanup of any kind here: once written, a persisted budget value
+      // can never be proven machine-made again, so it is never deleted —
+      // see `imageBudgetWriteOps`.
     }
     if (ops.length === 0) return
     await found.settings.mutate(PI_AI, ops, section.revision)
@@ -784,11 +964,13 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const baseCompat = CUSTOM_COMPAT[api]
     const extraCompat = official ? presetCompat(preset, api) : undefined
     const compat = baseCompat || extraCompat ? { ...baseCompat, ...extraCompat } : undefined
+    const imageBudget = imageBudgetForRoute(preset.id, { api, baseURL })
     return {
       displayName,
       api,
       baseURL,
       ...(compat ? { compat } : {}),
+      ...(imageBudget ?? {}),
       models,
       ...(retryPolicy !== undefined ? { retryPolicy } : {}),
     }
@@ -803,11 +985,14 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : ''
     const compat = CUSTOM_COMPAT[body.api]
+    const baseURL = checkEndpoint(body.baseURL)
+    const imageBudget = imageBudgetForRoute(body.provider, { api: body.api, baseURL })
     return {
       ...(name ? { displayName: name } : {}),
       api: body.api,
-      baseURL: checkEndpoint(body.baseURL),
+      baseURL,
       ...(compat ? { compat: { ...compat } } : {}),
+      ...(imageBudget ?? {}),
       models,
     }
   }
@@ -1164,6 +1349,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   // A blank route for an endpoint DSH ships nothing about: what the add page offers.
   function customTemplate(map, settings) {
     const section = map.get(PI_AI)
+    const geminiLevels = geminiLevelsOf(section)
     return {
       id: '', name: '', family: 'pi-ai', declared: true, isNew: true,
       revision: section?.revision,
@@ -1175,7 +1361,13 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       displayName: { value: '', placeholder: '' },
       baseURL: { value: '', placeholder: '', env: [] },
       api: { value: '', choices: protocolsOf(section) },
-      models: { user: null, overrides: null, inherited: [], installed: [], served: [], defaults: PI_AI_DEFAULTS, reasoningLevels: reasoningLevelsOf(section), levelsOnly: false, listable: true, hasCatalog: false, maxModels: MAX_MODELS },
+      models: {
+        user: null, overrides: null, inherited: [], installed: [], served: [],
+        defaults: PI_AI_DEFAULTS,
+        reasoningLevels: reasoningLevelsOf(section),
+        ...(geminiLevels.includes('xhigh') ? { geminiLevels } : {}),
+        levelsOnly: false, listable: true, hasCatalog: false, maxModels: MAX_MODELS,
+      },
       retry: { ...retryShapeOf(section, ['providers', '_', 'retryPolicy']) ?? retryShapeOf(undefined, []), value: null, inherited: null },
     }
   }
@@ -1206,6 +1398,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           }
         })
       : null
+    const geminiLevels = geminiLevelsOf(section)
     return {
       id: preset.id,
       name: preset.name,
@@ -1224,7 +1417,13 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       displayName: { value: preset.name, placeholder: preset.name },
       baseURL: { value: preset.baseURL, placeholder: preset.baseURL, env: [], ...(preset.baseURLs ? { byApi: preset.baseURLs } : {}) },
       api: { value: preset.api, choices: preset.baseURLs ? protocolsOf(section).filter(item => Object.hasOwn(preset.baseURLs, item)) : protocolsOf(section) },
-      models: { user: starterModels, overrides: null, inherited: [], installed: [], served: [], defaults: PI_AI_DEFAULTS, reasoningLevels: reasoningLevelsOf(section), levelsOnly: false, listable: true, maxModels: MAX_MODELS },
+      models: {
+        user: starterModels, overrides: null, inherited: [], installed: [], served: [],
+        defaults: PI_AI_DEFAULTS,
+        reasoningLevels: reasoningLevelsOf(section),
+        ...(geminiLevels.includes('xhigh') ? { geminiLevels } : {}),
+        levelsOnly: false, listable: true, maxModels: MAX_MODELS,
+      },
       retry: { ...retryShapeOf(section, ['providers', '_', 'retryPolicy']) ?? retryShapeOf(undefined, []), value: null, inherited: null },
     }
   }
@@ -1375,8 +1574,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const isBuiltInGemini = !declared && entry.provider === 'google'
     const isGemini = api === 'google-generative-ai' || isBuiltInGemini
     const rawLevels = family === 'pi-ai' ? reasoningLevelsOf(section) : []
+    const geminiLevels = family === 'pi-ai' ? geminiLevelsOf(section) : []
     const reasoningLevels = isBuiltInGemini
-      ? rawLevels.filter(level => ['minimal', 'low', 'medium', 'high'].includes(level))
+      ? rawLevels.filter(level => geminiLevels.includes(level))
       : rawLevels
     // Surface each built-in pi-ai model's native supported reasoning level ids (without
     // guessing wire spellings) so the editor can show inherited reasoning state and write
@@ -1477,6 +1677,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         })),
         defaults,
         reasoningLevels,
+        ...(family === 'pi-ai' && geminiLevels.includes('xhigh') ? { geminiLevels } : {}),
         levelsOnly: isGemini,
         listable,
         hasCatalog: family === 'pi-ai' && !declared && installed.length > 0,
@@ -1527,10 +1728,15 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const baseProfile = profileOf(entry, map, 'base')
     const patch = body?.patch && typeof body.patch === 'object' ? body.patch : {}
     const protocols = protocolsOf(map.get(PI_AI))
+    const sectionWalk = family === 'deepseek' ? schemaOf(section) : undefined
+    const modelItemNode = sectionWalk ? sectionWalk.at(sectionWalk.at(sectionWalk.nodeAt(sectionPath(entry, 'models')))?.inner) : undefined
+    const preferImageTargetBytes = family === 'deepseek'
+      && modelItemNode?.dict?.imageTargetBytes !== undefined
+      && modelItemNode?.dict?.imageMaxBytes === undefined
     const cleaned = {}
     for (const [field, raw] of Object.entries(patch)) {
       if (!fields.includes(field)) throw invalid(`${provider} cannot change ${field} here`)
-      cleaned[field] = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols })
+      cleaned[field] = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols, preferImageTargetBytes })
     }
     const oldApi = profile?.api ?? 'openai-completions'
     const nextApi = Object.hasOwn(cleaned, 'api') ? (cleaned.api ?? baseProfile?.api ?? 'openai-completions') : oldApi
@@ -1583,6 +1789,34 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     // beside it would be refused; the list carries them instead.
     if (patch.models !== undefined && patch.models !== null && user.modelOverrides !== undefined && patch.modelOverrides === undefined) {
       ops.push({ op: 'unset', path: sectionPath(entry, 'modelOverrides') })
+    }
+    // A remote→local move through this save fills the budget the same way
+    // the startup scan does, unless either layer already set it explicitly.
+    // Only pi-ai routes know `requestImageMaxBytes`: writing it onto a non-pi-ai
+    // namespace (for example `llm-deepseek`) violates that adapter's schema, so
+    // the backfill is namespaced as strictly as the schema itself.
+    const movedToLocal = entry.settingsNs === PI_AI
+      && Object.hasOwn(cleaned, 'baseURL')
+      && !isLocalEndpoint(profile?.baseURL) && isLocalEndpoint(nextBaseURL)
+    if (movedToLocal) {
+      // `effectiveNext.api` must carry only the protocol actually stored on the
+      // route. `nextApi` is a write-time fallback that defaults to
+      // 'openai-completions'; using it here would misclassify catalog routes
+      // that never persisted `api` (anthropic/google/minimax) as OpenAI routes
+      // and wrongly backfill 4 MiB on them.
+      const storedNextApi = Object.hasOwn(cleaned, 'api')
+        ? (cleaned.api ?? baseProfile?.api)
+        : (user.api ?? baseProfile?.api)
+      // `section.base` is schema-expanded, so it may contain PiAiConfig's default
+      // `requestImageMaxBytes: 1 MiB`. Explicit provenance therefore comes from
+      // the raw inherited configuration (or, when unavailable, the conservative
+      // expanded base), while locality/protocol still judge the effective route.
+      const layers = piAiRouteLayers(provider, { userProfile: user, baseProfile })
+      const effectiveNext = { ...layers.baseForEffective, ...layers.userForEffective, baseURL: nextBaseURL, api: storedNextApi }
+      const moveBudget = imageBudgetForRoute(provider, effectiveNext, [layers.explicitBase, layers.explicitUser])
+      if (moveBudget !== undefined) {
+        ops.push(...imageBudgetWriteOps(entry.settingsPath, moveBudget))
+      }
     }
     // A protocol change or official↔unofficial endpoint transition reconciles route and
     // starter model compatibility switches so vendor-only switches neither stick to a proxy

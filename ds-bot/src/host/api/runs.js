@@ -975,7 +975,7 @@ export function createRunCoordinator(rt, auth) {
   }
 
   function approvalActionOf(entry) {
-    const isPrivacyApproval = rt.isPrivacyApproval?.(entry.id) === true
+    const isLocalOnly = rt.isPrivacyApproval?.(entry.id) === true || rt.isLocalOnlyApproval?.(entry.id) === true
     return {
       kind: 'approval',
       actionId: entry.id,
@@ -983,7 +983,7 @@ export function createRunCoordinator(rt, auth) {
       sessionId: entry.sessionId,
       summary: `${entry.tool || 'tool'}${entry.reason ? `: ${entry.reason}` : ''}`,
       options: ['allow', 'reject'],
-      canRespondViaApi: entry.answerable === true && !isPrivacyApproval,
+      canRespondViaApi: entry.answerable === true && !isLocalOnly,
     }
   }
 
@@ -1099,7 +1099,10 @@ export function createRunCoordinator(rt, auth) {
           if (!match) continue
           if (wait.kind === 'approval') {
             const approvalId = String(meta.approvalId ?? (wait.targetId.startsWith('approval:') ? wait.targetId.slice(9) : wait.waitId))
-            const isPrivacy = meta.privacy === true || rt.isPrivacyApproval?.(approvalId) === true
+            const isLocalOnly = meta.privacy === true
+              || meta.localHumanOnly === true
+              || rt.isPrivacyApproval?.(approvalId) === true
+              || rt.isLocalOnlyApproval?.(approvalId) === true
             const reason = rt.redactGroupVault?.(meta.sessionId, meta.reason) ?? meta.reason
             return {
               kind: 'approval',
@@ -1108,7 +1111,7 @@ export function createRunCoordinator(rt, auth) {
               sessionId: meta.sessionId ?? run.sessionId,
               summary: `${meta.tool || 'tool'}${reason ? `: ${reason}` : ''}`,
               options: ['allow', 'reject'],
-              canRespondViaApi: !isPrivacy && rt.approvalById?.(approvalId)?.answer !== undefined,
+              canRespondViaApi: !isLocalOnly && rt.approvalById?.(approvalId)?.answer !== undefined,
             }
           }
           if (wait.kind === 'secret') {
@@ -2555,6 +2558,9 @@ export function createRunCoordinator(rt, auth) {
       if (rt.isPrivacyApproval?.(live.id) === true) {
         return { ok: false, status: 403, code: 'api/action-not-permitted', message: 'Privacy approvals must be completed by the user on the computer or phone' }
       }
+      if (rt.isLocalOnlyApproval?.(live.id) === true) {
+        return { ok: false, status: 403, code: 'api/action-not-permitted', message: 'This approval must be completed by the user on the computer or phone' }
+      }
     }
     if (action.kind === 'question' && rt.own(state.questions, action.sessionId)?.id !== action.actionId) {
       return { ok: false, status: 409, code: 'run/stale-action', message: 'This question is no longer open' }
@@ -2571,7 +2577,17 @@ export function createRunCoordinator(rt, auth) {
       if (choice !== 'allow' && choice !== 'reject') {
         return { ok: false, status: 400, code: 'api/invalid', message: 'choice must be "allow" or "reject"' }
       }
-      rt.answerApproval(action.actionId, choice)
+      try {
+        rt.answerApproval(action.actionId, choice, { channel: 'api' })
+      } catch (error) {
+        if (error?.code === 'bot/refused') {
+          return { ok: false, status: 403, code: 'api/action-not-permitted', message: error.message || 'This approval must be completed by the user on the computer or phone' }
+        }
+        if (error?.code === 'bot/stale') {
+          return { ok: false, status: 409, code: 'run/stale-action', message: 'This approval is no longer open' }
+        }
+        throw error
+      }
       if (tracker !== undefined) clearWaitingHuman(tracker)
       return { ok: true, run: toPublicView(record) }
     }

@@ -1,6 +1,34 @@
 // Generated from src/shared/release-notes.json and ../CHANGELOG.md by `npm run build` (scripts/build-client.mjs). Do not edit by hand.
 export const RELEASE_NOTES = [
   {
+    "version": "0.4.13",
+    "date": "2026-12-15",
+    "notes": {
+      "zh": {
+        "items": [
+          "设置页搜索支持直达具体设置项，跳转后自动高亮定位",
+          "在飞书等聊天工具中发送表格时排版更清晰完整",
+          "修复任务投递中断后长期显示运行中无法结束的问题",
+          "修复跨 Bot 投递地址失效时误发到主私聊窗口的问题",
+          "修复重启后历史会话找不到原工作文件夹的问题",
+          "优化云端登录状态刷新，减少偶发登录报错"
+        ],
+        "intro": "设置搜索更精准，修复表格展示、任务卡住与历史目录问题。"
+      },
+      "en": {
+        "items": [
+          "Settings search now jumps directly to individual options with a highlight",
+          "Tables sent to Feishu and other IM channels now render cleanly",
+          "Fixed delegated tasks staying stuck in a running state after a failed delivery",
+          "Fixed cross-Bot messages falling back to the main DM when a target address is stale",
+          "Fixed older chats losing track of their original working folder after a restart",
+          "Improved cloud sign-in token refresh to reduce transient login errors"
+        ],
+        "intro": "Smarter Settings search, clearer IM tables, and stability fixes."
+      }
+    }
+  },
+  {
     "version": "0.4.12",
     "date": "2026-12-12",
     "notes": {

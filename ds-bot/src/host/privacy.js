@@ -21,13 +21,16 @@ const { parsePatch } = await import('@deepseek-ai/dsh-fs-patch').catch(() => ({}
 const FILE_TOOLS = { read: 'file_path', write: 'file_path', edit: 'file_path', read_image: 'file_path', str_replace_editor: 'path', read_document: 'path', open_canvas: 'path', open_reader: 'path' }
 const WRITE_TOOLS = ['write', 'edit', 'str_replace_editor']
 const SEARCH_TOOLS = ['glob', 'grep']
-const SHELL_TOOLS = ['bash', 'pwsh', 'terminal_open', 'terminal_send', 'run_code', VAULT_SHELL_TOOL]
+const CODE_EXEC_TOOLS = new Set(['run_code', 'cua_run_code'])
+const isCodeExecTool = name => CODE_EXEC_TOOLS.has(name)
+const SHELL_TOOLS = ['bash', 'pwsh', 'terminal_open', 'terminal_send', 'run_code', 'cua_run_code', VAULT_SHELL_TOOL]
 const SHELL_EXEC_FIELDS = {
   bash: ['command', 'cmd', 'script', 'args'],
   pwsh: ['command', 'cmd', 'script', 'args'],
   terminal_open: ['command', 'cmd', 'script', 'args'],
   terminal_send: ['text', 'input', 'command', 'cmd'],
   run_code: ['code', 'script'],
+  cua_run_code: ['code'],
   [VAULT_SHELL_TOOL]: ['command'],
 }
 const SHELL_METADATA_FIELDS = new Set([
@@ -4947,11 +4950,13 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map() } = {}) {
+  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
-    const keys = await spellings(expanded, memo, base)
+    const keys = lexical
+      ? [fold(base === undefined ? resolve(expanded) : resolve(base, expanded))]
+      : await spellings(expanded, memo, base)
     for (const bot of bots) {
       if (bot.id === self) continue
       const needles = sessionsOf(bot).map(fold)
@@ -5360,7 +5365,12 @@ export function install(rt) {
   }
 
   // What a private Bot sends out is shown to the user first, as the user sees it.
-  async function approve(exec, { en, zh }, evidence = {}) {
+  // Cross-Bot and team-level sharing (`guardTeam`) always require explicit human approval
+  // even under Full access. Only single-session local execution (`guardFiles` local file
+  // writes / `run_code` outside the Bot's own folder fence) opts in via `allowFullAccess`.
+  async function approve(exec, { en, zh }, evidence = {}, { allowFullAccess = false } = {}) {
+    if (exec.signal?.aborted) throw new Error('The approval was cancelled, so it was not done.')
+    if (allowFullAccess && rt.isFullAccessSession?.(exec.agent)) return
     const approval = ctx.get?.('approval')
     if (approval === undefined || exec.agent?.session === undefined) throw new Error('A private Bot needs the user\'s approval for this, and there is no way to ask for it here, so it was not done.')
     const outcome = await (rt.requestActionApproval ?? (request => approval.request(request)))({
@@ -5373,7 +5383,7 @@ export function install(rt) {
       ...(exec.signal ? { signal: exec.signal } : {}),
     }, { kind: 'privacy', arguments: exec.arguments, ...evidence })
     if (outcome === 'allowed-once') return
-    throw new Error(outcome === 'rejected' ? 'The user did not allow it, so it was not done.'
+    throw new Error(outcome === 'rejected' ? 'The action was not allowed (either the user did not allow it or approval prompts are disabled in this session), so it was not done.'
       : outcome === 'cancelled' ? 'The approval was cancelled, so it was not done.'
         : 'The approval could not be answered, so it was not done.')
   }
@@ -5643,7 +5653,7 @@ export function install(rt) {
         const target = [...new Set([fold(absolute), fold(real), ...(walked ? [fold(walked)] : [])])]
         if (!target.every(key => own.some(root => within(key, root)))) {
           const effectiveReal = walked && walked !== real ? walked : real
-          await approve(exec, { en: `Let ${rt.botOf(self).name} change ${absolute}? It is outside its own folder.`, zh: `允许 ${rt.botOf(self).name} 修改 ${absolute} 吗？它在自己的文件夹之外。` }, { cwd: base, path: absolute, resolvedPath: effectiveReal })
+          await approve(exec, { en: `Let ${rt.botOf(self).name} change ${absolute}? It is outside its own folder.`, zh: `允许 ${rt.botOf(self).name} 修改 ${absolute} 吗？它在自己的文件夹之外。` }, { cwd: base, path: absolute, resolvedPath: effectiveReal }, { allowFullAccess: true })
           const currentBase = folder()
           const current = resolve(currentBase ?? '.', expanded)
           const currentWalked = (hasDotDotSegment(expanded) || hasDotDotSegment(currentBase)) ? walkRealPosixSync(expanded, currentBase) : undefined
@@ -5688,7 +5698,7 @@ export function install(rt) {
             path: outside[0].absolute,
             resolvedPath: outside[0].effectiveReal,
             ...(outside.length > 1 ? { paths: outside.map(item => item.absolute), resolvedPaths: outside.map(item => item.effectiveReal) } : {}),
-          })
+          }, { allowFullAccess: true })
           for (const item of outside) {
             const currentBase = folder()
             const current = resolve(currentBase ?? '.', item.path)
@@ -5770,18 +5780,18 @@ export function install(rt) {
       const flats = await cache.getExpandedShellTexts(text, effectiveBase, {
         initialBases,
         initialLocalVars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
       })
       const bot = await ownerInText(text, self, memo, {
         base: effectiveBase,
         bases: initialBases,
         localVars: initialLocalVars,
         vars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
         flats,
       })
       if (bot) refuse(bot)
-      if (name === 'run_code') {
+      if (isCodeExecTool(name)) {
         for (const candidate of cache.getCodeCandidates(text, true)) {
           for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
             const targetBot = await ownerOfPath(resolved, { self, base: effectiveBase, memo })
@@ -5790,7 +5800,7 @@ export function install(rt) {
         }
         const otherPrivate = protectedBots().find(found => found.id !== self)
         if (otherPrivate !== undefined && typeof args.code === 'string' && hasDirectHostModuleAccess(args.code)) {
-          throw new Error(`${otherPrivate.name} is a private Bot, and other Bots cannot import or invoke direct host filesystem or process modules in run_code. Use tools.* instead.`)
+          throw new Error(`${otherPrivate.name} is a private Bot, and other Bots cannot import or invoke direct host filesystem or process modules in ${name}. Use tools.* instead.`)
         }
         if (isPrivate(self)) {
           const own = await spellings(rt.botOf(self).workDir, memo)
@@ -5799,11 +5809,11 @@ export function install(rt) {
             || !(await spellings(base, memo)).every(key => own.some(root => within(key, root)))
           if (baseOutside || policyMode === 'danger-full-access') {
             const botName = rt.botOf(self).name
-            const summary = typeof args.description === 'string' && args.description.trim() !== '' ? args.description.trim() : 'run_code'
+            const summary = typeof args.description === 'string' && args.description.trim() !== '' ? args.description.trim() : name
             await approve(exec, {
               en: `Let ${botName} run code (${summary}) outside its own folder fence?`,
               zh: `允许 ${botName} 在自己的文件夹围栏之外运行代码（${summary}）吗？`,
-            }, { cwd: base, ...(policyMode === undefined ? {} : { sandboxMode: policyMode }) })
+            }, { cwd: base, ...(policyMode === undefined ? {} : { sandboxMode: policyMode }) }, { allowFullAccess: true })
           }
         }
         return
@@ -6080,19 +6090,19 @@ export function install(rt) {
       const flats = await cache.getExpandedShellTexts(rawText, effectiveBase, {
         initialBases,
         initialLocalVars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
       })
-      const scriptTexts = name === 'run_code'
+      const scriptTexts = isCodeExecTool(name)
         ? [{ text: rawText, powerShell: false, comments: 'js' }]
         : (name === 'pwsh' ? [{ text: rawText, powerShell: true, comments: 'pwsh' }] : cache.getInlineScripts(rawText))
       const mentionsApiFile = flats.some(flat => referencesApiFile(flat, { powerShell: name === 'pwsh' }))
         || scriptTexts.some(script => referencesApiFileInCode(script.text, { powerShell: script.powerShell, comments: script.comments }))
-      if (name !== 'run_code' && (mentionsApiFile || flats.some(flat => flat.includes('mcp.json') || flat.includes('coordination.sqlite')))) throw closedApi()
+      if (!isCodeExecTool(name) && (mentionsApiFile || flats.some(flat => flat.includes('mcp.json') || flat.includes('coordination.sqlite')))) throw closedApi()
       for (const file of [...protectedSet.files, ...protectedSet.filePrefixes, ...protectedSet.dirs]) {
         const spelled = asShell(file)
         if (flats.some(flat => spelled.some(s => flat.includes(s)))) throw closedApi()
       }
-      if (name === 'run_code') {
+      if (isCodeExecTool(name)) {
         for (const candidate of cache.getCodeCandidates(rawText, true)) {
           for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
             const keys = await spellings(resolved, memo)
@@ -6277,7 +6287,7 @@ export function install(rt) {
       const flats = await cache.getExpandedShellTexts(rawText, effectiveBase, {
         initialBases,
         initialLocalVars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
       })
       const spelledFiles = protectedSet.files.flatMap(asShell)
       const spelledDirs = protectedSet.dirs.flatMap(asShell)
@@ -6285,7 +6295,7 @@ export function install(rt) {
         if (spelledFiles.some(spelled => hasFilePrefixMatch(flat, spelled))) throw closedHost()
         if (spelledDirs.some(spelled => hasDirPathMatch(flat, spelled))) throw closedHost()
       }
-      if (name === 'run_code') {
+      if (isCodeExecTool(name)) {
         for (const candidate of cache.getCodeCandidates(rawText, true)) {
           for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
             const keys = await spellings(resolved, memo)
@@ -6548,7 +6558,7 @@ export function install(rt) {
       const flats = await cache.getExpandedShellTexts(rawText, effectiveBase, {
         initialBases,
         initialLocalVars,
-        isCode: name === 'run_code',
+        isCode: isCodeExecTool(name),
       })
       const flat = flats[0] ?? fold(normalizeSlashes(rawText))
       for (const spelled of refsRoot.flatMap(asShell)) {
@@ -6615,7 +6625,7 @@ export function install(rt) {
           }
         }
       }
-      if (name === 'run_code') {
+      if (isCodeExecTool(name)) {
         for (const candidate of cache.getCodeCandidates(rawText, true)) {
           for (const resolved of resolvePathVariants(candidate, effectiveBase)) {
             const keys = await spellings(resolved, memo)

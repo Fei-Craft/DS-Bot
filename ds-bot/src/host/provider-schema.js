@@ -58,6 +58,17 @@ export function reasoningLevelsOf(section) {
   return [...THINKING_LEVELS.filter(level => keys.includes(level)), ...keys.filter(level => !THINKING_LEVELS.includes(level))]
 }
 
+// DSH 0.3.0 accepts `xhigh` on Gemini (`google-generative-ai`) routes alongside the new
+// pi-ai compat switches (`promptCacheKeyMode` / `supportsMessageThreads`); 0.2.2 accepts
+// only minimal..high. Detect from the live pi-ai schema so both versions stay exact.
+export function geminiLevelsOf(section) {
+  const walk = schemaOf(section)
+  const item = walk.at(walk.at(walk.nodeAt(['providers', '_', 'models']))?.inner)
+  const compat = walk.at(item?.dict?.compat)
+  const supportsXhigh = compat?.dict?.promptCacheKeyMode !== undefined || compat?.dict?.supportsMessageThreads !== undefined
+  return supportsXhigh ? ['minimal', 'low', 'medium', 'high', 'xhigh'] : ['minimal', 'low', 'medium', 'high']
+}
+
 // The modes, the failure codes a transient policy may name, and the defaults an empty
 // field keeps, from the `retryPolicy` node at `path`.
 export function retryShapeOf(section, path) {
