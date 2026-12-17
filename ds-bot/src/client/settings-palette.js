@@ -127,9 +127,9 @@ export const SEARCH_ENTRIES = [
   { id: 'ws-fetch-provider', label: 'Fetch provider', group: 'Tools', section: 'Web search', page: 'web-search', icon: 'web-search', settingId: 'ws-fetch-provider', keywords: 'web fetch provider http scraper crawler 抓取提供方 网页抓取' },
   { id: 'ws-fetch-billing', label: 'Fetch billing', group: 'Tools', section: 'Web search', page: 'web-search', icon: 'web-search', settingId: 'ws-fetch-billing', keywords: 'fetch billing account api key 抓取计费 网页抓取计费' },
   { id: 'capabilities', label: 'Capabilities', group: 'Tools', page: 'capabilities', icon: 'capabilities', isPage: true, keywords: 'shared mcp skill pack 能力 技能 技能包' },
-  { id: 'secrets', label: 'Secrets', group: 'Tools', page: 'secrets', icon: 'secrets', isPage: true, keywords: 'encrypt passphrase password keys vault 密钥 加密 口令 密钥管理' },
+  { id: 'secrets', label: 'Secrets', group: 'Tools', page: 'secrets', icon: 'secrets', isPage: true, keywords: 'encrypt passphrase password keys vault secret provider 密钥 加密 口令 密钥管理 密钥源' },
   { id: 'secret-encrypt', label: 'Encryption at rest', group: 'Tools', section: 'Secrets', page: 'secrets', icon: 'secrets', settingId: 'secret-encrypt', keywords: 'encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护' },
-  { id: 'secret-providers', label: 'Shell & external providers', group: 'Tools', section: 'Secrets', page: 'secrets', icon: 'secrets', settingId: 'secret-providers', keywords: '1password op cli env shell external secret provider 外部密钥源 环境变量' },
+  { id: 'secret-providers', label: 'Shell & external providers', group: 'Tools', section: 'Secrets', page: 'secrets', icon: 'secrets', settingId: 'secret-providers', keywords: 'external secret provider secret source vault cli env shell config status unlock lock 外部密钥源 外部密钥提供方 密钥源 配置 状态 解锁 锁定 环境变量' },
 
   // Plugins & Usage
   { id: 'plugins', label: 'Plugins', group: 'Plugins', page: 'plugins', icon: 'plugins', isPage: true, keywords: 'plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行' },

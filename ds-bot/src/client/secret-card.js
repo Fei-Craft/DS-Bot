@@ -27,6 +27,47 @@ const validOpRef = value => {
   return !trimmed.slice(5).split('/').some(seg => seg === '.' || seg === '..')
 }
 
+// What a host without roster.secretStore.providers still offers: the built-in
+// 1Password source. Real metadata always comes from the host's provider list.
+const BUILTIN_PROVIDERS = [{
+  kind: 'onepassword',
+  label: '1Password',
+  referencePrefix: 'op://',
+  referenceHint: 'op://vault/item/field',
+  configFields: [{ key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com' }],
+  supportsUnlock: false,
+  supportsLock: false,
+  supportsStatus: false,
+  supportsTransient: false,
+  builtin: true,
+  config: {},
+}]
+
+const providersOf = roster => (Array.isArray(roster?.secretStore?.providers) ? roster.secretStore.providers : BUILTIN_PROVIDERS)
+const providerOf = (roster, kind) => providersOf(roster).find(provider => provider?.kind === kind)
+const providerNameOf = provider => provider?.label || provider?.kind || ''
+
+// op:// keeps its strict built-in syntax; any other provider gets the basic shape
+// its own referencePrefix declares, and the host does the final validation.
+const validProviderReference = (provider, value) => {
+  const trimmed = String(value ?? '').trim()
+  if (trimmed.length === 0 || trimmed.length > MAX_OP_REF_LENGTH) return false
+  if (provider?.kind === 'onepassword' || provider?.referencePrefix === 'op://') return validOpRef(trimmed)
+  const prefix = typeof provider?.referencePrefix === 'string' ? provider.referencePrefix : ''
+  if (prefix === '' || !trimmed.startsWith(prefix) || trimmed.length === prefix.length) return false
+  return !/[\s\u0000-\u001f\u007f]/.test(trimmed)
+}
+
+const inLocalWindow = () => {
+  const loc = typeof location !== 'undefined' && location !== null ? location
+    : typeof window !== 'undefined' && window !== null ? window.location : undefined
+  if (!loc) return true
+  const protocol = String(loc.protocol ?? '')
+  if (protocol !== 'http:' && protocol !== 'https:') return true
+  const host = String(loc.hostname ?? '').toLowerCase()
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
+}
+
 export const KeyIcon = () => h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
   h('circle', { cx: 6.75, cy: 10, r: 3.25 }), h('path', { d: 'M10 10h7M14.25 10v2.5M16.75 10v1.8' }))
 
@@ -48,11 +89,11 @@ function ScopeSwitch({ value, onChange, bot, className = 'bt-secret-scope-seg' }
     }, text)))
 }
 
-function SourceSwitch({ value, onChange, className = 'bt-secret-scope-seg' }) {
-  const options = [['value', t('Direct value')], ['onepassword', t('1Password')]]
+function SourceSwitch({ value, onChange, providers = [], className = 'bt-secret-scope-seg' }) {
+  const options = [['value', t('Direct value')], ...providers.filter(provider => provider?.kind).map(provider => [provider.kind, providerNameOf(provider)])]
   return h(Segmented, { label: t('Secret source'), value, className },
     options.map(([id, text]) => h('button', {
-      key: id, type: 'button', 'aria-pressed': value === id, onClick: () => onChange(id),
+      key: id, type: 'button', 'aria-pressed': value === id, title: text, onClick: () => onChange(id),
     }, text)))
 }
 
@@ -70,6 +111,10 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const isFile = delivery === 'file'
   const shellFileMode = roster?.prefs?.secretShellMode === 'file'
   const secret = (roster.secrets ?? []).find(entry => entry.name === request.name)
+  const providers = providersOf(roster)
+  const activeProvider = source === 'value' ? null : providers.find(provider => provider?.kind === source)
+  const sourceLabel = providerNameOf(activeProvider) || source
+  const secretUnavailable = secret?.kind === 'external' && (secret.providerAvailable === false || secret.externalStatus === 'unavailable')
   const { busy, error, run } = useCardAction(
     (make) => {
       hold()
@@ -82,9 +127,9 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   )
   const cancel = () => { void run(() => actions.secretCancel(request.id)) }
   const filling = request.kind === 'fill' || replacing
-  const usingExternal = isVault && filling && source === 'onepassword'
+  const usingExternal = isVault && filling && source !== 'value'
   const long = value.trim().length >= MIN_VALUE
-  const refReady = validOpRef(reference)
+  const refReady = usingExternal && validProviderReference(activeProvider, reference)
   const ready = usingExternal ? refReady : long
   const save = () => {
     if (!ready || busy) return
@@ -114,8 +159,8 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
         ]
       : usingExternal
         ? [
-            t('{bot} never sees the value. Only the op:// reference is saved; 1Password unlocks it on demand.', { bot: bot.name }),
-            reference !== '' && !refReady ? t(' Use op://vault/item/field.') : '',
+            t('{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.', { bot: bot.name, prefix: activeProvider?.referencePrefix ?? '', provider: sourceLabel }),
+            reference !== '' && !refReady ? (activeProvider?.referenceHint ? t(' Use {hint}.', { hint: activeProvider.referenceHint }) : '') : '',
           ]
         : [
             t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }),
@@ -129,7 +174,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const startReplace = () => {
     hold()
     if (secret?.kind === 'external') {
-      setSource('onepassword')
+      setSource(secret.providerId ?? '')
       if (typeof secret.reference === 'string' && secret.reference !== '') {
         setReference(prev => (prev === '' ? secret.reference : prev))
       }
@@ -174,7 +219,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     h('span', { className: 'bt-secret-note-ico', 'aria-hidden': true }, h(LockIcon)),
     h('span', { className: 'bt-secret-note-text' }, ...note))
   const fieldHeaderRight = isVault
-    ? h(SourceSwitch, { value: source, onChange: next => { hold(); setSource(next) }, className: 'bt-secret-seg-compact' })
+    ? h(SourceSwitch, { value: source, onChange: next => { hold(); setSource(next) }, providers, className: 'bt-secret-seg-compact' })
     : null
   const fields = filling
     ? [
@@ -182,9 +227,9 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
           ? {
               id: 'reference',
               kind: 'text',
-              label: t('1Password reference'),
-              ariaLabel: t('1Password reference'),
-              placeholder: 'op://vault/item/field',
+              label: t('{provider} reference', { provider: sourceLabel }),
+              ariaLabel: t('{provider} reference', { provider: sourceLabel }),
+              placeholder: activeProvider?.referenceHint || activeProvider?.referencePrefix || '',
               controlClassName: 'bt-secret-ref-input',
               value: reference,
               autoFocus: replacing,
@@ -227,6 +272,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     footer,
   },
   request.kind === 'allow' ? h('div', { className: 'bt-secret-saved' }, h(KeyIcon), t('Saved for {scope}', { scope: scopeLabel(secret?.scope, roster) })) : null,
+  secretUnavailable ? h('div', { className: 'bt-secret-error', role: 'alert' }, t('This provider is unavailable. The saved reference is kept.')) : null,
   fileWarn,
   filling ? h(DeepViewFields, { className: 'bt-secret-body', fields, busy, onSubmit: save }) : noteNode,
   warn)
@@ -344,30 +390,34 @@ function ValueEditor({ secret, onSave, disabled = false }) {
       : replaced ? h('div', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Replaced. Bots get the new value from their next command.')) : null)
 }
 
-function ReferenceEditor({ secret, onSave, disabled = false }) {
+function ReferenceEditor({ secret, roster, onSave, disabled = false }) {
   const [reference, setReference] = useState(secret.reference ?? '')
   const [saved, setSaved] = useState(false)
+  const provider = providerOf(roster, secret.providerId)
+  const providerLabel = providerNameOf(provider) || secret.providerId || ''
+  const referenceHint = provider?.referenceHint || provider?.referencePrefix || ''
   const trimmed = reference.trim()
-  const ready = validOpRef(trimmed) && trimmed !== (secret.reference ?? '')
+  const ready = validProviderReference(provider, trimmed) && trimmed !== (secret.reference ?? '')
   const save = () => {
     if (disabled || !ready) return
     void Promise.resolve(onSave(trimmed)).then(ok => { if (ok) setSaved(true) })
   }
   return h('div', { className: 'bt-secret-edit-block' },
-    h('div', { className: 'bt-secret-edit-label' }, t('1Password reference')),
+    h('div', { className: 'bt-secret-edit-label' }, t('{provider} reference', { provider: providerLabel })),
     h('div', { className: 'bt-secret-inline' },
       h('input', {
         className: 'bt-input bt-secret-ref-input',
         disabled,
-        'aria-label': t('1Password reference'),
-        placeholder: 'op://vault/item/field',
+        'aria-label': t('{provider} reference', { provider: providerLabel }),
+        placeholder: referenceHint,
         value: reference,
         spellCheck: false,
         autoComplete: 'off',
         onChange: event => { if (!disabled) { setReference(event.target.value); setSaved(false) } },
       }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || !ready, onClick: save }, t('Save'))),
-    trimmed !== '' && !validOpRef(trimmed) ? h('div', { className: 'bt-set-hint' }, t('Use op://vault/item/field.'))
+    trimmed !== '' && !validProviderReference(provider, trimmed)
+      ? (referenceHint ? h('div', { className: 'bt-set-hint' }, t('Use {hint}.', { hint: referenceHint })) : null)
       : secret.externalError ? h('div', { className: 'bt-secret-error', role: 'alert' }, secret.externalError)
         : saved ? h('div', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Updated.')) : null)
 }
@@ -378,6 +428,8 @@ function SecretRow({ secret, roster, actions, run, open, onToggle, readOnly = fa
   const asker = secret.requestedBy ? roster.byId[secret.requestedBy]?.name ?? t('a deleted Bot') : t('you')
   const allowed = secret.scope === 'all' ? [] : secret.scope.map(id => roster.byId[id]).filter(Boolean)
   const external = secret.kind === 'external'
+  const provider = external ? providerOf(roster, secret.providerId) : null
+  const unavailable = external && (secret.providerAvailable === false || secret.externalStatus === 'unavailable')
   const meta = [t('Asked by {name}', { name: asker }), t('added {time}', { time: when(secret.createdAt) }), secret.lastUsedAt ? t('last used {time}', { time: when(secret.lastUsedAt) }) : t('not used yet')].join(' · ')
   return h('div', { className: 'bt-secret-item', 'data-open': open ? '' : undefined },
     h('button', { type: 'button', className: 'bt-set-row bt-secret-summary', 'aria-expanded': open, onClick: onToggle },
@@ -385,8 +437,9 @@ function SecretRow({ secret, roster, actions, run, open, onToggle, readOnly = fa
         h('span', { className: 'bt-secret-title' },
           h(KeyIcon),
           h('code', { className: 'bt-secret-name' }, h(MiddleEllipsis, { text: secret.name, kind: 'id' })),
-          external ? h('span', { className: 'bt-tag' }, '1Password') : null,
-          external && secret.externalStatus === 'error' ? h('span', { className: 'bt-tag bt-secret-tag-warn' }, t('Error')) : null,
+          external ? h('span', { className: 'bt-tag' }, providerNameOf(provider) || secret.providerId || '') : null,
+          unavailable ? h('span', { className: 'bt-tag bt-secret-tag-warn' }, t('Unavailable')) : null,
+          external && !unavailable && secret.externalStatus === 'error' ? h('span', { className: 'bt-tag bt-secret-tag-warn' }, t('Error')) : null,
           secret.purpose ? h('span', { className: 'bt-secret-purpose' }, secret.purpose) : null),
         h('span', { className: 'bt-set-hint' }, meta)),
       h('span', { className: 'bt-set-control' },
@@ -394,10 +447,11 @@ function SecretRow({ secret, roster, actions, run, open, onToggle, readOnly = fa
           : allowed.length === 0 ? h('span', { className: 'bt-tag' }, t('No Bot'))
             : h('span', { className: 'bt-secret-faces', title: allowed.map(bot => bot.name).join(', ') }, allowed.slice(0, 5).map(bot => h(BotAvatar, { key: bot.id, bot, size: 20, badge: false, live: false }))))),
     open ? h('div', { className: 'bt-secret-edit' },
+      unavailable ? h('div', { className: 'bt-secret-error', role: 'alert' }, t('This provider is unavailable. The saved reference is kept.')) : null,
       h(ScopeEditor, { key: JSON.stringify(secret.scope), secret, roster, disabled: readOnly, onSave: scope => run(actions.secretUpdate(secret.name, { scope })) }),
       h(PurposeEditor, { key: secret.purpose ?? '', secret, disabled: readOnly, onSave: purpose => run(actions.secretUpdate(secret.name, { purpose })) }),
       external
-        ? h(ReferenceEditor, { key: secret.reference ?? '', secret, disabled: readOnly, onSave: reference => run(actions.secretSet({ name: secret.name, reference })) })
+        ? h(ReferenceEditor, { key: secret.reference ?? '', secret, roster, disabled: readOnly, onSave: reference => run(actions.secretSet({ name: secret.name, reference })) })
         : h(ValueEditor, { secret, disabled: readOnly, onSave: value => run(actions.secretSet({ name: secret.name, value })) }),
       h('div', { className: 'bt-secret-row-actions' },
         confirm
@@ -409,32 +463,35 @@ function SecretRow({ secret, roster, actions, run, open, onToggle, readOnly = fa
           : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-secret-danger', disabled: readOnly, onClick: () => { if (!readOnly) setConfirm(true) } }, h(TrashIcon), t('Delete')))) : null)
 }
 
-function AddSecret({ actions, run, onDone }) {
+function AddSecret({ roster, actions, run, onDone }) {
   const [name, setName] = useState('')
   const [purpose, setPurpose] = useState('')
   const [source, setSource] = useState('value')
   const [value, setValue] = useState('')
   const [reference, setReference] = useState('')
+  const providers = providersOf(roster)
+  const activeProvider = source === 'value' ? null : providers.find(provider => provider?.kind === source)
+  const sourceLabel = providerNameOf(activeProvider) || source
   const root = useRef(null)
   useEffect(() => { root.current?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' }) }, [])
   const nameReady = /^[A-Za-z][\w-]{0,63}$/.test(name.trim())
-  const ready = nameReady && (source === 'onepassword' ? validOpRef(reference) : value.trim().length >= MIN_VALUE)
+  const ready = nameReady && (source === 'value' ? value.trim().length >= MIN_VALUE : validProviderReference(activeProvider, reference))
   const save = () => {
     if (!ready) return
-    const payload = source === 'onepassword'
-      ? { name, purpose, reference: reference.trim(), scope: 'all' }
-      : { name, purpose, value, scope: 'all' }
+    const payload = source === 'value'
+      ? { name, purpose, value, scope: 'all' }
+      : { name, purpose, reference: reference.trim(), scope: 'all' }
     void run(actions.secretSet(payload)).then(ok => { if (ok) { setValue(''); setReference(''); onDone() } })
   }
   return h('div', { ref: root, className: 'bt-set-row bt-set-paste bt-secret-add' },
-    h(SourceSwitch, { value: source, onChange: setSource }),
+    h(SourceSwitch, { value: source, onChange: setSource, providers }),
     h('input', { className: 'bt-input', 'aria-label': t('Key name'), placeholder: t('NAME, e.g. GITHUB_TOKEN'), value: name, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: event => setName(event.target.value.toUpperCase()) }),
     h('input', { className: 'bt-input', 'aria-label': t('What it is for'), placeholder: t('What it is for'), value: purpose, autoComplete: 'off', onChange: event => setPurpose(event.target.value) }),
-    source === 'onepassword'
+    source !== 'value'
       ? h('input', {
           className: 'bt-input bt-secret-ref-input',
-          'aria-label': t('1Password reference'),
-          placeholder: 'op://vault/item/field',
+          'aria-label': t('{provider} reference', { provider: sourceLabel }),
+          placeholder: activeProvider?.referenceHint || activeProvider?.referencePrefix || '',
           value: reference,
           spellCheck: false,
           autoComplete: 'off',
@@ -525,21 +582,123 @@ function SecretStoreCard({ store, actions, run, Section, readOnly = false }) {
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) setForm('encrypt') } }, t('Encrypt keys at rest')))))
 }
 
-function SecretOptionsCard({ prefs, hasExternal, actions, run, Section, readOnly = false }) {
+function providerOptionValue(option) {
+  return typeof option === 'string' ? option : String(option?.value ?? '')
+}
+
+function providerOptionLabel(option) {
+  return typeof option === 'string' ? option : String(option?.label ?? option?.value ?? '')
+}
+
+function ProviderConfigFields({ provider, actions, run, readOnly = false }) {
+  const fields = Array.isArray(provider.configFields) ? provider.configFields : []
+  const saved = provider.config ?? {}
+  const initial = () => {
+    const draft = {}
+    for (const field of fields) {
+      const value = saved[field.key]
+      draft[field.key] = value !== undefined ? value
+        : field.default !== undefined ? field.default
+          : field.type === 'enum' ? providerOptionValue(field.options?.[0]) : ''
+    }
+    return draft
+  }
+  const [draft, setDraft] = useState(initial)
+  const [savedNotice, setSavedNotice] = useState(false)
+  if (fields.length === 0) return null
+  const change = (key, value) => { setDraft(prev => ({ ...prev, [key]: value })); setSavedNotice(false) }
+  const ready = !readOnly && typeof actions.setPrefs === 'function'
+    && fields.every(field => field.required !== true || String(draft[field.key] ?? '').trim() !== '')
+  const save = () => {
+    if (!ready) return
+    const config = {}
+    for (const field of fields) config[field.key] = draft[field.key] ?? ''
+    void run(actions.setPrefs({ secretProviders: { [provider.kind]: config } })).then(ok => { if (ok) setSavedNotice(true) })
+  }
+  return h('div', { className: 'bt-secret-provider-config' },
+    fields.map(field => field.type === 'enum'
+      ? h('div', { key: field.key, className: 'bt-secret-provider-field' },
+          h('span', { className: 'bt-secret-edit-label' }, field.label),
+          h(Segmented, { label: field.label, value: String(draft[field.key] ?? ''), className: 'bt-secret-seg-compact' },
+            (field.options ?? []).map(option => {
+              const value = providerOptionValue(option)
+              return h('button', {
+                key: value, type: 'button', 'aria-pressed': String(draft[field.key] ?? '') === value,
+                onClick: () => { if (!readOnly) change(field.key, value) },
+              }, providerOptionLabel(option))
+            })),
+          field.hint ? h('span', { className: 'bt-set-hint' }, field.hint) : null)
+      : h('label', { key: field.key, className: 'bt-secret-provider-field' },
+          h('span', { className: 'bt-secret-edit-label' }, field.label),
+          h('input', {
+            className: 'bt-input bt-secret-account-input',
+            type: field.type === 'https-url' ? 'url' : 'text',
+            disabled: readOnly,
+            'aria-label': field.label,
+            placeholder: field.placeholder ?? '',
+            value: String(draft[field.key] ?? ''),
+            spellCheck: false,
+            autoComplete: 'off',
+            onChange: event => { if (!readOnly) change(field.key, event.target.value) },
+          }),
+          field.hint ? h('span', { className: 'bt-set-hint' }, field.hint) : null)),
+    h('div', { className: 'bt-secret-row-actions' },
+      savedNotice ? h('span', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Saved.')) : null,
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t('Save'))))
+}
+
+function ProviderSession({ provider, actions, readOnly = false }) {
+  const [status, setStatus] = useState(null)
+  const [secret, setSecret] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [failure, setFailure] = useState('')
+  const local = inLocalWindow()
+  const canCheck = local && provider.supportsStatus === true && typeof actions.secretProviderStatus === 'function'
+  const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === 'function'
+  const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === 'function'
+  if (!local || (!canCheck && !canUnlock && !canLock)) return null
+  const stateName = status && typeof status.state === 'string' ? status.state : ''
+  const fail = error => setFailure(String(error?.message ?? error))
+  const check = () => {
+    if (busy || !canCheck) return
+    setBusy(true); setMessage(''); setFailure('')
+    void Promise.resolve().then(() => actions.secretProviderStatus(provider.kind)).then(value => setStatus(value ?? null), fail).then(() => setBusy(false))
+  }
+  const unlock = () => {
+    if (busy || readOnly || secret === '' || !canUnlock) return
+    const value = secret
+    setSecret(''); setBusy(true); setMessage(''); setFailure('')
+    void Promise.resolve().then(() => actions.secretProviderUnlock(provider.kind, value)).then(view => { setStatus(view ?? null); setMessage(t('Unlocked.')) }, fail).then(() => setBusy(false))
+  }
+  const lock = () => {
+    if (busy || readOnly || !canLock) return
+    setBusy(true); setMessage(''); setFailure('')
+    void Promise.resolve().then(() => actions.secretProviderLock(provider.kind)).then(view => { setStatus(view ?? null); setMessage(t('Locked.')) }, fail).then(() => setBusy(false))
+  }
+  return h('div', { className: 'bt-secret-provider-session' },
+    h('div', { className: 'bt-secret-provider-row' },
+      h('span', { className: 'bt-set-hint' }, t('Provider status')),
+      canCheck ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: check }, busy ? t('Checking…') : t('Check status')) : null),
+    status ? h('span', { className: 'bt-set-hint', role: 'status', 'data-state': stateName }, t('Status: {state}', { state: stateName })) : null,
+    message ? h('span', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, message) : null,
+    failure ? h('span', { className: 'bt-secret-error', role: 'alert' }, failure) : null,
+    canUnlock && status?.canUnlock === true
+      ? h('div', { className: 'bt-secret-provider-row' },
+          h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value: secret, onChange: setSecret, label: t('Unlock key'), disabled: busy || readOnly })),
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || secret === '', onClick: unlock }, t('Unlock')))
+      : null,
+    canLock
+      ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: lock }, t('Lock'))
+      : null)
+}
+
+function SecretOptionsCard({ prefs, hasExternal, providers = [], actions, run, Section, readOnly = false }) {
   const shellMode = prefs?.secretShellMode === 'file' ? 'file' : 'env'
-  const savedAccount = prefs?.secretProviders?.onepassword?.account ?? ''
-  const [account, setAccount] = useState(savedAccount)
   const [refreshed, setRefreshed] = useState(false)
-  useEffect(() => { setAccount(savedAccount) }, [savedAccount])
-  const accountText = typeof account === 'string' ? account : savedAccount
-  const accountChanged = accountText.trim() !== savedAccount
   const setMode = (next) => {
     if (readOnly || next === shellMode || typeof actions.setPrefs !== 'function') return
     void run(actions.setPrefs({ secretShellMode: next }))
-  }
-  const saveAccount = () => {
-    if (readOnly || !accountChanged || typeof actions.setPrefs !== 'function') return
-    void run(actions.setPrefs({ secretProviders: { onepassword: { account: accountText.trim() } } }))
   }
   const refreshExternal = () => {
     if (readOnly || typeof actions.secretRefreshExternal !== 'function') return
@@ -555,25 +714,10 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run, Section, readOnly
           [['env', t('Environment')], ['file', t('Temp file')]].map(([id, text]) => h('button', {
             key: id, type: 'button', role: 'radio', 'aria-checked': shellMode === id, disabled: readOnly, className: 'bt-secret-seg', onClick: () => setMode(id),
           }, text))))),
-    h('div', { className: 'bt-set-row' },
-      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('1Password account'))),
-      h('span', { className: 'bt-set-control bt-secret-account-ctrl' },
-        h('input', {
-          className: 'bt-input bt-secret-account-input',
-          disabled: readOnly,
-          'aria-label': t('1Password account'),
-          placeholder: t('Default account'),
-          value: accountText,
-          spellCheck: false,
-          autoComplete: 'off',
-          onChange: event => { if (!readOnly) setAccount(event.target.value) },
-          onKeyDown: (event) => {
-            if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
-            event.preventDefault()
-            saveAccount()
-          },
-        }),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || !accountChanged, onClick: saveAccount }, t('Save')))),
+    providers.map(provider => h('div', { key: `provider-${provider.kind}`, className: 'bt-secret-provider', 'data-provider': provider.kind },
+      h('div', { className: 'bt-secret-provider-head' }, h('span', { className: 'bt-bs-label' }, providerNameOf(provider))),
+      h(ProviderConfigFields, { provider, actions, run, readOnly }),
+      h(ProviderSession, { provider, actions, readOnly }))),
     hasExternal || refreshed ? h('div', { className: 'bt-set-row' },
       h('span', { className: 'bt-set-copy' },
         h('span', { className: 'bt-bs-label' }, t('External secrets')),
@@ -594,8 +738,8 @@ export function SecretsPage({ roster, actions, run, Section }) {
     h(Section, { key: 'list', title: t('Saved keys · {count}', { count: secrets.length }), action: addBtn },
       secrets.length === 0 && !adding ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No keys yet.'))) : null,
       secrets.map(secret => h(SecretRow, { key: secret.name, secret, roster, actions, run, readOnly, open: open === secret.name, onToggle: () => setOpen(open === secret.name ? null : secret.name) })),
-      adding && !readOnly ? h(AddSecret, { actions, run, onDone: () => setAdding(false) }) : null),
-    h(SecretOptionsCard, { key: 'options', prefs: roster.prefs, hasExternal, actions, run, Section, readOnly }),
+      adding && !readOnly ? h(AddSecret, { roster, actions, run, onDone: () => setAdding(false) }) : null),
+    h(SecretOptionsCard, { key: 'options', prefs: roster.prefs, hasExternal, providers: providersOf(roster), actions, run, Section, readOnly }),
   ]
 }
 
@@ -688,6 +832,12 @@ export const SECRET_CSS = `
 .bt-secret-ref-input{font-family:var(--bt-mono);font-size:13px}
 .bt-secret-account-ctrl{display:flex;align-items:center;gap:8px}
 .bt-secret-account-input{width:200px;height:32px;font-size:13px}
+.bt-secret-provider{display:flex;flex-direction:column;gap:10px;padding:12px 0;border-top:.5px solid var(--bt-line)}
+.bt-secret-provider-head{display:flex;align-items:center;gap:8px}
+.bt-secret-provider-config{display:flex;flex-direction:column;gap:8px}
+.bt-secret-provider-field{display:flex;flex-direction:column;gap:4px}
+.bt-secret-provider-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bt-secret-provider-session{display:flex;flex-direction:column;gap:8px}
 .bt-secret-tag-warn{color:var(--bt-warn);background:color-mix(in srgb,var(--bt-warn) 14%,transparent)}
 @media (max-width:640px){.bt-secret .bt-secret-seg-compact button{min-height:34px;line-height:34px}.bt-secret-foot .bt-q-btn,.bt-secret-foot .bt-q-submit{min-height:36px;height:auto}}
 @media (prefers-reduced-motion:reduce){.bt-secret-glide{transition:none}.bt-secret-check,.bt-secret-done,.bt-secret-ok,.bt-secret-edit{animation:none}}
