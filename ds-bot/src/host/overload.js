@@ -170,13 +170,18 @@ function parseEmbeddedJsonObject(text) {
 
 function statusFromHead(message) {
   const prefix = /^(\d{3})(?::\s*|\s+)/.exec(message)
-  if (prefix !== null) return { status: Number(prefix[1]), bodyStart: prefix[0].length }
+  if (prefix !== null) return { status: Number(prefix[1]), bodyStart: prefix[0].length, before: '' }
   const jsonStart = message.indexOf('{')
   const head = jsonStart >= 0 ? message.slice(0, jsonStart) : message
   const match = HTTP_STATUS_IN_HEAD.exec(head)
+  if (match === null) return { status: undefined, bodyStart: 0, before: '' }
   // The body starts after the status wording: `HTTP 400 Bad Request` carries `Bad Request`
-  // as the body, and a bare `Status code: 400` carries nothing at all.
-  return { status: match === null ? undefined : Number(match[1]), bodyStart: match === null ? 0 : match.index + match[0].length }
+  // as the body, and a bare `Status code: 400` carries nothing at all. The status head may
+  // end in its own separator (`HTTP 400: ...`, `API error (400): ...`); that punctuation
+  // belongs to the head, not to the body.
+  let bodyStart = match.index + match[0].length
+  while (bodyStart < message.length && /[):\s]/.test(message[bodyStart])) bodyStart += 1
+  return { status: Number(match[1]), bodyStart, before: head.slice(0, match.index) }
 }
 
 // The pinned OpenAI-compatible adapter preserves the provider JSON in the failure message.
@@ -286,6 +291,23 @@ export const isUnsupportedContentMessage = message => message !== '' && UNSUPPOR
 // repaired in place and only a fresh part can get past it (#4016).
 const DETAIL_LESS_WORDING = /^(?:bad request|invalid[\s_-]?request(?:[\s_-]?error)?|bad_response_status_code|openai_error|request failed|unknown error|error|status code(?:\s*\(no body\))?)\.?$/i
 
+// A gateway may put the status in the middle of its own message. Wording before the status
+// that is only a generic wrapper (`Error:`, `Request failed with`, `API error`) says nothing
+// about the request; anything else before it — a named parameter, a field path — is a detail
+// the status head must not hide.
+const GENERIC_STATUS_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'by', 'from', 'in', 'at', 'on', 'to', 'of', 'with', 'while',
+  'request', 'call', 'calling', 'sending', 'response', 'reply', 'result',
+  'api', 'http', 'https', 'upstream', 'provider', 'gateway', 'service', 'server', 'client',
+  'openai', 'deepseek', 'anthropic', 'completions', 'completion', 'chat',
+  'failed', 'fail', 'failure', 'error', 'errors', 'exception', 'invalid', 'bad', 'unknown',
+  'status', 'code', 'occurred', 'returned', 'responded', 'got', 'received',
+])
+const isGenericStatusPrefix = (before) => {
+  const words = before.trim().replace(/[\s:;,.!-]+$/, '').split(/[\s:;,.!-]+/).filter(Boolean)
+  return words.every(word => GENERIC_STATUS_WORDS.has(word.toLowerCase()))
+}
+
 // What a gateway says around the provider's JSON object is part of the refusal too: it may
 // name the part of the request the object is silent about.
 const outsideEmbeddedJson = (text) => {
@@ -343,7 +365,12 @@ const detailValues = (value, out, depth = 0) => {
 // content is a real bad request that a fresh part hits again, so it keeps its own error.
 export function isDetailLessRequestError(error, message = typeof error?.message === 'string' ? error.message : '') {
   const text = String(message ?? '').trim()
-  const body = text.slice(statusFromHead(text).bodyStart)
+  const { bodyStart, before } = statusFromHead(text)
+  // A status head in the middle of the message hides the body only when what comes before it
+  // is a generic wrapper. Wording that names a parameter or a field is a detail the status
+  // head must not hide: such a refusal is not detail-less.
+  if (!isGenericStatusPrefix(before)) return false
+  const body = text.slice(bodyStart)
   // An adapter may keep the provider's JSON as a structured field instead of in the message,
   // and it does so even when the message itself says nothing at all.
   const embedded = parseEmbeddedJsonObject(body)

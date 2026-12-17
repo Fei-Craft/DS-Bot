@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { SOURCE_KIND } from '../src/host/constants.js'
+import { HANDOFF_ACK, SOURCE_KIND, STEER_CUT } from '../src/host/constants.js'
 import { isDetailLessRequestError, isUnsupportedContentMessage, normalizeFailureCode } from '../src/host/overload.js'
 import { turnFailure } from '../src/host/turns.js'
 import { fakeContext } from './fake-ctx.js'
@@ -829,3 +829,262 @@ test('a detailed refusal before a detail-less one does not switch the part', asy
   await settle(60)
   assert.equal(made(), 0, 'a fresh part would hit the same refusal')
 })
+// #4016, review follow-up 4 ----------------------------------------------------------------
+// A pause must survive every turn end that did not really get a model response, and lift on
+// the one that did. These run the real turn/end and agent/status (idle) handlers.
+
+const NOT_A_RESPONSE = [
+  ['an aborted turn', { kind: 'aborted' }],
+  ['a steer cut', { kind: 'aborted', reason: { kind: 'hook', reason: STEER_CUT } }],
+  ['a blocked turn', { kind: 'blocked' }],
+  ['an interrupted turn', { kind: 'interrupted' }],
+  ['a forked turn', { kind: 'forked' }],
+]
+
+for (const [name, reason] of NOT_A_RESPONSE) {
+  test(`the prefix-shape pause survives ${name}`, async (t) => {
+    const h = await pausedAndRearmed(t)
+
+    h.emit('s1', 'turn/start', { turn: 6 })
+    h.emit('s1', 'turn/end', { turn: 6, reason })
+    await h.fire('agent/status', { agent: h.agentOf('s1'), status: 'idle' })
+    await settle(120)
+
+    const next = await h.failTurn('s1', 7, DETAIL_LESS)
+    assert.equal(next?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the part stays paused')
+    assert.equal(h.made(), 1, 'and no fresh part was started')
+  })
+}
+
+test('the prefix-shape pause survives a max-tokens turn that wrote nothing', async (t) => {
+  const h = await pausedAndRearmed(t)
+
+  h.emit('s1', 'turn/start', { turn: 6 })
+  h.emit('s1', 'turn/end', { turn: 6, reason: { kind: 'max-tokens' } })
+  await h.fire('agent/status', { agent: h.agentOf('s1'), status: 'idle' })
+  await settle(120)
+
+  const next = await h.failTurn('s1', 7, DETAIL_LESS)
+  assert.equal(next?.code, 'TURN_PAUSED_UNRECOVERABLE', 'no response came back, so the pause stays')
+  assert.equal(h.made(), 1, 'and no fresh part was started')
+})
+
+test('the prefix-shape pause lifts after a max-tokens turn that wrote a partial answer', async (t) => {
+  const h = await pausedAndRearmed(t)
+
+  h.emit('s1', 'turn/start', { turn: 6 })
+  h.emit('s1', 'assistant/message', { turn: 6, message: { content: textBlock('partial answer') } })
+  h.emit('s1', 'turn/end', { turn: 6, reason: { kind: 'max-tokens' } })
+  await h.fire('agent/status', { agent: h.agentOf('s1'), status: 'idle' })
+  await settle(120)
+
+  const first = await h.failTurn('s1', 7, DETAIL_LESS)
+  assert.equal(first, undefined, 'the paused part gets its one automatic switch again')
+  await waitFor(() => h.made() === 2 && h.rt.isBotSession('s2'), 5000, 'the refusal starts a fresh part')
+  const second = await h.failTurn('s2', 8, DETAIL_LESS)
+  assert.equal(second, undefined, 'the fresh part gets its first refusal')
+  const third = await h.failTurn('s2', 9, DETAIL_LESS)
+  assert.equal(third?.code, 'TURN_PAUSED_UNRECOVERABLE', 'and pauses on the next one, as before')
+  assert.equal(h.made(), 2)
+})
+
+// Walk the real llm/stream listener chain for a session that only holds a handoff, the way a
+// turn does, and return the text the host answered with. Reaching the model is a failure.
+async function handoffReply(h, sessionId) {
+  const options = { sessionId, provider: 'custom', model: 'model', messages: h.agentOf(sessionId).session.deriveMessages() }
+  const listeners = h.ctx.listeners.get('llm/stream') ?? []
+  const reachedModel = new Error('the model was called for a request that is only a handoff acknowledgement')
+  const invoke = (index, opts) => {
+    if (index >= listeners.length) throw reachedModel
+    return listeners[index](opts, () => invoke(index + 1, opts))
+  }
+  let text = ''
+  for await (const chunk of invoke(0, options)) if (chunk?.type === 'text-delta') text += chunk.text
+  return text
+}
+
+// A fresh part opened by a folder move is handed the old part's note, and the host answers that
+// handoff itself with a fixed acknowledgement when the model is only asked to read it. That
+// synthetic acknowledgement is not a model response, so the pause carried onto the fresh part
+// must survive it and only lift after a turn that really wrote something.
+test('a synthetic handoff acknowledgement does not lift the prefix-shape pause', async (t) => {
+  const h = await pausedAndRearmed(t)
+  h.rt.botOf('b').workDir = process.cwd()
+  h.agentOf('s1').session.header = { cwd: join(process.cwd(), 'previous-folder') }
+  h.rt.assembleLlm = async () => {
+    throw Object.assign(new Error(GATEWAY_400), { code: 'INVALID_REQUEST', status: 400 })
+  }
+
+  await h.rt.followFolder({ botId: 'b' })
+  await waitFor(() => h.made() === 2 && h.rt.isBotSession('s2'), 5000, 'the folder move opens a fresh part')
+  const handoff = h.agentOf('s2').calls.find(call => call[0] === 'followup')?.[1]
+  assert.ok(handoff, 'the fresh part was handed the old part\'s note')
+
+  h.emit('s2', 'turn/start', { turn: 1 })
+  h.emit('s2', 'user/message', { content: handoff.content, source: handoff.source })
+  const reply = await handoffReply(h, 's2')
+  assert.equal(reply, HANDOFF_ACK, 'the host answered the bare handoff itself')
+  h.emit('s2', 'assistant/message', { turn: 1, message: { content: textBlock(HANDOFF_ACK) } })
+  h.emit('s2', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await h.fire('agent/status', { agent: h.agentOf('s2'), status: 'idle' })
+  await settle(120)
+
+  const second = await h.failTurn('s2', 2, DETAIL_LESS)
+  assert.equal(second, undefined, 'the fresh part gets its first refusal')
+  const third = await h.failTurn('s2', 3, DETAIL_LESS)
+  assert.equal(third?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the pause is still on, one refusal in')
+  assert.equal(h.made(), 2)
+
+  h.emit('s2', 'turn/start', { turn: 4 })
+  h.emit('s2', 'assistant/message', { turn: 4, message: { content: textBlock('here is the answer') } })
+  h.emit('s2', 'turn/end', { turn: 4, reason: { kind: 'completed' } })
+  await h.fire('agent/status', { agent: h.agentOf('s2'), status: 'idle' })
+  await settle(120)
+
+  const fourth = await h.failTurn('s2', 5, DETAIL_LESS)
+  assert.equal(fourth, undefined, 'after a real answer the pause is lifted')
+  const fifth = await h.failTurn('s2', 6, DETAIL_LESS)
+  assert.equal(fifth, undefined, 'and the next refusal switches again')
+  await waitFor(() => h.made() === 3, 5000, 'a fresh part starts after the real answer')
+})
+
+// The card's own switch starts a bare part and drops the automatic switch chain. Every branch
+// of recoverNewPart that the card can take must say so, or the pause and the switch budget are
+// carried onto a fresh part the user just asked for.
+function captureJobs(h) {
+  const seen = []
+  const resolve = h.ctx.sessionController.resolveAgent
+  h.ctx.sessionController.resolveAgent = async sessionId => {
+    seen.push(...[...h.rt.switchJobs()].map(job => ({
+      bare: job.bare === true,
+      prefixShape: job.prefixShape === true,
+      manualClean: job.manualClean === true,
+      contentBlocked: job.contentBlocked === true,
+      overflow: job.overflow === true,
+      toolHistoryRepair: job.toolHistoryRepair === true,
+      userInitiated: job.userInitiated === true,
+    })))
+    return resolve(sessionId)
+  }
+  return seen
+}
+
+async function cardSwitch(h, run, expected) {
+  const seen = captureJobs(h)
+  const moved = await run()
+  assert.equal(moved?.sessionId, 's2', 'the card opens a fresh part')
+  await waitFor(() => h.rt.isBotSession('s2'), 5000, 'the fresh part is live')
+  const job = seen.find(entry => entry.userInitiated === true)
+  assert.ok(job, 'the card asked for the switch')
+  for (const [key, value] of Object.entries(expected)) assert.equal(job[key], value, `${key} on the switch job`)
+  return job
+}
+
+// After the card's fresh part the pause and the switch budget are gone: one refusal records,
+// the next one switches to yet another part instead of pausing.
+async function switchesAgain(h) {
+  const first = await h.failTurn('s2', 5, DETAIL_LESS)
+  assert.equal(first, undefined, 'the fresh part gets its first refusal')
+  const second = await h.failTurn('s2', 6, DETAIL_LESS)
+  assert.equal(second, undefined, 'the next refusal switches again instead of pausing')
+  await waitFor(() => h.made() === 3 && h.rt.isBotSession('s3'), 5000, 'a third part starts')
+}
+
+test('the pause card starts a bare part even when old tool calls also need repair', async (t) => {
+  const h = await pausedAndRearmed(t)
+  const pausedAgain = await h.failTurn('s1', 6, DETAIL_LESS)
+  assert.equal(pausedAgain?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the pause is the last turn end the card sees')
+  h.agentOf('s1').session.deriveMessages().push({ role: 'assistant', content: [{ type: 'tool-call', id: 'call-1', name: 'read', arguments: {} }] })
+
+  await cardSwitch(h, () => h.rt.recoverNewPart('b', 's1'), { prefixShape: true, toolHistoryRepair: false, bare: true })
+  assert.equal(h.rt.botOf('b').segments.at(-1).fallback, 'prefix-shape')
+  await switchesAgain(h)
+})
+
+test('the clean-new-part card starts a bare part without the pause', async (t) => {
+  const h = await pausedAndRearmed(t)
+
+  await cardSwitch(h, () => h.rt.recoverNewPart('b', 's1', { manual: true, clean: true }), { manualClean: true, bare: true })
+  await switchesAgain(h)
+})
+
+test('the repeated-failure card starts a bare part without the pause', async (t) => {
+  const h = await pausedAndRearmed(t)
+  await h.failTurn('s1', 6, { code: 'PI_AI_ERROR', status: 500, message: 'something odd' })
+  assert.equal(h.made(), 1, 'a plain server error does not switch by itself')
+
+  await cardSwitch(h, () => h.rt.recoverNewPart('b', 's1'), { manualClean: true, bare: true })
+  await switchesAgain(h)
+})
+
+test('the content-block card starts a bare part without the pause', async (t) => {
+  const h = await pausedAndRearmed(t)
+  await h.failTurn('s1', 6, { code: 'INVALID_REQUEST', status: 400, message: '400: {"error":{"code":"content_policy_violation","type":"invalid_request_error"}}' })
+  assert.equal(h.made(), 1)
+
+  await cardSwitch(h, () => h.rt.recoverNewPart('b', 's1'), { contentBlocked: true, bare: true })
+  await switchesAgain(h)
+})
+
+test('the overflow card starts a bare part without the pause', async (t) => {
+  const h = await pausedAndRearmed(t)
+  await h.failTurn('s1', 6, { code: 'REQUEST_TOO_LARGE', status: 400, message: 'max_tokens is too large: 200000' })
+  assert.equal(h.made(), 1)
+
+  await cardSwitch(h, () => h.rt.recoverNewPart('b', 's1'), { overflow: true, bare: true })
+  await switchesAgain(h)
+})
+
+test('the tool-history card starts a part without carrying the pause over', async (t) => {
+  const h = await pausedAndRearmed(t)
+  h.rt.assembleLlm = async () => {
+    throw Object.assign(new Error(GATEWAY_400), { code: 'INVALID_REQUEST', status: 400 })
+  }
+  await h.failTurn('s1', 6, { code: 'TOOL_HISTORY_INVALID', status: 400, message: 'messages[2]: tool_use ids were found without tool_result blocks' })
+  assert.equal(h.made(), 1)
+
+  await cardSwitch(h, () => h.rt.recoverNewPart('b', 's1'), { toolHistoryRepair: true, bare: false })
+  await switchesAgain(h)
+})
+
+// #4016, review follow-up 4: a status head in the middle of a message must not hide a named
+// part before it, and the punctuation that closes the status head belongs to the head, not to
+// the body. Otherwise a refusal that names a parameter reads as detail-less and switches parts.
+test('a status head only hides a generic wrapper, never a named detail', () => {
+  const refusal = message => ({ code: 'INVALID_REQUEST', status: 400, message })
+  const detailLess = [
+    'HTTP 400: Bad Request',
+    'HTTP 400: {"message":"openai_error","type":"bad_response_status_code"}',
+    'API error (400): {"message":"openai_error","type":"bad_response_status_code"}',
+    'Error: HTTP 400 Bad Request',
+    'Request failed with status code 400',
+    '400: {"message":"openai_error","type":"bad_response_status_code"}',
+  ]
+  for (const message of detailLess) assert.equal(isDetailLessRequestError(refusal(message)), true, message)
+  const detailed = [
+    "Invalid parameter 'temperature': HTTP 400 Bad Request",
+    'messages[2].content: expected string, status code: 400',
+    'Invalid parameter tools[0].name: HTTP 400 {"type":"invalid_request_error"}',
+  ]
+  for (const message of detailed) assert.equal(isDetailLessRequestError(refusal(message)), false, message)
+})
+
+for (const [name, message, switches] of [
+  ['a named parameter before the status', "Invalid parameter 'temperature': HTTP 400 Bad Request", false],
+  ['a status with its own colon', 'HTTP 400: Bad Request', true],
+  ['an API error wrapper around the status', 'API error (400): {"message":"openai_error","type":"bad_response_status_code"}', true],
+]) {
+  test(`a gateway 400 in the middle of the message: ${name}`, async (t) => {
+    const { rt, failTurn, made } = await setup(t)
+    const failure = { code: 'INVALID_REQUEST', status: 400, message }
+    assert.equal(await failTurn('b', 1, failure), undefined)
+    assert.equal(await failTurn('b', 2, failure), undefined)
+    if (switches) {
+      await waitFor(() => made() === 1 && rt.isBotSession('s1'), 5000, 'the detail-less refusal switches the part')
+    } else {
+      await settle(80)
+      assert.equal(made(), 0, 'a refusal that names a parameter keeps its own error')
+      assert.equal(rt.isSwitchingPart('b'), false, 'and starts no switch')
+    }
+  })
+}
