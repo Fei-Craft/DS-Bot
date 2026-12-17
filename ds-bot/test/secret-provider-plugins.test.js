@@ -141,6 +141,10 @@ test('secret provider registry validates metadata and revokes only its own insta
 
   assert.throws(() => registry.register(makeDriver('alpha').driver), /already registered/)
   assert.throws(() => registry.register(makeDriver('beta', { prefix: 'alpha://' }).driver), /referencePrefix/)
+  assert.throws(() => registry.register(makeDriver('beta', { prefix: 'alpha://sub/' }).driver), /referencePrefix|overlaps/)
+  assert.throws(() => registry.register(makeDriver('constructor').driver), /reserved/)
+  assert.throws(() => registry.register(makeDriver('__proto__').driver), /reserved/)
+  assert.throws(() => registry.register({ ...makeDriver('reserved').driver, configFields: [{ key: 'prototype', label: 'X', type: 'text' }] }), /reserved/)
   assert.throws(() => registry.register({ ...makeDriver('gamma').driver, configFields: [{ key: 'x', label: 'X', type: 'password' }] }), /type must be one of/)
   assert.throws(() => registry.register({ ...makeDriver('delta').driver, configFields: [{ key: 'x', label: 'X', type: 'enum' }] }), /options/)
   assert.throws(() => registry.register({ ...makeDriver('epsilon').driver, unlock: 'nope' }), /unlock must be a function/)
@@ -162,6 +166,7 @@ test('secret provider registry validates metadata and revokes only its own insta
   assert.equal(registry.get('beta'), undefined)
 
   const defaults = createDefaultProviderRegistry()
+  assert.throws(() => defaults.register(makeDriver('shadow', { prefix: 'op://vault/' }).driver), /referencePrefix|overlaps/)
   const onepassword = defaults.list().find(entry => entry.kind === 'onepassword')
   assert.equal(onepassword.builtin, true)
   assert.equal(onepassword.referencePrefix, 'op://')
@@ -228,6 +233,34 @@ test('SecretResolver keeps transient references out of the cache and aborts batc
   assert.equal(flaggedFirst.get(flagged.reference).value, 'f1-flag://item/otp')
   assert.equal(flaggedSecond.get(flagged.reference).value, 'f2-flag://item/otp', 'item.transient must bypass the cache')
   assert.equal(flagResolver.getCached('flag', {}, flagged.reference), undefined)
+
+  const shared = { providerId: 'flag', config: {}, reference: 'flag://item/shared' }
+  const sharedCached = await flagResolver.resolve([shared])
+  assert.equal(sharedCached.get(shared.reference).value, 'f3-flag://item/shared')
+  const sharedTransient = await flagResolver.resolve([{ ...shared, transient: true }])
+  assert.equal(sharedTransient.get(shared.reference).value, 'f4-flag://item/shared', 'a volatile batch item must skip a cache hit filled before its job ran')
+
+  let throwCalls = 0
+  const throwingDriver = {
+    kind: 'throw',
+    label: 'Throw',
+    referencePrefix: 'throw://',
+    isReference: ref => ref.startsWith('throw://'),
+    validateConfig: () => ({}),
+    isTransientReference: () => { throw new Error('predicate failed') },
+    readBatch: async (_config, refs) => {
+      throwCalls += 1
+      return new Map(refs.map(ref => [ref, `t${throwCalls}-${ref}`]))
+    },
+  }
+  const throwingResolver = createSecretResolver({ registry: createProviderRegistry([throwingDriver]) })
+  const throwingItem = { providerId: 'throw', config: {}, reference: 'throw://item/token' }
+  const throwFirst = await throwingResolver.resolve([throwingItem])
+  assert.equal(throwFirst.get(throwingItem.reference).value, 't1-throw://item/token')
+  assert.equal(throwingResolver.getCached('throw', {}, throwingItem.reference)?.value, 't1-throw://item/token')
+  const throwSecond = await throwingResolver.resolve([throwingItem])
+  assert.equal(throwSecond.get(throwingItem.reference).value, 't1-throw://item/token')
+  assert.equal(throwCalls, 1, 'a throwing transient predicate must fail closed as non-transient')
 })
 
 test('host.registerSecretProvider publishes metadata, unmounts cleanly, and preserves historical references', async (t) => {
@@ -394,27 +427,29 @@ test('transient secret values live at most one 30s window, expire files/env, and
   const mode = await call('set-prefs', { secretShellMode: 'file' })
   assert.equal(mode.ok, true)
 
-  const first = await rt.resolveExternalForBot('m1')
-  assert.deepEqual(first, { resolved: 2, failed: 0, errors: {} })
-  assert.equal(rt.secretValue('FAKE_PASS'), 'pass-value-12345')
-  assert.equal(rt.secretValue('FAKE_TOTP'), 'code-1')
-  const env = rt.secretEnvForSession('m1')
-  const filePath = env.DSH_SECRET_FILE_FAKE_TOTP
-  assert.equal(typeof filePath, 'string')
-  assert.equal(existsSync(filePath), true)
-  assert.equal(readFileSync(filePath, 'utf8'), 'code-1')
-  assert.equal(env.DSH_SECRET_FILE_FAKE_PASS !== undefined, true)
-
-  const readsAfterFirst = calls.read.length
-  const second = await rt.resolveExternalForBot('m1')
-  assert.deepEqual(second, { resolved: 2, failed: 0, errors: {} })
-  assert.equal(calls.read.length, readsAfterFirst, 'a valid transient window must not re-query the driver')
-  await rt.prepareSecretEnvForSession('m1')
-  assert.equal(calls.read.length, readsAfterFirst)
-
   const realNow = Date.now
+  const fixedNow = Math.floor(realNow() / 30_000) * 30_000 + 1_000
   try {
-    Date.now = () => realNow() + 31_000
+    Date.now = () => fixedNow
+    const first = await rt.resolveExternalForBot('m1')
+    assert.deepEqual(first, { resolved: 2, failed: 0, errors: {} })
+    assert.equal(rt.secretValue('FAKE_PASS'), 'pass-value-12345')
+    assert.equal(rt.secretValue('FAKE_TOTP'), 'code-1')
+    const env = rt.secretEnvForSession('m1')
+    const filePath = env.DSH_SECRET_FILE_FAKE_TOTP
+    assert.equal(typeof filePath, 'string')
+    assert.equal(existsSync(filePath), true)
+    assert.equal(readFileSync(filePath, 'utf8'), 'code-1')
+    assert.equal(env.DSH_SECRET_FILE_FAKE_PASS !== undefined, true)
+
+    const readsAfterFirst = calls.read.length
+    const second = await rt.resolveExternalForBot('m1')
+    assert.deepEqual(second, { resolved: 2, failed: 0, errors: {} })
+    assert.equal(calls.read.length, readsAfterFirst, 'a valid transient window must not re-query the driver')
+    await rt.prepareSecretEnvForSession('m1')
+    assert.equal(calls.read.length, readsAfterFirst)
+
+    Date.now = () => fixedNow + 31_000
     assert.equal(rt.secretValue('FAKE_TOTP'), undefined)
     assert.equal(rt.secretsView().find(entry => entry.name === 'FAKE_TOTP').externalStatus, 'pending')
     assert.equal(rt.redactSecrets('code-1'), '[secret:FAKE_TOTP]')
@@ -422,6 +457,10 @@ test('transient secret values live at most one 30s window, expire files/env, and
     const envAfter = rt.secretEnvForSession('m1')
     assert.equal('DSH_SECRET_FILE_FAKE_TOTP' in envAfter, false)
     assert.equal(rt.secretValue('FAKE_PASS'), 'pass-value-12345')
+
+    Date.now = () => fixedNow + 160_000
+    rt.secrets.onPrefsChanged({ shellModeChanged: true })
+    assert.equal(rt.redactSecrets('code-1'), 'code-1', 'expired transient values must not stay in the process-lifetime redaction map')
   } finally {
     Date.now = realNow
   }
@@ -429,6 +468,36 @@ test('transient secret values live at most one 30s window, expire files/env, and
   const third = await rt.resolveExternalForBot('m1')
   assert.deepEqual(third, { resolved: 2, failed: 0, errors: {} })
   assert.equal(rt.secretValue('FAKE_TOTP'), 'code-2')
+})
+
+test('transient values keep a minimum lifetime when resolved at the end of a window', async (t) => {
+  const { rt } = makeRuntime(t, {
+    secrets: [
+      { name: 'FAKE_TOTP', kind: 'external', providerId: 'fakevault', reference: 'fv://item/totp', scope: 'all', createdAt: 1, updatedAt: 1 },
+    ],
+  })
+  await rt.load()
+  let counter = 0
+  const { driver } = makeDriver('fakevault', {
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `code-${++counter}`])),
+  })
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+  const realNow = Date.now
+  const base = Math.floor(realNow() / 30_000) * 30_000
+  let now = base + 29_995
+  try {
+    Date.now = () => now
+    const resolved = await rt.resolveExternalForBot('m1')
+    assert.deepEqual(resolved, { resolved: 1, failed: 0, errors: {} })
+    assert.equal(rt.secretValue('FAKE_TOTP'), 'code-1')
+    now = base + 32_995
+    assert.equal(rt.secretValue('FAKE_TOTP'), 'code-1', 'a value resolved just before the boundary keeps its minimum window')
+    now = base + 34_996
+    assert.equal(rt.secretValue('FAKE_TOTP'), undefined)
+  } finally {
+    Date.now = realNow
+  }
 })
 
 test('lock synchronously clears transient values, cuts in-flight resolution, and rejects late results', async (t) => {
@@ -614,4 +683,43 @@ test('secret-provider endpoints are computer-only, loopback-only, and cannot be 
   const locked = await call('secret-provider-lock', { providerId: 'fakevault' })
   assert.equal(locked.ok, true, JSON.stringify(locked.error))
   assert.equal(locked.value.state, 'locked')
+})
+
+test('secret provider config lookup ignores inherited properties', async (t) => {
+  const { rt } = makeRuntime(t)
+  await rt.load()
+  rt.state.prefs = { ...rt.state.prefs, secretProviders: Object.create({ onepassword: { account: 'inherited.example.com' } }) }
+  assert.deepEqual(rt.secretStoreStatus().providers.find(entry => entry.kind === 'onepassword').config, {})
+  rt.state.prefs.secretProviders = { onepassword: { account: 'own.example.com' } }
+  assert.deepEqual(rt.secretStoreStatus().providers.find(entry => entry.kind === 'onepassword').config, { account: 'own.example.com' })
+})
+
+test('a throwing isTransientReference predicate fails closed as non-transient', async (t) => {
+  const { rt } = makeRuntime(t, {
+    secrets: [{ name: 'FAKE_TOKEN', kind: 'external', providerId: 'fakevault', reference: 'fv://item/token', scope: 'all', createdAt: 1, updatedAt: 1 }],
+  })
+  await rt.load()
+  const state = makeDriver('fakevault', { prefix: 'fv://' })
+  const driver = { ...state.driver, isTransientReference: () => { throw new Error('predicate exploded') } }
+  const dispose = rt.secrets.registerProvider(driver)
+  t.after(dispose)
+  const first = await rt.resolveExternalForBot('m1')
+  assert.deepEqual(first, { resolved: 1, failed: 0, errors: {} })
+  assert.equal(rt.secretValue('FAKE_TOKEN'), 'fakevault:fv://item/token')
+  const reads = state.calls.read.length
+  const second = await rt.resolveExternalForBot('m1')
+  assert.deepEqual(second, { resolved: 1, failed: 0, errors: {} })
+  assert.equal(state.calls.read.length, reads, 'a throwing predicate must be treated as non-transient and cached')
+})
+
+test('re-registering a disposed driver calls dispose again on the next unregister', async (t) => {
+  const { rt } = makeRuntime(t)
+  await rt.load()
+  const state = makeDriver('fakevault', { prefix: 'fv://' })
+  const first = rt.secrets.registerProvider(state.driver)
+  first()
+  assert.equal(state.calls.dispose, 1)
+  const second = rt.secrets.registerProvider(state.driver)
+  second()
+  assert.equal(state.calls.dispose, 2)
 })

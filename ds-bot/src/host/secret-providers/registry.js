@@ -19,8 +19,12 @@ export function createProviderRegistry(drivers = [], options = {}) {
     const metadata = secretProviderMetadataOf(driver, { builtin: builtin ?? builtinKinds.has(kind) })
     if (metadata.referencePrefix !== '') {
       for (const entry of byKind.values()) {
-        if (entry.metadata.referencePrefix === metadata.referencePrefix) {
-          throw new Error(`Secret provider referencePrefix "${metadata.referencePrefix}" is already registered by "${entry.driver.kind}".`)
+        const existing = entry.metadata.referencePrefix
+        if (existing === '') continue
+        if (metadata.referencePrefix === existing
+          || metadata.referencePrefix.startsWith(existing)
+          || existing.startsWith(metadata.referencePrefix)) {
+          throw new Error(`Secret provider referencePrefix "${metadata.referencePrefix}" overlaps "${existing}" registered by "${entry.driver.kind}".`)
         }
       }
     }

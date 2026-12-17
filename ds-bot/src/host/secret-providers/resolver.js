@@ -39,9 +39,14 @@ export function createSecretResolver({ registry }) {
   const clearInflight = (item) => {
     if (inflight.get(item.key) === item.entry) inflight.delete(item.key)
   }
-  const isTransient = (providerId, reference, item) => (
-    item?.transient === true || registry.get(providerId)?.isTransientReference?.(reference) === true
-  )
+  const isTransient = (providerId, reference, item) => {
+    if (item?.transient === true) return true
+    try {
+      return registry.get(providerId)?.isTransientReference?.(reference) === true
+    } catch {
+      return false
+    }
+  }
   const abortBatches = (entries) => {
     const batches = new Set()
     for (const entry of entries) {
@@ -188,7 +193,7 @@ export function createSecretResolver({ registry }) {
       const job = prev.then(async () => {
         const pending = []
         for (const item of group.items.values()) {
-          const hit = cache.get(item.key)
+          const hit = item.volatile ? undefined : cache.get(item.key)
           if (hit !== undefined) {
             clearInflight(item)
             item.resolve(hit)

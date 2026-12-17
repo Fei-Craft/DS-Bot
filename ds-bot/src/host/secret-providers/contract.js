@@ -16,6 +16,7 @@ const MAX_CONFIG_OPTIONS = 64
 const MAX_SHORT_TEXT = 200
 const MAX_HINT_TEXT = 300
 const MAX_PREFIX_LENGTH = 64
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 function fail(message) {
   throw new TypeError(message)
@@ -33,6 +34,9 @@ function normalizeConfigField(field, index) {
     fail(`Secret provider configFields[${index}] must be an object.`)
   }
   const key = typeof field.key === 'string' ? field.key.trim() : ''
+  if (RESERVED_KEYS.has(key)) {
+    fail(`Secret provider configFields[${index}].key "${key}" is reserved.`)
+  }
   if (!CONFIG_FIELD_KEY_RE.test(key)) {
     fail(`Secret provider configFields[${index}].key must start with a letter and use letters, digits, "_" or "-".`)
   }
@@ -102,7 +106,13 @@ export function validateSecretProviderDriver(driver) {
   if (!driver || typeof driver !== 'object' || Array.isArray(driver)) {
     fail('Secret provider driver must be an object.')
   }
-  if (typeof driver.kind !== 'string' || !SECRET_PROVIDER_KIND_RE.test(driver.kind)) {
+  if (typeof driver.kind !== 'string') {
+    fail('Secret provider driver kind must start with a lowercase letter and use lowercase letters, digits, ".", "_" or "-".')
+  }
+  if (RESERVED_KEYS.has(driver.kind)) {
+    fail(`Secret provider driver kind "${driver.kind}" is reserved.`)
+  }
+  if (!SECRET_PROVIDER_KIND_RE.test(driver.kind)) {
     fail('Secret provider driver kind must start with a lowercase letter and use lowercase letters, digits, ".", "_" or "-".')
   }
   if (typeof driver.isReference !== 'function' || typeof driver.readBatch !== 'function') {

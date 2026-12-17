@@ -16,6 +16,7 @@ import { cleanPassphrase, decryptSecrets, encryptSecrets, isEncryptedSecretsFile
 import { createSecretRefs, hashShellValue, shellFileKey } from './secret-refs.js'
 import { createDefaultProviderRegistry } from './secret-providers/registry.js'
 import { createSecretResolver } from './secret-providers/resolver.js'
+import { own } from './store.js'
 import { serviceOf } from './services.js'
 import { replaceFile, syncDir, syncDirRequired, writeFileFlushed } from './files.js'
 import { output } from './tools.js'
@@ -34,6 +35,7 @@ export const MAX_VALUE = 16384
 const MAX_REQUESTS = 20
 const MAX_EPHEMERAL_REDACTIONS = 256
 export const TRANSIENT_SECRET_TTL_MS = 30_000
+const TRANSIENT_MIN_WINDOW_MS = 5_000
 const TRANSIENT_REDACTION_MS = 120_000
 const USED_SAVE_MS = 5000
 const DELIVERIES = new Set(['vault', 'ref', 'file'])
@@ -421,7 +423,7 @@ export function install(rt) {
   let hasRedactions = false
   let hasExternalSecrets = false
   const shellMode = () => (state.prefs?.secretShellMode === 'file' ? 'file' : 'env')
-  const providerConfigOf = (providerId) => state.prefs?.secretProviders?.[providerId] ?? {}
+  const providerConfigOf = (providerId) => own(state.prefs?.secretProviders, providerId) ?? {}
   const resolvedValueOf = (secret) => {
     if (secret === undefined) return undefined
     if (secret.kind === 'external') {
@@ -438,7 +440,13 @@ export function install(rt) {
   const retireSecretValue = (secret) => {
     if (secret?.kind !== 'external') return
     const value = resolvedValueOf(secret)
-    if (value !== undefined) retireExternalValue(secret.name, value)
+    if (value !== undefined) {
+      if (transientExternalValues.has(secret.name) || isTransientExternal(secret.providerId, secret.reference)) {
+        rememberTransientRedaction(secret.name, value)
+      } else {
+        retireExternalValue(secret.name, value)
+      }
+    }
     dropTransientValue(secret.name)
   }
   const retireCachedExternals = (providerId) => {
@@ -553,16 +561,24 @@ export function install(rt) {
     }
     rebuildRedactor()
   }
+  function rememberTransientRedaction(name, value, now = Date.now()) {
+    if (typeof value !== 'string' || value.length < MIN_VALUE) return
+    trackEphemeralPlaintext(value, name, { expiresAt: now + TRANSIENT_REDACTION_MS })
+  }
   function isTransientExternal(providerId, reference, item) {
     if (item?.transient === true) return true
-    return providerRegistry.get(providerId)?.isTransientReference?.(reference) === true
+    try {
+      return providerRegistry.get(providerId)?.isTransientReference?.(reference) === true
+    } catch {
+      return false
+    }
   }
   function dropTransientValue(name, { retire = false } = {}) {
     const entry = transientExternalValues.get(name)
     if (entry === undefined) return false
     if (entry.timer !== undefined) clearTimeout(entry.timer)
     transientExternalValues.delete(name)
-    if (retire) retireExternalValue(entry.name, entry.value)
+    if (retire) rememberTransientRedaction(entry.name, entry.value)
     return true
   }
   function retireTransientValues(providerId) {
@@ -571,7 +587,7 @@ export function install(rt) {
       if (providerId !== undefined && entry.providerId !== providerId) continue
       if (entry.timer !== undefined) clearTimeout(entry.timer)
       transientExternalValues.delete(name)
-      retireExternalValue(entry.name, entry.value)
+      rememberTransientRedaction(entry.name, entry.value)
       changed = true
     }
     return changed
@@ -583,7 +599,7 @@ export function install(rt) {
       if (entry.expiresAt > now) continue
       if (entry.timer !== undefined) clearTimeout(entry.timer)
       transientExternalValues.delete(name)
-      retireExternalValue(entry.name, entry.value)
+      rememberTransientRedaction(entry.name, entry.value, now)
       changed = true
     }
     if (!changed) return false
@@ -634,12 +650,12 @@ export function install(rt) {
     if (previous !== undefined) {
       if (previous.timer !== undefined) clearTimeout(previous.timer)
       transientExternalValues.delete(name)
-      retireExternalValue(previous.name, previous.value)
+      rememberTransientRedaction(previous.name, previous.value)
     }
-    // Never outlive the 30s window it was created in: a code read at the end of a
-    // window must not be reused at the start of the next one.
+    // Never outlive the 30s window it was created in, but keep a short minimum
+    // lifetime so a value resolved at the very end of a window reaches the shell.
     const boundary = (Math.floor(now / TRANSIENT_SECRET_TTL_MS) + 1) * TRANSIENT_SECRET_TTL_MS
-    const expiresAt = Math.min(now + TRANSIENT_SECRET_TTL_MS, boundary)
+    const expiresAt = Math.min(now + TRANSIENT_SECRET_TTL_MS, Math.max(boundary, now + TRANSIENT_MIN_WINDOW_MS))
     const entry = { name, providerId, reference, value, expiresAt, timer: undefined }
     transientExternalValues.set(name, entry)
     armTransientTimer(entry)
@@ -1670,7 +1686,7 @@ export function install(rt) {
         resolved += 1
         if (isTransientExternal(item.providerId, item.reference)) {
           if (results.has(item.reference)) {
-            trackEphemeralPlaintext(res.value, item.name, { expiresAt: Date.now() + TRANSIENT_REDACTION_MS })
+            rememberTransientRedaction(item.name, res.value)
             storeTransientValue(item.name, item.providerId, item.reference, res.value)
           }
         } else {
@@ -1835,6 +1851,7 @@ export function install(rt) {
   }
   function registerProvider(driver) {
     const revoke = providerRegistry.register(driver)
+    disposedProviderDrivers.delete(driver)
     const kind = driver.kind
     bumpSessionEpoch(kind)
     invalidateExternal(kind)
