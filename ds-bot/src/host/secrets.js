@@ -33,6 +33,8 @@ export const WHOLE_VALUE = 8
 export const MAX_VALUE = 16384
 const MAX_REQUESTS = 20
 const MAX_EPHEMERAL_REDACTIONS = 256
+export const TRANSIENT_SECRET_TTL_MS = 30_000
+const TRANSIENT_REDACTION_MS = 120_000
 const USED_SAVE_MS = 5000
 const DELIVERIES = new Set(['vault', 'ref', 'file'])
 const SHELL_ENV_TOOLS = new Set(['bash', 'pwsh', 'terminal_open', 'terminal_send', VAULT_SHELL_TOOL])
@@ -406,6 +408,9 @@ export function install(rt) {
   const retiredExternalRedactions = new Map()
   /** @type {Map<string, { name: string, value: string, expiresAt: number }>} */
   const ephemeralRedactions = new Map()
+  /** @type {Map<string, { name: string, providerId: string, reference: string, value: string, expiresAt: number, timer: any }>} */
+  const transientExternalValues = new Map()
+  let expiringTransientValues = false
   let hasRedactions = false
   let hasExternalSecrets = false
   const shellMode = () => (state.prefs?.secretShellMode === 'file' ? 'file' : 'env')
@@ -414,7 +419,7 @@ export function install(rt) {
   const resolvedValueOf = (secret) => {
     if (secret === undefined) return undefined
     if (secret.kind === 'external') {
-      const hit = resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)
+      const hit = cachedResolutionOf(secret)
       return hit?.ok ? hit.value : undefined
     }
     return secret.value
@@ -428,6 +433,7 @@ export function install(rt) {
     if (secret?.kind !== 'external') return
     const value = resolvedValueOf(secret)
     if (value !== undefined) retireExternalValue(secret.name, value)
+    dropTransientValue(secret.name)
   }
   const retireCachedExternals = (providerId) => {
     for (const secret of secrets.values()) {
@@ -540,6 +546,94 @@ export function install(rt) {
       ephemeralRedactions.delete(oldest)
     }
     rebuildRedactor()
+  }
+  function isTransientExternal(providerId, reference) {
+    return providerRegistry.get(providerId)?.isTransientReference?.(reference) === true
+  }
+  function dropTransientValue(name, { retire = false } = {}) {
+    const entry = transientExternalValues.get(name)
+    if (entry === undefined) return false
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+    transientExternalValues.delete(name)
+    if (retire) retireExternalValue(entry.name, entry.value)
+    return true
+  }
+  function retireTransientValues(providerId) {
+    let changed = false
+    for (const [name, entry] of transientExternalValues) {
+      if (providerId !== undefined && entry.providerId !== providerId) continue
+      if (entry.timer !== undefined) clearTimeout(entry.timer)
+      transientExternalValues.delete(name)
+      retireExternalValue(entry.name, entry.value)
+      changed = true
+    }
+    return changed
+  }
+  function expireTransientValues(now = Date.now()) {
+    if (expiringTransientValues) return false
+    let changed = false
+    for (const [name, entry] of transientExternalValues) {
+      if (entry.expiresAt > now) continue
+      if (entry.timer !== undefined) clearTimeout(entry.timer)
+      transientExternalValues.delete(name)
+      retireExternalValue(entry.name, entry.value)
+      changed = true
+    }
+    if (!changed) return false
+    expiringTransientValues = true
+    try {
+      pruneShellFiles()
+      rebuildRedactor()
+      scheduleRefreshEnv()
+      rt.secretsChanged?.()
+    } finally {
+      expiringTransientValues = false
+    }
+    return true
+  }
+  function transientEntryFor(secret) {
+    if (secret === undefined || (secret.kind !== undefined && secret.kind !== 'external')) return undefined
+    if (typeof secret.name !== 'string' || typeof secret.providerId !== 'string' || typeof secret.reference !== 'string') return undefined
+    const entry = transientExternalValues.get(secret.name)
+    if (entry === undefined) return undefined
+    if (entry.providerId !== secret.providerId || entry.reference !== secret.reference) {
+      dropTransientValue(secret.name, { retire: true })
+      return undefined
+    }
+    if (entry.expiresAt <= Date.now()) {
+      expireTransientValues()
+      return undefined
+    }
+    return entry
+  }
+  function cachedResolutionOf(secret) {
+    if (secret === undefined || (secret.kind !== undefined && secret.kind !== 'external')) return undefined
+    if (typeof secret.providerId !== 'string' || typeof secret.reference !== 'string') return undefined
+    const transient = transientEntryFor(secret)
+    if (transient !== undefined) return { ok: true, value: transient.value }
+    return resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)
+  }
+  function armTransientTimer(entry) {
+    entry.timer = setTimeout(() => {
+      if (transientExternalValues.get(entry.name) !== entry) return
+      expireTransientValues(entry.expiresAt)
+    }, Math.max(1, entry.expiresAt - Date.now()))
+    entry.timer.unref?.()
+  }
+  function storeTransientValue(name, providerId, reference, value) {
+    if (typeof value !== 'string' || value.length === 0) return
+    const now = Date.now()
+    const previous = transientExternalValues.get(name)
+    if (previous !== undefined) {
+      if (previous.timer !== undefined) clearTimeout(previous.timer)
+      transientExternalValues.delete(name)
+      retireExternalValue(previous.name, previous.value)
+    }
+    const boundary = (Math.floor(now / TRANSIENT_SECRET_TTL_MS) + 1) * TRANSIENT_SECRET_TTL_MS
+    const expiresAt = Math.min(now + TRANSIENT_SECRET_TTL_MS, boundary)
+    const entry = { name, providerId, reference, value, expiresAt, timer: undefined }
+    transientExternalValues.set(name, entry)
+    armTransientTimer(entry)
   }
   const secretRefs = createSecretRefs({
     home,
@@ -670,6 +764,7 @@ export function install(rt) {
   }
   // The parsed body becomes the map. Only entries that name a key are kept.
   const fillSecrets = (parsed) => {
+    retireTransientValues()
     secrets.clear()
     groupTombstones = (Array.isArray(parsed.groupTombstones) ? parsed.groupTombstones : [])
       .filter(entry => SECRET_NAME.test(entry?.name ?? '') && typeof entry.purpose === 'string'
@@ -1485,7 +1580,7 @@ export function install(rt) {
       ...(secret.lastUsedAt !== undefined ? { lastUsedAt: secret.lastUsedAt } : {}),
     }
     if (secret.kind !== 'external') return base
-    const hit = resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)
+    const hit = cachedResolutionOf(secret)
     return {
       ...base,
       kind: 'external',
@@ -1526,7 +1621,7 @@ export function install(rt) {
     for (const secret of secrets.values()) {
       if (secret.kind !== 'external') continue
       if (botId !== undefined && !canUse(secret, botId)) continue
-      if (resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference) === undefined) return true
+      if (cachedResolutionOf(secret) === undefined) return true
     }
     return false
   }
@@ -1535,20 +1630,37 @@ export function install(rt) {
     if (!hasExternalSecrets) return { resolved: 0, failed: 0, errors: {} }
     const items = externalItemsForBot(botId, names)
     if (items.length === 0) return { resolved: 0, failed: 0, errors: {} }
-    const hadBefore = items.map(item => resolver.getCached(item.providerId, item.config, item.reference))
-    const results = await resolver.resolve(items, { signal })
+    const hadBefore = items.map(item => cachedResolutionOf(item))
+    const versions = new Map()
+    for (const item of items) {
+      if (!versions.has(item.providerId)) versions.set(item.providerId, externalRefreshVersion(item.providerId).join('\0'))
+    }
+    const pendingItems = items.filter((item, index) => !(isTransientExternal(item.providerId, item.reference) && hadBefore[index]?.ok === true))
+    const results = pendingItems.length > 0 ? await resolver.resolve(pendingItems, { signal }) : new Map()
     let resolved = 0
     let failed = 0
     let changedAny = false
     const errors = {}
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]
-      const res = results.get(item.reference)
+      if (versions.get(item.providerId) !== externalRefreshVersion(item.providerId).join('\0')) {
+        failed += 1
+        errors[item.name] = 'External secret changed during resolution.'
+        if (hadBefore[i] === undefined) changedAny = true
+        continue
+      }
+      let res = results.get(item.reference)
+      if (res === undefined) res = hadBefore[i]
       if (res?.ok) {
         resolved += 1
-        const transient = providerRegistry.get(item.providerId)?.isTransientReference?.(item.reference) === true
-        if (transient) trackEphemeralPlaintext(res.value, item.name, { expiresAt: Date.now() + 120_000 })
-        else retireExternalValue(item.name, res.value)
+        if (isTransientExternal(item.providerId, item.reference)) {
+          if (results.has(item.reference)) {
+            trackEphemeralPlaintext(res.value, item.name, { expiresAt: Date.now() + TRANSIENT_REDACTION_MS })
+            storeTransientValue(item.name, item.providerId, item.reference, res.value)
+          }
+        } else {
+          retireExternalValue(item.name, res.value)
+        }
         if (!hadBefore[i]?.ok || hadBefore[i].value !== res.value) changedAny = true
       } else {
         failed += 1
@@ -1601,6 +1713,7 @@ export function install(rt) {
   ]
   const invalidateExternal = (providerId) => {
     retireCachedExternals(providerId)
+    retireTransientValues(providerId)
     resolver.invalidate(providerId)
     if (typeof providerId === 'string' && providerId !== '') {
       externalProviderRefresh.set(providerId, (externalProviderRefresh.get(providerId) ?? 0) + 1)
@@ -1632,6 +1745,9 @@ export function install(rt) {
     return bitwardenDriver.status(providerConfigOf('bitwarden'), { signal: options.signal })
   }
   const secretProviderUnlock = async (body = {}, options = {}) => {
+    if (options.trusted !== true) {
+      throw Object.assign(new Error('Bitwarden unlock is only available in the window on the computer.'), { code: 'bot/refused' })
+    }
     secretProviderIdOf(body)
     const masterPassword = typeof body.masterPassword === 'string'
       ? body.masterPassword
@@ -1642,9 +1758,16 @@ export function install(rt) {
   }
   const secretProviderLock = async (body = {}) => {
     secretProviderIdOf(body)
-    const view = await bitwardenDriver.lock(providerConfigOf('bitwarden'))
+    const config = providerConfigOf('bitwarden')
+    // Clear the in-memory session and cut off every in-flight resolution before the CLI
+    // round-trip, then sweep once more when the lock has finished.
+    bitwardenDriver.clearSession?.()
     invalidateExternal('bitwarden')
-    return view
+    try {
+      return await bitwardenDriver.lock(config)
+    } finally {
+      invalidateExternal('bitwarden')
+    }
   }
 
   // The encrypted envelope on disk, for unlock and rollback. A plaintext file stays a
@@ -1903,15 +2026,6 @@ export function install(rt) {
       }
       return { refreshed: true }
     },
-    async 'secret-provider-status'(body) {
-      return secretProviderStatus(body ?? {})
-    },
-    async 'secret-provider-unlock'(body) {
-      return secretProviderUnlock(body ?? {})
-    },
-    async 'secret-provider-lock'(body) {
-      return secretProviderLock(body ?? {})
-    },
     async 'secret-allow'(body) {
       const { botId, request } = pendingRequest(body.requestId)
       if ((request.delivery ?? 'vault') !== 'vault') throw new Error('This request cannot be answered with an existing key')
@@ -1993,6 +2107,9 @@ export function install(rt) {
   const LOCKED_ENDPOINTS = new Set(['secret-set', 'secret-allow', 'secret-update', 'secret-delete'])
   function secretEndpoint(endpoint, body) {
     return mutate(async () => {
+      if (typeof endpoint === 'string' && endpoint.startsWith('secret-provider-')) {
+        throw Object.assign(new Error('Secret provider endpoints are only available in the window on the computer.'), { code: 'bot/refused' })
+      }
       await loadSecrets()
       if (['secret-set', 'secret-allow', 'secret-cancel'].includes(endpoint) && body?.requestId !== undefined) {
         const found = findRequest(String(body.requestId))
@@ -2626,6 +2743,10 @@ export function install(rt) {
     })
     return () => {
       if (usedTimer !== null) clearTimeout(usedTimer)
+      for (const entry of transientExternalValues.values()) {
+        if (entry.timer !== undefined) clearTimeout(entry.timer)
+      }
+      transientExternalValues.clear()
       retiredExternalRedactions.clear()
       ephemeralRedactions.clear()
       bitwardenDriver?.dispose?.()

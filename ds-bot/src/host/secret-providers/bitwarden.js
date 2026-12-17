@@ -346,9 +346,8 @@ export function createBitwardenDriver({
   async function bwStatus(normalized, signal) {
     let raw
     try {
-      const args = ['status']
-      if (sessionOf() !== '') args.push('--session', sessionOf())
-      raw = await runBw(args, { signal })
+      // The session is passed only through BW_SESSION in the child environment, never argv.
+      raw = await runBw(['status'], { signal })
     } catch (error) {
       const unavailable = error?.code === 'BITWARDEN_CLI_NOT_FOUND'
       return viewOf(normalized, unavailable ? 'unavailable' : 'error', { backend: 'bw', code: error?.code ?? 'BITWARDEN_CLI_FAILED' })
@@ -376,9 +375,11 @@ export function createBitwardenDriver({
     const data = parseJson(raw)
     if (data !== null && typeof data === 'object') {
       probe = String(data.status ?? data.state ?? '').toLowerCase()
-      reported = data.serverUrl ?? data.server_url
+      reported = data.serverUrl ?? data.server_url ?? data.server
     } else {
       const text = String(raw).toLowerCase()
+      const url = String(raw).match(/https:\/\/[^\s"'<>]+/i)
+      if (url !== null) reported = url[0].replace(/[),.;]+$/, '')
       if (text.includes('unlocked')) probe = 'unlocked'
       else if (text.includes('locked')) probe = 'locked'
       else if (text.includes('not logged in') || text.includes('unauthenticated')) probe = 'unauthenticated'
@@ -410,9 +411,9 @@ export function createBitwardenDriver({
     return out
   }
 
-  async function listItems(backend, normalized, signal) {
+  async function listItems(backend, signal) {
     const raw = backend === 'bw'
-      ? await runBw(['list', 'items', '--session', sessionOf()], { signal })
+      ? await runBw(['list', 'items'], { signal })
       : await runRbw(['list', '--raw'], { signal })
     const data = parseJson(raw)
     if (Array.isArray(data)) return data
@@ -420,11 +421,20 @@ export function createBitwardenDriver({
     throw cliError('Bitwarden CLI returned invalid item data.', 'BITWARDEN_INVALID_OUTPUT')
   }
 
+  function itemFields(item) {
+    if (Array.isArray(item.fields)) return item.fields
+    if (item.fields !== null && typeof item.fields === 'object') {
+      return Object.entries(item.fields).map(([name, value]) => ({ name, value }))
+    }
+    return []
+  }
+
+  // `bw` nests login data under `login`; rbw's raw JSON uses flat item fields.
+  // Both shapes (and both URI entry forms) resolve to the same value.
   function pick(item, parsed) {
     const missing = () => ({ ok: false, error: cliError('Bitwarden field was not found.', 'BITWARDEN_FIELD_MISSING') })
     if (parsed.custom) {
-      const fields = Array.isArray(item.fields) ? item.fields : []
-      const hits = fields.filter(entry => entry !== null && typeof entry === 'object' && entry.name === parsed.field)
+      const hits = itemFields(item).filter(entry => entry !== null && typeof entry === 'object' && entry.name === parsed.field)
       if (hits.length === 0) return missing()
       if (hits.length > 1) return { ok: false, error: cliError('Bitwarden field is ambiguous.', 'BITWARDEN_FIELD_AMBIGUOUS') }
       const value = hits[0].value
@@ -432,14 +442,33 @@ export function createBitwardenDriver({
     }
     const login = item.login !== null && typeof item.login === 'object' ? item.login : {}
     if (parsed.field === PASSWORD_FIELD) {
-      return typeof login[PASSWORD_FIELD] === 'string' ? { ok: true, value: login[PASSWORD_FIELD] } : missing()
+      const value = typeof login[PASSWORD_FIELD] === 'string' ? login[PASSWORD_FIELD] : item[PASSWORD_FIELD]
+      return typeof value === 'string' ? { ok: true, value } : missing()
     }
-    if (parsed.field === 'username') return typeof login.username === 'string' ? { ok: true, value: login.username } : missing()
+    if (parsed.field === 'username') {
+      const value = typeof login.username === 'string' ? login.username : item.username
+      return typeof value === 'string' ? { ok: true, value } : missing()
+    }
     if (parsed.field === 'notes') return typeof item.notes === 'string' ? { ok: true, value: item.notes } : missing()
     if (parsed.field === 'uri') {
-      const uris = Array.isArray(login.uris) ? login.uris : []
-      const first = uris.find(entry => entry !== null && typeof entry === 'object' && typeof entry.uri === 'string')
-      return first !== undefined ? { ok: true, value: first.uri } : missing()
+      const candidates = []
+      if (Array.isArray(login.uris)) candidates.push(...login.uris)
+      if (Array.isArray(item.uris)) candidates.push(...item.uris)
+      if (typeof login.uri === 'string') candidates.push(login.uri)
+      if (typeof item.uri === 'string') candidates.push(item.uri)
+      for (const entry of candidates) {
+        if (typeof entry === 'string' && entry !== '') return { ok: true, value: entry }
+        if (entry !== null && typeof entry === 'object' && typeof entry.uri === 'string' && entry.uri !== '') {
+          return { ok: true, value: entry.uri }
+        }
+      }
+      return missing()
+    }
+    if (parsed.field === 'totp') {
+      const value = login.totp !== undefined ? login.totp : item.totp
+      // A TOTP seed or otpauth URL is never a code; only a current 6-8 digit code is returned.
+      if (typeof value === 'string' && /^\d{6,8}$/.test(value.trim())) return { ok: true, value: value.trim() }
+      return missing()
     }
     return missing()
   }
@@ -447,7 +476,7 @@ export function createBitwardenDriver({
   async function totpFor(backend, item, signal) {
     try {
       const raw = backend === 'bw'
-        ? await runBw(['get', 'totp', item.id, '--session', sessionOf()], { signal })
+        ? await runBw(['get', 'totp', item.id], { signal })
         : await runRbw(['get', item.id, '--field', 'totp', '--raw'], { signal })
       const value = String(raw).trim()
       if (value === '') throw cliError('Bitwarden TOTP was not found.', 'BITWARDEN_FIELD_MISSING')
@@ -468,7 +497,7 @@ export function createBitwardenDriver({
       throw cliError(`Bitwarden is ${view.state}.`, code)
     }
     const backend = view.backend
-    const items = await listItems(backend, normalized, signal)
+    const items = await listItems(backend, signal)
     const results = new Map()
     for (const entry of parsed) {
       const matches = items.filter(item => item !== null && typeof item === 'object'
@@ -483,12 +512,18 @@ export function createBitwardenDriver({
       }
       const item = matches[0]
       if (entry.field === 'totp' && !entry.custom) {
-        results.set(entry.reference, await totpFor(backend, item, signal))
+        const direct = pick(item, entry)
+        results.set(entry.reference, direct.ok ? direct : await totpFor(backend, item, signal))
       } else {
         results.set(entry.reference, pick(item, entry))
       }
     }
     return results
+  }
+
+  function clearSession() {
+    memorySession = ''
+    suppressEnvSession = true
   }
 
   async function unlock(config, masterPassword, options = {}) {
@@ -497,6 +532,11 @@ export function createBitwardenDriver({
     if (backend !== 'bw') throw cliError('Bitwarden unlock is only available with the bw backend.', 'BITWARDEN_UNLOCK_UNSUPPORTED')
     if (typeof masterPassword !== 'string' || masterPassword === '' || masterPassword.length > MAX_MASTER_PASSWORD_LENGTH) {
       throw cliError('A Bitwarden master password is required.', 'BITWARDEN_INVALID_MASTER_PASSWORD')
+    }
+    // Never hand the master password to a CLI configured for another server.
+    if (normalized.serverUrl !== undefined) {
+      const probe = await bwStatus(normalized, options.signal)
+      if (probe.state !== 'ready' && probe.state !== 'locked' && probe.state !== 'unauthenticated') return probe
     }
     let raw
     try {
@@ -519,8 +559,7 @@ export function createBitwardenDriver({
 
   async function lock(config) {
     const normalized = validateBitwardenConfig(config)
-    memorySession = ''
-    suppressEnvSession = true
+    clearSession()
     const backend = await chooseBackend(normalized)
     if (backend === 'rbw') rbwDetached = true
     return status(normalized)
@@ -554,6 +593,7 @@ export function createBitwardenDriver({
     status,
     unlock,
     lock,
+    clearSession,
     reset,
     dispose,
   }

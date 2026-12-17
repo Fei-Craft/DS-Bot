@@ -55,9 +55,12 @@ if (cmd === 'list') {
   process.stdout.write(JSON.stringify(state.items))
   process.exit(0)
 }
-if (cmd === 'get' && args[1] === 'totp') {
+if (cmd === 'get') {
   if (!unlocked) process.exit(1)
-  const value = state.totp[args[2]]
+  const id = args[1] === 'totp' ? args[2] : args[1]
+  const field = args[1] === 'totp' ? 'totp' : flag('--field')
+  if (field !== 'totp') process.exit(1)
+  const value = state.totp[id]
   if (value === undefined) process.exit(1)
   process.stdout.write(String(value)); process.exit(0)
 }
@@ -168,7 +171,8 @@ test('Bitwarden driver reads all built-in and custom fields in one list call, an
   for (const value of out.values()) assert.notEqual(JSON.stringify(value), 'SEED_MUST_NOT_LEAK')
   const listCalls = fake.calls().filter(call => call.args[0] === 'list')
   assert.equal(listCalls.length, 1, 'whole batch uses one list items call')
-  assert.ok(listCalls[0].args.includes('--session'))
+  assert.equal(listCalls[0].args.includes('--session'), false)
+  assert.equal(fake.calls().some(call => call.args.includes('fake-session-key')), false, 'session key must never be in argv')
 })
 
 test('Bitwarden driver fails explicitly for missing, ambiguous and missing fields', async (t) => {
@@ -262,11 +266,74 @@ test('Bitwarden unlock uses only the private env, keeps the session in memory, a
   assert.equal(unlockCall.masterEnv, true)
   assert.equal(unlockCall.args.includes('fake-master-pass'), false, 'master password must never be in argv')
   assert.equal(JSON.stringify(fake.calls()).includes('fake-master-pass'), false)
+  assert.equal(fake.calls().some(call => call.args.includes('fake-session-key')), false, 'session key must never be in argv')
   const locked = await driver.lock({ backend: 'bw' })
   assert.equal(locked.state, 'locked')
   await assert.rejects(() => driver.unlock({ backend: 'bw' }, 'wrong'), err => err.code === 'BITWARDEN_UNLOCK_FAILED')
   driver.dispose()
   assert.equal((await driver.status({ backend: 'bw' })).state, 'unavailable')
+})
+
+test('Bitwarden unlock refuses a server mismatch before sending the master password', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-unlock-mismatch-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({ status: 'locked', serverUrl: 'https://vault.example.com' })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' } })
+  const view = await driver.unlock({ backend: 'bw', serverUrl: 'https://other.example.com' }, 'fake-master-pass')
+  assert.equal(view.state, 'server-mismatch')
+  assert.equal(fake.calls().some(call => call.args[0] === 'unlock'), false, 'master must not be sent to a mismatched server')
+  assert.equal(JSON.stringify(fake.calls()).includes('fake-master-pass'), false)
+})
+
+test('rbw raw flat item fields work and a numeric totp code is used directly', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-rbw-flat-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const rbw = writeFakeCli(dir, 'rbw')
+  rbw.setState({
+    status: 'unlocked',
+    items: [
+      {
+        id: 'rbw-flat-1',
+        name: 'Flat Item',
+        username: 'bob',
+        'password': 'flat-secret',
+        notes: 'flat notes',
+        uris: ['https://vault.example.com/flat'],
+        totp: 'SEED_MUST_NOT_LEAK',
+        fields: [{ name: 'custom field', value: 'flat-custom' }],
+      },
+      {
+        id: 'rbw-flat-code',
+        name: 'Code Item',
+        username: 'carol',
+        'password': 'code-secret',
+        uris: [{ uri: 'https://vault.example.com/code' }],
+        totp: '654321',
+        fields: [],
+      },
+    ],
+    totp: { 'rbw-flat-1': '999999' },
+  })
+  const driver = createBitwardenDriver({ rbwBin: rbw.bin, rbwBinArgs: rbw.binArgs, env: { BW_SESSION: '' } })
+  const refs = [
+    'bw://Flat%20Item/password',
+    'bw://Flat%20Item/username',
+    'bw://Flat%20Item/notes',
+    'bw://Flat%20Item/uri',
+    'bw://Flat%20Item/field/custom%20field',
+    'bw://Flat%20Item/totp',
+    'bw://Code%20Item/totp',
+  ]
+  const out = await driver.readBatch({ backend: 'rbw' }, refs)
+  assert.equal(out.get(refs[0]).value, 'flat-secret')
+  assert.equal(out.get(refs[1]).value, 'bob')
+  assert.equal(out.get(refs[2]).value, 'flat notes')
+  assert.equal(out.get(refs[3]).value, 'https://vault.example.com/flat')
+  assert.equal(out.get(refs[4]).value, 'flat-custom')
+  assert.equal(out.get(refs[5]).value, '999999')
+  assert.equal(out.get(refs[6]).value, '654321')
+  assert.equal(JSON.stringify([...out.values()]).includes('SEED_MUST_NOT_LEAK'), false)
 })
 
 test('SecretResolver never caches transient TOTP references and aborts in-flight batches on invalidate', async () => {
@@ -351,6 +418,8 @@ test('secret-provider endpoints are computer-only, unlock is local-window-only, 
   const remote = await rt.channelCall('secret-provider-unlock', { masterPassword: 'fake-master-pass' }, undefined, true)
   assert.equal(remote.ok, false)
   assert.equal(remote.error.code, 'bot/refused')
+  await assert.rejects(() => rt.secrets.secretProviderUnlock({ masterPassword: 'fake-master-pass' }), err => err.code === 'bot/refused')
+  await assert.rejects(() => rt.secretEndpoint('secret-provider-unlock', { masterPassword: 'fake-master-pass' }), err => err.code === 'bot/refused')
 
   const unlocked = await call('secret-provider-unlock', { masterPassword: 'fake-master-pass' })
   assert.equal(unlocked.ok, true, JSON.stringify(unlocked.error))
@@ -369,4 +438,80 @@ test('secret-provider endpoints are computer-only, unlock is local-window-only, 
   assert.equal((await call('set-prefs', { secretProviders: { bitwarden: { backend: 'nope' } } })).error.code, 'bot/invalid')
   assert.equal((await call('set-prefs', { secretProviders: { bitwarden: { backend: 'bw', serverUrl: 'https://vault.example.com/' } } })).ok, true)
   assert.deepEqual(rt.state.prefs.secretProviders.bitwarden, { backend: 'bw', serverUrl: 'https://vault.example.com' })
+})
+
+test('Bitwarden TOTP is delivered through a short-lived cache, expires, and stays redacted', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-totp-'))
+  let ctx
+  t.after(async () => { await ctx?.dispose(); rmSync(dir, { recursive: true, force: true }) })
+  const { secret, items, totp } = bwItems()
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({ status: 'locked', items, totp })
+  const home = join(dir, 'home')
+  const fs = await import('node:fs')
+  fs.mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1, mainBotIds: ['m1'], revision: 1,
+    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Main', instructions: '', createdAt: 1 } },
+    rooms: {}, exchanges: [], exchangeTurns: {}, questions: {}, prefs: {},
+  }))
+  writeFileSync(join(home, 'secrets.json'), JSON.stringify({
+    version: 1,
+    secrets: [
+      { name: 'BW_PASS', kind: 'external', providerId: 'bitwarden', reference: 'bw://My%20Vault%20Item/password', scope: 'all', createdAt: 1, updatedAt: 1 },
+      { name: 'BW_TOTP', kind: 'external', providerId: 'bitwarden', reference: 'bw://My%20Vault%20Item/totp', scope: 'all', createdAt: 1, updatedAt: 1 },
+    ],
+  }))
+  ctx = fakeContext()
+  ctx.sessionController = { resolveAgent: async () => ({ agent: { session: {}, followup: () => {} } }) }
+  ctx.sessions = { flush: async () => {} }
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
+  ctx.llm.stream = () => (async function* () {})()
+  let route
+  ctx.connection.fetch.register = (options) => { route = options; return () => {} }
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false, secretProviders: { bitwarden: { bwBin: fake.bin, bwBinArgs: fake.binArgs } } })
+  const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+  await call('state', {})
+  const unlocked = await call('secret-provider-unlock', { masterPassword: 'fake-master-pass' })
+  assert.equal(unlocked.ok, true, JSON.stringify(unlocked.error))
+
+  const first = await rt.resolveExternalForBot('m1')
+  assert.deepEqual(first, { resolved: 2, failed: 0, errors: {} })
+  assert.equal(rt.secretValue('BW_PASS'), secret)
+  assert.equal(rt.secretValue('BW_TOTP'), '123456')
+  assert.equal(rt.secretsView().find(entry => entry.name === 'BW_TOTP').externalStatus, 'ready')
+  const env = rt.secretEnvForSession('m1')
+  assert.equal(env.DSH_SECRET_BW_PASS, secret)
+  assert.equal(env.DSH_SECRET_BW_TOTP, '123456')
+
+  const callsAfterResolve = fake.calls().length
+  const second = await rt.resolveExternalForBot('m1')
+  assert.deepEqual(second, { resolved: 2, failed: 0, errors: {} })
+  assert.equal(fake.calls().length, callsAfterResolve, 'valid TOTP window must not spawn the CLI again')
+  await rt.prepareSecretEnvForSession('m1')
+  assert.equal(fake.calls().length, callsAfterResolve, 'preparing a session within the window must not spawn the CLI')
+
+  const realNow = Date.now
+  try {
+    Date.now = () => realNow() + 31_000
+    assert.equal(rt.secretValue('BW_TOTP'), undefined)
+    assert.equal(rt.secretsView().find(entry => entry.name === 'BW_TOTP').externalStatus, 'pending')
+    assert.equal(rt.redactSecrets('123456'), '[secret:BW_TOTP]')
+    assert.deepEqual(rt.secretEnvForSession('m1'), { DSH_SECRET_BW_PASS: secret })
+  } finally {
+    Date.now = realNow
+  }
+
+  fake.setState({ totp: { ...totp, '11111111-1111-4111-8111-111111111111': '654321' } })
+  const third = await rt.resolveExternalForBot('m1')
+  assert.deepEqual(third, { resolved: 2, failed: 0, errors: {} })
+  assert.equal(rt.secretValue('BW_TOTP'), '654321')
+  fake.setState({ hangMs: 300 })
+  const lockPromise = rt.secrets.secretProviderLock({})
+  assert.equal(rt.secretValue('BW_TOTP'), undefined, 'lock clears the transient cache before the CLI returns')
+  assert.equal(rt.redactSecrets('654321'), '[secret:BW_TOTP]')
+  const locked = await lockPromise
+  assert.equal(locked.state, 'locked')
+  assert.equal(rt.secretValue('BW_TOTP'), undefined)
+  assert.equal(rt.redactSecrets('654321'), '[secret:BW_TOTP]')
 })
