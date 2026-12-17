@@ -38,7 +38,8 @@ const SIDE_APP_LABELS = { sidebar: 'Sidebar', drawer: 'Drawer', workbench: 'Work
 const FOLLOW_GLOBAL = 'follow-global'
 const sideAppOptions = () => SIDE_APP_MODES.map(id => ({ value: id, label: t(SIDE_APP_LABELS[id]) }))
 // The separate window is the desktop app's own; every other host keeps the panel docked.
-const ownSideAppWindow = () => typeof globalThis !== 'undefined' && Boolean(globalThis.dsBotApp)
+// The main window exposes dsBotApp. The separate window's preload exposes only dsBotSideApp.
+const ownSideAppWindow = () => typeof globalThis !== 'undefined' && Boolean(globalThis.dsBotApp || globalThis.dsBotSideApp)
 const sideAppHint = (mode) => (mode === 'window'
   ? (ownSideAppWindow()
     ? t('The Side App opens in its own window.')

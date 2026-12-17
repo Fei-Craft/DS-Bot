@@ -186,11 +186,42 @@ test('an explicit choice shows itself, and a separate window says where it opens
   t.after(() => { delete globalThis.dsBotApp })
   assert.match(hintOf(), /own window/)
   assert.doesNotMatch(hintOf(), /Following global/, 'an explicit choice does not claim to follow the team')
+  delete globalThis.dsBotApp
+  // The separate window's preload exposes dsBotSideApp and not dsBotApp.
+  globalThis.dsBotSideApp = {}
+  t.after(() => { delete globalThis.dsBotSideApp })
+  assert.match(hintOf(), /own window/)
+  assert.doesNotMatch(hintOf(), /desktop app/)
+  delete globalThis.dsBotSideApp
+  assert.match(hintOf(), /desktop app/)
 
   // A value a newer host wrote is no override here: the chat follows the team again.
   const stale = chat({ harness, SideAppLayoutSection, owner: { id: 'writer', sideAppLayout: 'floating' }, ownerKind: 'bot', prefs: { sideAppLayout: 'workbench' } })
   const staleTree = harness.render(stale.draw())
   assert.equal(triggerIn(staleTree, 'Side App layout').props['data-value'], 'follow-global')
+})
+
+test('the Appearance page in the separate window treats that window as its own', async (t) => {
+  withWindow(t)
+  const { harness, AppearancePage } = await load()
+  const prevApp = globalThis.dsBotApp
+  const prevSide = globalThis.dsBotSideApp
+  t.after(() => {
+    if (prevApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevApp
+    if (prevSide === undefined) delete globalThis.dsBotSideApp
+    else globalThis.dsBotSideApp = prevSide
+  })
+  delete globalThis.dsBotApp
+  delete globalThis.dsBotSideApp
+  const hintOf = () => String(find(
+    harness.render(page({ harness, AppearancePage, prefs: { sideAppLayout: 'window' } }).draw()),
+    node => node.props?.['data-row'] === 'Side App layout',
+  ).props['data-hint'])
+  assert.match(hintOf(), /desktop app/)
+  globalThis.dsBotSideApp = {}
+  assert.match(hintOf(), /own window/)
+  assert.doesNotMatch(hintOf(), /desktop app/)
 })
 
 test('a group chat saves through its own id, and a read-only window cannot change it', async (t) => {

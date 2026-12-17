@@ -72665,7 +72665,7 @@ var DENSITY_LABELS = { compact: "Compact", standard: "Standard", roomy: "Roomy" 
 var SIDE_APP_LABELS = { sidebar: "Sidebar", drawer: "Drawer", workbench: "Workbench", fullscreen: "Full screen", window: "Separate window" };
 var FOLLOW_GLOBAL = "follow-global";
 var sideAppOptions = () => SIDE_APP_MODES.map((id) => ({ value: id, label: t(SIDE_APP_LABELS[id]) }));
-var ownSideAppWindow = () => typeof globalThis !== "undefined" && Boolean(globalThis.dsBotApp);
+var ownSideAppWindow = () => typeof globalThis !== "undefined" && Boolean(globalThis.dsBotApp || globalThis.dsBotSideApp);
 var sideAppHint = (mode) => mode === "window" ? ownSideAppWindow() ? t("The Side App opens in its own window.") : t("A separate window needs the DS Bot desktop app. The panel stays docked here.") : t("Where the Side App opens. A Bot or group chat can set its own.");
 var KINDS2 = [["none", "None"], ["color", "Color"], ["gradient", "Gradient"], ["image", "Picture"]];
 var FITS2 = [["cover", "Fill"], ["contain", "Fit"], ["tile", "Tile"]];
