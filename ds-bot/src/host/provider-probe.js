@@ -41,7 +41,9 @@ export function statusFromError(error) {
   const direct = error?.status ?? error?.failure?.status
   if (Number.isInteger(direct) && direct >= 100 && direct <= 599) return direct
   const message = typeof error?.message === 'string' ? error.message : String(error ?? '')
-  const match = /\b(?:answered\s+|HTTP[_ ]?)(4\d\d|5\d\d)\b/i.exec(message)
+  const match = /^\s*(?:HTTP[_ ]?)?([45]\d\d)(?=:\s*|\s|$)/i.exec(message)
+    ?? /\b(?:answered\s+|HTTP[_ ]?)([45]\d\d)\b/i.exec(message)
+    ?? /^HTTP_([45]\d\d)$/i.exec(String(error?.code ?? ''))
   return match ? Number(match[1]) : undefined
 }
 
@@ -143,17 +145,25 @@ function identifiesMissingModel(status, detail, code, type) {
   if (String(code ?? '').toLowerCase() === 'model_not_found') return true
   const message = String(detail ?? '').trim()
   if (String(type ?? '').toLowerCase() === 'not_found_error' && /^model:\s+\S+/i.test(message)) return true
-  return /^\s*unknown model(?:\s*[:.]\s*|\s*$)|\bmodel_not_found\b|\bmodel(?:\s+['"\x60][^'"\x60\r\n]{1,200}['"\x60])?\s+(?:does not exist|not exist|(?:is\s+)?not found)\b|\bmodels\/[\w./:-]+\s+(?:is\s+)?not found\b/i.test(message)
+  return /^\s*unknown model(?:\s*[:.]\s*|\s*$)|\bmodel_not_found\b|\bmodel(?:\s+['"\x60][^'"\x60\r\n]{1,200}['"\x60])?\s+(?:does not exist|not exist|(?:is\s+)?not found)\b|(?<![\w/-])models\/[\w./:-]+\s+(?:is\s+)?not found\b/i.test(message)
 }
 
-function modelMissingFromBody(status, text) {
+function modelMissingFromBody(status, text, rawCode, rawType) {
   if (status !== undefined && status !== 400 && status !== 404) return false
   let parsed
   try { parsed = JSON.parse(text) } catch { /* plain text is supported below */ }
   if (Array.isArray(parsed)) parsed = parsed[0]
   const error = parsed?.error
   const detail = extractApiError(text) ?? (parsed === undefined ? text : undefined)
-  return identifiesMissingModel(status, detail, error?.code ?? parsed?.code, error?.type ?? parsed?.type)
+  return identifiesMissingModel(status, detail, error?.code ?? parsed?.code ?? rawCode, error?.type ?? parsed?.type ?? rawType)
+}
+
+function modelMissingFromStream(status, failure) {
+  const code = String(failure?.code ?? '')
+  if (/^(?:AUTH|RATE_LIMIT|QUOTA|TIMEOUT|TRANSPORT|ABORTED)$/i.test(code)) return false
+  const message = String(failure?.message ?? (typeof failure === 'string' ? failure : ''))
+    .replace(/^\s*(?:(?:provider\s+)?answered\s+|HTTP[_ ]?)?[45]\d\d(?:\s*:\s*|\s+)/i, '')
+  return modelMissingFromBody(status, message, code, failure?.type)
 }
 
 function extractSseError(text) {
@@ -385,16 +395,16 @@ export async function probeHttpModel({ baseURL, api, apiKey, headers: extraHeade
 export async function probeStreamModel({ llm, provider, model, signal, secret }) {
   let sawOutput = false
   let finish
-  const iterable = llm.stream({
-    provider,
-    model,
-    messages: [{ role: 'user', content: [{ type: 'text', text: 'Hi' }] }],
-    tools: [],
-    maxTokens: TEST_MAX_TOKENS,
-    purpose: 'provider-test',
-    signal,
-  })
   try {
+    const iterable = llm.stream({
+      provider,
+      model,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Hi' }] }],
+      tools: [],
+      maxTokens: TEST_MAX_TOKENS,
+      purpose: 'provider-test',
+      signal,
+    })
     for await (const chunk of iterable) {
       if (chunk?.type === 'finish') {
         finish = chunk.reason
@@ -417,7 +427,7 @@ export async function probeStreamModel({ llm, provider, model, signal, secret })
       ok: false,
       ...(status !== undefined ? { status } : {}),
       code,
-      ...(identifiesMissingModel(status, error?.message, code, error?.type) ? { modelMissing: true } : {}),
+      ...(modelMissingFromStream(status, error) ? { modelMissing: true } : {}),
       error: sanitizeProbeError(error?.message || String(error), secret),
     }
   }
@@ -429,7 +439,7 @@ export async function probeStreamModel({ llm, provider, model, signal, secret })
       ok: false,
       ...(status !== undefined ? { status } : {}),
       code,
-      ...(identifiesMissingModel(status, failure.message, code, failure.type) ? { modelMissing: true } : {}),
+      ...(modelMissingFromStream(status, failure) ? { modelMissing: true } : {}),
       error: sanitizeProbeError(failure.message || code, secret),
     }
   }
