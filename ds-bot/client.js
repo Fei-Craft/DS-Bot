@@ -43892,7 +43892,9 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
    rendered. */
 .bt-settings-usage[data-off]{position:absolute;top:0;left:var(--bt-set-nav-w);width:calc(var(--bt-set-w) - var(--bt-set-nav-w));height:100%;box-sizing:border-box;content-visibility:hidden;visibility:hidden;opacity:0;overflow:hidden;pointer-events:none}
 .bt-settings-main{flex:none;display:flex;flex-direction:column;min-width:0;min-height:0;width:calc(var(--bt-set-w) - var(--bt-set-nav-w));height:var(--bt-set-h)}
-.bt-settings-head{display:flex;align-items:center;gap:10px;min-height:32px;padding:20px 60px 12px 28px}
+.bt-settings-head{display:flex;align-items:center;gap:10px;min-height:32px;padding:20px 60px 12px 28px;cursor:grab;touch-action:none}
+.bt-settings[data-dragging]{user-select:none}
+.bt-settings[data-dragging] .bt-settings-head{cursor:grabbing}
 .bt-settings-head h2{margin:0;font-size:22px;line-height:30px;font-weight:600;letter-spacing:-.015em}
 .bt-settings-head[data-parts]{padding-bottom:4px}
 .bt-settings-head>.bt-icon-btn{animation:bt-back-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-fade .12s ease-out}
@@ -45008,7 +45010,7 @@ body[data-ds-dark-theme] .bt-cli-logo{background:var(--bt-cli-tile);filter:brigh
   .bt-ui-dialog-mask[data-variant="palette"][data-local]{padding-top:12px}
   .bt-settings-close{top:14px;right:14px}
   .bt-settings-main{width:100%;flex:1;min-height:0;height:auto}
-  .bt-settings-head{padding:14px 56px 8px 16px}
+  .bt-settings-head{padding:14px 56px 8px 16px;cursor:default;touch-action:auto}
   .bt-settings-head h2{font-size:20px;line-height:28px}
   .bt-settings-usage[data-off]{left:0;width:100%}
   .bt-settings-scroll{overflow-x:clip;padding:4px 16px calc(24px + env(safe-area-inset-bottom,0px))}
@@ -104226,6 +104228,68 @@ function partAt(box) {
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
+var DRAG_IGNORE = 'button,input,select,textarea,a[href],[role="button"],[role="tab"],[contenteditable]';
+var DRAG_EDGE = 72;
+var clamp5 = (value, min, max) => max < min ? min : Math.min(max, Math.max(min, value));
+function dragBounds(dialog, offset) {
+  const box = dialog.getBoundingClientRect();
+  const frame3 = dialog.parentElement?.getBoundingClientRect?.() ?? box;
+  const origin = { x: box.left - offset.x, y: box.top - offset.y };
+  return {
+    min: { x: frame3.left - origin.x - box.width + DRAG_EDGE, y: frame3.top - origin.y },
+    max: { x: frame3.right - origin.x - DRAG_EDGE, y: frame3.bottom - origin.y - DRAG_EDGE }
+  };
+}
+function useHeaderDrag(dialogRef, leaving) {
+  const offset = (0, import_react104.useRef)({ x: 0, y: 0 });
+  const drag = (0, import_react104.useRef)(null);
+  const place = (0, import_react104.useCallback)((dialog) => {
+    const { x, y } = offset.current;
+    dialog.style.transform = x === 0 && y === 0 ? "" : `translate(${x}px, ${y}px)`;
+  }, []);
+  const end = (0, import_react104.useCallback)(() => {
+    const current2 = drag.current;
+    if (!current2) return;
+    drag.current = null;
+    current2.dialog.removeAttribute("data-dragging");
+    for (const [type, listener] of current2.listeners) window.removeEventListener(type, listener);
+  }, []);
+  (0, import_react104.useEffect)(() => end, [end]);
+  (0, import_react104.useEffect)(() => {
+    if (leaving) end();
+  }, [leaving, end]);
+  (0, import_react104.useEffect)(() => {
+    if (typeof window === "undefined") return void 0;
+    const onResize2 = () => {
+      const dialog = dialogRef.current;
+      if (!dialog || drag.current || offset.current.x === 0 && offset.current.y === 0) return;
+      const { min, max } = dragBounds(dialog, offset.current);
+      offset.current = { x: Math.round(clamp5(offset.current.x, min.x, max.x)), y: Math.round(clamp5(offset.current.y, min.y, max.y)) };
+      place(dialog);
+    };
+    window.addEventListener("resize", onResize2);
+    return () => window.removeEventListener("resize", onResize2);
+  }, [dialogRef, place]);
+  return (0, import_react104.useCallback)((event) => {
+    const dialog = dialogRef.current;
+    if (leaving || drag.current || !dialog || event.button !== 0) return;
+    if (typeof window === "undefined" || window.matchMedia?.("(max-width: 768px)").matches) return;
+    if (typeof event.target?.closest === "function" && event.target.closest(DRAG_IGNORE)) return;
+    const { min, max } = dragBounds(dialog, offset.current);
+    const from = { x: event.clientX, y: event.clientY };
+    const start = { ...offset.current };
+    const move = (moveEvent) => {
+      const x = Math.round(clamp5(start.x + moveEvent.clientX - from.x, min.x, max.x));
+      const y = Math.round(clamp5(start.y + moveEvent.clientY - from.y, min.y, max.y));
+      offset.current = { x, y };
+      place(dialog);
+    };
+    const listeners6 = [["pointermove", move], ["pointerup", end], ["pointercancel", end], ["blur", end]];
+    for (const [type, listener] of listeners6) window.addEventListener(type, listener);
+    drag.current = { dialog, listeners: listeners6 };
+    dialog.setAttribute("data-dragging", "");
+  }, [dialogRef, leaving, end, place]);
+}
 function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh }) {
   (0, import_react104.useEffect)(() => {
     if (leaving) {
@@ -104254,6 +104318,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
   }, []);
   const [tour, setTour] = (0, import_react104.useState)(() => !leaving && (!page || page === "overview" || page === "general" || page === "guide") && !id && canAutoStartTour() ? { mode: "full", nonce: 1 } : null);
   const dialogRef = (0, import_react104.useRef)(null);
+  const startHeaderDrag = useHeaderDrag(dialogRef, leaving);
   const scrollRef = (0, import_react104.useRef)(null);
   const pluginsView = (0, import_react104.useRef)(null);
   const tourNonceRef = (0, import_react104.useRef)(1);
@@ -105122,7 +105187,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       { className: "bt-settings-main" },
       (0, import_react104.createElement)(
         "div",
-        { className: "bt-settings-head", "data-parts": domainPages ? "" : void 0 },
+        { className: "bt-settings-head", "data-parts": domainPages ? "" : void 0, onPointerDown: startHeaderDrag },
         back ? (0, import_react104.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": back, title: back, onClick: goBack }, (0, import_react104.createElement)(ChevronLeftIcon)) : null,
         (0, import_react104.createElement)("h2", { key: bot?.id ?? (creatingBot ? "new" : null) ?? room2?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? "dsh" : activeGroup.id) }, bot?.name ?? room2?.name ?? label),
         (0, import_react104.createElement)(

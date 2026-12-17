@@ -561,6 +561,82 @@ const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.
 // Level-2 typography so no duplicate outer heading ever stacks above it).
 const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
 
+// Dragging the dialog by its header moves it around the window (#1128). The move is a
+// transform on top of the centered layout, written straight to the node so a drag never
+// re-renders the pages, and it leaves the entry and exit animations (which animate
+// `translate` and `scale`, not `transform`) alone. The header never leaves the frame, and a
+// dialog that reopens starts centered again.
+const DRAG_IGNORE = 'button,input,select,textarea,a[href],[role="button"],[role="tab"],[contenteditable]'
+const DRAG_EDGE = 72
+const clamp = (value, min, max) => (max < min ? min : Math.min(max, Math.max(min, value)))
+
+// How far the offset may go before the header would leave the frame: the top edge stays
+// between the frame's top and bottom, and every side keeps this much of the dialog on screen.
+function dragBounds(dialog, offset) {
+  const box = dialog.getBoundingClientRect()
+  const frame = dialog.parentElement?.getBoundingClientRect?.() ?? box
+  const origin = { x: box.left - offset.x, y: box.top - offset.y }
+  return {
+    min: { x: frame.left - origin.x - box.width + DRAG_EDGE, y: frame.top - origin.y },
+    max: { x: frame.right - origin.x - DRAG_EDGE, y: frame.bottom - origin.y - DRAG_EDGE },
+  }
+}
+
+function useHeaderDrag(dialogRef, leaving) {
+  const offset = useRef({ x: 0, y: 0 })
+  const drag = useRef(null)
+  const place = useCallback((dialog) => {
+    const { x, y } = offset.current
+    dialog.style.transform = x === 0 && y === 0 ? '' : `translate(${x}px, ${y}px)`
+  }, [])
+  const end = useCallback(() => {
+    const current = drag.current
+    if (!current) return
+    drag.current = null
+    current.dialog.removeAttribute('data-dragging')
+    for (const [type, listener] of current.listeners) window.removeEventListener(type, listener)
+  }, [])
+  useEffect(() => end, [end])
+  // A dialog that starts to leave stops moving, since it no longer takes input.
+  useEffect(() => { if (leaving) end() }, [leaving, end])
+  // A window that changes size moves the centered origin under the offset, so a dialog
+  // that was moved is clamped again and keeps its header reachable.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const onResize = () => {
+      const dialog = dialogRef.current
+      if (!dialog || drag.current || (offset.current.x === 0 && offset.current.y === 0)) return
+      const { min, max } = dragBounds(dialog, offset.current)
+      offset.current = { x: Math.round(clamp(offset.current.x, min.x, max.x)), y: Math.round(clamp(offset.current.y, min.y, max.y)) }
+      place(dialog)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [dialogRef, place])
+  return useCallback((event) => {
+    const dialog = dialogRef.current
+    if (leaving || drag.current || !dialog || event.button !== 0) return
+    // At phone width the dialog fills the screen, so there is nothing to move it away from.
+    if (typeof window === 'undefined' || window.matchMedia?.('(max-width: 768px)').matches) return
+    if (typeof event.target?.closest === 'function' && event.target.closest(DRAG_IGNORE)) return
+    // The bounds come from where the dialog sits at the start of this drag, so they hold
+    // for the whole gesture however far the pointer goes.
+    const { min, max } = dragBounds(dialog, offset.current)
+    const from = { x: event.clientX, y: event.clientY }
+    const start = { ...offset.current }
+    const move = (moveEvent) => {
+      const x = Math.round(clamp(start.x + moveEvent.clientX - from.x, min.x, max.x))
+      const y = Math.round(clamp(start.y + moveEvent.clientY - from.y, min.y, max.y))
+      offset.current = { x, y }
+      place(dialog)
+    }
+    const listeners = [['pointermove', move], ['pointerup', end], ['pointercancel', end], ['blur', end]]
+    for (const [type, listener] of listeners) window.addEventListener(type, listener)
+    drag.current = { dialog, listeners }
+    dialog.setAttribute('data-dragging', '')
+  }, [dialogRef, leaving, end, place])
+}
+
 // While `leaving`, the dialog plays its exit and takes no input.
 export function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh }) {
   // Warm host and client local-agent quota caches as soon as Settings opens so Models →
@@ -593,6 +669,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   }, [])
   const [tour, setTour] = useState(() => (!leaving && (!page || page === 'overview' || page === 'general' || page === 'guide') && !id && canAutoStartTour() ? { mode: 'full', nonce: 1 } : null))
   const dialogRef = useRef(null)
+  const startHeaderDrag = useHeaderDrag(dialogRef, leaving)
   const scrollRef = useRef(null)
   const pluginsView = useRef(null)
   const tourNonceRef = useRef(1)
@@ -1435,7 +1512,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
           h('span', { className: 'bt-settings-fill', 'aria-hidden': true }),
           lastGroups.map(groupButton))),
       h('div', { className: 'bt-settings-main' },
-        h('div', { className: 'bt-settings-head', 'data-parts': domainPages ? '' : undefined },
+        h('div', { className: 'bt-settings-head', 'data-parts': domainPages ? '' : undefined, onPointerDown: startHeaderDrag },
           back ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': back, title: back, onClick: goBack }, h(ChevronLeftIcon)) : null,
           h('h2', { key: bot?.id ?? (creatingBot ? 'new' : null) ?? room?.id ?? section?.id ?? providerRoute ?? (enginePlugins ? 'dsh' : activeGroup.id) }, bot?.name ?? room?.name ?? label),
           h('div', { className: 'bt-settings-head-end' },
