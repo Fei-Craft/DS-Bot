@@ -33,13 +33,12 @@ function harness({ enabled = true, bot = true, extras = [], home, sessionFolder,
     ...(inScheduledCheck !== undefined ? { inScheduledCheck } : {}),
     ...(readSessionHeader !== undefined ? { readSessionHeader } : {}),
     ...(resolveAgent !== undefined ? { resolveAgent } : {}),
-    ...(platform !== undefined ? { platform } : {}),
     requestActionApproval: async (request, evidence, options) => {
       asked.push({ request, evidence, options })
       return outcome
     },
   }
-  install(rt)
+  install(rt, { platform })
   return {
     home,
     workspace,
@@ -766,6 +765,37 @@ test('classifyCommand refuses a delete hidden by quotes inside a substitution', 
   const openTick = classifyCommand('echo "`rm notes.txt"')
   assert.equal(openTick.action, 'refuse')
   assert.match(openTick.reason, /not closed/)
+})
+
+test('classifyCommand reads case, comments, and nested quotes inside a substitution', () => {
+  assert.equal(classifyCommand('echo "$(echo "$(echo ")")")"').action, 'passthrough')
+  const caseDelete = classifyCommand('echo "$(case x in *) rm -rf notes.txt ;; esac)"')
+  assert.equal(caseDelete.action, 'refuse')
+  assert.match(caseDelete.reason, /command substitution contains a delete/)
+  const caseLater = classifyCommand('echo "$(case x in a) echo esac ;; *) rm notes.txt ;; esac)"')
+  assert.equal(caseLater.action, 'refuse')
+  assert.match(caseLater.reason, /command substitution contains a delete/)
+  const caseGroup = classifyCommand('echo "$(case x in (a) rm -rf notes.txt ;; esac)"')
+  assert.equal(caseGroup.action, 'refuse')
+  assert.match(caseGroup.reason, /command substitution contains a delete/)
+  assert.equal(classifyCommand('echo "$(case x in *) echo hi ;; esac)"').action, 'passthrough')
+  assert.equal(classifyCommand('echo "$(case x in (a) echo hi ;; esac)"').action, 'passthrough')
+  const openCase = classifyCommand('echo "$(case x in *) rm -rf notes.txt ;;)"')
+  assert.equal(openCase.action, 'refuse')
+  assert.match(openCase.reason, /not closed/)
+  const caseComment = classifyCommand('echo "$(case x in # )\n*) rm -rf notes.txt ;; esac)"')
+  assert.equal(caseComment.action, 'refuse')
+  assert.match(caseComment.reason, /command substitution contains a delete/)
+  const line = classifyCommand('echo "$(# )\nrm -rf notes.txt)"')
+  assert.equal(line.action, 'refuse')
+  assert.match(line.reason, /command substitution contains a delete/)
+  assert.equal(classifyCommand('echo "$(echo foo#bar)"').action, 'passthrough')
+  const block = classifyCommand('echo "$(<# ) #> Remove-Item notes.txt)"', { tool: 'pwsh' })
+  assert.equal(block.action, 'refuse')
+  assert.match(block.reason, /command substitution contains a delete/)
+  const openBlock = classifyCommand('echo "$(<# Remove-Item notes.txt)"', { tool: 'pwsh' })
+  assert.equal(openBlock.action, 'refuse')
+  assert.match(openBlock.reason, /not closed/)
 })
 
 test('vault_shell and terminal tools use PowerShell on Windows, and bash stays bash', async t => {

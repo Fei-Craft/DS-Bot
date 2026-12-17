@@ -414,7 +414,8 @@ function shellStyle(tool, verb, rest) {
   return 'unix'
 }
 
-// A `)` or backtick inside quotes, or behind an escape, does not close `$(...)`.
+// A `)` inside quotes, a comment, a case pattern, or behind an escape does not
+// close `$(...)`. An unclosed case or PowerShell block comment fails closed.
 function substitutionEnd(text, start, { windows, powershell }) {
   if (text[start] === '`') {
     for (let i = start + 1; i < text.length; i += 1) {
@@ -425,6 +426,56 @@ function substitutionEnd(text, start, { windows, powershell }) {
   }
   let depth = 1
   let quote = null
+  let word = ''
+  let wordComplex = false
+  let commandStart = true
+  const cases = []
+  const topCase = () => cases[cases.length - 1]
+  const finishWord = () => {
+    if (word === '' && !wordComplex) return 0
+    const value = { text: word, complex: wordComplex }
+    word = ''
+    wordComplex = false
+    if (windows) {
+      commandStart = false
+      return 0
+    }
+    const top = topCase()
+    if (!value.complex && value.text === 'case' && commandStart && (top === undefined || top.depth !== depth || top.phase === 'body')) {
+      cases.push({ phase: 'subject', depth, started: false })
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === depth && top.phase === 'subject') {
+      top.phase = 'need-in'
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === depth && top.phase === 'need-in') {
+      if (value.complex || value.text !== 'in') return -1
+      top.phase = 'pattern'
+      top.started = false
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === depth && !value.complex && value.text === 'esac' && (top.phase === 'pattern' || (top.phase === 'body' && commandStart))) {
+      if (top.phase === 'pattern' && top.started) return -1
+      cases.pop()
+      commandStart = true
+      return 0
+    }
+    if (top !== undefined && top.depth === depth && top.phase === 'pattern') {
+      top.started = true
+      commandStart = false
+      return 0
+    }
+    commandStart = false
+    return 0
+  }
+  const closed = (index) => {
+    if (cases.length > 0) return -1
+    return index
+  }
   for (let i = start + 2; i < text.length && depth > 0; i += 1) {
     const char = text[i]
     if (quote === "'") {
@@ -438,23 +489,99 @@ function substitutionEnd(text, start, { windows, powershell }) {
         if (next === '$' || next === '`' || next === '"' || next === '\\' || next === '\n' || next === '\r') i += 1
         continue
       }
+      // An inner substitution keeps its own quotes. Its " must not close this one.
+      if ((char === '$' && text[i + 1] === '(') || (!windows && char === '`')) {
+        const end = substitutionEnd(text, i, { windows, powershell })
+        if (end === -1) return -1
+        i = end
+        continue
+      }
       if (char === '"') quote = null
       continue
     }
-    if (powershell && char === '`') { i += 1; continue }
-    if (!windows && char === '\\') { i += 1; continue }
-    if (!windows && char === '`') {
+    if (powershell && char === '`') { wordComplex = true; i += 1; continue }
+    if (!windows && char === '\\') { wordComplex = true; i += 1; continue }
+    if (powershell && char === '<' && text[i + 1] === '#') {
+      if (finishWord() === -1) return -1
+      i += 2
+      while (i < text.length && !(text[i] === '#' && text[i + 1] === '>')) i += 1
+      if (i >= text.length) return -1
+      i += 1
+      continue
+    }
+    if (char === '#' && word === '' && !wordComplex && wordEdge(text[i - 1])) {
+      while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
+      continue
+    }
+    if ((char === '$' && text[i + 1] === '(') || (!windows && char === '`')) {
       const end = substitutionEnd(text, i, { windows, powershell })
       if (end === -1) return -1
       i = end
+      wordComplex = true
       continue
     }
-    if (char === '"' || char === "'") { quote = char; continue }
-    if (char === '$' && text[i + 1] === '(') { depth += 1; i += 1; continue }
-    if (char === '(') depth += 1
-    else if (char === ')') depth -= 1
-    if (depth === 0) return i
+    if (char === '"' || char === "'") { quote = char; wordComplex = true; continue }
+    if (/[\s]/.test(char)) {
+      if (finishWord() === -1) return -1
+      if (char === '\n' || char === '\r') {
+        const top = topCase()
+        if (top === undefined || top.phase === 'body' || top.depth !== depth) commandStart = true
+      }
+      continue
+    }
+    if (char === ';') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (!windows && top !== undefined && top.depth === depth && top.phase === 'body' && (text[i + 1] === ';' || text[i + 1] === '&')) {
+        if (text[i + 1] === ';' && text[i + 2] === '&') i += 2
+        else i += 1
+        top.phase = 'pattern'
+        top.started = false
+        commandStart = true
+        continue
+      }
+      commandStart = true
+      continue
+    }
+    if (char === '|') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (!windows && top !== undefined && top.depth === depth && top.phase === 'pattern') continue
+      if (text[i + 1] === '|') i += 1
+      commandStart = true
+      continue
+    }
+    if (char === '&') {
+      if (finishWord() === -1) return -1
+      if (text[i + 1] === '&') i += 1
+      commandStart = true
+      continue
+    }
+    if (char === '(') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (!windows && top !== undefined && top.depth === depth && top.phase === 'pattern' && !top.started) continue
+      depth += 1
+      commandStart = true
+      continue
+    }
+    if (char === ')') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (!windows && top !== undefined && top.depth === depth && top.phase === 'pattern') {
+        top.phase = 'body'
+        top.started = false
+        commandStart = true
+        continue
+      }
+      depth -= 1
+      commandStart = true
+      if (depth === 0) return closed(i)
+      continue
+    }
+    word += char
   }
+  if (finishWord() === -1) return -1
   return -1
 }
 
@@ -1087,7 +1214,7 @@ function promptFor(rt, context) {
   return ''
 }
 
-export function install(rt) {
+export function install(rt, { platform = process.platform } = {}) {
   const { ctx } = rt
   const trashRoot = () => trashRootOf(rt.home)
 
@@ -1145,8 +1272,7 @@ export function install(rt) {
       const command = commandText(name, exec.arguments)
       if (command === undefined) return next()
       // vault_shell and the terminal tools run PowerShell on Windows. An
-      // explicit bash tool stays bash. rt.platform overrides process.platform.
-      const platform = typeof rt.platform === 'string' && rt.platform !== '' ? rt.platform : process.platform
+      // explicit bash tool stays bash.
       const tool = name === 'pwsh' || (name !== 'bash' && platform === 'win32') ? 'pwsh' : 'bash'
       const decision = classifyCommand(command, { tool })
       if (decision.action === 'passthrough') return next()
