@@ -1,7 +1,19 @@
 // Sidebar link routing for the standalone desktop app: the native link menu's owner
 // context and the chat transcript's plain-left-click default.
+// Loaded on demand from sidebar-link-ui.js so this module stays out of the eager bundle.
 import { isMetadataHost } from '../../../ds-bot/src/client/bot-browsers.js'
-import { readChatLinkOpening } from '../../../ds-bot/src/client/storage.js'
+import { readChatLinkOpening } from '../../../ds-bot/src/client/chat-link-pref.js'
+
+/** Overlays that cover or hide the conversation, so no chat link is on screen. */
+export function sidebarLinksBlockedByUi(ui) {
+  if (!ui) return false
+  return Boolean(
+    ui.settings || ui.newChat || ui.inbox === true || ui.chatCovered === true
+    || ui.palette || ui.groupSearch || ui.exchange || ui.groupActivity || ui.voice
+    || ui.memory || ui.shortcuts === true || ui.releaseNotes || ui.signIn
+    || ui.pendingOpen || ui.leftDrawer === true,
+  )
+}
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u
 const LOOPBACK = new Set(['localhost', '0.0.0.0', '[::1]', '[::]', '[::ffff:7f00:1]'])
@@ -29,17 +41,6 @@ export function sidebarLinkUrl(raw, origin) {
   if (MENTION_HOSTS.has(host) || isMetadataHost(url.hostname)) return null
   if (isAppHost(url, origin)) return null
   return url.href
-}
-
-/** Overlays that cover or hide the conversation, so no chat link is on screen. */
-export function sidebarLinksBlockedByUi(ui) {
-  if (!ui) return false
-  return Boolean(
-    ui.settings || ui.newChat || ui.inbox === true || ui.chatCovered === true
-    || ui.palette || ui.groupSearch || ui.exchange || ui.groupActivity || ui.voice
-    || ui.memory || ui.shortcuts === true || ui.releaseNotes || ui.signIn
-    || ui.pendingOpen || ui.leftDrawer === true,
-  )
 }
 
 /** The Bot whose chat is on screen and may own sidebar links, else null. */
@@ -78,6 +79,61 @@ export function interceptChatLinkClick(event, { botId, actions, origin, preferen
   }
   void Promise.resolve(pending).then(ok => { if (ok !== true) fallback() }, fallback)
   return true
+}
+
+function linkContext(snapshots, actions, bridge = globalThis.dsBotApp) {
+  return {
+    surface: snapshots?.surface?.(),
+    roster: snapshots?.roster?.(),
+    ui: snapshots?.ui?.(),
+    shown: snapshots?.shown?.(),
+    bridge,
+    actions,
+  }
+}
+
+/**
+ * Keep the native link menu pointed at the Bot on screen.
+ * `team.linkSources` are the roster, ui, shown session and surface stores.
+ */
+export function watchSidebarLinks(team, actions) {
+  let current
+  const read = () => resolveSidebarLinkBotId(linkContext(team?.snapshots, actions))
+  const publish = () => {
+    const bridge = globalThis.dsBotApp
+    if (typeof bridge?.setSidebarLinkContext !== 'function') return
+    const botId = read()
+    if (current === botId) return
+    current = botId
+    bridge.setSidebarLinkContext(botId)
+  }
+  const sources = team?.linkSources
+  const stops = []
+  for (const source of [sources?.roster, sources?.ui, sources?.shown, sources?.surface]) {
+    if (typeof source?.subscribe === 'function') stops.push(source.subscribe(publish))
+  }
+  publish()
+  const off = bindSidebarLinkBridge({
+    bridge: globalThis.dsBotApp,
+    getContext: read,
+    getOrigin: () => globalThis.location?.origin,
+    actions,
+  })
+  return () => {
+    for (const stop of stops) stop()
+    off()
+    current = undefined
+    try { globalThis.dsBotApp?.setSidebarLinkContext?.(null) } catch { /* ignore */ }
+  }
+}
+
+/** Plain left click inside one transcript. */
+export function onChatLinkClick(event, { snapshots, sessionId, actions } = {}) {
+  const shownId = snapshots?.shown?.()
+  const botId = shownId === sessionId
+    ? resolveSidebarLinkBotId(linkContext(snapshots, actions))
+    : null
+  return interceptChatLinkClick(event, { botId, actions, origin: globalThis.location?.origin })
 }
 
 /** Listen for the native link menu's sidebar request; returns the unsubscribe function. */

@@ -29714,7 +29714,6 @@ var STORAGE = Object.freeze({
   rescuedDrafts: "ds-bot:rescued-drafts",
   failedSends: "ds-bot:failed-sends",
   language: "ds-bot:language",
-  chatLinkOpening: "ds-bot:chat-link-opening",
   notify: "ds-bot:notify",
   settingsTour: "ds-bot:settings-tour-v1",
   shortcuts: "ds-bot.shortcuts.v1",
@@ -29756,21 +29755,6 @@ var migrateBrowsers = (storage) => {
     }
   }
 };
-function readChatLinkOpening(storage) {
-  try {
-    return (storage ?? globalThis.localStorage)?.getItem?.(STORAGE.chatLinkOpening) === "system" ? "system" : "sidebar";
-  } catch {
-    return "sidebar";
-  }
-}
-function writeChatLinkOpening(value, storage) {
-  const next = value === "system" ? "system" : "sidebar";
-  try {
-    (storage ?? globalThis.localStorage)?.setItem?.(STORAGE.chatLinkOpening, next);
-  } catch {
-  }
-  return next;
-}
 function migrateStorage(storage = globalThis.localStorage) {
   for (const key of Object.values(STORAGE)) {
     if (key === STORAGE.browsers) continue;
@@ -84571,6 +84555,24 @@ function settingsPreferences(ctx) {
       };
     }
   };
+}
+
+// src/client/chat-link-pref.js
+var CHAT_LINK_OPENING = "ds-bot:chat-link-opening";
+function readChatLinkOpening(storage) {
+  try {
+    return (storage ?? globalThis.localStorage)?.getItem?.(CHAT_LINK_OPENING) === "system" ? "system" : "sidebar";
+  } catch {
+    return "sidebar";
+  }
+}
+function writeChatLinkOpening(value, storage) {
+  const next = value === "system" ? "system" : "sidebar";
+  try {
+    (storage ?? globalThis.localStorage)?.setItem?.(CHAT_LINK_OPENING, next);
+  } catch {
+  }
+  return next;
 }
 
 // src/client/shortcuts-model.js

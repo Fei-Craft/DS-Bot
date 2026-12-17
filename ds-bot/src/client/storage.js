@@ -18,7 +18,6 @@ export const STORAGE = Object.freeze({
   rescuedDrafts: 'ds-bot:rescued-drafts',
   failedSends: 'ds-bot:failed-sends',
   language: 'ds-bot:language',
-  chatLinkOpening: 'ds-bot:chat-link-opening',
   notify: 'ds-bot:notify',
   settingsTour: 'ds-bot:settings-tour-v1',
   shortcuts: 'ds-bot.shortcuts.v1',
@@ -70,23 +69,6 @@ const migrateBrowsers = (storage) => {
       return
     } catch { /* unreadable entry: try the older name */ }
   }
-}
-
-// Device preference for a plain left click on a chat link in the standalone desktop app.
-export function readChatLinkOpening(storage) {
-  try {
-    return (storage ?? globalThis.localStorage)?.getItem?.(STORAGE.chatLinkOpening) === 'system' ? 'system' : 'sidebar'
-  } catch {
-    return 'sidebar'
-  }
-}
-
-export function writeChatLinkOpening(value, storage) {
-  const next = value === 'system' ? 'system' : 'sidebar'
-  try {
-    (storage ?? globalThis.localStorage)?.setItem?.(STORAGE.chatLinkOpening, next)
-  } catch { /* storage unavailable */ }
-  return next
 }
 
 export function migrateStorage(storage = globalThis.localStorage) {

@@ -24,7 +24,7 @@ const entryCode = `
   import { interceptChatLinkClick } from './ui/src/sidebar-links.js'
   export { h, createRoot, flushSync, MarkdownText }
   export { interceptChatLinkClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge } from './ui/src/sidebar-links.js'
-  export { STORAGE, readChatLinkOpening, writeChatLinkOpening } from '../ds-bot/src/client/storage.js'
+  export { CHAT_LINK_OPENING, readChatLinkOpening, writeChatLinkOpening } from '../ds-bot/src/client/chat-link-pref.js'
   export function ChatFlow({ botId, actions, origin, preference, children }) {
     return h('div', {
       className: 'dsb-flow',
@@ -56,7 +56,7 @@ const mod = await import(pathToFileURL(bundlePath).href)
 const {
   h, createRoot, flushSync, MarkdownText, ChatFlow,
   interceptChatLinkClick, sidebarLinkUrl, resolveSidebarLinkBotId, sidebarLinksBlockedByUi, bindSidebarLinkBridge,
-  STORAGE, readChatLinkOpening, writeChatLinkOpening,
+  CHAT_LINK_OPENING, readChatLinkOpening, writeChatLinkOpening,
 } = mod
 
 const ORIGIN = 'http://127.0.0.1:4123'
@@ -341,20 +341,20 @@ test('sidebar link context requires a visible Bot chat, browser bridge and open 
 })
 
 test('chat link opening preference persists device-locally and falls back to sidebar', () => {
-  assert.equal(STORAGE.chatLinkOpening, 'ds-bot:chat-link-opening')
+  assert.equal(CHAT_LINK_OPENING, 'ds-bot:chat-link-opening')
   const map = new Map()
   const storage = {
     getItem: key => (map.has(key) ? map.get(key) : null),
     setItem: (key, value) => { map.set(key, String(value)) },
   }
   assert.equal(readChatLinkOpening(storage), 'sidebar', 'missing value defaults to sidebar')
-  storage.setItem(STORAGE.chatLinkOpening, 'bogus')
+  storage.setItem(CHAT_LINK_OPENING, 'bogus')
   assert.equal(readChatLinkOpening(storage), 'sidebar', 'invalid value falls back to sidebar')
   assert.equal(writeChatLinkOpening('system', storage), 'system')
-  assert.equal(storage.getItem(STORAGE.chatLinkOpening), 'system')
+  assert.equal(storage.getItem(CHAT_LINK_OPENING), 'system')
   assert.equal(readChatLinkOpening(storage), 'system')
   assert.equal(writeChatLinkOpening('invalid', storage), 'sidebar')
-  assert.equal(storage.getItem(STORAGE.chatLinkOpening), 'sidebar')
+  assert.equal(storage.getItem(CHAT_LINK_OPENING), 'sidebar')
   const broken = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } }
   assert.equal(readChatLinkOpening(broken), 'sidebar')
   assert.equal(writeChatLinkOpening('system', broken), 'system', 'storage failures do not throw')
@@ -362,7 +362,7 @@ test('chat link opening preference persists device-locally and falls back to sid
 
 test('chat link clicks read the stored preference at click time when none is passed', async () => {
   const orig = globalThis.localStorage
-  const map = new Map([[STORAGE.chatLinkOpening, 'system']])
+  const map = new Map([[CHAT_LINK_OPENING, 'system']])
   globalThis.localStorage = {
     getItem: key => (map.has(key) ? map.get(key) : null),
     setItem: (key, value) => { map.set(key, String(value)) },
@@ -375,7 +375,7 @@ test('chat link clicks read the stored preference at click time when none is pas
     assert.equal(calls.opened.length, 0, 'stored system preference keeps the external path')
     assert.equal(calls.external.length, 0)
 
-    map.delete(STORAGE.chatLinkOpening)
+    map.delete(CHAT_LINK_OPENING)
     const sidebarEvent = makeEvent('https://example.com/page')
     assert.equal(interceptChatLinkClick(sidebarEvent, { botId: 'b1', actions, origin: ORIGIN }), true)
     await tick()

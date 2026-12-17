@@ -40,6 +40,7 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/capability-settings.js',
   'ds-bot/src/client/cell-empty.js',
   'ds-bot/src/client/cells.js',
+  'ds-bot/src/client/chat-link-pref.js',
   'ds-bot/src/client/changes-card.js',
   'ds-bot/src/client/characters.js',
   'ds-bot/src/client/cloud-account.js',
