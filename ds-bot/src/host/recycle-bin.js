@@ -191,6 +191,75 @@ function unescapeBacktick(inner, inDoubleQuote) {
   return out
 }
 
+function ansiSimple(char) {
+  switch (char) {
+    case 'a': return '\u0007'
+    case 'b': return '\b'
+    case 'e':
+    case 'E': return '\u001b'
+    case 'f': return '\f'
+    case 'n': return '\n'
+    case 'r': return '\r'
+    case 't': return '\t'
+    case 'v': return '\u000b'
+    case '\\': return '\\'
+    case "'": return "'"
+    case '"': return '"'
+    case '?': return '?'
+    default: return undefined
+  }
+}
+
+// $'...' becomes one single-quoted word. NUL and locale-dependent high bytes
+// (\NNN / \xHH above 127) are not a definite literal, so the token is opaque.
+function readAnsiEscape(text, index) {
+  const next = text[index + 1]
+  if (next === undefined) return { index, text: '', opaque: false, unclosed: true }
+  const simple = ansiSimple(next)
+  if (simple !== undefined) return { index: index + 1, text: simple, opaque: false, unclosed: false }
+  if (next >= '0' && next <= '7') {
+    let value = 0
+    let end = index + 1
+    let count = 0
+    while (count < 3 && end < text.length && text[end] >= '0' && text[end] <= '7') {
+      value = (value * 8) + (text.charCodeAt(end) - 48)
+      end += 1
+      count += 1
+    }
+    const byte = value & 0xff
+    if (byte === 0 || byte > 127) return { index: end - 1, text: '', opaque: true, unclosed: false }
+    return { index: end - 1, text: String.fromCharCode(byte), opaque: false, unclosed: false }
+  }
+  if (next === 'x' || next === 'u' || next === 'U') {
+    const max = next === 'x' ? 2 : next === 'u' ? 4 : 8
+    let end = index + 2
+    let hex = ''
+    while (hex.length < max && end < text.length && /[0-9a-fA-F]/.test(text[end])) {
+      hex += text[end]
+      end += 1
+    }
+    if (hex.length === 0) return { index: index + 1, text: `\\${next}`, opaque: false, unclosed: false }
+    const value = Number.parseInt(hex, 16)
+    if (next === 'x') {
+      if (value === 0 || value > 127) return { index: end - 1, text: '', opaque: true, unclosed: false }
+      return { index: end - 1, text: String.fromCharCode(value), opaque: false, unclosed: false }
+    }
+    if (value === 0 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) {
+      return { index: end - 1, text: '', opaque: true, unclosed: false }
+    }
+    return { index: end - 1, text: String.fromCodePoint(value), opaque: false, unclosed: false }
+  }
+  if (next === 'c' || next === 'C') {
+    const ctrl = text[index + 2]
+    if (ctrl === undefined) return { index: index + 1, text: `\\${next}`, opaque: false, unclosed: false }
+    if (ctrl === '?') return { index: index + 2, text: '\u007f', opaque: false, unclosed: false }
+    const code = ctrl.charCodeAt(0) & 0x1f
+    if (code === 0) return { index: index + 2, text: '', opaque: true, unclosed: false }
+    return { index: index + 2, text: String.fromCharCode(code), opaque: false, unclosed: false }
+  }
+  return { index: index + 1, text: `\\${next}`, opaque: false, unclosed: false }
+}
+
 // bash treats `\` as an escape. pwsh and cmd do not: `\` is a path separator.
 // pwsh escapes with a backtick outside single quotes, and `<# ... #>` ends at `#>`.
 function scanCommand(command, tool = 'bash') {
@@ -204,6 +273,7 @@ function scanCommand(command, tool = 'bash') {
   let tokenSingleQuoted = true
   let tokenCommands = []
   let tokenOpen = false
+  let tokenOpaque = false
   let escapedFrom = null
   let redirecting = false
   const resetToken = () => {
@@ -212,11 +282,12 @@ function scanCommand(command, tool = 'bash') {
     tokenSingleQuoted = true
     tokenCommands = []
     tokenOpen = false
+    tokenOpaque = false
   }
   const takeSubstitution = (start, inDoubleQuote) => {
     const end = substitutionEnd(command, start, { windows, powershell })
     tokenSingleQuoted = false
-    if (end === -1) {
+    if (end === -1 || end <= start) {
       tokenOpen = true
       token += command.slice(start)
       return command.length - 1
@@ -228,22 +299,41 @@ function scanCommand(command, tool = 'bash') {
     tokenCommands.push(inner)
     return end
   }
-  const pushToken = () => {
-    if (token === '' && !tokenQuoted) return
-    if (redirecting) {
-      current.redirections.push(token)
-      redirecting = false
-      resetToken()
-      return
+  // $((...)) is arithmetic. Nested $(...) still counts; the arithmetic itself does not,
+  // or a read-only `for` loop that prints $(( $a + 1 )) is refused.
+  const takeGrouped = (start, collectFrom) => {
+    const end = collectFrom === 'param'
+      ? paramEnd(command, start, { windows, powershell })
+      : substitutionEnd(command, start, { windows, powershell })
+    tokenSingleQuoted = false
+    if (end === -1 || end <= start) {
+      tokenOpen = true
+      token += command.slice(start)
+      return command.length - 1
     }
-    const substitution = tokenOpen || tokenCommands.length > 0 || (!tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token))
-    current.tokens.push({
+    token += command.slice(start, end + 1)
+    const nested = collectCommandBodies(command.slice(start + 2, end), tool)
+    tokenCommands.push(...nested.commands)
+    if (nested.open) tokenOpen = true
+    if (nested.opaque) tokenOpaque = true
+    return end
+  }
+  const pushToken = () => {
+    if (token === '' && !tokenQuoted && !tokenOpen && !tokenOpaque) return
+    const built = {
       text: token,
-      substitution,
+      substitution: tokenOpen || tokenOpaque || tokenCommands.length > 0 || (!tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token)),
       commands: tokenCommands,
       open: tokenOpen,
-    })
+      opaque: tokenOpaque,
+    }
     resetToken()
+    if (redirecting) {
+      current.redirections.push(built)
+      redirecting = false
+      return
+    }
+    current.tokens.push(built)
   }
   const pushSegment = () => {
     pushToken()
@@ -268,14 +358,13 @@ function scanCommand(command, tool = 'bash') {
     }
     if (quote !== null) {
       if (quote === "$'") {
-        if (char === '\\') {
-          token += char
-          i += 1
-          if (i < command.length) token += command[i]
-          continue
-        }
         if (char === "'") { quote = null; tokenQuoted = true; continue }
-        token += char
+        if (char !== '\\') { token += char; continue }
+        const decoded = readAnsiEscape(command, i)
+        if (decoded.unclosed) { tokenOpen = true; break }
+        i = decoded.index
+        if (decoded.opaque) tokenOpaque = true
+        else token += decoded.text
         continue
       }
       if (char === quote) { quote = null; tokenQuoted = true; continue }
@@ -303,6 +392,15 @@ function scanCommand(command, tool = 'bash') {
       }
       // $(...) and `...` keep their own quotes. An inner " must not close the
       // outer string, or the substitution is split and a delete inside it is missed.
+      // ${...} is the same: a quote or ) inside the expansion belongs to it.
+      if (!windows && quote === '"' && char === '$' && command[i + 1] === '{') {
+        i = takeGrouped(i, 'param')
+        continue
+      }
+      if (!windows && quote === '"' && char === '$' && command[i + 1] === '(' && command[i + 2] === '(') {
+        i = takeGrouped(i, 'arith')
+        continue
+      }
       if (quote === '"' && ((char === '$' && command[i + 1] === '(') || (!windows && char === '`'))) {
         i = takeSubstitution(i, true)
         continue
@@ -324,9 +422,16 @@ function scanCommand(command, tool = 'bash') {
       continue
     }
     if (!windows && char === '$' && command[i + 1] === "'") {
-      token += '$'
       quote = "$'"
       tokenQuoted = true
+      i += 1
+      continue
+    }
+    // $"..." is a localized string. It quotes like "...", without a leading '$'.
+    if (!windows && char === '$' && command[i + 1] === '"') {
+      quote = '"'
+      tokenQuoted = true
+      tokenSingleQuoted = false
       i += 1
       continue
     }
@@ -352,6 +457,14 @@ function scanCommand(command, tool = 'bash') {
       i = takeSubstitution(i, false)
       continue
     }
+    if ((!windows || powershell) && char === '$' && command[i + 1] === '(') {
+      i = !windows && command[i + 2] === '(' ? takeGrouped(i, 'arith') : takeSubstitution(i, false)
+      continue
+    }
+    if (!windows && char === '$' && command[i + 1] === '{') {
+      i = takeGrouped(i, 'param')
+      continue
+    }
     if (/[\s]/.test(char)) { pushToken(); continue }
     if (char === '>' || char === '<') {
       if (!tokenQuoted && /^\d+$/.test(token)) resetToken()
@@ -365,8 +478,23 @@ function scanCommand(command, tool = 'bash') {
     tokenSingleQuoted = false
     token += char
   }
+  if (quote === "$'") tokenOpen = true
   pushSegment()
   return segments
+}
+
+function collectCommandBodies(text, tool) {
+  const commands = []
+  let open = false
+  let opaque = false
+  for (const segment of scanCommand(text, tool)) {
+    for (const item of [...(segment.tokens ?? []), ...(segment.redirections ?? [])]) {
+      if (item.open === true) open = true
+      if (item.opaque === true) opaque = true
+      for (const command of item.commands ?? []) commands.push(command)
+    }
+  }
+  return { commands, open, opaque }
 }
 
 function peel(tokens) {
@@ -444,27 +572,46 @@ function peel(tokens) {
   return { name: undefined, rest: [], token: undefined }
 }
 
-function nestedScript(name, rest) {
-  const texts = rest.map(token => token.text)
+function nestedScriptToken(name, rest) {
   if (name === 'cmd') {
-    const at = texts.findIndex(token => /^\/[cC]$/.test(token))
-    return at === -1 ? undefined : texts.slice(at + 1).join(' ')
+    const at = rest.findIndex(token => /^\/[cC]$/.test(token.text))
+    if (at === -1) return undefined
+    const parts = rest.slice(at + 1)
+    if (parts.length === 0) return undefined
+    return {
+      text: parts.map(token => token.text).join(' '),
+      open: parts.some(token => token.open === true),
+      opaque: parts.some(token => token.opaque === true),
+    }
   }
   if (name === 'pwsh' || name === 'powershell') {
-    for (let i = 0; i < texts.length; i += 1) {
-      const token = texts[i]
-      if (/^(-c|-Command)$/i.test(token)) return texts[i + 1]
-      const named = /^(-c|-Command):(.*)$/i.exec(token)
-      if (named) return named[2]
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i]
+      if (/^(-c|-Command)$/i.test(token.text)) return rest[i + 1]
+      const named = /^(-c|-Command):(.*)$/i.exec(token.text)
+      if (named) return { ...token, text: named[2] }
     }
     return undefined
   }
-  for (let i = 0; i < texts.length; i += 1) {
-    const token = texts[i]
-    if (token === '-c' || token === '--command') return texts[i + 1]
-    if (token.startsWith('-') && !token.startsWith('--') && token.includes('c')) return texts[i + 1]
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i]
+    if (token.text === '-c' || token.text === '--command') return rest[i + 1]
+    if (token.text.startsWith('-') && !token.text.startsWith('--') && token.text.includes('c')) return rest[i + 1]
   }
   return undefined
+}
+
+// A nested script whose command word is only a command substitution is the
+// substitution's output. That text is not the literal that was classified.
+function literalCommandWords(script, tool) {
+  for (const segment of scanCommand(script, tool)) {
+    const tokens = segment.tokens ?? []
+    if (tokens.length === 0 || isSyntaxMarker(tokens)) continue
+    const command = peel(tokens).token
+    if (command === undefined) continue
+    if (command.open === true || command.opaque === true || (command.commands?.length ?? 0) > 0) return false
+  }
+  return true
 }
 
 function shellStyle(tool, verb, rest) {
@@ -472,6 +619,52 @@ function shellStyle(tool, verb, rest) {
   if (rest.some(token => /^-(force|fo|recurse|rec|literalpath|lp|erroraction|ea)$/i.test(token.text))) return 'ps'
   if (tool === 'cmd' || CMD_VERBS.has(verb)) return 'cmd'
   return 'unix'
+}
+
+// ${...} keeps its own quotes, escapes, and nested substitutions. A ) or " inside
+// it must not close the surrounding $(...) or double quote. An unclosed ${ fails closed.
+function paramEnd(text, start, ctx) {
+  if (text[start] !== '$' || text[start + 1] !== '{') return -1
+  let quote = null
+  for (let i = start + 2; i < text.length; i += 1) {
+    const char = text[i]
+    if (quote === "'") {
+      if (char === "'") quote = null
+      continue
+    }
+    if (char === '\\') { i += 1; continue }
+    if (quote === '"') {
+      if (char === '"') { quote = null; continue }
+      if (char === '$' && text[i + 1] === '{') {
+        const end = paramEnd(text, i, ctx)
+        if (end === -1 || end <= i) return -1
+        i = end
+        continue
+      }
+      if ((char === '$' && text[i + 1] === '(') || char === '`') {
+        const end = substitutionEnd(text, i, ctx)
+        if (end === -1 || end <= i) return -1
+        i = end
+        continue
+      }
+      continue
+    }
+    if (char === '"' || char === "'") { quote = char; continue }
+    if (char === '$' && text[i + 1] === '{') {
+      const end = paramEnd(text, i, ctx)
+      if (end === -1 || end <= i) return -1
+      i = end
+      continue
+    }
+    if ((char === '$' && text[i + 1] === '(') || char === '`') {
+      const end = substitutionEnd(text, i, ctx)
+      if (end === -1 || end <= i) return -1
+      i = end
+      continue
+    }
+    if (char === '}') return i
+  }
+  return -1
 }
 
 // A `)` inside quotes, a comment, a case pattern, or behind an escape does not
@@ -560,6 +753,12 @@ function substitutionEnd(text, start, { windows, powershell }) {
         continue
       }
       // An inner substitution keeps its own quotes. Its " must not close this one.
+      if (!windows && char === '$' && text[i + 1] === '{') {
+        const end = paramEnd(text, i, { windows, powershell })
+        if (end === -1 || end <= i) return -1
+        i = end
+        continue
+      }
       if ((char === '$' && text[i + 1] === '(') || (!windows && char === '`')) {
         const end = substitutionEnd(text, i, { windows, powershell })
         if (end === -1) return -1
@@ -587,6 +786,13 @@ function substitutionEnd(text, start, { windows, powershell }) {
       quote = "$'"
       wordComplex = true
       i += 1
+      continue
+    }
+    if (!windows && char === '$' && text[i + 1] === '{') {
+      const end = paramEnd(text, i, { windows, powershell })
+      if (end === -1 || end <= i) return -1
+      i = end
+      wordComplex = true
       continue
     }
     if ((char === '$' && text[i + 1] === '(') || (!windows && char === '`')) {
@@ -670,8 +876,13 @@ function substitutionEnd(text, start, { windows, powershell }) {
 
 // Substitutions are recorded while scanCommand still has quote state.
 // Re-scanning the dequoted token text would pair quotes that were never together.
+function segmentParts(segment) {
+  return [...(segment?.tokens ?? []), ...(segment?.redirections ?? [])]
+}
+
 function refuseSubstitutions(tokens, tool, depth) {
-  for (const token of tokens) {
+  for (const token of tokens ?? []) {
+    if (token.opaque === true) return refuse('a quoted string could not be read literally, so it was not run')
     if (token.substitution !== true) continue
     if (token.open === true) return refuse('a command substitution was not closed, so it was not run')
     for (const sub of token.commands ?? []) {
@@ -682,35 +893,35 @@ function refuseSubstitutions(tokens, tool, depth) {
   return undefined
 }
 
-function passthroughOrSubstitution(tokens, tool, depth) {
-  return refuseSubstitutions(tokens, tool, depth) ?? passthrough()
+function passthroughOrSubstitution(segment, tool, depth) {
+  return refuseSubstitutions(segmentParts(segment), tool, depth) ?? passthrough()
 }
 
 function classifySegment(segment, tool, depth) {
   const tokens = segment.tokens ?? []
-  if (tokens.length === 0) return passthrough()
+  if (tokens.length === 0) return passthroughOrSubstitution(segment, tool, depth)
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
   const peeled = peel(tokens)
   if (peeled.wrap === 'split') {
     const inner = classifyCommand(peeled.splitText ?? '', { tool }, depth + 1)
     if (inner.action !== 'passthrough') return refuse('env -S around a delete was not run')
-    return passthroughOrSubstitution(tokens, tool, depth)
+    return passthroughOrSubstitution(segment, tool, depth)
   }
   if (peeled.wrap === 'chdir') {
     const inner = classifySegment({ tokens: peeled.rest, redirections: segment.redirections }, tool, depth + 1)
     if (inner.action !== 'passthrough') return refuse('env -C around a delete was not run')
-    return passthroughOrSubstitution(tokens, tool, depth)
+    return passthroughOrSubstitution(segment, tool, depth)
   }
   if ((segment.redirections ?? []).length > 0 && DELETE_VERBS.has(peeled.name)) {
     return refuse('a delete that also redirects was not run')
   }
   const { name, rest } = peeled
-  if (name === undefined) return passthroughOrSubstitution(tokens, tool, depth)
+  if (name === undefined) return passthroughOrSubstitution(segment, tool, depth)
   if (name === 'timeout' || name === 'xargs') {
     if (rest.some(token => DELETE_VERBS.has(commandName(token.text)) || commandName(token.text) === 'shred')) {
       return refuse('this delete was not a single explicit command, so it was not run')
     }
-    return passthroughOrSubstitution(tokens, tool, depth)
+    return passthroughOrSubstitution(segment, tool, depth)
   }
   if (name === 'find') {
     const texts = rest.map(token => token.text)
@@ -721,7 +932,7 @@ function classifySegment(segment, tool, depth) {
         if (DELETE_VERBS.has(next) || next === 'shred' || next === 'git') return refuse('find -exec of a delete was not run')
       }
     }
-    return passthroughOrSubstitution(tokens, tool, depth)
+    return passthroughOrSubstitution(segment, tool, depth)
   }
   if (name === 'git') {
     let j = 0
@@ -731,26 +942,33 @@ function classifySegment(segment, tool, depth) {
     }
     if (texts[j] === 'clean') return refuse('git clean was not run')
     if (texts[j] === 'rm' && !texts.slice(j + 1).includes('--cached')) return refuse('git rm was not run; git rm --cached leaves the file in place')
-    return passthroughOrSubstitution(tokens, tool, depth)
+    return passthroughOrSubstitution(segment, tool, depth)
   }
   if (name === 'shred' || name === 'srm' || name === 'wipe') return refuse('a secure delete was not run')
   if (INTERPRETERS.has(name)) {
     const blob = [name, ...rest.map(token => token.text)].join('\n')
     if (DELETE_SNIPPET.test(blob)) return refuse('an interpreter command that deletes files was not run')
-    return passthroughOrSubstitution(tokens, tool, depth)
+    if (rest.some(token => token.opaque === true)) return refuse('a quoted string could not be read literally, so it was not run')
+    if (rest.some(token => token.open === true)) return refuse('a command substitution was not closed, so it was not run')
+    return passthroughOrSubstitution(segment, tool, depth)
   }
   if (NESTED_SHELLS.has(name)) {
-    const script = nestedScript(name, rest)
-    if (script === undefined) return passthroughOrSubstitution(tokens, tool, depth)
+    const scriptToken = nestedScriptToken(name, rest)
+    if (scriptToken?.text === undefined) return passthroughOrSubstitution(segment, tool, depth)
+    if (scriptToken.opaque === true) return refuse('a quoted string could not be read literally, so it was not run')
+    if (scriptToken.open === true) return refuse('a command substitution was not closed, so it was not run')
     const nestedTool = name === 'pwsh' || name === 'powershell' ? 'pwsh' : name === 'cmd' ? 'cmd' : 'bash'
-    const inner = classifyCommand(script, { tool: nestedTool }, depth + 1)
+    const inner = classifyCommand(scriptToken.text, { tool: nestedTool }, depth + 1)
     if (inner.action !== 'passthrough') return inner
-    return passthroughOrSubstitution(tokens, tool, depth)
+    if (nestedTool !== 'cmd' && !literalCommandWords(scriptToken.text, nestedTool)) {
+      return refuse('a nested shell script is not literal, so it was not run')
+    }
+    return passthroughOrSubstitution(segment, tool, depth)
   }
   if (tokens.some(token => token.substitution) && DELETE_VERBS.has(name)) {
     return refuse('a delete command uses substitution, so its paths are not literal')
   }
-  const hidden = refuseSubstitutions(tokens, tool, depth)
+  const hidden = refuseSubstitutions(segmentParts(segment), tool, depth)
   if (hidden !== undefined) return hidden
   if (!DELETE_VERBS.has(name)) return passthrough()
   const style = shellStyle(tool, name, rest)
@@ -808,7 +1026,7 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   let other = false
   for (const segment of segments) {
     const tokens = segment.tokens ?? []
-    if (isSyntaxMarker(tokens)) continue
+    if (isSyntaxMarker(tokens) && (segment.redirections ?? []).length === 0) continue
     const decision = classifySegment(segment, tool, depth)
     if (decision.action === 'refuse') return decision
     if (decision.action === 'trash') ops.push(...decision.ops)
