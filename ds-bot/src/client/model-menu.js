@@ -767,12 +767,12 @@ function setupChoices(actions) {
 
 // The shell's own DeepSeek sign-in dialog, borrowed from its account plugin: the
 // plugin's model sign-in entry renders here with the plugin's own operations.
-export function DeepSeekSignIn({ useUi, actions }) {
+export function DeepSeekSignIn({ useUi, actions, ...standardProps }) {
   const open = useUi(state => state.signIn)
   const [shown, leaving] = useLinger(open, 160)
   const entry = shown ? actions.signInEntry?.() : null
   if (!entry) return null
-  return h(SignInHost, { key: shown, entry, actions, leaving })
+  return h(SignInHost, { key: shown, entry, actions, leaving, standardProps })
 }
 
 function makeSourceHook(source) {
@@ -781,11 +781,21 @@ function makeSourceHook(source) {
   }
 }
 
-function SignInHost({ entry, actions, leaving = false }) {
+const useFallbackSignInTheme = (sel) => {
+  const id = typeof document !== 'undefined' && document.body?.hasAttribute?.('data-ds-dark-theme') ? 'dark' : 'light'
+  const snap = { active: { id, colorScheme: id }, preference: id }
+  return typeof sel === 'function' ? sel(snap) : snap
+}
+
+function SignInHost({ entry, actions, leaving = false, standardProps = {} }) {
   const [ops] = useState(() => entry.inject?.() ?? {})
   const close = () => actions.closeSignIn()
-  const [hooks] = useState(() => ({ useAccount: makeSourceHook(ops.hooks.account), useTheme: makeSourceHook(ops.hooks.theme) }))
+  const [hooks] = useState(() => ({
+    ...(ops.hooks?.account ? { useAccount: makeSourceHook(ops.hooks.account) } : {}),
+    useTheme: ops.hooks?.theme ? makeSourceHook(ops.hooks.theme) : (standardProps.useTheme ?? useFallbackSignInTheme),
+  }))
   return h(entry.component, {
+    ...standardProps,
     ...ops,
     ...hooks,
     leaving,

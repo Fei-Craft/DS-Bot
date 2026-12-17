@@ -13,7 +13,7 @@ import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
-import { AnsweredReply, ClosedView, WidgetCell } from './widget-cell.js'
+import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
 import { ConnectorToolCell, MailToolCell } from './connectors.js'
 import { HandoffCall } from './handoff-card.js'
@@ -1329,7 +1329,6 @@ const MemoRelayEvent = memo(RelayEvent, undefined, 'RelayEvent')
 // references across appends/prepends and allow `React.memo` to bail out on unchanged rows.
 const fallbackBotCache = new WeakMap()
 const wholeLoaderCache = new WeakMap()
-const viewArgsCache = new WeakMap()
 
 function stableFallbackBot(row, id, name, color) {
   let cached = fallbackBotCache.get(row)
@@ -1357,19 +1356,6 @@ function stableWhole(row, actions) {
       },
     }
     wholeLoaderCache.set(row, cached)
-  }
-  return cached.value
-}
-
-function stableViewArgs(row) {
-  let cached = viewArgsCache.get(row)
-  if (!cached || cached.title !== row.title || cached.view !== row.view) {
-    cached = {
-      title: row.title,
-      view: row.view,
-      value: { text: name => (name === 'title' ? row.title : undefined), value: name => (name === 'view' ? row.view : undefined) },
-    }
-    viewArgsCache.set(row, cached)
   }
   return cached.value
 }
@@ -1413,9 +1399,9 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     // A question or view card closed without an answer on it.
     case 'closed': return cardBoundary('closed', row.view === undefined
       ? h('div', { key, className: 'bt-q-inline' }, h(SettledQuestion, { question: row.question, closed: row.closed }))
-      : h(ClosedView, { key, title: row.title, view: row.view, closed: row.closed }))
+      : h(ClosedView, { key, title: row.title, view: row.view, closed: row.closed, sessionId: row.sessionId ?? sessionId }))
     // A display-only view replays from the blueprint the host kept on the call.
-    case 'view': return cardBoundary('view', h(WidgetCell, { key, sessionId, callId: row.callId, args: stableViewArgs(row), done: true, isError: false, roster, actions }))
+    case 'view': return cardBoundary('view', h(TranscriptView, { key, title: row.title, view: row.view, sessionId: row.sessionId ?? sessionId }))
     case 'bot': {
       const partSessionId = row.sessionId ?? sessionId
       const reactionId = hasUi
@@ -2114,6 +2100,7 @@ function groupFailureHint(code) {
     case 'ACCOUNT_QUOTA':
     case 'LOCAL_AGENT_QUOTA': return t('Top up the account or switch its model.')
     case 'CONTEXT_WINDOW_EXCEEDED': return t('Switch to a larger-context model or start a new part.')
+    case 'IMAGE_REQUEST_TOO_LARGE':
     case 'REQUEST_TOO_LARGE': return t('Send less content or switch its model.')
     case 'TOOL_HISTORY_INVALID':
     case 'INVALID_REPLAY_STATE': return t('Start a new part for this Bot to continue.')
@@ -2417,7 +2404,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
 
 // The calls ToolCell draws. A PTC program (`run_code`) dispatches the real tools as
 // its sub-calls, so a call draws by its own name wherever it sits in the tree.
-const isComputerCall = name => name === 'cua' || name?.startsWith('cua_driver_native__') === true
+const isComputerCall = name => name === 'cua' || name === 'cua_run_code' || name?.startsWith('cua_driver_native__') === true
 const DRAWN = new Set(['message_bot', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'group_relay', 'create_group', 'update_group', 'delete_group', 'post_to_group', 'ask_user', 'request_secret', 'request_connector', 'mail_send', 'ask_user_question', 'show_view', 'browser_handoff', 'computer_handoff', 'read_group_chat', 'bot_remember', 'bot_forget', 'remember', 'forget', 'open_canvas', 'open_reader', 'wait_for_script'])
 // Calls whose card a dock above the composer carries when the call is not drawn.
 const CARDS = new Set(['ask_user', 'request_secret', 'request_connector', 'mail_send', 'show_view', 'browser_handoff', 'computer_handoff'])

@@ -116,7 +116,7 @@ export const PREFIX_CHANNEL_ROUTES = Object.freeze([
     names: Object.freeze([
       'list', 'catalog-refresh', 'install', 'toggle', 'remove', 'update',
       'slot-set', 'bot-toggle', 'consent', 'custom-save', 'custom-remove',
-      'source-save', 'source-remove', 'retry', 'versions', 'detail',
+      'source-save', 'source-remove', 'retry', 'versions', 'detail', 'surface',
     ]),
   }),
   Object.freeze({
@@ -1306,6 +1306,7 @@ export function install(rt) {
         // The repair card's Retry, once the user fixed what failed the Bot's turn.
         case 'resume': {
           await rt.load()
+          if (rt.readOnly?.() !== undefined) return fail(rt.readOnly(), 'bot/read-only')
           const bot = rt.botOf(String(body.botId ?? ''))
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
           await rt.resumeBot(bot, {
@@ -1797,12 +1798,14 @@ export function install(rt) {
               data: await stagedUploads.loadStagedImage(entry),
               ...(entry.name ? { name: entry.name } : {}),
             })))
+            const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
             delivered = await rt.sendUser({
               sessionId: body.sessionId,
               requestId,
               callerSupplied: callerRequestId !== undefined,
               ownerComposer: meta?.ownerComposer === true,
               mode,
+              ...(rawTimeZone !== '' ? { timeZone: rawTimeZone } : {}),
               content: [
                 ...(text === '' ? [] : [{ type: 'text', text }]),
                 ...imageBlocks,
@@ -2031,10 +2034,61 @@ export function install(rt) {
           }
           const audioBase64 = typeof body?.audioBase64 === 'string' ? body.audioBase64 : ''
           if (!audioBase64) return fail('Audio data is required', 'bot/invalid')
+          const rawProviderId = typeof body?.providerId === 'string' ? body.providerId.trim() : ''
+          const normalizedProviderId = rawProviderId !== '' ? rawProviderId : undefined
+          const rawLanguage = typeof body?.language === 'string' ? body.language.trim() : ''
+          const normalizedLanguage = rawLanguage !== '' ? rawLanguage : undefined
           const req = {
             audioBase64,
-            ...(body?.providerId === undefined ? {} : { providerId: String(body.providerId) }),
-            ...(body?.language === undefined ? {} : { language: String(body.language) }),
+            ...(normalizedProviderId === undefined ? {} : { providerId: normalizedProviderId }),
+            ...(normalizedLanguage === undefined ? {} : { language: normalizedLanguage }),
+          }
+          if (rt.isDeepseekAsrDisabled?.() === true) {
+            let effectiveProvider = req.providerId
+            if (effectiveProvider === undefined) {
+              const rawCatalog = typeof speech.catalog === 'function'
+                ? await Promise.resolve().then(() => speech.catalog()).catch(() => null)
+                : null
+              const catalog = rawCatalog && typeof rawCatalog === 'object'
+                ? (typeof rawCatalog.ok === 'boolean'
+                    ? (rawCatalog.ok === true && rawCatalog.value && typeof rawCatalog.value === 'object'
+                        ? rawCatalog.value
+                        : null)
+                    : rawCatalog)
+                : null
+              const providers = Array.isArray(catalog?.providers) ? catalog.providers : []
+              const usablePhases = new Set(['ready', 'standby', 'waking'])
+              const isUsableNonDeepseek = (item) => (
+                typeof item?.id === 'string'
+                && item.id.trim() !== ''
+                && item.id.trim() !== 'deepseek-asr'
+                && (item.preparation === undefined || usablePhases.has(item.preparation?.phase))
+              )
+              const selectedId = typeof catalog?.selection?.providerId === 'string' ? catalog.selection.providerId.trim() : ''
+              const isAuto = catalog?.selection?.mode === 'auto'
+              if (selectedId !== '') {
+                const matched = providers.find(item => typeof item?.id === 'string' && item.id.trim() === selectedId)
+                if (selectedId === 'deepseek-asr') {
+                  if (isAuto) {
+                    effectiveProvider = providers.find(isUsableNonDeepseek)?.id.trim()
+                  } else {
+                    effectiveProvider = 'deepseek-asr'
+                  }
+                } else if (providers.length === 0) {
+                  effectiveProvider = selectedId
+                } else if (matched !== undefined && isUsableNonDeepseek(matched)) {
+                  effectiveProvider = matched.id.trim()
+                } else if (isAuto) {
+                  effectiveProvider = providers.find(isUsableNonDeepseek)?.id.trim()
+                }
+              } else {
+                effectiveProvider = providers.find(isUsableNonDeepseek)?.id.trim()
+              }
+            }
+            if (!effectiveProvider || effectiveProvider === 'deepseek-asr') {
+              return fail('DeepSeek speech recognition is off. Turn it on in DS Bot settings before using this recognizer.', 'bot/refused')
+            }
+            req.providerId = effectiveProvider
           }
           return ok(await speech.transcribe(req, signal ?? new AbortController().signal))
         }
@@ -2165,7 +2219,7 @@ export function install(rt) {
             return ok(await rt.sessionEndpoint(name, body, signal))
           }
           if (endpoint.startsWith('job-')) return ok(await rt.jobEndpoint(endpoint.slice('job-'.length), body, signal))
-          if (endpoint.startsWith('workspace-')) return ok(await rt.workspaceEndpoint(endpoint.slice('workspace-'.length), body, signal))
+          if (endpoint.startsWith('workspace-')) return ok(await rt.workspaceEndpoint(endpoint.slice('workspace-'.length), body, signal, { ...meta, remote }))
           if (endpoint.startsWith('terminal-')) return ok(await rt.terminalEndpoint(endpoint.slice('terminal-'.length), body, signal))
           if (endpoint.startsWith('engine-feedback-')) return ok(await rt.feedbackEndpoint(endpoint.slice('engine-feedback-'.length), body, signal))
           if (endpoint.startsWith('engine-')) return ok(await rt.engineEndpoint(endpoint.slice('engine-'.length), body, signal, meta))
@@ -2177,6 +2231,7 @@ export function install(rt) {
             return ok(await rt.computerEndpoint(endpoint.slice('computer-'.length), body, signal))
           }
           if (endpoint.startsWith('plugins-')) {
+            if (remote && endpoint === 'plugins-surface') return fail('Plugin surface is controlled by the local window', 'bot/refused')
             return ok(await rt.pluginEndpoint(endpoint.slice('plugins-'.length), body, signal))
           }
           return fail(`Unknown endpoint ${endpoint}`, 'bot/not-found')
@@ -2212,6 +2267,7 @@ export function install(rt) {
   }
   rt.takeOwnerComposerPrompt = forgetOwnerPrompt
   ctx.on('agent/inbox/discarded', ({ agent, message }) => {
+    if (rt.isMovingInboxMessage?.(message?.id)) return
     forgetOwnerPrompt(agent.id, message.source.rpcId)
   })
   ctx.on('agent/disposed', ({ agent }) => ownerPrompts.delete(agent.id))
@@ -2918,7 +2974,22 @@ export function install(rt) {
     } catch {}
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
+  // DSH 0.3.0 rejects non-IANA or unrecognised timeZone values on `session/prompt`;
+  // only forward `'UTC'` or a valid IANA Area/Location string.
+  const validPromptTimeZone = (raw) => {
+    if (typeof raw !== 'string') return undefined
+    const zone = raw.trim()
+    if (zone === '') return undefined
+    if (zone !== 'UTC' && !/^[A-Za-z_]+\/[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)?$/.test(zone)) return undefined
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: zone })
+      return zone
+    } catch {
+      return undefined
+    }
+  }
+
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
@@ -3020,11 +3091,14 @@ export function install(rt) {
         try {
           if (beforeGroupPrompt?.(sessionId) === false) return false
           await reconcileCommittedRoomRetry(sessionId)
+          await rt.drainPendingNotes?.(sessionId)
           beforePrompt?.()
+          const timeZone = validPromptTimeZone(providedTimeZone)
           await ctx.sessionController.prompt({
             requestId,
             sessionId,
             mode: modeToUse,
+            ...(timeZone !== undefined ? { timeZone } : {}),
             content: blocks,
           }, AbortSignal.timeout(30_000))
           return true
@@ -3076,6 +3150,7 @@ export function install(rt) {
       } else {
         await rt.ensureCapabilities(sessionId)
         const agent = await rt.resolveAgent(sessionId)
+        await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }))
         await ctx.sessions.flush(agent.session)
       }
@@ -3130,6 +3205,7 @@ export function install(rt) {
           source,
         })
       } else {
+        await rt.drainPendingNotes?.(sessionId, { agent })
         agent.followup(createUserMessage({ content, source }))
         await ctx.sessions.flush(agent.session)
       }
@@ -3307,10 +3383,11 @@ export function install(rt) {
       fetch: async (request) => {
         let body
         try { body = await request.json() } catch { body = {} }
+        const requestHost = request.headers?.get?.('host') ?? undefined
         let requestOrigin
         try { requestOrigin = new URL(request.url).origin } catch { requestOrigin = undefined }
         const endpoint = String(body?.endpoint ?? '')
-        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin })
+        const result = await handle(endpoint, body?.payload, request.signal, { requestOrigin, requestHost })
         const headers = { 'content-type': 'application/json' }
         if (endpoint === 'session-trace' || endpoint === 'session-subagents') headers['cache-control'] = 'no-store'
         return new Response(JSON.stringify(result), { status: 200, headers })

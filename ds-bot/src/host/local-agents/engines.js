@@ -154,7 +154,10 @@ const CLIS = {
   // GROK_HOME isolates an account's whole Grok home (auth.json, sessions, leader
   // state); GROK_AUTH_PATH is a single-file escape hatch, so profiles must not
   // override it (BLOCKED_PROFILE_ENV) and isolated probes ignore it.
-  'grok-cli': { name: 'Grok CLI', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', profileEnv: 'GROK_HOME', defaultConfigDir: ['.grok'], quota: { probe: probeGrokQuota }, signedIn: { grokAuth: true } },
+  // Grok delegates sessions to a shared external leader daemon (~/.grok/leader.sock
+  // or a per-profile leader.sock) that is not isolated per Bot session, so shell
+  // secret env injection is disabled.
+  'grok-cli': { name: 'Grok CLI', kind: 'acp', command: 'grok', args: ['agent', 'stdio'], version: ['--version'], signIn: 'grok', profileEnv: 'GROK_HOME', defaultConfigDir: ['.grok'], supportsSecretEnv: false, quota: { probe: probeGrokQuota }, signedIn: { grokAuth: true } },
   // One route over two installs: Kimi Code 2.x reads KIMI_CODE_HOME then ~/.kimi-code, and
   // Kimi CLI 1.x keeps its login in KIMI_SHARE_DIR (~/.kimi). See probeKimiAuth.
   'kimi-cli': {
@@ -179,7 +182,9 @@ const CLIS = {
   'minimax-code': { name: 'MiniMax Code', kind: 'acp', command: 'mcode', args: ['acp'], version: ['--version'], signIn: 'mcode' },
   'glm-cli': { name: 'GLM Agent', kind: 'acp', command: 'glm-acp-agent', args: [], version: ['--version'], signIn: 'glm-acp-agent --setup' },
   'kiro-cli': { name: 'Kiro CLI', kind: 'acp', command: 'kiro-cli', args: ['acp'], version: ['--version'], signIn: 'kiro-cli login' },
-  'factory-droid': { name: 'Factory Droid', kind: 'acp', command: 'droid', args: ['exec', '--output-format', 'acp-daemon'], version: ['--version'], signIn: 'droid' },
+  // Factory Droid runs via `acp-daemon`, which delegates execution to an external
+  // daemon not isolated per Bot session; fail closed on shell secret env injection.
+  'factory-droid': { name: 'Factory Droid', kind: 'acp', command: 'droid', args: ['exec', '--output-format', 'acp-daemon'], version: ['--version'], signIn: 'droid', supportsSecretEnv: false },
   'auggie': { name: 'Auggie CLI', kind: 'acp', command: 'auggie', args: ['--acp'], version: ['--version'], signIn: 'auggie login' },
   'mistral-vibe': { name: 'Mistral Vibe', kind: 'acp', command: 'vibe-acp', args: [], version: ['--version'], signIn: 'vibe' },
   'junie': { name: 'Junie', kind: 'acp', command: 'junie', args: ['--acp=true'], version: ['--version'], signIn: 'junie' },
@@ -188,6 +193,16 @@ const CLIS = {
 
 // route -> engine, e.g. 'local-codex-cli'. `id` is the CLI's name without the prefix.
 export const ENGINES = Object.fromEntries(Object.entries(CLIS).map(([id, spec]) => [`${ROUTE_PREFIX}${id}`, { ...spec, id }]))
+
+// Whether an engine can isolate per-session DS Bot Secrets ($DSH_SECRET_*) in a
+// dedicated child process environment without leaking them to sibling sessions.
+// An engine spec may opt out with `supportsSecretEnv: false` when its shell runs
+// inside an externally shared daemon process.
+export function supportsSecretEnv(spec) {
+  if (spec === undefined || spec === null) return false
+  if (spec.supportsSecretEnv === false) return false
+  return spec.kind === 'codex' || spec.kind === 'claude' || spec.kind === 'acp'
+}
 
 const executableCommand = path => typeof path === 'string' ? win32.basename(path).replace(/\.(cmd|exe|bat|com)$/i, '') : undefined
 
@@ -735,7 +750,16 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
   if (ENGINES[route] !== undefined) return ENGINES[route]
   if (route.startsWith(CUSTOM_PREFIX)) {
     const entry = custom.find(agent => agent.id === route.slice(CUSTOM_PREFIX.length))
-    if (entry !== undefined) return { name: entry.name, kind: 'acp', command: entry.command, args: entry.args ?? [], custom: true }
+    if (entry !== undefined) {
+      return {
+        name: entry.name,
+        kind: 'acp',
+        command: entry.command,
+        args: entry.args ?? [],
+        custom: true,
+        ...(entry.supportsSecretEnv === false ? { supportsSecretEnv: false } : {}),
+      }
+    }
   }
   const split = splitProfileRoute(route)
   if (split !== null) {
@@ -807,11 +831,12 @@ export const isLocalAgentRoute = route => typeof route === 'string' && (ENGINES[
 
 // A custom agent the user typed: a bare command name, an absolute path or
 // ~/path; args without NUL or newlines (they would smuggle extra arguments).
-export function validateCustom({ name, command, args }) {
+export function validateCustom({ name, command, args, supportsSecretEnv: secretEnvFlag }) {
   const clean = {
     name: String(name ?? '').trim().slice(0, 40),
     command: String(command ?? '').trim(),
     args: (Array.isArray(args) ? args : String(args ?? '').split(' ')).map(arg => String(arg).trim()).filter(Boolean),
+    ...(secretEnvFlag === false ? { supportsSecretEnv: false } : {}),
   }
   if (clean.name === '') throw new Error('Name is required')
   if (clean.command === '' || /[\s]/.test(clean.command) || !(clean.command.startsWith('/') || clean.command.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(clean.command) || /^[\w.-]+$/.test(clean.command))) {
