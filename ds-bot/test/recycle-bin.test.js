@@ -990,6 +990,59 @@ test('classifyCommand closes ANSI-C control escapes, arithmetic, and quoted para
   assert.equal(classifyCommand("echo ${x:-'$(rm -rf notes.txt)'}").action, 'passthrough')
 })
 
+test('classifyCommand rejects arithmetic quotes, assignment subscripts, and no-fork parameters', () => {
+  const refused = [
+    "echo $(( '$(rm -rf notes.txt)' + 0 ))",
+    'echo "$(( \'$(rm -rf notes.txt)\' + 0 ))"',
+    "echo $(( a['0$(rm -rf notes.txt)'] ))",
+    "echo $(( $'\\x24(rm -rf notes.txt)' ))",
+    "echo $(( '`rm -rf notes.txt`' + 0 ))",
+    "(( a['0$(rm -rf notes.txt)'] ))",
+    "a['0$(rm -rf notes.txt)']=1",
+    "a['0$(rm -rf notes.txt)']+=1",
+    "a[$'\\x24(rm -rf notes.txt)']=1",
+    'echo ${ rm -rf notes.txt; }',
+    'echo ${|rm -rf notes.txt;}',
+    'echo ${| { rm -rf notes.txt; }; }',
+    'echo ${ { rm -rf notes.txt; }; }',
+    "echo ${ # not closed yet\nrm -rf notes.txt; }",
+    "echo ${x:'0$(rm -rf notes.txt)':1}",
+    "echo ${x:'0$(rm -rf notes.txt)'}",
+    "echo ${arr[${x:-'$(rm -rf notes.txt)'}]}",
+    "echo ${x:$'\\x24(rm -rf notes.txt)':1}",
+    "do (( '$(rm -rf notes.txt)' + 0 ))",
+    "if (( '$(rm -rf notes.txt)' + 0 )); then echo hi; fi",
+    "time (( '$(rm -rf notes.txt)' + 0 ))",
+  ]
+  for (const command of refused) {
+    const decision = classifyCommand(command)
+    assert.equal(decision.action, 'refuse', command)
+    assert.match(decision.reason, /command substitution contains a delete|not be read literally|delete inside a loop/)
+  }
+  const loop = classifyCommand("for (( i = 0; i < '$(rm -rf notes.txt)'; i ++ )); do echo $i; done")
+  assert.equal(loop.action, 'refuse')
+  assert.match(loop.reason, /delete inside a loop/)
+  const body = classifyCommand("for i in 1; do (( '$(rm -rf notes.txt)' + 0 )); done")
+  assert.equal(body.action, 'refuse')
+  assert.match(body.reason, /delete inside a loop/)
+
+  assert.equal(classifyCommand('echo $(( 1 + 2 ))').action, 'passthrough')
+  assert.equal(classifyCommand("echo $(( '1' + 2 ))").action, 'passthrough')
+  assert.equal(classifyCommand('(( 1 + 2 ))').action, 'passthrough')
+  assert.equal(classifyCommand('for (( i = 0; i < 2; i ++ )); do echo $i; done').action, 'passthrough')
+  assert.equal(classifyCommand('a[0]=1').action, 'passthrough')
+  assert.equal(classifyCommand('echo foo[bar').action, 'passthrough')
+  assert.equal(classifyCommand('echo foo[bar]').action, 'passthrough')
+  assert.equal(classifyCommand("echo a['$(rm -rf notes.txt)']").action, 'passthrough')
+  assert.equal(classifyCommand('echo ${x:0:1}').action, 'passthrough')
+  assert.equal(classifyCommand("echo ${x:'1':1}").action, 'passthrough')
+  assert.equal(classifyCommand('echo ${ echo hi; }').action, 'passthrough')
+  assert.equal(classifyCommand('echo ${| echo hi; }').action, 'passthrough')
+  assert.equal(classifyCommand('echo ${arr[${x:-hello}]}').action, 'passthrough')
+  assert.equal(classifyCommand('echo ${ echo hi').action, 'refuse')
+  assert.match(classifyCommand('echo ${ echo hi').reason, /not closed/)
+})
+
 test('vault_shell and terminal tools use PowerShell on Windows, and bash stays bash', async t => {
   const win = harness({ platform: 'win32' })
   t.after(win.stop)
