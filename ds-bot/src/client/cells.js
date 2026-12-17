@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from './inks.js'
-import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock } from './text.js'
+import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunFromIndex, commRunIndex, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, GoalIcon, MemoryIcon } from './icons.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
@@ -1664,15 +1664,13 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
   useLayoutEffect(() => {
     if (relayed) actions.noteTurnPeer(sessionId, turn, source.senderSessionId)
   }, [relayed, sessionId, turn, source.senderSessionId])
-  const order = useSessions((list) => {
-    const outline = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline
-    return Array.isArray(outline) ? outline.map(entry => entry.turn).join(',') : ''
-  })
-  const peers = useTurnClock((state) => {
-    if (!relayed) return ''
-    const turns = state[sessionId] ?? {}
-    return Object.keys(turns).filter(key => turns[key].peer !== undefined).map(key => `${key}:${turns[key].peer}`).join(',')
-  })
+  // Every trigger cell in one transcript asks for the same outline and turn peers:
+  // the string values stay primitive for the store's equality check, while the scans
+  // are cached by the outline array / turnClock snapshot so N cells scan once.
+  const order = useSessions((list) => outlineSummary(
+    list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId?.[sessionId]?.projectionValues?.turnOutline,
+  ).order)
+  const peers = useTurnClock((state) => (relayed ? peersKeyOfTurns(state[sessionId]) : ''))
   // A conversation opened for the first time since it began starts under the
   // unread divider, with its opening time below it.
   const visit = useUi(state => state.visits?.[sessionId])
@@ -1745,12 +1743,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       if (source.role === 'retry' || source.retried === true) return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
       // The repair card's Retry: the user's message is not sent again, nor is the note to the Bot.
       if (source.role === 'continue') return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
-      const run = relayed ? commRunOf(
-        order.split(',').filter(Boolean).map(Number),
-        Object.fromEntries(peers.split(',').filter(Boolean).map(pair => [Number(pair.slice(0, pair.indexOf(':'))), pair.slice(pair.indexOf(':') + 1)])),
-        turn,
-        hiddenTurns,
-      ) : null
+      const run = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null
       if (run === 'folded') return null
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t('a Bot'), color: 'gray' }
       const count = run?.count ?? (isHiddenTurn(roster, sessionId, turn) ? 2 : 1)
@@ -1871,16 +1864,149 @@ function nextTurnStart(turns, turn) {
   }
   return lo < ordered.length ? ordered[lo][1] : undefined
 }
-// The first turn the transcript shows: the earliest rendered start, with only hidden
-// exchange turns before it. `firstTurns` lists the outline's first turns.
-export function openingTurn(turns, firstTurns, hiddenTurns) {
-  if (!turns || !firstTurns) return null
+// A transcript's turn outline is consumed by every TriggerCell and by the header. All
+// producers replace the outline array immutably (appendTurnOutline copies entries;
+// syncOutlineFromFacts builds a new array), but an in-place append still has to
+// invalidate the derived summary, so the length and last turn are checked; a replaced
+// outline is a new WeakMap key anyway.
+const outlineSummaryCache = new WeakMap()
+const EMPTY_OUTLINE_SUMMARY = Object.freeze({ order: '', length: 0, lastTurn: undefined })
+function outlineSummary(outline) {
+  if (!Array.isArray(outline)) return EMPTY_OUTLINE_SUMMARY
+  const length = outline.length
+  const cached = outlineSummaryCache.get(outline)
+  if (cached !== undefined && cached.length === length) {
+    if (length === 0) return cached
+    if (cached.lastTurn === outline[length - 1]?.turn) return cached
+  }
+  const raw = outline.map(entry => entry?.turn)
+  const summary = { order: raw.join(','), length, lastTurn: length === 0 ? undefined : raw[length - 1] }
+  outlineSummaryCache.set(outline, summary)
+  return summary
+}
+
+// A parsed order string, matching the old `order.split(',').filter(Boolean).map(Number)`.
+const relayOrderCache = new Map()
+function parsedRelayOrder(order) {
+  let turns = relayOrderCache.get(order)
+  if (turns !== undefined) return turns
+  turns = order === '' ? [] : order.split(',').filter(Boolean).map(Number)
+  if (relayOrderCache.size >= 64) relayOrderCache.clear()
+  relayOrderCache.set(order, turns)
+  return turns
+}
+
+// Hidden exchange turns (roster.exchangeTurns[sessionId]) are replaced when the roster
+// changes; key them by value so a recreated array with the same entries hits the
+// caches, and validate length/last in case an array is ever mutated in place.
+const hiddenTurnsKeyCache = new WeakMap()
+function hiddenTurnsKey(hiddenTurns) {
+  if (!Array.isArray(hiddenTurns) || hiddenTurns.length === 0) return ''
+  const length = hiddenTurns.length
+  const last = hiddenTurns[length - 1]
+  const cached = hiddenTurnsKeyCache.get(hiddenTurns)
+  if (cached !== undefined && cached.length === length && cached.last === last) return cached.key
+  const key = hiddenTurns.join(',')
+  hiddenTurnsKeyCache.set(hiddenTurns, { length, last, key })
+  return key
+}
+
+// turnClock snapshots replace state[sessionId] and its turn entries
+// (actions.noteTurnTime/noteTurnPeer spread), so a per-turns-object cache stays valid
+// until the next clock update. The lookup replaces the old per-cell Object.keys scan;
+// the selector still returns a primitive string.
+const turnPeersCache = new WeakMap()
+function peersKeyOfTurns(turns) {
+  if (!turns) return ''
+  const cached = turnPeersCache.get(turns)
+  if (cached !== undefined) return cached
+  const key = Object.keys(turns)
+    .filter(turn => turns[turn].peer !== undefined)
+    .map(turn => `${turn}:${turns[turn].peer}`)
+    .join(',')
+  turnPeersCache.set(turns, key)
+  return key
+}
+
+// The parsed peer map for that string, shared by every cell in the same snapshot.
+const parsedPeersCache = new Map()
+const EMPTY_PEERS = Object.freeze({})
+function parsedPeers(peers) {
+  if (peers === '') return EMPTY_PEERS
+  const cached = parsedPeersCache.get(peers)
+  if (cached !== undefined) return cached
+  const map = {}
+  for (const pair of peers.split(',').filter(Boolean)) {
+    const at = pair.indexOf(':')
+    map[Number(pair.slice(0, at))] = pair.slice(at + 1)
+  }
+  const frozen = Object.freeze(map)
+  if (parsedPeersCache.size >= 64) parsedPeersCache.clear()
+  parsedPeersCache.set(peers, frozen)
+  return frozen
+}
+
+// The relayed-cell run table depends on the order, the peers and the hidden turns;
+// every cell in the same transcript shares one table and reads its turn from it.
+const commRunIndexCache = new WeakMap()
+function commRunIndexOf(order, peers, hiddenTurns) {
+  let byOrder = commRunIndexCache.get(peers)
+  if (byOrder === undefined) { byOrder = new Map(); commRunIndexCache.set(peers, byOrder) }
+  let byHidden = byOrder.get(order)
+  if (byHidden === undefined) {
+    if (byOrder.size >= 8) byOrder.clear()
+    byHidden = new Map()
+    byOrder.set(order, byHidden)
+  }
+  const key = hiddenTurnsKey(hiddenTurns)
+  let index = byHidden.get(key)
+  if (index === undefined) {
+    if (byHidden.size >= 8) byHidden.clear()
+    index = commRunIndex(parsedRelayOrder(order), peers, hiddenTurns ?? [])
+    byHidden.set(key, index)
+  }
+  return index
+}
+
+const parsedFirstTurns = new Map()
+function parsedFirstTurnsOf(firstTurns) {
+  const cached = parsedFirstTurns.get(firstTurns)
+  if (cached !== undefined) return cached
+  const listed = firstTurns.split(',').map(Number)
+  const parsed = { listed, listedSet: new Set(listed) }
+  if (parsedFirstTurns.size >= 64) parsedFirstTurns.clear()
+  parsedFirstTurns.set(firstTurns, parsed)
+  return parsed
+}
+const openingTurnCache = new WeakMap()
+function computeOpeningTurn(turns, firstTurns, hiddenTurns) {
   const start = nextTurnStart(turns, -Infinity)
   if (start === undefined) return null
   const turn = Number(Object.keys(turns).filter(key => turns[key].first === start)[0])
-  const listed = firstTurns.split(',').map(Number)
+  const { listed, listedSet } = parsedFirstTurnsOf(firstTurns)
   const earlier = listed.filter(entry => entry < turn)
-  return listed.includes(turn) && earlier.every(entry => hiddenTurns?.includes(entry)) ? { turn, start } : null
+  return listedSet.has(turn) && earlier.every(entry => hiddenTurns?.includes(entry)) ? { turn, start } : null
+}
+// The first turn the transcript shows: the earliest rendered start, with only hidden
+// exchange turns before it. `firstTurns` lists the outline's first turns.
+// Cached per (turns snapshot, outline list, hidden turns): every TriggerCell in one
+// transcript asks with the same three inputs and only compares `first.turn` to its own.
+export function openingTurn(turns, firstTurns, hiddenTurns) {
+  if (!turns || !firstTurns) return null
+  let byOrder = openingTurnCache.get(turns)
+  if (byOrder === undefined) { byOrder = new Map(); openingTurnCache.set(turns, byOrder) }
+  let byHidden = byOrder.get(firstTurns)
+  if (byHidden === undefined) {
+    if (byOrder.size >= 8) byOrder.clear()
+    byHidden = new Map()
+    byOrder.set(firstTurns, byHidden)
+  }
+  const hiddenKey = hiddenTurnsKey(hiddenTurns)
+  if (byHidden.has(hiddenKey)) return byHidden.get(hiddenKey)
+  const result = computeOpeningTurn(turns, firstTurns, hiddenTurns)
+  if (byHidden.size >= 8) byHidden.clear()
+  byHidden.set(hiddenKey, result)
+  return result
 }
 // Began after the user last left the conversation and before this visit opened it.
 export const unseenSince = (visit, time) => typeof visit?.seen === 'number' && time > visit.seen && time <= visit.entered
@@ -2238,34 +2364,97 @@ function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false
 const MAX_SETTLED_ROWS = 120
 export const settledRows = new Map()
 
+// One poller per (actions, room) while any unsettled relay row is mounted: the room's
+// progress is one request per tick regardless of how many rows wait on it. The entry
+// is dropped (and its timer cleared) as soon as the last row unsubscribes.
+const roomProgressPolls = new WeakMap()
+function startRoomProgressPoll(actions, sessionId, poll) {
+  poll.started = true
+  const tick = async () => {
+    poll.timer = undefined
+    if (poll.stopped) return
+    let result
+    let ok = false
+    try {
+      result = await actions.roomProgress(sessionId)
+      ok = Array.isArray(result)
+    } catch { ok = false }
+    if (poll.stopped) return
+    if (ok) {
+      poll.delay = 1000
+      poll.last = result
+      poll.hasLast = true
+      for (const listener of Array.from(poll.listeners)) {
+        if (!poll.listeners.has(listener)) continue
+        try { listener(result) } catch { /* one row's failure does not stop the room */ }
+      }
+    } else {
+      poll.delay = Math.min(poll.delay * 2, 30_000)
+    }
+    if (poll.stopped) return
+    const hidden = typeof document !== 'undefined' && document.hidden === true
+    poll.timer = setTimeout(tick, hidden ? Math.max(5000, poll.delay) : poll.delay)
+  }
+  void tick()
+}
+function subscribeRoomProgress(actions, sessionId, listener) {
+  if (typeof actions?.roomProgress !== 'function') return () => {}
+  let bySession = roomProgressPolls.get(actions)
+  if (bySession === undefined) { bySession = new Map(); roomProgressPolls.set(actions, bySession) }
+  let poll = bySession.get(sessionId)
+  if (poll === undefined) {
+    poll = { listeners: new Set(), timer: undefined, delay: 1000, last: undefined, hasLast: false, started: false, stopped: false }
+    bySession.set(sessionId, poll)
+  }
+  poll.listeners.add(listener)
+  if (!poll.started) startRoomProgressPoll(actions, sessionId, poll)
+  else if (poll.hasLast) listener(poll.last)
+  return () => {
+    if (!poll.listeners.delete(listener)) return
+    if (poll.listeners.size > 0) return
+    poll.stopped = true
+    clearTimeout(poll.timer)
+    if (bySession.get(sessionId) === poll) {
+      bySession.delete(sessionId)
+      if (bySession.size === 0) roomProgressPolls.delete(actions)
+    }
+  }
+}
+
+// Rows that name the same range ask the host for the same slice at the same time;
+// share the in-flight promise and drop it as soon as it settles.
+const groupRowsInflight = new WeakMap()
+function groupRowsOnce(actions, sessionId, range) {
+  if (typeof actions?.groupRows !== 'function') return Promise.resolve(null)
+  let byKey = groupRowsInflight.get(actions)
+  if (byKey === undefined) { byKey = new Map(); groupRowsInflight.set(actions, byKey) }
+  const key = `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}`
+  const existing = byKey.get(key)
+  if (existing !== undefined) return existing
+  const shared = Promise.resolve()
+    .then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor))
+    .finally(() => {
+      if (byKey.get(key) === shared) byKey.delete(key)
+      if (byKey.size === 0) groupRowsInflight.delete(actions)
+    })
+  byKey.set(key, shared)
+  return shared
+}
+
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile }) {
   const [live, setLive] = useState({ replies: [], speaking: [] })
   useEffect(() => {
     if (done) return undefined
-    let stop = false
-    let timer
+    let disposed = false
     let seen = ''
-    let delay = 1000
-    const tick = async () => {
-      try {
-        const result = await actions.roomProgress(sessionId)
-        if (stop) return
-        if (Array.isArray(result)) {
-          delay = 1000
-          const entry = result.find(item => item.callId === callId) ?? result[0]
-          const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : ''
-          if (entry && key !== seen) { seen = key; setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() }) }
-        } else {
-          delay = Math.min(delay * 2, 30_000)
-        }
-      } catch {
-        if (stop) return
-        delay = Math.min(delay * 2, 30_000)
-      }
-      timer = setTimeout(tick, document.hidden ? Math.max(5000, delay) : delay)
+    const receive = (result) => {
+      if (disposed || !Array.isArray(result)) return
+      const entry = result.find(item => item.callId === callId) ?? result[0]
+      const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : ''
+      if (entry && key !== seen) { seen = key; setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() }) }
     }
-    void tick()
-    return () => { stop = true; clearTimeout(timer) }
+    const unsubscribe = subscribeRoomProgress(actions, sessionId, receive)
+    return () => { disposed = true; unsubscribe() }
   }, [done, sessionId, callId])
   // A settled round names where its rows are in the group's book; one from before
   // the ledger carries them in its result.
@@ -2299,7 +2488,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let delay = 1000
     const tick = async () => {
       try {
-        const next = await actions.groupRows(sessionId, range.from, range.to, range.anchor)
+        const next = await groupRowsOnce(actions, sessionId, range)
         if (stop) return
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1000

@@ -28104,7 +28104,7 @@ function relaysBefore(contexts, steps, step) {
   }
   return (contexts ?? []).filter((data) => isRelayContext(data) && typeof data.time === "number" && data.time >= prev && data.time < step.time);
 }
-function commRunOf(order, peers, turn, hiddenTurns = []) {
+function commRunIndex(order, peers, hiddenTurns = []) {
   const turns2 = [];
   for (const entry of order) {
     const peer = peers[entry];
@@ -28112,19 +28112,34 @@ function commRunOf(order, peers, turn, hiddenTurns = []) {
     if (hidden && peer === void 0) continue;
     turns2.push({ turn: entry, peer, hidden });
   }
-  const at3 = turns2.findIndex((entry) => entry.turn === turn);
-  if (at3 === -1 || turns2[at3].peer === void 0) return null;
+  const at3 = /* @__PURE__ */ new Map();
+  for (let index = 0; index < turns2.length; index += 1) {
+    const turn = turns2[index].turn;
+    if (!at3.has(turn)) at3.set(turn, index);
+  }
+  const countFrom = [];
+  const peerIdsFrom = [];
+  for (let index = turns2.length - 1; index >= 0; index -= 1) {
+    const entry = turns2[index];
+    if (entry.peer === void 0) continue;
+    const next = entry.hidden && index + 1 < turns2.length && turns2[index + 1].peer !== void 0 ? index + 1 : -1;
+    countFrom[index] = (entry.hidden ? 2 : 1) + (next >= 0 ? countFrom[next] : 0);
+    const rest = next >= 0 ? peerIdsFrom[next] : [];
+    peerIdsFrom[index] = [entry.peer, ...rest.filter((id) => id !== entry.peer)];
+  }
+  return { turns: turns2, at: at3, countFrom, peerIdsFrom };
+}
+function commRunFromIndex(index, turn) {
+  const at3 = index.at.get(turn);
+  if (at3 === void 0) return null;
+  const turns2 = index.turns;
+  if (turns2[at3].peer === void 0) return null;
   const previous = turns2[at3 - 1];
   if (previous?.peer !== void 0 && previous.hidden) return "folded";
-  let count = 0;
-  const peerIds = [];
-  for (let index = at3; index < turns2.length; index += 1) {
-    const entry = turns2[index];
-    if (entry.peer === void 0 || index > at3 && !turns2[index - 1].hidden) break;
-    count += entry.hidden ? 2 : 1;
-    if (!peerIds.includes(entry.peer)) peerIds.push(entry.peer);
-  }
-  return { count, peerIds };
+  return { count: index.countFrom[at3], peerIds: index.peerIdsFrom[at3] };
+}
+function commRunOf(order, peers, turn, hiddenTurns = []) {
+  return commRunFromIndex(commRunIndex(order, peers, hiddenTurns), turn);
 }
 function turnOutlineOf(list, id) {
   return list.projectionsBySession?.[id]?.values?.turnOutline ?? list.byId[id]?.projectionValues?.turnOutline;
@@ -79653,15 +79668,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
   (0, import_react63.useLayoutEffect)(() => {
     if (relayed) actions.noteTurnPeer(sessionId, turn, source.senderSessionId);
   }, [relayed, sessionId, turn, source.senderSessionId]);
-  const order = useSessions((list) => {
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline;
-    return Array.isArray(outline2) ? outline2.map((entry) => entry.turn).join(",") : "";
-  });
-  const peers = useTurnClock((state) => {
-    if (!relayed) return "";
-    const turns2 = state[sessionId] ?? {};
-    return Object.keys(turns2).filter((key) => turns2[key].peer !== void 0).map((key) => `${key}:${turns2[key].peer}`).join(",");
-  });
+  const order = useSessions((list) => outlineSummary(
+    list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId?.[sessionId]?.projectionValues?.turnOutline
+  ).order);
+  const peers = useTurnClock((state) => relayed ? peersKeyOfTurns(state[sessionId]) : "");
   const visit = useUi((state) => state.visits?.[sessionId]);
   const hiddenTurns = roster.exchangeTurns[sessionId];
   const unreadOpening = useTurnClock((state) => {
@@ -79730,12 +79740,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "resume" || source.resumed === true) return (0, import_react63.createElement)("div", { className: "bt-event" }, t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return (0, import_react63.createElement)("div", { className: "bt-event" }, t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return (0, import_react63.createElement)("div", { className: "bt-event" }, t("Went on after the failed turn"));
-      const run2 = relayed ? commRunOf(
-        order.split(",").filter(Boolean).map(Number),
-        Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
-        turn,
-        hiddenTurns
-      ) : null;
+      const run2 = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null;
       if (run2 === "folded") return null;
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
       const count = run2?.count ?? (isHiddenTurn(roster, sessionId, turn) ? 2 : 1);
@@ -79835,14 +79840,126 @@ function nextTurnStart(turns2, turn) {
   }
   return lo < ordered.length ? ordered[lo][1] : void 0;
 }
-function openingTurn(turns2, firstTurns, hiddenTurns) {
-  if (!turns2 || !firstTurns) return null;
+var outlineSummaryCache = /* @__PURE__ */ new WeakMap();
+var EMPTY_OUTLINE_SUMMARY = Object.freeze({ order: "", length: 0, lastTurn: void 0 });
+function outlineSummary(outline2) {
+  if (!Array.isArray(outline2)) return EMPTY_OUTLINE_SUMMARY;
+  const length = outline2.length;
+  const cached = outlineSummaryCache.get(outline2);
+  if (cached !== void 0 && cached.length === length) {
+    if (length === 0) return cached;
+    if (cached.lastTurn === outline2[length - 1]?.turn) return cached;
+  }
+  const raw = outline2.map((entry) => entry?.turn);
+  const summary = { order: raw.join(","), length, lastTurn: length === 0 ? void 0 : raw[length - 1] };
+  outlineSummaryCache.set(outline2, summary);
+  return summary;
+}
+var relayOrderCache = /* @__PURE__ */ new Map();
+function parsedRelayOrder(order) {
+  let turns2 = relayOrderCache.get(order);
+  if (turns2 !== void 0) return turns2;
+  turns2 = order === "" ? [] : order.split(",").filter(Boolean).map(Number);
+  if (relayOrderCache.size >= 64) relayOrderCache.clear();
+  relayOrderCache.set(order, turns2);
+  return turns2;
+}
+var hiddenTurnsKeyCache = /* @__PURE__ */ new WeakMap();
+function hiddenTurnsKey(hiddenTurns) {
+  if (!Array.isArray(hiddenTurns) || hiddenTurns.length === 0) return "";
+  const length = hiddenTurns.length;
+  const last = hiddenTurns[length - 1];
+  const cached = hiddenTurnsKeyCache.get(hiddenTurns);
+  if (cached !== void 0 && cached.length === length && cached.last === last) return cached.key;
+  const key = hiddenTurns.join(",");
+  hiddenTurnsKeyCache.set(hiddenTurns, { length, last, key });
+  return key;
+}
+var turnPeersCache = /* @__PURE__ */ new WeakMap();
+function peersKeyOfTurns(turns2) {
+  if (!turns2) return "";
+  const cached = turnPeersCache.get(turns2);
+  if (cached !== void 0) return cached;
+  const key = Object.keys(turns2).filter((turn) => turns2[turn].peer !== void 0).map((turn) => `${turn}:${turns2[turn].peer}`).join(",");
+  turnPeersCache.set(turns2, key);
+  return key;
+}
+var parsedPeersCache = /* @__PURE__ */ new Map();
+var EMPTY_PEERS = Object.freeze({});
+function parsedPeers(peers) {
+  if (peers === "") return EMPTY_PEERS;
+  const cached = parsedPeersCache.get(peers);
+  if (cached !== void 0) return cached;
+  const map = {};
+  for (const pair2 of peers.split(",").filter(Boolean)) {
+    const at3 = pair2.indexOf(":");
+    map[Number(pair2.slice(0, at3))] = pair2.slice(at3 + 1);
+  }
+  const frozen = Object.freeze(map);
+  if (parsedPeersCache.size >= 64) parsedPeersCache.clear();
+  parsedPeersCache.set(peers, frozen);
+  return frozen;
+}
+var commRunIndexCache = /* @__PURE__ */ new WeakMap();
+function commRunIndexOf(order, peers, hiddenTurns) {
+  let byOrder2 = commRunIndexCache.get(peers);
+  if (byOrder2 === void 0) {
+    byOrder2 = /* @__PURE__ */ new Map();
+    commRunIndexCache.set(peers, byOrder2);
+  }
+  let byHidden = byOrder2.get(order);
+  if (byHidden === void 0) {
+    if (byOrder2.size >= 8) byOrder2.clear();
+    byHidden = /* @__PURE__ */ new Map();
+    byOrder2.set(order, byHidden);
+  }
+  const key = hiddenTurnsKey(hiddenTurns);
+  let index = byHidden.get(key);
+  if (index === void 0) {
+    if (byHidden.size >= 8) byHidden.clear();
+    index = commRunIndex(parsedRelayOrder(order), peers, hiddenTurns ?? []);
+    byHidden.set(key, index);
+  }
+  return index;
+}
+var parsedFirstTurns = /* @__PURE__ */ new Map();
+function parsedFirstTurnsOf(firstTurns) {
+  const cached = parsedFirstTurns.get(firstTurns);
+  if (cached !== void 0) return cached;
+  const listed = firstTurns.split(",").map(Number);
+  const parsed = { listed, listedSet: new Set(listed) };
+  if (parsedFirstTurns.size >= 64) parsedFirstTurns.clear();
+  parsedFirstTurns.set(firstTurns, parsed);
+  return parsed;
+}
+var openingTurnCache = /* @__PURE__ */ new WeakMap();
+function computeOpeningTurn(turns2, firstTurns, hiddenTurns) {
   const start = nextTurnStart(turns2, -Infinity);
   if (start === void 0) return null;
   const turn = Number(Object.keys(turns2).filter((key) => turns2[key].first === start)[0]);
-  const listed = firstTurns.split(",").map(Number);
+  const { listed, listedSet } = parsedFirstTurnsOf(firstTurns);
   const earlier = listed.filter((entry) => entry < turn);
-  return listed.includes(turn) && earlier.every((entry) => hiddenTurns?.includes(entry)) ? { turn, start } : null;
+  return listedSet.has(turn) && earlier.every((entry) => hiddenTurns?.includes(entry)) ? { turn, start } : null;
+}
+function openingTurn(turns2, firstTurns, hiddenTurns) {
+  if (!turns2 || !firstTurns) return null;
+  let byOrder2 = openingTurnCache.get(turns2);
+  if (byOrder2 === void 0) {
+    byOrder2 = /* @__PURE__ */ new Map();
+    openingTurnCache.set(turns2, byOrder2);
+  }
+  let byHidden = byOrder2.get(firstTurns);
+  if (byHidden === void 0) {
+    if (byOrder2.size >= 8) byOrder2.clear();
+    byHidden = /* @__PURE__ */ new Map();
+    byOrder2.set(firstTurns, byHidden);
+  }
+  const hiddenKey = hiddenTurnsKey(hiddenTurns);
+  if (byHidden.has(hiddenKey)) return byHidden.get(hiddenKey);
+  const result = computeOpeningTurn(turns2, firstTurns, hiddenTurns);
+  if (byHidden.size >= 8) byHidden.clear();
+  byHidden.set(hiddenKey, result);
+  return result;
 }
 var unseenSince = (visit, time) => typeof visit?.seen === "number" && time > visit.seen && time <= visit.entered;
 function TurnTailCell({ turn: location2, sessionId, useTurnClock, useUi, actions }) {
@@ -80226,39 +80343,105 @@ function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused 
 }
 var MAX_SETTLED_ROWS = 120;
 var settledRows = /* @__PURE__ */ new Map();
+var roomProgressPolls = /* @__PURE__ */ new WeakMap();
+function startRoomProgressPoll(actions, sessionId, poll) {
+  poll.started = true;
+  const tick = async () => {
+    poll.timer = void 0;
+    if (poll.stopped) return;
+    let result;
+    let ok = false;
+    try {
+      result = await actions.roomProgress(sessionId);
+      ok = Array.isArray(result);
+    } catch {
+      ok = false;
+    }
+    if (poll.stopped) return;
+    if (ok) {
+      poll.delay = 1e3;
+      poll.last = result;
+      poll.hasLast = true;
+      for (const listener of Array.from(poll.listeners)) {
+        if (!poll.listeners.has(listener)) continue;
+        try {
+          listener(result);
+        } catch {
+        }
+      }
+    } else {
+      poll.delay = Math.min(poll.delay * 2, 3e4);
+    }
+    if (poll.stopped) return;
+    const hidden = typeof document !== "undefined" && document.hidden === true;
+    poll.timer = setTimeout(tick, hidden ? Math.max(5e3, poll.delay) : poll.delay);
+  };
+  void tick();
+}
+function subscribeRoomProgress(actions, sessionId, listener) {
+  if (typeof actions?.roomProgress !== "function") return () => {
+  };
+  let bySession = roomProgressPolls.get(actions);
+  if (bySession === void 0) {
+    bySession = /* @__PURE__ */ new Map();
+    roomProgressPolls.set(actions, bySession);
+  }
+  let poll = bySession.get(sessionId);
+  if (poll === void 0) {
+    poll = { listeners: /* @__PURE__ */ new Set(), timer: void 0, delay: 1e3, last: void 0, hasLast: false, started: false, stopped: false };
+    bySession.set(sessionId, poll);
+  }
+  poll.listeners.add(listener);
+  if (!poll.started) startRoomProgressPoll(actions, sessionId, poll);
+  else if (poll.hasLast) listener(poll.last);
+  return () => {
+    if (!poll.listeners.delete(listener)) return;
+    if (poll.listeners.size > 0) return;
+    poll.stopped = true;
+    clearTimeout(poll.timer);
+    if (bySession.get(sessionId) === poll) {
+      bySession.delete(sessionId);
+      if (bySession.size === 0) roomProgressPolls.delete(actions);
+    }
+  };
+}
+var groupRowsInflight = /* @__PURE__ */ new WeakMap();
+function groupRowsOnce(actions, sessionId, range) {
+  if (typeof actions?.groupRows !== "function") return Promise.resolve(null);
+  let byKey = groupRowsInflight.get(actions);
+  if (byKey === void 0) {
+    byKey = /* @__PURE__ */ new Map();
+    groupRowsInflight.set(actions, byKey);
+  }
+  const key = `${sessionId}:${range.from}:${range.to ?? ""}:${range.anchor ?? ""}`;
+  const existing = byKey.get(key);
+  if (existing !== void 0) return existing;
+  const shared2 = Promise.resolve().then(() => actions.groupRows(sessionId, range.from, range.to, range.anchor)).finally(() => {
+    if (byKey.get(key) === shared2) byKey.delete(key);
+    if (byKey.size === 0) groupRowsInflight.delete(actions);
+  });
+  byKey.set(key, shared2);
+  return shared2;
+}
 function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile }) {
   const [live2, setLive] = (0, import_react63.useState)({ replies: [], speaking: [] });
   (0, import_react63.useEffect)(() => {
     if (done) return void 0;
-    let stop = false;
-    let timer3;
+    let disposed = false;
     let seen = "";
-    let delay = 1e3;
-    const tick = async () => {
-      try {
-        const result = await actions.roomProgress(sessionId);
-        if (stop) return;
-        if (Array.isArray(result)) {
-          delay = 1e3;
-          const entry = result.find((item) => item.callId === callId) ?? result[0];
-          const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : "";
-          if (entry && key !== seen) {
-            seen = key;
-            setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() });
-          }
-        } else {
-          delay = Math.min(delay * 2, 3e4);
-        }
-      } catch {
-        if (stop) return;
-        delay = Math.min(delay * 2, 3e4);
+    const receive = (result) => {
+      if (disposed || !Array.isArray(result)) return;
+      const entry = result.find((item) => item.callId === callId) ?? result[0];
+      const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : "";
+      if (entry && key !== seen) {
+        seen = key;
+        setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() });
       }
-      timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
     };
-    void tick();
+    const unsubscribe = subscribeRoomProgress(actions, sessionId, receive);
     return () => {
-      stop = true;
-      clearTimeout(timer3);
+      disposed = true;
+      unsubscribe();
     };
   }, [done, sessionId, callId]);
   const resultText = done ? contentText(content) : "";
@@ -80293,7 +80476,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let delay = 1e3;
     const tick = async () => {
       try {
-        const next = await actions.groupRows(sessionId, range.from, range.to, range.anchor);
+        const next = await groupRowsOnce(actions, sessionId, range);
         if (stop) return;
         if (next !== null && Array.isArray(next?.rows)) {
           delay = 1e3;
