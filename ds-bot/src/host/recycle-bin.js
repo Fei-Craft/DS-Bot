@@ -295,6 +295,8 @@ function scanCommand(command, tool = 'bash') {
   let tokenCommands = []
   let tokenOpen = false
   let tokenOpaque = false
+  let tokenArithmetic = false
+  let tokenAssignment = false
   let escapedFrom = null
   let redirecting = false
   const resetToken = () => {
@@ -304,6 +306,8 @@ function scanCommand(command, tool = 'bash') {
     tokenCommands = []
     tokenOpen = false
     tokenOpaque = false
+    tokenArithmetic = false
+    tokenAssignment = false
   }
   const takeSubstitution = (start, inDoubleQuote) => {
     const end = substitutionEnd(command, start, { windows, powershell })
@@ -363,6 +367,8 @@ function scanCommand(command, tool = 'bash') {
       open: tokenOpen,
       opaque: tokenOpaque,
     }
+    if (tokenArithmetic) built.arithmetic = true
+    if (tokenAssignment) built.assignment = true
     resetToken()
     if (redirecting) {
       current.redirections.push(built)
@@ -533,6 +539,7 @@ function scanCommand(command, tool = 'bash') {
       if (span.kind === 'arith') {
         token += command.slice(i, span.end + 1)
         adopt(span)
+        tokenArithmetic = true
         i = span.end
       } else {
         tokenOpen = true
@@ -557,6 +564,7 @@ function scanCommand(command, tool = 'bash') {
           token += command.slice(i, sub.end + op)
           adopt(sub)
           tokenSingleQuoted = false
+          tokenAssignment = true
           i = sub.end + op - 1
           continue
         }
@@ -570,11 +578,16 @@ function scanCommand(command, tool = 'bash') {
   return segments
 }
 
+// `NAME=`, `NAME+=`, and `a[sub]=` / `a[sub]+=` are prefixes, not the command.
+function assignmentPrefix(token) {
+  return token?.assignment === true || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(token?.text ?? '')
+}
+
 function peel(tokens) {
   let i = 0
   while (i < tokens.length) {
     const text = tokens[i].text
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text)) { i += 1; continue }
+    if (assignmentPrefix(tokens[i])) { i += 1; continue }
     const name = commandName(text)
     if (CONTROL_PREFIXES.has(name)) { i += 1; continue }
     if (name === 'sudo') {
@@ -631,7 +644,7 @@ function peel(tokens) {
           i += item === '-u' || item === '--unset' ? 2 : 1
           continue
         }
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(item)) { i += 1; continue }
+        if (assignmentPrefix(tokens[i])) { i += 1; continue }
         break
       }
       // -C runs in another directory and -S re-parses a string. Either one hides
@@ -681,7 +694,7 @@ function literalCommandWords(script, tool) {
     const tokens = segment.tokens ?? []
     if (tokens.length === 0 || isSyntaxMarker(tokens)) continue
     const command = peel(tokens).token
-    if (command === undefined) continue
+    if (command === undefined || command.arithmetic === true) continue
     if (command.open === true || command.opaque === true || (command.commands?.length ?? 0) > 0) return false
   }
   return true
@@ -863,14 +876,77 @@ function skipSubscript(text, start, ctx) {
   return { end: -1, ...into, open: true }
 }
 
-// ${ cmd; } and ${|cmd;} (bash 5.3, ksh) are scripts, not parameters. A } inside
-// quotes, a comment, an escape, or a nested group does not close the outer one.
+// ${ cmd; } and ${|cmd;} (bash 5.3, ksh) are scripts. `}` closes only in command
+// position, same as substitutionEnd: after a separator, a compound word, or
+// fi/done/esac, and not inside a case pattern. `{` `}` groups nest only there,
+// and a case pattern's `)` does not close a subshell.
 function balancedBrace(text, start) {
-  let depth = 0
   let paren = 0
   let quote = null
+  let word = ''
+  let wordComplex = false
+  let commandStart = true
+  const cases = []
+  const braces = []
   const ctx = { windows: false, powershell: false }
-  for (let i = start; i < text.length; i += 1) {
+  const topCase = () => cases[cases.length - 1]
+  const finishWord = () => {
+    if (word === '' && !wordComplex) return 0
+    const value = { text: word, complex: wordComplex }
+    word = ''
+    wordComplex = false
+    const top = topCase()
+    if (!value.complex && value.text === 'case' && commandStart && (top === undefined || top.depth !== paren || top.phase === 'body')) {
+      cases.push({ phase: 'subject', depth: paren, started: false })
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === paren && top.phase === 'subject') {
+      top.phase = 'need-in'
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === paren && top.phase === 'need-in') {
+      if (value.complex || value.text !== 'in') return -1
+      top.phase = 'pattern'
+      top.started = false
+      commandStart = false
+      return 0
+    }
+    if (top !== undefined && top.depth === paren && !value.complex && value.text === 'esac'
+      && ((top.phase === 'pattern' && !top.started) || (top.phase === 'body' && commandStart))) {
+      cases.pop()
+      commandStart = true
+      return 0
+    }
+    if (top !== undefined && top.depth === paren && top.phase === 'pattern') {
+      top.started = true
+      commandStart = false
+      return 0
+    }
+    if (commandStart && !value.complex && COMPOUND_STARTERS.has(value.text)
+      && (top === undefined || top.depth !== paren || top.phase === 'body')) {
+      commandStart = true
+      return 0
+    }
+    if (commandStart && !value.complex && TERMINATORS.has(value.text)
+      && (top === undefined || top.depth !== paren || top.phase === 'body')) {
+      commandStart = true
+      return 0
+    }
+    commandStart = false
+    return 0
+  }
+  const commandWord = () => commandStart && word === '' && !wordComplex
+  // After `;;` commandStart is true, but the next word is a pattern: `{` and `}`
+  // there are patterns (`{)`, `})`), not a group.
+  const inPattern = () => {
+    const top = topCase()
+    return top !== undefined && top.depth === paren && top.phase === 'pattern'
+  }
+  let begin = start
+  if (text[begin] === '|') begin += 1
+  for (let i = begin; i < text.length; i += 1) {
     const char = text[i]
     if (quote === "$'") {
       if (char === '\\') { i += 1; continue }
@@ -902,35 +978,108 @@ function balancedBrace(text, start) {
       if (char === '"') quote = null
       continue
     }
-    if (char === '\\') { i += 1; continue }
-    if (char === '#' && wordEdge(text[i - 1])) {
+    if (char === '\\') { wordComplex = true; i += 1; continue }
+    if (char === '#' && word === '' && !wordComplex && wordEdge(text[i - 1])) {
       while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
       continue
     }
-    if (char === '$' && text[i + 1] === "'") { quote = "$'"; i += 1; continue }
-    if (char === '$' && text[i + 1] === '"') { quote = '"'; i += 1; continue }
+    if (char === '$' && text[i + 1] === "'") { quote = "$'"; wordComplex = true; i += 1; continue }
+    if (char === '$' && text[i + 1] === '"') { quote = '"'; wordComplex = true; i += 1; continue }
     if (char === '$' && text[i + 1] === '{') {
       const end = paramEnd(text, i, { ...ctx, inDoubleQuote: false })
       if (end === -1 || end <= i) return -1
       i = end
+      wordComplex = true
       continue
     }
     if ((char === '$' && text[i + 1] === '(') || char === '`') {
       const end = substitutionEnd(text, i, ctx)
       if (end === -1 || end <= i) return -1
       i = end
+      wordComplex = true
       continue
     }
-    if (char === '"' || char === "'") { quote = char; continue }
-    if (char === '(') { paren += 1; continue }
-    if (char === ')') { if (paren > 0) paren -= 1; continue }
-    if (char === '{') { depth += 1; continue }
-    if (char === '}') {
-      if (paren > 0) continue
-      if (depth === 0) return i
-      depth -= 1
+    if (char === '"' || char === "'") { quote = char; wordComplex = true; continue }
+    if (/[\s]/.test(char)) {
+      if (finishWord() === -1) return -1
+      if (char === '\n' || char === '\r') {
+        const top = topCase()
+        if (top === undefined || top.phase === 'body' || top.depth !== paren) commandStart = true
+      }
+      continue
     }
+    if (char === ';') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (top !== undefined && top.depth === paren && top.phase === 'body' && (text[i + 1] === ';' || text[i + 1] === '&')) {
+        if (text[i + 1] === ';' && text[i + 2] === '&') i += 2
+        else i += 1
+        top.phase = 'pattern'
+        top.started = false
+        commandStart = true
+        continue
+      }
+      commandStart = true
+      continue
+    }
+    if (char === '|') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (top !== undefined && top.depth === paren && top.phase === 'pattern') continue
+      if (text[i + 1] === '|') i += 1
+      commandStart = true
+      continue
+    }
+    if (char === '&') {
+      if (finishWord() === -1) return -1
+      if (text[i + 1] === '&') i += 1
+      commandStart = true
+      continue
+    }
+    if (char === '<' || char === '>') {
+      if (finishWord() === -1) return -1
+      continue
+    }
+    if (char === '(') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (top !== undefined && top.depth === paren && top.phase === 'pattern' && !top.started) {
+        top.started = true
+        continue
+      }
+      paren += 1
+      commandStart = true
+      continue
+    }
+    if (char === ')') {
+      if (finishWord() === -1) return -1
+      const top = topCase()
+      if (top !== undefined && top.depth === paren && top.phase === 'pattern') {
+        top.phase = 'body'
+        top.started = false
+        commandStart = true
+        continue
+      }
+      if (paren > 0) paren -= 1
+      commandStart = true
+      continue
+    }
+    if (char === '{' && commandWord() && !inPattern() && wordEdge(text[i + 1])) {
+      braces.push(paren)
+      commandStart = true
+      continue
+    }
+    if (char === '}' && commandWord() && wordEdge(text[i + 1])) {
+      if (!inPattern() && braces.length > 0 && braces[braces.length - 1] === paren) {
+        braces.pop()
+        commandStart = true
+        continue
+      }
+      if (braces.length === 0 && paren === 0 && cases.length === 0) return i
+    }
+    word += char
   }
+  if (finishWord() === -1) return -1
   return -1
 }
 
@@ -1394,7 +1543,9 @@ function refuseLoop(segments, tool, depth) {
         return refuse('a delete inside a loop was not run; run the delete as one explicit path at a time')
       }
       const command = peel(tokens).token
-      if (command !== undefined && command.substitution === true) {
+      // `(( ... ))` is arithmetic, not a command name. Substitutions inside it
+      // were already refused by classifySegment.
+      if (command !== undefined && command.arithmetic !== true && command.substitution === true) {
         return refuse('a loop command is not a literal name, so it was not run')
       }
     }

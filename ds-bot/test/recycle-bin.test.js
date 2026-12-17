@@ -1043,6 +1043,87 @@ test('classifyCommand rejects arithmetic quotes, assignment subscripts, and no-f
   assert.match(classifyCommand('echo ${ echo hi').reason, /not closed/)
 })
 
+test('classifyCommand keeps arithmetic and assignments out of the command name, and closes ${} only in command position', () => {
+  const allowed = [
+    'while (( $n > 0 )); do echo "$n"; n=$((n - 1)); done',
+    'for x in 1 2; do (( sum += $x )); done',
+    'for k in a b; do arr[$k]=1; done',
+    'for x in a b; do out+=$x; done',
+    'FOO+=1 echo hi',
+    'a[0]=1 echo hi',
+    'a[0]+=1 echo hi',
+    'echo ${ ( { echo hi; } ); }',
+    'echo "${ ( { echo hi; } ); }"',
+    'echo ${| ( { echo hi; } ); }',
+    'echo ${ echo a}b; }',
+    'echo "${ echo a}b; }"',
+    'echo ${ echo }; }',
+    'echo "${ echo }; }"',
+    'echo ${ while true; do echo hi; done }',
+    'echo ${ if true; then echo hi; fi }',
+    'echo ${ (case x in a) echo hi ;; esac); }',
+    'echo "${ (case x in a) echo hi ;; esac); }"',
+    'echo ${ case "{" in a) echo hi ;; {) echo brace ;; esac; }',
+    'echo ${ case "}" in a) echo hi ;; }) echo yes ;; esac; }',
+    'echo ${ case x in a) { echo hi; } ;; esac; }',
+    'bash -c \'while (( $n > 0 )); do echo "$n"; done\'',
+    'bash -c \'(( $(echo hi) ))\'',
+    'bash -c \'for k in a b; do arr[$k]=1; done\'',
+  ]
+  for (const command of allowed) {
+    assert.equal(classifyCommand(command).action, 'passthrough', command)
+  }
+
+  const prefixed = classifyCommand('FOO+=1 rm -rf notes.txt')
+  assert.equal(prefixed.action, 'trash')
+  assert.deepEqual(prefixed.ops[0].paths, ['notes.txt'])
+  const arrayPrefix = classifyCommand('a[0]=1 rm -rf notes.txt')
+  assert.equal(arrayPrefix.action, 'trash')
+  assert.deepEqual(arrayPrefix.ops[0].paths, ['notes.txt'])
+  const arrayAppend = classifyCommand('a[0]+=1 rm -rf notes.txt')
+  assert.equal(arrayAppend.action, 'trash')
+  assert.deepEqual(arrayAppend.ops[0].paths, ['notes.txt'])
+  assert.equal(classifyCommand('env FOO+=1 rm notes.txt').action, 'trash')
+
+  const inside = [
+    'echo "${ echo a}b; rm -rf notes.txt; }"',
+    'echo "${ echo }; rm -rf notes.txt; }"',
+    'echo ${ ( { rm -rf notes.txt; } ); }',
+    'echo ${| ( { rm -rf notes.txt; } ); }',
+    'echo ${ (case x in a) rm -rf notes.txt ;; esac); }',
+    'echo ${ case x in a) rm -rf notes.txt ;; {) echo brace ;; esac; }',
+    'echo ${ case x in a) { rm -rf notes.txt; } ;; esac; }',
+    'FOO+=$(rm -rf notes.txt)',
+    'a[$(rm -rf notes.txt)]=1',
+    'a[0]=$(rm -rf notes.txt)',
+    '(( $(rm -rf notes.txt) ))',
+    'bash -c \'(( $(rm -rf notes.txt) ))\'',
+  ]
+  for (const command of inside) {
+    const decision = classifyCommand(command)
+    assert.equal(decision.action, 'refuse', command)
+    assert.match(decision.reason, /command substitution contains a delete/, command)
+  }
+  const beside = classifyCommand('echo "${ ( { echo hi; } ); }" && rm -rf notes.txt && echo "}"')
+  assert.equal(beside.action, 'refuse')
+  assert.match(beside.reason, /mixed with other commands/)
+  const caseBeside = classifyCommand('echo "${ (case x in a) echo hi ;; esac); }" && rm -rf notes.txt')
+  assert.equal(caseBeside.action, 'refuse')
+  assert.match(caseBeside.reason, /mixed with other commands/)
+
+  const loops = [
+    'for x in 1 2; do (( sum += $(rm -rf notes.txt) )); done',
+    'for k in a b; do arr[$(rm -rf notes.txt)]=1; done',
+    'for x in a b; do out+=$(rm -rf notes.txt); done',
+    'while (( $(rm -rf notes.txt) )); do echo hi; done',
+  ]
+  for (const command of loops) {
+    const decision = classifyCommand(command)
+    assert.equal(decision.action, 'refuse', command)
+    assert.match(decision.reason, /delete inside a loop/, command)
+  }
+})
+
 test('vault_shell and terminal tools use PowerShell on Windows, and bash stays bash', async t => {
   const win = harness({ platform: 'win32' })
   t.after(win.stop)
