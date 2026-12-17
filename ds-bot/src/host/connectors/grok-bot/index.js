@@ -129,7 +129,6 @@ export function install(rt, host) {
   let mutateQueue = Promise.resolve()
 
   const isHostWritable = () => rt.readOnly?.() === undefined
-  const currentLockEpoch = () => (typeof rt.lockEpoch === 'number' ? rt.lockEpoch : null)
   const saved = () => state.connectors?.['grok-bot']
 
   function serializeMutation(task) {
@@ -550,19 +549,23 @@ export function install(rt, host) {
   async function reconcileCallbackServer() {
     if (disposed) return
     const myEpoch = lifecycleEpoch
-    const expectedLock = currentLockEpoch()
     const cb = callbackConfigOf()
-    const shouldListen = () => !disposed && myEpoch === lifecycleEpoch && isEnabled() && cb.enabled && isHostWritable() && currentLockEpoch() === expectedLock
+    const capturedLease = rt.teamWriteLease?.()
+    const leaseValid = () => {
+      if (typeof rt.assertTeamWriteLease !== 'function') return true
+      try {
+        rt.assertTeamWriteLease(capturedLease)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const shouldListen = () => !disposed && myEpoch === lifecycleEpoch && isEnabled() && cb.enabled && isHostWritable() && leaseValid()
     if (!shouldListen()) {
       await callbackServer.stop()
       return
     }
     await loadRequestsOnce()
-    if (!shouldListen()) {
-      await callbackServer.stop()
-      return
-    }
-    await host.secrets?.load?.()
     if (!shouldListen()) {
       await callbackServer.stop()
       return
@@ -1313,12 +1316,14 @@ export function install(rt, host) {
 
   async function sync() {
     if (disposed) return
-    await host.secrets?.load?.()
     if (!isEnabled()) {
       await callbackServer.stop()
       syncTools()
       return
     }
+    // Do not call host.secrets.load() from sync(): secretsChanged() invokes
+    // sync(), and reloading a transiently unreadable vault re-fires
+    // secretsChanged() in an infinite notify -> sync -> load loop.
     await reconcileCallbackServer()
     syncTools()
     rt.notifyLive?.()

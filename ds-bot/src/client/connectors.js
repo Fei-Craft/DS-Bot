@@ -508,8 +508,10 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
   const copyCallbackSecret = (rotate = false) => {
     if (busy || readOnly) return
     setSecretFeedback(null)
+    let action = 'reveal-callback-secret'
+    if (rotate) action = 'rotate-callback-secret'
     void run(
-      actions.connectorConnect(connector.id, { action: rotate ? 'rotate-callback-secret' : 'reveal-callback-secret' }),
+      actions.connectorConnect(connector.id, { action }),
       (res) => {
         if (typeof res?.callbackSecret === 'string' && res.callbackSecret !== '') {
           // Never store plaintext signing secrets in the shared `codeCopies` Map.

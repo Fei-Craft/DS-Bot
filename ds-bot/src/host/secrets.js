@@ -740,6 +740,14 @@ export function install(rt) {
         secrets.clear()
       } else {
         blocked = reason(error)
+        // An unreadable file yields no newer disk state — the in-memory map is
+        // untouched, so this read must not count as a fresh generation. Counting it
+        // would defeat the write rollback fence in commit(): an in-flight write can
+        // fail exactly because the path is unreadable (its own temp-file write even
+        // succeeds in the same directory), and a concurrent reload triggered by the
+        // write failure notification would then be mistaken for a newer disk state,
+        // skipping the rollback and registering the never-saved key in memory.
+        reloadGeneration -= 1
         rt.warn('ds-bot: unreadable secrets file %s (%s)', path, blocked)
       }
       notify({ declare })
