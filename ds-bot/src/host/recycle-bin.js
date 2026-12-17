@@ -38,6 +38,7 @@ const PATCH_WHITE = /\p{White_Space}/u
 const MAX_SHELL_DEPTH = 4
 const MAX_PARENT_DEPTH = 16
 const CONTROL_PREFIXES = new Set(['if', 'while', 'until', 'then', 'do', 'else', 'elif', '!'])
+const COMPOUND_STARTERS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', '}', 'time'])
 const LOOP_KEYWORDS = new Set(['for', 'while', 'until'])
 const TERMINATORS = new Set(['done', 'fi', 'esac'])
 
@@ -162,6 +163,34 @@ function wordEdge(char) {
   return char === undefined || /[\s;|&(){}<>#"'\\\n\r]/.test(char)
 }
 
+// POSIX backtick substitution unescapes `\\`, `\``, `\$`, backslash-newline,
+// and `\"` when the backticks sit inside double quotes.
+function unescapeBacktick(inner, inDoubleQuote) {
+  let out = ''
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] !== '\\') {
+      out += inner[i]
+      continue
+    }
+    const next = inner[i + 1]
+    if (next === '\\' || next === '`' || next === '$' || (inDoubleQuote && next === '"')) {
+      out += next
+      i += 1
+      continue
+    }
+    if (next === '\n') {
+      i += 1
+      continue
+    }
+    if (next === '\r') {
+      i += inner[i + 2] === '\n' ? 2 : 1
+      continue
+    }
+    out += '\\'
+  }
+  return out
+}
+
 // bash treats `\` as an escape. pwsh and cmd do not: `\` is a path separator.
 // pwsh escapes with a backtick outside single quotes, and `<# ... #>` ends at `#>`.
 function scanCommand(command, tool = 'bash') {
@@ -173,12 +202,31 @@ function scanCommand(command, tool = 'bash') {
   let quote = null
   let tokenQuoted = false
   let tokenSingleQuoted = true
+  let tokenCommands = []
+  let tokenOpen = false
   let escapedFrom = null
   let redirecting = false
   const resetToken = () => {
     token = ''
     tokenQuoted = false
     tokenSingleQuoted = true
+    tokenCommands = []
+    tokenOpen = false
+  }
+  const takeSubstitution = (start, inDoubleQuote) => {
+    const end = substitutionEnd(command, start, { windows, powershell })
+    tokenSingleQuoted = false
+    if (end === -1) {
+      tokenOpen = true
+      token += command.slice(start)
+      return command.length - 1
+    }
+    token += command.slice(start, end + 1)
+    const tick = command[start] === '`'
+    let inner = command.slice(start + (tick ? 1 : 2), end)
+    if (tick) inner = unescapeBacktick(inner, inDoubleQuote)
+    tokenCommands.push(inner)
+    return end
   }
   const pushToken = () => {
     if (token === '' && !tokenQuoted) return
@@ -188,8 +236,13 @@ function scanCommand(command, tool = 'bash') {
       resetToken()
       return
     }
-    const substitution = !tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token)
-    current.tokens.push({ text: token, substitution })
+    const substitution = tokenOpen || tokenCommands.length > 0 || (!tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token))
+    current.tokens.push({
+      text: token,
+      substitution,
+      commands: tokenCommands,
+      open: tokenOpen,
+    })
     resetToken()
   }
   const pushSegment = () => {
@@ -214,6 +267,17 @@ function scanCommand(command, tool = 'bash') {
       continue
     }
     if (quote !== null) {
+      if (quote === "$'") {
+        if (char === '\\') {
+          token += char
+          i += 1
+          if (i < command.length) token += command[i]
+          continue
+        }
+        if (char === "'") { quote = null; tokenQuoted = true; continue }
+        token += char
+        continue
+      }
       if (char === quote) { quote = null; tokenQuoted = true; continue }
       if (powershell && char === '`' && quote !== "'") {
         const skipped = skipBreak(i)
@@ -240,11 +304,7 @@ function scanCommand(command, tool = 'bash') {
       // $(...) and `...` keep their own quotes. An inner " must not close the
       // outer string, or the substitution is split and a delete inside it is missed.
       if (quote === '"' && ((char === '$' && command[i + 1] === '(') || (!windows && char === '`'))) {
-        const end = substitutionEnd(command, i, { windows, powershell })
-        tokenSingleQuoted = false
-        const stop = end === -1 ? command.length - 1 : end
-        token += command.slice(i, stop + 1)
-        i = stop
+        i = takeSubstitution(i, true)
         continue
       }
       token += char
@@ -261,6 +321,13 @@ function scanCommand(command, tool = 'bash') {
     }
     if (char === '#' && token === '' && !tokenQuoted) {
       while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
+      continue
+    }
+    if (!windows && char === '$' && command[i + 1] === "'") {
+      token += '$'
+      quote = "$'"
+      tokenQuoted = true
+      i += 1
       continue
     }
     if (char === '"' || char === "'") { quote = char; tokenQuoted = true; if (char === '"') tokenSingleQuoted = false; continue }
@@ -282,14 +349,7 @@ function scanCommand(command, tool = 'bash') {
     }
     // Unquoted backticks are one substitution, spaces included. pwsh uses ` as an escape.
     if (!windows && char === '`') {
-      token += char
-      tokenSingleQuoted = false
-      i += 1
-      while (i < command.length && command[i] !== '`') {
-        token += command[i]
-        i += 1
-      }
-      if (i < command.length) token += command[i]
+      i = takeSubstitution(i, false)
       continue
     }
     if (/[\s]/.test(char)) { pushToken(); continue }
@@ -458,8 +518,8 @@ function substitutionEnd(text, start, { windows, powershell }) {
       commandStart = false
       return 0
     }
-    if (top !== undefined && top.depth === depth && !value.complex && value.text === 'esac' && (top.phase === 'pattern' || (top.phase === 'body' && commandStart))) {
-      if (top.phase === 'pattern' && top.started) return -1
+    if (top !== undefined && top.depth === depth && !value.complex && value.text === 'esac'
+      && ((top.phase === 'pattern' && !top.started) || (top.phase === 'body' && commandStart))) {
       cases.pop()
       commandStart = true
       return 0
@@ -467,6 +527,11 @@ function substitutionEnd(text, start, { windows, powershell }) {
     if (top !== undefined && top.depth === depth && top.phase === 'pattern') {
       top.started = true
       commandStart = false
+      return 0
+    }
+    if (commandStart && !value.complex && COMPOUND_STARTERS.has(value.text)
+      && (top === undefined || top.depth !== depth || top.phase === 'body')) {
+      commandStart = true
       return 0
     }
     commandStart = false
@@ -478,6 +543,11 @@ function substitutionEnd(text, start, { windows, powershell }) {
   }
   for (let i = start + 2; i < text.length && depth > 0; i += 1) {
     const char = text[i]
+    if (quote === "$'") {
+      if (char === '\\') { i += 1; continue }
+      if (char === "'") quote = null
+      continue
+    }
     if (quote === "'") {
       if (char === "'") quote = null
       continue
@@ -511,6 +581,12 @@ function substitutionEnd(text, start, { windows, powershell }) {
     }
     if (char === '#' && word === '' && !wordComplex && wordEdge(text[i - 1])) {
       while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i += 1
+      continue
+    }
+    if (!windows && char === '$' && text[i + 1] === "'") {
+      quote = "$'"
+      wordComplex = true
+      i += 1
       continue
     }
     if ((char === '$' && text[i + 1] === '(') || (!windows && char === '`')) {
@@ -557,10 +633,17 @@ function substitutionEnd(text, start, { windows, powershell }) {
       commandStart = true
       continue
     }
+    if (char === '<' || char === '>') {
+      if (finishWord() === -1) return -1
+      continue
+    }
     if (char === '(') {
       if (finishWord() === -1) return -1
       const top = topCase()
-      if (!windows && top !== undefined && top.depth === depth && top.phase === 'pattern' && !top.started) continue
+      if (!windows && top !== undefined && top.depth === depth && top.phase === 'pattern' && !top.started) {
+        top.started = true
+        continue
+      }
       depth += 1
       commandStart = true
       continue
@@ -585,30 +668,13 @@ function substitutionEnd(text, start, { windows, powershell }) {
   return -1
 }
 
-// Bodies of `$(...)` and `` `...` ``. A bare `$NAME` is not a command.
-// `open` is an unclosed `$(`, or an unclosed backtick outside Windows.
-function commandSubstitutions(text, tool = 'bash') {
-  const powershell = tool === 'pwsh' || tool === 'powershell'
-  const windows = powershell || tool === 'cmd'
-  const commands = []
-  let open = false
-  for (let i = 0; i < text.length; i += 1) {
-    const nested = (!windows && text[i] === '`') || (text[i] === '$' && text[i + 1] === '(')
-    if (!nested) continue
-    const end = substitutionEnd(text, i, { windows, powershell })
-    if (end === -1) { open = true; break }
-    commands.push(text.slice(i + (text[i] === '`' ? 1 : 2), end))
-    i = end
-  }
-  return { commands, open }
-}
-
+// Substitutions are recorded while scanCommand still has quote state.
+// Re-scanning the dequoted token text would pair quotes that were never together.
 function refuseSubstitutions(tokens, tool, depth) {
   for (const token of tokens) {
     if (token.substitution !== true) continue
-    const { commands, open } = commandSubstitutions(token.text, tool)
-    if (open) return refuse('a command substitution was not closed, so it was not run')
-    for (const sub of commands) {
+    if (token.open === true) return refuse('a command substitution was not closed, so it was not run')
+    for (const sub of token.commands ?? []) {
       const inner = classifyCommand(sub, { tool }, depth + 1)
       if (inner.action !== 'passthrough') return refuse('a command substitution contains a delete, so it was not run')
     }
