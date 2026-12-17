@@ -37,11 +37,15 @@ export function sanitizeProbeError(raw, secret) {
   return text
 }
 
+const PROVIDER_ERROR_HEAD = /^\s*[^{}\r\n]{0,128}?\bapi\s+error\s*\(\s*([45]\d\d)\s*\)\s*:\s*/i
+const STATUS_HEAD = /^\s*(?:(?:provider\s+)?answered\s+|HTTP[_ ]?)?([45]\d\d)(?:\s*:\s*|\s+|$)/i
+
 export function statusFromError(error) {
   const direct = error?.status ?? error?.failure?.status
   if (Number.isInteger(direct) && direct >= 100 && direct <= 599) return direct
   const message = typeof error?.message === 'string' ? error.message : String(error ?? '')
-  const match = /^\s*(?:HTTP[_ ]?)?([45]\d\d)(?=:\s*|\s|$)/i.exec(message)
+  const match = PROVIDER_ERROR_HEAD.exec(message)
+    ?? STATUS_HEAD.exec(message)
     ?? /\b(?:answered\s+|HTTP[_ ]?)([45]\d\d)\b/i.exec(message)
     ?? /^HTTP_([45]\d\d)$/i.exec(String(error?.code ?? ''))
   return match ? Number(match[1]) : undefined
@@ -150,6 +154,13 @@ function identifiesMissingModel(status, detail, code, type) {
 
 function modelMissingFromBody(status, text, rawCode, rawType) {
   if (status !== undefined && status !== 400 && status !== 404) return false
+  // Responses SDKs may echo the same status in both the wrapper and plain-text body.
+  for (let i = 0; i < 2; i++) {
+    const statusHead = STATUS_HEAD.exec(text)
+    if (!statusHead) break
+    if (Number(statusHead[1]) !== status) return false
+    text = text.slice(statusHead[0].length)
+  }
   let parsed
   try { parsed = JSON.parse(text) } catch { /* plain text is supported below */ }
   if (Array.isArray(parsed)) parsed = parsed[0]
@@ -161,8 +172,13 @@ function modelMissingFromBody(status, text, rawCode, rawType) {
 function modelMissingFromStream(status, failure) {
   const code = String(failure?.code ?? '')
   if (/^(?:AUTH|RATE_LIMIT|QUOTA|TIMEOUT|TRANSPORT|ABORTED)$/i.test(code)) return false
-  const message = String(failure?.message ?? (typeof failure === 'string' ? failure : ''))
-    .replace(/^\s*(?:(?:provider\s+)?answered\s+|HTTP[_ ]?)?[45]\d\d(?:\s*:\s*|\s+)/i, '')
+  if (status === undefined && /^SERVER$/i.test(code)) return false
+  let message = String(failure?.message ?? (typeof failure === 'string' ? failure : ''))
+  const envelope = PROVIDER_ERROR_HEAD.exec(message)
+  if (envelope) {
+    if (Number(envelope[1]) !== status) return false
+    message = message.slice(envelope[0].length)
+  }
   return modelMissingFromBody(status, message, code, failure?.type)
 }
 
