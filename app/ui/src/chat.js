@@ -923,6 +923,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       onSubagentCatalogChange,
       actions,
       hooks,
+      snapshots: team.snapshots,
       feed,
       registry,
     }))

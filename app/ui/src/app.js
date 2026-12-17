@@ -42,6 +42,7 @@ import { RIGHT_PANE_TAB_SLOT, SIDEBAR_SETTINGS_SLOT, ShellOverlayHost, slots, us
 export { ShellOverlayHost }
 import { createTeam } from './team.js'
 import { conversationTitleOf, useWindowTitle } from './window-title.js'
+import { bindSidebarLinkBridge, resolveSidebarLinkBotId, sidebarLinksBlockedByUi } from './sidebar-links.js'
 
 const LazyWorkspacePaneBody = createRetryableLazy(
   createChunkLoader(() => import('./right-panel.js'), /\/right-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i),
@@ -1064,6 +1065,38 @@ export function App({ initialTeam } = {}) {
   }, [nextChatKeyState.shown, nextChatKeyState.chatId, nextChatKeyState.key])
   const shownBot = hooks.useRoster(value => (shown ? value.byId?.[shown] : undefined))
   const shownRoom = hooks.useRoster(value => (shown ? value.roomsById?.[shown] : undefined))
+  const sidebarLinkBlocked = hooks.useUi(sidebarLinksBlockedByUi)
+  const sidebarLinkBrowser = hooks.useRoster(value => value.browser === true)
+  const sidebarLinkBotRef = useRef()
+  const readSidebarLinkBot = () => resolveSidebarLinkBotId({
+    surface: team.snapshots?.surface?.(),
+    roster: team.snapshots?.roster?.(),
+    ui: team.snapshots?.ui?.(),
+    shown: team.snapshots?.shown?.(),
+    bridge: globalThis.dsBotApp,
+    actions,
+  })
+  useEffect(() => {
+    const bridge = globalThis.dsBotApp
+    if (typeof bridge?.setSidebarLinkContext !== 'function') return
+    const botId = readSidebarLinkBot()
+    if (sidebarLinkBotRef.current === botId) return
+    sidebarLinkBotRef.current = botId
+    bridge.setSidebarLinkContext(botId)
+  }, [team, actions, surfaceMode, shown, shownBot, shownRoom, sidebarLinkBlocked, sidebarLinkBrowser])
+  useEffect(() => {
+    const bridge = globalThis.dsBotApp
+    const off = bindSidebarLinkBridge({
+      bridge,
+      getContext: readSidebarLinkBot,
+      getOrigin: () => globalThis.location?.origin,
+      actions,
+    })
+    return () => {
+      off()
+      try { bridge?.setSidebarLinkContext?.(null) } catch { /* ignore */ }
+    }
+  }, [team, actions])
   const activeControlSessionId = shown && !shownRoom ? (shownBot ? currentPart(shownBot) : shown) : null
   const [sessionControlsState, setSessionControlsState] = useState({ sessionId: null, value: null })
   const activeControlSessionRef = useRef(activeControlSessionId)

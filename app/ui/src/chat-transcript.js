@@ -16,6 +16,7 @@ import { isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcrip
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { UserMessageText } from './user-text.js'
+import { interceptChatLinkClick, resolveSidebarLinkBotId } from './sidebar-links.js'
 
 // The chat follows its end while the user is this close to it.
 const FOLLOW_PX = 80
@@ -712,6 +713,7 @@ export const Transcript = memo(function Transcript({
   onSubagentCatalogChange,
   actions,
   hooks,
+  snapshots,
   feed,
   registry,
 }) {
@@ -1106,7 +1108,21 @@ export const Transcript = memo(function Transcript({
   }
 
   const onFlowPointerDownCapture = (event) => noteFlowInteraction(event.target, false)
-  const onFlowClickCapture = (event) => noteFlowInteraction(event.target, true)
+  const onFlowClickCapture = (event) => {
+    noteFlowInteraction(event.target, true)
+    const shownId = snapshots?.shown?.()
+    const botId = shownId === sessionId
+      ? resolveSidebarLinkBotId({
+        surface: snapshots?.surface?.(),
+        roster: snapshots?.roster?.(),
+        ui: snapshots?.ui?.(),
+        shown: shownId,
+        bridge: globalThis.dsBotApp,
+        actions,
+      })
+      : null
+    interceptChatLinkClick(event, { botId, actions, origin: globalThis.location?.origin })
+  }
   const onFlowKeyDownCapture = (event) => {
     if (event.key === 'Enter' || event.key === ' ') noteFlowInteraction(event.target, true)
   }
