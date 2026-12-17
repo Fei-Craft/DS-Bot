@@ -2152,9 +2152,17 @@ test('plain-HTTP POST waiting longer than connect timeoutMs for response headers
 })
 
 test('forwarded https:// allows slow response headers past connect timeoutMs and honors explicit headersTimeoutMs after TLS handshake', async () => {
+  // `timeoutMs` bounds the TLS handshake as well as the connect, so a runner whose handshake
+  // outlived the old 250ms budget turned the expected 200 into a 502 before the slow headers
+  // were due (#4153). The handshake budget and the header delay widen together, so the headers
+  // still arrive past `timeoutMs`. A failure now names both ends: the bridge's own 502 reason
+  // and the server-side TLS errors.
+  const connectTimeoutMs = 1000
+  const slowHeadersMs = 1500
+  const tlsErrors = []
   const { key, cert } = createSelfSignedLoopbackCert()
   const slowTlsServer = https.createServer({ key, cert }, (req, res) => {
-    const delayMs = req.url === '/timeout' ? 600 : 450
+    const delayMs = req.url === '/timeout' ? 600 : slowHeadersMs
     const timer = setTimeout(() => {
       if (res.destroyed) return
       res.writeHead(200, { 'content-type': 'text/plain' })
@@ -2162,6 +2170,8 @@ test('forwarded https:// allows slow response headers past connect timeoutMs and
     }, delayMs)
     timer.unref?.()
   })
+  // Server-side handshake failures never reach the client; keep them so a flake names both ends.
+  slowTlsServer.on('tlsClientError', (error) => { tlsErrors.push(`${error.code ?? 'err'}: ${error.message}`) })
   const tlsPort = await listen(slowTlsServer)
 
   const dir = mkdtempSync(join(tmpdir(), 'dsb-proxy-tls-slow-'))
@@ -2190,7 +2200,7 @@ test('forwarded https:// allows slow response headers past connect timeoutMs and
       "  resolveSystemProxy: async () => 'DIRECT',",
       "  getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),",
       '  allowLoopbackTargets: true,',
-      '  timeoutMs: 250,',
+      '  timeoutMs: ' + String(connectTimeoutMs) + ',',
       '})',
       'const bBounded = await createProxyBridge({',
       "  getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),",
@@ -2214,10 +2224,14 @@ test('forwarded https:// allows slow response headers past connect timeoutMs and
       '}',
     ].join('\n')
 
-    await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
-      env: { ...process.env, NODE_EXTRA_CA_CERTS: caPath },
-      timeout: 15_000,
-    })
+    try {
+      await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
+        env: { ...process.env, NODE_EXTRA_CA_CERTS: caPath },
+        timeout: 15_000,
+      })
+    } catch (error) {
+      throw new Error(`TLS slow-headers child failed: ${String(error.message).slice(0, 300)} stderr=${String(error.stderr ?? '').slice(0, 500)} serverTlsErrors=${JSON.stringify(tlsErrors)}`)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
     await closeServer(slowTlsServer)
