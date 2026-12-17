@@ -12,6 +12,14 @@ const flush = async (turns = 1) => {
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
+const waitFor = async (check, what = 'the expected state', ms = 2_000) => {
+  const until = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`)
+    await sleep(10)
+  }
+}
+
 const source = (id, name, thumbnail = 'data:image/png;base64,AA==') => ({
   id,
   name,
@@ -116,14 +124,29 @@ test('cancel and timeout settle a request once with no source', async () => {
   assert.equal(h.bridge.choose(requestId, h.sent[0][1].sources[0].id), false)
   assert.equal(h.callbacks.length, 1)
 
-  const timed = harness({ sources: [source('screen:0:0', 'Screen')], timeoutMs: 20 })
+  const timed = harness({ sources: [source('screen:0:0', 'Screen')], timeoutMs: 80 })
   timed.dispatch()
   await flush()
   assert.equal(timed.callbacks.length, 0)
-  await sleep(60)
+  await waitFor(() => timed.callbacks.length === 1, 'the picker timeout')
   assert.deepEqual(timed.callbacks, [{}])
   assert.equal(timed.bridge.cancel(timed.sent[0][1].requestId), false, 'a timed-out request cannot settle again')
   assert.equal(timed.callbacks.length, 1)
+})
+
+test('the picker timeout starts only after the source list is sent', async () => {
+  let releaseSources
+  const pending = new Promise(resolve => { releaseSources = resolve })
+  const h = harness({ sources: () => pending, timeoutMs: 80 })
+  h.dispatch()
+  await sleep(140)
+  assert.equal(h.callbacks.length, 0, 'enumeration time must not expire the picker before it opens')
+  releaseSources([source('screen:0:0', 'Screen')])
+  await flush()
+  assert.equal(h.sent.length, 1)
+  assert.equal(h.callbacks.length, 0)
+  await waitFor(() => h.callbacks.length === 1, 'the picker timeout after send')
+  assert.deepEqual(h.callbacks, [{}])
 })
 
 test('requests outside the main frame, origin, gesture or video-only shape are denied without a dialog', () => {
@@ -154,18 +177,22 @@ test('requests outside the main frame, origin, gesture or video-only shape are d
   assert.equal(gone.getSourcesCalls.length, 0)
 })
 
-test('a second request while one is pending is refused and leaves the first alone', async () => {
+test('a newer trusted request settles the pending one and takes over', async () => {
   const screen = source('screen:0:0', 'Screen')
   const h = harness({ sources: [screen] })
   h.dispatch()
-  const second = []
-  h.session.displayMediaHandler(h.request(), (value) => second.push(value))
-  assert.deepEqual(second, [{}])
   await flush()
-  const payload = h.sent[0][1]
-  assert.equal(h.callbacks.length, 0)
-  assert.equal(h.bridge.choose(payload.requestId, payload.sources[0].id), true)
-  assert.deepEqual(h.callbacks, [{ video: screen }])
+  const first = h.sent[0][1]
+  h.session.displayMediaHandler(h.request(), (value) => h.callbacks.push(value))
+  assert.deepEqual(h.callbacks, [{}], 'the older pending request is settled empty')
+  await flush()
+  assert.equal(h.sent.length, 2)
+  const second = h.sent[1][1]
+  assert.notEqual(second.requestId, first.requestId)
+  assert.equal(h.bridge.choose(first.requestId, first.sources[0].id), false, 'the old picker can no longer grant')
+  assert.equal(h.bridge.choose(second.requestId, second.sources[0].id), true)
+  assert.equal(h.callbacks.length, 2)
+  assert.deepEqual(h.callbacks[1], { video: screen })
 })
 
 test('a source id never offered by the request is refused and the picker stays open', async () => {
@@ -231,9 +258,15 @@ test('permission reports the screen capture status read from systemPreferences',
 test('dispose cancels a pending request and drops the handler to deny', async () => {
   const h = harness({ sources: [source('screen:0:0', 'Screen')] })
   h.dispatch()
+  await flush()
+  const payload = h.sent[0][1]
   h.bridge.dispose()
   assert.deepEqual(h.callbacks, [{}])
-  assert.equal(h.bridge.cancel(h.sent[0]?.[1]?.requestId ?? ''), false)
+  assert.equal(h.bridge.cancel(payload.requestId), false)
+  const answers = []
+  h.session.displayMediaHandler(h.request(), (value) => answers.push(value))
+  assert.deepEqual(answers, [{}], 'the replacement handler refuses every request')
+  assert.equal(h.getSourcesCalls.length, 1, 'the replacement handler does not enumerate sources')
 })
 
 test('the preload bridge exposes the pick listener and answers only through the main process', async () => {

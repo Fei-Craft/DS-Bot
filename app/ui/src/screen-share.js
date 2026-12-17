@@ -7,7 +7,7 @@ import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 import { IslandPanel, IslandPod } from '../../../ds-bot/src/client/ui/island.js'
 import { EmptyState, Segmented } from '../../../ds-bot/src/client/ui/controls.js'
 import { useLinger } from '../../../ds-bot/src/client/motion.js'
-import { useScrollFade } from '../../../ds-bot/src/client/ui/scroll-fade.js'
+import { useScrollFade } from '../../../ds-bot/src/client/ui/popover.js'
 import { MonitorIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { installStyles } from '../../../ds-bot/src/client/style-install.js'
@@ -93,8 +93,14 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
   }
 
   const list = kind === 'window' ? windows : screens
+  const selected = selectedId !== '' && list.some(source => source?.id === selectedId)
+  const switchKind = (nextKind) => {
+    setKind(nextKind)
+    const nextList = nextKind === 'window' ? windows : screens
+    if (!nextList.some(source => source?.id === selectedId)) setSelectedId('')
+  }
   const choose = () => {
-    if (active !== null && selectedId !== '') void controller.choose(active.requestId, selectedId)
+    if (active !== null && selected) void controller.choose(active.requestId, selectedId)
   }
 
   return h(Dialog, {
@@ -109,7 +115,7 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
     onClose: () => { controller.cancelPick() },
     footer: [
       h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => controller.cancelPick() }, t('Cancel')),
-      h('button', { key: 'share', type: 'button', className: 'bt-send bt-soft-sm', disabled: selectedId === '', onClick: choose }, t('Share')),
+      h('button', { key: 'share', type: 'button', className: 'bt-send bt-soft-sm', disabled: !selected, onClick: choose }, t('Share')),
     ],
   },
   h('div', { className: 'dsb-screen-share-dialog-body' },
@@ -121,8 +127,8 @@ export function ScreenSharePickerDialog({ controller, snapshot, roster = null, s
       ? h('p', { className: 'dsb-screen-share-warning', role: 'alert' }, t('Screen recording permission is blocked'))
       : null,
     h(Segmented, { label: t('Source type'), value: kind, className: 'dsb-screen-share-seg' },
-      h('button', { type: 'button', 'aria-pressed': kind === 'screen', onClick: () => setKind('screen') }, kindLabel('screen', screens.length)),
-      h('button', { type: 'button', 'aria-pressed': kind === 'window', onClick: () => setKind('window') }, kindLabel('window', windows.length))),
+      h('button', { type: 'button', 'aria-pressed': kind === 'screen', onClick: () => switchKind('screen') }, kindLabel('screen', screens.length)),
+      h('button', { type: 'button', 'aria-pressed': kind === 'window', onClick: () => switchKind('window') }, kindLabel('window', windows.length))),
     h('div', { className: 'dsb-screen-share-sources', ref: listRef, role: 'group', 'aria-label': t('Choose what to share') },
       list.length === 0
         ? h(EmptyState, { className: 'dsb-screen-share-empty' }, t('No sources found'))
@@ -173,7 +179,8 @@ export function ScreenSharePanel({ controller, snapshot }) {
     node.srcObject = controller.getStream?.() ?? null
     try { void Promise.resolve(node.play?.()).catch(() => {}) } catch { /* the element is gone */ }
     return () => { try { node.srcObject = null } catch { /* the element is gone */ } }
-  }, [controller, snapshot?.generation, snapshot?.phase])
+    // Pausing keeps the same stream; rebinding on phase would blank the last frame.
+  }, [controller, snapshot?.generation])
   const paused = snapshot?.phase === 'paused'
   const sourceName = snapshot?.sourceName || t('Shared screen')
   return h(IslandPanel, {

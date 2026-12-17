@@ -2281,13 +2281,13 @@ export const Composer = memo(function Composer({
     if (screenShare && !isAgentChat && !isSubagent) {
       const share = screenShare.getSnapshot()
       if (share.phase === 'live' && share.chatId === chatId && share.sessionId === sessionId) {
-        const frame = await import('./screen-share.js')
-        if (!frame.hasScreenShareFile(items)) {
-          if (screenShareCaptureLockRef.current) return
-          screenShareCaptureLockRef.current = true
-          const gen = share.generation
-          const seq = draftEditSeqRef.current
-          try {
+        if (screenShareCaptureLockRef.current) return
+        screenShareCaptureLockRef.current = true
+        const gen = share.generation
+        const seq = draftEditSeqRef.current
+        try {
+          const frame = await import('./screen-share.js')
+          if (!frame.hasScreenShareFile(items)) {
             const shot = await frame.captureScreenShareFrame({ video: screenShare.getVideo?.() ?? null, limits: attachmentLimitsOf(rosterRef.current), existingItems: items })
             const now = screenShare.getSnapshot()
             if (!mountedRef.current || chatKeyRef.current !== originChatKey || sessionIdRef.current !== originSessionId
@@ -2299,12 +2299,12 @@ export const Composer = memo(function Composer({
               return
             }
             items.push(built.next[0])
-          } catch (failure) {
-            if (mountedRef.current && chatKeyRef.current === originChatKey) setError(hostText(failure?.message ?? String(failure)))
-            return
-          } finally {
-            screenShareCaptureLockRef.current = false
           }
+        } catch (failure) {
+          if (mountedRef.current && chatKeyRef.current === originChatKey) setError(hostText(failure?.message ?? String(failure)))
+          return
+        } finally {
+          screenShareCaptureLockRef.current = false
         }
       }
     }
@@ -3127,7 +3127,7 @@ export const Composer = memo(function Composer({
       caption: `${zoomedAttachment.name} · ${fileSizeText(zoomedAttachment.size)}`,
       onClose: () => setZoomedAttachment(null),
     }) : null,
-    screenShare ? h(ScreenShareDialog, {
+    screenShare && (screenShareState?.pick || screenShareState?.error) ? h(ScreenShareDialog, {
       controller: screenShare,
       snapshot: screenShareState,
       roster,

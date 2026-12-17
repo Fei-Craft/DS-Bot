@@ -4,6 +4,14 @@ import { createScreenShareController, screenShareModeOf } from '../ui/src/screen
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
+const waitFor = async (check, what = 'the expected state', ms = 2_000) => {
+  const until = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
 function fakeTrack() {
   const listeners = new Map()
   return {
@@ -151,7 +159,7 @@ test('track ended stops the share; setContext mismatch or blocked stops it', asy
 
 test('cancel pick, timeout auto-close and permission error stay safe', async () => {
   const { env, state } = electronEnv()
-  const controller = createScreenShareController({ env, timeoutMs: 20 })
+  const controller = createScreenShareController({ env, timeoutMs: 60 })
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   pickEvent(state)
   assert.equal(controller.cancelPick(), true)
@@ -177,8 +185,7 @@ test('cancel pick, timeout auto-close and permission error stay safe', async () 
 
   controller.begin({ chatId: 'b1', sessionId: 's1' })
   pickEvent(state, 'r2')
-  await new Promise(resolve => setTimeout(resolve, 40))
-  assert.equal(controller.getSnapshot().pick, null)
+  await waitFor(() => controller.getSnapshot().pick === null, 'the picker timeout')
   assert.ok(state.cancelled.includes('r2'))
   state.reject(Object.assign(new Error('timeout'), { name: 'AbortError' }))
   await flush()
@@ -250,6 +257,62 @@ test('browser fallback uses getDisplayMedia directly and pagehide stops', async 
   handler()
   assert.equal(controller.getSnapshot().phase, 'idle')
   assert.equal(stream.track.stopped, true)
+})
+
+test('switching context clears an idle permission error', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  state.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().error, 'permission')
+  controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: false })
+  assert.equal(controller.getSnapshot().error, null, 'an error must not follow the user to another chat')
+
+  controller.begin({ chatId: 'b2', sessionId: 's2' })
+  state.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+  await flush()
+  assert.equal(controller.getSnapshot().error, 'permission')
+  controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: true })
+  assert.equal(controller.getSnapshot().error, null, 'entering Classic clears the error too')
+})
+
+test('a late pick event after its context is gone is cancelled in the main process', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.begin({ chatId: 'b1', sessionId: 's1' })
+  controller.setContext({ chatId: 'b2', sessionId: 's2', blocked: false })
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  pickEvent(state, 'r-late')
+  assert.deepEqual(state.cancelled, ['r-late'])
+  assert.equal(controller.getSnapshot().pick, null)
+  assert.equal(controller.getSnapshot().phase, 'idle')
+})
+
+test('browser fallback treats a picker cancel as a silent cancel', async () => {
+  const env = {
+    navigator: { mediaDevices: { getDisplayMedia() { return Promise.reject(Object.assign(new Error('cancel'), { name: 'NotAllowedError' })) } } },
+    document: fakeDocument(),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const controller = createScreenShareController({ env })
+  assert.equal(controller.begin({ chatId: 'r1', sessionId: 'r1' }), true)
+  await flush()
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(controller.getSnapshot().error, null, 'a browser cancel must not show the macOS permission guide')
+
+  const failing = {
+    navigator: { mediaDevices: { getDisplayMedia() { return Promise.reject(Object.assign(new Error('no source'), { name: 'NotFoundError' })) } } },
+    document: fakeDocument(),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const failed = createScreenShareController({ env: failing })
+  failed.begin({ chatId: 'r1', sessionId: 'r1' })
+  await flush()
+  assert.equal(failed.getSnapshot().error, 'failed')
 })
 
 test('refreshPermission records the bridge permission state', async () => {

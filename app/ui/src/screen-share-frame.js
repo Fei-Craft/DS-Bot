@@ -31,7 +31,7 @@ export class ScreenShareFrameError extends Error {
   }
 }
 
-const stagedByteCost = size => Math.ceil(size / 3) * 4
+const stagedByteCost = (size, isImage) => (isImage ? Math.ceil(size / 3) * 4 : size)
 
 // The largest JPEG the next attachment may be after counting the draft's current files:
 // single image size, total image bytes, image count, and the Base64-inflated batch budget.
@@ -47,7 +47,7 @@ export function screenShareFrameBudget(limits = {}, existingItems = []) {
   let allowed = Number.isFinite(limits?.maxImageBytes) ? limits.maxImageBytes : Infinity
   if (Number.isFinite(limits?.maxMessageImageBytes)) allowed = Math.min(allowed, limits.maxMessageImageBytes - usable)
   if (Number.isFinite(limits?.maxBatchBytes)) {
-    const used = existing.reduce((sum, item) => sum + stagedByteCost(Number.isFinite(item?.size) ? item.size : 0), 0)
+    const used = existing.reduce((sum, item) => sum + stagedByteCost(Number.isFinite(item?.size) ? item.size : 0, item?.isImage === true), 0)
     allowed = Math.min(allowed, Math.floor(Math.max(0, limits.maxBatchBytes - used) / 4) * 3)
   }
   if (!Number.isFinite(allowed) || allowed <= 0) return { ok: false, reason: 'budget', allowedBytes: 0 }

@@ -56,6 +56,16 @@ test('screenShareFrameBudget accounts for image count, total image bytes and bas
   assert.equal(screenShareFrameBudget({ ...baseLimits(), maxBatchBytes: 0 }, []).ok, false)
 })
 
+test('screenShareFrameBudget charges non-image attachments at their raw size', () => {
+  const limits = { ...baseLimits(), maxImageBytes: 1_000_000, maxMessageImageBytes: 1_000_000, maxBatchBytes: 1_000_000 }
+  const nonImage = screenShareFrameBudget(limits, [{ isImage: false, size: 800_000 }])
+  assert.equal(nonImage.ok, true)
+  assert.equal(nonImage.allowedBytes, 150_000)
+  const mixed = screenShareFrameBudget(limits, [{ isImage: true, size: 600 }, { isImage: false, size: 800_000 }])
+  assert.equal(mixed.ok, true)
+  assert.equal(mixed.allowedBytes, 149_400)
+})
+
 test('captureScreenShareFrame draws one frame at max 1920 and returns a marked JPEG File', async () => {
   const doc = makeDocument([100])
   const video = { readyState: 2, videoWidth: 3840, videoHeight: 2160 }

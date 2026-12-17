@@ -12,7 +12,8 @@ export const SCREEN_SHARE_CHANNELS = {
 }
 
 const THUMBNAIL_SIZE = { width: 320, height: 180 }
-const REQUEST_TIMEOUT_MS = 30_000
+// The renderer gives up 5 s earlier than this, so a slow picker never turns into a permission error.
+const REQUEST_TIMEOUT_MS = 35_000
 const MAX_THUMBNAIL_LENGTH = 1_000_000
 const PERMISSION_STATES = new Set(['granted', 'denied', 'restricted', 'not-determined', 'unknown'])
 
@@ -91,18 +92,21 @@ export function createScreenShare({
     } catch (error) {
       log.warn?.('DS Bot: the screen-share picker could not be sent:', error)
       settle(record, {})
+      return
     }
+    record.timer = setTimeout(() => { settle(record, {}) }, timeoutMs)
+    record.timer.unref?.()
   }
 
   const onDisplayMediaRequest = (request, callback) => {
     if (typeof callback !== 'function') return
-    if (!trusted(request) || pending.size > 0) {
+    if (!trusted(request)) {
       try { callback({}) } catch { /* the request is gone already */ }
       return
     }
+    // A newer trusted request from the same team window wins: the old picker is settled first.
+    cancelAll()
     const record = { id: randomUUID(), callback, sources: new Map(), settled: false, timer: undefined }
-    record.timer = setTimeout(() => { settle(record, {}) }, timeoutMs)
-    record.timer.unref?.()
     pending.set(record.id, record)
     void Promise.resolve()
       .then(() => desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { ...THUMBNAIL_SIZE } }))

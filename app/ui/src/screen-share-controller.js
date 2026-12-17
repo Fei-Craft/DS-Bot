@@ -64,6 +64,10 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     }
   }
 
+  const cancelRequest = (requestId) => {
+    try { void Promise.resolve(env.dsBotApp?.screenShare?.cancel?.(requestId)).catch(() => {}) } catch { /* the request is gone */ }
+  }
+
   const releaseStream = (target) => {
     if (target === null || target === undefined) return
     try {
@@ -146,7 +150,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     pending = null
     clearPickTimer()
     const switching = snapshot.phase === SCREEN_SHARE_PHASES.LIVE || snapshot.phase === SCREEN_SHARE_PHASES.PAUSED
-    if (cancelled) {
+    if (cancelled || (mode === 'browser' && error?.name === 'NotAllowedError')) {
       if (switching) publish({ pick: null })
       else publish({ phase: SCREEN_SHARE_PHASES.IDLE, chatId: null, sessionId: null, pick: null, error: null })
       return
@@ -200,8 +204,12 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   }
 
   const onPick = (payload) => {
-    if (disposed || pending === null) return
+    if (disposed) return
     if (payload === null || typeof payload !== 'object' || typeof payload.requestId !== 'string') return
+    if (pending === null) {
+      cancelRequest(payload.requestId)
+      return
+    }
     const sources = Array.isArray(payload.sources) ? payload.sources : []
     publish({ pick: { requestId: payload.requestId, sources } })
     clearPickTimer()
@@ -232,7 +240,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     const pick = snapshot.pick
     if (pick === null) return false
     clearPickTimer()
-    try { void Promise.resolve(env.dsBotApp?.screenShare?.cancel?.(pick.requestId)).catch?.(() => {}) } catch { /* the request is gone */ }
+    cancelRequest(pick.requestId)
     if (snapshot.phase === SCREEN_SHARE_PHASES.PICKING) {
       pending = null
       generation += 1
@@ -259,14 +267,12 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   }
 
   const stop = () => {
-    if (snapshot.phase === SCREEN_SHARE_PHASES.IDLE && snapshot.pick === null) return false
+    if (snapshot.phase === SCREEN_SHARE_PHASES.IDLE && snapshot.pick === null && snapshot.error === null && pending === null) return false
     generation += 1
     pending = null
     clearPickTimer()
     const pick = snapshot.pick
-    if (pick !== null) {
-      try { void Promise.resolve(env.dsBotApp?.screenShare?.cancel?.(pick.requestId)).catch?.(() => {}) } catch { /* gone */ }
-    }
+    if (pick !== null) cancelRequest(pick.requestId)
     const previous = stream
     stream = null
     releaseStream(previous)
@@ -287,6 +293,7 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
   }
 
   const setContext = (next = {}) => {
+    const previous = context
     context = {
       chatId: next.chatId ?? null,
       sessionId: next.sessionId ?? null,
@@ -294,7 +301,13 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
     }
     const chatMismatch = context.chatId !== null && snapshot.chatId !== context.chatId
     const sessionMismatch = context.sessionId !== null && snapshot.sessionId !== context.sessionId
-    if (snapshot.phase !== SCREEN_SHARE_PHASES.IDLE && (context.blocked || chatMismatch || sessionMismatch)) stop()
+    if (!(context.blocked || chatMismatch || sessionMismatch)) return
+    if (snapshot.phase !== SCREEN_SHARE_PHASES.IDLE || snapshot.pick !== null || pending !== null) {
+      stop()
+      return
+    }
+    const moved = previous.chatId !== context.chatId || previous.sessionId !== context.sessionId || context.blocked
+    if (snapshot.error !== null && moved) stop()
   }
 
   const clearError = () => { if (snapshot.error !== null) publish({ error: null }) }

@@ -50,7 +50,7 @@ var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
       "Share paused": "共享已暂停",
-      "Share": "分享",
+      "Share": "共享",
       "Screens": "屏幕",
       "Windows": "窗口",
       "Screen sharing": "屏幕共享",
@@ -13475,7 +13475,7 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
-      "Share paused": "Uso compartido en pausa",
+      "Share paused": "Pantalla compartida en pausa",
       "Share": "Compartir",
       "Screens": "Pantallas",
       "Windows": "Ventanas",
@@ -22732,7 +22732,7 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
-      "Share paused": "Freigabe pausiert",
+      "Share paused": "Bildschirmfreigabe pausiert",
       "Share": "Teilen",
       "Screens": "Bildschirme",
       "Windows": "Fenster",
@@ -22744,7 +22744,7 @@ var init_de = __esm({
       "Source type": "Quellentyp",
       "No sources found": "Keine Quellen gefunden",
       "Untitled": "Ohne Titel",
-      "this chat": "dieser Chat",
+      "this chat": "diesem Chat",
       "Pause screen sharing": "Bildschirmfreigabe pausieren",
       "Resume screen sharing": "Bildschirmfreigabe fortsetzen",
       "Switch source": "Quelle wechseln",

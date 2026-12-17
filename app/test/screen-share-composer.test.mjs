@@ -302,10 +302,21 @@ test('the screen-share injection point sits after slash handling and before draf
   const before = src.indexOf('if (!fellThrough) return')
   const sentAt = src.indexOf('const sentAt = Date.now()')
   const files = src.indexOf('const files = draftFilesOf(items)', sentAt)
+  assert.ok(share >= 0 && before >= 0 && sentAt >= 0 && files >= 0, 'the injection-point anchors must exist')
   assert.ok(share > before && share < sentAt && sentAt < files)
   assert.match(src, /hasScreenShareFile\(items\)/)
   assert.match(src, /draftEditSeqRef\.current !== seq/)
   assert.match(src, /now\.generation !== gen/)
+})
+
+test('the lazy screen-share import is guarded and its dialog mounts only for a pick or error', () => {
+  const src = readFileSync(new URL('../ui/src/composer-area.js', import.meta.url), 'utf8')
+  const load = src.indexOf("await import('./screen-share.js')")
+  assert.ok(load >= 0, 'the frame module import must exist')
+  const tryAt = src.lastIndexOf('try {', load)
+  const catchAt = src.indexOf('} catch (failure)', load)
+  assert.ok(tryAt >= 0 && tryAt < load && catchAt > load, 'the lazy import must sit inside the capture try/catch')
+  assert.match(src, /screenShare && \(screenShareState\?\.pick \|\| screenShareState\?\.error\) \? h\(ScreenShareDialog/)
 })
 
 test('the six screen-share dedupe rules are guarded in the send path', () => {

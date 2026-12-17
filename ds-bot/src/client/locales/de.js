@@ -1,7 +1,7 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
-  "Share paused": "Freigabe pausiert",
+  "Share paused": "Bildschirmfreigabe pausiert",
   "Share": "Teilen",
   "Screens": "Bildschirme",
   "Windows": "Fenster",
@@ -13,7 +13,7 @@ export const DE = {
   "Source type": "Quellentyp",
   "No sources found": "Keine Quellen gefunden",
   "Untitled": "Ohne Titel",
-  "this chat": "dieser Chat",
+  "this chat": "diesem Chat",
   "Pause screen sharing": "Bildschirmfreigabe pausieren",
   "Resume screen sharing": "Bildschirmfreigabe fortsetzen",
   "Switch source": "Quelle wechseln",

@@ -2,7 +2,7 @@
 
 export const ZH = {
   "Share paused": "共享已暂停",
-  "Share": "分享",
+  "Share": "共享",
   "Screens": "屏幕",
   "Windows": "窗口",
   "Screen sharing": "屏幕共享",

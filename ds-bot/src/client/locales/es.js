@@ -1,7 +1,7 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
-  "Share paused": "Uso compartido en pausa",
+  "Share paused": "Pantalla compartida en pausa",
   "Share": "Compartir",
   "Screens": "Pantallas",
   "Windows": "Ventanas",
