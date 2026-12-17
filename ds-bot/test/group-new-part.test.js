@@ -901,29 +901,208 @@ test('force stops a member that is mid-turn without any room activity flags', as
   t.after(restoreResolve)
   const agent = host.agents.get('g-b2-1')
   // The member's own room flags are clear: no live turn, no queued post, no open
-  // delegation. Only the DSH agent itself is still running, which is exactly the
-  // branch a busy-check-only force path would miss.
+  // delegation. Only the DSH agent itself is still running. Real stopMemberWork
+  // does not read agent.status, returns false, and never calls cancel.
   agent.status = 'running'
+  let cancelled = 0
+  agent.cancel = ({ kind } = {}) => {
+    cancelled += 1
+    assert.equal(kind, 'user')
+    agent.status = 'idle'
+  }
   assert.equal(host.rt.isRoomMemberSelfActive('r1', 'b2'), false)
 
   const origStop = host.rt.stopMemberWork
-  let stopCalls = 0
-  host.rt.stopMemberWork = async (roomId, botId) => {
-    stopCalls += 1
-    assert.equal(roomId, 'r1')
-    assert.equal(botId, 'b2')
-    agent.status = 'idle'
-    return true
+  const stopResults = []
+  host.rt.stopMemberWork = async (...args) => {
+    const stopped = await origStop(...args)
+    stopResults.push(stopped)
+    return stopped
   }
-  t.after(() => { host.rt.stopMemberWork = origStop })
+  const origJobs = host.rt.stopSessionJobs
+  let forcedJobStops = 0
+  host.rt.stopSessionJobs = async (sessionId, reason, options) => {
+    if (reason === 'forced new part') forcedJobStops += 1
+    return origJobs?.(sessionId, reason, options)
+  }
+  const origApprovals = host.rt.cancelApprovals
+  let approvalCancels = 0
+  host.rt.cancelApprovals = (sessionId, turn) => {
+    if (sessionId === 'g-b2-1') approvalCancels += 1
+    return origApprovals?.(sessionId, turn)
+  }
+  t.after(() => {
+    host.rt.stopMemberWork = origStop
+    host.rt.stopSessionJobs = origJobs
+    host.rt.cancelApprovals = origApprovals
+  })
 
   const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
   assert.equal(forced.ok, true)
-  assert.equal(stopCalls, 1, 'a non-idle agent must be stopped even when member activity flags are clear')
+  assert.deepEqual(stopResults, [false], 'real stopMemberWork has no rt.live turn and returns false')
+  assert.equal(cancelled, 1, 'a running agent with no rt.live entry must be cancelled directly')
+  assert.equal(forcedJobStops, 1, 'leftover jobs are cleared even though stopMemberWork returned false')
+  assert.equal(approvalCancels, 1, 'leftover approvals are cleared with the running agent')
   assert.deepEqual(forced.value.skipped, [])
   assert.equal(forced.value.switched.length, 1)
   assert.equal(forced.value.switched[0].botId, 'b2')
   assert.match(forced.value.switched[0].sessionId, /^fresh-/)
+})
+
+test('recoverNewPart force cancels a running group member when real stopMemberWork returns false', async (t) => {
+  const host = openGroupHost(t)
+  const { rt, agents } = host
+  const agent = agents.get('g-b2-1')
+  agent.status = 'running'
+  let cancelled = 0
+  agent.cancel = ({ kind } = {}) => {
+    cancelled += 1
+    assert.equal(kind, 'user')
+    agent.status = 'idle'
+  }
+  const origStop = rt.stopMemberWork
+  const stopResults = []
+  rt.stopMemberWork = async (...args) => {
+    const stopped = await origStop(...args)
+    stopResults.push(stopped)
+    return stopped
+  }
+  t.after(() => { rt.stopMemberWork = origStop })
+
+  const moved = await rt.recoverNewPart('b2', 'g-b2-1', { manual: true, force: true })
+  assert.deepEqual(stopResults, [false])
+  assert.equal(cancelled, 1)
+  assert.match(moved.sessionId, /^fresh-/)
+  assert.equal(rt.roomOf('r1').sessions.b2, moved.sessionId)
+  assert.equal(agent.status, 'idle')
+})
+
+test('force does not report stop-failed when the member turn ends during stopMemberWork load', async (t) => {
+  const host = openGroupHost(t)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+  const agent = host.agents.get('g-b2-1')
+  agent.status = 'running'
+  host.rt.live.set('g-b2-1', { turn: 7, since: Date.now() })
+
+  const origStop = host.rt.stopMemberWork
+  const origLoad = host.rt.load.bind(host.rt)
+  const stopResults = []
+  host.rt.stopMemberWork = async (...args) => {
+    const previous = host.rt.load
+    host.rt.load = async () => {
+      const loaded = await origLoad()
+      // The in-flight turn ends in the await before stopMemberWork snapshots rt.live.
+      host.rt.live.delete('g-b2-1')
+      agent.status = 'idle'
+      return loaded
+    }
+    try {
+      const stopped = await origStop(...args)
+      stopResults.push(stopped)
+      return stopped
+    } finally {
+      host.rt.load = previous
+    }
+  }
+  t.after(() => { host.rt.stopMemberWork = origStop })
+
+  const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.deepEqual(stopResults, [false], 'a turn that ends during load is not a failed stop')
+  assert.equal(forced.ok, true)
+  assert.deepEqual(forced.value.skipped, [])
+  assert.equal(forced.value.switched.length, 1)
+  assert.equal(forced.value.switched[0].botId, 'b2')
+  assert.match(forced.value.switched[0].sessionId, /^fresh-/)
+})
+
+test('DM force new part does not report stop-failed when the turn ends during stopChat load', async (t) => {
+  const host = openGroupHost(t)
+  const { rt, agents } = host
+  const agent = agents.get('dm-b2')
+  agent.status = 'running'
+  rt.live.set('dm-b2', { turn: 3, since: Date.now() })
+  const origStop = rt.stopChat
+  const origLoad = rt.load.bind(rt)
+  const stopResults = []
+  rt.stopChat = async (botId) => {
+    const previous = rt.load
+    rt.load = async () => {
+      const loaded = await origLoad()
+      rt.live.delete('dm-b2')
+      agent.status = 'idle'
+      return loaded
+    }
+    try {
+      const stopped = await origStop(botId)
+      stopResults.push(stopped)
+      return stopped
+    } finally {
+      rt.load = previous
+    }
+  }
+  t.after(() => { rt.stopChat = origStop })
+
+  const moved = await rt.recoverNewPart('b2', 'dm-b2', { manual: true, force: true })
+  assert.deepEqual(stopResults, [false])
+  assert.match(moved.sessionId, /^fresh-/)
+  assert.equal(rt.botOf('b2').sessionId, moved.sessionId)
+})
+
+test('force reports stop-failed when stopMemberWork throws, even if the member looks idle afterwards', async (t) => {
+  const host = openGroupHost(t)
+  const restoreResolve = mockResolveInMemory(host)
+  t.after(restoreResolve)
+  const agent = host.agents.get('g-b2-1')
+  agent.status = 'running'
+  let cancelled = 0
+  agent.cancel = () => { cancelled += 1 }
+  host.rt.live.set('g-b2-1', { turn: 7, since: Date.now() })
+  host.rt.stopMemberWork = async () => {
+    host.rt.live.delete('g-b2-1')
+    agent.status = 'idle'
+    throw new Error('stop exploded')
+  }
+
+  const forced = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(forced.ok, true)
+  assert.deepEqual(forced.value.switched, [])
+  assert.deepEqual(forced.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-failed' }])
+  assert.equal(cancelled, 0, 'a thrown stop is not treated as an already-idle false result')
+  assert.equal(host.rt.roomOf('r1').sessions.b2, 'g-b2-1')
+})
+
+test('group force new part reports stop-unconfirmed when live work survives the member stop', async (t) => {
+  const host = openGroupHost(t)
+  const { rt } = host
+  const origJobs = rt.runningJobs
+  rt.runningJobs = (id) => (id === 'g-b2-1' ? [{ id: 'job-1', status: 'running' }] : (origJobs?.(id) ?? []))
+  t.after(() => { rt.runningJobs = origJobs })
+  const origStop = rt.stopMemberWork
+  rt.stopMemberWork = async () => true
+  t.after(() => { rt.stopMemberWork = origStop })
+
+  await assert.rejects(
+    rt.recoverNewPart('b2', 'g-b2-1', { manual: true, force: true }),
+    (error) => error?.code === 'bot/stop-unconfirmed',
+  )
+  assert.equal(rt.roomOf('r1').sessions.b2, 'g-b2-1', 'surviving live work must not rotate the member')
+
+  const host2 = openGroupHost(t)
+  const restoreResolve = mockResolveInMemory(host2)
+  t.after(restoreResolve)
+  const origJobs2 = host2.rt.runningJobs
+  host2.rt.runningJobs = (id) => (id === 'g-b2-1' ? [{ id: 'job-1', status: 'running' }] : (origJobs2?.(id) ?? []))
+  t.after(() => { host2.rt.runningJobs = origJobs2 })
+  const origStop2 = host2.rt.stopMemberWork
+  host2.rt.stopMemberWork = async () => true
+  t.after(() => { host2.rt.stopMemberWork = origStop2 })
+
+  const forced = await host2.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(forced.ok, true)
+  assert.deepEqual(forced.value.switched, [])
+  assert.deepEqual(forced.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-unconfirmed' }])
+  assert.equal(host2.rt.roomOf('r1').sessions.b2, 'g-b2-1')
 })
 
 test('force stops a member carrying live jobs even when its room activity flags are clear', async (t) => {

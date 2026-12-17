@@ -8111,22 +8111,62 @@ export function install(rt) {
         keepLocalAgentBinding: !PERMANENT_RETIRE_REASONS.has(reason),
       })))
 
-  // stopChat only ends a live turn or its subagents. A private force with no
-  // rt.live entry still has to cancel a non-idle agent and drop leftover jobs
-  // and approvals; stopChat leaves those in place and returns false.
+  // stopChat and stopMemberWork both `await rt.load()` before they snapshot
+  // rt.live, and both return false — they do not throw — when that snapshot
+  // finds nothing to cancel. A turn that ends in that gap is already idle.
+  // stopMemberWork's snapshot also ignores `agent.status`, so a running member
+  // with no rt.live turn, room work, job, or approval comes back false and is
+  // never cancelled. False is stop-failed only when a live turn, a subagent,
+  // or an unverifiable member (coordination DB fail-closed) is still there.
+  const forceStopFailed = (message) => Object.assign(new Error(message), { code: 'bot/stop-failed' })
+  const forceTargetStillBlocking = (sessionId, roomId, botId) => {
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      if (rt.live?.get(sessionId)?.turn !== undefined) return true
+      if (rt.hasSubagents?.(sessionId) === true) return true
+    }
+    return roomId !== undefined && rt.isRoomMemberSelfActive?.(roomId, botId) === true
+  }
+  async function clearForcedLeftovers(sessionId, message) {
+    try {
+      if (sessionId !== undefined) await rt.stopSessionJobs?.(sessionId, 'forced new part')
+    } catch {
+      throw forceStopFailed(message)
+    }
+    if (sessionId !== undefined) rt.cancelApprovals?.(sessionId)
+  }
+
   async function stopPrivateChatForForce(agent, botId, targetId) {
+    const message = 'The chat could not be stopped before a forced new part'
     const chatStoppable = rt.live?.get(targetId)?.turn !== undefined || rt.hasSubagents?.(targetId) === true
     if (chatStoppable) {
-      const stopped = await rt.stopChat?.(botId).catch(() => false)
-      if (stopped !== true) throw Object.assign(new Error('The chat could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
+      let stopped = false
+      try {
+        stopped = await rt.stopChat?.(botId) === true
+      } catch {
+        throw forceStopFailed(message)
+      }
+      if (!stopped && forceTargetStillBlocking(targetId)) throw forceStopFailed(message)
     }
+    // No rt.live turn: stopChat will not cancel a running agent or its leftovers.
     if (!isAgentIdle(agent)) agent.cancel?.({ kind: 'user' })
+    await clearForcedLeftovers(targetId, message)
+  }
+
+  async function stopMemberForForce(agent, roomId, botId, sessionId) {
+    const message = 'The member could not be stopped before a forced new part'
+    let stopped = false
     try {
-      await rt.stopSessionJobs?.(targetId, 'forced new part')
+      stopped = await rt.stopMemberWork?.(roomId, botId) === true
     } catch {
-      throw Object.assign(new Error('The chat could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
+      throw forceStopFailed(message)
     }
-    rt.cancelApprovals?.(targetId)
+    // A live turn belongs to stopMemberWork's own cancel. Only the running
+    // agent it never saw (no rt.live entry) is cancelled here, so a turn that
+    // started after the snapshot is not torn down on the way to stop-failed.
+    const liveTurn = typeof sessionId === 'string' && rt.live?.get(sessionId)?.turn !== undefined
+    if (agent?.status !== 'idle' && !liveTurn) agent.cancel?.({ kind: 'user' })
+    await clearForcedLeftovers(sessionId, message)
+    if (!stopped && forceTargetStillBlocking(sessionId, roomId, botId)) throw forceStopFailed(message)
   }
 
   async function recoverNewPart(botId, sessionId, { manual = false, clean = false, force = false } = {}) {
@@ -8192,22 +8232,19 @@ export function install(rt) {
         throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
       }
       if (needsForceStop) {
-        if (place.roomId !== undefined) {
-          const stopped = await rt.stopMemberWork?.(place.roomId, bot.id).catch(() => false)
-          if (stopped !== true) throw Object.assign(new Error('The member could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
-        } else {
-          await stopPrivateChatForForce(agent, bot.id, targetId)
-        }
+        if (place.roomId !== undefined) await stopMemberForForce(agent, place.roomId, bot.id, targetId)
+        else await stopPrivateChatForForce(agent, bot.id, targetId)
         if (!await waitForSessionIdle(targetId)) {
           throw Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
         }
+        // Same confirmation for a private chat and a group member: an agent
+        // that cannot be re-read, or live work that survived the stop, is
+        // stop-unconfirmed rather than a bare "still busy" error.
         const checkAgent = await rt.resolveAgent(targetId).catch(() => undefined)
-        if (place.roomId === undefined && (
-          checkAgent === undefined || !isAgentIdle(checkAgent) || activeWorkSignals(checkAgent).hasLiveActivity
-        )) {
+        if (checkAgent === undefined || !isAgentIdle(checkAgent) || activeWorkSignals(checkAgent).hasLiveActivity) {
           throw Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
         }
-        if (checkAgent !== undefined) agent = checkAgent
+        agent = checkAgent
       }
       if (place.roomId !== undefined) {
         if (rt.isRoomBusy?.(place.roomId) === true) {
@@ -8429,10 +8466,14 @@ export function install(rt) {
           continue
         }
         if (needsForceStop) {
-          const stopped = await rt.stopMemberWork?.(room.id, botId).catch(() => false)
-          if (stopped !== true) {
-            skipped.push({ botId, name: bot.name, reason: 'stop-failed' })
-            continue
+          try {
+            await stopMemberForForce(forceStopAgent, room.id, botId, targetSid)
+          } catch (error) {
+            if (error?.code === 'bot/stop-failed') {
+              skipped.push({ botId, name: bot.name, reason: 'stop-failed' })
+              continue
+            }
+            throw error
           }
           if (!await waitForSessionIdle(targetSid)) {
             skipped.push({ botId, name: bot.name, reason: 'stop-unconfirmed' })
