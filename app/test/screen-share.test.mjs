@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { createScreenShare, SCREEN_SHARE_CHANNELS } from '../src/screen-share.mjs'
+
+const ORIGIN = 'http://127.0.0.1:43117'
+
+const flush = async (turns = 1) => {
+  for (let i = 0; i < turns; i += 1) await new Promise(resolve => setImmediate(resolve))
+}
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+
+const source = (id, name, thumbnail = 'data:image/png;base64,AA==') => ({
+  id,
+  name,
+  thumbnail: { toDataURL: () => thumbnail },
+})
+
+class FakeWindow extends EventEmitter {
+  constructor(contents) {
+    super()
+    this.webContents = contents
+    this.destroyed = false
+  }
+
+  isDestroyed() { return this.destroyed }
+}
+
+function harness({ sources = [], timeoutMs = 30_000, permission = 'granted' } = {}) {
+  const sent = []
+  const callbacks = []
+  const getSourcesCalls = []
+  const permissionCalls = []
+  const contents = Object.assign(new EventEmitter(), {
+    mainFrame: { url: `${ORIGIN}/chat` },
+    isDestroyed: () => false,
+    send: (channel, payload) => { sent.push([channel, payload]) },
+  })
+  const win = new FakeWindow(contents)
+  let handler
+  const session = { setDisplayMediaRequestHandler: (next) => { handler = next; session.displayMediaHandler = next } }
+  const desktopCapturer = {
+    getSources: async (options) => {
+      getSourcesCalls.push(options)
+      if (sources instanceof Error) throw sources
+      return typeof sources === 'function' ? sources(options) : sources
+    },
+  }
+  const systemPreferences = {
+    getMediaAccessStatus: (kind) => {
+      permissionCalls.push(kind)
+      return permission
+    },
+  }
+  const bridge = createScreenShare({
+    session, desktopCapturer, systemPreferences,
+    getWindow: () => win, getOrigin: () => ORIGIN, timeoutMs,
+    log: { warn: () => {} },
+  })
+  bridge.install()
+  bridge.watch(win)
+  const request = (overrides = {}) => ({
+    frame: contents.mainFrame, securityOrigin: ORIGIN,
+    videoRequested: true, audioRequested: false, userGesture: true,
+    ...overrides,
+  })
+  const dispatch = (overrides = {}) => handler(request(overrides), (value) => callbacks.push(value))
+  return { bridge, session, win, contents, sent, callbacks, getSourcesCalls, permissionCalls, request, dispatch }
+}
+
+test('a valid request lists sources with temporary ids and grants only the chosen source', async () => {
+  const screen = source('screen:0:0', 'Entire screen')
+  const window = source('window:42:0', 'Editor — project')
+  const h = harness({ sources: [screen, window] })
+  assert.equal(typeof h.session.displayMediaHandler, 'function')
+  h.dispatch()
+  assert.equal(h.callbacks.length, 0, 'the request waits for the user')
+  await flush()
+
+  assert.equal(h.getSourcesCalls.length, 1)
+  assert.deepEqual(h.getSourcesCalls[0], { types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 } })
+  assert.equal(h.sent.length, 1)
+  const [channel, payload] = h.sent[0]
+  assert.equal(channel, SCREEN_SHARE_CHANNELS.pick)
+  assert.equal(typeof payload.requestId, 'string')
+  assert.ok(payload.requestId.length > 0)
+  assert.equal(payload.sources.length, 2)
+  assert.deepEqual(payload.sources.map(({ name, kind, thumbnail }) => ({ name, kind, thumbnail })), [
+    { name: 'Entire screen', kind: 'screen', thumbnail: 'data:image/png;base64,AA==' },
+    { name: 'Editor — project', kind: 'window', thumbnail: 'data:image/png;base64,AA==' },
+  ])
+  for (const entry of payload.sources) {
+    assert.deepEqual(Object.keys(entry).sort(), ['id', 'kind', 'name', 'thumbnail'])
+    assert.notEqual(entry.id, 'screen:0:0')
+    assert.notEqual(entry.id, 'window:42:0')
+  }
+  assert.equal(JSON.stringify(payload).includes('screen:0:0'), false, 'the raw source id stays in the main process')
+
+  assert.equal(h.callbacks.length, 0)
+  assert.equal(h.bridge.choose(payload.requestId, payload.sources[0].id), true)
+  assert.deepEqual(h.callbacks, [{ video: screen }])
+  assert.equal(h.bridge.choose(payload.requestId, payload.sources[0].id), false, 'a settled request cannot settle again')
+  assert.equal(h.callbacks.length, 1)
+})
+
+test('cancel and timeout settle a request once with no source', async () => {
+  const h = harness({ sources: [source('screen:0:0', 'Screen')] })
+  h.dispatch()
+  await flush()
+  const { requestId } = h.sent[0][1]
+  assert.equal(h.bridge.cancel(requestId), true)
+  assert.deepEqual(h.callbacks, [{}])
+  assert.equal(h.bridge.cancel(requestId), false)
+  assert.equal(h.bridge.choose(requestId, h.sent[0][1].sources[0].id), false)
+  assert.equal(h.callbacks.length, 1)
+
+  const timed = harness({ sources: [source('screen:0:0', 'Screen')], timeoutMs: 20 })
+  timed.dispatch()
+  await flush()
+  assert.equal(timed.callbacks.length, 0)
+  await sleep(60)
+  assert.deepEqual(timed.callbacks, [{}])
+  assert.equal(timed.bridge.cancel(timed.sent[0][1].requestId), false, 'a timed-out request cannot settle again')
+  assert.equal(timed.callbacks.length, 1)
+})
+
+test('requests outside the main frame, origin, gesture or video-only shape are denied without a dialog', () => {
+  const h = harness({ sources: [source('screen:0:0', 'Screen')] })
+  const bad = [
+    h.request({ frame: { url: `${ORIGIN}/chat` } }),
+    h.request({ securityOrigin: 'http://evil.example' }),
+    h.request({ userGesture: false }),
+    h.request({ audioRequested: true }),
+    h.request({ videoRequested: false }),
+  ]
+  for (const request of bad) {
+    const answers = []
+    h.session.displayMediaHandler(request, (value) => answers.push(value))
+    assert.deepEqual(answers, [{}])
+  }
+  h.contents.mainFrame.url = 'http://evil.example/chat'
+  const answers = []
+  h.session.displayMediaHandler(h.request(), (value) => answers.push(value))
+  assert.deepEqual(answers, [{}])
+  assert.equal(h.getSourcesCalls.length, 0, 'no dialog and no enumeration for a refused request')
+
+  const gone = harness({ sources: [source('screen:0:0', 'Screen')] })
+  gone.win.destroyed = true
+  const goneAnswers = []
+  gone.session.displayMediaHandler(gone.request(), (value) => goneAnswers.push(value))
+  assert.deepEqual(goneAnswers, [{}])
+  assert.equal(gone.getSourcesCalls.length, 0)
+})
+
+test('a second request while one is pending is refused and leaves the first alone', async () => {
+  const screen = source('screen:0:0', 'Screen')
+  const h = harness({ sources: [screen] })
+  h.dispatch()
+  const second = []
+  h.session.displayMediaHandler(h.request(), (value) => second.push(value))
+  assert.deepEqual(second, [{}])
+  await flush()
+  const payload = h.sent[0][1]
+  assert.equal(h.callbacks.length, 0)
+  assert.equal(h.bridge.choose(payload.requestId, payload.sources[0].id), true)
+  assert.deepEqual(h.callbacks, [{ video: screen }])
+})
+
+test('a source id never offered by the request is refused and the picker stays open', async () => {
+  const screen = source('screen:0:0', 'Screen')
+  const h = harness({ sources: [screen] })
+  h.dispatch()
+  await flush()
+  const payload = h.sent[0][1]
+  assert.equal(h.bridge.choose(payload.requestId, 'screen:0:0'), false, 'a raw source id is not an authorization')
+  assert.equal(h.bridge.choose('not-a-request', payload.sources[0].id), false)
+  assert.equal(h.callbacks.length, 0)
+  assert.equal(h.bridge.choose(payload.requestId, payload.sources[0].id), true)
+  assert.deepEqual(h.callbacks, [{ video: screen }])
+})
+
+test('a main-frame navigation and a closed window each settle a pending request empty', async () => {
+  const h = harness({ sources: [source('screen:0:0', 'Screen')] })
+  h.dispatch()
+  await flush()
+  h.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  assert.deepEqual(h.callbacks, [{}])
+
+  const closed = harness({ sources: [source('screen:0:0', 'Screen')] })
+  closed.dispatch()
+  await flush()
+  closed.win.emit('closed')
+  assert.deepEqual(closed.callbacks, [{}])
+
+  const subframe = harness({ sources: [source('screen:0:0', 'Screen')] })
+  subframe.dispatch()
+  await flush()
+  subframe.contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+  assert.equal(subframe.callbacks.length, 0, 'a subframe navigation is not the page going away')
+})
+
+test('a source listing failure denies the request', async () => {
+  const h = harness({ sources: new Error('no display') })
+  h.dispatch()
+  await flush(2)
+  assert.deepEqual(h.callbacks, [{}])
+  assert.equal(h.sent.length, 0)
+})
+
+test('one source (a Linux portal picker) is listed but never chosen without the user', async () => {
+  const only = source('screen:0:0', 'Portal screen')
+  const h = harness({ sources: [only] })
+  h.dispatch()
+  await flush()
+  assert.equal(h.sent.length, 1)
+  assert.equal(h.sent[0][1].sources.length, 1)
+  assert.equal(h.callbacks.length, 0, 'the only source is not granted automatically')
+  assert.equal(h.bridge.choose(h.sent[0][1].requestId, h.sent[0][1].sources[0].id), true)
+  assert.deepEqual(h.callbacks, [{ video: only }])
+})
+
+test('permission reports the screen capture status read from systemPreferences', () => {
+  const h = harness({ permission: 'denied' })
+  assert.deepEqual(h.bridge.permission(), { state: 'denied' })
+  assert.deepEqual(h.permissionCalls, ['screen'])
+  assert.deepEqual(harness({ permission: 'unexpected' }).bridge.permission(), { state: 'unknown' })
+})
+
+test('dispose cancels a pending request and drops the handler to deny', async () => {
+  const h = harness({ sources: [source('screen:0:0', 'Screen')] })
+  h.dispatch()
+  h.bridge.dispose()
+  assert.deepEqual(h.callbacks, [{}])
+  assert.equal(h.bridge.cancel(h.sent[0]?.[1]?.requestId ?? ''), false)
+})
+
+test('the preload bridge exposes the pick listener and answers only through the main process', async () => {
+  const preloadSrc = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
+  const ipc = new EventEmitter()
+  const invoked = []
+  ipc.invoke = async (...args) => { invoked.push(args); return true }
+  ipc.send = () => {}
+  let exposed
+  const fakeElectron = {
+    contextBridge: { exposeInMainWorld: (name, api) => { if (name === 'dsBotApp') exposed = api } },
+    ipcRenderer: ipc,
+  }
+  const prevArgv = process.argv
+  const prevLocation = globalThis.location
+  const prevDocument = globalThis.document
+  const prevWindow = globalThis.window
+  process.argv = [...prevArgv, '--ds-bot-origin=http://127.0.0.1:41234']
+  globalThis.location = { origin: 'http://127.0.0.1:41234', href: 'http://127.0.0.1:41234/' }
+  globalThis.document = { readyState: 'loading', addEventListener: () => {} }
+  globalThis.window = { addEventListener: () => {} }
+  try {
+    new Function('require', 'process', preloadSrc)((id) => (id === 'electron' ? fakeElectron : undefined), process)
+  } finally {
+    process.argv = prevArgv
+    globalThis.location = prevLocation
+    globalThis.document = prevDocument
+    globalThis.window = prevWindow
+  }
+
+  assert.ok(exposed && exposed.screenShare && typeof exposed.screenShare.onPick === 'function')
+  const seen = []
+  const off = exposed.screenShare.onPick(pick => seen.push(pick))
+  ipc.emit('ds-bot:screen-share-pick', {}, {
+    requestId: 'r1',
+    sources: [
+      { id: 's1', name: 'Screen', kind: 'screen', thumbnail: 'data:image/png;base64,AA==' },
+      { id: 3, name: 'bad' },
+    ],
+  })
+  assert.deepEqual(seen, [{
+    requestId: 'r1',
+    sources: [{ id: 's1', name: 'Screen', kind: 'screen', thumbnail: 'data:image/png;base64,AA==' }],
+  }])
+  off()
+  ipc.emit('ds-bot:screen-share-pick', {}, { requestId: 'r2', sources: [] })
+  assert.equal(seen.length, 1)
+  await exposed.screenShare.choose('r1', 's1')
+  await exposed.screenShare.cancel('r1')
+  await exposed.screenShare.permission()
+  assert.deepEqual(invoked, [
+    ['ds-bot:screen-share-choose', 'r1', 's1'],
+    ['ds-bot:screen-share-cancel', 'r1'],
+    ['ds-bot:screen-share-permission'],
+  ])
+})

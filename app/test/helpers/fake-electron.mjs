@@ -68,6 +68,9 @@ export const state = {
   partitionProxies: new Map(),
   resolvedProxy: 'DIRECT',
   dock: { setIcon: () => {} },
+  // Screen share: the sources desktopCapturer.getSources answers, and the screen permission.
+  desktopCapturerSources: [],
+  mediaAccessStatus: 'granted',
 }
 
 export class FakeWindow extends EventEmitter {
@@ -338,6 +341,11 @@ export const systemPreferences = {
   getAnimationSettings: () => ({ prefersReducedMotion: true }),
   // macOS reports the notification permission here; the shell reads it before showing.
   getNotificationSettings: () => ({ authorizationStatus: 'authorized' }),
+  getMediaAccessStatus: (mediaType) => {
+    state.mediaAccessStatusCalls = (state.mediaAccessStatusCalls ?? [])
+    state.mediaAccessStatusCalls.push(mediaType)
+    return typeof state.mediaAccessStatus === 'function' ? state.mediaAccessStatus(mediaType) : state.mediaAccessStatus
+  },
 }
 
 // Notifications the shell puts up: recorded, never shown (#1504).
@@ -373,23 +381,38 @@ const cookieJar = {
   },
 }
 
-const makeSession = (partition = 'default') => Object.assign(new EventEmitter(), {
-  cookies: cookieJar,
-  resolveProxy: async (url) => (typeof state.resolvedProxy === 'function' ? state.resolvedProxy(url) : (state.resolvedProxy ?? 'DIRECT')),
-  setProxy: async (config) => {
-    state.proxyConfigs.push(config)
-    if (!state.partitionProxies.has(partition)) state.partitionProxies.set(partition, [])
-    state.partitionProxies.get(partition).push(config)
-  },
-  closeAllConnections: async () => {
-    state.closedConnections ??= new Map()
-    state.closedConnections.set(partition, (state.closedConnections.get(partition) ?? 0) + 1)
-  },
-})
+const makeSession = (partition = 'default') => {
+  const storage = Object.assign(new EventEmitter(), {
+    cookies: cookieJar,
+    resolveProxy: async (url) => (typeof state.resolvedProxy === 'function' ? state.resolvedProxy(url) : (state.resolvedProxy ?? 'DIRECT')),
+    setProxy: async (config) => {
+      state.proxyConfigs.push(config)
+      if (!state.partitionProxies.has(partition)) state.partitionProxies.set(partition, [])
+      state.partitionProxies.get(partition).push(config)
+    },
+    closeAllConnections: async () => {
+      state.closedConnections ??= new Map()
+      state.closedConnections.set(partition, (state.closedConnections.get(partition) ?? 0) + 1)
+    },
+  })
+  storage.setDisplayMediaRequestHandler = (handler, options) => {
+    storage.displayMediaHandler = handler
+    storage.displayMediaOptions = options
+  }
+  return storage
+}
 
 export const session = {
   defaultSession: makeSession(),
   fromPartition: partition => makeSession(partition),
+}
+
+export const desktopCapturer = {
+  getSources: async (options) => {
+    state.desktopCapturerCalls = (state.desktopCapturerCalls ?? [])
+    state.desktopCapturerCalls.push(options)
+    return typeof state.desktopCapturerSources === 'function' ? state.desktopCapturerSources(options) : (state.desktopCapturerSources ?? [])
+  },
 }
 
 export const ipcMain = {
