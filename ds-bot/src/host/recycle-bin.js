@@ -251,7 +251,16 @@ function readAnsiEscape(text, index) {
   }
   if (next === 'c' || next === 'C') {
     const ctrl = text[index + 2]
-    if (ctrl === undefined) return { index: index + 1, text: `\\${next}`, opaque: false, unclosed: false }
+    // The closing quote is not the control operand. \c at the end of $'...' is a literal.
+    if (ctrl === undefined || ctrl === "'") return { index: index + 1, text: `\\${next}`, opaque: false, unclosed: false }
+    // \c\\ is control-backslash (0x1c). \c\<char> is that control plus the escaped
+    // character; consuming the character keeps it from being read as a quote again.
+    if (ctrl === '\\') {
+      const escaped = text[index + 3]
+      if (escaped === undefined) return { index, text: '', opaque: false, unclosed: true }
+      if (escaped === '\\') return { index: index + 3, text: '\x1c', opaque: false, unclosed: false }
+      return { index: index + 3, text: `\x1c${escaped}`, opaque: false, unclosed: false }
+    }
     if (ctrl === '?') return { index: index + 2, text: '\u007f', opaque: false, unclosed: false }
     const code = ctrl.charCodeAt(0) & 0x1f
     if (code === 0) return { index: index + 2, text: '', opaque: true, unclosed: false }
@@ -299,24 +308,39 @@ function scanCommand(command, tool = 'bash') {
     tokenCommands.push(inner)
     return end
   }
-  // $((...)) is arithmetic. Nested $(...) still counts; the arithmetic itself does not,
-  // or a read-only `for` loop that prints $(( $a + 1 )) is refused.
-  const takeGrouped = (start, collectFrom) => {
-    const end = collectFrom === 'param'
-      ? paramEnd(command, start, { windows, powershell })
-      : substitutionEnd(command, start, { windows, powershell })
+  const adopt = (span) => {
+    tokenCommands.push(...(span.commands ?? []))
+    if (span.open) tokenOpen = true
+    if (span.opaque) tokenOpaque = true
+  }
+  // ${...} is scanned once, with the surrounding double-quote state. A second
+  // scan of the sliced text would treat ' as a quote again and miss a delete.
+  const takeParam = (start, inDoubleQuote) => {
+    const span = scanParam(command, start, { windows, powershell, inDoubleQuote })
     tokenSingleQuoted = false
-    if (end === -1 || end <= start) {
+    if (span.end === -1 || span.end <= start) {
       tokenOpen = true
       token += command.slice(start)
       return command.length - 1
     }
-    token += command.slice(start, end + 1)
-    const nested = collectCommandBodies(command.slice(start + 2, end), tool)
-    tokenCommands.push(...nested.commands)
-    if (nested.open) tokenOpen = true
-    if (nested.opaque) tokenOpaque = true
-    return end
+    token += command.slice(start, span.end + 1)
+    adopt(span)
+    return span.end
+  }
+  // $(( is arithmetic only when a depth-zero )) closes it. Otherwise it is
+  // $( (...) ... ): a command substitution whose script starts with a subshell.
+  const takeArith = (start, inDoubleQuote) => {
+    const span = arithSpan(command, start, { windows, powershell, inDoubleQuote })
+    tokenSingleQuoted = false
+    if (span.kind === 'sub') return takeSubstitution(start, inDoubleQuote)
+    if (span.kind !== 'arith') {
+      tokenOpen = true
+      token += command.slice(start)
+      return command.length - 1
+    }
+    token += command.slice(start, span.end + 1)
+    adopt(span)
+    return span.end
   }
   const pushToken = () => {
     if (token === '' && !tokenQuoted && !tokenOpen && !tokenOpaque) return
@@ -394,11 +418,11 @@ function scanCommand(command, tool = 'bash') {
       // outer string, or the substitution is split and a delete inside it is missed.
       // ${...} is the same: a quote or ) inside the expansion belongs to it.
       if (!windows && quote === '"' && char === '$' && command[i + 1] === '{') {
-        i = takeGrouped(i, 'param')
+        i = takeParam(i, true)
         continue
       }
       if (!windows && quote === '"' && char === '$' && command[i + 1] === '(' && command[i + 2] === '(') {
-        i = takeGrouped(i, 'arith')
+        i = takeArith(i, true)
         continue
       }
       if (quote === '"' && ((char === '$' && command[i + 1] === '(') || (!windows && char === '`'))) {
@@ -458,11 +482,11 @@ function scanCommand(command, tool = 'bash') {
       continue
     }
     if ((!windows || powershell) && char === '$' && command[i + 1] === '(') {
-      i = !windows && command[i + 2] === '(' ? takeGrouped(i, 'arith') : takeSubstitution(i, false)
+      i = !windows && command[i + 2] === '(' ? takeArith(i, false) : takeSubstitution(i, false)
       continue
     }
     if (!windows && char === '$' && command[i + 1] === '{') {
-      i = takeGrouped(i, 'param')
+      i = takeParam(i, false)
       continue
     }
     if (/[\s]/.test(char)) { pushToken(); continue }
@@ -478,23 +502,9 @@ function scanCommand(command, tool = 'bash') {
     tokenSingleQuoted = false
     token += char
   }
-  if (quote === "$'") tokenOpen = true
+  if (quote !== null) tokenOpen = true
   pushSegment()
   return segments
-}
-
-function collectCommandBodies(text, tool) {
-  const commands = []
-  let open = false
-  let opaque = false
-  for (const segment of scanCommand(text, tool)) {
-    for (const item of [...(segment.tokens ?? []), ...(segment.redirections ?? [])]) {
-      if (item.open === true) open = true
-      if (item.opaque === true) opaque = true
-      for (const command of item.commands ?? []) commands.push(command)
-    }
-  }
-  return { commands, open, opaque }
 }
 
 function peel(tokens) {
@@ -621,50 +631,249 @@ function shellStyle(tool, verb, rest) {
   return 'unix'
 }
 
-// ${...} keeps its own quotes, escapes, and nested substitutions. A ) or " inside
-// it must not close the surrounding $(...) or double quote. An unclosed ${ fails closed.
-function paramEnd(text, start, ctx) {
-  if (text[start] !== '$' || text[start + 1] !== '{') return -1
+const PARAM_SPECIAL = new Set(['*', '@', '#', '?', '-', '$', '!', '0'])
+const PARAM_SAFE_TWO = new Set([':-', ':=', ':?', ':+'])
+const PARAM_SENSITIVE_TWO = new Set(['##', '%%', '//', '^^', ',,'])
+
+function expansionCtx(ctx, inDoubleQuote) {
+  return {
+    windows: ctx?.windows === true,
+    powershell: ctx?.powershell === true,
+    inDoubleQuote: inDoubleQuote === true,
+    expandInQuotes: ctx?.expandInQuotes === true,
+  }
+}
+
+function pushSpan(into, span) {
+  if (span.commands) into.commands.push(...span.commands)
+  if (span.open) into.open = true
+  if (span.opaque) into.opaque = true
+}
+
+function readCommandSubst(text, start, ctx) {
+  const end = substitutionEnd(text, start, ctx)
+  if (end === -1 || end <= start) return { end: -1, commands: [], open: true, opaque: false }
+  const tick = text[start] === '`'
+  let inner = text.slice(start + (tick ? 1 : 2), end)
+  if (tick) inner = unescapeBacktick(inner, ctx.inDoubleQuote === true)
+  return { end, commands: [inner], open: false, opaque: false }
+}
+
+// ${...}, $(...), $((...)), and backticks. Null when `start` is not one of those.
+function absorbExpansion(text, start, ctx) {
+  if (ctx.windows) return null
+  const char = text[start]
+  if (char === '`') return readCommandSubst(text, start, ctx)
+  if (char !== '$') return null
+  if (text[start + 1] === '{') return scanParam(text, start, ctx)
+  if (text[start + 1] !== '(') return null
+  if (text[start + 2] !== '(') return readCommandSubst(text, start, ctx)
+  const span = arithSpan(text, start, ctx)
+  if (span.kind === 'sub') return readCommandSubst(text, start, ctx)
+  if (span.kind !== 'arith') return { end: -1, commands: span.commands ?? [], open: true, opaque: span.opaque === true }
+  return { end: span.end, commands: span.commands, open: span.open, opaque: span.opaque }
+}
+
+function absorbInto(text, index, ctx, into) {
+  const nested = absorbExpansion(text, index, ctx)
+  if (!nested) return null
+  pushSpan(into, nested)
+  if (nested.end === -1 || nested.end <= index) return -1
+  return nested.end
+}
+
+// $((expr)) closes on a doubled ) at parenthesis depth zero. A single ) there
+// is $( (...) ... ), not arithmetic. `case` is an arithmetic name, not a shell case.
+function arithSpan(text, start, ctx) {
+  const into = { commands: [], open: false, opaque: false }
+  let depth = 0
   let quote = null
-  for (let i = start + 2; i < text.length; i += 1) {
-    const char = text[i]
+  const nestedCtx = (inDoubleQuote) => ({ ...expansionCtx(ctx, inDoubleQuote), expandInQuotes: true })
+  for (let j = start + 3; j < text.length; j += 1) {
+    const char = text[j]
+    if (quote === "$'") {
+      if (char === '\\') { j += 1; continue }
+      if (char === "'") quote = null
+      continue
+    }
     if (quote === "'") {
       if (char === "'") quote = null
       continue
     }
-    if (char === '\\') { i += 1; continue }
     if (quote === '"') {
-      if (char === '"') { quote = null; continue }
-      if (char === '$' && text[i + 1] === '{') {
-        const end = paramEnd(text, i, ctx)
-        if (end === -1 || end <= i) return -1
-        i = end
+      if (char === '\\') {
+        const next = text[j + 1]
+        if (next === '$' || next === '`' || next === '"' || next === '\\' || next === '\n' || next === '\r') j += 1
         continue
       }
-      if ((char === '$' && text[i + 1] === '(') || char === '`') {
-        const end = substitutionEnd(text, i, ctx)
-        if (end === -1 || end <= i) return -1
-        i = end
-        continue
-      }
+      const at = absorbInto(text, j, nestedCtx(true), into)
+      if (at === -1) return { kind: 'open', ...into, open: true }
+      if (at !== null) { j = at; continue }
+      if (char === '"') quote = null
       continue
     }
+    if (char === '\\') { j += 1; continue }
+    if (char === '$' && text[j + 1] === "'") { quote = "$'"; j += 1; continue }
+    const at = absorbInto(text, j, nestedCtx(false), into)
+    if (at === -1) return { kind: 'open', ...into, open: true }
+    if (at !== null) { j = at; continue }
     if (char === '"' || char === "'") { quote = char; continue }
-    if (char === '$' && text[i + 1] === '{') {
-      const end = paramEnd(text, i, ctx)
-      if (end === -1 || end <= i) return -1
-      i = end
-      continue
+    if (char === '(') { depth += 1; continue }
+    if (char === ')') {
+      if (depth > 0) { depth -= 1; continue }
+      if (text[j + 1] === ')') return { kind: 'arith', end: j + 1, ...into }
+      return { kind: 'sub' }
     }
-    if ((char === '$' && text[i + 1] === '(') || char === '`') {
-      const end = substitutionEnd(text, i, ctx)
-      if (end === -1 || end <= i) return -1
-      i = end
-      continue
-    }
-    if (char === '}') return i
   }
-  return -1
+  return { kind: 'open', ...into, open: true }
+}
+
+function isParamNameChar(char) {
+  return char !== undefined && /[A-Za-z0-9_]/.test(char)
+}
+
+// [subscript] is arithmetic. Quotes hide `]`, but $(...) still runs inside them.
+function skipSubscript(text, start, ctx) {
+  const into = { commands: [], open: false, opaque: false }
+  let quote = null
+  let depth = 1
+  for (let j = start + 1; j < text.length; j += 1) {
+    const char = text[j]
+    if (quote === "$'" || quote === "'") {
+      if (quote === "$'" && char === '\\') { j += 1; continue }
+      const at = absorbInto(text, j, expansionCtx(ctx, ctx.inDoubleQuote === true), into)
+      if (at === -1) return { end: -1, ...into, open: true }
+      if (at !== null) { j = at; continue }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (char === '\\') {
+        const next = text[j + 1]
+        if (next === '$' || next === '`' || next === '"' || next === '\\' || next === '\n' || next === '\r') j += 1
+        continue
+      }
+      const at = absorbInto(text, j, expansionCtx(ctx, true), into)
+      if (at === -1) return { end: -1, ...into, open: true }
+      if (at !== null) { j = at; continue }
+      if (char === '"') quote = null
+      continue
+    }
+    if (char === '\\') { j += 1; continue }
+    if (char === '$' && text[j + 1] === "'") { quote = "$'"; j += 1; continue }
+    if (char === '"' || char === "'") { quote = char; continue }
+    const at = absorbInto(text, j, expansionCtx(ctx, ctx.inDoubleQuote === true), into)
+    if (at === -1) return { end: -1, ...into, open: true }
+    if (at !== null) { j = at; continue }
+    if (char === '[') { depth += 1; continue }
+    if (char === ']') {
+      depth -= 1
+      if (depth === 0) return { end: j + 1, ...into }
+    }
+  }
+  return { end: -1, ...into, open: true }
+}
+
+function paramHead(text, start, ctx) {
+  const into = { commands: [], open: false, opaque: false }
+  let i = start
+  if ((text[i] === '#' || text[i] === '!') && (isParamNameChar(text[i + 1]) || PARAM_SPECIAL.has(text[i + 1]))) i += 1
+  if (text[i] >= '0' && text[i] <= '9') {
+    while (text[i] >= '0' && text[i] <= '9') i += 1
+  } else if (isParamNameChar(text[i])) {
+    while (isParamNameChar(text[i])) i += 1
+  } else if (PARAM_SPECIAL.has(text[i])) {
+    i += 1
+  }
+  if (text[i] === '[') {
+    const sub = skipSubscript(text, i, ctx)
+    pushSpan(into, sub)
+    if (sub.end === -1) return { at: -1, kind: 'none', ...into, open: true }
+    i = sub.end
+  }
+  const two = text.slice(i, i + 2)
+  if (PARAM_SAFE_TWO.has(two)) return { at: i + 2, kind: 'safe', ...into }
+  if (PARAM_SENSITIVE_TWO.has(two)) return { at: i + 2, kind: 'sensitive', ...into }
+  const one = text[i]
+  if (one === '-' || one === '=' || one === '?' || one === '+') return { at: i + 1, kind: 'safe', ...into }
+  if (one === '#' || one === '%' || one === '/' || one === ':' || one === '^' || one === ',' || one === '@') {
+    return { at: i + 1, kind: 'sensitive', ...into }
+  }
+  return { at: i, kind: 'none', ...into }
+}
+
+// Inside double quotes, ' is literal for ${parameter:-word} and the other
+// default/alternate operators, so it neither hides $(...) nor the closing }.
+// # % / and the other pattern operators quote ' differently in bash and POSIX
+// sh; an unescaped ' fails closed. Arithmetic still expands $(...) inside
+// quotes, but those quotes do hide }.
+function scanParam(text, start, ctx) {
+  const into = { commands: [], open: false, opaque: false }
+  if (text[start] !== '$' || text[start + 1] !== '{') return { end: -1, ...into, open: true }
+  const head = paramHead(text, start + 2, ctx)
+  pushSpan(into, head)
+  if (head.at === -1) return { end: -1, ...into, open: true }
+  const inDoubleQuote = ctx.inDoubleQuote === true
+  const literalSingle = inDoubleQuote && head.kind !== 'sensitive'
+  let quote = null
+  for (let i = head.at; i < text.length; i += 1) {
+    const char = text[i]
+    if (quote === "$'") {
+      if (char === '\\') { i += 1; continue }
+      if (ctx.expandInQuotes === true) {
+        const at = absorbInto(text, i, expansionCtx(ctx, false), into)
+        if (at === -1) return { end: -1, ...into, open: true }
+        if (at !== null) { i = at; continue }
+      }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === "'") {
+      if (ctx.expandInQuotes === true) {
+        const at = absorbInto(text, i, expansionCtx(ctx, false), into)
+        if (at === -1) return { end: -1, ...into, open: true }
+        if (at !== null) { i = at; continue }
+      }
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (!ctx.windows && char === '\\') { i += 1; continue }
+      const at = absorbInto(text, i, expansionCtx(ctx, true), into)
+      if (at === -1) return { end: -1, ...into, open: true }
+      if (at !== null) { i = at; continue }
+      if (char === '"') quote = null
+      continue
+    }
+    if (!ctx.windows && char === '\\') {
+      if (inDoubleQuote && head.kind === 'sensitive' && text[i + 1] === "'") into.opaque = true
+      i += 1
+      continue
+    }
+    if (!inDoubleQuote && !ctx.windows && char === '$' && text[i + 1] === "'") {
+      quote = "$'"
+      i += 1
+      continue
+    }
+    if (char === '"') { quote = '"'; continue }
+    if (char === "'") {
+      if (literalSingle) continue
+      if (inDoubleQuote && head.kind === 'sensitive') { into.opaque = true; continue }
+      quote = "'"
+      continue
+    }
+    const at = absorbInto(text, i, expansionCtx(ctx, inDoubleQuote), into)
+    if (at === -1) return { end: -1, ...into, open: true }
+    if (at !== null) { i = at; continue }
+    if (char === '}') return { end: i, ...into }
+  }
+  return { end: -1, ...into, open: true }
+}
+
+// ${...} keeps its own quotes, escapes, and nested substitutions. A ) or " inside
+// it must not close the surrounding $(...) or double quote. An unclosed ${ fails closed.
+function paramEnd(text, start, ctx) {
+  return scanParam(text, start, ctx ?? {}).end
 }
 
 // A `)` inside quotes, a comment, a case pattern, or behind an escape does not
@@ -754,7 +963,7 @@ function substitutionEnd(text, start, { windows, powershell }) {
       }
       // An inner substitution keeps its own quotes. Its " must not close this one.
       if (!windows && char === '$' && text[i + 1] === '{') {
-        const end = paramEnd(text, i, { windows, powershell })
+        const end = paramEnd(text, i, { windows, powershell, inDoubleQuote: true })
         if (end === -1 || end <= i) return -1
         i = end
         continue
@@ -789,7 +998,7 @@ function substitutionEnd(text, start, { windows, powershell }) {
       continue
     }
     if (!windows && char === '$' && text[i + 1] === '{') {
-      const end = paramEnd(text, i, { windows, powershell })
+      const end = paramEnd(text, i, { windows, powershell, inDoubleQuote: false })
       if (end === -1 || end <= i) return -1
       i = end
       wordComplex = true
