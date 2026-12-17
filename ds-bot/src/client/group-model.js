@@ -25,7 +25,11 @@ export function GroupModelPicker({ room, members, roster, actions }) {
   const apply = (ref, effort) => {
     if (busy || readOnly || !ref) return
     setBusy(true)
-    void runGroupModelChange({ members, room, ref, effort, models: roster.models, updateBot: actions.updateBot, setRoomModel: actions.roomModel })
+    // A group chat's own Session is not a Bot, so update-bot cannot change its model. The
+    // host call goes through the actions' generic passthrough: this picker loads with the
+    // panel, and a named action would add its bytes to every cold start.
+    const setRoomModel = (roomId, model, level) => actions.sideCall('room-model', { roomId, ref: model, ...(level === undefined ? {} : { effort: level }) })
+    void runGroupModelChange({ members, room, ref, effort, models: roster.models, updateBot: actions.updateBot, setRoomModel })
       .then(setResults, error => actions.reportError?.(error, 'group-model'))
       .finally(() => setBusy(false))
   }

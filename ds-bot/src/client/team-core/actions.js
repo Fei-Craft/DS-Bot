@@ -457,8 +457,6 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setChatBackground: body => after(call('set-chat-background', body)),
     setMain: (id, main = true, options = {}) => after(call('set-main', { id, main, ...options })),
     updateRoom: (id, patch) => after(call('update-room', { id, ...patch })),
-    // A group chat's own Session is not a Bot, so update-bot cannot change its model.
-    roomModel: (roomId, ref, effort) => after(call('room-model', { roomId, ref, ...(effort === undefined ? {} : { effort }) })),
     roomTodoCheck: (roomId, id, done) => after(call('room-todo', { roomId, id, done })),
     roomTodoRemove: (roomId, id) => after(call('room-todo', { roomId, id, action: 'remove' })),
     roomTodoClear: roomId => after(call('room-todo', { roomId, action: 'clear' })),

@@ -44,7 +44,7 @@ function picker(overrides = {}) {
   const calls = []
   const actions = {
     updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
-    roomModel: async (roomId, ref, effort) => { calls.push(['room', roomId, ref, effort === undefined ? 'omitted' : effort]) },
+    sideCall: async (name, body) => { calls.push([name, body]) },
     reportError: (error, where) => { calls.push(['error', where, error.message]) },
   }
   const roster = { models: MODELS, byId: Object.fromEntries(members.map(bot => [bot.id, bot])), ...overrides.roster }
@@ -66,7 +66,7 @@ test('picking a model writes the group before its members, and no level comes wi
   menu.props.onPick('official/flash')
   await settle()
   assert.deepEqual(plain(calls), [
-    ['room', 'r1', 'official/flash', 'omitted'],
+    ['room-model', { roomId: 'r1', ref: 'official/flash' }],
     ['bot', 'chief', { model: 'official/flash' }],
     ['bot', 'writer', { model: 'official/flash' }],
   ])
@@ -77,7 +77,7 @@ test('the thinking level of the picked model goes to the group and every member;
   menu.props.onPickEffort('high')
   await settle()
   assert.deepEqual(plain(calls), [
-    ['room', 'r1', 'official/flash', 'high'],
+    ['room-model', { roomId: 'r1', ref: 'official/flash', effort: 'high' }],
     ['bot', 'chief', { model: 'official/flash', effort: 'high' }],
     ['bot', 'writer', { model: 'official/flash', effort: 'high' }],
   ])

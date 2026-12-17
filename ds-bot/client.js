@@ -39847,8 +39847,6 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     setChatBackground: (body) => after(call2("set-chat-background", body)),
     setMain: (id, main = true, options = {}) => after(call2("set-main", { id, main, ...options })),
     updateRoom: (id, patch) => after(call2("update-room", { id, ...patch })),
-    // A group chat's own Session is not a Bot, so update-bot cannot change its model.
-    roomModel: (roomId, ref, effort) => after(call2("room-model", { roomId, ref, ...effort === void 0 ? {} : { effort } })),
     roomTodoCheck: (roomId, id, done) => after(call2("room-todo", { roomId, id, done })),
     roomTodoRemove: (roomId, id) => after(call2("room-todo", { roomId, id, action: "remove" })),
     roomTodoClear: (roomId) => after(call2("room-todo", { roomId, action: "clear" })),
@@ -116437,7 +116435,8 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
   const apply2 = (ref, effort) => {
     if (busy || readOnly || !ref) return;
     setBusy(true);
-    void runGroupModelChange({ members, room: room2, ref, effort, models: roster.models, updateBot: actions.updateBot, setRoomModel: actions.roomModel }).then(setResults, (error) => actions.reportError?.(error, "group-model")).finally(() => setBusy(false));
+    const setRoomModel = (roomId, model, level) => actions.sideCall("room-model", { roomId, ref: model, ...level === void 0 ? {} : { effort: level } });
+    void runGroupModelChange({ members, room: room2, ref, effort, models: roster.models, updateBot: actions.updateBot, setRoomModel }).then(setResults, (error) => actions.reportError?.(error, "group-model")).finally(() => setBusy(false));
   };
   return (0, import_react132.createElement)(
     "div",
