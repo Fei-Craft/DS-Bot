@@ -237,6 +237,16 @@ function scanCommand(command, tool = 'bash') {
         token += char
         continue
       }
+      // $(...) and `...` keep their own quotes. An inner " must not close the
+      // outer string, or the substitution is split and a delete inside it is missed.
+      if (quote === '"' && ((char === '$' && command[i + 1] === '(') || (!windows && char === '`'))) {
+        const end = substitutionEnd(command, i, { windows, powershell })
+        tokenSingleQuoted = false
+        const stop = end === -1 ? command.length - 1 : end
+        token += command.slice(i, stop + 1)
+        i = stop
+        continue
+      }
       token += char
       if (quote === '"') tokenSingleQuoted = false
       continue
@@ -404,35 +414,74 @@ function shellStyle(tool, verb, rest) {
   return 'unix'
 }
 
-// Bodies of `$(...)` and `` `...` ``. A bare `$NAME` is not a command.
-function commandSubstitutions(text) {
-  const found = []
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === '`') {
-      const end = text.indexOf('`', i + 1)
-      if (end === -1) break
-      found.push(text.slice(i + 1, end))
+// A `)` or backtick inside quotes, or behind an escape, does not close `$(...)`.
+function substitutionEnd(text, start, { windows, powershell }) {
+  if (text[start] === '`') {
+    for (let i = start + 1; i < text.length; i += 1) {
+      if (!windows && text[i] === '\\') { i += 1; continue }
+      if (text[i] === '`') return i
+    }
+    return -1
+  }
+  let depth = 1
+  let quote = null
+  for (let i = start + 2; i < text.length && depth > 0; i += 1) {
+    const char = text[i]
+    if (quote === "'") {
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (powershell && char === '`') { i += 1; continue }
+      if (!windows && char === '\\') {
+        const next = text[i + 1]
+        if (next === '$' || next === '`' || next === '"' || next === '\\' || next === '\n' || next === '\r') i += 1
+        continue
+      }
+      if (char === '"') quote = null
+      continue
+    }
+    if (powershell && char === '`') { i += 1; continue }
+    if (!windows && char === '\\') { i += 1; continue }
+    if (!windows && char === '`') {
+      const end = substitutionEnd(text, i, { windows, powershell })
+      if (end === -1) return -1
       i = end
       continue
     }
-    if (text[i] !== '$' || text[i + 1] !== '(') continue
-    let depth = 1
-    let j = i + 2
-    for (; j < text.length && depth > 0; j += 1) {
-      if (text[j] === '(') depth += 1
-      else if (text[j] === ')') depth -= 1
-    }
-    if (depth !== 0) continue
-    found.push(text.slice(i + 2, j - 1))
-    i = j - 1
+    if (char === '"' || char === "'") { quote = char; continue }
+    if (char === '$' && text[i + 1] === '(') { depth += 1; i += 1; continue }
+    if (char === '(') depth += 1
+    else if (char === ')') depth -= 1
+    if (depth === 0) return i
   }
-  return found
+  return -1
+}
+
+// Bodies of `$(...)` and `` `...` ``. A bare `$NAME` is not a command.
+// `open` is an unclosed `$(`, or an unclosed backtick outside Windows.
+function commandSubstitutions(text, tool = 'bash') {
+  const powershell = tool === 'pwsh' || tool === 'powershell'
+  const windows = powershell || tool === 'cmd'
+  const commands = []
+  let open = false
+  for (let i = 0; i < text.length; i += 1) {
+    const nested = (!windows && text[i] === '`') || (text[i] === '$' && text[i + 1] === '(')
+    if (!nested) continue
+    const end = substitutionEnd(text, i, { windows, powershell })
+    if (end === -1) { open = true; break }
+    commands.push(text.slice(i + (text[i] === '`' ? 1 : 2), end))
+    i = end
+  }
+  return { commands, open }
 }
 
 function refuseSubstitutions(tokens, tool, depth) {
   for (const token of tokens) {
     if (token.substitution !== true) continue
-    for (const sub of commandSubstitutions(token.text)) {
+    const { commands, open } = commandSubstitutions(token.text, tool)
+    if (open) return refuse('a command substitution was not closed, so it was not run')
+    for (const sub of commands) {
       const inner = classifyCommand(sub, { tool }, depth + 1)
       if (inner.action !== 'passthrough') return refuse('a command substitution contains a delete, so it was not run')
     }
@@ -644,12 +693,27 @@ export function splitPatchDeletes(input, operations) {
   return { deletes: parsed ?? textDeletes, input: kept.join('\n'), hasOtherOps, stripped }
 }
 
+// A text fallback is only for a whole patch. Anything else is apply_patch's
+// syntax error: a missing End Patch must not move files into the trash.
+function patchEnvelopeOk(input) {
+  const text = trimPatch(String(input ?? ''))
+  const lines = text.split(/\r?\n/)
+  if (lines.length < 3) return false
+  if (trimPatch(lines[0]) !== '*** Begin Patch') return false
+  if (trimPatch(lines[lines.length - 1]) !== '*** End Patch') return false
+  for (let i = 1; i < lines.length - 1; i += 1) {
+    if (trimPatch(lines[i]) !== '') return true
+  }
+  return false
+}
+
 // parsePatch when available: a patch it rejects is handed to apply_patch
 // unchanged, which reports the syntax error instead of a partial trash move.
-export function parsePatchOperations(input) {
-  if (typeof parsePatch !== 'function') return undefined
+// Tests pass `parser` so the missing-parser path can run where parsePatch exists.
+export function parsePatchOperations(input, parser = parsePatch) {
+  if (typeof parser !== 'function') return patchEnvelopeOk(input) ? undefined : null
   try {
-    return parsePatch(input)
+    return parser(input)
   } catch {
     return null
   }
@@ -1080,7 +1144,10 @@ export function install(rt) {
       if (!SHELL_TOOLS.has(name)) return next()
       const command = commandText(name, exec.arguments)
       if (command === undefined) return next()
-      const tool = name === 'pwsh' ? 'pwsh' : 'bash'
+      // vault_shell and the terminal tools run PowerShell on Windows. An
+      // explicit bash tool stays bash. rt.platform overrides process.platform.
+      const platform = typeof rt.platform === 'string' && rt.platform !== '' ? rt.platform : process.platform
+      const tool = name === 'pwsh' || (name !== 'bash' && platform === 'win32') ? 'pwsh' : 'bash'
       const decision = classifyCommand(command, { tool })
       if (decision.action === 'passthrough') return next()
       if (decision.action === 'refuse') {

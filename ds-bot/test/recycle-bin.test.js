@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { classifyCommand, install, splitPatchDeletes } from '../src/host/recycle-bin.js'
+import { classifyCommand, install, parsePatchOperations, splitPatchDeletes } from '../src/host/recycle-bin.js'
 
-function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false, extraDirsOfSession, readSessionHeader, resolveAgent, isLocalAgentSession } = {}) {
+function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false, extraDirsOfSession, readSessionHeader, resolveAgent, isLocalAgentSession, platform } = {}) {
   if (home === undefined) home = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
   const workspace = join(home, 'workspace')
   mkdirSync(workspace, { recursive: true })
@@ -33,6 +33,7 @@ function harness({ enabled = true, bot = true, extras = [], home, sessionFolder,
     ...(inScheduledCheck !== undefined ? { inScheduledCheck } : {}),
     ...(readSessionHeader !== undefined ? { readSessionHeader } : {}),
     ...(resolveAgent !== undefined ? { resolveAgent } : {}),
+    ...(platform !== undefined ? { platform } : {}),
     requestActionApproval: async (request, evidence, options) => {
       asked.push({ request, evidence, options })
       return outcome
@@ -150,6 +151,32 @@ test('classifyCommand keeps quoted names and refuses deletes hidden in groups, l
   assert.equal(classifyCommand('env FOO=1 rm notes.txt').action, 'trash')
   assert.equal(classifyCommand('if (Test-Path x) { Remove-Item x }', { tool: 'pwsh' }).action, 'refuse')
   assert.equal(classifyCommand('{ Remove-Item -LiteralPath notes.txt }', { tool: 'pwsh' }).action, 'trash')
+})
+
+test('a patch without an envelope is not trashed when parsePatch is unavailable', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'hello')
+  let called = false
+  const missingBegin = await env.run(execOf('apply_patch', env.workspace, {
+    input: '*** Delete File: notes.txt\n*** End Patch',
+  }), async () => {
+    called = true
+    return { isError: true, error: { message: 'Invalid patch' }, content: [{ type: 'text', text: 'Error: Invalid patch' }] }
+  })
+  assert.equal(called, true)
+  assert.equal(missingBegin.isError, true)
+  assert.equal(existsSync(file), true)
+  assert.deepEqual(trashPayloads(env.home), [])
+  const valid = '*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch'
+  assert.equal(parsePatchOperations(valid, null), undefined)
+  assert.equal(parsePatchOperations(`\n${valid}\n`, null), undefined)
+  assert.equal(parsePatchOperations('*** Begin Patch   \n*** Delete File: notes.txt\n*** End Patch', null), undefined)
+  assert.equal(parsePatchOperations('*** Begin Patch\n*** Delete File: notes.txt', null), null)
+  assert.equal(parsePatchOperations('*** Delete File: notes.txt\n*** End Patch', null), null)
+  assert.equal(parsePatchOperations('*** Begin Patch\n*** End Patch', null), null)
+  assert.equal(parsePatchOperations('*** Begin Patch\n   \n*** End Patch', null), null)
 })
 
 test('a malformed apply_patch input is left for apply_patch to reject', async t => {
@@ -713,6 +740,80 @@ test('classifyCommand keeps Windows paths, PowerShell switches, and nested delet
   assert.equal(classifyCommand('$PYTHON -m pytest').action, 'passthrough')
   assert.equal(classifyCommand('node -e "console.log(1)"').action, 'passthrough')
   assert.equal(classifyCommand('echo "$HOME"').action, 'passthrough')
+})
+
+test('classifyCommand refuses a delete hidden by quotes inside a substitution', () => {
+  const nested = classifyCommand('echo "$(bash -c "rm -rf notes.txt")"')
+  assert.equal(nested.action, 'refuse')
+  assert.match(nested.reason, /command substitution contains a delete/)
+  const spaced = classifyCommand('echo "$(rm -rf "sub dir/notes.txt")"')
+  assert.equal(spaced.action, 'refuse')
+  assert.match(spaced.reason, /command substitution contains a delete/)
+  const quotedParen = classifyCommand('echo "$(echo \')\' && rm notes.txt)"')
+  assert.equal(quotedParen.action, 'refuse')
+  assert.match(quotedParen.reason, /command substitution contains a delete/)
+  const powershell = classifyCommand('Write-Output "$(Remove-Item "sub dir\\notes.txt")"', { tool: 'pwsh' })
+  assert.equal(powershell.action, 'refuse')
+  assert.match(powershell.reason, /command substitution contains a delete/)
+  const backtick = classifyCommand('echo "`rm -rf "notes.txt"`"')
+  assert.equal(backtick.action, 'refuse')
+  assert.match(backtick.reason, /command substitution contains a delete/)
+  assert.equal(classifyCommand('echo "$(echo "hi")"').action, 'passthrough')
+  assert.equal(classifyCommand('echo "$(echo \'hi\')"').action, 'passthrough')
+  const openParen = classifyCommand('echo "$(echo hi"')
+  assert.equal(openParen.action, 'refuse')
+  assert.match(openParen.reason, /not closed/)
+  const openTick = classifyCommand('echo "`rm notes.txt"')
+  assert.equal(openTick.action, 'refuse')
+  assert.match(openTick.reason, /not closed/)
+})
+
+test('vault_shell and terminal tools use PowerShell on Windows, and bash stays bash', async t => {
+  const win = harness({ platform: 'win32' })
+  t.after(win.stop)
+  const slash = join(win.workspace, 'sub\\notes.txt')
+  const decoy = join(win.workspace, 'subnotes.txt')
+  const noted = join(win.workspace, 'notes.txt')
+  writeFileSync(slash, 'slash')
+  writeFileSync(decoy, 'decoy')
+  writeFileSync(noted, 'note')
+  let called = false
+  const moved = await win.run(execOf('vault_shell', win.workspace, { command: 'Remove-Item sub\\notes.txt' }), async () => { called = true })
+  assert.equal(called, false)
+  assert.equal(moved.isError, false)
+  assert.equal(existsSync(slash), false)
+  assert.equal(readFileSync(decoy, 'utf8'), 'decoy')
+  called = false
+  const terminal = await win.run(execOf('terminal_send', win.workspace, { text: '<# note #> Remove-Item notes.txt' }), async () => { called = true })
+  assert.equal(called, false)
+  assert.equal(terminal.isError, true)
+  assert.equal(existsSync(noted), true)
+  called = false
+  const opened = await win.run(execOf('terminal_open', win.workspace, { command: '<# note #> Remove-Item notes.txt' }), async () => { called = true })
+  assert.equal(called, false)
+  assert.equal(opened.isError, false)
+  assert.equal(existsSync(noted), false)
+  writeFileSync(noted, 'note')
+  called = false
+  await win.run(execOf('bash', win.workspace, { command: '<# note #> Remove-Item notes.txt' }), async () => { called = true; return { isError: false } })
+  assert.equal(called, true)
+  assert.equal(existsSync(noted), true)
+  called = false
+  const bashSlash = await win.run(execOf('bash', win.workspace, { command: 'rm -- sub\\notes.txt' }), async () => { called = true })
+  assert.equal(called, false)
+  assert.equal(bashSlash.isError, false)
+  assert.equal(existsSync(decoy), false)
+  const posix = harness({ platform: 'linux', home: win.home })
+  const posixNoted = join(posix.workspace, 'posix-notes.txt')
+  writeFileSync(posixNoted, 'posix')
+  called = false
+  await posix.run(execOf('vault_shell', posix.workspace, { command: '<# note #> Remove-Item posix-notes.txt' }), async () => { called = true; return { isError: false } })
+  assert.equal(called, true)
+  assert.equal(existsSync(posixNoted), true)
+  called = false
+  await posix.run(execOf('terminal_send', posix.workspace, { text: '<# note #> Remove-Item posix-notes.txt' }), async () => { called = true; return { isError: false } })
+  assert.equal(called, true)
+  assert.equal(existsSync(posixNoted), true)
 })
 
 test('pwsh keeps a backslash path and does not swallow a switch argument', async t => {
