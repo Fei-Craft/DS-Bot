@@ -5,7 +5,7 @@
 // worktree has no checkout of its own).
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
+import { createRequire, registerHooks } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -60,6 +60,14 @@ if (existsSync(base)) {
 }
 const packageNameOf = specifier => specifier.split('/').slice(0, 2).join('/')
 const pluginUrl = `${pathToFileURL(plugin).href}/`
+// Pre-resolve koffi from the DSH test harness before installing hooks (Node's CJS
+// defaultResolve ignores parentURL overrides in registerHooks, so returning the
+// resolved URL directly exposes koffi to createRequire() just as a DSH profile does).
+let harnessKoffiUrl
+try {
+  const koffiAnchor = workspacePackages.get('@deepseek-ai/dsh-win32-process') ?? anchor
+  harnessKoffiUrl = pathToFileURL(createRequire(koffiAnchor).resolve('koffi')).href
+} catch {}
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -74,6 +82,9 @@ registerHooks({
       if (context.parentURL?.includes('/node_modules/.pnpm/') && existsSync(join(harness, 'node_modules', pkg))) {
         return nextResolve(specifier, { ...context, parentURL: anchor })
       }
+    }
+    if (specifier === 'koffi' && harnessKoffiUrl !== undefined && context.parentURL?.startsWith(pluginUrl)) {
+      return { url: harnessKoffiUrl, shortCircuit: true }
     }
     return nextResolve(specifier, context)
   },

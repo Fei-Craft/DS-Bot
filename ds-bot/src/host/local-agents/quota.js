@@ -10,14 +10,17 @@
 //   Claude (`rate_limit_event`) sessions refreshes cached meters at zero cost.
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
-import { execFile, spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, readlink, realpath } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 import { satisfies } from 'semver'
+import { createWinProcessTimeProbe, procStatStart, psLstart } from '../home-lock.js'
 import { readFileWithinRoot } from '../safe-file.js'
 import {
   PROBE_FORCE_KILL_AFTER_MS,
@@ -199,11 +202,13 @@ function terminateAndWait(child, { processGroup = false, waitMs = 1_500 } = {}) 
 const ANTIGRAVITY_TOKEN_CANDIDATES = ['antigravity-oauth-token', 'acp_token.json']
 const ANTIGRAVITY_TOKEN_MAX_BYTES = 64 * 1024
 const ANTIGRAVITY_STAGED_PREFIX = 'dsb-agy-quota-'
-const ANTIGRAVITY_STAGED_PID_RE = /^dsb-agy-quota-(\d+)-/
+const ANTIGRAVITY_STAGED_META_RE = /^dsb-agy-quota-(\d+)-(?:s([0-9a-f]{12})-)?/
 const ORPHAN_STAGED_HOME_MAX_AGE_MS = 5 * 60_000
 const ORPHAN_SWEEP_INTERVAL_MS = 60_000
 const WINDOWS_ACL_TIMEOUT_MS = 5_000
 const WINDOWS_DRIVE_ROOT_RE = /^[A-Za-z]:[\\/]/
+const WINDOWS_SYSTEM_DIR_MAX_CHARS = 32_768
+const WINDOWS_SYSTEM_TOOL_NAMES = new Set(['whoami.exe', 'icacls.exe'])
 const WINDOWS_SID_EXACT_RE = /^S-1-\d+(?:-\d+)+$/
 const WINDOWS_SID_PRINCIPAL_RE = /^\*S-1-\d+(?:-\d+)+$/
 
@@ -211,6 +216,10 @@ const activeStagedHomes = new Map()
 const lastOrphanSweepAt = new Map()
 let exitCleanupRegistered = false
 let cachedWindowsPrincipal
+let cachedWinSystemDirProbe
+let cachedWinSystemDir
+let cachedWinProcessTimeProbe
+let cachedSelfStartTag
 
 function currentEffectiveUid() {
   if (typeof process.geteuid === 'function') return process.geteuid()
@@ -299,16 +308,171 @@ function isProcessAlive(pid) {
   }
 }
 
-function windowsSystemTool(name, { platform = process.platform, env = process.env } = {}) {
-  const root = String(env.SystemRoot || env.windir || '').trim()
-  if (WINDOWS_DRIVE_ROOT_RE.test(root) && !root.includes('\0') && !/[\r\n]/.test(root) && !root.split(/[\\/]+/).includes('..')) {
-    return win32.join(root, 'System32', name)
+function isValidWindowsSystemDir(dir) {
+  if (typeof dir !== 'string' || dir.length === 0 || dir !== dir.trim()) return false
+  if (!WINDOWS_DRIVE_ROOT_RE.test(dir)) return false
+  if (dir.includes('\0') || /[\r\n]/.test(dir)) return false
+  const normalized = dir.replace(/[\\/]+$/, '')
+  // Reject bare drive roots (e.g. `C:\`), NTFS ADS colons after the drive letter,
+  // and `.`/`..` traversal segments.
+  if (normalized.length <= 2 || normalized.slice(2).includes(':')) return false
+  if (win32.dirname(normalized) === normalized) return false
+  const segments = normalized.slice(3).split(/[\\/]+/)
+  return segments.length > 0 && segments.every(segment => segment !== '' && segment !== '.' && segment !== '..')
+}
+
+// Resolves the authoritative Windows System32 directory directly from kernel32.dll's
+// GetSystemDirectoryW (backed by NtSystemRoot, never SystemRoot/windir/PATH).
+// kernel32.dll is a Windows KnownDLL mapped from \KnownDlls so it cannot be hijacked
+// via PATH, CWD, or process environment variables.
+export function createWinSystemDirectoryProbe(koffi) {
+  const kernel32 = koffi.load('kernel32.dll')
+  const getSystemDirectoryW = kernel32.func('uint32 __stdcall GetSystemDirectoryW(_Out_ uint16 * lpBuffer, uint32 uSize)')
+  return () => {
+    let buf = new Uint16Array(260)
+    let len = getSystemDirectoryW(buf, buf.length)
+    if (!Number.isSafeInteger(len) || len <= 0 || len > WINDOWS_SYSTEM_DIR_MAX_CHARS) return null
+    if (len >= buf.length) {
+      // Win32 returns the required buffer size including the NUL terminator when too small.
+      buf = new Uint16Array(len + 1)
+      len = getSystemDirectoryW(buf, buf.length)
+      if (!Number.isSafeInteger(len) || len <= 0 || len >= buf.length) return null
+    }
+    const dir = Buffer.from(buf.buffer, buf.byteOffset, len * 2).toString('utf16le')
+    return isValidWindowsSystemDir(dir) ? dir.replace(/[\\/]+$/, '') : null
   }
-  // On real Windows, never fall back to PATH/CWD lookup for ACL-hardening binaries.
-  if (process.platform === 'win32' && platform === 'win32') {
-    throw new Error(`SystemRoot is unavailable for ${name}`)
+}
+
+function nativeWinSystemDir() {
+  if (process.platform !== 'win32') return null
+  if (cachedWinSystemDir !== undefined) return cachedWinSystemDir
+  if (cachedWinSystemDirProbe === undefined) {
+    try {
+      cachedWinSystemDirProbe = createWinSystemDirectoryProbe(createRequire(import.meta.url)('koffi'))
+    } catch {
+      return null
+    }
   }
-  return name
+  try {
+    const dir = cachedWinSystemDirProbe()
+    if (typeof dir === 'string' && isValidWindowsSystemDir(dir)) {
+      cachedWinSystemDir = dir.replace(/[\\/]+$/, '')
+      return cachedWinSystemDir
+    }
+  } catch {}
+  return null
+}
+
+// Resolves a trusted Windows system binary solely from kernel32!GetSystemDirectoryW
+// (never process.env.SystemRoot, windir, or PATH), verifies both the directory and
+// binary on real Windows filesystems, and returns a minimal child env derived solely
+// from that kernel-reported system directory. Fails closed on any missing/invalid state.
+function resolveWindowsSystemTool(name, {
+  systemDirProbe,
+  verifyRealFs = process.platform === 'win32' && systemDirProbe === undefined,
+} = {}) {
+  if (!WINDOWS_SYSTEM_TOOL_NAMES.has(name)) {
+    throw new Error(`disallowed Windows system tool: ${name}`)
+  }
+  const rawDir = systemDirProbe !== undefined ? systemDirProbe() : nativeWinSystemDir()
+  if (typeof rawDir !== 'string' || !isValidWindowsSystemDir(rawDir)) {
+    throw new Error(`trusted Windows System32 directory is unavailable for ${name}`)
+  }
+  const systemDir = rawDir.replace(/[\\/]+$/, '')
+  const toolPath = win32.join(systemDir, name)
+  if (verifyRealFs) {
+    const dirStat = lstatSync(systemDir, { throwIfNoEntry: false })
+    if (dirStat === undefined || dirStat.isSymbolicLink() || !dirStat.isDirectory() || isWindowsReparsePointSync(systemDir, 'win32')) {
+      throw new Error(`trusted Windows System32 directory failed verification for ${name}`)
+    }
+    const toolStat = lstatSync(toolPath, { throwIfNoEntry: false })
+    if (toolStat === undefined || toolStat.isSymbolicLink() || !toolStat.isFile() || isWindowsReparsePointSync(toolPath, 'win32')) {
+      throw new Error(`trusted Windows system tool failed verification: ${name}`)
+    }
+  }
+  const windowsRoot = win32.dirname(systemDir)
+  const systemDrive = systemDir.slice(0, 2)
+  return {
+    toolPath,
+    env: {
+      SystemRoot: windowsRoot,
+      WINDIR: windowsRoot,
+      SystemDrive: systemDrive,
+      PATH: systemDir,
+    },
+  }
+}
+
+function processStartTag(startIdentity) {
+  if (typeof startIdentity !== 'string' || startIdentity === '') return null
+  return createHash('sha256').update(startIdentity).digest('hex').slice(0, 12)
+}
+
+function nativeWinProcessStart(pid) {
+  if (process.platform !== 'win32') return undefined
+  if (cachedWinProcessTimeProbe === undefined) {
+    try {
+      cachedWinProcessTimeProbe = createWinProcessTimeProbe(createRequire(import.meta.url)('koffi'))
+    } catch {
+      return undefined
+    }
+  }
+  try {
+    const value = cachedWinProcessTimeProbe(pid)
+    return typeof value === 'string' ? `win:${value}` : value
+  } catch {
+    return undefined
+  }
+}
+
+// Kernel process start identity used to tell a live owner process apart from a
+// zombie or reused PID without trusting PATH or SystemRoot/PowerShell:
+// - Linux/Android: direct `/proc/<pid>/stat` read (zero subprocesses).
+// - macOS: SIP-protected `/bin/ps` with fixed C/UTC0 locale.
+// - Windows: `kernel32.dll` `OpenProcess`/`GetProcessTimes` via koffi ONLY (never
+//   falls back to PowerShell or `process.env.SystemRoot`).
+// Returns a non-empty string for a live process, `null` when the kernel confirms the
+// process exited (zombie / ENOENT / Access Denied to higher-privilege PID), or
+// `undefined` when identity cannot be proven (callers stay conservative).
+export function probeStagedProcessStart(pid, { platform = process.platform, winNative, execFile: execFileFn = execFileSync } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return undefined
+  try {
+    if (platform === 'linux' || platform === 'android') {
+      let stat
+      try {
+        stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      } catch (error) {
+        return error?.code === 'ENOENT' || error?.code === 'ESRCH' ? null : undefined
+      }
+      return procStatStart(stat, pid)
+    }
+    if (platform === 'darwin') {
+      const output = execFileFn('/bin/ps', ['-o', 'state=,lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        timeout: 3_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { LC_ALL: 'C', TZ: 'UTC0' },
+      })
+      return psLstart(output)
+    }
+    if (platform === 'win32') {
+      const value = (winNative ?? nativeWinProcessStart)(pid)
+      if (value === null || value === undefined) return value
+      return typeof value === 'string' ? (value.startsWith('win:') ? value : `win:${value}`) : undefined
+    }
+  } catch {}
+  return undefined
+}
+
+function selfStagedStartTag(platform = process.platform, getProcessStart) {
+  if (getProcessStart !== undefined) {
+    return processStartTag(getProcessStart(process.pid))
+  }
+  if (platform !== process.platform) return null
+  if (cachedSelfStartTag !== undefined) return cachedSelfStartTag
+  const tag = processStartTag(probeStagedProcessStart(process.pid, { platform }))
+  if (tag !== null) cachedSelfStartTag = tag
+  return tag
 }
 
 function parseCsvSingleLine(line) {
@@ -363,18 +527,25 @@ function parseWhoamiSidPrincipal(stdout) {
   return WINDOWS_SID_EXACT_RE.test(sid) ? `*${sid}` : null
 }
 
-// Resolves the current process user's exact Windows SID via `whoami.exe /user /fo csv /nh`.
+// Resolves the current process user's exact Windows SID via `whoami.exe /user /fo csv /nh`
+// located exclusively through kernel32!GetSystemDirectoryW (never SystemRoot/windir/PATH).
 // Never falls back to USERDOMAIN/username (a same-named local/domain account could receive
 // the staged credential ACL), never caches failures, and fails closed on any error or
 // unparseable output.
-async function resolveWindowsAclPrincipal({ platform = process.platform, signal, runCommand = execFileAsync } = {}) {
-  const useCache = runCommand === execFileAsync
+async function resolveWindowsAclPrincipal({
+  signal,
+  runCommand = execFileAsync,
+  systemDirProbe,
+} = {}) {
+  const useCache = runCommand === execFileAsync && systemDirProbe === undefined
   if (useCache && cachedWindowsPrincipal !== undefined) return cachedWindowsPrincipal
   if (signal?.aborted) throw new Error('aborted while resolving Windows ACL principal')
-  const { stdout } = await runCommand(windowsSystemTool('whoami.exe', { platform }), ['/user', '/fo', 'csv', '/nh'], {
+  const { toolPath, env: toolEnv } = resolveWindowsSystemTool('whoami.exe', { systemDirProbe })
+  const { stdout } = await runCommand(toolPath, ['/user', '/fo', 'csv', '/nh'], {
     timeout: WINDOWS_ACL_TIMEOUT_MS,
     maxBuffer: 16 * 1024,
     windowsHide: true,
+    env: toolEnv,
     signal,
   })
   const sidPrincipal = parseWhoamiSidPrincipal(stdout)
@@ -388,23 +559,26 @@ async function resolveWindowsAclPrincipal({ platform = process.platform, signal,
 // Locks down the empty throwaway HOME before any subdirectory or token byte is
 // written. On POSIX, `0o700` restricts directory traversal to the current UID; on
 // Windows, POSIX mode bits do not enforce NTFS DACLs, so we strip inherited ACEs
-// from `%TEMP%` and grant `(OI)(CI)F` exclusively to the verified `*<SID>` so
-// every child (including the token file) inherits an owner-only DACL. Failing
-// closed ensures credentials are never written to an unhardened directory.
+// from `%TEMP%` and grant `(OI)(CI)F` exclusively to the verified `*<SID>` using
+// `icacls.exe` resolved from kernel32!GetSystemDirectoryW so every child (including
+// the token file) inherits an owner-only DACL. Failing closed ensures credentials
+// are never written to an unhardened directory.
 async function hardenStagedDirectory(tmpHome, {
   platform = process.platform,
   signal,
   runCommand = execFileAsync,
   resolvePrincipal,
+  systemDirProbe,
 } = {}) {
   if (platform === 'win32') {
     const principal = resolvePrincipal !== undefined
       ? await resolvePrincipal()
-      : await resolveWindowsAclPrincipal({ platform, signal, runCommand })
+      : await resolveWindowsAclPrincipal({ signal, runCommand, systemDirProbe })
     if (typeof principal !== 'string' || !WINDOWS_SID_PRINCIPAL_RE.test(principal)) {
       throw new Error('invalid Windows SID principal for staged ACL')
     }
-    await runCommand(windowsSystemTool('icacls.exe', { platform }), [
+    const { toolPath, env: toolEnv } = resolveWindowsSystemTool('icacls.exe', { systemDirProbe })
+    await runCommand(toolPath, [
       tmpHome,
       '/inheritance:r',
       '/grant:r',
@@ -413,6 +587,7 @@ async function hardenStagedDirectory(tmpHome, {
       timeout: WINDOWS_ACL_TIMEOUT_MS,
       maxBuffer: 64 * 1024,
       windowsHide: true,
+      env: toolEnv,
       signal,
     })
     return
@@ -545,13 +720,17 @@ function ensureExitCleanupRegistered() {
 // Removes staged Antigravity HOME directories abandoned by an abnormal exit
 // (`SIGKILL`, crash, power loss). Safe on shared temp directories: skips active
 // in-process probes, symlinks/junctions, directories owned by another POSIX UID,
-// and live peer PIDs younger than `maxAgeMs`. Dead PID-tagged directories are
-// reaped immediately so copied OAuth tokens do not linger until the age ceiling.
+// and ANY live peer PID regardless of age (e.g. a peer waking from laptop sleep).
+// Dead PID-tagged directories are reaped immediately; when a directory carries the
+// owner's kernel start-time tag (`-s<hex12>-`), a live PID is reaped only if kernel
+// process identity proves the original owner exited (zombie or PID reuse by a
+// different process). Unreadable start probes stay conservative and never delete.
 export function sweepOrphanStagedAntigravityHomes({
   baseDir = tmpdir(),
   maxAgeMs = ORPHAN_STAGED_HOME_MAX_AGE_MS,
   now = Date.now,
   isPidAlive = isProcessAlive,
+  getProcessStart,
   rm = rmSync,
   platform = process.platform,
   uid = currentEffectiveUid(),
@@ -564,6 +743,14 @@ export function sweepOrphanStagedAntigravityHomes({
     return 0
   }
   const currentTime = now()
+  const resolveStart = getProcessStart ?? (pid => probeStagedProcessStart(pid, { platform }))
+  const startCache = new Map()
+  const cachedStartOf = (pid) => {
+    if (startCache.has(pid)) return startCache.get(pid)
+    const value = resolveStart(pid)
+    startCache.set(pid, value)
+    return value
+  }
   let removed = 0
   for (const name of entries) {
     if (!name.startsWith(ANTIGRAVITY_STAGED_PREFIX)) continue
@@ -578,15 +765,28 @@ export function sweepOrphanStagedAntigravityHomes({
     if (isWindowsReparsePointSync(candidate, platform)) continue
     if (isActiveStagedHome(candidate, stat)) continue
     if (uid !== null && typeof stat.uid === 'number' && stat.uid !== uid) continue
-    const pidMatch = ANTIGRAVITY_STAGED_PID_RE.exec(name)
+    const metaMatch = ANTIGRAVITY_STAGED_META_RE.exec(name)
     const ageMs = currentTime - stat.mtimeMs
     let orphan = false
-    if (pidMatch !== null) {
-      const ownerPid = Number(pidMatch[1])
+    if (metaMatch !== null) {
+      const ownerPid = Number(metaMatch[1])
+      const recordedStartTag = metaMatch[2]
       if (Number.isSafeInteger(ownerPid) && ownerPid > 0) {
-        if (ownerPid === process.pid || !isPidAlive(ownerPid) || ageMs >= maxAgeMs) {
+        if (ownerPid === process.pid || !isPidAlive(ownerPid)) {
+          // Active probes belonging to THIS process were already skipped above.
           orphan = true
+        } else if (recordedStartTag !== undefined) {
+          // Owner PID is alive: never reap on age alone. Only reap when kernel
+          // process identity proves the original owner exited (zombie or PID reuse).
+          const liveStart = cachedStartOf(ownerPid)
+          if (liveStart === null) {
+            orphan = true
+          } else if (typeof liveStart === 'string' && liveStart !== '') {
+            const liveTag = processStartTag(liveStart)
+            if (liveTag !== null && liveTag !== recordedStartTag) orphan = true
+          }
         }
+        // Live owner PID without a recorded start tag stays protected regardless of age.
       } else if (ageMs >= maxAgeMs) {
         orphan = true
       }
@@ -633,6 +833,8 @@ export async function probeAntigravityQuota(path, {
   platform = process.platform,
   hardenCommand,
   hardenPrincipal,
+  winSystemDir,
+  getProcessStart,
 } = {}) {
   if (latchedUnsupportedAgy.has(path)) {
     return { status: 'unsupported', unsupportedReason: 'version' }
@@ -660,7 +862,11 @@ export async function probeAntigravityQuota(path, {
       // failure fails closed without ever writing token bytes into an unhardened
       // directory or masking cleanup in the finally below.
       try {
-        tmpHome = mkdtempSync(join(resolvedStagingBase, `${ANTIGRAVITY_STAGED_PREFIX}${process.pid}-`))
+        const startTag = selfStagedStartTag(platform, getProcessStart)
+        const stagedPrefix = startTag !== null
+          ? `${ANTIGRAVITY_STAGED_PREFIX}${process.pid}-s${startTag}-`
+          : `${ANTIGRAVITY_STAGED_PREFIX}${process.pid}-`
+        tmpHome = mkdtempSync(join(resolvedStagingBase, stagedPrefix))
         const initialStat = lstatSync(tmpHome)
         activeKey = registerActiveStagedHome(tmpHome, initialStat)
         ensureExitCleanupRegistered()
@@ -669,6 +875,7 @@ export async function probeAntigravityQuota(path, {
           signal,
           runCommand: hardenCommand,
           resolvePrincipal: hardenPrincipal,
+          systemDirProbe: winSystemDir,
         })
         if (signal?.aborted) return { status: 'error', error: 'probe-failed' }
         // Confirm tmpHome was not swapped for a symlink/junction during async ACL hardening.
