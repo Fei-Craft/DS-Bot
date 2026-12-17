@@ -147,6 +147,7 @@ export function install(rt, {
   findExecutable: locateExecutable = findExecutable,
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
   now = Date.now,
+  platform = process.platform,
 } = {}) {
   const { ctx, state } = rt
   const ownOf = (object, key) => (typeof rt.own === 'function'
@@ -212,7 +213,7 @@ export function install(rt, {
         found.delete(route)
         clearEngineProfileProbes(route)
       } else {
-        found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path) })
+        found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path, { platform }) })
       }
     }
     applyRoutes()
@@ -275,7 +276,7 @@ export function install(rt, {
       entry = {}
       profileProbes.set(route, entry)
     }
-    const check = signedInFor(spec, baseFound.path)
+    const check = signedInFor(spec, baseFound.path, { platform })
     if (check === undefined) {
       entry.signedIn = null
       return
@@ -291,7 +292,7 @@ export function install(rt, {
       const controller = new AbortController()
       entry.signInAbort = controller
       const probe = Promise.resolve()
-        .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, signal: controller.signal }))
+        .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, platform, signal: controller.signal }))
         .catch(() => null)
         .then((result) => {
           if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || profileProbes.get(route) !== entry) return
@@ -315,7 +316,7 @@ export function install(rt, {
   async function probeSignIns({ force = false } = {}) {
     await Promise.all([
       ...[...found.values()].map(async (entry) => {
-        const check = signedInFor(ENGINES[entry.route], entry.path)
+        const check = signedInFor(ENGINES[entry.route], entry.path, { platform })
         if (check === undefined) {
           entry.signedIn = null
           return
@@ -331,7 +332,7 @@ export function install(rt, {
           const controller = new AbortController()
           entry.signInAbort = controller
           const probe = Promise.resolve()
-            .then(() => checkSignIn(entry.path, check, { signal: controller.signal }))
+            .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
             .catch(() => null)
             .then((result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
@@ -826,7 +827,7 @@ export function install(rt, {
       signedIn: entry.signedIn ?? null, supportsProfiles: supportsProfiles(entry.route),
       // Whether this CLI has a sign-in check at all. Without one, `signedIn` stays null
       // and the page says "Sign-in unknown" instead of reading null as "not signed in" (#2648).
-      signInCheckable: signedInFor(ENGINES[entry.route], entry.path) !== undefined,
+      signInCheckable: signedInFor(ENGINES[entry.route], entry.path, { platform }) !== undefined,
       supportsQuota: supportsQuota(ENGINES[entry.route]?.quota, entry.version),
       quota,
       cooldown: quotaFailover.statusOf(entry.route, { quotaView: quota }),
@@ -851,7 +852,7 @@ export function install(rt, {
       available,
       path: baseFound?.path ?? null,
       version: baseFound?.version ?? null,
-      signIn: signInFor(spec, baseFound?.path),
+      signIn: signInFor(spec, baseFound?.path, { platform }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
       supportsQuota: available && supportsQuota(spec?.quota, baseFound?.version),
       quota,
@@ -1363,6 +1364,7 @@ export function install(rt, {
     versionForBase: baseRoute => found.get(baseRoute)?.version,
     warn: (...args) => rt.warn?.(...args),
     probeSignIn: checkSignIn,
+    platform,
   })
 
   // Every reference a route has: the Bots bound to it (each counts once, however
@@ -1483,7 +1485,7 @@ export function install(rt, {
       capabilities,
       version: baseFound?.version ?? null,
       available: Boolean(baseFound && registeredRoutes.has(route)),
-      signIn: signInFor(spec, executable),
+      signIn: signInFor(spec, executable, { platform }),
       cooldown: quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) }),
       ...(run !== undefined ? { login: manager.snapshotOf(run) } : {}),
     }
