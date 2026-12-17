@@ -107,6 +107,6 @@ test('a level reaches the group and every member on the picked model, including 
 
 test('clearing the level is a write too, and a member that only ran on the pick still needs its own pick', () => {
   assert.deepEqual(planGroupModelChange([bot('chief', 'official/flash', { effort: 'low' })], 'official/flash', MODELS, null).map(entry => entry.action), ['change'])
-  assert.deepEqual(planGroupModelChange([bot('chief', 'official/flash', { effort: 'low' })], 'official/flash', MODELS, null).map(entry => entry.action), ['change'])
+  assert.deepEqual(planGroupModelChange([bot('chief', 'official/flash')], 'official/flash', MODELS, null).map(entry => entry.action), ['keep'])
   assert.deepEqual(planGroupModelChange([{ id: 'x', name: 'X', appliedModel: 'official/flash' }], 'official/flash', MODELS).map(entry => entry.action), ['change'])
 })

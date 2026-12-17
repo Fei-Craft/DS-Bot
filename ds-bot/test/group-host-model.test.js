@@ -117,6 +117,55 @@ test('a thinking level picked for the group is saved and applied to its own Sess
   assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash`])
 })
 
+test('a local agent route is refused for a group, and one stored earlier is ignored', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }, { id: 'local-claude-code' }]
+  ctx.llm.listModels = async (provider) => (provider === 'local-claude-code' ? [{ id: 'default', name: 'Default' }] : [{ id: 'v4-flash', name: 'v4-flash' }])
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  rt.isLocalAgentRef = ref => String(ref ?? '').startsWith('local-')
+  rt.dropCatalog()
+  selected.length = 0
+  const refused = await rt.channelCall('room-model', { roomId: room.id, ref: 'local-claude-code/default' })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error.code, 'bot/invalid')
+  assert.equal(rt.roomOf(room.id).model, undefined)
+  assert.deepEqual(selected, [])
+  // A ref stored before the check is ignored instead of pinning the group to a CLI.
+  const live = rt.roomOf(room.id)
+  live.model = 'local-claude-code/default'
+  selected.length = 0
+  await rt.selectRoomSession(rt.sessionOfRoom(live), live, { force: true })
+  assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash`])
+})
+
+test('a group deleted while its model resolves is never written to', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  selected.length = 0
+  const listModels = ctx.llm.listModels
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let held = false
+  ctx.llm.listModels = async (provider) => {
+    if (held) return listModels(provider)
+    held = true
+    await gate
+    return listModels(provider)
+  }
+  const pending = rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
+  for (let tick = 0; tick < 1000 && !held; tick += 1) await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(held, true, 'the model lookup must be in flight')
+  await rt.deleteRoom(room.id)
+  release()
+  const reply = await pending
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error.code, 'bot/not-found')
+  assert.equal(rt.roomOf(room.id), undefined)
+  assert.deepEqual(selected.filter(entry => entry.startsWith(`${room.id}:`)), [])
+})
+
 test('the group model endpoint refuses a bad pick before it writes anything', async (t) => {
   const { rt, selected, stop } = await start()
   t.after(stop)

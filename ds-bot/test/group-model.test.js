@@ -91,6 +91,57 @@ test('the thinking level of the picked model goes to the group and every member;
   ])
 })
 
+test('the picker keeps saying what a pick does once the group runs on a model', () => {
+  const { tree } = picker({ room: { ...room, model: 'official/flash' } })
+  const hint = walk(tree).find(node => node.props?.className === 'bt-gm-hint')
+  assert.deepEqual(plain(hint?.props.children), ["Change every member's model"])
+})
+
+// `EffortBar` hands back the save it started and queues its next stop behind it, so a pick
+// that lands while a run is out must follow that run instead of being dropped.
+test('a level picked while a run is out follows it instead of being dropped', async () => {
+  const calls = []
+  const gates = []
+  const actions = {
+    updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
+    sideCall: async (name, body) => { calls.push([name, body]); await new Promise(resolve => gates.push(resolve)) },
+  }
+  const roster = { models: MODELS, byId: Object.fromEntries(members.map(bot => [bot.id, bot])) }
+  const tree = GroupModelPicker({ room: { ...room, model: 'official/flash' }, members, roster, actions })
+  const menu = walk(tree).find(node => typeof node.props?.onPickEffort === 'function')
+  const first = menu.props.onPickEffort('high')
+  const second = menu.props.onPickEffort('low')
+  await settle()
+  assert.equal(gates.length, 1, 'the second run waits for the first one to finish')
+  gates.shift()()
+  await first
+  await settle()
+  assert.equal(gates.length, 1, 'the second run starts once the first one is done')
+  gates.shift()()
+  await second
+  assert.deepEqual(plain(calls), [
+    ['room-model', { roomId: 'r1', ref: 'official/flash', effort: 'high' }],
+    ['bot', 'chief', { model: 'official/flash', effort: 'high' }],
+    ['bot', 'writer', { model: 'official/flash', effort: 'high' }],
+    ['room-model', { roomId: 'r1', ref: 'official/flash', effort: 'low' }],
+    ['bot', 'chief', { model: 'official/flash', effort: 'low' }],
+    ['bot', 'writer', { model: 'official/flash', effort: 'low' }],
+  ])
+})
+
+test('a group write the host refuses rejects, so the slider falls back, and no member is written', async () => {
+  const calls = []
+  const actions = {
+    updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
+    sideCall: async () => { throw new Error('Choose a model API for a group chat') },
+  }
+  const roster = { models: MODELS, byId: Object.fromEntries(members.map(bot => [bot.id, bot])) }
+  const tree = GroupModelPicker({ room: { ...room, model: 'official/flash' }, members, roster, actions })
+  const menu = walk(tree).find(node => typeof node.props?.onPickEffort === 'function')
+  await assert.rejects(menu.props.onPickEffort('high'), /Choose a model API for a group chat/)
+  assert.deepEqual(plain(calls), [])
+})
+
 test('a read-only team gets a disabled picker that writes nothing', async () => {
   const { menu, calls } = picker({ roster: { readOnly: true } })
   assert.equal(menu.props.disabled, true)

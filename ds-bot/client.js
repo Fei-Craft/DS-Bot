@@ -116431,16 +116431,36 @@ function groupChangeLine(results) {
 function GroupModelPicker({ room: room2, members, roster, actions }) {
   const [busy, setBusy] = (0, import_react132.useState)(false);
   const [results, setResults] = (0, import_react132.useState)(null);
+  const last = (0, import_react132.useRef)(Promise.resolve());
+  const running = (0, import_react132.useRef)(0);
   const readOnly = Boolean(roster?.readOnly);
   const apply2 = (ref, effort) => {
-    if (busy || readOnly || !ref) return;
-    setBusy(true);
+    if (readOnly || !ref) return void 0;
     const setRoomModel = (roomId, model, level) => actions.sideCall("room-model", { roomId, ref: model, ...level === void 0 ? {} : { effort: level } });
-    void runGroupModelChange({ members, room: room2, ref, effort, models: roster.models, updateBot: actions.updateBot, setRoomModel }).then(setResults, (error) => actions.reportError?.(error, "group-model")).finally(() => setBusy(false));
+    const run2 = last.current.then(() => runGroupModelChange({ members, room: room2, ref, effort, models: roster.models, updateBot: actions.updateBot, setRoomModel }));
+    last.current = run2.then(() => {
+    }, () => {
+    });
+    running.current += 1;
+    setBusy(true);
+    return run2.then((entries3) => {
+      setResults(entries3);
+      const own = entries3.find((entry) => entry.group);
+      if (own?.status === "failed") throw new Error(own.message ?? "The group chat was not changed");
+    }, (error) => {
+      actions.reportError?.(error, "group-model");
+      throw error;
+    }).finally(() => {
+      running.current -= 1;
+      if (running.current === 0) setBusy(false);
+    });
   };
   return (0, import_react132.createElement)(
     "div",
     { className: "bt-gm" },
+    // Once the group runs on a model the trigger shows only that model's name, so the
+    // meaning of a pick stays on screen above it.
+    room2.model ? (0, import_react132.createElement)("div", { className: "bt-gm-hint" }, t("Change every member's model")) : null,
     (0, import_react132.createElement)(ModelMenu, {
       bot: { id: room2.id, name: room2.name, model: room2.model, effort: room2.effort },
       roster,
@@ -116448,7 +116468,10 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
       compact: true,
       disabled: readOnly || busy,
       label: t("Change every member's model"),
-      onPick: (ref) => apply2(ref),
+      onPick: (ref) => {
+        apply2(ref)?.catch(() => {
+        });
+      },
       onPickEffort: (effort) => apply2(room2.model, effort === void 0 ? null : effort)
     }),
     results === null ? null : (0, import_react132.createElement)("div", { className: "bt-gm-status", role: "status" }, groupChangeLine(results))
@@ -116456,6 +116479,7 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
 }
 var GROUP_MODEL_CSS = `
 .bt-gm{display:flex;flex-direction:column;gap:4px;min-width:0;margin-bottom:6px}
+.bt-gm-hint{font-size:11px;line-height:14px;color:var(--bt-ink-3)}
 .bt-gm .bt-model-trigger-compact{width:100%}
 .bt-gm .bt-model-trigger-compact .bt-model-name{flex:1 1 auto}
 .bt-gm-status{font-size:12px;line-height:16px;color:var(--bt-ink-2)}

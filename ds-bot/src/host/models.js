@@ -1434,7 +1434,9 @@ export function install(rt) {
   // A model the user picked for the group wins while the catalog still serves it.
   async function roomModel(sessionId, room = rt.roomOf?.(sessionId)) {
     const { entries, failed } = await listedCatalog()
-    const picked = typeof room?.model === 'string' && room.model !== '' ? room.model : undefined
+    // A local agent route is never a group's own pick (setRoomModel refuses one), so a ref
+    // stored before that check is ignored instead of locking the picker onto a CLI.
+    const picked = typeof room?.model === 'string' && room.model !== '' && !isLocal(room.model) ? room.model : undefined
     if (picked !== undefined && (entries.some(entry => entry.ref === picked) || (failed.has(splitRef(picked)?.provider) && !refused.has(picked)))) return picked
     const fallback = pickBotDefault(entries)
     const byRef = new Map(entries.map(entry => [entry.ref, entry]))
@@ -1510,22 +1512,29 @@ export function install(rt) {
   // so every later sync applies it again. Model and level are resolved before anything is
   // written, so a refused pick leaves the group as it was.
   async function setRoomModel(roomId, ref, effort) {
-    const room = rt.roomOf?.(roomId)
-    if (room === undefined) throw Object.assign(new Error('Unknown group chat'), { code: 'bot/not-found' })
     const wanted = String(ref ?? '').trim()
     if (wanted === '') throw Object.assign(new Error('Choose a model'), { code: 'bot/invalid' })
-    const sessionId = rt.sessionOfRoom(room)
-    const fallback = { cwd: room.workDir }
-    const modelRef = await resolveModel(wanted, fallback)
-    const modelScope = await sessionModelScope(sessionId, fallback, modelRef)
+    // A local agent route is not a pick for a group: the picker has no way back from one.
+    if (isLocal(wanted)) throw Object.assign(new Error('Choose a model API for a group chat'), { code: 'bot/invalid' })
+    // Resolving a model can outlive the group, so it is read again before every use: a group
+    // deleted meanwhile, or one that moved on to a fresh part, is never written to.
+    const live = () => {
+      const room = rt.roomOf?.(roomId)
+      if (room === undefined) throw Object.assign(new Error('Unknown group chat'), { code: 'bot/not-found' })
+      return room
+    }
+    const modelRef = await resolveModel(wanted, { cwd: live().workDir })
+    let room = live()
+    const modelScope = await sessionModelScope(rt.sessionOfRoom(room), { cwd: room.workDir }, modelRef)
     const level = effort === undefined ? undefined
       : effort === null || effort === '' ? null
       : await resolveEffort(modelRef, effort, modelScope)
+    room = live()
     room.model = modelRef
     if (level === null) delete room.effort
     else if (level !== undefined) room.effort = level
     await rt.save()
-    await selectRoomSession(sessionId, room, { force: true })
+    await selectRoomSession(rt.sessionOfRoom(room), room, { force: true })
     return { ref: modelRef, effort: room.effort ?? null }
   }
 
