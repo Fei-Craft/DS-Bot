@@ -286,7 +286,10 @@ export const crashReporter = {
 }
 
 export const Menu = {
-  buildFromTemplate: (template) => ({ template }),
+  buildFromTemplate: (template) => ({
+    template,
+    popup: (options) => { (state.contextMenus ??= []).push({ template, options }) },
+  }),
   setApplicationMenu: (menu) => { state.menus.push(menu) },
 }
 

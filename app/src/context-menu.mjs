@@ -3,9 +3,37 @@
 // event, so custom UI menus (sidebar Bot menu, file tree menu) remain untouched while
 // selected text, inputs, links, and images get the native system menu (including
 // macOS Look Up, Speech, spellcheck, Copy/Cut/Paste, link and image actions).
+import { allowedNavigation } from './bot-browser.mjs'
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u
 const SAFE_IMAGE_URL_RE = /^(?:https?:\/\/|blob:|data:image\/)/iu
+const MENTION_HOST = 'bot.mention.invalid'
+
+/** Whether a raw link may go to a Bot's sidebar browser: explicit http(s), no control
+ * characters or credentials, and never the app's own Host or a Bot mention link. */
+export function isSidebarLinkUrl(raw, origin) {
+  if (typeof raw !== 'string' || raw === '' || CONTROL_CHAR_RE.test(raw)) return false
+  if (!/^https?:\/\//iu.test(raw)) return false
+  if (!allowedNavigation(raw, origin)) return false
+  try {
+    return new URL(raw).hostname !== MENTION_HOST
+  } catch {
+    return false
+  }
+}
+
+function isMainFrameContext(params, webContents, origin) {
+  const frame = params?.frame
+  if (frame !== undefined && webContents?.mainFrame !== undefined && frame !== webContents.mainFrame) return false
+  const pageURL = typeof params?.pageURL === 'string' ? params.pageURL : ''
+  const frameURL = typeof params?.frameURL === 'string' ? params.frameURL : ''
+  if (pageURL !== '' && frameURL !== '' && frameURL !== pageURL) return false
+  if (origin !== undefined && pageURL !== '') {
+    const base = origin.endsWith('/') ? origin.slice(0, -1) : origin
+    if (pageURL !== base && !pageURL.startsWith(`${base}/`)) return false
+  }
+  return true
+}
 
 function isSafeExternalUrl(raw) {
   if (typeof raw !== 'string' || raw === '' || CONTROL_CHAR_RE.test(raw)) return false
@@ -34,6 +62,7 @@ const LABELS = {
   en: {
     lookUp: text => `Look Up “${text}”`,
     addToDictionary: 'Add to Dictionary',
+    openInSidebar: 'Open in Sidebar Browser',
     openLink: 'Open Link in Browser',
     copyLink: 'Copy Link Address',
     copyImage: 'Copy Image',
@@ -44,6 +73,7 @@ const LABELS = {
   zh: {
     lookUp: text => `查询“${text}”`,
     addToDictionary: '添加到词典',
+    openInSidebar: '在侧边栏浏览器中打开',
     openLink: '在浏览器中打开链接',
     copyLink: '复制链接地址',
     copyImage: '复制图片',
@@ -54,6 +84,7 @@ const LABELS = {
   'zh-TW': {
     lookUp: text => `查詢「${text}」`,
     addToDictionary: '加入詞典',
+    openInSidebar: '在側邊欄瀏覽器中開啟',
     openLink: '在瀏覽器中開啟連結',
     copyLink: '複製連結位址',
     copyImage: '複製圖片',
@@ -64,6 +95,7 @@ const LABELS = {
   ja: {
     lookUp: text => `“${text}”を調べる`,
     addToDictionary: '辞書に追加',
+    openInSidebar: 'サイドバーブラウザで開く',
     openLink: 'ブラウザでリンクを開く',
     copyLink: 'リンクのアドレスをコピー',
     copyImage: '画像をコピー',
@@ -74,6 +106,7 @@ const LABELS = {
   ko: {
     lookUp: text => `“${text}” 찾아보기`,
     addToDictionary: '사전에 추가',
+    openInSidebar: '사이드바 브라우저에서 열기',
     openLink: '브라우저에서 링크 열기',
     copyLink: '링크 주소 복사',
     copyImage: '이미지 복사',
@@ -84,6 +117,7 @@ const LABELS = {
   es: {
     lookUp: text => `Consultar “${text}”`,
     addToDictionary: 'Añadir al diccionario',
+    openInSidebar: 'Abrir en el navegador lateral',
     openLink: 'Abrir enlace en el navegador',
     copyLink: 'Copiar dirección del enlace',
     copyImage: 'Copiar imagen',
@@ -94,6 +128,7 @@ const LABELS = {
   fr: {
     lookUp: text => `Rechercher « ${text} »`,
     addToDictionary: 'Ajouter au dictionnaire',
+    openInSidebar: 'Ouvrir dans le navigateur latéral',
     openLink: 'Ouvrir le lien dans le navigateur',
     copyLink: 'Copier l’adresse du lien',
     copyImage: 'Copier l’image',
@@ -104,6 +139,7 @@ const LABELS = {
   de: {
     lookUp: text => `„${text}“ nachschlagen`,
     addToDictionary: 'Zum Wörterbuch hinzufügen',
+    openInSidebar: 'Im Seitenleisten-Browser öffnen',
     openLink: 'Link im Browser öffnen',
     copyLink: 'Link-Adresse kopieren',
     copyImage: 'Bild kopieren',
@@ -137,6 +173,10 @@ export function buildContextMenuTemplate(params, {
   webContents,
   clipboard,
   openExternal,
+  origin,
+  sidebarBotId = null,
+  getSidebarBotId,
+  onOpenSidebarLink,
 } = {}) {
   const L = LABELS[lang] ?? LABELS.en
   const isMac = platform === 'darwin'
@@ -146,6 +186,12 @@ export function buildContextMenuTemplate(params, {
   const isPassword = params?.inputFieldType === 'password'
   const linkURL = isSafeExternalUrl(params?.linkURL) ? params.linkURL : ''
   const isImage = params?.mediaType === 'image' && isSafeImageUrl(params?.srcURL)
+  const sidebarBot = typeof sidebarBotId === 'string' && sidebarBotId !== '' ? sidebarBotId : ''
+  const currentSidebarBot = typeof getSidebarBotId === 'function' ? getSidebarBotId : () => sidebarBot
+  const sidebarLink = sidebarBot !== ''
+    && typeof onOpenSidebarLink === 'function'
+    && isSidebarLinkUrl(linkURL, origin)
+    && isMainFrameContext(params, webContents, origin)
   const misspelled = isEditable && !isPassword && typeof params?.misspelledWord === 'string' && params.misspelledWord.trim() !== ''
     ? params.misspelledWord.trim()
     : ''
@@ -182,7 +228,18 @@ export function buildContextMenuTemplate(params, {
 
   // 3. Link actions.
   if (linkURL !== '') {
-    pushSection(template, [
+    const linkItems = []
+    if (sidebarLink) {
+      linkItems.push({
+        label: L.openInSidebar,
+        click: () => {
+          // A menu left open across a Bot switch must not hand the old link to the new Bot.
+          if (!isAlive(webContents) || currentSidebarBot() !== sidebarBot) return
+          onOpenSidebarLink({ botId: sidebarBot, url: linkURL })
+        },
+      })
+    }
+    linkItems.push(
       {
         label: L.openLink,
         click: () => { void Promise.resolve(openExternal?.(linkURL)).catch(() => {}) },
@@ -191,7 +248,8 @@ export function buildContextMenuTemplate(params, {
         label: L.copyLink,
         click: () => { clipboard?.writeText?.(linkURL) },
       },
-    ])
+    )
+    pushSection(template, linkItems)
   }
 
   // 4. Image actions.
@@ -270,6 +328,9 @@ export function attachContextMenu(win, {
   getLang = () => 'en',
   platform = process.platform,
   isPackaged = true,
+  getOrigin = () => undefined,
+  getSidebarBotId = () => null,
+  onOpenSidebarLink,
 } = {}) {
   const contents = win?.webContents
   if (!contents || typeof contents.on !== 'function' || typeof Menu?.buildFromTemplate !== 'function') return () => {}
@@ -282,6 +343,10 @@ export function attachContextMenu(win, {
       webContents: contents,
       clipboard,
       openExternal,
+      origin: getOrigin(),
+      sidebarBotId: getSidebarBotId(),
+      getSidebarBotId,
+      onOpenSidebarLink,
     })
     if (template.length === 0) return
     const menu = Menu.buildFromTemplate(template)
