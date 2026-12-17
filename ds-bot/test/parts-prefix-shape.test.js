@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { SOURCE_KIND } from '../src/host/constants.js'
 import { isDetailLessRequestError, isUnsupportedContentMessage, normalizeFailureCode } from '../src/host/overload.js'
+import { turnFailure } from '../src/host/turns.js'
 import { fakeContext } from './fake-ctx.js'
 
 // #4016: a gateway can turn the whole request down with a 400 that names nothing —
@@ -49,7 +51,10 @@ function team() {
       a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 },
       b: { id: 'b', name: 'Writer', role: 'Write', sessionId: 'b', createdAt: 2 },
     },
-    rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, prefs: {}, revision: 0,
+    // An empty room the group retry case can join: the bot's part is a direct one, so the room
+    // holds no session until that case points it at the paused part.
+    rooms: { r1: { id: 'r1', name: 'Room', members: ['a', 'b'], sessions: {}, createdAt: 3 } },
+    agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, prefs: {}, revision: 0,
   }
 }
 
@@ -540,6 +545,8 @@ test('a structured refusal body is read too', () => {
 // only, or one whose wording sits past the depth limit, cannot prove the refusal is detail-less.
 test('a body with nothing to read is not detail-less', () => {
   assert.equal(isDetailLessRequestError({ code: 'INVALID_REQUEST', status: 400, message: '400: {"status":400,"retry":false}' }), false)
+  // An object that parsed and holds nothing is not proof that the refusal named nothing.
+  assert.equal(isDetailLessRequestError({ code: 'INVALID_REQUEST', status: 400, message: '400: {}' }), false)
   assert.equal(
     isDetailLessRequestError({
       code: 'INVALID_REQUEST',
@@ -549,4 +556,276 @@ test('a body with nothing to read is not detail-less', () => {
     false,
     'wording past the depth limit is not proof of a detail-less refusal',
   )
+})
+
+// --- #4016, review follow-up 3 ---------------------------------------------------------------
+
+// Drive a bot to the pause, then leave one detail-less refusal on the record: the next one
+// would start a switch if the pause had been dropped, so every case below reads the same way.
+async function pausedAndRearmed(t) {
+  const h = await setup(t)
+  await h.failTurn('b', 1, DETAIL_LESS)
+  await h.failTurn('b', 2, DETAIL_LESS)
+  await waitFor(() => h.made() === 1 && h.rt.isBotSession('s1'), 5000, 'the fresh part becomes the conversation')
+  await h.failTurn('s1', 3, DETAIL_LESS)
+  const paused = await h.failTurn('s1', 4, DETAIL_LESS)
+  assert.equal(paused?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the second automatic switch is refused and the bot pauses')
+  const rearmed = await h.failTurn('s1', 5, DETAIL_LESS)
+  assert.equal(rearmed, undefined, 'the refusal after the pause keeps its own error')
+  return h
+}
+
+// Each pre-step listener hands a decision to the next one, so the fake step has to answer the
+// way a real one does instead of leaving the decision undefined.
+const preStep = (h, payload) => Promise.all(
+  (h.ctx.listeners.get('agent/pre-step') ?? []).map(listener =>
+    listener({ step: 1, signal: AbortSignal.timeout(60_000), ...payload }, async () => ({ kind: 'enter', messages: [] }))),
+)
+
+// The fresh part's first real step drops the "just made" marker the idle check uses to skip a
+// part it has not measured yet, so the check that follows runs on a part that is still paused.
+test('a pause survives a real step and the idle check behind it', async (t) => {
+  const h = await pausedAndRearmed(t)
+  const target = h.agentOf('s1')
+
+  await preStep(h, { agent: target, messages: target.session.deriveMessages() })
+  assert.equal(h.made(), 1, 'the step starts no part')
+
+  // No readable turn end: nothing says the service took the conversation again.
+  delete target.session.eventAt
+  await h.fire('agent/status', { agent: target, status: 'idle' })
+  await settle(120)
+
+  const later = await h.failTurn('s1', 6, DETAIL_LESS)
+  assert.equal(later?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the pause stands after a real step and its idle check')
+  assert.equal(h.made(), 1, 'no part is started while the pause stands')
+})
+
+// A local part never reaches the prefix-shape handler itself (a local part returns early,
+// parts.js:6729), so the only way one holds a pause is a switch that carried it there
+// (parts.js:5940). Below the check line the idle check must leave that pause alone: dropping it
+// would lose the saturated count for the part the conversation moves back to.
+test('a pause carried to a local part survives its below-the-line idle check', async (t) => {
+  const h = await pausedAndRearmed(t)
+
+  // The bot's next part runs on a local CLI route, and the CLI reports a context far below the
+  // check line, so the idle check takes the branch that resets the chain.
+  h.rt.isLocalAgentRoute = provider => provider === 'local-cli'
+  h.rt.localAgentContext = id => (id === 's2' ? { used: 10, compactions: 0 } : undefined)
+
+  // A request the endpoint turned down for its size: an automatic switch that is not the pause's
+  // own card, so it carries the pause to the fresh part instead of releasing it.
+  const tooLarge = { code: 'REQUEST_TOO_LARGE', status: 413, message: '413: request too large' }
+  h.emit('s1', 'turn/start', { turn: 7 })
+  await h.fire('agent/request-error', { agent: h.agentOf('s1'), failure: tooLarge, signal: AbortSignal.timeout(60_000) })
+  h.emit('s1', 'turn/end', { turn: 7, reason: { kind: 'error', error: tooLarge } })
+  await waitFor(() => h.made() === 2 && h.rt.isBotSession('s2'), 5000, 'the size refusal opens a fresh part')
+
+  // The fresh part is the one the local CLI runs: its session route is what says so.
+  const local = h.agentOf('s2')
+  local.session.requestHeader = () => ({ config: { provider: 'local-cli', model: 'cli' } })
+  await preStep(h, { agent: local, messages: [] })
+  assert.equal(h.made(), 2, 'the step starts no part')
+
+  await h.fire('agent/status', { agent: local, status: 'idle' })
+  await settle(120)
+
+  // Back on a model route, the refusal handler reads the chain of this same part. The pause was
+  // saturated before the local part got it, so the refusal after a recorded one pauses again
+  // instead of switching a third time.
+  assert.equal(await h.failTurn('s2', 8, DETAIL_LESS), undefined, 'the first refusal on the part records itself')
+  const pausedAgain = await h.failTurn('s2', 9, DETAIL_LESS)
+  assert.equal(pausedAgain?.code, 'TURN_PAUSED_UNRECOVERABLE', 'the pause stands after the local part below-the-line check')
+  assert.equal(h.made(), 2, 'no third part is started while the pause stands')
+})
+// Only a readable, non-error turn end says the service takes the conversation again, and the
+// turn-end handler is where that decision is made: it is the `released` the chain keeps its
+// pause without. The failure record goes with the clean end, so the pause shows on the refusal
+// after the next one: released, that refusal starts a switch instead of pausing.
+test('a clean turn end releases the pause without any idle event', async (t) => {
+  const h = await pausedAndRearmed(t)
+
+  h.emit('s1', 'turn/start', { turn: 6 })
+  h.emit('s1', 'assistant/message', assistantText('all good'))
+  h.emit('s1', 'turn/end', { turn: 6, reason: { kind: 'completed' } })
+  await settle(30)
+
+  assert.equal(await h.failTurn('s1', 7, DETAIL_LESS), undefined, 'the refusal after a clean end keeps its own error')
+  assert.equal(h.made(), 1, 'one refusal after a clean end does not switch the part')
+  assert.equal(await h.failTurn('s1', 8, DETAIL_LESS), undefined, 'a released chain switches instead of pausing')
+  await waitFor(() => h.made() === 2, 5000, 'the released chain switches the part again')
+})
+
+// A turn end the host only has on the session, because the turn-end listener was not there to
+// see it: the idle check reads the last turn end and releases through `releasePrefixShapePause`,
+// the one path that can. Without it the pause stays and the very next refusal pauses again.
+test('an idle check reads a turn end the turn listener never saw and releases the pause', async (t) => {
+  const h = await pausedAndRearmed(t)
+  const target = h.agentOf('s1')
+  target.session.events.push({ type: 'turn/end', seq: 100, data: { turn: 6, reason: { kind: 'completed' } } })
+
+  await h.fire('agent/status', { agent: target, status: 'idle' })
+  await settle(120)
+
+  assert.equal(await h.failTurn('s1', 7, DETAIL_LESS), undefined, 'the refusal after the idle release keeps its own error')
+  await waitFor(() => h.made() === 2, 5000, 'the released chain switches the part again')
+})
+// Four ways the user comes back: two retry buttons, a new human message in a group and a
+// follow-up in a direct chat. Each clears the chain because a human asking again deserves a
+// fresh attempt; none of them may drop a pause, which is about the part, not the chain.
+// The two retry cases go through the handlers the client and the group card really call, so
+// the clear inside them is the one under test, not a copy of it in the fixture.
+const COMEBACKS = [
+  // The Continue/Retry button in a direct chat calls `resumeBot` for the bot's session. The
+  // Continue it delivers afterwards is the proof the handler ran past the clear instead of
+  // returning early, which would leave the pause standing for the wrong reason.
+  ['a client card retry', async (h) => {
+    const sent = []
+    const deliver = h.rt.deliver
+    h.rt.deliver = async message => {
+      sent.push(message)
+      return deliver(message)
+    }
+    try {
+      await h.rt.resumeBot(h.rt.botOf('b'), { sessionId: 's1' })
+    } finally {
+      h.rt.deliver = deliver
+    }
+    assert.equal(sent.length, 1, 'the direct-chat retry delivers its Continue')
+    assert.equal(sent[0].role, 'continue')
+  }],
+  // The group card's Retry calls `retryRoomMember` for that member's room session, and its
+  // room turn is the same proof.
+  ['a group inbox retry', async (h) => {
+    const room = h.rt.roomOf('r1')
+    room.sessions.b = 's1'
+    const sent = []
+    const deliver = h.rt.deliver
+    h.rt.deliver = async message => {
+      sent.push(message)
+      return deliver(message)
+    }
+    try {
+      await h.rt.retryRoomMember(room, h.rt.botOf('b'), 's1')
+    } finally {
+      h.rt.deliver = deliver
+    }
+    assert.equal(sent.length, 1, 'the group retry delivers its room turn')
+    assert.equal(sent[0].role, 'room')
+  }],
+  ['a new human message in a group', async (h) => {
+    await preStep(h, {
+      agent: h.agentOf('s1'),
+      messages: [{
+        id: 'm-room-1',
+        content: textBlock('still there?'),
+        source: { kind: SOURCE_KIND, role: 'room', userOriginated: true },
+      }],
+    })
+  }],
+  ['a follow-up in a direct chat', async (h) => {
+    h.emit('s1', 'turn/start', { turn: 9 })
+    h.emit('s1', 'user/message', { content: textBlock('try again'), source: { kind: 'user' } })
+    await settle(20)
+    // The turn the follow-up arrived in ends with a refusal, not cleanly: a clean end is the
+    // one thing that may release the pause, so the shared check below needs this turn closed.
+    h.emit('s1', 'turn/end', { turn: 9, reason: { kind: 'error', error: DETAIL_LESS } })
+  }],
+]
+
+for (const [name, comeBack] of COMEBACKS) {
+  test(`a pause survives ${name}`, async (t) => {
+    const h = await pausedAndRearmed(t)
+    await comeBack(h)
+    assert.equal(h.made(), 1, 'the comeback starts no part on its own')
+
+    const later = await h.failTurn('s1', 10, DETAIL_LESS)
+    assert.equal(later?.code, 'TURN_PAUSED_UNRECOVERABLE', `the pause stands after ${name}`)
+    assert.equal(h.made(), 1, 'no part is started while the pause stands')
+  })
+}
+
+// A refusal that names a part of the request is a detail wherever the gateway put it. Reading
+// only the message, or only the shallow fields, takes a detail for a detail-less refusal and
+// moves the conversation away from a request that could have been repaired.
+test('a named detail is found wherever the gateway put it', () => {
+  // The message was dropped and the body kept as a structured field.
+  assert.equal(
+    isDetailLessRequestError({
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: '',
+      error: { message: 'invalid parameter: messages[2].content' },
+    }),
+    false,
+    'a structured body that names a part is a detail',
+  )
+  // The wording sits around the provider's own object rather than inside it.
+  assert.equal(
+    isDetailLessRequestError({
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: '400: invalid tool schema for fn: {"type":"invalid_request_error"}',
+    }),
+    false,
+    'the words before the object are the detail',
+  )
+  // A generic shallow field must not hide a detail nested below it.
+  assert.equal(
+    isDetailLessRequestError({
+      code: 'INVALID_REQUEST',
+      status: 400,
+      message: '400: {"type":"invalid_request_error","detail":{"a":{"b":{"c":{"message":"invalid parameter: tools[0].name"}}}}}',
+    }),
+    false,
+    'a detail below the shallow fields still counts',
+  )
+  // An object that does not parse is not proof of anything either way.
+  assert.equal(
+    isDetailLessRequestError({ code: 'INVALID_REQUEST', status: 400, message: '400: {"type":"invalid_request_error"' }),
+    false,
+    'an unreadable body is not a detail-less refusal',
+  )
+})
+
+// The saved failure keeps only the message, so a structured body that named a part of the
+// request is gone by the time the next refusal reads the record: the decision has to be made
+// while the body is still there and carried with the saved failure.
+test('a refusal keeps its detail after it is saved', () => {
+  const detailed = turnFailure({
+    code: 'INVALID_REQUEST',
+    status: 400,
+    message: '400 Bad Request',
+    error: { message: 'invalid parameter: messages[2].content' },
+  })
+  assert.equal(detailed.detailLessRefusal, false, 'the decision is made with the body in hand')
+  assert.equal(isDetailLessRequestError(detailed), true, 'the saved copy alone cannot tell any more')
+  assert.equal(turnFailure(DETAIL_LESS).detailLessRefusal, true)
+  assert.equal(
+    turnFailure({ code: 'AUTH', status: 401, message: '401 Unauthorized' }).detailLessRefusal,
+    undefined,
+    'a failure that is not a refusal carries no such decision',
+  )
+})
+
+// The first refusal named a part of the request in a structured body the saved failure drops.
+// Read back from the saved copy it looks detail-less, and one detail-less refusal would then
+// switch the part on a request that only needed one field repaired.
+test('a detailed refusal before a detail-less one does not switch the part', async (t) => {
+  const { rt, failTurn, made } = await setup(t)
+
+  const first = await failTurn('b', 1, {
+    code: 'INVALID_REQUEST',
+    status: 400,
+    message: '400 Bad Request',
+    error: { message: 'invalid parameter: messages[2].content' },
+  })
+  assert.equal(first, undefined)
+  assert.equal(rt.isSwitchingPart('b'), false, 'a detailed refusal never starts a switch')
+
+  const second = await failTurn('b', 2, DETAIL_LESS)
+  assert.equal(second, undefined, 'one detail-less refusal is not a second one in a row')
+  assert.equal(rt.isSwitchingPart('b'), false, 'the refusal before it named a part')
+  await settle(60)
+  assert.equal(made(), 0, 'a fresh part would hit the same refusal')
 })

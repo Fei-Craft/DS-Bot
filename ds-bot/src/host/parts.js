@@ -3835,6 +3835,7 @@ export function install(rt) {
       let engine = newestMeta.engine === true
       let preset = newestMeta.preset === true
       let bare = newestMeta.bare === true
+      let prefixShape = newestMeta.prefixShape === true
       let failed = newestMeta.failed
       let primaryInfo
       let resumeOrigin
@@ -3853,6 +3854,9 @@ export function install(rt) {
         if (meta.folder === true) folder = true
         if (meta.engine === true) engine = true
         if (meta.preset === true) preset = true
+        // A part may have been recorded by the switch rather than by the handoff it never wrote,
+        // and the merged metadata is what the resumed part reads back (#4016).
+        if (meta.prefixShape === true || entry.owner.prefixShape === true) prefixShape = true
         if (meta.failed !== undefined) failed = meta.failed
         if (meta.info !== undefined) primaryInfo = meta.info
         if (meta.resumeOrigin !== undefined) resumeOrigin = meta.resumeOrigin
@@ -3879,6 +3883,7 @@ export function install(rt) {
         engine,
         preset,
         bare,
+        ...(prefixShape ? { prefixShape: true } : {}),
         ...(failed !== undefined ? { failed } : {}),
         ...(primaryInfo !== undefined ? { info: primaryInfo } : {}),
         ...(joined.length > 0 ? { joined } : {}),
@@ -4887,18 +4892,32 @@ export function install(rt) {
   // bail out atomically if a new turn started meanwhile so running work is never killed.
   // Consecutive automatic mid-turn / runtime-lost part switches per live session,
   // carried across `resume: true` handoffs and cleared on user input, Continue, or a clean turn finish.
+  // A prefix-shape pause is the exception: retries, queued input, Continue and automatic switches
+  // of another kind are all requests going to the service again, not a sign that it takes this
+  // conversation, so they leave the saturated count alone. Only a clean turn end or an explicit
+  // fresh part drops it, and the two helpers below are the only places that decide that.
   const autoSwitchChains = new Map()
-  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false } = {}) => {
+  const prefixShapePauseOf = (entry) => entry?.prefixShapePaused === true
+    ? {
+        prefixShapeSwitches: entry.prefixShapeSwitches ?? PREFIX_SHAPE_SWITCH_LIMIT,
+        prefixShapePaused: true,
+        ...(Number.isInteger(entry.minReleaseTurn) ? { minReleaseTurn: entry.minReleaseTurn } : {}),
+      }
+    : undefined
+  // `released`: the turn ended cleanly, so the service takes the conversation again.
+  const clearAutoSwitchChain = (id, { turn, respectHandoffTurn = false, released = false } = {}) => {
     if (typeof id !== 'string' || id === '') return
     const entry = autoSwitchChains.get(id)
     if (entry === undefined) return
     if (respectHandoffTurn && Number.isInteger(entry.minReleaseTurn) && (!Number.isInteger(turn) || turn < entry.minReleaseTurn)) return
-    autoSwitchChains.delete(id)
+    const pause = released ? undefined : prefixShapePauseOf(entry)
+    if (pause === undefined) autoSwitchChains.delete(id)
+    else autoSwitchChains.set(id, { resumeSwitches: 0, runtimeLostSwitches: 0, ...pause })
   }
   // A pause after PREFIX_SHAPE_SWITCH_LIMIT automatic switches keeps its saturated count so
   // the next failure on this part pauses again instead of switching once more. Only a readable
   // turn end that is not an error shows the service takes the conversation again; without one
-  // the pause stays, and user input and Continue clear it through clearAutoSwitchChain.
+  // the pause stays.
   const releasePrefixShapePause = (id, end) => {
     if (typeof id !== 'string' || id === '') return
     if (autoSwitchChains.get(id)?.prefixShapePaused !== true) return
@@ -5925,11 +5944,20 @@ export function install(rt) {
         resumeSwitches: job.runtimeLost ? prevChain.resumeSwitches : prevChain.resumeSwitches + 1,
         runtimeLostSwitches: job.runtimeLost ? prevChain.runtimeLostSwitches + 1 : prevChain.runtimeLostSwitches,
         prefixShapeSwitches: job.prefixShape ? (prevChain.prefixShapeSwitches ?? 0) + 1 : (prevChain.prefixShapeSwitches ?? 0),
+        ...prefixShapePauseOf(prevChain),
         ...(job.overflow === true ? { minReleaseTurn: 2 } : {}),
       })
       if (resume) rt.carryRunawayGuard?.(agent.id, freshId)
-    } else {
+    } else if (job.manualClean === true || job.prefixShape === true) {
+      // A fresh part the user asked for — the clean-new-part card, or the pause card's own
+      // action — is the explicit new conversation the pause waits for.
       autoSwitchChains.delete(agent.id)
+    } else {
+      // Any other automatic switch is still the same conversation, so a pause keeps its
+      // saturated count on the fresh part and pauses there instead of switching once more.
+      const pause = prefixShapePauseOf(autoSwitchChains.get(agent.id))
+      autoSwitchChains.delete(agent.id)
+      if (pause !== undefined) autoSwitchChains.set(freshId, { resumeSwitches: 0, runtimeLostSwitches: 0, ...pause })
     }
     if (job.contentBlocked) {
       rt.stopBlockedPartRuns?.([...agent.inbox.nextStep, ...agent.inbox.nextTurn, ...job.carry])
@@ -6410,7 +6438,7 @@ export function install(rt) {
     }
     const midTurn = payload.step > 1 || rt.liveOf(agent.id).carried === true
     if (midTurn && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
-      autoSwitchChains.delete(agent.id)
+      clearAutoSwitchChain(agent.id)
       rt.warn('ds-bot: pausing %s after %d consecutive auto-resumed part switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
       throw new LlmError(`Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`, 'TURN_PAUSED_SWITCH_LIMIT')
     }
@@ -6628,7 +6656,7 @@ export function install(rt) {
       const { agent } = payload
       if (!rt.isBotSession(agent.id) || switches.has(agent.id) || readOnly() || isStalledSwitchingEntry(agent.id)) return next()
       if ((autoSwitchChains.get(agent.id)?.runtimeLostSwitches ?? 0) >= LOCAL_AGENT_SESSION_LOST_LIMIT) {
-        autoSwitchChains.delete(agent.id)
+        clearAutoSwitchChain(agent.id)
         rt.warn('ds-bot: stopping LOCAL_AGENT_SESSION_LOST auto-switch for %s after %d consecutive switches', agent.id, LOCAL_AGENT_SESSION_LOST_LIMIT)
         return next()
       }
@@ -6700,14 +6728,20 @@ export function install(rt) {
       if (isOutputConfigLimitMessage(refusal) || isUnsupportedContentMessage(refusal)) return next()
       if (localPart(agent.session) || !isPrefixShapeError(payload.failure) || !isDetailLessRequestError(payload.failure)) return next()
       const recorded = rt.botOf(rt.selfOf(agent.id))?.failures?.[agent.id]
-      if ((recorded?.consecutive ?? 0) < 1 || !isPrefixShapeError(recorded) || !isDetailLessRequestError(recorded)) return next()
+      // The saved failure keeps only the message, so a structured body that named a part of the
+      // request is gone by now: trust what turnFailure decided while it had the body (#4016).
+      const recordedDetailLess = typeof recorded?.detailLessRefusal === 'boolean'
+        ? recorded.detailLessRefusal
+        : isDetailLessRequestError(recorded)
+      if ((recorded?.consecutive ?? 0) < 1 || !isPrefixShapeError(recorded) || !recordedDetailLess) return next()
       if ((autoSwitchChains.get(agent.id)?.prefixShapeSwitches ?? 0) >= PREFIX_SHAPE_SWITCH_LIMIT) {
         // Keep the saturated count instead of dropping it: a queued message, a new group
         // turn, a scheduled run or a retry would otherwise start from zero and switch this
         // part once more, turning the pause into switch → pause → switch. Only a turn end that
-        // is not an error shows the service takes the conversation again
-        // (releasePrefixShapePause), and without a readable turn end the pause stays; user
-        // input and Continue clear it through clearAutoSwitchChain.
+        // is not an error, or a fresh part the user asked for, shows the service takes the
+        // conversation again; without a readable turn end the pause stays. User input, Continue
+        // and Retry clear the chain through clearAutoSwitchChain without `released`, so they
+        // keep the pause too.
         const chain = autoSwitchChains.get(agent.id) ?? { resumeSwitches: 0, runtimeLostSwitches: 0, prefixShapeSwitches: 0 }
         autoSwitchChains.set(agent.id, { ...chain, prefixShapeSwitches: PREFIX_SHAPE_SWITCH_LIMIT, prefixShapePaused: true })
         rt.warn('ds-bot: pausing %s after %d automatic part switch for an undetailed request refusal', agent.id, PREFIX_SHAPE_SWITCH_LIMIT)
@@ -6738,7 +6772,7 @@ export function install(rt) {
       }
     }
     if ((autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
-      autoSwitchChains.delete(agent.id)
+      clearAutoSwitchChain(agent.id)
       rt.warn('ds-bot: pausing %s after %d consecutive overflow auto-switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
       throw new LlmError(`Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`, 'TURN_PAUSED_SWITCH_LIMIT')
     }
@@ -6774,7 +6808,7 @@ export function install(rt) {
   async function tryIdleContextSwitch(agent, { tokens, lines, overflow = false, local = false, recordRoomFailure = true }) {
     if (switches.has(agent.id) || !isAgentIdle(agent)) return false
     if (overflow && (autoSwitchChains.get(agent.id)?.resumeSwitches ?? 0) >= AUTO_SWITCH_RESUME_LIMIT) {
-      autoSwitchChains.delete(agent.id)
+      clearAutoSwitchChain(agent.id)
       if (recordRoomFailure) recordNoRoom(agent, tokens, { hard: true })
       const message = `Paused after ${AUTO_SWITCH_RESUME_LIMIT} consecutive automatic part switches without user input. Reply with guidance or click Continue to resume.`
       rt.warn('ds-bot: pausing idle overflow auto-switches for %s after %d consecutive switches', agent.id, AUTO_SWITCH_RESUME_LIMIT)
@@ -6863,7 +6897,9 @@ export function install(rt) {
         midTurnCondensed.delete(agent.id)
         deferredPrune.delete(agent.id)
         deferredSwitch.delete(agent.id)
-        autoSwitchChains.delete(agent.id)
+        // A small part says nothing about the service taking the conversation again, so a
+        // prefix-shape pause keeps its saturated count here (#4016).
+        clearAutoSwitchChain(agent.id)
       }
       return
     }
@@ -6943,7 +6979,7 @@ export function install(rt) {
     if (tokens !== undefined && tokens < lines.hard) clearHardCooldowns(agent.id)
     if (tokens !== undefined && tokens < lines.check) {
       deferredSwitch.delete(agent.id)
-      autoSwitchChains.delete(agent.id)
+      clearAutoSwitchChain(agent.id)
     }
     const condensed = context.compactions > (cliCompactions.get(agent.id) ?? 0)
     cliCompactions.set(agent.id, context.compactions)

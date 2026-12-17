@@ -286,11 +286,56 @@ export const isUnsupportedContentMessage = message => message !== '' && UNSUPPOR
 // repaired in place and only a fresh part can get past it (#4016).
 const DETAIL_LESS_WORDING = /^(?:bad request|invalid[\s_-]?request(?:[\s_-]?error)?|bad_response_status_code|openai_error|request failed|unknown error|error|status code(?:\s*\(no body\))?)\.?$/i
 
-const detailStrings = (value, out, depth = 0) => {
-  if (depth > 4 || value === null || value === undefined) return out
-  if (typeof value === 'string') out.push(value.trim())
-  else if (Array.isArray(value)) for (const item of value) detailStrings(item, out, depth + 1)
-  else if (typeof value === 'object') for (const item of Object.values(value)) detailStrings(item, out, depth + 1)
+// What a gateway says around the provider's JSON object is part of the refusal too: it may
+// name the part of the request the object is silent about.
+const outsideEmbeddedJson = (text) => {
+  let out = ''
+  let from = 0
+  while (from < text.length) {
+    const start = text.indexOf('{', from)
+    if (start < 0) return out + text.slice(from)
+    out += text.slice(from, start)
+    let depth = 0
+    let inString = false
+    let escaped = false
+    let end = -1
+    for (let at = start; at < text.length; at += 1) {
+      const ch = text[at]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') inString = false
+        continue
+      }
+      if (ch === '"') inString = true
+      else if (ch === '{') depth += 1
+      else if (ch === '}') {
+        depth -= 1
+        if (depth === 0) {
+          end = at
+          break
+        }
+      }
+    }
+    if (end < 0) return out + text.slice(start)
+    from = end + 1
+  }
+  return out
+}
+
+// Every value a refusal can name a part of the request with. `deep` records that the walk
+// stopped at the depth limit, so a named part below it cannot be ruled out either way.
+const detailValues = (value, out, depth = 0) => {
+  if (value === null || value === undefined) return out
+  if (depth > 4) {
+    out.deep = true
+    return out
+  }
+  if (typeof value === 'string') out.values.push(value.trim())
+  // A code or a flag names something as surely as a sentence does.
+  else if (typeof value === 'number' || typeof value === 'boolean') out.values.push(String(value))
+  else if (Array.isArray(value)) for (const item of value) detailValues(item, out, depth + 1)
+  else if (typeof value === 'object') for (const item of Object.values(value)) detailValues(item, out, depth + 1)
   return out
 }
 
@@ -298,19 +343,24 @@ const detailStrings = (value, out, depth = 0) => {
 // content is a real bad request that a fresh part hits again, so it keeps its own error.
 export function isDetailLessRequestError(error, message = typeof error?.message === 'string' ? error.message : '') {
   const text = String(message ?? '').trim()
-  if (text === '') return true
   const body = text.slice(statusFromHead(text).bodyStart)
-  // An adapter may keep the provider's JSON as a structured field instead of in the message.
-  const json = parseEmbeddedJsonObject(body)
-    ?? [error?.error, error?.data?.error].find(value => value !== null && typeof value === 'object')
-  // A status named in the head may leave nothing after it: the service then said nothing at
-  // all, the same as an empty message, which is detail-less by the check above.
-  if (json === undefined) return body.trim() === '' || DETAIL_LESS_WORDING.test(body.trim())
-  const strings = detailStrings(json, [])
-  // Nothing to read is not the same as nothing to say: a body of numbers only, or one whose
-  // wording sits past the depth limit, cannot prove the refusal named no part of the request.
-  if (strings.length === 0) return false
-  return strings.every(value => value === '' || DETAIL_LESS_WORDING.test(value))
+  // An adapter may keep the provider's JSON as a structured field instead of in the message,
+  // and it does so even when the message itself says nothing at all.
+  const embedded = parseEmbeddedJsonObject(body)
+  const structured = [error?.error, error?.data?.error].filter(value => value !== null && typeof value === 'object')
+  const bodies = [...(embedded === undefined ? [] : [embedded]), ...structured]
+  const outside = outsideEmbeddedJson(body).trim()
+  if (outside !== '' && !DETAIL_LESS_WORDING.test(outside)) return false
+  // A status named in the head may leave nothing after it. That is detail-less only when no
+  // structured field says otherwise, and an object that would not parse proves nothing.
+  if (bodies.length === 0) return !body.includes('{')
+  const found = { values: [], deep: false }
+  for (const value of bodies) detailValues(value, found, 0)
+  // Wording past the depth limit is not proof that the refusal named nothing.
+  if (found.deep) return false
+  // Nothing to read is not the same as nothing to say: a body of numbers only cannot prove it.
+  if (found.values.length === 0) return false
+  return found.values.every(value => value === '' || DETAIL_LESS_WORDING.test(value))
 }
 
 const UNKNOWN_MODEL_PATTERNS = [

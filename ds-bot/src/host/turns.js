@@ -14,7 +14,7 @@ import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
-import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isDetailLessRequestError, isOverloadFailure, normalizeFailureCode, providerRetryAfterMsOf, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf } from './services.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
@@ -68,9 +68,15 @@ export function turnFailure(error) {
   const message = authLike || raw === '' ? '' : cleanText(raw).slice(0, 500)
   const requestId = typeof error?.requestId === 'string' && error.requestId !== '' ? error.requestId : requestIdOf(raw)
   const providerRetryAfterMs = providerRetryAfterMsOf(error)
+  // The saved failure keeps only the message, so whether the refusal named a part of the
+  // request is decided here, while its structured body is still in hand (#4016).
+  const detailLessRefusal = code === 'INVALID_REQUEST' || status === 400
+    ? isDetailLessRequestError(error, raw)
+    : undefined
   return {
     code,
     message,
+    ...(detailLessRefusal === undefined ? {} : { detailLessRefusal }),
     ...(status === undefined ? {} : { status }),
     ...(requestId === undefined ? {} : { requestId }),
     ...(providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs }),
@@ -3346,7 +3352,8 @@ export function install(rt) {
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           clearRunawayGuard(id)
-          rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
+          // The service took the conversation again, so a prefix-shape pause goes with the chain.
+          rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true, released: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
           unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
