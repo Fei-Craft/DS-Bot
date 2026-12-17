@@ -1,22 +1,23 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { classifyCommand, install, splitPatchDeletes } from '../src/host/recycle-bin.js'
 
-function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false } = {}) {
+function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false, extraDirsOfSession, readSessionHeader, resolveAgent, isLocalAgentSession } = {}) {
   if (home === undefined) home = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
   const workspace = join(home, 'workspace')
   mkdirSync(workspace, { recursive: true })
   const listeners = []
+  const sections = []
   const services = new Map()
   services.set('approval', approval ?? { request: async () => outcome })
   if (sandboxPolicy !== undefined) services.set('sandboxPolicy', sandboxPolicy)
   const ctx = {
     on(name, listener) { if (name === 'tools/execute') listeners.push(listener) },
     effect(run) { run() },
-    systemPrompt: { section() {} },
+    systemPrompt: { section(spec) { sections.push(spec) } },
     get(name) { return services.get(name) },
   }
   const asked = []
@@ -25,11 +26,13 @@ function harness({ enabled = true, bot = true, extras = [], home, sessionFolder,
     config: { recycleBin: enabled },
     home,
     isBotSession: id => bot === true && id === 'sess',
-    isLocalAgentSession: () => localAgent === true,
+    isLocalAgentSession: isLocalAgentSession ?? (() => localAgent === true),
     sessionFolder: sessionFolder ?? (() => workspace),
-    extraDirsOfSession: () => extras,
+    extraDirsOfSession: extraDirsOfSession ?? (() => extras),
     ...(readOnly !== undefined ? { readOnly } : {}),
     ...(inScheduledCheck !== undefined ? { inScheduledCheck } : {}),
+    ...(readSessionHeader !== undefined ? { readSessionHeader } : {}),
+    ...(resolveAgent !== undefined ? { resolveAgent } : {}),
     requestActionApproval: async (request, evidence, options) => {
       asked.push({ request, evidence, options })
       return outcome
@@ -40,6 +43,7 @@ function harness({ enabled = true, bot = true, extras = [], home, sessionFolder,
     home,
     workspace,
     asked,
+    sections,
     run: listeners[0],
     stop: () => {
       try {
@@ -166,21 +170,37 @@ test('a malformed apply_patch input is left for apply_patch to reject', async t 
   assert.deepEqual(trashPayloads(env.home), [])
 })
 
-test('a mixed apply_patch moves deletes only after apply_patch succeeds', async t => {
+test('a mixed apply_patch moves deletes before apply_patch and restores them if it fails', async t => {
   const env = harness()
   t.after(env.stop)
   const file = join(env.workspace, 'notes.txt')
   writeFileSync(file, 'hello')
   const input = '*** Begin Patch\n*** Update File: keep.txt\n@@\n-a\n+b\n*** Delete File: notes.txt\n*** End Patch'
+  let goneBeforeFailure = false
   const failed = await env.run(execOf('apply_patch', env.workspace, { input }), async () => {
+    goneBeforeFailure = existsSync(file) === false
     return { isError: true, error: { message: 'denied' }, content: [{ type: 'text', text: 'Error: denied' }] }
   })
+  assert.equal(goneBeforeFailure, true, 'the delete is committed before apply_patch runs')
   assert.equal(failed.isError, true)
   assert.equal(existsSync(file), true, 'a refused patch must not strand the deleted file')
+  assert.equal(readFileSync(file, 'utf8'), 'hello')
   assert.deepEqual(trashPayloads(env.home), [])
+  let goneBeforeThrow = false
+  const thrown = await env.run(execOf('apply_patch', env.workspace, { input }), async () => {
+    goneBeforeThrow = existsSync(file) === false
+    throw new Error('boom')
+  })
+  assert.equal(goneBeforeThrow, true)
+  assert.equal(thrown.isError, true)
+  assert.equal(readFileSync(file, 'utf8'), 'hello')
+  assert.deepEqual(trashPayloads(env.home), [])
+  let goneBeforeSuccess = false
   const ok = await env.run(execOf('apply_patch', env.workspace, { input }), async () => {
+    goneBeforeSuccess = existsSync(file) === false
     return { isError: false, content: [{ type: 'text', text: 'patched' }] }
   })
+  assert.equal(goneBeforeSuccess, true)
   assert.equal(ok.isError !== true, true)
   assert.equal(existsSync(file), false)
   assert.equal(readFileSync(trashPayloads(env.home)[0].path, 'utf8'), 'hello')
@@ -660,4 +680,253 @@ test('a stale session header cwd is not the primary root when the workspace or a
   const localRefused = await local.run(execOf('bash', env.workspace, { command: `rm ${old.replace(/\\/g, '/')}` }, team), async () => { throw new Error('ran') })
   assert.equal(localRefused.isError, true)
   assert.equal(readFileSync(old, 'utf8'), 'old')
+})
+
+test('classifyCommand keeps Windows paths, PowerShell switches, and nested deletes', () => {
+  const win = classifyCommand('Remove-Item C:\\work\\sub\\notes.txt', { tool: 'pwsh' })
+  assert.equal(win.action, 'trash')
+  assert.deepEqual(win.ops[0].paths, ['C:\\work\\sub\\notes.txt'])
+  assert.deepEqual(classifyCommand('Remove-Item "sub\\notes.txt"', { tool: 'pwsh' }).ops[0].paths, ['sub\\notes.txt'])
+  assert.deepEqual(classifyCommand('del sub\\notes.txt', { tool: 'cmd' }).ops[0].paths, ['sub\\notes.txt'])
+  assert.deepEqual(classifyCommand('rm -- "sub\\notes.txt"').ops[0].paths, ['sub\\notes.txt'])
+  assert.deepEqual(classifyCommand('rm -- sub\\notes.txt').ops[0].paths, ['subnotes.txt'])
+  assert.equal(classifyCommand('rm -- "sub\\$name"').action, 'refuse')
+  const commented = classifyCommand('<# note #> Remove-Item notes.txt', { tool: 'pwsh' })
+  assert.equal(commented.action, 'trash')
+  assert.deepEqual(commented.ops[0].paths, ['notes.txt'])
+  const verbose = classifyCommand('Remove-Item -Verbose a.txt b.txt', { tool: 'pwsh' })
+  assert.equal(verbose.action, 'trash')
+  assert.deepEqual(verbose.ops[0].paths, ['a.txt', 'b.txt'])
+  assert.deepEqual(classifyCommand('Remove-Item -vb a.txt', { tool: 'pwsh' }).ops[0].paths, ['a.txt'])
+  assert.deepEqual(classifyCommand('Remove-Item -Debug a.txt', { tool: 'pwsh' }).ops[0].paths, ['a.txt'])
+  assert.deepEqual(classifyCommand('Remove-Item -db b.txt', { tool: 'pwsh' }).ops[0].paths, ['b.txt'])
+  assert.deepEqual(classifyCommand('Remove-Item -ErrorAction Stop a.txt', { tool: 'pwsh' }).ops[0].paths, ['a.txt'])
+  assert.equal(classifyCommand('bash -c "rm -rf $PWD/notes.txt"').action, 'refuse')
+  assert.equal(classifyCommand('pwsh -Command "$p = \'notes.txt\'; Remove-Item $p"').action, 'refuse')
+  assert.equal(classifyCommand('node -e "fs.rmSync(\\`notes.txt\\`)"').action, 'refuse')
+  assert.equal(classifyCommand('perl -e "unlink $f"').action, 'refuse')
+  assert.equal(classifyCommand('php -r "unlink($f);"').action, 'refuse')
+  assert.equal(classifyCommand('srm "$PWD/notes.txt"').action, 'refuse')
+  assert.equal(classifyCommand('wipe "$PWD/notes.txt"').action, 'refuse')
+  assert.equal(classifyCommand('echo "$(rm notes.txt)"').action, 'refuse')
+  assert.equal(classifyCommand('`rm notes.txt`').action, 'refuse')
+  assert.equal(classifyCommand('$PYTHON -m pytest').action, 'passthrough')
+  assert.equal(classifyCommand('node -e "console.log(1)"').action, 'passthrough')
+  assert.equal(classifyCommand('echo "$HOME"').action, 'passthrough')
+})
+
+test('pwsh keeps a backslash path and does not swallow a switch argument', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const file = join(env.workspace, 'sub\\notes.txt')
+  const decoy = join(env.workspace, 'subnotes.txt')
+  const first = join(env.workspace, 'a.txt')
+  const second = join(env.workspace, 'b.txt')
+  writeFileSync(file, 'slash')
+  writeFileSync(decoy, 'decoy')
+  writeFileSync(first, 'a')
+  writeFileSync(second, 'b')
+  const slash = await env.run(execOf('pwsh', env.workspace, { command: 'Remove-Item "sub\\notes.txt"' }), async () => { throw new Error('ran') })
+  assert.equal(slash.isError, false)
+  assert.equal(existsSync(file), false)
+  assert.equal(readFileSync(decoy, 'utf8'), 'decoy')
+  const block = await env.run(execOf('pwsh', env.workspace, { command: '<# note #> Remove-Item subnotes.txt' }), async () => { throw new Error('ran') })
+  assert.equal(block.isError, false)
+  assert.equal(existsSync(decoy), false)
+  const verbose = await env.run(execOf('pwsh', env.workspace, { command: 'Remove-Item -Verbose a.txt b.txt' }), async () => { throw new Error('ran') })
+  assert.equal(verbose.isError, false)
+  assert.equal(existsSync(first), false)
+  assert.equal(existsSync(second), false)
+})
+
+test('a subagent delete belongs to the Bot at the root of its parent chain', async t => {
+  const extra = mkdtempSync(join(tmpdir(), 'ds-bot-extra-'))
+  t.after(() => rmSync(extra, { recursive: true, force: true, maxRetries: 5 }))
+  const seen = []
+  const env = harness({
+    extraDirsOfSession: (id) => {
+      seen.push(id)
+      return id === 'sess' ? [extra] : []
+    },
+    readSessionHeader: async (id) => {
+      if (id === 'mid') return { origin: 'subagent', parentSession: 'sess', cwd: env.workspace }
+      return undefined
+    },
+  })
+  t.after(env.stop)
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const direct = {
+    name: 'bash',
+    arguments: { command: 'rm notes.txt' },
+    agent: { id: 'child', session: { id: 'child', header: { cwd: env.workspace, origin: 'subagent', parentSession: 'sess' } } },
+  }
+  let called = false
+  const moved = await env.run(direct, async () => { called = true })
+  assert.equal(called, false)
+  assert.equal(moved.isError, false)
+  assert.equal(existsSync(file), false)
+  const prompt = env.sections[0].text({ agent: direct.agent })
+  assert.equal(typeof prompt, 'string')
+  assert.equal(prompt.includes('Recycle bin'), true)
+  writeFileSync(file, 'hello')
+  const nested = {
+    name: 'bash',
+    arguments: { command: 'rm notes.txt' },
+    agent: { id: 'leaf', session: { id: 'leaf', header: { cwd: env.workspace, origin: 'subagent', parentSession: 'mid' } } },
+  }
+  const nestedMoved = await env.run(nested, async () => { throw new Error('ran') })
+  assert.equal(nestedMoved.isError, false)
+  assert.equal(existsSync(file), false)
+  const outside = join(extra, 'out.txt')
+  writeFileSync(outside, 'out')
+  seen.length = 0
+  const approved = await env.run({
+    ...nested,
+    arguments: { command: `rm ${outside.replace(/\\/g, '/')}` },
+  }, async () => { throw new Error('ran') })
+  assert.equal(approved.isError, false)
+  assert.equal(existsSync(outside), false)
+  assert.equal(seen.includes('sess'), true)
+  assert.equal(seen.includes('leaf'), false)
+  const stranger = harness({ home: env.home })
+  writeFileSync(file, 'hello')
+  let strangerCalled = false
+  await stranger.run({
+    name: 'bash',
+    arguments: { command: 'rm notes.txt' },
+    agent: { id: 'other', session: { id: 'other', header: { cwd: env.workspace, origin: 'subagent', parentSession: 'nope' } } },
+  }, async () => { strangerCalled = true; return { isError: false } })
+  assert.equal(strangerCalled, true)
+  assert.equal(existsSync(file), true)
+})
+
+test('a nested subagent is resolved through resolveAgent when no header reader is installed', async t => {
+  const env = harness({
+    resolveAgent: async (id) => {
+      if (id === 'mid') return { session: { id: 'mid', header: { origin: 'subagent', parentSession: 'sess', cwd: env.workspace } } }
+      return undefined
+    },
+  })
+  t.after(env.stop)
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const result = await env.run({
+    name: 'bash',
+    arguments: { command: 'rm notes.txt' },
+    agent: { id: 'leaf', session: { id: 'leaf', header: { cwd: env.workspace, origin: 'subagent', parentSession: 'mid' } } },
+  }, async () => { throw new Error('ran') })
+  assert.equal(result.isError, false)
+  assert.equal(existsSync(file), false)
+})
+
+test('a relative or home shell workdir resolves from the session folder', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const sub = join(env.workspace, 'sub')
+  mkdirSync(sub)
+  const file = join(sub, 'notes.txt')
+  const decoy = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'hello')
+  writeFileSync(decoy, 'decoy')
+  const relative = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt', workdir: 'sub' }), async () => { throw new Error('ran') })
+  assert.equal(relative.isError, false)
+  assert.equal(existsSync(file), false)
+  assert.equal(readFileSync(decoy, 'utf8'), 'decoy')
+  const homeDir = join(homedir(), `ds-bot-recycle-tilde-${process.pid}`)
+  mkdirSync(homeDir, { recursive: true })
+  t.after(() => rmSync(homeDir, { recursive: true, force: true, maxRetries: 5 }))
+  const homeFile = join(homeDir, 'notes.txt')
+  writeFileSync(homeFile, 'home')
+  const tilde = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt', workdir: `~/${homeDir.slice(homedir().length + 1)}` }), async () => { throw new Error('ran') })
+  assert.equal(tilde.isError, true)
+  assert.match(String(tilde.content?.[0]?.text ?? ''), /outside the working folders/)
+  assert.equal(readFileSync(homeFile, 'utf8'), 'home')
+  const top = join(env.workspace, 'top.txt')
+  const nested = join(sub, 'top.txt')
+  writeFileSync(top, 'top')
+  writeFileSync(nested, 'nested')
+  const patch = await env.run(execOf('apply_patch', env.workspace, {
+    input: '*** Begin Patch\n*** Delete File: top.txt\n*** End Patch',
+    workdir: 'sub',
+  }), async () => { throw new Error('ran') })
+  assert.equal(patch.isError, false)
+  assert.equal(existsSync(top), false)
+  assert.equal(readFileSync(nested, 'utf8'), 'nested')
+})
+
+test('a local agent folder stays the primary root when the sandbox workspace is the team directory', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const team = join(env.home, 'team')
+  const folder = join(env.home, 'bot-folder')
+  mkdirSync(team)
+  mkdirSync(folder)
+  const local = harness({
+    home: env.home,
+    localAgent: true,
+    sessionFolder: () => folder,
+    sandboxPolicy: { resolve: () => ({ workspaceRoot: team }) },
+  })
+  const mine = join(folder, 'mine.txt')
+  const shared = join(team, 'shared.txt')
+  writeFileSync(mine, 'mine')
+  writeFileSync(shared, 'shared')
+  const moved = await local.run(execOf('bash', folder, { command: 'rm mine.txt' }, team), async () => { throw new Error('ran') })
+  assert.equal(moved.isError, false)
+  assert.equal(local.asked.length, 0)
+  assert.equal(existsSync(mine), false)
+  const refused = await local.run(execOf('bash', folder, { command: `rm ${shared.replace(/\\/g, '/')}` }, team), async () => { throw new Error('ran') })
+  assert.equal(refused.isError, true)
+  assert.equal(readFileSync(shared, 'utf8'), 'shared')
+  assert.equal(local.asked.length, 0)
+})
+
+test('an extra-folder delete still asks when the primary root is missing', async t => {
+  const extra = mkdtempSync(join(tmpdir(), 'ds-bot-extra-'))
+  t.after(() => rmSync(extra, { recursive: true, force: true, maxRetries: 5 }))
+  const env = harness()
+  t.after(env.stop)
+  const missing = join(env.home, 'gone')
+  const open = harness({
+    home: env.home,
+    extras: [extra],
+    sessionFolder: () => missing,
+  })
+  const file = join(extra, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const result = await open.run(execOf('bash', missing, { command: `rm ${file.replace(/\\/g, '/')}` }, missing), async () => { throw new Error('ran') })
+  assert.equal(result.isError, false)
+  assert.equal(open.asked.length, 1)
+  assert.deepEqual(open.asked[0].evidence.paths, [file])
+  assert.equal(existsSync(file), false)
+})
+
+test('a mixed apply_patch moves a delete before the same path is rewritten', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const input = '*** Begin Patch\n*** Delete File: notes.txt\n*** Add File: notes.txt\n+new\n*** End Patch'
+  let sawGone = false
+  const ok = await env.run(execOf('apply_patch', env.workspace, { input }), async () => {
+    sawGone = existsSync(file) === false
+    writeFileSync(file, 'new')
+    return { isError: false, content: [{ type: 'text', text: 'patched' }] }
+  })
+  assert.equal(sawGone, true)
+  assert.equal(ok.isError !== true, true)
+  assert.equal(readFileSync(file, 'utf8'), 'new')
+  assert.equal(readFileSync(trashPayloads(env.home)[0].path, 'utf8'), 'hello')
+  const parent = join(env.workspace, 'parent')
+  mkdirSync(parent)
+  writeFileSync(join(parent, 'child.txt'), 'child')
+  const nested = '*** Begin Patch\n*** Delete File: parent/child.txt\n*** Delete File: parent\n*** Add File: keep.txt\n+x\n*** End Patch'
+  const failed = await env.run(execOf('apply_patch', env.workspace, { input: nested }), async () => {
+    return { isError: true, content: [{ type: 'text', text: 'Error: denied' }] }
+  })
+  assert.equal(failed.isError, true)
+  assert.equal(existsSync(parent), true)
+  assert.equal(readFileSync(join(parent, 'child.txt'), 'utf8'), 'child')
+  assert.equal(trashPayloads(env.home).length, 1)
 })

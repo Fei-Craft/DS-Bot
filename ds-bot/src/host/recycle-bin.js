@@ -27,7 +27,7 @@ const PS_VERBS = new Set(['remove-item', 'ri'])
 const CMD_VERBS = new Set(['del', 'erase', 'rd'])
 const NESTED_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'pwsh', 'powershell', 'cmd'])
 const INTERPRETERS = new Set(['python', 'python2', 'python3', 'node', 'nodejs', 'perl', 'ruby', 'php', 'osascript', 'deno', 'bun'])
-const DELETE_SNIPPET = /\b(unlinkSync|rmSync|rmdirSync|removeSync|os\.remove|os\.unlink|shutil\.rmtree|fs\.rm|fs\.unlink|fs\.rmdir|File\.Delete|Directory\.Delete|\.unlink\(|Remove-Item)\b/
+const DELETE_SNIPPET = /\b(unlinkSync|rmSync|rmdirSync|removeSync|os\.remove|os\.unlink|shutil\.rmtree|fs\.rm|fs\.unlink|fs\.rmdir|File\.Delete|Directory\.Delete|\.unlink\(|Remove-Item|unlink|rmdir)\b/
 // Same prefixes parsePatch matches. The space after the colon is part of the
 // prefix, so a hunk line that merely mentions the words does not qualify.
 const PATCH_ADD = '*** Add File: '
@@ -36,6 +36,7 @@ const PATCH_UPDATE = '*** Update File: '
 // parsePatch trims with Unicode White_Space, not JavaScript \s.
 const PATCH_WHITE = /\p{White_Space}/u
 const MAX_SHELL_DEPTH = 4
+const MAX_PARENT_DEPTH = 16
 const CONTROL_PREFIXES = new Set(['if', 'while', 'until', 'then', 'do', 'else', 'elif', '!'])
 const LOOP_KEYWORDS = new Set(['for', 'while', 'until'])
 const TERMINATORS = new Set(['done', 'fi', 'esac'])
@@ -138,8 +139,10 @@ function parsePowerShell(rest) {
       if (problem) return refuse(problem)
       continue
     }
+    // -Verbose/-Debug are switches. They do not take the next path as a value.
+    if (lower === '-verbose' || lower === '-vb' || lower === '-debug' || lower === '-db') continue
     if (lower.startsWith('-')) {
-      if (/^-(erroraction|ea|errorvariable|ev|verbose|vb|debug|db|warningaction|wa)$/i.test(lower)) {
+      if (/^-(erroraction|ea|errorvariable|ev|warningaction|wa)$/i.test(lower)) {
         const next = rest[i + 1]
         if (next !== undefined && !next.text.startsWith('-')) i += 1
         continue
@@ -159,7 +162,11 @@ function wordEdge(char) {
   return char === undefined || /[\s;|&(){}<>#"'\\\n\r]/.test(char)
 }
 
-function scanCommand(command) {
+// bash treats `\` as an escape. pwsh and cmd do not: `\` is a path separator.
+// pwsh escapes with a backtick outside single quotes, and `<# ... #>` ends at `#>`.
+function scanCommand(command, tool = 'bash') {
+  const powershell = tool === 'pwsh' || tool === 'powershell'
+  const windows = powershell || tool === 'cmd'
   const segments = []
   let current = { tokens: [], redirections: [] }
   let token = ''
@@ -191,6 +198,12 @@ function scanCommand(command) {
     current = { tokens: [], redirections: [] }
     redirecting = false
   }
+  const skipBreak = (index) => {
+    const next = command[index + 1]
+    if (next === '\n') return index + 1
+    if (next === '\r') return command[index + 2] === '\n' ? index + 2 : index + 1
+    return undefined
+  }
   for (let i = 0; i < command.length; i += 1) {
     const char = command[i]
     if (escapedFrom !== null) {
@@ -202,23 +215,70 @@ function scanCommand(command) {
     }
     if (quote !== null) {
       if (char === quote) { quote = null; tokenQuoted = true; continue }
-      if (char === '\\' && quote !== "'") { escapedFrom = quote; quote = null; continue }
+      if (powershell && char === '`' && quote !== "'") {
+        const skipped = skipBreak(i)
+        tokenSingleQuoted = false
+        if (skipped !== undefined) { i = skipped; continue }
+        escapedFrom = quote
+        quote = null
+        continue
+      }
+      // Inside bash double quotes only `$`, backtick, `"`, `\` and newline are escaped.
+      if (!windows && quote === '"' && char === '\\') {
+        const next = command[i + 1]
+        const skipped = skipBreak(i)
+        tokenSingleQuoted = false
+        if (skipped !== undefined) { i = skipped; continue }
+        if (next === '$' || next === '`' || next === '"' || next === '\\') {
+          escapedFrom = quote
+          quote = null
+          continue
+        }
+        token += char
+        continue
+      }
       token += char
       if (quote === '"') tokenSingleQuoted = false
       continue
     }
     if (char === '\r' || char === '\n') { pushSegment(); continue }
+    if (powershell && char === '<' && command[i + 1] === '#') {
+      pushToken()
+      i += 2
+      while (i < command.length && !(command[i] === '#' && command[i + 1] === '>')) i += 1
+      if (i < command.length && command[i] === '#' && command[i + 1] === '>') i += 1
+      continue
+    }
     if (char === '#' && token === '' && !tokenQuoted) {
       while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
       continue
     }
     if (char === '"' || char === "'") { quote = char; tokenQuoted = true; if (char === '"') tokenSingleQuoted = false; continue }
-    if (char === '\\') {
-      escapedFrom = null
+    if (powershell && char === '`') {
+      const skipped = skipBreak(i)
       tokenSingleQuoted = false
-      if (command[i + 1] === '\n') { i += 1; continue }
-      if (command[i + 1] === '\r' && command[i + 2] === '\n') { i += 2; continue }
+      if (skipped !== undefined) { i = skipped; continue }
       i += 1
+      if (i < command.length) token += command[i]
+      continue
+    }
+    if (!windows && char === '\\') {
+      const skipped = skipBreak(i)
+      tokenSingleQuoted = false
+      if (skipped !== undefined) { i = skipped; continue }
+      i += 1
+      if (i < command.length) token += command[i]
+      continue
+    }
+    // Unquoted backticks are one substitution, spaces included. pwsh uses ` as an escape.
+    if (!windows && char === '`') {
+      token += char
+      tokenSingleQuoted = false
+      i += 1
+      while (i < command.length && command[i] !== '`') {
+        token += command[i]
+        i += 1
+      }
       if (i < command.length) token += command[i]
       continue
     }
@@ -344,6 +404,46 @@ function shellStyle(tool, verb, rest) {
   return 'unix'
 }
 
+// Bodies of `$(...)` and `` `...` ``. A bare `$NAME` is not a command.
+function commandSubstitutions(text) {
+  const found = []
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '`') {
+      const end = text.indexOf('`', i + 1)
+      if (end === -1) break
+      found.push(text.slice(i + 1, end))
+      i = end
+      continue
+    }
+    if (text[i] !== '$' || text[i + 1] !== '(') continue
+    let depth = 1
+    let j = i + 2
+    for (; j < text.length && depth > 0; j += 1) {
+      if (text[j] === '(') depth += 1
+      else if (text[j] === ')') depth -= 1
+    }
+    if (depth !== 0) continue
+    found.push(text.slice(i + 2, j - 1))
+    i = j - 1
+  }
+  return found
+}
+
+function refuseSubstitutions(tokens, tool, depth) {
+  for (const token of tokens) {
+    if (token.substitution !== true) continue
+    for (const sub of commandSubstitutions(token.text)) {
+      const inner = classifyCommand(sub, { tool }, depth + 1)
+      if (inner.action !== 'passthrough') return refuse('a command substitution contains a delete, so it was not run')
+    }
+  }
+  return undefined
+}
+
+function passthroughOrSubstitution(tokens, tool, depth) {
+  return refuseSubstitutions(tokens, tool, depth) ?? passthrough()
+}
+
 function classifySegment(segment, tool, depth) {
   const tokens = segment.tokens ?? []
   if (tokens.length === 0) return passthrough()
@@ -352,28 +452,23 @@ function classifySegment(segment, tool, depth) {
   if (peeled.wrap === 'split') {
     const inner = classifyCommand(peeled.splitText ?? '', { tool }, depth + 1)
     if (inner.action !== 'passthrough') return refuse('env -S around a delete was not run')
-    return passthrough()
+    return passthroughOrSubstitution(tokens, tool, depth)
   }
   if (peeled.wrap === 'chdir') {
     const inner = classifySegment({ tokens: peeled.rest, redirections: segment.redirections }, tool, depth + 1)
     if (inner.action !== 'passthrough') return refuse('env -C around a delete was not run')
-    return passthrough()
+    return passthroughOrSubstitution(tokens, tool, depth)
   }
-  const substituted = tokens.some(token => token.substitution)
-  if (substituted && (DELETE_VERBS.has(peeled.name) || peeled.name === 'find' || peeled.name === 'git' || peeled.name === 'shred')) {
-    return refuse('a delete command uses substitution, so its paths are not literal')
-  }
-  if (substituted) return passthrough()
   if ((segment.redirections ?? []).length > 0 && DELETE_VERBS.has(peeled.name)) {
     return refuse('a delete that also redirects was not run')
   }
   const { name, rest } = peeled
-  if (name === undefined) return passthrough()
+  if (name === undefined) return passthroughOrSubstitution(tokens, tool, depth)
   if (name === 'timeout' || name === 'xargs') {
     if (rest.some(token => DELETE_VERBS.has(commandName(token.text)) || commandName(token.text) === 'shred')) {
       return refuse('this delete was not a single explicit command, so it was not run')
     }
-    return passthrough()
+    return passthroughOrSubstitution(tokens, tool, depth)
   }
   if (name === 'find') {
     const texts = rest.map(token => token.text)
@@ -384,7 +479,7 @@ function classifySegment(segment, tool, depth) {
         if (DELETE_VERBS.has(next) || next === 'shred' || next === 'git') return refuse('find -exec of a delete was not run')
       }
     }
-    return passthrough()
+    return passthroughOrSubstitution(tokens, tool, depth)
   }
   if (name === 'git') {
     let j = 0
@@ -394,20 +489,27 @@ function classifySegment(segment, tool, depth) {
     }
     if (texts[j] === 'clean') return refuse('git clean was not run')
     if (texts[j] === 'rm' && !texts.slice(j + 1).includes('--cached')) return refuse('git rm was not run; git rm --cached leaves the file in place')
-    return passthrough()
+    return passthroughOrSubstitution(tokens, tool, depth)
   }
   if (name === 'shred' || name === 'srm' || name === 'wipe') return refuse('a secure delete was not run')
   if (INTERPRETERS.has(name)) {
     const blob = [name, ...rest.map(token => token.text)].join('\n')
     if (DELETE_SNIPPET.test(blob)) return refuse('an interpreter command that deletes files was not run')
-    return passthrough()
+    return passthroughOrSubstitution(tokens, tool, depth)
   }
   if (NESTED_SHELLS.has(name)) {
     const script = nestedScript(name, rest)
-    if (script === undefined) return passthrough()
+    if (script === undefined) return passthroughOrSubstitution(tokens, tool, depth)
     const nestedTool = name === 'pwsh' || name === 'powershell' ? 'pwsh' : name === 'cmd' ? 'cmd' : 'bash'
-    return classifyCommand(script, { tool: nestedTool }, depth + 1)
+    const inner = classifyCommand(script, { tool: nestedTool }, depth + 1)
+    if (inner.action !== 'passthrough') return inner
+    return passthroughOrSubstitution(tokens, tool, depth)
   }
+  if (tokens.some(token => token.substitution) && DELETE_VERBS.has(name)) {
+    return refuse('a delete command uses substitution, so its paths are not literal')
+  }
+  const hidden = refuseSubstitutions(tokens, tool, depth)
+  if (hidden !== undefined) return hidden
   if (!DELETE_VERBS.has(name)) return passthrough()
   const style = shellStyle(tool, name, rest)
   if (style === 'ps') return parsePowerShell(rest)
@@ -456,7 +558,7 @@ function refuseLoop(segments, tool, depth) {
 export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
   if (typeof command !== 'string' || command.trim() === '') return passthrough()
-  const segments = scanCommand(command)
+  const segments = scanCommand(command, tool)
   if (segments.length === 0) return passthrough()
   const loop = refuseLoop(segments, tool, depth)
   if (loop !== undefined) return loop
@@ -567,37 +669,83 @@ function sessionIds(exec) {
   return [exec?.agent?.id, exec?.agent?.session?.id].filter(id => typeof id === 'string')
 }
 
-function isBotExec(rt, exec) {
-  return sessionIds(exec).some(id => rt.isBotSession?.(id) === true)
+function ownsBot(rt, id) {
+  return typeof id === 'string' && id !== '' && rt.isBotSession?.(id) === true
+}
+
+async function sessionHeader(rt, sessionId) {
+  if (typeof rt.readSessionHeader === 'function') {
+    const header = await rt.readSessionHeader(sessionId).catch(() => undefined)
+    if (header !== undefined && header !== null) return header
+  }
+  if (typeof rt.resolveAgent === 'function') {
+    const agent = await rt.resolveAgent(sessionId).catch(() => undefined)
+    const header = agent?.session?.header
+    if (header !== undefined && header !== null) return header
+  }
+  return undefined
+}
+
+// The Bot a call speaks for. A subagent is not on the roster; walk origin
+// subagent parents, with a cycle and depth cap, until the owning Bot session.
+async function rootBotSessionId(rt, exec) {
+  const session = exec?.agent?.session
+  let id = session?.id ?? exec?.agent?.id
+  let header = session?.header
+  const seen = new Set()
+  for (let depth = 0; depth < MAX_PARENT_DEPTH; depth += 1) {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) return undefined
+    seen.add(id)
+    if (ownsBot(rt, id)) return id
+    if (depth === 0 && ownsBot(rt, exec?.agent?.id) && exec.agent.id !== id) return exec.agent.id
+    if (header === undefined) header = await sessionHeader(rt, id)
+    if (header?.origin !== 'subagent') return undefined
+    const parent = header.parentSession
+    if (typeof parent !== 'string' || parent === '') return undefined
+    id = parent
+    header = undefined
+  }
+  return undefined
+}
+
+async function isBotExec(rt, exec) {
+  return (await rootBotSessionId(rt, exec)) !== undefined
 }
 
 // Where a relative delete resolves. The live folder the host tracks for the
 // Session (rt.sessionFolder follows working_directory changes) outranks the
 // static cwd written when the Session was created; the header is only the
-// fallback. A persistent terminal runs its own shell with its own current
-// directory, which the host cannot observe, so terminal_send refuses relative
-// delete paths instead of guessing.
+// fallback. A shell workdir or cwd is resolved from that base, after ~ expansion,
+// the way the shell tool resolves a relative workdir. A persistent terminal runs
+// its own shell with its own current directory, which the host cannot observe,
+// so terminal_send refuses relative delete paths instead of guessing.
 function cwdOf(rt, exec) {
-  const args = exec.arguments ?? {}
-  if (typeof args.workdir === 'string' && args.workdir !== '') return args.workdir
-  if (typeof args.cwd === 'string' && args.cwd !== '') return args.cwd
   const session = exec.agent?.session
   const id = session?.id ?? exec.agent?.id
   const folder = rt.sessionFolder?.(session ?? { id })
-  if (typeof folder === 'string' && folder !== '') return folder
-  if (typeof session?.header?.cwd === 'string' && session.header.cwd !== '') return session.header.cwd
-  return undefined
+  const headerCwd = typeof session?.header?.cwd === 'string' && session.header.cwd !== '' ? session.header.cwd : undefined
+  const base = (typeof folder === 'string' && folder !== '' ? folder : undefined) ?? headerCwd
+  if (!SHELL_TOOLS.has(exec?.name)) return base
+  const args = exec.arguments ?? {}
+  const raw = typeof args.workdir === 'string' && args.workdir !== ''
+    ? args.workdir
+    : typeof args.cwd === 'string' && args.cwd !== '' ? args.cwd : undefined
+  if (raw === undefined) return base
+  const expanded = expandHome(raw)
+  if (isAbsolute(expanded)) return expanded
+  return base ? resolve(base, expanded) : undefined
 }
 
-// Trusted delete roots. The primary workspace matches extra-folders: the sandbox
-// workspace when it has one, otherwise a local agent's own folder (its header
-// cwd is the shared team directory), otherwise the cwd the session was created
-// with. A stale header cwd is not a root of its own, and a tool workdir only
-// resolves relative paths.
+// Trusted delete roots. A local agent's own folder wins over the sandbox
+// workspace: DSH creates that Session in the shared team directory, so
+// workspaceRoot and header.cwd are not the Bot's folder. Otherwise the sandbox
+// workspace, then the cwd the session was created with. A stale header cwd is
+// not a root of its own, and a tool workdir only resolves relative paths.
 async function rootsFor(rt, exec) {
   const session = exec.agent?.session ?? { id: exec.agent?.id }
   const id = session.id ?? exec.agent?.id
-  const extras = typeof rt.extraDirsOfSession === 'function' ? rt.extraDirsOfSession(id) : []
+  const ownerId = (await rootBotSessionId(rt, exec)) ?? id
+  const extras = typeof rt.extraDirsOfSession === 'function' ? rt.extraDirsOfSession(ownerId) : []
   const extraList = Array.isArray(extras) ? extras : []
   let workspaceRoot
   try {
@@ -607,10 +755,10 @@ async function rootsFor(rt, exec) {
   }
   const folder = rt.sessionFolder?.(session)
   const headerCwd = typeof session?.header?.cwd === 'string' && session.header.cwd !== '' ? session.header.cwd : undefined
-  const primaryPath = typeof workspaceRoot === 'string' && workspaceRoot !== ''
-    ? workspaceRoot
-    : rt.isLocalAgentSession?.(id) === true
-      ? folder
+  const primaryPath = rt.isLocalAgentSession?.(ownerId) === true
+    ? folder
+    : typeof workspaceRoot === 'string' && workspaceRoot !== ''
+      ? workspaceRoot
       : headerCwd ?? folder
   const candidates = [primaryPath, folder, ...extraList]
   const roots = []
@@ -667,9 +815,9 @@ async function place(absPath, { trashRoot, now, tool, sessionId }) {
   return dest
 }
 
-// Validate one delete path without touching the file. Splitting validation
-// from the move lets a mixed apply_patch run apply_patch first and only then
-// commit the trash moves, so a refused or failed patch never strands files.
+// Validate one delete path without touching the file. A mixed apply_patch
+// moves only after every path is accepted, and puts the files back if the
+// rest of the patch fails.
 async function validatePath(token, op, { cwd, roots, trashRoot }) {
   const absPath = resolve(cwd, expandHome(token))
   let parentReal
@@ -760,6 +908,28 @@ function reportMoved(moved) {
   return ['Moved to the recycle bin:', ...lines].join('\n')
 }
 
+async function restoreFile(from, to) {
+  await mkdir(dirname(from), { recursive: true })
+  try {
+    await rename(to, from)
+  } catch (error) {
+    if (error?.code !== 'EXDEV') throw error
+    await cp(to, from, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
+    await rm(to, { recursive: true })
+  }
+}
+
+// Reverse order: a child moved before its parent has to land back inside the
+// restored parent. Each place() call uses its own trash/<stamp>-<id> directory.
+async function rollbackMoved(moved) {
+  const placed = moved.filter(item => typeof item.to === 'string')
+  for (let i = placed.length - 1; i >= 0; i -= 1) {
+    const item = placed[i]
+    await restoreFile(item.from, item.to)
+    await rm(dirname(dirname(item.to)), { recursive: true, force: true }).catch(() => {})
+  }
+}
+
 // Read-only windows of the host: a Session in read-only sandbox mode, the
 // read-only span of a scheduled check, or a host that does not hold state.lock.
 // In any of them a delete belongs to the real tool, which refuses it with the
@@ -777,16 +947,21 @@ function writableNow(rt, exec) {
   return true
 }
 
+function realDelete(target) {
+  return target.entry !== undefined && target.missing !== true && target.skipped !== true
+}
+
 // A shell delete into an extra folder asks the user, the same approval the
 // real shell tool would raise for writing outside the workspace. Targets in
 // the primary root (or already missing) are covered by the existing boundary.
+// A missing primary root is not a pass: every real target asks.
 function outsidePrimary(targets, primaryRoot) {
-  if (primaryRoot === undefined) return []
+  if (primaryRoot === undefined) return targets.filter(realDelete)
   const root = resolve(primaryRoot)
   return targets.filter((target) => {
     // Canonical real paths on both sides: a symlinked workspace would read as
     // outside itself otherwise.
-    if (target.entry === undefined || target.missing === true || target.skipped === true) return false
+    if (!realDelete(target)) return false
     const path = resolve(target.entry)
     return !within(path, root) || path === root
   })
@@ -830,17 +1005,22 @@ function literalAbsolute(token) {
   return isAbsolute(expandHome(token))
 }
 
+const RECYCLE_BIN_PROMPT = [
+  '## Recycle bin',
+  'Deleting a file moves it into the recycle bin. It leaves its original path.',
+  'Delete an explicit path with rm, rmdir, unlink, del, Remove-Item, or an apply_patch Delete File line, inside your working folder.',
+  'Wildcards, find -delete, git clean, git rm, and a delete mixed with other commands are refused. Do not delete the working folder itself.',
+].join('\n')
+
+// PromptSection.text is synchronous. A direct subagent already carries its parent
+// id; deeper parents are resolved on the execute path, which is what moves the file.
 function promptFor(rt, context) {
   if (!recycleBinEnabled(rt.config)) return ''
   const agent = context?.agent
-  const id = agent?.session?.id ?? agent?.id
-  if (typeof id !== 'string' || rt.isBotSession?.(id) !== true) return ''
-  return [
-    '## Recycle bin',
-    'Deleting a file moves it into the recycle bin. It leaves its original path.',
-    'Delete an explicit path with rm, rmdir, unlink, del, Remove-Item, or an apply_patch Delete File line, inside your working folder.',
-    'Wildcards, find -delete, git clean, git rm, and a delete mixed with other commands are refused. Do not delete the working folder itself.',
-  ].join('\n')
+  if (ownsBot(rt, agent?.session?.id) || ownsBot(rt, agent?.id)) return RECYCLE_BIN_PROMPT
+  const header = agent?.session?.header
+  if (header?.origin === 'subagent' && ownsBot(rt, header.parentSession)) return RECYCLE_BIN_PROMPT
+  return ''
 }
 
 export function install(rt) {
@@ -848,7 +1028,7 @@ export function install(rt) {
   const trashRoot = () => trashRootOf(rt.home)
 
   ctx.on('tools/execute', async function recycleBinExecute(exec, next) {
-    if (!recycleBinEnabled(rt.config) || !isBotExec(rt, exec)) return next()
+    if (!recycleBinEnabled(rt.config) || !(await isBotExec(rt, exec))) return next()
     const name = exec?.name
     try {
       if (name === 'apply_patch') {
@@ -875,13 +1055,22 @@ export function install(rt) {
           const moved = await commitTargets(targets, context)
           return resultOf(reportMoved(moved))
         }
-        // The other file operations run first, exactly as without the recycle
-        // bin; only their success commits the trash moves, so a patch the
-        // sandbox or the approval flow refuses never strands the deleted files.
-        exec.arguments = { ...exec.arguments, input: split.input }
-        const result = await next()
-        if (result !== null && typeof result === 'object' && result.isError === true) return result
+        // Move first. A later Add or Move to the same path would otherwise
+        // overwrite the file, or fail because it is still there. Put the
+        // files back if apply_patch throws or reports an error.
         const moved = await commitTargets(targets, context)
+        exec.arguments = { ...exec.arguments, input: split.input }
+        let result
+        try {
+          result = await next()
+        } catch (error) {
+          await rollbackMoved(moved)
+          throw error
+        }
+        if (result !== null && typeof result === 'object' && result.isError === true) {
+          await rollbackMoved(moved)
+          return result
+        }
         const text = reportMoved(moved)
         if (result !== null && typeof result === 'object' && Array.isArray(result.content)) {
           return { ...result, content: [...result.content, { type: 'text', text }] }
