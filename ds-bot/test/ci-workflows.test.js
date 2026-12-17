@@ -232,7 +232,10 @@ describe('CI workflow separation and path classification', () => {
     assert.deepEqual(fullLabelWf.on.pull_request.types, ['labeled'])
     assert.equal(fullLabelWf.jobs.package.uses, './.github/workflows/package.yml')
     assert.equal(fullLabelWf.jobs.package.with.force_full, true)
-    assert.match(String(testWf.concurrency?.group || ''), /test-nightly-dev/, 'test.yml must isolate schedule nightly concurrency lane from push:main')
+    const publishWf = loadWorkflow('publish-docker.yml')
+    assert.match(String(publishWf.concurrency?.group || ''), /test-nightly-dev/, 'publish-docker.yml must isolate the schedule nightly lane from push:main')
+    assert.equal(publishWf.concurrency?.['cancel-in-progress'], false, 'main push and nightly publish must run to completion')
+    assert.match(String(testWf.concurrency?.group || ''), /test-called-/, 'test.yml must not join the caller publish lane for schedule or push:main')
     assert.match(String(testWf.concurrency?.group || ''), /test-dispatch-/, 'test.yml must isolate workflow_dispatch concurrency lane from push:dev/main')
     assert.match(String(testWf.concurrency?.['cancel-in-progress'] || ''), /refs\/heads\/dev/, 'test.yml must cancel superseded dev pushes')
     assert.match(String(pkgWf.concurrency?.group || ''), /inputs\.force_full/, 'package.yml must isolate forced full-package concurrency lane')
@@ -352,25 +355,34 @@ describe('CI workflow separation and path classification', () => {
       }
     }
 
-    // docker stamps revision metadata; publish-docker stays strictly gated on docker + result
-    // success, keeps exact tip check on main, and advances :dev monotonically without rollback.
+    // docker stamps revision metadata. Publish lives in publish-docker.yml so a pull_request
+    // caller of test.yml never needs packages: write. It stays gated on docker + result
+    // success, keeps the exact tip check on main, and advances :dev without rollback.
     const prodBuild = testWf.jobs.docker.steps.find((s) => s.name === 'Build production image')
     assert.match(String(prodBuild?.with?.labels || ''), /org\.opencontainers\.image\.revision=\$\{\{\s*steps\.build-meta\.outputs\.sha\s*\}\}/)
-    const pub = testWf.jobs['publish-docker']
-    assert.deepEqual([...pub.needs].sort(), ['docker', 'result'])
-    assert.match(String(pub.if || ''), /needs\.docker\.result == 'success'/)
-    assert.match(String(pub.if || ''), /needs\.result\.result == 'success'/)
+    assert.equal(testWf.jobs['publish-docker'], undefined, 'test.yml must not grant packages: write')
+    assert.equal(testWf.on.schedule, undefined, 'the nightly trigger lives on publish-docker.yml')
+    assert.deepEqual(testWf.on.push.branches, ['dev'])
+    const pub = publishWf.jobs['publish-docker']
+    assert.deepEqual([...pub.needs].sort(), ['test'])
+    assert.equal(publishWf.jobs.test.uses, './.github/workflows/test.yml')
+    assert.match(String(pub.if || ''), /needs\.test\.outputs\.docker_result == 'success'/)
+    assert.match(String(pub.if || ''), /needs\.test\.outputs\.result_result == 'success'/)
     assert.match(String(pub.if || ''), /github\.repository == 'Fei-Craft\/DS-Bot'/)
     assert.match(String(pub.if || ''), /refs\/heads\/main/)
     assert.match(String(pub.if || ''), /github\.event_name == 'schedule'/)
+    assert.equal(pub.permissions?.packages, 'write')
+    assert.equal(publishWf.on.pull_request, undefined, 'fork pull requests must not be able to start the publish workflow')
+    assert.deepEqual(publishWf.on.push.branches, ['main'])
+    assert.deepEqual(publishWf.on.schedule, [{ cron: '0 19 * * *' }])
     const pubStep = pub.steps.find((s) => s.name === 'Publish the tested image')
-    assert.equal(pubStep?.env?.GHCR_BRANCH, '${{ needs.docker.outputs.image_branch }}')
-    assert.equal(pubStep?.env?.GHCR_SHA, '${{ needs.docker.outputs.image_sha }}')
+    assert.equal(pubStep?.env?.GHCR_BRANCH, '${{ needs.test.outputs.image_branch }}')
+    assert.equal(pubStep?.env?.GHCR_SHA, '${{ needs.test.outputs.image_sha }}')
     assert.match(String(pubStep?.run || ''), /compare\/\$GHCR_SHA\.\.\.dev/)
     assert.match(String(pubStep?.run || ''), /compare\/\$current_sha\.\.\.\$GHCR_SHA/)
 
-    // Every non-publish job in test.yml is checked by Test result.
-    const testJobs = Object.keys(testWf.jobs).filter((k) => k !== 'result' && k !== 'publish-docker')
+    // Every job in test.yml is checked by Test result.
+    const testJobs = Object.keys(testWf.jobs).filter((k) => k !== 'result')
     assert.deepEqual([...testWf.jobs.result.needs].sort(), [...testJobs].sort())
 
     // Every job in package.yml is checked by Package result.
@@ -848,6 +860,7 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/alpha-release.yml',
       '.github/workflows/cut-release.yml',
       '.github/workflows/run-draft.yml',
+      '.github/workflows/publish-docker.yml',
       'scripts/alpha-version.mjs',
       'scripts/check-release-milestone.mjs',
     ]) {
@@ -1143,6 +1156,40 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.match(String(wf.concurrency.group), /github\.event\.pull_request\.draft == true/)
     assert.match(String(wf.concurrency.group), /run-draft-noop-\{0\}/, 'unrelated labels must land in a noop lane')
     assert.equal(wf.concurrency['cancel-in-progress'], true)
+    assert.equal(wf.permissions?.contents, 'read')
+    assert.equal(wf.permissions?.issues, 'read')
+    assert.equal(wf.permissions?.['pull-requests'], 'read')
+    assert.equal(wf.permissions?.packages, undefined)
+  })
+
+  it('keeps called workflow permissions inside the caller ceiling and off packages: write', () => {
+    const level = { read: 1, write: 2 }
+    const testWf = loadWorkflow('test.yml')
+    const callers = [
+      ['run-draft.yml', 'test'],
+      ['publish-docker.yml', 'test'],
+    ]
+    for (const [filename, jobId] of callers) {
+      const callerWf = loadWorkflow(filename)
+      const callerJob = callerWf.jobs[jobId]
+      const callerPerms = callerJob.permissions || callerWf.permissions || {}
+      assert.notEqual(callerPerms.packages, 'write', `${filename} job ${jobId} must not grant packages: write to test.yml`)
+      assert.equal(callerJob.uses, './.github/workflows/test.yml')
+      for (const [calleeId, callee] of Object.entries(testWf.jobs)) {
+        const calleePerms = callee.permissions || testWf.permissions || {}
+        assert.notEqual(calleePerms.packages, 'write', `test.yml job ${calleeId} must not request packages: write`)
+        for (const [scope, asked] of Object.entries(calleePerms)) {
+          const granted = callerPerms[scope]
+          assert.equal(typeof granted, 'string', `${filename} does not grant ${scope} requested by test.yml job ${calleeId}`)
+          assert.ok(level[granted] >= level[asked], `${filename} grants ${scope}: ${granted}, but test.yml job ${calleeId} asks for ${asked}`)
+        }
+      }
+    }
+
+    const publishWf = loadWorkflow('publish-docker.yml')
+    assert.equal(publishWf.on.pull_request, undefined)
+    assert.equal(publishWf.jobs['publish-docker'].permissions.packages, 'write')
+    assert.equal(publishWf.jobs.test.permissions, undefined, 'the calling job must inherit the read-only workflow permissions')
   })
 
   it('executes the result script: draft light never passes, required skips or failures fail, and a ready result passes', () => {

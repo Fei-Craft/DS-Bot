@@ -1,8 +1,11 @@
 name: Test
 
 on:
+  # push to main and the daily dev nightly are owned by publish-docker.yml, which calls
+  # this workflow and then publishes. This file stays callable from pull_request
+  # workflows, so it must not request packages: write.
   push:
-    branches: [main, dev]
+    branches: [dev]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_call:
@@ -12,11 +15,19 @@ on:
         required: false
         default: false
         type: boolean
-  schedule:
-    # Daily full cross-platform verification at 19:00 UTC (03:00 +08:00) targeting dev
-    # so Windows, Node 22, browser tests and Docker (:dev) stay verified. Caches remain
-    # read-only on schedule so dev code never writes into main's release cache scope.
-    - cron: '0 19 * * *'
+    outputs:
+      image_sha:
+        description: 'Git SHA stamped on the tested image'
+        value: ${{ jobs.docker.outputs.image_sha }}
+      image_branch:
+        description: 'Branch the tested image was built for (main or dev)'
+        value: ${{ jobs.docker.outputs.image_branch }}
+      docker_result:
+        description: 'Result of the docker job'
+        value: ${{ jobs.docker.result }}
+      result_result:
+        description: 'Result of the Test result job'
+        value: ${{ jobs.result.result }}
   workflow_dispatch:
     inputs:
       ref:
@@ -32,11 +43,15 @@ permissions:
 # Main pushes and the daily dev Nightly run to completion in isolated lanes so Docker
 # publishes and cache saves stay ordered and never block each other.
 # Heavy desktop packaging and native mobile builds live in package.yml.
+# Schedule and push:main are invoked by publish-docker.yml, which holds test-nightly-dev
+# and test-{ref} for the whole test-plus-publish run. Reusing those groups here would
+# deadlock the caller, so those events take a private group.
 concurrency:
   group: >-
     ${{ inputs.force_full
         && format('test-draft-full-{0}', github.ref)
-        || (github.event_name == 'schedule' && 'test-nightly-dev'
+        || ((github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+            && format('test-called-{0}', github.run_id)
             || (github.event_name == 'workflow_dispatch'
                 && format('test-dispatch-{0}', github.event.inputs.ref || github.ref)
                 || format('test-{0}', github.ref))) }}
@@ -177,7 +192,7 @@ jobs:
             link=false
             cloud_auth=false
             docker=false
-            if has '^(ds-bot/|link/|cloud-auth/|start\.ps1$|CHANGELOG\.md$|scripts/(alpha-version|check-pure-base-sync|check-release-milestone)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft)\.yml$)'; then ds_bot=true; fi
+            if has '^(ds-bot/|link/|cloud-auth/|start\.ps1$|CHANGELOG\.md$|scripts/(alpha-version|check-pure-base-sync|check-release-milestone)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
             if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
             if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
@@ -764,77 +779,3 @@ jobs:
           check "cloud-auth" "$RUN_CLOUD_AUTH" "$CLOUD_AUTH_RESULT"
           check "docker" "$RUN_DOCKER" "$DOCKER_RESULT"
           exit "$fail"
-
-  publish-docker:
-    name: Publish Docker image
-    needs: [docker, result]
-    if: ${{ !cancelled() && needs.docker.result == 'success' && needs.result.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && github.repository == 'Fei-Craft/DS-Bot' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Download the tested image
-        uses: actions/download-artifact@v4
-        with:
-          name: ds-bot-image
-          path: ${{ runner.temp }}
-      - run: docker load --input "$RUNNER_TEMP/ds-bot-image.tar"
-      - name: Publish the tested image
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GHCR_ACTOR: ${{ github.actor }}
-          GHCR_REPOSITORY: ${{ github.repository }}
-          GHCR_BRANCH: ${{ needs.docker.outputs.image_branch }}
-          GHCR_SHA: ${{ needs.docker.outputs.image_sha }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/${GHCR_REPOSITORY,,}"
-          case "$GHCR_BRANCH" in
-            main) tag=latest ;;
-            dev) tag=dev ;;
-            *) exit 0 ;;
-          esac
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
-          docker tag ds-bot:test "$image:sha-$GHCR_SHA"
-          docker push "$image:sha-$GHCR_SHA"
-          if [ "$GHCR_BRANCH" = "main" ]; then
-            branch_sha="$(gh api "repos/$GHCR_REPOSITORY/git/ref/heads/$GHCR_BRANCH" --jq .object.sha)"
-            if [ "$GHCR_SHA" != "$branch_sha" ]; then
-              echo "Skipping :$tag because $GHCR_BRANCH now points to $branch_sha instead of $GHCR_SHA"
-              exit 0
-            fi
-          else
-            # For nightly :dev publishes, dev pushes do not publish replacement images; advance
-            # :dev for the latest passing nightly ancestor while preventing older reruns from
-            # rolling :dev backwards.
-            cmp_dev="$(gh api "repos/$GHCR_REPOSITORY/compare/$GHCR_SHA...dev" --jq .status)"
-            if [ "$cmp_dev" != "identical" ] && [ "$cmp_dev" != "ahead" ]; then
-              echo "Skipping :$tag because $GHCR_SHA is not an ancestor of dev (compare status: $cmp_dev)"
-              exit 0
-            fi
-            repo_lc="${GHCR_REPOSITORY,,}"
-            reg_token="$(curl -fsSL -u "$GHCR_ACTOR:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo_lc:pull" | jq -r '.token // empty' || true)"
-            current_sha=""
-            if [ -n "$reg_token" ]; then
-              cfg_digest="$(curl -fsSL \
-                -H "Authorization: Bearer $reg_token" \
-                -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-                "https://ghcr.io/v2/$repo_lc/manifests/$tag" 2>/dev/null | jq -r '.config.digest // empty' || true)"
-              if [ -n "$cfg_digest" ]; then
-                current_sha="$(curl -fsSL \
-                  -H "Authorization: Bearer $reg_token" \
-                  "https://ghcr.io/v2/$repo_lc/blobs/$cfg_digest" 2>/dev/null | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty' || true)"
-              fi
-            fi
-            if [[ "$current_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$current_sha" != "$GHCR_SHA" ]; then
-              cmp_prev="$(gh api "repos/$GHCR_REPOSITORY/compare/$current_sha...$GHCR_SHA" --jq .status 2>/dev/null || echo unknown)"
-              if [ "$cmp_prev" != "ahead" ] && [ "$cmp_prev" != "identical" ]; then
-                echo "Skipping :$tag because current :$tag ($current_sha) is not behind $GHCR_SHA (compare status: $cmp_prev)"
-                exit 0
-              fi
-            fi
-          fi
-          docker tag ds-bot:test "$image:$tag"
-          docker push "$image:$tag"
