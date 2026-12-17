@@ -3,6 +3,7 @@
 // life alone — creation and reuse, where it sits and how big it is, what it may
 // navigate to, and when it leaves. What it shows comes from the main window through
 // the bridge in side-app-preload.cjs; nothing here reads or writes panel state.
+import { subframeNavigationAllowed } from './frame-navigation.mjs'
 import { readWindowBounds, resolveRestoredBounds, watchWindowBounds } from './window-bounds.mjs'
 
 export const SIDE_APP_BOUNDS_FILE = 'side-app-window-bounds.json'
@@ -98,8 +99,25 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     const contents = created.webContents
     // The window shows one page of the app's own origin and nothing else: no other top
     // level page, no second window from the page. A link the page opens goes to the
-    // system browser, as in the team window.
+    // system browser, as in the team window. will-navigate only sees that top frame, so a
+    // subframe navigation and a server redirect are guarded too: a subframe answers the
+    // same guard as the main window, and a main-frame redirect stays on this page.
     contents.on('will-navigate', (event, next) => { if (!pageOnly(next)) event.preventDefault() })
+    contents.on('will-frame-navigate', (details) => {
+      if (details.isMainFrame || subframeNavigationAllowed(details.url, getOrigin(), details.frame, details)) return
+      details.preventDefault()
+    })
+    contents.on('will-redirect', (details, legacyUrl) => {
+      // Electron 44 passes one details object; the positional url is the deprecated form.
+      const url = typeof details?.url === 'string' ? details.url : legacyUrl
+      if (typeof url !== 'string' || typeof details?.preventDefault !== 'function') return
+      if (details.isMainFrame === true) {
+        if (!pageOnly(url)) details.preventDefault()
+        return
+      }
+      if (subframeNavigationAllowed(url, getOrigin(), details.frame ?? null, details)) return
+      details.preventDefault()
+    })
     contents.setWindowOpenHandler((details) => {
       const url = typeof details?.url === 'string' ? details.url : ''
       if (/^https?:\/\//iu.test(url)) openExternal?.(url)

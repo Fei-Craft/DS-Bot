@@ -106,6 +106,82 @@ test('the window stays on its own page and opens no second window', (t) => {
   assert.deepEqual(win.webContents.openHandler({ url: `${ORIGIN}/${SIDE_APP_PAGE}` }), { action: 'deny' })
 })
 
+test('a subframe cannot navigate or redirect onto a privileged app path', (t) => {
+  const { manager } = setup(t)
+  const { window: win } = manager.open()
+  const contents = win.webContents
+  const ticket = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345'
+  const page = `${ORIGIN}/${SIDE_APP_PAGE}`
+  const canvas = (rest) => `${ORIGIN}/api/bot-canvas/${ticket}/${rest}`
+  const canvasDoc = (rest) => `${ORIGIN}/api/bot-canvas/doc/${ticket}/${rest}`
+  const deepView = `${ORIGIN}/api/bot/deep-view-html-frame.html`
+  const mockFrame = (self, ancestors = []) => {
+    let parent = null
+    for (let depth = ancestors.length - 1; depth >= 0; depth -= 1) {
+      parent = { url: ancestors[depth].url ?? '', origin: ancestors[depth].origin ?? '', parent }
+    }
+    return { url: self.url ?? '', origin: self.origin ?? '', parent }
+  }
+  const main = { url: page, origin: ORIGIN }
+  const srcdoc = () => mockFrame({ url: 'about:srcdoc', origin: 'null' }, [main])
+  const blank = () => mockFrame({ url: 'about:blank', origin: 'null' }, [main])
+  const wrapper = { url: canvas('entry.html'), origin: 'null' }
+  const innerDoc = () => mockFrame({ url: canvasDoc('entry.html'), origin: 'null' }, [wrapper, main])
+  const trusted = { url: page, origin: ORIGIN }
+  const emit = (name, { url, frame, initiator = null, isMainFrame = false }) => {
+    let prevented = false
+    const details = {
+      url,
+      isMainFrame,
+      frame,
+      initiator,
+      preventDefault() { prevented = true },
+    }
+    contents.emit(name, details, url, false, isMainFrame, isMainFrame ? 0 : 1, 1)
+    return prevented
+  }
+
+  // An untrusted preview stays inside itself. The app page, its settings and the
+  // sandbox cards are privileged routes of the same origin.
+  for (const url of [ORIGIN + '/', page, `${ORIGIN}/settings`, deepView, 'https://attacker.example/']) {
+    assert.equal(emit('will-frame-navigate', { url, frame: srcdoc() }), true, url)
+  }
+  assert.equal(emit('will-frame-navigate', { url: 'about:srcdoc', frame: srcdoc() }), false)
+  assert.equal(emit('will-frame-navigate', { url: page, frame: blank() }), true)
+  assert.equal(emit('will-frame-navigate', { url: canvasDoc('sibling.html'), frame: innerDoc() }), false)
+  assert.equal(emit('will-frame-navigate', { url: page, frame: innerDoc() }), true)
+  assert.equal(emit('will-frame-navigate', { url: canvas('sibling.html'), frame: innerDoc() }), true)
+  // The trusted page may mount a canvas wrapper or the Deep View card; an untrusted
+  // initiator may not, and the inner document route is never a direct child of the page.
+  assert.equal(emit('will-frame-navigate', { url: canvas('entry.html'), frame: blank(), initiator: trusted }), false)
+  assert.equal(emit('will-frame-navigate', { url: canvas('entry.html'), frame: blank(), initiator: null }), true)
+  assert.equal(emit('will-frame-navigate', { url: canvasDoc('entry.html'), frame: blank(), initiator: trusted }), true)
+  assert.equal(emit('will-frame-navigate', { url: deepView, frame: blank(), initiator: trusted }), false)
+  assert.equal(emit('will-frame-navigate', { url: deepView, frame: blank(), initiator: null }), true)
+  // The top frame is still will-navigate's job. This listener does not decide it.
+  assert.equal(emit('will-frame-navigate', { url: `${ORIGIN}/`, isMainFrame: true }), false)
+
+  // A server redirect never fires will-frame-navigate. The top frame stays on this
+  // page; a subframe answers the same guard, including the deprecated positional url.
+  assert.equal(emit('will-redirect', { url: page, isMainFrame: true }), false)
+  assert.equal(emit('will-redirect', { url: `${page}?x=1`, isMainFrame: true }), false)
+  assert.equal(emit('will-redirect', { url: `${ORIGIN}/`, isMainFrame: true }), true)
+  assert.equal(emit('will-redirect', { url: `${ORIGIN}/settings`, isMainFrame: true }), true)
+  assert.equal(emit('will-redirect', { url: 'https://attacker.example/', isMainFrame: true }), true)
+  assert.equal(emit('will-redirect', { url: canvasDoc('page2.html'), frame: innerDoc() }), false)
+  assert.equal(emit('will-redirect', { url: page, frame: innerDoc() }), true)
+  assert.equal(emit('will-redirect', { url: `${ORIGIN}/`, frame: srcdoc() }), true)
+  let prevented = false
+  contents.emit('will-redirect', {
+    isMainFrame: false,
+    frame: srcdoc(),
+    initiator: null,
+    preventDefault() { prevented = true },
+  }, `${ORIGIN}/settings`, false, false, 1, 1)
+  assert.equal(prevented, true, 'the positional url form is guarded as well')
+  assert.doesNotThrow(() => contents.emit('will-redirect', { url: `${ORIGIN}/`, isMainFrame: true }))
+})
+
 test('a link the page opens goes to the system browser, and only an http(s) one', (t) => {
   const outside = []
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-side-app-'))
