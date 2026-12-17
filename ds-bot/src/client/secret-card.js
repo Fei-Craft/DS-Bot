@@ -14,6 +14,7 @@ import { CellEmpty } from './cell-empty.js'
 import { MiddleEllipsis, useStableBusyWidth } from './ui/controls.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewFields, MaskedInput, useCardAction } from './ui/deep-view-blocks.js'
+import { isBitwardenReference, isValidBitwardenServerUrl } from './bitwarden-ref.js'
 
 export { MaskedInput }
 
@@ -25,6 +26,19 @@ const validOpRef = value => {
   const trimmed = String(value ?? '').trim()
   if (trimmed.length === 0 || trimmed.length > MAX_OP_REF_LENGTH || !OP_REF_RE.test(trimmed)) return false
   return !trimmed.slice(5).split('/').some(seg => seg === '.' || seg === '..')
+}
+const validBwRef = value => isBitwardenReference(String(value ?? '').trim())
+const validReference = (providerId, value) => providerId === 'bitwarden' ? validBwRef(value) : validOpRef(value)
+const providerLabelOf = providerId => providerId === 'bitwarden' ? t('Bitwarden') : t('1Password')
+const providerRefLabel = providerId => providerId === 'bitwarden' ? t('Bitwarden reference') : t('1Password reference')
+const providerRefPlaceholder = providerId => providerId === 'bitwarden' ? 'bw://item-id/password' : 'op://vault/item/field'
+const providerRefHint = providerId => providerId === 'bitwarden' ? t('Use bw://item-id/password.') : t('Use op://vault/item/field.')
+const isLocalSecretWindow = () => {
+  if (typeof window === 'undefined' || !window.location) return true
+  const protocol = String(window.location.protocol ?? '')
+  if (protocol !== 'http:' && protocol !== 'https:') return true
+  const hostname = String(window.location.hostname ?? '').toLowerCase()
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]'
 }
 
 export const KeyIcon = () => h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
@@ -49,7 +63,7 @@ function ScopeSwitch({ value, onChange, bot, className = 'bt-secret-scope-seg' }
 }
 
 function SourceSwitch({ value, onChange, className = 'bt-secret-scope-seg' }) {
-  const options = [['value', t('Direct value')], ['onepassword', t('1Password')]]
+  const options = [['value', t('Direct value')], ['onepassword', t('1Password')], ['bitwarden', t('Bitwarden')]]
   return h(Segmented, { label: t('Secret source'), value, className },
     options.map(([id, text]) => h('button', {
       key: id, type: 'button', 'aria-pressed': value === id, onClick: () => onChange(id),
@@ -82,9 +96,10 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   )
   const cancel = () => { void run(() => actions.secretCancel(request.id)) }
   const filling = request.kind === 'fill' || replacing
-  const usingExternal = isVault && filling && source === 'onepassword'
+  const sourceProvider = source === 'bitwarden' ? 'bitwarden' : source === 'onepassword' ? 'onepassword' : null
+  const usingExternal = isVault && filling && sourceProvider !== null
   const long = value.trim().length >= MIN_VALUE
-  const refReady = validOpRef(reference)
+  const refReady = validReference(sourceProvider, reference)
   const ready = usingExternal ? refReady : long
   const save = () => {
     if (!ready || busy) return
@@ -114,8 +129,12 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
         ]
       : usingExternal
         ? [
-            t('{bot} never sees the value. Only the op:// reference is saved; 1Password unlocks it on demand.', { bot: bot.name }),
-            reference !== '' && !refReady ? t(' Use op://vault/item/field.') : '',
+            sourceProvider === 'bitwarden'
+              ? t('{bot} never sees the value. Only the bw:// reference is saved; Bitwarden unlocks it on demand.', { bot: bot.name })
+              : t('{bot} never sees the value. Only the op:// reference is saved; 1Password unlocks it on demand.', { bot: bot.name }),
+            reference !== '' && !refReady
+              ? sourceProvider === 'bitwarden' ? t(' Use bw://item-id/password.') : t(' Use op://vault/item/field.')
+              : '',
           ]
         : [
             t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }),
@@ -129,7 +148,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const startReplace = () => {
     hold()
     if (secret?.kind === 'external') {
-      setSource('onepassword')
+      setSource(secret.providerId === 'bitwarden' ? 'bitwarden' : 'onepassword')
       if (typeof secret.reference === 'string' && secret.reference !== '') {
         setReference(prev => (prev === '' ? secret.reference : prev))
       }
@@ -182,9 +201,9 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
           ? {
               id: 'reference',
               kind: 'text',
-              label: t('1Password reference'),
-              ariaLabel: t('1Password reference'),
-              placeholder: 'op://vault/item/field',
+              label: providerRefLabel(sourceProvider),
+              ariaLabel: providerRefLabel(sourceProvider),
+              placeholder: providerRefPlaceholder(sourceProvider),
               controlClassName: 'bt-secret-ref-input',
               value: reference,
               autoFocus: replacing,
@@ -348,26 +367,27 @@ function ReferenceEditor({ secret, onSave, disabled = false }) {
   const [reference, setReference] = useState(secret.reference ?? '')
   const [saved, setSaved] = useState(false)
   const trimmed = reference.trim()
-  const ready = validOpRef(trimmed) && trimmed !== (secret.reference ?? '')
+  const providerId = secret.providerId === 'bitwarden' ? 'bitwarden' : 'onepassword'
+  const ready = validReference(providerId, trimmed) && trimmed !== (secret.reference ?? '')
   const save = () => {
     if (disabled || !ready) return
     void Promise.resolve(onSave(trimmed)).then(ok => { if (ok) setSaved(true) })
   }
   return h('div', { className: 'bt-secret-edit-block' },
-    h('div', { className: 'bt-secret-edit-label' }, t('1Password reference')),
+    h('div', { className: 'bt-secret-edit-label' }, providerRefLabel(providerId)),
     h('div', { className: 'bt-secret-inline' },
       h('input', {
         className: 'bt-input bt-secret-ref-input',
         disabled,
-        'aria-label': t('1Password reference'),
-        placeholder: 'op://vault/item/field',
+        'aria-label': providerRefLabel(providerId),
+        placeholder: providerRefPlaceholder(providerId),
         value: reference,
         spellCheck: false,
         autoComplete: 'off',
         onChange: event => { if (!disabled) { setReference(event.target.value); setSaved(false) } },
       }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || !ready, onClick: save }, t('Save'))),
-    trimmed !== '' && !validOpRef(trimmed) ? h('div', { className: 'bt-set-hint' }, t('Use op://vault/item/field.'))
+    trimmed !== '' && !validReference(providerId, trimmed) ? h('div', { className: 'bt-set-hint' }, providerRefHint(providerId))
       : secret.externalError ? h('div', { className: 'bt-secret-error', role: 'alert' }, secret.externalError)
         : saved ? h('div', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Updated.')) : null)
 }
@@ -385,7 +405,7 @@ function SecretRow({ secret, roster, actions, run, open, onToggle, readOnly = fa
         h('span', { className: 'bt-secret-title' },
           h(KeyIcon),
           h('code', { className: 'bt-secret-name' }, h(MiddleEllipsis, { text: secret.name, kind: 'id' })),
-          external ? h('span', { className: 'bt-tag' }, '1Password') : null,
+          external ? h('span', { className: 'bt-tag' }, providerLabelOf(secret.providerId)) : null,
           external && secret.externalStatus === 'error' ? h('span', { className: 'bt-tag bt-secret-tag-warn' }, t('Error')) : null,
           secret.purpose ? h('span', { className: 'bt-secret-purpose' }, secret.purpose) : null),
         h('span', { className: 'bt-set-hint' }, meta)),
@@ -418,10 +438,11 @@ function AddSecret({ actions, run, onDone }) {
   const root = useRef(null)
   useEffect(() => { root.current?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' }) }, [])
   const nameReady = /^[A-Za-z][\w-]{0,63}$/.test(name.trim())
-  const ready = nameReady && (source === 'onepassword' ? validOpRef(reference) : value.trim().length >= MIN_VALUE)
+  const externalSource = source === 'onepassword' || source === 'bitwarden'
+  const ready = nameReady && (externalSource ? validReference(source, reference) : value.trim().length >= MIN_VALUE)
   const save = () => {
     if (!ready) return
-    const payload = source === 'onepassword'
+    const payload = externalSource
       ? { name, purpose, reference: reference.trim(), scope: 'all' }
       : { name, purpose, value, scope: 'all' }
     void run(actions.secretSet(payload)).then(ok => { if (ok) { setValue(''); setReference(''); onDone() } })
@@ -430,11 +451,11 @@ function AddSecret({ actions, run, onDone }) {
     h(SourceSwitch, { value: source, onChange: setSource }),
     h('input', { className: 'bt-input', 'aria-label': t('Key name'), placeholder: t('NAME, e.g. GITHUB_TOKEN'), value: name, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: event => setName(event.target.value.toUpperCase()) }),
     h('input', { className: 'bt-input', 'aria-label': t('What it is for'), placeholder: t('What it is for'), value: purpose, autoComplete: 'off', onChange: event => setPurpose(event.target.value) }),
-    source === 'onepassword'
+    externalSource
       ? h('input', {
           className: 'bt-input bt-secret-ref-input',
-          'aria-label': t('1Password reference'),
-          placeholder: 'op://vault/item/field',
+          'aria-label': providerRefLabel(source),
+          placeholder: providerRefPlaceholder(source),
           value: reference,
           spellCheck: false,
           autoComplete: 'off',
@@ -582,12 +603,128 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run, Section, readOnly
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: refreshExternal }, t('Refresh external secrets')))) : null)
 }
 
+const BITWARDEN_STATE_TEXT = {
+  unavailable: 'Unavailable',
+  unauthenticated: 'Not signed in',
+  locked: 'Locked',
+  ready: 'Ready',
+  'server-mismatch': 'Server mismatch',
+  error: 'Error',
+}
+
+function bitwardenStateText(status) {
+  if (status === null || status === undefined) return t('Checking…')
+  const text = BITWARDEN_STATE_TEXT[status.state]
+  return text === undefined ? t('Error') : t(text)
+}
+
+function SecretBitwardenCard({ prefs, actions, run, Section, readOnly = false }) {
+  const saved = prefs?.secretProviders?.bitwarden ?? {}
+  const savedBackend = saved.backend === 'bw' || saved.backend === 'rbw' ? saved.backend : 'auto'
+  const savedUrl = typeof saved.serverUrl === 'string' ? saved.serverUrl : ''
+  const [backend, setBackend] = useState(savedBackend)
+  const [serverUrl, setServerUrl] = useState(savedUrl)
+  const [status, setStatus] = useState(null)
+  const [checking, setChecking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [masterPassword, setMasterPassword] = useState('')
+  const [notice, setNotice] = useState('')
+  useEffect(() => { setBackend(savedBackend); setServerUrl(savedUrl) }, [savedBackend, savedUrl])
+  const refreshStatus = () => {
+    if (typeof actions?.secretProviderStatus !== 'function') return Promise.resolve(null)
+    setChecking(true)
+    return Promise.resolve()
+      .then(() => actions.secretProviderStatus())
+      .then(next => { setStatus(next ?? null); return next }, () => { setStatus({ state: 'error' }); return null })
+      .finally(() => setChecking(false))
+  }
+  useEffect(() => { void refreshStatus() }, [])
+  const trimmedUrl = serverUrl.trim()
+  const urlValid = trimmedUrl === '' || isValidBitwardenServerUrl(trimmedUrl)
+  const dirty = backend !== savedBackend || trimmedUrl !== savedUrl
+  const saveConfig = () => {
+    if (readOnly || !dirty || !urlValid || typeof actions.setPrefs !== 'function') return
+    const next = { backend }
+    if (trimmedUrl !== '') next.serverUrl = trimmedUrl
+    void run(actions.setPrefs({ secretProviders: { bitwarden: next } })).then(ok => { if (ok) void refreshStatus() })
+  }
+  const showUnlock = status?.canUnlock === true && isLocalSecretWindow() && !readOnly
+  const unlock = () => {
+    if (readOnly || busy || masterPassword === '' || typeof actions.secretProviderUnlock !== 'function') return
+    const master = masterPassword
+    setMasterPassword('')
+    setBusy(true)
+    void Promise.resolve()
+      .then(() => run(actions.secretProviderUnlock(master)))
+      .then(ok => { if (ok) return refreshStatus() })
+      .finally(() => setBusy(false))
+  }
+  const lock = () => {
+    if (readOnly || busy || typeof actions.secretProviderLock !== 'function') return
+    setBusy(true)
+    void Promise.resolve()
+      .then(() => run(actions.secretProviderLock()))
+      .then(ok => { if (ok) void refreshStatus() })
+      .finally(() => setBusy(false))
+  }
+  const refreshCache = () => {
+    if (readOnly || typeof actions.secretRefreshExternal !== 'function') return
+    void run(actions.secretRefreshExternal('bitwarden')).then(ok => { if (ok) setNotice(t('External cache cleared.')) })
+  }
+  return h(Section, { title: t('Bitwarden'), tour: 'secret-bitwarden', settingId: 'secret-bitwarden' },
+    h('div', { className: 'bt-set-row' },
+      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-set-hint' }, t('Use Bitwarden or Vaultwarden as an external secret source.')))),
+    h('div', { className: 'bt-set-row' },
+      h('span', { className: 'bt-set-copy' },
+        h('span', { className: 'bt-bs-label' }, t('Backend')),
+        h('span', { className: 'bt-set-hint' }, t('Auto prefers the Bitwarden CLI (bw), then rbw.'))),
+      h('span', { className: 'bt-set-control' },
+        h(Segmented, { label: t('Backend'), value: backend, className: 'bt-secret-seg-compact' },
+          [['auto', t('Auto')], ['bw', 'bw'], ['rbw', 'rbw']].map(([id, text]) => h('button', {
+            key: id, type: 'button', 'aria-pressed': backend === id, disabled: readOnly,
+            onClick: () => { if (!readOnly) setBackend(id) },
+          }, text))))),
+    h('div', { className: 'bt-set-row' },
+      h('span', { className: 'bt-set-copy' },
+        h('span', { className: 'bt-bs-label' }, t('Server URL')),
+        h('span', { className: 'bt-set-hint' }, urlValid ? t('Leave empty for the official Bitwarden server.') : t('The server URL must be an https:// address.'))),
+      h('span', { className: 'bt-set-control bt-secret-account-ctrl' },
+        h('input', {
+          className: 'bt-input bt-secret-account-input',
+          disabled: readOnly,
+          'aria-label': t('Server URL'),
+          placeholder: 'https://vault.example.com',
+          value: serverUrl,
+          spellCheck: false,
+          autoComplete: 'off',
+          onChange: event => { if (!readOnly) setServerUrl(event.target.value) },
+        }),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || !dirty || !urlValid, onClick: saveConfig }, t('Save')))),
+    h('div', { className: 'bt-set-row' },
+      h('span', { className: 'bt-set-copy' },
+        h('span', { className: 'bt-bs-label' }, t('Bitwarden status')),
+        h('span', { className: 'bt-set-hint bt-secret-bitwarden-state', role: 'status', 'data-state': status?.state ?? 'loading' }, bitwardenStateText(status))),
+      h('span', { className: 'bt-set-control bt-secret-account-ctrl' },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || checking, onClick: () => { void refreshStatus() } }, t('Check status')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busy, onClick: lock }, t('Lock')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: refreshCache }, t('Refresh cache')))),
+    notice ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), notice)) : null,
+    showUnlock ? h('div', { className: 'bt-set-row' },
+      h('span', { className: 'bt-set-copy' },
+        h('span', { className: 'bt-bs-label' }, t('Master password')),
+        h('span', { className: 'bt-set-hint' }, t('Enter the Bitwarden master password to unlock this session. It is never saved.'))),
+      h('span', { className: 'bt-set-control bt-secret-account-ctrl' },
+        h(MaskedInput, { value: masterPassword, onChange: value => setMasterPassword(value), label: t('Master password'), disabled: readOnly || busy }),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly || busy || masterPassword === '', onClick: unlock }, t('Unlock')))) : null)
+}
+
 export function SecretsPage({ roster, actions, run, Section }) {
   const readOnly = Boolean(roster?.readOnly)
   const [open, setOpen] = useState(null)
   const [adding, setAdding] = useState(false)
   const secrets = roster.secrets ?? []
   const hasExternal = secrets.some(secret => secret.kind === 'external')
+  const hasBitwarden = typeof actions?.secretProviderStatus === 'function' || roster.prefs?.secretProviders?.bitwarden !== undefined
   const addBtn = adding ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'secret-add', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('Add a key'))
   return [
     h(SecretStoreCard, { key: 'store', store: roster.secretStore, actions, run, Section, readOnly }),
@@ -596,6 +733,7 @@ export function SecretsPage({ roster, actions, run, Section }) {
       secrets.map(secret => h(SecretRow, { key: secret.name, secret, roster, actions, run, readOnly, open: open === secret.name, onToggle: () => setOpen(open === secret.name ? null : secret.name) })),
       adding && !readOnly ? h(AddSecret, { actions, run, onDone: () => setAdding(false) }) : null),
     h(SecretOptionsCard, { key: 'options', prefs: roster.prefs, hasExternal, actions, run, Section, readOnly }),
+    hasBitwarden ? h(SecretBitwardenCard, { key: 'bitwarden', prefs: roster.prefs, actions, run, Section, readOnly }) : null,
   ]
 }
 

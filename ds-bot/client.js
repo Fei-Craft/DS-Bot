@@ -244,6 +244,25 @@ var init_zh = __esm({
       "External secrets": "外部密钥",
       "External cache cleared.": "外部密钥缓存已清空。",
       "Refresh external secrets": "刷新外部密钥",
+      "Bitwarden": "Bitwarden",
+      "Bitwarden reference": "Bitwarden 引用",
+      "Bitwarden status": "Bitwarden 状态",
+      "Use Bitwarden or Vaultwarden as an external secret source.": "把 Bitwarden 或 Vaultwarden 密码库作为外部密钥源。",
+      "Backend": "后端",
+      "Auto": "自动",
+      "Auto prefers the Bitwarden CLI (bw), then rbw.": "自动优先使用 Bitwarden CLI（bw），不可用时再用 rbw。",
+      "Leave empty for the official Bitwarden server.": "留空则使用 Bitwarden 官方服务器。",
+      "The server URL must be an https:// address.": "服务器地址必须是 https:// 地址。",
+      "Check status": "检查状态",
+      "Lock": "锁定",
+      "Refresh cache": "刷新缓存",
+      "Master password": "主密码",
+      "Enter the Bitwarden master password to unlock this session. It is never saved.": "输入 Bitwarden 主密码以解锁本次会话。主密码不会被保存。",
+      "Use bw://item-id/password.": "请使用 bw://item-id/password 格式。",
+      " Use bw://item-id/password.": " 请使用 bw://item-id/password 格式。",
+      "{bot} never sees the value. Only the bw:// reference is saved; Bitwarden unlocks it on demand.": "{bot} 看不到明文。仅保存 bw:// 引用，使用时再由 Bitwarden 按需解锁。",
+      "Locked": "已锁定",
+      "Server mismatch": "服务器不一致",
       "Approvals": "审批",
       "Approval model": "审批模型",
       "Automatic memory review": "自动审查记忆",
@@ -4419,6 +4438,25 @@ var init_ja = __esm({
       "External secrets": "外部シークレット",
       "External cache cleared.": "外部キャッシュをクリアしました。",
       "Refresh external secrets": "外部シークレットを更新",
+      "Bitwarden": "Bitwarden",
+      "Bitwarden reference": "Bitwarden 参照",
+      "Bitwarden status": "Bitwarden の状態",
+      "Use Bitwarden or Vaultwarden as an external secret source.": "Bitwarden または Vaultwarden を外部シークレットの参照元として使います。",
+      "Backend": "バックエンド",
+      "Auto": "自動",
+      "Auto prefers the Bitwarden CLI (bw), then rbw.": "自動は Bitwarden CLI（bw）を優先し、次に rbw を使います。",
+      "Leave empty for the official Bitwarden server.": "空欄で公式の Bitwarden サーバーを使用します。",
+      "The server URL must be an https:// address.": "サーバー URL は https:// のアドレスである必要があります。",
+      "Check status": "状態を確認",
+      "Lock": "ロック",
+      "Refresh cache": "キャッシュを更新",
+      "Master password": "マスターパスワード",
+      "Enter the Bitwarden master password to unlock this session. It is never saved.": "このセッションをロック解除するには Bitwarden のマスターパスワードを入力してください。保存されません。",
+      "Use bw://item-id/password.": "bw://item-id/password 形式で入力してください。",
+      " Use bw://item-id/password.": " bw://item-id/password 形式で入力してください。",
+      "{bot} never sees the value. Only the bw:// reference is saved; Bitwarden unlocks it on demand.": "{bot} には値が渡されません。bw:// 参照のみが保存され、必要時に Bitwarden で取得されます。",
+      "Locked": "ロック中",
+      "Server mismatch": "サーバー不一致",
       "Approvals": "承認",
       "Approval model": "承認モデル",
       "Automatic memory review": "メモリの自動レビュー",
@@ -8998,6 +9036,25 @@ var init_ko = __esm({
       "External secrets": "외부 시크릿",
       "External cache cleared.": "외부 캐시가 지워졌습니다.",
       "Refresh external secrets": "외부 시크릿 새로고침",
+      "Bitwarden": "Bitwarden",
+      "Bitwarden reference": "Bitwarden 참조",
+      "Bitwarden status": "Bitwarden 상태",
+      "Use Bitwarden or Vaultwarden as an external secret source.": "Bitwarden 또는 Vaultwarden을 외부 시크릿 소스로 사용합니다.",
+      "Backend": "백엔드",
+      "Auto": "자동",
+      "Auto prefers the Bitwarden CLI (bw), then rbw.": "자동은 Bitwarden CLI(bw)를 우선 사용하고, 없으면 rbw를 사용합니다.",
+      "Leave empty for the official Bitwarden server.": "비워 두면 공식 Bitwarden 서버를 사용합니다.",
+      "The server URL must be an https:// address.": "서버 URL은 https:// 주소여야 합니다.",
+      "Check status": "상태 확인",
+      "Lock": "잠금",
+      "Refresh cache": "캐시 새로고침",
+      "Master password": "마스터 비밀번호",
+      "Enter the Bitwarden master password to unlock this session. It is never saved.": "이 세션을 잠금 해제하려면 Bitwarden 마스터 비밀번호를 입력하세요. 저장되지 않습니다.",
+      "Use bw://item-id/password.": "bw://item-id/password 형식을 사용하세요.",
+      " Use bw://item-id/password.": " bw://item-id/password 형식을 사용하세요.",
+      "{bot} never sees the value. Only the bw:// reference is saved; Bitwarden unlocks it on demand.": "{bot}은 값을 보지 못합니다. bw:// 참조만 저장되며 필요할 때 Bitwarden에서 가져옵니다.",
+      "Locked": "잠김",
+      "Server mismatch": "서버 불일치",
       "Approvals": "승인",
       "Approval model": "승인 모델",
       "Automatic memory review": "자동 메모리 검토",
@@ -13622,6 +13679,25 @@ var init_es = __esm({
       "External secrets": "Secretos externos",
       "External cache cleared.": "Caché externa borrada.",
       "Refresh external secrets": "Actualizar secretos externos",
+      "Bitwarden": "Bitwarden",
+      "Bitwarden reference": "Referencia de Bitwarden",
+      "Bitwarden status": "Estado de Bitwarden",
+      "Use Bitwarden or Vaultwarden as an external secret source.": "Usa Bitwarden o Vaultwarden como fuente externa de secretos.",
+      "Backend": "Backend",
+      "Auto": "Automático",
+      "Auto prefers the Bitwarden CLI (bw), then rbw.": "Automático prefiere la CLI de Bitwarden (bw) y luego rbw.",
+      "Leave empty for the official Bitwarden server.": "Déjalo vacío para el servidor oficial de Bitwarden.",
+      "The server URL must be an https:// address.": "La URL del servidor debe ser una dirección https://.",
+      "Check status": "Comprobar estado",
+      "Lock": "Bloquear",
+      "Refresh cache": "Actualizar caché",
+      "Master password": "Contraseña maestra",
+      "Enter the Bitwarden master password to unlock this session. It is never saved.": "Introduce la contraseña maestra de Bitwarden para desbloquear esta sesión. Nunca se guarda.",
+      "Use bw://item-id/password.": "Usa el formato bw://item-id/password.",
+      " Use bw://item-id/password.": " Usa el formato bw://item-id/password.",
+      "{bot} never sees the value. Only the bw:// reference is saved; Bitwarden unlocks it on demand.": "{bot} nunca ve el valor. Solo se guarda la referencia bw://; Bitwarden la desbloquea bajo demanda.",
+      "Locked": "Bloqueado",
+      "Server mismatch": "Servidor no coincide",
       "Approvals": "Aprobaciones",
       "Approval model": "Modelo de aprobación",
       "Automatic memory review": "Revisión automática de la memoria",
@@ -18246,6 +18322,25 @@ var init_fr = __esm({
       "External secrets": "Secrets externes",
       "External cache cleared.": "Cache externe vidé.",
       "Refresh external secrets": "Actualiser les secrets externes",
+      "Bitwarden": "Bitwarden",
+      "Bitwarden reference": "Référence Bitwarden",
+      "Bitwarden status": "État de Bitwarden",
+      "Use Bitwarden or Vaultwarden as an external secret source.": "Utilisez Bitwarden ou Vaultwarden comme source de secrets externe.",
+      "Backend": "Backend",
+      "Auto": "Automatique",
+      "Auto prefers the Bitwarden CLI (bw), then rbw.": "Automatique préfère la CLI Bitwarden (bw), puis rbw.",
+      "Leave empty for the official Bitwarden server.": "Laissez vide pour le serveur officiel Bitwarden.",
+      "The server URL must be an https:// address.": "L’URL du serveur doit être une adresse https://.",
+      "Check status": "Vérifier l’état",
+      "Lock": "Verrouiller",
+      "Refresh cache": "Actualiser le cache",
+      "Master password": "Mot de passe maître",
+      "Enter the Bitwarden master password to unlock this session. It is never saved.": "Saisissez le mot de passe maître Bitwarden pour déverrouiller cette session. Il n’est jamais enregistré.",
+      "Use bw://item-id/password.": "Utilisez le format bw://item-id/password.",
+      " Use bw://item-id/password.": " Utilisez le format bw://item-id/password.",
+      "{bot} never sees the value. Only the bw:// reference is saved; Bitwarden unlocks it on demand.": "{bot} ne voit jamais la valeur. Seule la référence bw:// est enregistrée ; Bitwarden la déverrouille à la demande.",
+      "Locked": "Verrouillé",
+      "Server mismatch": "Serveur incompatible",
       "Approvals": "Approbations",
       "Approval model": "Modèle d’approbation",
       "Automatic memory review": "Révision automatique de la mémoire",
@@ -22825,6 +22920,25 @@ var init_de = __esm({
       "External secrets": "Externe Geheimnisse",
       "External cache cleared.": "Externer Cache geleert.",
       "Refresh external secrets": "Externe Geheimnisse aktualisieren",
+      "Bitwarden": "Bitwarden",
+      "Bitwarden reference": "Bitwarden-Referenz",
+      "Bitwarden status": "Bitwarden-Status",
+      "Use Bitwarden or Vaultwarden as an external secret source.": "Verwende Bitwarden oder Vaultwarden als externe Geheimnisquelle.",
+      "Backend": "Backend",
+      "Auto": "Automatisch",
+      "Auto prefers the Bitwarden CLI (bw), then rbw.": "Automatisch bevorzugt die Bitwarden-CLI (bw) und dann rbw.",
+      "Leave empty for the official Bitwarden server.": "Leer lassen für den offiziellen Bitwarden-Server.",
+      "The server URL must be an https:// address.": "Die Server-URL muss eine https://-Adresse sein.",
+      "Check status": "Status prüfen",
+      "Lock": "Sperren",
+      "Refresh cache": "Cache aktualisieren",
+      "Master password": "Masterpasswort",
+      "Enter the Bitwarden master password to unlock this session. It is never saved.": "Gib das Bitwarden-Masterpasswort ein, um diese Sitzung zu entsperren. Es wird nie gespeichert.",
+      "Use bw://item-id/password.": "Verwende das Format bw://item-id/password.",
+      " Use bw://item-id/password.": " Verwende das Format bw://item-id/password.",
+      "{bot} never sees the value. Only the bw:// reference is saved; Bitwarden unlocks it on demand.": "{bot} sieht den Wert nie. Nur die bw://-Referenz wird gespeichert; Bitwarden entsperrt sie bei Bedarf.",
+      "Locked": "Gesperrt",
+      "Server mismatch": "Server stimmt nicht überein",
       "Approvals": "Genehmigungen",
       "Approval model": "Genehmigungsmodell",
       "Automatic memory review": "Automatische Speicherprüfung",
@@ -39911,6 +40025,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     secretEncrypt: (passphrase) => after(call2("secret-encrypt", { passphrase })),
     secretDecrypt: (passphrase) => after(call2("secret-decrypt", { passphrase })),
     secretRefreshExternal: (providerId, resolve2 = false) => after(call2("secret-refresh-external", { ...providerId ? { providerId } : {}, ...resolve2 ? { resolve: true } : {} })),
+    secretProviderStatus: () => call2("secret-provider-status", { providerId: "bitwarden" }),
+    secretProviderUnlock: (masterPassword) => after(call2("secret-provider-unlock", { providerId: "bitwarden", masterPassword })),
+    secretProviderLock: () => after(call2("secret-provider-lock", { providerId: "bitwarden" })),
     connectorConnect: (id, payload = {}) => call2("connector-connect", { id, ...payload }).then((value) => after(Promise.resolve(value)), async (error) => {
       await after(Promise.resolve()).catch(() => {
       });
@@ -66951,6 +67068,83 @@ body[data-bt-layout=flat] .bt-q-inline .bt-q{max-width:calc(var(--bt-flat-w,1) *
 .dv-q-textarea{field-sizing:content;min-height:66px;max-height:240px;overflow-y:auto;line-height:22px}
 `;
 
+// src/client/bitwarden-ref.js
+var MAX_BITWARDEN_REFERENCE_LENGTH = 512;
+var PASSWORD_FIELD = "password";
+var BUILTIN_FIELDS = /* @__PURE__ */ new Set([PASSWORD_FIELD, "username", "notes", "uri", "totp"]);
+var SHELL_META = "!&()*;<>?[]^`{|}~$'\"#";
+function hasControlChars(value) {
+  for (const ch of value) {
+    const code = ch.codePointAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+function hasShellMeta(value) {
+  for (const ch of value) {
+    if (SHELL_META.includes(ch)) return true;
+  }
+  return false;
+}
+function decodeSegment(raw) {
+  if (typeof raw !== "string" || raw === "") return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  if (decoded === "" || decoded === "." || decoded === ".." || decoded.includes("..")) return null;
+  if (decoded.includes("/") || decoded.includes("\\")) return null;
+  if (hasControlChars(decoded)) return null;
+  if (decoded.startsWith("-")) return null;
+  if (hasShellMeta(decoded)) return null;
+  if (decoded.includes("%")) return null;
+  try {
+    if (encodeURIComponent(decoded) !== raw) return null;
+  } catch {
+    return null;
+  }
+  return decoded;
+}
+function parseBitwardenReference(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_BITWARDEN_REFERENCE_LENGTH) return null;
+  if (!value.startsWith("bw://")) return null;
+  const parts = value.slice(5).split("/");
+  if (parts.length === 2) {
+    const item = decodeSegment(parts[0]);
+    const field = decodeSegment(parts[1]);
+    if (item === null || field === null || !BUILTIN_FIELDS.has(field)) return null;
+    return { item, field, custom: false };
+  }
+  if (parts.length === 3 && parts[1] === "field") {
+    const item = decodeSegment(parts[0]);
+    const field = decodeSegment(parts[2]);
+    if (item === null || field === null) return null;
+    return { item, field, custom: true };
+  }
+  return null;
+}
+function isBitwardenReference(value) {
+  return parseBitwardenReference(value) !== null;
+}
+function isValidBitwardenServerUrl(value) {
+  if (typeof value !== "string") return false;
+  const trimmed2 = value.trim();
+  if (trimmed2 === "" || trimmed2.length > 2048 || hasControlChars(trimmed2) || /\s/.test(trimmed2)) return false;
+  let url;
+  try {
+    url = new URL(trimmed2);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  if (url.username !== "" || url["password"] !== "") return false;
+  if (url.search !== "" || url.hash !== "") return false;
+  if (url.hostname === "") return false;
+  return true;
+}
+
 // src/client/secret-card.js
 var import_react41 = require("react");
 init_text();
@@ -66963,6 +67157,19 @@ var validOpRef = (value) => {
   const trimmed2 = String(value ?? "").trim();
   if (trimmed2.length === 0 || trimmed2.length > MAX_OP_REF_LENGTH || !OP_REF_RE.test(trimmed2)) return false;
   return !trimmed2.slice(5).split("/").some((seg) => seg === "." || seg === "..");
+};
+var validBwRef = (value) => isBitwardenReference(String(value ?? "").trim());
+var validReference = (providerId, value) => providerId === "bitwarden" ? validBwRef(value) : validOpRef(value);
+var providerLabelOf = (providerId) => providerId === "bitwarden" ? t("Bitwarden") : t("1Password");
+var providerRefLabel = (providerId) => providerId === "bitwarden" ? t("Bitwarden reference") : t("1Password reference");
+var providerRefPlaceholder = (providerId) => providerId === "bitwarden" ? "bw://item-id/password" : "op://vault/item/field";
+var providerRefHint = (providerId) => providerId === "bitwarden" ? t("Use bw://item-id/password.") : t("Use op://vault/item/field.");
+var isLocalSecretWindow = () => {
+  if (typeof window === "undefined" || !window.location) return true;
+  const protocol = String(window.location.protocol ?? "");
+  if (protocol !== "http:" && protocol !== "https:") return true;
+  const hostname = String(window.location.hostname ?? "").toLowerCase();
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
 };
 var KeyIcon = () => (0, import_react41.createElement)(
   "svg",
@@ -66992,7 +67199,7 @@ function ScopeSwitch({ value, onChange, bot, className = "bt-secret-scope-seg" }
   );
 }
 function SourceSwitch({ value, onChange, className = "bt-secret-scope-seg" }) {
-  const options = [["value", t("Direct value")], ["onepassword", t("1Password")]];
+  const options = [["value", t("Direct value")], ["onepassword", t("1Password")], ["bitwarden", t("Bitwarden")]];
   return (0, import_react41.createElement)(
     Segmented,
     { label: t("Secret source"), value, className },
@@ -67035,9 +67242,10 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     void run2(() => actions.secretCancel(request2.id));
   };
   const filling = request2.kind === "fill" || replacing;
-  const usingExternal = isVault && filling && source === "onepassword";
+  const sourceProvider = source === "bitwarden" ? "bitwarden" : source === "onepassword" ? "onepassword" : null;
+  const usingExternal = isVault && filling && sourceProvider !== null;
   const long = value.trim().length >= MIN_VALUE;
-  const refReady = validOpRef(reference);
+  const refReady = validReference(sourceProvider, reference);
   const ready = usingExternal ? refReady : long;
   const save = () => {
     if (!ready || busy) return;
@@ -67062,8 +67270,8 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     t("{bot} never sees the value here. It receives only the temporary file path.", { bot: bot.name }),
     filling && value !== "" && !long ? t(" At least {count} characters.", { count: MIN_VALUE }) : ""
   ] : usingExternal ? [
-    t("{bot} never sees the value. Only the op:// reference is saved; 1Password unlocks it on demand.", { bot: bot.name }),
-    reference !== "" && !refReady ? t(" Use op://vault/item/field.") : ""
+    sourceProvider === "bitwarden" ? t("{bot} never sees the value. Only the bw:// reference is saved; Bitwarden unlocks it on demand.", { bot: bot.name }) : t("{bot} never sees the value. Only the op:// reference is saved; 1Password unlocks it on demand.", { bot: bot.name }),
+    reference !== "" && !refReady ? sourceProvider === "bitwarden" ? t(" Use bw://item-id/password.") : t(" Use op://vault/item/field.") : ""
   ] : [
     t("{bot} never sees the value. It reaches {bot}'s shell as ", { bot: bot.name }),
     (0, import_react41.createElement)("code", null, envVar),
@@ -67074,7 +67282,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const startReplace = () => {
     hold();
     if (secret?.kind === "external") {
-      setSource("onepassword");
+      setSource(secret.providerId === "bitwarden" ? "bitwarden" : "onepassword");
       if (typeof secret.reference === "string" && secret.reference !== "") {
         setReference((prev) => prev === "" ? secret.reference : prev);
       }
@@ -67132,9 +67340,9 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     usingExternal ? {
       id: "reference",
       kind: "text",
-      label: t("1Password reference"),
-      ariaLabel: t("1Password reference"),
-      placeholder: "op://vault/item/field",
+      label: providerRefLabel(sourceProvider),
+      ariaLabel: providerRefLabel(sourceProvider),
+      placeholder: providerRefPlaceholder(sourceProvider),
       controlClassName: "bt-secret-ref-input",
       value: reference,
       autoFocus: replacing,
@@ -67333,7 +67541,8 @@ function ReferenceEditor({ secret, onSave, disabled = false }) {
   const [reference, setReference] = (0, import_react41.useState)(secret.reference ?? "");
   const [saved, setSaved] = (0, import_react41.useState)(false);
   const trimmed2 = reference.trim();
-  const ready = validOpRef(trimmed2) && trimmed2 !== (secret.reference ?? "");
+  const providerId = secret.providerId === "bitwarden" ? "bitwarden" : "onepassword";
+  const ready = validReference(providerId, trimmed2) && trimmed2 !== (secret.reference ?? "");
   const save = () => {
     if (disabled || !ready) return;
     void Promise.resolve(onSave(trimmed2)).then((ok) => {
@@ -67343,15 +67552,15 @@ function ReferenceEditor({ secret, onSave, disabled = false }) {
   return (0, import_react41.createElement)(
     "div",
     { className: "bt-secret-edit-block" },
-    (0, import_react41.createElement)("div", { className: "bt-secret-edit-label" }, t("1Password reference")),
+    (0, import_react41.createElement)("div", { className: "bt-secret-edit-label" }, providerRefLabel(providerId)),
     (0, import_react41.createElement)(
       "div",
       { className: "bt-secret-inline" },
       (0, import_react41.createElement)("input", {
         className: "bt-input bt-secret-ref-input",
         disabled,
-        "aria-label": t("1Password reference"),
-        placeholder: "op://vault/item/field",
+        "aria-label": providerRefLabel(providerId),
+        placeholder: providerRefPlaceholder(providerId),
         value: reference,
         spellCheck: false,
         autoComplete: "off",
@@ -67364,7 +67573,7 @@ function ReferenceEditor({ secret, onSave, disabled = false }) {
       }),
       (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: disabled || !ready, onClick: save }, t("Save"))
     ),
-    trimmed2 !== "" && !validOpRef(trimmed2) ? (0, import_react41.createElement)("div", { className: "bt-set-hint" }, t("Use op://vault/item/field.")) : secret.externalError ? (0, import_react41.createElement)("div", { className: "bt-secret-error", role: "alert" }, secret.externalError) : saved ? (0, import_react41.createElement)("div", { className: "bt-set-hint bt-secret-ok", role: "status" }, (0, import_react41.createElement)(CheckIcon), t("Updated.")) : null
+    trimmed2 !== "" && !validReference(providerId, trimmed2) ? (0, import_react41.createElement)("div", { className: "bt-set-hint" }, providerRefHint(providerId)) : secret.externalError ? (0, import_react41.createElement)("div", { className: "bt-secret-error", role: "alert" }, secret.externalError) : saved ? (0, import_react41.createElement)("div", { className: "bt-set-hint bt-secret-ok", role: "status" }, (0, import_react41.createElement)(CheckIcon), t("Updated.")) : null
   );
 }
 function SecretRow({ secret, roster, actions, run: run2, open, onToggle, readOnly = false }) {
@@ -67390,7 +67599,7 @@ function SecretRow({ secret, roster, actions, run: run2, open, onToggle, readOnl
           { className: "bt-secret-title" },
           (0, import_react41.createElement)(KeyIcon),
           (0, import_react41.createElement)("code", { className: "bt-secret-name" }, (0, import_react41.createElement)(MiddleEllipsis, { text: secret.name, kind: "id" })),
-          external ? (0, import_react41.createElement)("span", { className: "bt-tag" }, "1Password") : null,
+          external ? (0, import_react41.createElement)("span", { className: "bt-tag" }, providerLabelOf(secret.providerId)) : null,
           external && secret.externalStatus === "error" ? (0, import_react41.createElement)("span", { className: "bt-tag bt-secret-tag-warn" }, t("Error")) : null,
           secret.purpose ? (0, import_react41.createElement)("span", { className: "bt-secret-purpose" }, secret.purpose) : null
         ),
@@ -67435,10 +67644,11 @@ function AddSecret({ actions, run: run2, onDone }) {
     root.current?.scrollIntoView?.({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
   }, []);
   const nameReady = /^[A-Za-z][\w-]{0,63}$/.test(name.trim());
-  const ready = nameReady && (source === "onepassword" ? validOpRef(reference) : value.trim().length >= MIN_VALUE);
+  const externalSource = source === "onepassword" || source === "bitwarden";
+  const ready = nameReady && (externalSource ? validReference(source, reference) : value.trim().length >= MIN_VALUE);
   const save = () => {
     if (!ready) return;
-    const payload = source === "onepassword" ? { name, purpose, reference: reference.trim(), scope: "all" } : { name, purpose, value, scope: "all" };
+    const payload = externalSource ? { name, purpose, reference: reference.trim(), scope: "all" } : { name, purpose, value, scope: "all" };
     void run2(actions.secretSet(payload)).then((ok) => {
       if (ok) {
         setValue("");
@@ -67453,10 +67663,10 @@ function AddSecret({ actions, run: run2, onDone }) {
     (0, import_react41.createElement)(SourceSwitch, { value: source, onChange: setSource }),
     (0, import_react41.createElement)("input", { className: "bt-input", "aria-label": t("Key name"), placeholder: t("NAME, e.g. GITHUB_TOKEN"), value: name, spellCheck: false, autoComplete: "off", autoFocus: true, onChange: (event) => setName(event.target.value.toUpperCase()) }),
     (0, import_react41.createElement)("input", { className: "bt-input", "aria-label": t("What it is for"), placeholder: t("What it is for"), value: purpose, autoComplete: "off", onChange: (event) => setPurpose(event.target.value) }),
-    source === "onepassword" ? (0, import_react41.createElement)("input", {
+    externalSource ? (0, import_react41.createElement)("input", {
       className: "bt-input bt-secret-ref-input",
-      "aria-label": t("1Password reference"),
-      placeholder: "op://vault/item/field",
+      "aria-label": providerRefLabel(source),
+      placeholder: providerRefPlaceholder(source),
       value: reference,
       spellCheck: false,
       autoComplete: "off",
@@ -67680,12 +67890,189 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run: run2, Section: Se
     ) : null
   );
 }
+var BITWARDEN_STATE_TEXT = {
+  unavailable: "Unavailable",
+  unauthenticated: "Not signed in",
+  locked: "Locked",
+  ready: "Ready",
+  "server-mismatch": "Server mismatch",
+  error: "Error"
+};
+function bitwardenStateText(status) {
+  if (status === null || status === void 0) return t("Checking…");
+  const text = BITWARDEN_STATE_TEXT[status.state];
+  return text === void 0 ? t("Error") : t(text);
+}
+function SecretBitwardenCard({ prefs, actions, run: run2, Section: Section2, readOnly = false }) {
+  const saved = prefs?.secretProviders?.bitwarden ?? {};
+  const savedBackend = saved.backend === "bw" || saved.backend === "rbw" ? saved.backend : "auto";
+  const savedUrl = typeof saved.serverUrl === "string" ? saved.serverUrl : "";
+  const [backend, setBackend] = (0, import_react41.useState)(savedBackend);
+  const [serverUrl, setServerUrl] = (0, import_react41.useState)(savedUrl);
+  const [status, setStatus] = (0, import_react41.useState)(null);
+  const [checking, setChecking] = (0, import_react41.useState)(false);
+  const [busy, setBusy] = (0, import_react41.useState)(false);
+  const [masterPassword, setMasterPassword] = (0, import_react41.useState)("");
+  const [notice, setNotice] = (0, import_react41.useState)("");
+  (0, import_react41.useEffect)(() => {
+    setBackend(savedBackend);
+    setServerUrl(savedUrl);
+  }, [savedBackend, savedUrl]);
+  const refreshStatus = () => {
+    if (typeof actions?.secretProviderStatus !== "function") return Promise.resolve(null);
+    setChecking(true);
+    return Promise.resolve().then(() => actions.secretProviderStatus()).then((next) => {
+      setStatus(next ?? null);
+      return next;
+    }, () => {
+      setStatus({ state: "error" });
+      return null;
+    }).finally(() => setChecking(false));
+  };
+  (0, import_react41.useEffect)(() => {
+    void refreshStatus();
+  }, []);
+  const trimmedUrl = serverUrl.trim();
+  const urlValid = trimmedUrl === "" || isValidBitwardenServerUrl(trimmedUrl);
+  const dirty = backend !== savedBackend || trimmedUrl !== savedUrl;
+  const saveConfig = () => {
+    if (readOnly || !dirty || !urlValid || typeof actions.setPrefs !== "function") return;
+    const next = { backend };
+    if (trimmedUrl !== "") next.serverUrl = trimmedUrl;
+    void run2(actions.setPrefs({ secretProviders: { bitwarden: next } })).then((ok) => {
+      if (ok) void refreshStatus();
+    });
+  };
+  const showUnlock = status?.canUnlock === true && isLocalSecretWindow() && !readOnly;
+  const unlock = () => {
+    if (readOnly || busy || masterPassword === "" || typeof actions.secretProviderUnlock !== "function") return;
+    const master = masterPassword;
+    setMasterPassword("");
+    setBusy(true);
+    void Promise.resolve().then(() => run2(actions.secretProviderUnlock(master))).then((ok) => {
+      if (ok) return refreshStatus();
+    }).finally(() => setBusy(false));
+  };
+  const lock = () => {
+    if (readOnly || busy || typeof actions.secretProviderLock !== "function") return;
+    setBusy(true);
+    void Promise.resolve().then(() => run2(actions.secretProviderLock())).then((ok) => {
+      if (ok) void refreshStatus();
+    }).finally(() => setBusy(false));
+  };
+  const refreshCache = () => {
+    if (readOnly || typeof actions.secretRefreshExternal !== "function") return;
+    void run2(actions.secretRefreshExternal("bitwarden")).then((ok) => {
+      if (ok) setNotice(t("External cache cleared."));
+    });
+  };
+  return (0, import_react41.createElement)(
+    Section2,
+    { title: t("Bitwarden"), tour: "secret-bitwarden", settingId: "secret-bitwarden" },
+    (0, import_react41.createElement)(
+      "div",
+      { className: "bt-set-row" },
+      (0, import_react41.createElement)("span", { className: "bt-set-copy" }, (0, import_react41.createElement)("span", { className: "bt-set-hint" }, t("Use Bitwarden or Vaultwarden as an external secret source.")))
+    ),
+    (0, import_react41.createElement)(
+      "div",
+      { className: "bt-set-row" },
+      (0, import_react41.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react41.createElement)("span", { className: "bt-bs-label" }, t("Backend")),
+        (0, import_react41.createElement)("span", { className: "bt-set-hint" }, t("Auto prefers the Bitwarden CLI (bw), then rbw."))
+      ),
+      (0, import_react41.createElement)(
+        "span",
+        { className: "bt-set-control" },
+        (0, import_react41.createElement)(
+          Segmented,
+          { label: t("Backend"), value: backend, className: "bt-secret-seg-compact" },
+          [["auto", t("Auto")], ["bw", "bw"], ["rbw", "rbw"]].map(([id, text]) => (0, import_react41.createElement)("button", {
+            key: id,
+            type: "button",
+            "aria-pressed": backend === id,
+            disabled: readOnly,
+            onClick: () => {
+              if (!readOnly) setBackend(id);
+            }
+          }, text))
+        )
+      )
+    ),
+    (0, import_react41.createElement)(
+      "div",
+      { className: "bt-set-row" },
+      (0, import_react41.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react41.createElement)("span", { className: "bt-bs-label" }, t("Server URL")),
+        (0, import_react41.createElement)("span", { className: "bt-set-hint" }, urlValid ? t("Leave empty for the official Bitwarden server.") : t("The server URL must be an https:// address."))
+      ),
+      (0, import_react41.createElement)(
+        "span",
+        { className: "bt-set-control bt-secret-account-ctrl" },
+        (0, import_react41.createElement)("input", {
+          className: "bt-input bt-secret-account-input",
+          disabled: readOnly,
+          "aria-label": t("Server URL"),
+          placeholder: "https://vault.example.com",
+          value: serverUrl,
+          spellCheck: false,
+          autoComplete: "off",
+          onChange: (event) => {
+            if (!readOnly) setServerUrl(event.target.value);
+          }
+        }),
+        (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || !dirty || !urlValid, onClick: saveConfig }, t("Save"))
+      )
+    ),
+    (0, import_react41.createElement)(
+      "div",
+      { className: "bt-set-row" },
+      (0, import_react41.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react41.createElement)("span", { className: "bt-bs-label" }, t("Bitwarden status")),
+        (0, import_react41.createElement)("span", { className: "bt-set-hint bt-secret-bitwarden-state", role: "status", "data-state": status?.state ?? "loading" }, bitwardenStateText(status))
+      ),
+      (0, import_react41.createElement)(
+        "span",
+        { className: "bt-set-control bt-secret-account-ctrl" },
+        (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || checking, onClick: () => {
+          void refreshStatus();
+        } }, t("Check status")),
+        (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busy, onClick: lock }, t("Lock")),
+        (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: refreshCache }, t("Refresh cache"))
+      )
+    ),
+    notice ? (0, import_react41.createElement)("div", { className: "bt-set-row" }, (0, import_react41.createElement)("span", { className: "bt-set-hint bt-secret-ok", role: "status" }, (0, import_react41.createElement)(CheckIcon), notice)) : null,
+    showUnlock ? (0, import_react41.createElement)(
+      "div",
+      { className: "bt-set-row" },
+      (0, import_react41.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react41.createElement)("span", { className: "bt-bs-label" }, t("Master password")),
+        (0, import_react41.createElement)("span", { className: "bt-set-hint" }, t("Enter the Bitwarden master password to unlock this session. It is never saved."))
+      ),
+      (0, import_react41.createElement)(
+        "span",
+        { className: "bt-set-control bt-secret-account-ctrl" },
+        (0, import_react41.createElement)(MaskedInput, { value: masterPassword, onChange: (value) => setMasterPassword(value), label: t("Master password"), disabled: readOnly || busy }),
+        (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busy || masterPassword === "", onClick: unlock }, t("Unlock"))
+      )
+    ) : null
+  );
+}
 function SecretsPage({ roster, actions, run: run2, Section: Section2 }) {
   const readOnly = Boolean(roster?.readOnly);
   const [open, setOpen] = (0, import_react41.useState)(null);
   const [adding, setAdding] = (0, import_react41.useState)(false);
   const secrets = roster.secrets ?? [];
   const hasExternal = secrets.some((secret) => secret.kind === "external");
+  const hasBitwarden = typeof actions?.secretProviderStatus === "function" || roster.prefs?.secretProviders?.bitwarden !== void 0;
   const addBtn = adding ? null : (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", "data-tour": "secret-add", disabled: readOnly, onClick: () => {
     if (!readOnly) setAdding(true);
   } }, (0, import_react41.createElement)(PlusIcon), t("Add a key"));
@@ -67698,7 +68085,8 @@ function SecretsPage({ roster, actions, run: run2, Section: Section2 }) {
       secrets.map((secret) => (0, import_react41.createElement)(SecretRow, { key: secret.name, secret, roster, actions, run: run2, readOnly, open: open === secret.name, onToggle: () => setOpen(open === secret.name ? null : secret.name) })),
       adding && !readOnly ? (0, import_react41.createElement)(AddSecret, { actions, run: run2, onDone: () => setAdding(false) }) : null
     ),
-    (0, import_react41.createElement)(SecretOptionsCard, { key: "options", prefs: roster.prefs, hasExternal, actions, run: run2, Section: Section2, readOnly })
+    (0, import_react41.createElement)(SecretOptionsCard, { key: "options", prefs: roster.prefs, hasExternal, actions, run: run2, Section: Section2, readOnly }),
+    hasBitwarden ? (0, import_react41.createElement)(SecretBitwardenCard, { key: "bitwarden", prefs: roster.prefs, actions, run: run2, Section: Section2, readOnly }) : null
   ];
 }
 var SECRET_CSS = `
@@ -101469,7 +101857,8 @@ var SEARCH_ENTRIES = [
   { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", isPage: true, keywords: "shared mcp skill pack 能力 技能 技能包" },
   { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", isPage: true, keywords: "encrypt passphrase password keys vault 密钥 加密 口令 密钥管理" },
   { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
-  { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider 外部密钥源 环境变量" },
+  { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "1password op cli env shell external secret provider bitwarden vaultwarden bw rbw 外部密钥源 环境变量" },
+  { id: "secret-bitwarden", label: "Bitwarden", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-bitwarden", keywords: "bitwarden vaultwarden bw rbw vault server url 密码库 外部密钥源 服务器地址" },
   // Plugins & Usage
   { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
   { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },
