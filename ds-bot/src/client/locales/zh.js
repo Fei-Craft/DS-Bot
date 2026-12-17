@@ -1190,7 +1190,7 @@ export const ZH = {
   'Plugin files cannot be verified': '插件文件无法验证',
   'Approving…': '批准中…',
   'Execution tier': '执行层级',
-  'This plugin changed since it was approved — its capabilities, execution tier, executable entry, content, or placement. It stays stopped until you approve the plugin exactly as it is now.': '这个插件在批准后发生了变化：能力、执行层级、可执行入口、内容或位置。它已停止运行，确认按现在的样子批准后才会重新运行。',
+  'This plugin differs from its recorded baseline — its capabilities, execution tier, executable entry, content, or placement. It stays stopped until you approve the plugin exactly as it is now.': '这个插件与记录的基线不一致：能力、执行层级、可执行入口、内容或位置。它已停止运行，确认按现在的样子批准后才会重新运行。',
   'Runs the latest published version at start time; approval does not pin exact bytes.': '每次启动时运行最新发布的版本；批准不固定具体代码。',
 
   // Phone
@@ -3358,7 +3358,7 @@ export const HOST_ERRORS = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "这些外观设置只能在电脑上修改：$1"],
   [/^Plugin disabled by the kill list: (.+)$/, '插件已被安全拦截列表停用：$1'],
   [/^Plugin disabled by the kill list\.$/, '插件已被安全拦截列表停用。'],
-  [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, '这个插件在批准后发生了变化（能力、执行层级、可执行入口、内容或位置）。需要明确批准后才能重新运行。'],
+  [/^This plugin differs from its recorded baseline \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, '这个插件与记录的基线不一致（能力、执行层级、可执行入口、内容或位置）。需要明确批准后才能重新运行。'],
   [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, '插件文件无法验证（$1）。目录可安全读取前它不能运行；问题依旧的话，移除后重新安装。'],
   [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, '插件文件无法验证（$1）。目录可安全读取前无法批准；问题依旧的话，移除后重新安装。'],
   [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, '插件文件超过内容哈希上限（$1），未能完成文件校验。如仍需运行，请在「设置 → 插件」中明确批准，或移除后重新安装。'],

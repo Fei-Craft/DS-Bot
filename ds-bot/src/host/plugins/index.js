@@ -1197,7 +1197,7 @@ function oversizedConsentMessage(hashError) {
       return {
         blocked: {
           status: 'consent-required',
-          error: 'This plugin changed since it was approved (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.',
+          error: 'This plugin differs from its recorded baseline (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.',
         },
         inputs,
         fingerprint: fp,
@@ -1968,7 +1968,7 @@ function oversizedConsentMessage(hashError) {
             ? (killHit.reason ? `Plugin disabled by the kill list: ${killHit.reason}` : 'Plugin disabled by the kill list.')
             : oversizedUnconsented
               ? oversizedConsentMessage(oversizedError)
-              : 'This plugin changed since it was approved (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.'
+              : 'This plugin differs from its recorded baseline (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.'
         if (bundle.enabled) {
           enforcementDisabled.delete(bundle.name)
           try {
@@ -1986,7 +1986,7 @@ function oversizedConsentMessage(hashError) {
                   : error
                 const recovery = status === 'consent-required' && isBundleResolvable(current)
                   && !current.error && !current.readOnlyReason && !isBlockedEngineBundle(bundle.name)
-                  ? (oversizedUnconsented ? ' Approve it in Settings → Plugins to re-enable.' : ' Approve it again in Settings → Plugins to re-enable.')
+                  ? ' Approve it in Settings → Plugins to re-enable.'
                   : ''
                 const restart = res.application === 'restart-required' ? ' Restart the host to apply the disable.' : ''
                 rt.warn?.('ds-bot: disabled plugin bundle %s in the profile: %s%s%s', bundle.name, why, restart, recovery)
