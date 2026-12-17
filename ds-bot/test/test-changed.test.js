@@ -100,6 +100,25 @@ describe('test-changed name-status parsing and import scanning', () => {
     }
   })
 
+  it('ignores comments and does not let a quoted import fragment swallow the next specifier', () => {
+    const source = [
+      "import { a, // don't drop the real module",
+      "b } from './mod.js'",
+      "const msg = 'failed to import ' + name",
+      "import { x } from './real.js'",
+      "import { y } from \"./also.js\"",
+    ].join('\n')
+    const specs = extractImportSpecifiers(source)
+    assert.ok(specs.includes('./mod.js'), specs.join(','))
+    assert.ok(specs.includes('./real.js'), specs.join(','))
+    assert.ok(specs.includes('./also.js'), specs.join(','))
+    assert.equal(specs.some((spec) => spec.includes('\n') || spec.includes('\r')), false)
+    const mismatched = "import { z } from './left.js\""
+    assert.equal(extractImportSpecifiers(mismatched).includes('./left.js'), false)
+    const split = "import { z } from './line\nbreak.js'"
+    assert.equal(extractImportSpecifiers(split).some((spec) => spec.includes('break.js')), false)
+  })
+
   it('resolves extensionless, directory-index and query-suffixed relative specifiers only', () => {
     const dir = makePluginFixture({
       'src/one.js': 'export const one = 1\n',
@@ -279,6 +298,67 @@ describe('test-changed dependency graph and selection', () => {
       assert.equal(selectAffectedTests([], { pluginRoot: root }).mode, 'none')
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('follows imports that leave ds-bot/ and maps paths that are not imported', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'dsb-test-changed-repo-'))
+    const plugin = join(repo, 'ds-bot')
+    try {
+      writeRepoFile(repo, 'start.ps1', 'param()\n')
+      writeRepoFile(repo, 'CHANGELOG.md', '# log\n')
+      writeRepoFile(repo, 'scripts/alpha-version.mjs', 'export const alpha = 1\n')
+      writeRepoFile(repo, 'scripts/check-pure-base-sync.mjs', 'export const sync = 1\n')
+      writeRepoFile(repo, 'scripts/scan.mjs', 'export const scan = 1\n')
+      writeRepoFile(repo, 'link/index.js', 'export const link = 1\n')
+      writeRepoFile(repo, 'ds-bot/assets/fonts/a.woff2', 'wOF2')
+      writeRepoFile(repo, 'ds-bot/test/alpha-version.test.js', "import { alpha } from '../../scripts/alpha-version.mjs'\n")
+      writeRepoFile(repo, 'ds-bot/test/pure-base-sync.test.js', "import { sync } from '../../scripts/check-pure-base-sync.mjs'\n")
+      writeRepoFile(repo, 'ds-bot/test/ci-workflows.test.js', 'export const workflows = 1\n')
+      writeRepoFile(repo, 'ds-bot/test/scan-script.test.js', 'export const scanTest = 1\n')
+      writeRepoFile(repo, 'ds-bot/test/start-script.test.js', "const script = new URL('../../start.ps1', import.meta.url)\n")
+      writeRepoFile(repo, 'ds-bot/test/release-notes.test.js', 'export const notes = 1\n')
+      writeRepoFile(repo, 'ds-bot/test/link-bundle.test.js', 'export const bundle = 1\n')
+      writeRepoFile(repo, 'ds-bot/test/reply-fonts.test.js', 'export const fonts = 1\n')
+      writeRepoFile(repo, 'ds-bot/src/quoted.js', 'export const quoted = 1\n')
+      writeRepoFile(repo, 'ds-bot/test/quoted-comment.test.js', "import { a, // don't\nb } from '../src/quoted.js'\n")
+
+      const graph = buildReverseDependencyGraph(plugin)
+      assert.ok(graph.get('scripts/alpha-version.mjs')?.has('test/alpha-version.test.js'))
+      assert.ok(graph.get('scripts/check-pure-base-sync.mjs')?.has('test/pure-base-sync.test.js'))
+      assert.ok(graph.get('start.ps1')?.has('test/start-script.test.js'))
+      assert.ok(graph.get('src/quoted.js')?.has('test/quoted-comment.test.js'))
+
+      const alpha = selectAffectedTests([{ path: 'scripts/alpha-version.mjs' }], { pluginRoot: plugin, graph })
+      assert.equal(alpha.mode, 'selected')
+      assert.ok(alpha.tests.includes('test/alpha-version.test.js'))
+      assert.ok(alpha.tests.includes('test/ci-workflows.test.js'))
+
+      const sync = selectAffectedTests([{ path: 'scripts/check-pure-base-sync.mjs' }], { pluginRoot: plugin, graph })
+      assert.ok(sync.tests.includes('test/pure-base-sync.test.js'))
+      assert.ok(sync.tests.includes('test/ci-workflows.test.js'))
+      assert.equal(sync.mode, 'selected')
+
+      for (const [path, testFile] of [
+        ['scripts/scan.mjs', 'test/scan-script.test.js'],
+        ['start.ps1', 'test/start-script.test.js'],
+        ['CHANGELOG.md', 'test/release-notes.test.js'],
+        ['link/index.js', 'test/link-bundle.test.js'],
+        ['ds-bot/assets/fonts/a.woff2', 'test/reply-fonts.test.js'],
+      ]) {
+        const result = selectAffectedTests([{ path }], { pluginRoot: plugin, graph })
+        assert.equal(result.mode, 'selected', path)
+        assert.ok(result.tests.includes(testFile), `${path} -> ${result.tests.join(',')}`)
+      }
+
+      const quoted = selectAffectedTests([{ path: 'ds-bot/src/quoted.js' }], { pluginRoot: plugin, graph })
+      assert.ok(quoted.tests.includes('test/quoted-comment.test.js'))
+
+      const missing = selectAffectedTests([{ path: 'link/gone.js' }], { pluginRoot: join(repo, 'missing-plugin'), graph: new Map() })
+      assert.equal(missing.mode, 'full')
+      assert.match(missing.reason, /mapped tests are missing/u)
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
     }
   })
 })

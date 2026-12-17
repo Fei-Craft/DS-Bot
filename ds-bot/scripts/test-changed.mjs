@@ -2,7 +2,7 @@
 // Usage: node scripts/test-changed.mjs [--base <ref>] [--list] [--concurrency <n>] [--timeout <ms>] [-- <extra node --test args>]
 import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { discoverTopLevelTests } from './run-tests-shard.mjs'
 
@@ -143,24 +143,30 @@ export function collectChangedFiles({ cwd = process.cwd(), base = null } = {}) {
   return [...changed, ...untracked]
 }
 
+const QUOTED_SPEC = String.raw`(['"])([^'"\r\n]+)\1`
+
 /**
  * Extract literal module specifiers from import/export statements, require()/import() calls,
- * and new URL(..., import.meta.url) references. Covers multi-line forms and side-effect imports.
+ * and new URL(..., import.meta.url) references. Comments are removed first. Specifiers stay
+ * on one line and the opening and closing quotes must match; the statement around them may
+ * still span lines.
  * @param {string} source
  * @returns {string[]}
  */
 export function extractImportSpecifiers(source) {
+  const text = stripComments(source)
   const patterns = [
-    /(?:^|[^\w$])import\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/gs,
-    /(?:^|[^\w$])export\s+[^'"]*?\s+from\s+['"]([^'"]+)['"]/gs,
-    /(?:^|[^\w$])require\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /(?:^|[^\w$])import\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /new\s+URL\s*\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/g,
+    new RegExp(String.raw`(?:^|[^\w$])import\s+(?:[^'"]*?\s+from\s+)?${QUOTED_SPEC}`, 'gs'),
+    new RegExp(String.raw`(?:^|[^\w$])export\s+[^'"]*?\s+from\s+${QUOTED_SPEC}`, 'gs'),
+    new RegExp(String.raw`(?:^|[^\w$])require\s*\(\s*${QUOTED_SPEC}\s*\)`, 'g'),
+    new RegExp(String.raw`(?:^|[^\w$])import\s*\(\s*${QUOTED_SPEC}\s*\)`, 'g'),
+    new RegExp(String.raw`new\s+URL\s*\(\s*${QUOTED_SPEC}\s*,\s*import\.meta\.url\s*\)`, 'g'),
   ]
   const specs = new Set()
   for (const pattern of patterns) {
-    for (const match of source.matchAll(pattern)) {
-      if (match[1] && match[1].length <= 300) specs.add(match[1])
+    for (const match of text.matchAll(pattern)) {
+      const spec = match[2]
+      if (spec && spec.length <= 300) specs.add(spec)
     }
   }
   return [...specs]
@@ -175,15 +181,31 @@ function isFile(path) {
 }
 
 /**
- * Resolve a relative module specifier to a plugin-relative path, or null when it is not a
- * local file (bare package, absolute path) or does not exist. Handles query suffixes,
- * missing extensions, directory index entries, and bundler strings relative to the plugin root.
+ * The directory a resolved file may live in. The real plugin is `<repo>/ds-bot`; fixtures
+ * that are not that checkout stay bounded by the plugin root.
+ * @param {string} pluginRoot
+ * @returns {string}
+ */
+function boundaryRoot(pluginRoot) {
+  const parent = dirname(pluginRoot)
+  if (basename(pluginRoot) === 'ds-bot' && isFile(join(parent, 'start.ps1'))) return parent
+  return pluginRoot
+}
+
+/**
+ * Resolve a relative module specifier to a path relative to `boundary`, or null when it is
+ * not a local file (bare package, absolute path), does not exist, or escapes `boundary`.
+ * Files inside the plugin root stay plugin-relative. Files between the plugin root and the
+ * repository root (for example `../../scripts/foo.mjs`) are repository-relative.
+ * Handles query suffixes, missing extensions, directory index entries, and bundler strings
+ * relative to the plugin root.
  * @param {string} pluginRoot
  * @param {string} fromRel plugin-relative path of the importing file
  * @param {string} spec
+ * @param {string} [boundary]
  * @returns {string | null}
  */
-export function resolveImportSpecifier(pluginRoot, fromRel, spec) {
+export function resolveImportSpecifier(pluginRoot, fromRel, spec, boundary = pluginRoot) {
   const clean = spec.split(/[?#]/, 1)[0]
   if (clean === '' || (!clean.startsWith('./') && !clean.startsWith('../'))) return null
 
@@ -194,9 +216,11 @@ export function resolveImportSpecifier(pluginRoot, fromRel, spec) {
     for (const ext of RESOLVE_EXTENSIONS.slice(1)) candidates.push(join(base, `index${ext}`))
     for (const candidate of candidates) {
       if (!isFile(candidate)) continue
-      const rel = relative(pluginRoot, candidate)
-      if (rel.startsWith('..') || isAbsolute(rel)) continue
-      return toPosixPath(rel)
+      const insidePlugin = relative(pluginRoot, candidate)
+      if (!insidePlugin.startsWith('..') && !isAbsolute(insidePlugin)) return toPosixPath(insidePlugin)
+      const insideBoundary = relative(boundary, candidate)
+      if (insideBoundary.startsWith('..') || isAbsolute(insideBoundary) || insideBoundary === '') continue
+      return toPosixPath(insideBoundary)
     }
   }
   return null
@@ -222,6 +246,7 @@ function listCodeFiles(pluginRoot) {
  * @returns {Map<string, Set<string>>}
  */
 export function buildReverseDependencyGraph(pluginRoot = PLUGIN_ROOT) {
+  const boundary = boundaryRoot(pluginRoot)
   const graph = new Map()
   for (const from of listCodeFiles(pluginRoot)) {
     let source
@@ -232,7 +257,7 @@ export function buildReverseDependencyGraph(pluginRoot = PLUGIN_ROOT) {
     }
     if (source.length > 4_000_000) continue
     for (const spec of extractImportSpecifiers(source)) {
-      const target = resolveImportSpecifier(pluginRoot, from, spec)
+      const target = resolveImportSpecifier(pluginRoot, from, spec, boundary)
       if (!target || target === from) continue
       if (!graph.has(target)) graph.set(target, new Set())
       graph.get(target).add(from)
@@ -317,6 +342,33 @@ function addTestIfExists(pluginRoot, set, candidate) {
   if (isFile(join(pluginRoot, candidate))) set.add(candidate)
 }
 
+/**
+ * Tests that are not reached through an ESM import edge. Missing files fall back to the
+ * full suite at the call site so a renamed test is not a silent skip.
+ * @param {string} repoPath
+ * @returns {string[]}
+ */
+function explicitTestFiles(repoPath) {
+  const tests = []
+  if (
+    repoPath.startsWith('.github/workflows/')
+    || repoPath === 'scripts/alpha-version.mjs'
+    || repoPath === 'scripts/check-release-milestone.mjs'
+    || repoPath === 'scripts/check-pure-base-sync.mjs'
+  ) {
+    tests.push(WORKFLOW_TEST)
+  }
+  if (repoPath === 'scripts/alpha-version.mjs') tests.push('test/alpha-version.test.js')
+  if (repoPath === 'scripts/check-pure-base-sync.mjs') tests.push('test/pure-base-sync.test.js')
+  if (repoPath === 'scripts/check-release-milestone.mjs') tests.push('test/release-milestone.test.js')
+  if (repoPath === 'scripts/scan.mjs') tests.push('test/scan-script.test.js')
+  if (repoPath === 'start.ps1') tests.push('test/start-script.test.js')
+  if (repoPath === 'CHANGELOG.md') tests.push('test/release-notes.test.js')
+  if (repoPath.startsWith('link/')) tests.push('test/link-bundle.test.js')
+  if (repoPath.startsWith('ds-bot/assets/')) tests.push('test/reply-fonts.test.js')
+  return tests
+}
+
 function literalReferenceTests(pluginRoot, pluginRelPath) {
   const found = new Set()
   const top = join(pluginRoot, 'test')
@@ -375,14 +427,15 @@ export function selectAffectedTests(changedFiles, { pluginRoot = PLUGIN_ROOT, gr
       continue
     }
 
-    if (pluginRel !== null) {
-      if (hasNonLiteralDynamicImport(pluginRoot, pluginRel)) {
-        return { mode: 'full', tests: [], reason: `non-literal dynamic import in changed source: ${repoPath}` }
-      }
-      const reachable = reachableTestFiles(reverse, pluginRel)
-      for (const testFile of reachable) selected.add(testFile)
-      if (reachable.size > 0) matched = true
+    if (pluginRel !== null && hasNonLiteralDynamicImport(pluginRoot, pluginRel)) {
+      return { mode: 'full', tests: [], reason: `non-literal dynamic import in changed source: ${repoPath}` }
+    }
 
+    const reachable = reachableTestFiles(reverse, pluginRel ?? repoPath)
+    for (const testFile of reachable) selected.add(testFile)
+    if (reachable.size > 0) matched = true
+
+    if (pluginRel !== null) {
       if (pluginRel.startsWith('src/client/')) {
         for (const guard of CLIENT_GUARD_TESTS) addTestIfExists(pluginRoot, selected, guard)
         for (const testFile of literalReferenceTests(pluginRoot, pluginRel)) selected.add(testFile)
@@ -394,10 +447,19 @@ export function selectAffectedTests(changedFiles, { pluginRoot = PLUGIN_ROOT, gr
       }
     }
 
-    if (repoPath.startsWith('.github/workflows/') || ['scripts/alpha-version.mjs', 'scripts/check-release-milestone.mjs', 'scripts/check-pure-base-sync.mjs'].includes(repoPath)) {
-      addTestIfExists(pluginRoot, selected, WORKFLOW_TEST)
-      if (repoPath === 'scripts/check-release-milestone.mjs') addTestIfExists(pluginRoot, selected, 'test/release-milestone.test.js')
-      matched = true
+    const mapped = explicitTestFiles(repoPath)
+    if (mapped.length > 0) {
+      let found = false
+      for (const candidate of mapped) {
+        if (isFile(join(pluginRoot, candidate))) {
+          selected.add(candidate)
+          found = true
+        }
+      }
+      if (found) matched = true
+      else if (!matched) {
+        return { mode: 'full', tests: [], reason: `mapped tests are missing for changed path: ${repoPath}` }
+      }
     }
 
     if (!matched && pluginRel !== null && isRelevantSource(pluginRel)) unmatchedRelevant = repoPath
