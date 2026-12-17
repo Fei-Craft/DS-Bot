@@ -109971,7 +109971,7 @@ function followsCleanPart(owner, parts, sessionId) {
   const index = sessionId === owner.sessionId ? parts.length : parts.indexOf(sessionId);
   return index > 0 && owner.cleanParts.includes(parts[index - 1]);
 }
-function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive2, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false, screenShare = null, screenShareState = null, screenSharePanel = null }) {
+function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive2, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false, screenShare = null, screenShareState = null, screenSharePod = null }) {
   const roster = useRoster((value) => value);
   const selectedView = useStore?.((state) => state.view);
   const away = useConversationViews?.((views) => views.some((view2) => view2.id === selectedView && view2.id !== "chat")) === true && typeof selectView === "function";
@@ -110180,7 +110180,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const memberWorkExpandable = memberWorkItems > 1;
   const hasComputerLeases = useComputer?.((live2) => computerLeasesOf(live2).total > 0) === true;
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases;
-  const showScreenShare = screenShareState?.chatId === subjectId && !away;
+  const showScreenShare = screenShareState?.chatId === subjectId && !away && screenShareState.phase !== "picking";
   const [openExtraPod, setOpenExtraPod] = (0, import_react116.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
@@ -110213,15 +110213,13 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const screenShareOpen = activeExtraPod === "screen-share" && showScreenShare;
   const extraPods = [
     connStatus ? { id: "connection", node: (0, import_react116.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
-    showScreenShare ? {
+    showScreenShare && screenSharePod ? {
       id: "screen-share",
-      node: (0, import_react116.createElement)(IslandPod, {
-        icon: (0, import_react116.createElement)(MonitorIcon),
-        label: screenShareState.phase === "paused" ? t("Paused") : t("Share screen"),
-        meta: screenShareState.sourceName || null,
+      node: (0, import_react116.createElement)(screenSharePod, {
+        controller: screenShare,
+        snapshot: screenShareState,
         open: screenShareOpen,
-        onClick: () => toggleExtraPod("screen-share"),
-        panel: screenShareOpen && screenSharePanel ? (0, import_react116.createElement)(screenSharePanel, { controller: screenShare, snapshot: screenShareState }) : null
+        onClick: () => toggleExtraPod("screen-share")
       }),
       open: screenShareOpen
     } : null,

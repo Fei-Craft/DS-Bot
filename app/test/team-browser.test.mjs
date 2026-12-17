@@ -1026,7 +1026,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'right-panel.js': 'export const WorkspacePaneBody = () => null; export const buildWorkspaceTabs = () => []; export const buildWorkspacePluginMenuItems = () => []',
     'right-panel-tabs.js': 'export const buildWorkspaceTabs = () => []; export const buildWorkspacePluginMenuItems = () => []',
     'retryable-lazy.js': 'export const createChunkLoader = fn => fn; export const createRetryableLazy = () => () => null; export const createLazyPass = () => () => null',
-    'screen-share.js': 'export const ScreenSharePanel = () => null; export const ScreenSharePickerDialog = () => null',
+    'screen-share.js': 'export const ScreenSharePod = () => null; export const ScreenSharePanel = () => null; export const ScreenSharePickerDialog = () => null',
     'screen-share-controller.js': 'export const createScreenShareController = () => ({ getSnapshot: () => ({ supported: false, phase: "idle" }), subscribe: () => () => {}, setContext() {}, dispose() {} })',
     'shortcuts.js': 'export const ShortcutsDialog = () => null; export const isMacPlatform = () => false; export const matchGlobalShortcut = (...args) => globalThis.__testMatchShortcut?.(...args) ?? null; export const resolveActiveModal = () => null; export const setLiveShortcutContext = () => {}',
     'shortcuts-dialog.js': 'export const ShortcutsDialog = () => null',

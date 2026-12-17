@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -335,6 +335,25 @@ test('HeaderPill wires the screen-share pod through extraPods and activeExtraPod
   assert.match(src, /activeExtraPod === 'screen-share'/)
   assert.match(src, /const screenShareOpen = activeExtraPod === 'screen-share' && showScreenShare/)
   assert.match(src, /extraOpen = learningOpen \|\| todoOpen \|\| computerOpen \|\| memberWorkOpen \|\| screenShareOpen/)
-  assert.match(src, /h\(IslandPod, \{/)
-  assert.match(src, /screenSharePanel/)
+  // The pod node itself comes from the lazy screen-share module, so its dot, copy and
+  // source name stay out of the cold bundle.
+  assert.match(src, /h\(screenSharePod, \{/)
+  assert.doesNotMatch(src, /MonitorIcon/)
+  assert.match(src, /screenShareState\.phase !== 'picking'/)
+})
+
+test('the screen-share pod, picker and panel live in the lazy chunk and keep the cold bundle free of their CSS', () => {
+  const lazy = readFileSync(new URL('../ui/src/screen-share.js', import.meta.url), 'utf8')
+  assert.match(lazy, /export function ScreenSharePod/)
+  assert.match(lazy, /export function ScreenSharePickerDialog/)
+  assert.match(lazy, /export function ScreenSharePanel/)
+  assert.match(lazy, /installStyles\(SCREEN_SHARE_CSS, 'screen-share'\)/)
+  assert.doesNotMatch(lazy, /\.css'/)
+  // No second copy of the stylesheet is left behind to drift from the injected one.
+  assert.equal(existsSync(new URL('../ui/src/screen-share.css', import.meta.url)), false)
+  // The cold-bundle files only name the chunk; none of its styles or icons reach them.
+  for (const file of ['../ui/src/app.js', '../ui/src/composer-area.js', '../../ds-bot/src/client/header.js']) {
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8')
+    assert.doesNotMatch(src, /dsb-screen-share-(bar|panel|source|thumb|preview|paused-tag|empty|warning|privacy|seg|note|stop)/)
+  }
 })

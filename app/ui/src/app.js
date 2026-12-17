@@ -52,9 +52,9 @@ const LazyShortcutsDialog = createRetryableLazy(
   createChunkLoader(() => import('./shortcuts-dialog.js'), /\/shortcuts-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   mod => mod.ShortcutsDialog,
 )
-const ScreenSharePanel = createLazyPass(
+const ScreenSharePod = createLazyPass(
   createChunkLoader(() => import('./screen-share.js'), /screen-share/),
-  'ScreenSharePanel',
+  'ScreenSharePod',
 )
 
 const NARROW_MEDIA_QUERY = '(max-width: 768px)'
@@ -1211,7 +1211,7 @@ export function App({ initialTeam } = {}) {
               onOpenSubagent: handleOpenClassicSubagent,
               feed: team.chat,
             })
-            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent, screenShare, screenShareState, screenSharePanel: ScreenSharePanel }))),
+            : h(HeaderPill, { ...views, sessionId: shown, useSession: team.sessionHook(shown), useConnection: hooks.useConnection, onReconnect: actions.reconnectFeed, PendingLearning, todos: !viewingSubagent ? (sessionControls?.todos ?? null) : null, dockOwnsForegroundApprovals: !viewingSubagent, screenShare, screenShareState, screenSharePod: ScreenSharePod }))),
       h(ChatErrorBoundary, { name: 'chat', resetKey: `${surfaceMode}:${chatKey ?? ''}`, variant: 'pane', actions },
         h(Chat, {
           key: chatKey,
