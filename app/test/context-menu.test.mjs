@@ -239,7 +239,17 @@ test('sidebar link entry comes first, needs a Bot context and a qualified http(s
     'http://localhost:43117/',
     'http://127.0.0.1:43117/',
     'https://bot.mention.invalid/b1',
+    'https://bots.local/b1',
     'https://example.com/a\nb',
+    'http://169.254.169.254/latest/meta-data',
+    'http://169.254.170.2/v2/credentials',
+    'http://100.100.100.200/latest/meta-data',
+    'http://metadata.google.internal./x',
+    'http://metadata.goog/',
+    'http://[fd00:ec2::254]/x',
+    'http://[::ffff:169.254.169.254]/latest/meta-data',
+    'http://[::ffff:a9fe:a9fe]/',
+    'http://[::ffff:100.100.100.200]/x',
   ]
   for (const linkURL of rejected) {
     const rejectedTpl = buildContextMenuTemplate(

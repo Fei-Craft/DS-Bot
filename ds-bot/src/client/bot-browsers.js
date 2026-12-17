@@ -120,9 +120,16 @@ export function createAppViewProxy(bridge, botId, tabId) {
 }
 // Local and LAN pages open; cloud metadata services do not, since on a cloud machine they
 // hand out account credentials. The Desktop shell already refuses its own host port.
-const METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i
 const BLOCKED = 'Cloud metadata addresses do not open here.'
-export const blockedAddress = url => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname)
+// WHATWG URL keeps an IPv4-mapped IPv6 host in hex (`::ffff:a9fe:a9fe`), so normalize
+// brackets, a trailing dot and the mapped prefix before the metadata check.
+const METADATA_HOST = /^(?:169\.254\.\d+\.\d+|a9fe:[0-9a-f]{1,4}|100\.100\.100\.200|6464:64c8|fd00:ec2::254|metadata\.google\.internal|metadata\.goog)$/
+export function isMetadataHost(hostname) {
+  if (typeof hostname !== 'string') return false
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/g, '').toLowerCase()
+  return METADATA_HOST.test(host.replace(/^::(?:ffff:)?/, ''))
+}
+export const blockedAddress = url => URL.canParse(url) && isMetadataHost(new URL(url).hostname)
 
 /**
  * An address-bar entry as a URL: an explicit http(s) URL, a host (local and private

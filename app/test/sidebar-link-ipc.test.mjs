@@ -65,7 +65,11 @@ test('shows the sidebar link entry only for the main frame with a Bot context an
     `${origin}/api/bot`,
     `${origin.replace('127.0.0.1', 'localhost')}/`,
     'https://bot.mention.invalid/b1',
+    'https://bots.local/b1',
     'https://example.com/a\nb',
+    'http://169.254.169.254/latest/meta-data',
+    'http://[::ffff:169.254.169.254]/latest/meta-data',
+    'http://metadata.google.internal./x',
   ]
   for (const linkURL of rejected) {
     const rejectedTpl = menuFor({ linkURL })

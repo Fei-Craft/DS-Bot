@@ -256,6 +256,16 @@ test('sidebar open failure falls back externally once; unsafe URLs never fall ba
     'http://127.0.0.1:4123/api/state',
     'http://localhost:4123/x',
     'http://169.254.169.254/latest/meta-data',
+    'http://169.254.170.2/v2/credentials',
+    'http://100.100.100.200/latest/meta-data',
+    'http://metadata.google.internal/x',
+    'http://metadata.google.internal./x',
+    'http://metadata.goog/',
+    'http://[fd00:ec2::254]/x',
+    'http://[::ffff:169.254.169.254]/latest/meta-data',
+    'http://[::ffff:a9fe:a9fe]/',
+    'http://[0:0:0:0:0:ffff:169.254.169.254]/',
+    'http://[::ffff:100.100.100.200]/x',
     'https://bots.local/b1',
     'https://bot.mention.invalid/b1',
     'javascript:alert(1)',
@@ -348,6 +358,31 @@ test('chat link opening preference persists device-locally and falls back to sid
   const broken = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } }
   assert.equal(readChatLinkOpening(broken), 'sidebar')
   assert.equal(writeChatLinkOpening('system', broken), 'system', 'storage failures do not throw')
+})
+
+test('chat link clicks read the stored preference at click time when none is passed', async () => {
+  const orig = globalThis.localStorage
+  const map = new Map([[STORAGE.chatLinkOpening, 'system']])
+  globalThis.localStorage = {
+    getItem: key => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)) },
+  }
+  try {
+    const { actions, calls } = actionsWith()
+    const systemEvent = makeEvent('https://example.com/page')
+    assert.equal(interceptChatLinkClick(systemEvent, { botId: 'b1', actions, origin: ORIGIN }), false)
+    await tick()
+    assert.equal(calls.opened.length, 0, 'stored system preference keeps the external path')
+    assert.equal(calls.external.length, 0)
+
+    map.delete(STORAGE.chatLinkOpening)
+    const sidebarEvent = makeEvent('https://example.com/page')
+    assert.equal(interceptChatLinkClick(sidebarEvent, { botId: 'b1', actions, origin: ORIGIN }), true)
+    await tick()
+    assert.deepEqual(calls.opened, [['b1', 'https://example.com/page']])
+  } finally {
+    globalThis.localStorage = orig
+  }
 })
 
 test('native context-menu request re-checks the owner, URL and ignores the preference', async () => {

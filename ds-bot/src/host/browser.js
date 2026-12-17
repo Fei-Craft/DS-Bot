@@ -299,7 +299,7 @@ export function safeOpenBrowserUrl(value) {
   const ipv4Host = mapped && mapped[1] !== undefined ? `${mapped[1]}.${mapped[2]}.${mapped[3]}.${mapped[4]}`
     : mapped ? [parseInt(mapped[5], 16) >> 8, parseInt(mapped[5], 16) & 0xff, parseInt(mapped[6], 16) >> 8, parseInt(mapped[6], 16) & 0xff].join('.')
     : host
-  if (/^169\.254\.\d+\.\d+$/.test(ipv4Host) || host === 'fd00:ec2::254' || host === 'metadata.google.internal') return null
+  if (/^169\.254\.\d+\.\d+$/.test(ipv4Host) || ipv4Host === '100.100.100.200' || host === 'fd00:ec2::254' || host === 'metadata.google.internal' || host === 'metadata.goog') return null
   return parsed.href
 }
 

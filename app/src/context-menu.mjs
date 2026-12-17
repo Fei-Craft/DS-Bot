@@ -7,16 +7,26 @@ import { allowedNavigation } from './bot-browser.mjs'
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u
 const SAFE_IMAGE_URL_RE = /^(?:https?:\/\/|blob:|data:image\/)/iu
-const MENTION_HOST = 'bot.mention.invalid'
+const MENTION_HOSTS = new Set(['bot.mention.invalid', 'bots.local'])
+const METADATA_HOST = /^(?:169\.254\.\d+\.\d+|a9fe:[0-9a-f]{1,4}|100\.100\.100\.200|6464:64c8|fd00:ec2::254|metadata\.google\.internal|metadata\.goog)$/
+
+// Cloud metadata services never open in a Bot browser, including IPv4-mapped IPv6
+// spellings (WHATWG URL gives `::ffff:a9fe:a9fe` for 169.254.169.254).
+function isMetadataHost(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/g, '').toLowerCase()
+  return METADATA_HOST.test(host.replace(/^::(?:ffff:)?/, ''))
+}
 
 /** Whether a raw link may go to a Bot's sidebar browser: explicit http(s), no control
- * characters or credentials, and never the app's own Host or a Bot mention link. */
+ * characters or credentials, and never the app's own Host, a Bot mention link or a
+ * cloud metadata address. */
 export function isSidebarLinkUrl(raw, origin) {
   if (typeof raw !== 'string' || raw === '' || CONTROL_CHAR_RE.test(raw)) return false
   if (!/^https?:\/\//iu.test(raw)) return false
   if (!allowedNavigation(raw, origin)) return false
   try {
-    return new URL(raw).hostname !== MENTION_HOST
+    const host = new URL(raw).hostname.replace(/\.$/u, '').toLowerCase()
+    return !MENTION_HOSTS.has(host) && !isMetadataHost(host)
   } catch {
     return false
   }

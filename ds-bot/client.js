@@ -38608,9 +38608,14 @@ function createAppViewProxy(bridge3, botId, tabId) {
     }
   };
 }
-var METADATA_HOST = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i;
 var BLOCKED = "Cloud metadata addresses do not open here.";
-var blockedAddress = (url) => URL.canParse(url) && METADATA_HOST.test(new URL(url).hostname);
+var METADATA_HOST = /^(?:169\.254\.\d+\.\d+|a9fe:[0-9a-f]{1,4}|100\.100\.100\.200|6464:64c8|fd00:ec2::254|metadata\.google\.internal|metadata\.goog)$/;
+function isMetadataHost(hostname) {
+  if (typeof hostname !== "string") return false;
+  const host = hostname.replace(/^\[|\]$/g, "").replace(/\.$/g, "").toLowerCase();
+  return METADATA_HOST.test(host.replace(/^::(?:ffff:)?/, ""));
+}
+var blockedAddress = (url) => URL.canParse(url) && isMetadataHost(new URL(url).hostname);
 function browserAddress(input) {
   const text = String(input ?? "").trim();
   if (text === "") return null;

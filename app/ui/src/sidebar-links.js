@@ -1,9 +1,9 @@
 // Sidebar link routing for the standalone desktop app: the native link menu's owner
 // context and the chat transcript's plain-left-click default.
+import { isMetadataHost } from '../../../ds-bot/src/client/bot-browsers.js'
 import { readChatLinkOpening } from '../../../ds-bot/src/client/storage.js'
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u
-const METADATA_HOST_RE = /^(169\.254\.\d+\.\d+|\[fd00:ec2::254\]|metadata\.google\.internal)$/i
 const LOOPBACK = new Set(['localhost', '0.0.0.0', '[::1]', '[::]', '[::ffff:7f00:1]'])
 const MENTION_HOSTS = new Set(['bots.local', 'bot.mention.invalid'])
 
@@ -26,7 +26,7 @@ export function sidebarLinkUrl(raw, origin) {
   try { url = new URL(text) } catch { return null }
   if (url.username !== '' || url.password !== '') return null
   const host = url.hostname.replace(/\.$/u, '').toLowerCase()
-  if (MENTION_HOSTS.has(host) || METADATA_HOST_RE.test(host)) return null
+  if (MENTION_HOSTS.has(host) || isMetadataHost(url.hostname)) return null
   if (isAppHost(url, origin)) return null
   return url.href
 }
