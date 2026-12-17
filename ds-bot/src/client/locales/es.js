@@ -230,6 +230,7 @@ export const ES = {
   "External cache cleared.": "Caché externa borrada.",
   "Refresh external secrets": "Actualizar secretos externos",
   "{provider} reference": "Referencia de {provider}",
+  "Optional 1Password account identifier.": "Identificador de cuenta de 1Password opcional.",
   " Use {hint}.": " Usa el formato {hint}.",
   "Use {hint}.": "Usa el formato {hint}.",
   "{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.": "{bot} nunca ve el valor. Solo se guarda la referencia {prefix}; {provider} la resuelve cuando hace falta.",

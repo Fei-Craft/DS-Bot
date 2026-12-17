@@ -197,6 +197,7 @@ export const ZH = {
   'External cache cleared.': '外部密钥缓存已清空。',
   'Refresh external secrets': '刷新外部密钥',
   '{provider} reference': '{provider} 引用',
+  'Optional 1Password account identifier.': '可选的 1Password 账号标识。',
   ' Use {hint}.': ' 请使用 {hint} 格式。',
   'Use {hint}.': '请使用 {hint} 格式。',
   '{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.': '{bot} 看不到明文。仅保存 {prefix} 引用，使用时再由 {provider} 按需解锁。',

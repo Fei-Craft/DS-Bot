@@ -245,6 +245,7 @@ var init_zh = __esm({
       "External cache cleared.": "外部密钥缓存已清空。",
       "Refresh external secrets": "刷新外部密钥",
       "{provider} reference": "{provider} 引用",
+      "Optional 1Password account identifier.": "可选的 1Password 账号标识。",
       " Use {hint}.": " 请使用 {hint} 格式。",
       "Use {hint}.": "请使用 {hint} 格式。",
       "{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.": "{bot} 看不到明文。仅保存 {prefix} 引用，使用时再由 {provider} 按需解锁。",
@@ -4432,6 +4433,7 @@ var init_ja = __esm({
       "External cache cleared.": "外部キャッシュをクリアしました。",
       "Refresh external secrets": "外部シークレットを更新",
       "{provider} reference": "{provider} 参照",
+      "Optional 1Password account identifier.": "任意の 1Password アカウント識別子。",
       " Use {hint}.": " {hint} 形式で入力してください。",
       "Use {hint}.": "{hint} 形式で入力してください。",
       "{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.": "{bot} には値が渡されません。{prefix} 参照のみが保存され、必要時に {provider} が取得します。",
@@ -9023,6 +9025,7 @@ var init_ko = __esm({
       "External cache cleared.": "외부 캐시가 지워졌습니다.",
       "Refresh external secrets": "외부 시크릿 새로고침",
       "{provider} reference": "{provider} 참조",
+      "Optional 1Password account identifier.": "선택 사항인 1Password 계정 식별자.",
       " Use {hint}.": " {hint} 형식을 입력하세요.",
       "Use {hint}.": "{hint} 형식을 입력하세요.",
       "{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.": "{bot}은 값을 보지 못합니다. {prefix} 참조만 저장되며 필요할 때 {provider}가 확인합니다.",
@@ -13659,6 +13662,7 @@ var init_es = __esm({
       "External cache cleared.": "Caché externa borrada.",
       "Refresh external secrets": "Actualizar secretos externos",
       "{provider} reference": "Referencia de {provider}",
+      "Optional 1Password account identifier.": "Identificador de cuenta de 1Password opcional.",
       " Use {hint}.": " Usa el formato {hint}.",
       "Use {hint}.": "Usa el formato {hint}.",
       "{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.": "{bot} nunca ve el valor. Solo se guarda la referencia {prefix}; {provider} la resuelve cuando hace falta.",
@@ -18295,6 +18299,7 @@ var init_fr = __esm({
       "External cache cleared.": "Cache externe vidé.",
       "Refresh external secrets": "Actualiser les secrets externes",
       "{provider} reference": "Référence {provider}",
+      "Optional 1Password account identifier.": "Identifiant de compte 1Password facultatif.",
       " Use {hint}.": " Utilisez le format {hint}.",
       "Use {hint}.": "Utilisez le format {hint}.",
       "{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.": "{bot} ne voit jamais la valeur. Seule la référence {prefix} est enregistrée ; {provider} la résout à la demande.",
@@ -22886,6 +22891,7 @@ var init_de = __esm({
       "External cache cleared.": "Externer Cache geleert.",
       "Refresh external secrets": "Externe Geheimnisse aktualisieren",
       "{provider} reference": "{provider}-Referenz",
+      "Optional 1Password account identifier.": "Optionaler 1Password-Kontobezeichner.",
       " Use {hint}.": " {hint} verwenden.",
       "Use {hint}.": "{hint} verwenden.",
       "{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.": "{bot} sieht den Wert nie. Nur die {prefix}-Referenz wird gespeichert; {provider} löst sie bei Bedarf auf.",
@@ -67044,7 +67050,7 @@ var BUILTIN_PROVIDERS = [{
   label: "1Password",
   referencePrefix: "op://",
   referenceHint: "op://vault/item/field",
-  configFields: [{ key: "account", label: "Account", type: "text", placeholder: "my.1password.com" }],
+  configFields: [{ key: "account", label: "Account", type: "text", placeholder: "my.1password.com", hint: "Optional 1Password account identifier." }],
   supportsUnlock: false,
   supportsLock: false,
   supportsStatus: false,
@@ -67055,13 +67061,22 @@ var BUILTIN_PROVIDERS = [{
 var providersOf = (roster) => Array.isArray(roster?.secretStore?.providers) ? roster.secretStore.providers : BUILTIN_PROVIDERS;
 var providerOf = (roster, kind) => providersOf(roster).find((provider) => provider?.kind === kind);
 var providerNameOf = (provider) => provider?.label || provider?.kind || "";
+var hasControlChar = (value) => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+};
 var validProviderReference = (provider, value) => {
-  const trimmed2 = String(value ?? "").trim();
-  if (trimmed2.length === 0 || trimmed2.length > MAX_OP_REF_LENGTH) return false;
-  if (provider?.kind === "onepassword" || provider?.referencePrefix === "op://") return validOpRef(trimmed2);
-  const prefix = typeof provider?.referencePrefix === "string" ? provider.referencePrefix : "";
-  if (prefix === "" || !trimmed2.startsWith(prefix) || trimmed2.length === prefix.length) return false;
-  return !/[\s\u0000-\u001f\u007f]/.test(trimmed2);
+  const raw = String(value ?? "");
+  const trimmed2 = raw.trim();
+  if (trimmed2.length === 0 || trimmed2.length > MAX_OP_REF_LENGTH || !provider) return false;
+  if (provider.kind === "onepassword" || provider.referencePrefix === "op://") return validOpRef(trimmed2);
+  const prefix = typeof provider.referencePrefix === "string" ? provider.referencePrefix : "";
+  if (prefix === "") return raw === trimmed2 && !hasControlChar(trimmed2);
+  if (!trimmed2.startsWith(prefix) || trimmed2.length === prefix.length) return false;
+  return !/\s/.test(trimmed2) && !hasControlChar(trimmed2);
 };
 var inLocalWindow = () => {
   const loc = typeof location !== "undefined" && location !== null ? location : typeof window !== "undefined" && window !== null ? window.location : void 0;
@@ -67728,6 +67743,7 @@ function ProviderConfigFields({ provider, actions, run: run2, readOnly = false }
   const [draft, setDraft] = (0, import_react41.useState)(initial);
   const [savedNotice, setSavedNotice] = (0, import_react41.useState)(false);
   if (fields.length === 0) return null;
+  const labelOf2 = (value) => provider.builtin === true ? t(value) : value;
   const change = (key, value) => {
     setDraft((prev) => ({ ...prev, [key]: value }));
     setSavedNotice(false);
@@ -67747,10 +67763,10 @@ function ProviderConfigFields({ provider, actions, run: run2, readOnly = false }
     fields.map((field) => field.type === "enum" ? (0, import_react41.createElement)(
       "div",
       { key: field.key, className: "bt-secret-provider-field" },
-      (0, import_react41.createElement)("span", { className: "bt-secret-edit-label" }, field.label),
+      (0, import_react41.createElement)("span", { className: "bt-secret-edit-label" }, labelOf2(field.label)),
       (0, import_react41.createElement)(
         Segmented,
-        { label: field.label, value: String(draft[field.key] ?? ""), className: "bt-secret-seg-compact" },
+        { label: labelOf2(field.label), value: String(draft[field.key] ?? ""), className: "bt-secret-seg-compact" },
         (field.options ?? []).map((option) => {
           const value = providerOptionValue(option);
           return (0, import_react41.createElement)("button", {
@@ -67760,20 +67776,20 @@ function ProviderConfigFields({ provider, actions, run: run2, readOnly = false }
             onClick: () => {
               if (!readOnly) change(field.key, value);
             }
-          }, providerOptionLabel(option));
+          }, labelOf2(providerOptionLabel(option)));
         })
       ),
-      field.hint ? (0, import_react41.createElement)("span", { className: "bt-set-hint" }, field.hint) : null
+      field.hint ? (0, import_react41.createElement)("span", { className: "bt-set-hint" }, labelOf2(field.hint)) : null
     ) : (0, import_react41.createElement)(
       "label",
       { key: field.key, className: "bt-secret-provider-field" },
-      (0, import_react41.createElement)("span", { className: "bt-secret-edit-label" }, field.label),
+      (0, import_react41.createElement)("span", { className: "bt-secret-edit-label" }, labelOf2(field.label)),
       (0, import_react41.createElement)("input", {
         className: "bt-input bt-secret-account-input",
         type: field.type === "https-url" ? "url" : "text",
         disabled: readOnly,
-        "aria-label": field.label,
-        placeholder: field.placeholder ?? "",
+        "aria-label": labelOf2(field.label),
+        placeholder: field.placeholder ? labelOf2(field.placeholder) : "",
         value: String(draft[field.key] ?? ""),
         spellCheck: false,
         autoComplete: "off",
@@ -67781,7 +67797,7 @@ function ProviderConfigFields({ provider, actions, run: run2, readOnly = false }
           if (!readOnly) change(field.key, event.target.value);
         }
       }),
-      field.hint ? (0, import_react41.createElement)("span", { className: "bt-set-hint" }, field.hint) : null
+      field.hint ? (0, import_react41.createElement)("span", { className: "bt-set-hint" }, labelOf2(field.hint)) : null
     )),
     (0, import_react41.createElement)(
       "div",
@@ -67797,11 +67813,19 @@ function ProviderSession({ provider, actions, readOnly = false }) {
   const [busy, setBusy] = (0, import_react41.useState)(false);
   const [message, setMessage] = (0, import_react41.useState)("");
   const [failure, setFailure] = (0, import_react41.useState)("");
+  const configKey = JSON.stringify(provider.config ?? {});
+  (0, import_react41.useEffect)(() => {
+    setStatus(null);
+    setSecret("");
+    setMessage("");
+    setFailure("");
+  }, [configKey]);
   const local = inLocalWindow();
   const canCheck = local && provider.supportsStatus === true && typeof actions.secretProviderStatus === "function";
   const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === "function";
   const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === "function";
   if (!local || !canCheck && !canUnlock && !canLock) return null;
+  const showUnlock = canUnlock && (provider.supportsStatus !== true || status?.canUnlock === true);
   const stateName2 = status && typeof status.state === "string" ? status.state : "";
   const fail2 = (error) => setFailure(String(error?.message ?? error));
   const check = () => {
@@ -67845,7 +67869,7 @@ function ProviderSession({ provider, actions, readOnly = false }) {
     status ? (0, import_react41.createElement)("span", { className: "bt-set-hint", role: "status", "data-state": stateName2 }, t("Status: {state}", { state: stateName2 })) : null,
     message ? (0, import_react41.createElement)("span", { className: "bt-set-hint bt-secret-ok", role: "status" }, message) : null,
     failure ? (0, import_react41.createElement)("span", { className: "bt-secret-error", role: "alert" }, failure) : null,
-    canUnlock && status?.canUnlock === true ? (0, import_react41.createElement)(
+    showUnlock ? (0, import_react41.createElement)(
       "div",
       { className: "bt-secret-provider-row" },
       (0, import_react41.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react41.createElement)(MaskedInput, { value: secret, onChange: setSecret, label: t("Unlock key"), disabled: busy || readOnly })),
@@ -106349,7 +106373,7 @@ function isNewerRelease(candidate, current2) {
 
 // src/shared/release-notes.js
 var SPONSOR_PROVIDER_ID = /^(?=.{1,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
-function hasControlChar(text) {
+function hasControlChar2(text) {
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
     if (code <= 31 || code === 127) return true;
@@ -106428,7 +106452,7 @@ function parseAuthority(authority) {
   return authority;
 }
 function safeHttpsUrl(value) {
-  if (typeof value !== "string" || hasControlChar(value)) return void 0;
+  if (typeof value !== "string" || hasControlChar2(value)) return void 0;
   const trimmed2 = value.trim();
   if (trimmed2.includes("\\") || /\s/u.test(trimmed2)) return void 0;
   const match = /^[Hh][Tt][Tt][Pp][Ss]:\/\/([^/?#]+)([/?#].*)?$/.exec(trimmed2);

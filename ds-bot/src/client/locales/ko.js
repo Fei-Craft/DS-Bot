@@ -230,6 +230,7 @@ export const KO = {
   "External cache cleared.": "외부 캐시가 지워졌습니다.",
   "Refresh external secrets": "외부 시크릿 새로고침",
   "{provider} reference": "{provider} 참조",
+  "Optional 1Password account identifier.": "선택 사항인 1Password 계정 식별자.",
   " Use {hint}.": " {hint} 형식을 입력하세요.",
   "Use {hint}.": "{hint} 형식을 입력하세요.",
   "{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.": "{bot}은 값을 보지 못합니다. {prefix} 참조만 저장되며 필요할 때 {provider}가 확인합니다.",

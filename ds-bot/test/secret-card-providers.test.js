@@ -5,26 +5,31 @@ import { test } from 'node:test'
 import { build } from 'esbuild'
 
 const PLUGIN = fileURLToPath(new URL('..', import.meta.url))
-let bundlePromise
-const getBundle = () => (bundlePromise ??= build({
-  stdin: {
-    contents: "export { SecretCard, SecretsPage } from './src/client/secret-card.js'",
-    resolveDir: PLUGIN,
-  },
-  bundle: true,
-  format: 'cjs',
-  platform: 'browser',
-  write: false,
-  logLevel: 'silent',
-  external: ['react', '@deepseek-ai/dsh-client-ui-primitives'],
-}).then(({ outputFiles }) => outputFiles[0].text))
+const BASE_CONTENTS = "export { SecretCard, SecretsPage } from './src/client/secret-card.js'"
+const LOCALE_CONTENTS = `import './src/client/locales/all.js'\n${BASE_CONTENTS}\nexport { installLocale } from './src/client/i18n.js'`
+const bundles = new Map()
+const getBundle = (contents = BASE_CONTENTS) => {
+  if (!bundles.has(contents)) {
+    bundles.set(contents, build({
+      stdin: { contents, resolveDir: PLUGIN },
+      bundle: true,
+      format: 'cjs',
+      platform: 'browser',
+      write: false,
+      logLevel: 'silent',
+      external: ['react', '@deepseek-ai/dsh-client-ui-primitives'],
+    }).then(({ outputFiles }) => outputFiles[0].text))
+  }
+  return bundles.get(contents)
+}
 
-function loadSecretCard({ location } = {}) {
-  return getBundle().then((code) => {
+function loadSecretCard({ location, withLocales = false } = {}) {
+  return getBundle(withLocales ? LOCALE_CONTENTS : BASE_CONTENTS).then((code) => {
     // Hooks live per component instance (by tree path + component name), so
     // conditionally mounted components such as AddSecret keep their own state.
     const stores = new Map()
     let active = null
+    let pendingEffects = []
     const react = {
       Fragment: 'fragment',
       createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
@@ -45,7 +50,16 @@ function loadSecretCard({ location } = {}) {
         return store.slots[i]
       },
       useId: () => 'secret-id',
-      useEffect() {},
+      useEffect: (fn, deps) => {
+        const store = active
+        const i = store.index++
+        const prev = store.slots[i]
+        const changed = prev === undefined || deps === undefined || !prev.deps
+          || prev.deps.length !== deps.length || deps.some((dep, j) => !Object.is(dep, prev.deps[j]))
+        if (prev === undefined) store.slots[i] = { deps, cleanup: undefined }
+        else prev.deps = deps
+        if (changed) pendingEffects.push({ store, i, fn })
+      },
       useLayoutEffect() {},
       useSyncExternalStore: (_sub, snap) => snap(),
     }
@@ -79,7 +93,18 @@ function loadSecretCard({ location } = {}) {
       }
       return { ...node, props: { ...(node.props ?? {}), children: expand(node.props?.children, path) } }
     }
-    const render = (Component, props) => expand(react.createElement(Component, props), 'root')
+    const render = (Component, props) => {
+      pendingEffects = []
+      const tree = expand(react.createElement(Component, props), 'root')
+      const queue = pendingEffects
+      pendingEffects = []
+      for (const item of queue) {
+        const slot = item.store.slots[item.i]
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = item.fn() || undefined
+      }
+      return tree
+    }
     const findAll = (node, pred, out = []) => {
       if (Array.isArray(node)) { for (const child of node) findAll(child, pred, out); return out }
       if (!node || typeof node !== 'object') return out
@@ -120,9 +145,25 @@ const builtinProvider = provider('onepassword', {
   label: '1Password',
   referencePrefix: 'op://',
   referenceHint: 'op://vault/item/field',
-  configFields: [{ key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com' }],
+  configFields: [{ key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com', hint: 'Optional 1Password account identifier.' }],
   builtin: true,
 })
+
+function makeTestLocale(active) {
+  const dicts = new Map()
+  return {
+    getLocale: () => ({ active, locales: [] }),
+    register: (ns, lang, dict) => {
+      if (!dicts.has(ns)) dicts.set(ns, {})
+      dicts.get(ns)[lang] = dict
+      return () => {}
+    },
+    bind: ns => (key, params) => {
+      const text = dicts.get(ns)?.[active]?.[key] ?? key
+      return params ? text.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match)) : text
+    },
+  }
+}
 
 const makeActions = (calls = {}) => ({
   secretSet: payload => { calls.set = [...(calls.set ?? []), payload]; return Promise.resolve(true) },
@@ -432,4 +473,132 @@ test('vault, ref and file request cards keep their existing flows and op:// keep
   opInput().props.onChange({ target: { value: 'op://Vault/Item/field' } })
   tree = page.render(page.SecretsPage, { roster: pageRoster, actions: pageActions, run: p => Promise.resolve(p), Section })
   assert.equal(saveKey().props.disabled, false)
+})
+
+test('a provider without referencePrefix validates non-empty references without control characters or edge whitespace', async () => {
+  const noprefix = provider('noprefix', { label: 'NoPrefix', referencePrefix: '', referenceHint: 'item/field' })
+  const add = await loadSecretCard()
+  const calls = {}
+  const roster = { bots: [], byId: {}, secrets: [], prefs: {}, secretStore: { mode: 'plaintext', locked: false, providers: [noprefix] } }
+  const props = { roster, actions: makeActions(calls), run: p => Promise.resolve(p), Section }
+  let tree = add.render(add.SecretsPage, props)
+  add.buttonWithText(tree, 'Add a key').props.onClick()
+  tree = add.render(add.SecretsPage, props)
+  add.buttonWithText(tree, 'NoPrefix').props.onClick()
+  tree = add.render(add.SecretsPage, props)
+  add.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Key name')[0].props.onChange({ target: { value: 'NP_KEY' } })
+  tree = add.render(add.SecretsPage, props)
+  const refInput = () => add.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'NoPrefix reference')[0]
+  const saveKey = () => add.findAll(tree, n => n.type === 'button' && add.textOf(n).trim() === 'Save key')[0]
+  refInput().props.onChange({ target: { value: '  item/field' } })
+  tree = add.render(add.SecretsPage, props)
+  assert.equal(saveKey().props.disabled, true)
+  refInput().props.onChange({ target: { value: 'item\u0001field' } })
+  tree = add.render(add.SecretsPage, props)
+  assert.equal(saveKey().props.disabled, true)
+  refInput().props.onChange({ target: { value: 'item/field' } })
+  tree = add.render(add.SecretsPage, props)
+  assert.equal(saveKey().props.disabled, false)
+  saveKey().props.onClick()
+  await tick()
+  assert.deepEqual(plain(calls.set), [{ name: 'NP_KEY', purpose: '', reference: 'item/field', scope: 'all' }])
+
+  const edit = await loadSecretCard()
+  const editCalls = {}
+  const editRoster = {
+    bots: [], byId: {}, prefs: {},
+    secrets: [{ name: 'NP', kind: 'external', providerId: 'noprefix', reference: 'item/old', providerAvailable: true, externalStatus: 'ready', scope: 'all', createdAt: 1, updatedAt: 1 }],
+    secretStore: { mode: 'plaintext', locked: false, providers: [noprefix] },
+  }
+  const editActions = makeActions(editCalls)
+  tree = edit.render(edit.SecretsPage, { roster: editRoster, actions: editActions, run: p => Promise.resolve(p), Section })
+  edit.findAll(tree, n => n.type === 'button' && String(n.props.className ?? '').includes('bt-secret-summary'))[0].props.onClick()
+  tree = edit.render(edit.SecretsPage, { roster: editRoster, actions: editActions, run: p => Promise.resolve(p), Section })
+  const editInput = edit.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'NoPrefix reference')[0]
+  assert.equal(editInput.props.value, 'item/old')
+  editInput.props.onChange({ target: { value: 'item/new' } })
+  tree = edit.render(edit.SecretsPage, { roster: editRoster, actions: editActions, run: p => Promise.resolve(p), Section })
+  const editSave = edit.findAll(tree, n => n.type === 'button' && edit.textOf(n).trim() === 'Save')[1]
+  assert.equal(edit.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'NoPrefix reference')[0].props.value, 'item/new')
+  assert.equal(editSave.props.disabled, false)
+  editSave.props.onClick()
+  await tick()
+  assert.deepEqual(plain(editCalls.set), [{ name: 'NP', reference: 'item/new' }])
+
+  const card = await loadSecretCard()
+  const cardCalls = {}
+  const bot = { id: 'b1', name: 'Chief' }
+  const cardActions = { holdCard: () => () => {}, secretSet: payload => { cardCalls.set = payload; return Promise.resolve(true) }, secretCancel: () => Promise.resolve(true) }
+  const cardRoster = { bots: [bot], byId: { b1: bot }, secrets: [], secretStore: { providers: [noprefix] } }
+  const cardProps = { sessionId: 'b1', bot, request: { id: 'r1', kind: 'fill', name: 'NP_KEY' }, roster: cardRoster, actions: cardActions }
+  tree = card.render(card.SecretCard, cardProps)
+  card.buttonWithText(tree, 'NoPrefix').props.onClick()
+  tree = card.render(card.SecretCard, cardProps)
+  card.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'NoPrefix reference')[0].props.onChange({ target: { value: 'item/field' } })
+  tree = card.render(card.SecretCard, cardProps)
+  card.findAll(tree, n => n.type === 'button' && n.props.className === 'bt-q-submit')[0].props.onClick()
+  await tick()
+  assert.deepEqual(plain(cardCalls.set), { requestId: 'r1', reference: 'item/field', scope: 'all' })
+})
+
+test('supportsUnlock without a status method shows the unlock field directly', async () => {
+  const { SecretsPage, render, findAll, buttonWithText } = await loadSecretCard()
+  const calls = {}
+  const nostatus = provider('nostatus', { label: 'NoStatus', supportsUnlock: true, supportsStatus: false, supportsLock: false })
+  const roster = { bots: [], byId: {}, secrets: [], prefs: {}, secretStore: { mode: 'plaintext', locked: false, providers: [nostatus] } }
+  const props = { roster, actions: makeActions(calls), run: p => Promise.resolve(p), Section }
+  let tree = render(SecretsPage, props)
+  const unlockInput = () => findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Unlock key')[0]
+  assert.ok(unlockInput())
+  unlockInput().props.onChange({ target: { value: 'good-secret' } })
+  tree = render(SecretsPage, props)
+  buttonWithText(tree, 'Unlock').props.onClick()
+  tree = render(SecretsPage, props)
+  assert.equal(unlockInput().props.value, '')
+  await tick()
+  assert.deepEqual(calls.unlock, [['nostatus', 'good-secret']])
+})
+
+test('changing provider config resets stale session status and messages', async () => {
+  const { SecretsPage, render, findAll, textOf, buttonWithText } = await loadSecretCard()
+  const calls = {}
+  const actions = makeActions(calls)
+  actions.secretProviderStatus = () => Promise.resolve({ state: 'ready', canUnlock: false })
+  const fakevault = provider('fakevault', { label: 'FakeVault', supportsStatus: true, supportsUnlock: true, supportsLock: true, config: { endpoint: 'https://a.example' } })
+  const roster = { bots: [], byId: {}, secrets: [], prefs: {}, secretStore: { mode: 'plaintext', locked: false, providers: [fakevault] } }
+  const props = { roster, actions, run: p => Promise.resolve(p), Section }
+  let tree = render(SecretsPage, props)
+  buttonWithText(tree, 'Check status').props.onClick()
+  await tick()
+  tree = render(SecretsPage, props)
+  assert.equal(findAll(tree, n => n.props?.['data-state'] === 'ready').length, 1)
+
+  const nextRoster = {
+    ...roster,
+    secretStore: { ...roster.secretStore, providers: [{ ...fakevault, config: { endpoint: 'https://b.example' } }] },
+  }
+  tree = render(SecretsPage, { ...props, roster: nextRoster })
+  tree = render(SecretsPage, { ...props, roster: nextRoster })
+  assert.equal(findAll(tree, n => n.props?.['data-state']).length, 0)
+  assert.equal(findAll(tree, n => textOf(n).includes('Status: ready')).length, 0)
+})
+
+test('builtin provider config copy is translated while external plugin copy stays raw', async () => {
+  const loaded = await loadSecretCard({ withLocales: true })
+  const off = loaded.installLocale(makeTestLocale('zh'))
+  try {
+    const external = provider('extvault', {
+      label: 'ExtVault',
+      configFields: [{ key: 'account', label: 'Account', type: 'text', hint: 'Plugin hint' }],
+    })
+    const roster = { bots: [], byId: {}, secrets: [], prefs: {}, secretStore: { mode: 'plaintext', locked: false, providers: [builtinProvider, external] } }
+    const tree = loaded.render(loaded.SecretsPage, { roster, actions: makeActions({}), run: p => Promise.resolve(p), Section })
+    assert.equal(loaded.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === '账户').length, 1)
+    assert.equal(loaded.findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Account').length, 1)
+    const text = loaded.textOf(tree)
+    assert.match(text, /可选的 1Password 账号标识。/)
+    assert.match(text, /Plugin hint/)
+  } finally {
+    off()
+  }
 })

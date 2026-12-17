@@ -34,7 +34,7 @@ const BUILTIN_PROVIDERS = [{
   label: '1Password',
   referencePrefix: 'op://',
   referenceHint: 'op://vault/item/field',
-  configFields: [{ key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com' }],
+  configFields: [{ key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com', hint: 'Optional 1Password account identifier.' }],
   supportsUnlock: false,
   supportsLock: false,
   supportsStatus: false,
@@ -47,15 +47,26 @@ const providersOf = roster => (Array.isArray(roster?.secretStore?.providers) ? r
 const providerOf = (roster, kind) => providersOf(roster).find(provider => provider?.kind === kind)
 const providerNameOf = provider => provider?.label || provider?.kind || ''
 
+const hasControlChar = (value) => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 32 || code === 127) return true
+  }
+  return false
+}
+
 // op:// keeps its strict built-in syntax; any other provider gets the basic shape
-// its own referencePrefix declares, and the host does the final validation.
+// its own referencePrefix declares, and the host does the final validation. A
+// provider with no prefix delegates the reference shape to its own isReference.
 const validProviderReference = (provider, value) => {
-  const trimmed = String(value ?? '').trim()
-  if (trimmed.length === 0 || trimmed.length > MAX_OP_REF_LENGTH) return false
-  if (provider?.kind === 'onepassword' || provider?.referencePrefix === 'op://') return validOpRef(trimmed)
-  const prefix = typeof provider?.referencePrefix === 'string' ? provider.referencePrefix : ''
-  if (prefix === '' || !trimmed.startsWith(prefix) || trimmed.length === prefix.length) return false
-  return !/[\s\u0000-\u001f\u007f]/.test(trimmed)
+  const raw = String(value ?? '')
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > MAX_OP_REF_LENGTH || !provider) return false
+  if (provider.kind === 'onepassword' || provider.referencePrefix === 'op://') return validOpRef(trimmed)
+  const prefix = typeof provider.referencePrefix === 'string' ? provider.referencePrefix : ''
+  if (prefix === '') return raw === trimmed && !hasControlChar(trimmed)
+  if (!trimmed.startsWith(prefix) || trimmed.length === prefix.length) return false
+  return !/\s/.test(trimmed) && !hasControlChar(trimmed)
 }
 
 const inLocalWindow = () => {
@@ -606,6 +617,7 @@ function ProviderConfigFields({ provider, actions, run, readOnly = false }) {
   const [draft, setDraft] = useState(initial)
   const [savedNotice, setSavedNotice] = useState(false)
   if (fields.length === 0) return null
+  const labelOf = value => (provider.builtin === true ? t(value) : value)
   const change = (key, value) => { setDraft(prev => ({ ...prev, [key]: value })); setSavedNotice(false) }
   const ready = !readOnly && typeof actions.setPrefs === 'function'
     && fields.every(field => field.required !== true || String(draft[field.key] ?? '').trim() !== '')
@@ -618,30 +630,30 @@ function ProviderConfigFields({ provider, actions, run, readOnly = false }) {
   return h('div', { className: 'bt-secret-provider-config' },
     fields.map(field => field.type === 'enum'
       ? h('div', { key: field.key, className: 'bt-secret-provider-field' },
-          h('span', { className: 'bt-secret-edit-label' }, field.label),
-          h(Segmented, { label: field.label, value: String(draft[field.key] ?? ''), className: 'bt-secret-seg-compact' },
+          h('span', { className: 'bt-secret-edit-label' }, labelOf(field.label)),
+          h(Segmented, { label: labelOf(field.label), value: String(draft[field.key] ?? ''), className: 'bt-secret-seg-compact' },
             (field.options ?? []).map(option => {
               const value = providerOptionValue(option)
               return h('button', {
                 key: value, type: 'button', 'aria-pressed': String(draft[field.key] ?? '') === value,
                 onClick: () => { if (!readOnly) change(field.key, value) },
-              }, providerOptionLabel(option))
+              }, labelOf(providerOptionLabel(option)))
             })),
-          field.hint ? h('span', { className: 'bt-set-hint' }, field.hint) : null)
+          field.hint ? h('span', { className: 'bt-set-hint' }, labelOf(field.hint)) : null)
       : h('label', { key: field.key, className: 'bt-secret-provider-field' },
-          h('span', { className: 'bt-secret-edit-label' }, field.label),
+          h('span', { className: 'bt-secret-edit-label' }, labelOf(field.label)),
           h('input', {
             className: 'bt-input bt-secret-account-input',
             type: field.type === 'https-url' ? 'url' : 'text',
             disabled: readOnly,
-            'aria-label': field.label,
-            placeholder: field.placeholder ?? '',
+            'aria-label': labelOf(field.label),
+            placeholder: field.placeholder ? labelOf(field.placeholder) : '',
             value: String(draft[field.key] ?? ''),
             spellCheck: false,
             autoComplete: 'off',
             onChange: event => { if (!readOnly) change(field.key, event.target.value) },
           }),
-          field.hint ? h('span', { className: 'bt-set-hint' }, field.hint) : null)),
+          field.hint ? h('span', { className: 'bt-set-hint' }, labelOf(field.hint)) : null)),
     h('div', { className: 'bt-secret-row-actions' },
       savedNotice ? h('span', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Saved.')) : null,
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t('Save'))))
@@ -653,11 +665,19 @@ function ProviderSession({ provider, actions, readOnly = false }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [failure, setFailure] = useState('')
+  const configKey = JSON.stringify(provider.config ?? {})
+  useEffect(() => {
+    setStatus(null)
+    setSecret('')
+    setMessage('')
+    setFailure('')
+  }, [configKey])
   const local = inLocalWindow()
   const canCheck = local && provider.supportsStatus === true && typeof actions.secretProviderStatus === 'function'
   const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === 'function'
   const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === 'function'
   if (!local || (!canCheck && !canUnlock && !canLock)) return null
+  const showUnlock = canUnlock && (provider.supportsStatus !== true || status?.canUnlock === true)
   const stateName = status && typeof status.state === 'string' ? status.state : ''
   const fail = error => setFailure(String(error?.message ?? error))
   const check = () => {
@@ -683,7 +703,7 @@ function ProviderSession({ provider, actions, readOnly = false }) {
     status ? h('span', { className: 'bt-set-hint', role: 'status', 'data-state': stateName }, t('Status: {state}', { state: stateName })) : null,
     message ? h('span', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, message) : null,
     failure ? h('span', { className: 'bt-secret-error', role: 'alert' }, failure) : null,
-    canUnlock && status?.canUnlock === true
+    showUnlock
       ? h('div', { className: 'bt-secret-provider-row' },
           h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value: secret, onChange: setSecret, label: t('Unlock key'), disabled: busy || readOnly })),
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || secret === '', onClick: unlock }, t('Unlock')))

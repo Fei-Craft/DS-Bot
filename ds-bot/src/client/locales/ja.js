@@ -230,6 +230,7 @@ export const JA = {
   "External cache cleared.": "外部キャッシュをクリアしました。",
   "Refresh external secrets": "外部シークレットを更新",
   "{provider} reference": "{provider} 参照",
+  "Optional 1Password account identifier.": "任意の 1Password アカウント識別子。",
   " Use {hint}.": " {hint} 形式で入力してください。",
   "Use {hint}.": "{hint} 形式で入力してください。",
   "{bot} never sees the value. Only a {prefix} reference is saved; {provider} resolves it on demand.": "{bot} には値が渡されません。{prefix} 参照のみが保存され、必要時に {provider} が取得します。",
