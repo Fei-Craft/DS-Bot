@@ -872,7 +872,7 @@ export function apply(ctx) {
         const navigation = ctx.get('pluginNavigation')
         if (navigation !== undefined) return { navigate: () => navigation.openBundle(VOICE_BUNDLE) }
         const speech = ctx.get('remote.speech')
-        return speech === undefined || providerId === undefined ? null : { prepare: () => requestPreparation(speech, providerId) }
+        return speech === undefined || typeof providerId !== 'string' || providerId.trim() === '' ? null : { prepare: () => requestPreparation(speech, providerId) }
       },
       closingReply: (sessionId, turn) => {
         try {
@@ -965,7 +965,7 @@ export function apply(ctx) {
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: botId => actions.computerAllowForeground(botId),
   }), 'ds-bot: computer bridge')
-  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame, sidebarPref, settingsShellHeld } })
+  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, mergedSessionStatus: sessionStatus.source } })
   // Since DSH 0.2.1-alpha.3 user text is drawn by rules and a content factory, not the
   // primitives' text projection; the user's bubble draws with either (user-message.js).
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === 'function'
@@ -1113,11 +1113,19 @@ export function apply(ctx) {
   // forward their own `actions` prop or store onto a shadowed entry, clobbering
   // `inject().actions` (#2278). Pinning DS Bot's action bag on each registered
   // component guarantees our views keep DS Bot's `actions` across the slot boundary.
+  const resolveSessionStatusHook = (props) => (
+    sessionStatus.hasActiveSource() && typeof props.useMergedSessionStatus === 'function'
+      ? props.useMergedSessionStatus
+      : props.useSessionStatus
+  )
   const pinnedComponents = new WeakMap()
   const pinActions = (Comp) => {
     let Bound = pinnedComponents.get(Comp)
     if (Bound === undefined) {
-      Bound = props => h(Comp, { ...props, actions })
+      Bound = (props) => {
+        const useSessionStatus = resolveSessionStatusHook(props)
+        return h(Comp, { ...props, ...(useSessionStatus !== undefined ? { useSessionStatus } : {}), actions })
+      }
       Bound.displayName = `DsBot(${Comp.displayName || Comp.name || 'Slot'})`
       pinnedComponents.set(Comp, Bound)
     }
@@ -1131,7 +1139,8 @@ export function apply(ctx) {
       sidebarMounts += 1
       return () => { sidebarMounts -= 1 }
     }, [])
-    return h(TeamSidebar, { ...props, actions })
+    const useSessionStatus = resolveSessionStatusHook(props)
+    return h(TeamSidebar, { ...props, ...(useSessionStatus !== undefined ? { useSessionStatus } : {}), actions })
   }
   SidebarSeat.displayName = 'DsBot(TeamSidebar)'
   pinnedComponents.set(SidebarSeat, SidebarSeat)

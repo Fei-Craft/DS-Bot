@@ -1766,7 +1766,7 @@ function renderTranscriptRows({
         name: CHAT_NODE_SLOT,
         slotKey: row.kind,
         resetKey: rk,
-        props: { row, sessionId, bot, roster, actions, useUi },
+        props: { row, sessionId, bot, roster, actions, useUi, usePresentation: () => 'comfortable' },
         fallback: renderDefault,
       })
       : h(SlotErrorBoundary, {

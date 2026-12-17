@@ -947,7 +947,7 @@ function ModelForm({ row, detail, mode, disabled, canDelete, taken, focusContext
       const next = ['text', 'image'].filter(kind => nextSet.has(kind))
       if (next.length === 0) return
       const updated = { ...model, [key]: next }
-      if (family === 'deepseek' && !next.includes('image')) { delete updated.imagePixelBudget; delete updated.imageMaxBytes }
+      if (family === 'deepseek' && !next.includes('image')) { delete updated.imagePixelBudget; delete updated.imageMaxBytes; delete updated.imageTargetBytes }
       onChange(updated)
     },
   })

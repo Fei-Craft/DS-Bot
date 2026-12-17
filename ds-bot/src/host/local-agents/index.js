@@ -795,9 +795,23 @@ export function install(rt, {
   // Any Session can pick a local route, but a Bot's scope is the only one
   // tools.js gives approve_agent_action. Every other Session gets it globally
   // on the steps that run on a local route, so its CLI's prompts are asked.
+  // DSH 0.3.0 removed `tools.register(def, { when })`; use a scoped `tools.include`
+  // source when available so `approve_agent_action` never leaks into non-local sessions.
   const tools = ctx.get?.('tools')
-  if (typeof tools?.register === 'function') {
-    ctx.effect(() => tools.register(rt.localAgentTools[0], {
+  const approveTool = rt.localAgentTools[0]
+  if (typeof tools?.include === 'function') {
+    const isLocalNonBot = (scope) => {
+      const agent = scope?.session !== undefined ? scope : undefined
+      if (agent === undefined || rt.isBotSession?.(agent.session?.id) === true) return false
+      const provider = agent.session?.requestHeader?.()?.config?.provider ?? agent.options?.provider
+      return isLocalAgentRoute(provider)
+    }
+    ctx.effect(() => tools.include({
+      get: (name, scope) => (name === approveTool.name && isLocalNonBot(scope) ? approveTool : undefined),
+      getAll: scope => (isLocalNonBot(scope) ? [approveTool] : []),
+    }), 'ds-bot: local agent approvals')
+  } else if (typeof tools?.register === 'function') {
+    ctx.effect(() => tools.register(approveTool, {
       when: ({ agent, modelSelection }) => isLocalAgentRoute(modelSelection?.provider) && rt.isBotSession?.(agent?.session?.id) !== true,
     }), 'ds-bot: local agent approvals')
   }

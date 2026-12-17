@@ -3663,7 +3663,13 @@ export function install(rt) {
           const linkedFrom = session => loggedReceipt(session, (from, content) =>
             from === undefined ? previousLinked && namesReceivingPart(content, number) : receiptSources.has(from))
           const stored = await rt.inspectSession(sessionId, linkedFrom).catch(() => undefined)
-          previousLinked = stored?.value ?? linkedFrom((await rt.resolveLiveAgent(sessionId))?.session)
+          const observed = stored === undefined && typeof rt.observeSession === 'function'
+            ? await rt.observeSession(sessionId, obs => linkedFrom({
+                inheritedEventCount: obs?.inheritedEventCount ?? 0,
+                snapshotEvents: (from = 0) => (Array.isArray(obs?.events) ? obs.events.slice(from) : []),
+              }), { projectionMode: 'none' }).catch(() => undefined)
+            : undefined
+          previousLinked = stored?.value ?? observed ?? linkedFrom((await rt.resolveLiveAgent(sessionId))?.session)
           if (previousLinked) receiptSources.add(sessionId)
         }
         legacySuccessor = loggedLegacyTarget && previousLinked
@@ -4468,15 +4474,47 @@ export function install(rt) {
                 if (entry.owner.runtimeLost === true) {
                   if (typeof coldInbox.session?.deriveMessages === 'function') {
                     coldUnread = unreadRequestsForRuntimeLost(coldInbox.session, entry.sessionId, entry.owner.runtimeLostContext ?? {}, { markOriginSent: false })
-                  } else if (typeof rt.inspectSession === 'function') {
+                  } else if (typeof rt.inspectSession === 'function' || typeof rt.observeSession === 'function') {
                     try {
-                      const inspected = await rt.inspectSession(
-                        entry.sessionId,
-                        session => unreadRequestsForRuntimeLost(session, entry.sessionId, entry.owner.runtimeLostContext ?? {}, { markOriginSent: false }),
-                        AbortSignal.timeout(Math.max(1, Number(partActivationOptions().activationTimeoutMs) || 30_000)),
-                      )
-                      if (inspected?.ok === true) coldUnread = inspected.value
-                      else runtimeLostUnreadable = true
+                      const timeoutSignal = AbortSignal.timeout(Math.max(1, Number(partActivationOptions().activationTimeoutMs) || 30_000))
+                      const inspected = typeof rt.inspectSession === 'function'
+                        ? await rt.inspectSession(
+                            entry.sessionId,
+                            session => unreadRequestsForRuntimeLost(session, entry.sessionId, entry.owner.runtimeLostContext ?? {}, { markOriginSent: false }),
+                            timeoutSignal,
+                          )
+                        : undefined
+                      if (inspected?.ok === true) {
+                        coldUnread = inspected.value
+                      } else if (typeof rt.observeSession === 'function') {
+                        const observedEvents = await rt.observeSession(
+                          entry.sessionId,
+                          obs => (Array.isArray(obs?.events) ? [...obs.events] : undefined),
+                          { projectionMode: 'none', signal: timeoutSignal },
+                        )
+                        if (Array.isArray(observedEvents)) {
+                          const sessionMod = await import('@deepseek-ai/dsh-session')
+                          let foldSurface = sessionMod.foldSurface
+                          if (typeof foldSurface !== 'function') {
+                            try { foldSurface = (await import('@deepseek-ai/dsh-session-store')).foldSurface } catch {}
+                          }
+                          if (typeof foldSurface === 'function' && typeof sessionMod.deriveEventMessage === 'function') {
+                            const surface = foldSurface(observedEvents, ctx.get?.('sessions')?.messageProjections ?? [])
+                            const derived = []
+                            for (const seq of surface.nodes) {
+                              const msg = sessionMod.deriveEventMessage(observedEvents[seq], surface.projectedMessages)
+                              if (msg !== null) derived.push(msg)
+                            }
+                            coldUnread = unreadRequestsForRuntimeLost({ deriveMessages: () => derived }, entry.sessionId, entry.owner.runtimeLostContext ?? {}, { markOriginSent: false })
+                          } else {
+                            runtimeLostUnreadable = true
+                          }
+                        } else {
+                          runtimeLostUnreadable = true
+                        }
+                      } else {
+                        runtimeLostUnreadable = true
+                      }
                     } catch {
                       runtimeLostUnreadable = true
                     }
@@ -6961,7 +6999,7 @@ export function install(rt) {
     const failError = end?.data?.reason?.error ?? end?.data?.reason?.failure
     const failCode = failError === undefined || failError === null ? undefined : normalizeFailureCode(failError)
     if (failCode === 'UNSUPPORTED_REASONING_EFFORT') return
-    if ((failCode !== undefined && (BLOCKING_CODES.has(failCode) || PAUSED_CODES.has(failCode) || failCode === 'LOCAL_AGENT_SESSION_LOST' || failCode === OVERFLOW || failCode === REQUEST_TOO_LARGE || failCode === TOOL_HISTORY_INVALID || failCode === INPUT_CONTENT_BLOCKED)) || isOrphanToolUseError(failError)) return
+    if ((failCode !== undefined && (BLOCKING_CODES.has(failCode) || PAUSED_CODES.has(failCode) || failCode === 'LOCAL_AGENT_SESSION_LOST' || failCode === OVERFLOW || failCode === 'IMAGE_REQUEST_TOO_LARGE' || failCode === REQUEST_TOO_LARGE || failCode === TOOL_HISTORY_INVALID || failCode === INPUT_CONTENT_BLOCKED)) || isOrphanToolUseError(failError)) return
     const id = agent.id
     if (!rt.isBotSession(id) || switches.has(id) || rt.live.get(id)?.lastSwitched || rt.isHandingOff?.(id)) return
     const nextTurn = agent.inbox?.nextTurn ?? []
@@ -7978,14 +8016,25 @@ export function install(rt) {
       const firstAgent = await (rt.resolveLiveAgent ?? rt.resolveAgent)(parts[0].sessionId).catch(() => undefined)
       let inherited = firstAgent?.session?.inheritedEventCount
       let events = firstAgent?.session?.snapshotEvents?.()
-      if (firstAgent === undefined && typeof rt.inspectSession === 'function') {
-        const cold = await rt.inspectSession(parts[0].sessionId, session => ({
-          inherited: session.inheritedEventCount,
-          events: session.snapshotEvents?.(),
-        })).catch(() => undefined)
+      if (firstAgent === undefined && (typeof rt.inspectSession === 'function' || typeof rt.observeSession === 'function')) {
+        const cold = typeof rt.inspectSession === 'function'
+          ? await rt.inspectSession(parts[0].sessionId, session => ({
+              inherited: session.inheritedEventCount,
+              events: session.snapshotEvents?.(),
+            })).catch(() => undefined)
+          : undefined
         if (cold?.ok === true) {
           inherited = cold.value?.inherited
           events = cold.value?.events
+        } else if (typeof rt.observeSession === 'function') {
+          const observed = await rt.observeSession(parts[0].sessionId, obs => ({
+            inherited: obs?.inheritedEventCount,
+            events: Array.isArray(obs?.events) ? [...obs.events] : undefined,
+          }), { projectionMode: 'none' }).catch(() => undefined)
+          if (observed !== undefined) {
+            inherited = observed.inherited
+            events = observed.events
+          }
         }
       }
       const movedOrigin = task.origin === 'fg-handoff' || task.origin === 'bot-handoff'
