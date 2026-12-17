@@ -361,6 +361,102 @@ describe('test-changed dependency graph and selection', () => {
       rmSync(repo, { recursive: true, force: true })
     }
   })
+
+  it('follows sibling-package imports and maps desktop css plus cloud-auth resources', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'dsb-test-changed-siblings-'))
+    const plugin = join(repo, 'ds-bot')
+    try {
+      writeRepoFile(repo, 'start.ps1', 'param()\n')
+      writeRepoFile(repo, 'cloud-auth/src/index.js', "export { device } from './device-auth.js'\n")
+      writeRepoFile(repo, 'cloud-auth/src/device-auth.js', "export { provider } from './providers.js'\nexport const device = 1\n")
+      writeRepoFile(repo, 'cloud-auth/src/providers.js', 'export const provider = 1\n')
+      writeRepoFile(repo, 'cloud-auth/src/orphan.js', 'export const orphan = 1\n')
+      writeRepoFile(repo, 'cloud-auth/schema.sql', 'create table t(id int);\n')
+      writeRepoFile(repo, 'cloud-auth/README.md', '# auth\n')
+      writeRepoFile(repo, 'link/server/server.ts', "import { auth } from './auth.ts'\nimport { store } from './store'\nimport { web } from './web.ts'\nexport const server = auth + store + web\n")
+      writeRepoFile(repo, 'link/server/auth.ts', 'export const auth = 1\n')
+      writeRepoFile(repo, 'link/server/store.ts', 'export const store = 1\n')
+      writeRepoFile(repo, 'link/server/panel.tsx', 'export const panel = 1\n')
+      writeRepoFile(repo, 'link/server/web.ts', "import { panel } from './panel'\nexport const web = panel\n")
+      writeRepoFile(repo, 'app/ui/src/theme/app.css', '.a{color:red}\n')
+      writeRepoFile(repo, 'app/ui/src/html-preview.js', 'export const preview = 1\n')
+      writeRepoFile(repo, 'ds-bot/test/cloud-auth.test.js', "import { device } from '../../cloud-auth/src/index.js'\nimport schema from '../../cloud-auth/schema.sql'\nexport const cloud = device + schema\n")
+      writeRepoFile(repo, 'ds-bot/test/phone.test.js', "import { server } from '../../link/server/server.ts'\nexport const phone = server\n")
+      writeRepoFile(repo, 'ds-bot/test/link-bundle.test.js', 'export const bundle = 1\n')
+      writeRepoFile(repo, 'ds-bot/test/style-debt.test.js', 'export const debt = 1\n')
+
+      const graph = buildReverseDependencyGraph(plugin)
+      assert.ok(graph.get('cloud-auth/src/device-auth.js')?.has('cloud-auth/src/index.js'))
+      assert.ok(graph.get('cloud-auth/src/providers.js')?.has('cloud-auth/src/device-auth.js'))
+      assert.ok(graph.get('link/server/auth.ts')?.has('link/server/server.ts'))
+      assert.ok(graph.get('link/server/store.ts')?.has('link/server/server.ts'))
+      assert.ok(graph.get('link/server/panel.tsx')?.has('link/server/web.ts'))
+      assert.equal(graph.has('cloud-auth/src/orphan.js'), false)
+
+      const device = selectAffectedTests([{ path: 'cloud-auth/src/device-auth.js' }], { pluginRoot: plugin, graph })
+      assert.equal(device.mode, 'selected')
+      assert.deepEqual(device.tests, ['test/cloud-auth.test.js'])
+      const providers = selectAffectedTests([{ path: 'cloud-auth/src/providers.js' }], { pluginRoot: plugin, graph })
+      assert.deepEqual(providers.tests, ['test/cloud-auth.test.js'])
+      const orphan = selectAffectedTests([{ path: 'cloud-auth/src/orphan.js' }], { pluginRoot: plugin, graph })
+      assert.equal(orphan.mode, 'none')
+
+      const auth = selectAffectedTests([{ path: 'link/server/auth.ts' }], { pluginRoot: plugin, graph })
+      assert.equal(auth.mode, 'selected')
+      assert.deepEqual(auth.tests, ['test/link-bundle.test.js', 'test/phone.test.js'])
+      const panel = selectAffectedTests([{ path: 'link/server/panel.tsx' }], { pluginRoot: plugin, graph })
+      assert.equal(panel.mode, 'selected')
+      assert.deepEqual(panel.tests, ['test/link-bundle.test.js', 'test/phone.test.js'])
+      const store = selectAffectedTests([{ path: 'link/server/store.ts' }], { pluginRoot: plugin, graph })
+      assert.deepEqual(store.tests, ['test/link-bundle.test.js', 'test/phone.test.js'])
+
+      const css = selectAffectedTests([{ path: 'app/ui/src/theme/app.css' }], { pluginRoot: plugin, graph })
+      assert.equal(css.mode, 'selected')
+      assert.deepEqual(css.tests, ['test/style-debt.test.js'])
+      const preview = selectAffectedTests([{ path: 'app/ui/src/html-preview.js' }], { pluginRoot: plugin, graph })
+      assert.equal(preview.mode, 'none')
+
+      for (const path of ['cloud-auth/schema.sql', 'cloud-auth/README.md']) {
+        const result = selectAffectedTests([{ path }], { pluginRoot: plugin, graph })
+        assert.equal(result.mode, 'selected', path)
+        assert.ok(result.tests.includes('test/cloud-auth.test.js'), path)
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  it('selects the real relay and cloud-auth tests for sibling sources and desktop css', () => {
+    const graph = buildReverseDependencyGraph(PLUGIN_ROOT)
+    for (const file of ['device-auth.js', 'oauth-provider.js', 'oauth-pages.js', 'oauth-clients.js', 'providers.js']) {
+      const result = selectAffectedTests([{ path: `cloud-auth/src/${file}` }], { pluginRoot: PLUGIN_ROOT, graph })
+      assert.equal(result.mode, 'selected', file)
+      assert.ok(result.tests.includes('test/cloud-auth.test.js'), `${file} -> ${result.tests.join(',')}`)
+    }
+    const relayTests = [
+      'test/phone.test.js',
+      'test/phone-push.test.js',
+      'test/cloud-auth.test.js',
+      'test/external-api.test.js',
+      'test/core-state-durability.test.js',
+    ]
+    for (const file of ['auth.ts', 'gateway.ts', 'store.ts', 'web.ts']) {
+      const result = selectAffectedTests([{ path: `link/server/${file}` }], { pluginRoot: PLUGIN_ROOT, graph })
+      assert.equal(result.mode, 'selected', file)
+      for (const testFile of relayTests) {
+        assert.ok(result.tests.includes(testFile), `${file} -> ${testFile}; got ${result.tests.join(',')}`)
+      }
+      assert.ok(result.tests.includes('test/link-bundle.test.js'), file)
+    }
+    const css = selectAffectedTests([{ path: 'app/ui/src/app.css' }], { pluginRoot: PLUGIN_ROOT, graph })
+    assert.equal(css.mode, 'selected')
+    assert.deepEqual(css.tests, ['test/style-debt.test.js'])
+    for (const path of ['cloud-auth/schema.sql', 'cloud-auth/wrangler.example.jsonc', 'cloud-auth/README.md']) {
+      const result = selectAffectedTests([{ path }], { pluginRoot: PLUGIN_ROOT, graph })
+      assert.equal(result.mode, 'selected', path)
+      assert.ok(result.tests.includes('test/cloud-auth.test.js'), `${path} -> ${result.tests.join(',')}`)
+    }
+  })
 })
 
 describe('test-changed runner arguments', () => {

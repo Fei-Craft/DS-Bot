@@ -10,7 +10,8 @@ const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_CONCURRENCY = 2
 const DEFAULT_TIMEOUT_MS = 120_000
 const CODE_EXTENSIONS = ['.js', '.mjs', '.cjs']
-const RESOLVE_EXTENSIONS = ['', '.js', '.mjs', '.cjs', '.json']
+const RESOLVE_EXTENSIONS = ['', '.js', '.mjs', '.cjs', '.json', '.ts', '.tsx']
+const TRACE_EXTENSIONS = ['.js', '.mjs', '.cjs', '.ts', '.tsx']
 const CLIENT_GUARD_TESTS = [
   'test/client-bundle.test.js',
   'test/ui-architecture-guard.test.js',
@@ -240,6 +241,69 @@ function listCodeFiles(pluginRoot) {
   return files
 }
 
+function addReverseEdge(graph, target, from) {
+  if (!target || target === from || target.split('/').includes('node_modules')) return
+  let dependents = graph.get(target)
+  if (!dependents) {
+    dependents = new Set()
+    graph.set(target, dependents)
+  }
+  dependents.add(from)
+}
+
+function readImportSpecifiers(absPath) {
+  try {
+    const source = readFileSync(absPath, 'utf8')
+    if (source.length > 4_000_000) return []
+    return extractImportSpecifiers(source)
+  } catch {
+    return []
+  }
+}
+
+function isTraceableSource(relPath) {
+  return TRACE_EXTENSIONS.some((ext) => relPath.endsWith(ext))
+}
+
+function isOutsidePluginFile(pluginRoot, boundary, relKey) {
+  if (boundary === pluginRoot) return false
+  const atBoundary = join(boundary, relKey)
+  if (!isFile(atBoundary) || isFile(join(pluginRoot, relKey))) return false
+  const insidePlugin = relative(pluginRoot, atBoundary)
+  return insidePlugin.startsWith('..') || isAbsolute(insidePlugin)
+}
+
+/**
+ * Files the plugin imports that live outside the plugin root (cloud-auth, link,
+ * scripts) still import their own siblings. Follow only that reached set, so a
+ * later edit under the sibling package selects the tests that import its entry.
+ * @param {Map<string, Set<string>>} graph
+ * @param {string} pluginRoot
+ * @param {string} boundary
+ */
+function traceReachedBoundaryFiles(graph, pluginRoot, boundary) {
+  const queue = []
+  for (const target of graph.keys()) {
+    if (isTraceableSource(target) && isOutsidePluginFile(pluginRoot, boundary, target)) queue.push(target)
+  }
+  const visited = new Set()
+  while (queue.length > 0) {
+    const from = queue.pop()
+    if (visited.has(from)) continue
+    visited.add(from)
+    if (from.split('/').includes('node_modules')) continue
+    const fromAbs = join(boundary, from)
+    const fromRel = toPosixPath(relative(pluginRoot, fromAbs))
+    for (const spec of readImportSpecifiers(fromAbs)) {
+      const target = resolveImportSpecifier(pluginRoot, fromRel, spec, boundary)
+      addReverseEdge(graph, target, from)
+      if (target && !visited.has(target) && isTraceableSource(target) && isOutsidePluginFile(pluginRoot, boundary, target)) {
+        queue.push(target)
+      }
+    }
+  }
+}
+
 /**
  * Build the reverse static dependency graph for a plugin root: target -> files that import it.
  * @param {string} pluginRoot
@@ -249,20 +313,11 @@ export function buildReverseDependencyGraph(pluginRoot = PLUGIN_ROOT) {
   const boundary = boundaryRoot(pluginRoot)
   const graph = new Map()
   for (const from of listCodeFiles(pluginRoot)) {
-    let source
-    try {
-      source = readFileSync(join(pluginRoot, from), 'utf8')
-    } catch {
-      continue
-    }
-    if (source.length > 4_000_000) continue
-    for (const spec of extractImportSpecifiers(source)) {
-      const target = resolveImportSpecifier(pluginRoot, from, spec, boundary)
-      if (!target || target === from) continue
-      if (!graph.has(target)) graph.set(target, new Set())
-      graph.get(target).add(from)
+    for (const spec of readImportSpecifiers(join(pluginRoot, from))) {
+      addReverseEdge(graph, resolveImportSpecifier(pluginRoot, from, spec, boundary), from)
     }
   }
+  traceReachedBoundaryFiles(graph, pluginRoot, boundary)
   return graph
 }
 
@@ -366,6 +421,8 @@ function explicitTestFiles(repoPath) {
   if (repoPath === 'CHANGELOG.md') tests.push('test/release-notes.test.js')
   if (repoPath.startsWith('link/')) tests.push('test/link-bundle.test.js')
   if (repoPath.startsWith('ds-bot/assets/')) tests.push('test/reply-fonts.test.js')
+  if (repoPath.startsWith('app/ui/src/') && repoPath.endsWith('.css')) tests.push('test/style-debt.test.js')
+  if (repoPath.startsWith('cloud-auth/') && !isTraceableSource(repoPath)) tests.push('test/cloud-auth.test.js')
   return tests
 }
 
