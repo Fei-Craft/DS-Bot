@@ -1175,7 +1175,7 @@ test('a blocked engine bundle warns about consent drift without pointing to Sett
   bundle.version = '2.0.0'
   await call('plugins-retry', {})
   assert.equal(bundle.enabled, false)
-  assert.match(warnings.join('\n'), /disabled plugin bundle .*dsh-subagent-codex.*changed since it was approved/)
+  assert.match(warnings.join('\n'), /disabled plugin bundle .*dsh-subagent-codex.*differs from its recorded baseline/)
   assert.doesNotMatch(warnings.join('\n'), /Settings → Plugins/)
 })
 
@@ -1266,7 +1266,8 @@ test('deselected installation-owned bundles remain approvable after consent drif
   bundle.version = '2.0.0'
   await first.call('plugins-retry', {})
   assert.deepEqual(toggles, [[bundle.name, false]])
-  assert.match(warnings.join('\n'), /changed since it was approved.*Approve it again in Settings → Plugins/)
+  assert.match(warnings.join('\n'), /differs from its recorded baseline.*Approve it in Settings → Plugins/)
+  assert.doesNotMatch(warnings.join('\n'), /since it was approved|Approve it again/)
   const assertBlocked = async (call) => {
     const listed = await call('plugins-list', {})
     assert.equal(listed.ok, true)

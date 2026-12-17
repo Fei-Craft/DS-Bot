@@ -585,7 +585,6 @@ test('PluginsPage shows consent-required with an Approve action, the reason bann
         desired: true,
         status: 'consent-required',
         consentRequired: true,
-        error: 'This plugin changed since it was approved (capabilities, execution tier, executable entry, content, or placement). It needs explicit approval before it can run again.',
       }
       : p)),
   }
@@ -616,6 +615,7 @@ test('PluginsPage shows consent-required with an Approve action, the reason bann
   tree = draw()
   findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Notes MCP'))[0].props.onClick()
   tree = draw()
+  assert.match(textOf(tree), /differs from its recorded baseline/)
   assert.match(textOf(tree), /capabilities, execution tier, executable entry, content, or placement/)
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-detail-err').length, 0, 'consent banner replaces duplicate hero error')
   const detailApproves = findAll(tree, n => n.type === 'button' && textOf(n) === 'Approve')
@@ -654,7 +654,7 @@ test('PluginsPage shows oversized content-hash consent reason in detail banner w
   findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Ego Lite Browser'))[0].props.onClick()
   tree = draw()
   assert.match(textOf(tree), /exceed the content hash limit/i, 'detail banner shows the oversized reason instead of generic drift text')
-  assert.doesNotMatch(textOf(tree), /This plugin changed since it was approved/)
+  assert.doesNotMatch(textOf(tree), /This plugin differs from its recorded baseline/)
   const detailApproves = findAll(tree, n => n.type === 'button' && textOf(n) === 'Approve')
   assert.equal(detailApproves.length, 1)
   detailApproves[0].props.onClick()
