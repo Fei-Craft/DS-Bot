@@ -8111,6 +8111,24 @@ export function install(rt) {
         keepLocalAgentBinding: !PERMANENT_RETIRE_REASONS.has(reason),
       })))
 
+  // stopChat only ends a live turn or its subagents. A private force with no
+  // rt.live entry still has to cancel a non-idle agent and drop leftover jobs
+  // and approvals; stopChat leaves those in place and returns false.
+  async function stopPrivateChatForForce(agent, botId, targetId) {
+    const chatStoppable = rt.live?.get(targetId)?.turn !== undefined || rt.hasSubagents?.(targetId) === true
+    if (chatStoppable) {
+      const stopped = await rt.stopChat?.(botId).catch(() => false)
+      if (stopped !== true) throw Object.assign(new Error('The chat could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
+    }
+    if (!isAgentIdle(agent)) agent.cancel?.({ kind: 'user' })
+    try {
+      await rt.stopSessionJobs?.(targetId, 'forced new part')
+    } catch {
+      throw Object.assign(new Error('The chat could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
+    }
+    rt.cancelApprovals?.(targetId)
+  }
+
   async function recoverNewPart(botId, sessionId, { manual = false, clean = false, force = false } = {}) {
     await rt.load()
     if (readOnly()) throw new Error('DS Bot is read-only in this window')
@@ -8122,7 +8140,7 @@ export function install(rt) {
     if (!isCurrent()) throw new Error('Unknown conversation part')
     if (switches.has(targetId)) throw new Error('This conversation is already moving to a new part')
     const blockedRoomSeq = place.roomId !== undefined ? rt.roomOf(place.roomId)?.seq : undefined
-    const agent = await rt.resolveAgent(targetId)
+    let agent = await rt.resolveAgent(targetId)
     if (!force && !isAgentIdle(agent)) throw new Error('Wait for the current turn to finish before starting a new part')
     const end = lastTurnEnd(agent)
     const reason = end?.data?.reason
@@ -8160,18 +8178,36 @@ export function install(rt) {
     if (!isCurrent()) throw new Error('Unknown conversation part')
     if (force) {
       if (!manualAllowed) throw new Error('This conversation does not need a recovery switch')
-      if (place.roomId !== undefined) {
-        if (rt.isRoomBusy?.(place.roomId) === true) {
-          throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
-        }
-        const stopped = await rt.stopMemberWork?.(place.roomId, bot.id).catch(() => false)
-        if (stopped !== true) throw Object.assign(new Error('The member could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
-      } else {
-        const stopped = await rt.stopChat?.(bot.id).catch(() => false)
-        if (stopped !== true) throw Object.assign(new Error('The chat could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
+      // stopChat and stopMemberWork return false when the session is already idle.
+      // A FailureCell (rendered after turn/end) and a member that only still holds
+      // queued input have nothing to cancel; requiring true misreports stop-failed.
+      // The trigger matches recoverGroupNewPart: a running turn, a subagent, the
+      // member's own activity, or another live work signal.
+      const memberSelfActive = place.roomId !== undefined && rt.isRoomMemberSelfActive?.(place.roomId, bot.id) === true
+      const needsForceStop = memberSelfActive
+        || !isAgentIdle(agent)
+        || rt.hasSubagents?.(targetId) === true
+        || activeWorkSignals(agent).hasLiveActivity
+      if (place.roomId !== undefined && rt.isRoomBusy?.(place.roomId) === true) {
+        throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
       }
-      if (!await waitForSessionIdle(targetId)) {
-        throw Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
+      if (needsForceStop) {
+        if (place.roomId !== undefined) {
+          const stopped = await rt.stopMemberWork?.(place.roomId, bot.id).catch(() => false)
+          if (stopped !== true) throw Object.assign(new Error('The member could not be stopped before a forced new part'), { code: 'bot/stop-failed' })
+        } else {
+          await stopPrivateChatForForce(agent, bot.id, targetId)
+        }
+        if (!await waitForSessionIdle(targetId)) {
+          throw Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
+        }
+        const checkAgent = await rt.resolveAgent(targetId).catch(() => undefined)
+        if (place.roomId === undefined && (
+          checkAgent === undefined || !isAgentIdle(checkAgent) || activeWorkSignals(checkAgent).hasLiveActivity
+        )) {
+          throw Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
+        }
+        if (checkAgent !== undefined) agent = checkAgent
       }
       if (place.roomId !== undefined) {
         if (rt.isRoomBusy?.(place.roomId) === true) {
@@ -8199,8 +8235,11 @@ export function install(rt) {
       throw new Error('Wait for the current turn to finish before starting a new part')
     }
     const hadStalledSwitch = isStalledSwitchingEntry(targetId)
+    // A member rotation is targeted: a room-level barrier (queued room input, the
+    // room session's own turn) must not abort the fresh part after it is created.
+    // round.starting stays a hard stop inside isGoneOrStale either way.
     const moved = manualClean
-      ? await startSwitch(agent, { hard: true, idle: true, manualClean: true, allowStalled: true, bare: true, resume: false })
+      ? await startSwitch(agent, { hard: true, idle: true, manualClean: true, allowStalled: true, bare: true, resume: false, targeted: place.roomId !== undefined })
       : contentBlocked
         ? await startSwitch(agent, { hard: true, idle: true, contentBlocked: true, blockedRoomSeq, allowStalled: true, bare: true, resume: false })
         : await startSwitch(agent, { hard: true, idle: true, overflow, contentBlocked, toolHistoryRepair: toolHistoryBroken, allowStalled: true, bare: !toolHistoryBroken, resume: false })

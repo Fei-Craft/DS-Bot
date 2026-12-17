@@ -738,6 +738,163 @@ test('DM new-part force stops a busy chat and rotates; unconfirmed stop is refus
   )
 })
 
+test('DM force new part rotates an idle chat when the real stopChat returns false', async (t) => {
+  const host = openGroupHost(t)
+  const { rt } = host
+  // FailureCell is shown after turn/end: no live turn, no subagents, agent idle.
+  // The real stopChat returns false in that state and must not be stubbed to true.
+  const origStop = rt.stopChat
+  let stopCalls = 0
+  rt.stopChat = async (botId) => {
+    stopCalls += 1
+    const stopped = await origStop(botId)
+    assert.equal(stopped, false)
+    return stopped
+  }
+  t.after(() => { rt.stopChat = origStop })
+
+  const moved = await rt.recoverNewPart('b2', 'dm-b2', { manual: true, force: true })
+  assert.equal(stopCalls, 0, 'an idle chat has nothing for stopChat to cancel')
+  assert.match(moved.sessionId, /^fresh-/)
+  assert.equal(rt.botOf('b2').sessionId, moved.sessionId)
+  assert.equal(rt.botOf('b2').segments?.at(-1)?.cleanPart, true)
+})
+
+test('DM force new part clears a non-idle agent, leftover jobs, and approvals without a live turn', async (t) => {
+  const host = openGroupHost(t)
+  const { rt, agents } = host
+  const agent = agents.get('dm-b2')
+  agent.status = 'running'
+  let cancelled = 0
+  agent.cancel = () => {
+    cancelled += 1
+    agent.status = 'idle'
+  }
+  let jobs = [{ id: 'job-1', status: 'running' }]
+  const origJobs = rt.runningJobs
+  rt.runningJobs = (id) => (id === 'dm-b2' ? jobs.filter(job => job.status === 'running' || job.status === 'stopping') : (origJobs?.(id) ?? []))
+  const origStopJobs = rt.stopSessionJobs
+  let jobStops = 0
+  rt.stopSessionJobs = async (sessionId, reason, options) => {
+    jobStops += 1
+    assert.equal(sessionId, 'dm-b2')
+    const result = await origStopJobs(sessionId, reason, options)
+    jobs = []
+    return result
+  }
+  let approvals = true
+  const origWaits = rt.waitsForApproval
+  rt.waitsForApproval = (id) => (id === 'dm-b2' ? approvals : origWaits?.(id) === true)
+  const origCancel = rt.cancelApprovals
+  let approvalCancels = 0
+  rt.cancelApprovals = (sessionId, turn) => {
+    approvalCancels += 1
+    assert.equal(sessionId, 'dm-b2')
+    approvals = false
+    return origCancel?.(sessionId, turn)
+  }
+  const origStop = rt.stopChat
+  const stopResults = []
+  rt.stopChat = async (botId) => {
+    const stopped = await origStop(botId)
+    stopResults.push(stopped)
+    return stopped
+  }
+  t.after(() => {
+    rt.runningJobs = origJobs
+    rt.stopSessionJobs = origStopJobs
+    rt.waitsForApproval = origWaits
+    rt.cancelApprovals = origCancel
+    rt.stopChat = origStop
+  })
+
+  const moved = await rt.recoverNewPart('b2', 'dm-b2', { manual: true, force: true })
+  assert.equal(cancelled, 1, 'a non-idle agent with no rt.live entry must be cancelled directly')
+  assert.equal(jobStops, 1)
+  assert.equal(approvalCancels, 1)
+  assert.ok(stopResults.every(stopped => stopped === false), 'stopChat has no live turn to end and must not be stubbed to true')
+  assert.match(moved.sessionId, /^fresh-/)
+  assert.equal(rt.botOf('b2').sessionId, moved.sessionId)
+})
+
+test('DM force new part refuses when leftover jobs survive the private stop', async (t) => {
+  const host = openGroupHost(t)
+  const { rt } = host
+  const origJobs = rt.runningJobs
+  rt.runningJobs = (id) => (id === 'dm-b2' ? [{ id: 'job-1', status: 'running' }] : (origJobs?.(id) ?? []))
+  t.after(() => { rt.runningJobs = origJobs })
+  const origStop = rt.stopChat
+  rt.stopChat = async (botId) => origStop(botId)
+  t.after(() => { rt.stopChat = origStop })
+
+  await assert.rejects(
+    rt.recoverNewPart('b2', 'dm-b2', { manual: true, force: true }),
+    (error) => error?.code === 'bot/stop-unconfirmed',
+  )
+  assert.equal(rt.botOf('b2').sessionId, 'dm-b2', 'surviving live work must not rotate the chat')
+})
+
+test('force new part rotates an idle group member that only has queued input', async (t) => {
+  const host = openGroupHost(t)
+  const { rt, agents } = host
+  const agent = agents.get('g-b2-1')
+  agent.inbox.nextStep.push({
+    id: 'held-1',
+    role: 'user',
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'queued follow-up' }],
+  })
+  assert.equal(rt.isRoomMemberSelfActive('r1', 'b2'), false)
+  const origStop = rt.stopMemberWork
+  let stopCalls = 0
+  rt.stopMemberWork = async (...args) => {
+    stopCalls += 1
+    return origStop(...args)
+  }
+  t.after(() => { rt.stopMemberWork = origStop })
+
+  const moved = await rt.recoverNewPart('b2', 'g-b2-1', { manual: true, force: true })
+  assert.equal(stopCalls, 0, 'queued input alone is not a running turn for stopMemberWork')
+  assert.match(moved.sessionId, /^fresh-/)
+  assert.equal(rt.roomOf('r1').sessions.b2, moved.sessionId)
+  assert.equal(rt.roomOf('r1').segments.b2.at(-1)?.cleanPart, true)
+})
+
+test('recoverNewPart manual clean survives a room-level barrier and still aborts on the member own turn', async (t) => {
+  const host = openGroupHost(t)
+  const { rt, archived } = host
+  rt.roomInbox.set('r1', [{ text: 'queued room post' }])
+  t.after(() => rt.roomInbox.delete('r1'))
+  assert.equal(rt.isRoomMemberActive('r1', 'b2'), true, 'queued room input is a room-level barrier')
+  assert.equal(rt.isRoomMemberSelfActive('r1', 'b2'), false)
+
+  const moved = await rt.recoverNewPart('b2', 'g-b2-1', { manual: true, clean: true })
+  assert.match(moved.sessionId, /^fresh-/)
+  assert.equal(rt.roomOf('r1').sessions.b2, moved.sessionId)
+  assert.equal(archived.includes(moved.sessionId), false, 'the fresh part must stay current across a room-level barrier')
+  assert.ok(archived.includes('g-b2-1'))
+
+  const host2 = openGroupHost(t)
+  const origCreate = host2.ctx.sessionController.create
+  let createdFreshId
+  host2.ctx.sessionController.create = async (req) => {
+    const out = await origCreate(req)
+    createdFreshId = out.sessionId
+    host2.rt.live.set('g-b2-1', { turn: 9, since: Date.now() })
+    return out
+  }
+  t.after(() => {
+    host2.ctx.sessionController.create = origCreate
+    host2.rt.live.delete('g-b2-1')
+  })
+  await assert.rejects(
+    host2.rt.recoverNewPart('b2', 'g-b2-1', { manual: true, clean: true }),
+    /Could not start a new part right now/,
+  )
+  assert.equal(host2.rt.roomOf('r1').sessions.b2, 'g-b2-1', 'the member own turn must keep the original session')
+  assert.ok(host2.archived.includes(createdFreshId), 'the unused fresh part must be archived')
+})
+
 test('force stops a member that is mid-turn without any room activity flags', async (t) => {
   const host = openGroupHost(t)
   const restoreResolve = mockResolveInMemory(host)
