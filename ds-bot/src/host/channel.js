@@ -8,6 +8,8 @@ import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
 import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
+import { validateBitwardenConfig } from './secret-providers/bitwarden.js'
+import { secretProviderRoutes } from './secret-provider-routes.js'
 import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
@@ -809,6 +811,7 @@ export function install(rt) {
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
+  registerChannelRoutes('secret-provider', secretProviderRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1037,6 +1040,20 @@ export function install(rt) {
             }
             if (cleaned.account === '') delete next.onepassword
             else next.onepassword = cleaned
+          }
+        }
+        if (body.secretProviders.bitwarden !== undefined) {
+          if (body.secretProviders.bitwarden === null) {
+            delete next.bitwarden
+          } else {
+            let cleaned
+            try {
+              cleaned = validateBitwardenConfig(body.secretProviders.bitwarden)
+            } catch (error) {
+              throw invalid(error?.message ?? 'Invalid Bitwarden configuration.')
+            }
+            if (cleaned.backend === 'auto' && cleaned.serverUrl === undefined) delete next.bitwarden
+            else next.bitwarden = cleaned
           }
         }
         if (Object.keys(next).length === 0) delete state.prefs.secretProviders

@@ -410,6 +410,7 @@ export function install(rt) {
   let hasExternalSecrets = false
   const shellMode = () => (state.prefs?.secretShellMode === 'file' ? 'file' : 'env')
   const providerConfigOf = (providerId) => state.prefs?.secretProviders?.[providerId] ?? {}
+  const bitwardenDriver = providerRegistry.get('bitwarden')
   const resolvedValueOf = (secret) => {
     if (secret === undefined) return undefined
     if (secret.kind === 'external') {
@@ -1469,7 +1470,7 @@ export function install(rt) {
     const reference = String(raw ?? '').trim()
     const driver = providerRegistry.findForReference(reference)
     if (driver === undefined) {
-      throw new Error('Enter a valid 1Password reference like op://vault/item/field')
+      throw new Error('Enter a valid secret reference like op://vault/item/field or bw://item/field')
     }
     return { providerId: driver.kind, reference }
   }
@@ -1545,7 +1546,9 @@ export function install(rt) {
       const res = results.get(item.reference)
       if (res?.ok) {
         resolved += 1
-        retireExternalValue(item.name, res.value)
+        const transient = providerRegistry.get(item.providerId)?.isTransientReference?.(item.reference) === true
+        if (transient) trackEphemeralPlaintext(res.value, item.name, { expiresAt: Date.now() + 120_000 })
+        else retireExternalValue(item.name, res.value)
         if (!hadBefore[i]?.ok || hadBefore[i].value !== res.value) changedAny = true
       } else {
         failed += 1
@@ -1607,16 +1610,41 @@ export function install(rt) {
     if (shellMode() === 'file') secretRefs.cleanupShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
+    rt.secretsChanged?.()
   }
   const onPrefsChanged = ({ shellModeChanged = false, providersChanged = false } = {}) => {
     if (providersChanged) {
-      retireCachedExternals()
-      resolver.invalidate()
+      bitwardenDriver?.reset?.()
+      invalidateExternal()
     }
     if (shellModeChanged || providersChanged) {
       secretRefs.cleanupShellFiles()
       changed()
     }
+  }
+  const secretProviderIdOf = (body = {}) => {
+    const providerId = body.providerId ?? 'bitwarden'
+    if (providerId !== 'bitwarden') throw Object.assign(new Error('Unknown secret provider.'), { code: 'bot/invalid' })
+    return providerId
+  }
+  const secretProviderStatus = async (body = {}, options = {}) => {
+    secretProviderIdOf(body)
+    return bitwardenDriver.status(providerConfigOf('bitwarden'), { signal: options.signal })
+  }
+  const secretProviderUnlock = async (body = {}, options = {}) => {
+    secretProviderIdOf(body)
+    const masterPassword = typeof body.masterPassword === 'string'
+      ? body.masterPassword
+      : typeof body['password'] === 'string' ? body['password'] : ''
+    const view = await bitwardenDriver.unlock(providerConfigOf('bitwarden'), masterPassword, { signal: options.signal })
+    invalidateExternal('bitwarden')
+    return view
+  }
+  const secretProviderLock = async (body = {}) => {
+    secretProviderIdOf(body)
+    const view = await bitwardenDriver.lock(providerConfigOf('bitwarden'))
+    invalidateExternal('bitwarden')
+    return view
   }
 
   // The encrypted envelope on disk, for unlock and rollback. A plaintext file stays a
@@ -1874,6 +1902,15 @@ export function install(rt) {
         return resolveExternalForBot(undefined)
       }
       return { refreshed: true }
+    },
+    async 'secret-provider-status'(body) {
+      return secretProviderStatus(body ?? {})
+    },
+    async 'secret-provider-unlock'(body) {
+      return secretProviderUnlock(body ?? {})
+    },
+    async 'secret-provider-lock'(body) {
+      return secretProviderLock(body ?? {})
     },
     async 'secret-allow'(body) {
       const { botId, request } = pendingRequest(body.requestId)
@@ -2591,6 +2628,7 @@ export function install(rt) {
       if (usedTimer !== null) clearTimeout(usedTimer)
       retiredExternalRedactions.clear()
       ephemeralRedactions.clear()
+      bitwardenDriver?.dispose?.()
       secretRefs.dispose()
     }
   }, 'ds-bot: load secrets')
@@ -2613,6 +2651,9 @@ export function install(rt) {
     isExternalReference: value => providerRegistry.findForReference(value) !== undefined,
     shellMode,
     onPrefsChanged,
+    secretProviderStatus,
+    secretProviderUnlock,
+    secretProviderLock,
   }
 
   Object.assign(rt, {

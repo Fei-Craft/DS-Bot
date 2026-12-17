@@ -2,6 +2,7 @@
 // Each driver implements:
 //   { kind, label, isReference(str), validateConfig(cfg), readBatch(config, refs, signal) }
 import { createOnePasswordDriver } from './onepassword.js'
+import { createBitwardenDriver } from './bitwarden.js'
 
 export function createProviderRegistry(drivers = []) {
   /** @type {Map<string, any>} */
@@ -35,5 +36,5 @@ export function createProviderRegistry(drivers = []) {
 }
 
 export function createDefaultProviderRegistry(options = {}) {
-  return createProviderRegistry([createOnePasswordDriver(options.onepassword)])
+  return createProviderRegistry([createOnePasswordDriver(options.onepassword), createBitwardenDriver(options.bitwarden)])
 }
