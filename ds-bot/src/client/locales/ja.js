@@ -1,6 +1,12 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  'Computer script': 'コンピュータースクリプト',
+  'Inspect runtime': 'ランタイムを検査',
+  'Action schema': 'アクションスキーマ',
+  'Mouse button': 'マウスボタン',
+  'Copy summary': '要約をコピー',
+  'Conversation ID': '会話 ID',
   'Install Grok CLI': 'Grok CLI をインストール',
   'Downloading Grok CLI…': 'Grok CLI をダウンロード中…',
   'Downloading Grok CLI… {percent}%': 'Grok CLI をダウンロード中… {percent}%',

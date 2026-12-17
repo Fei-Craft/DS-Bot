@@ -3,7 +3,7 @@
 // always win cleanly. Every meta parser defensively narrows DSH 0.2.2-rc.1 contracts
 // (FsReadMeta, FsDiffMeta, SearchMeta, WebSearchMeta, WebFetchMeta, shell exit markers)
 // and degrades gracefully to folded output when replay metadata is absent.
-import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import {
   BlocksIcon,
@@ -15,6 +15,8 @@ import {
   GlobeIcon,
   ImageIcon,
   ListCheckIcon,
+  MonitorIcon,
+  PuzzleIcon,
   SearchIcon,
   TerminalIcon,
 } from '../../../ds-bot/src/client/icons.js'
@@ -1185,6 +1187,94 @@ const ExitWorktreeToolView = makeSimpleToolView({
   summaryOf: (block, cwd) => shortPath(worktreeResultPath(block) || readArgText(block, 'path', 'repositoryRoot'), cwd),
 })
 
+function firstCodeLine(code) {
+  if (typeof code !== 'string' || code === '') return ''
+  let offset = 0
+  while (offset < code.length) {
+    const nl = code.indexOf('\n', offset)
+    const end = nl < 0 ? code.length : nl
+    const line = code.slice(offset, end).trim()
+    if (line !== '' && !line.startsWith('//') && !line.startsWith('#') && !line.startsWith('/*') && !line.startsWith('*')) {
+      return line
+    }
+    if (nl < 0) break
+    offset = nl + 1
+  }
+  return ''
+}
+
+function isImageShotBlock(item) {
+  if (!item?.attachment?.attachmentId) return false
+  if (item.type === 'image') return true
+  if (item.type !== 'file') return false
+  const mime = item.attachment.mediaType ?? item.attachment.mime ?? item.mediaType ?? item.mime ?? ''
+  return typeof mime === 'string' && mime.toLowerCase().startsWith('image/')
+}
+
+function CuaRunCodeToolView({ block, phase, useDisclosure, loadImage, actions }) {
+  const disclosure = useDisclosure()
+  const isError = phase === 'result' && block?.isError === true
+  const description = readArgText(block, 'description')
+  const code = readArgText(block, 'code', 'script')
+  const firstLine = useMemo(() => firstCodeLine(code), [code])
+  const rawResult = phase === 'result' ? formatResult(block) : ''
+  const errLine = errorLineOf(block, isError)
+  const fallbackArgs = useMemo(() => (code === '' ? formatArgs(block) : ''), [code, block])
+  const shotBlocks = useMemo(
+    () => (Array.isArray(block?.content) ? block.content.filter(isImageShotBlock) : []),
+    [block?.content],
+  )
+  const fallbackShotLoader = useCallback(async (attachmentId) => {
+    if (typeof actions?.computerShot !== 'function') return null
+    const value = await actions.computerShot(attachmentId)
+    return value?.dataUrl ?? null
+  }, [actions])
+  const hasBody = shotBlocks.length > 0 || code !== '' || fallbackArgs !== '' || rawResult !== '' || errLine !== ''
+
+  return h(ToolCardShell, {
+    icon: MonitorIcon,
+    label: t('Computer script'),
+    summary: compact(description || firstLine),
+    phase,
+    isError,
+    duration: formatToolDuration(block, phase),
+    expanded: disclosure.expanded,
+    onToggle: disclosure.toggle,
+    hasBody,
+  },
+  errLine !== '' ? h('div', { className: 'dsb-tool-errline', role: 'status' }, errLine) : null,
+  shotBlocks.length > 0 ? h('div', { className: 'dsb-tool-shots' },
+    shotBlocks.map((item, index) => h(ToolImageThumb, {
+      key: item.attachment.attachmentId ?? index,
+      attachment: item.attachment,
+      loadImage,
+      fallbackLoader: fallbackShotLoader,
+      alt: t('Computer script'),
+    }))) : null,
+  code !== '' ? h(CodeSection, { label: t('Computer script'), text: code }) : null,
+  fallbackArgs !== '' ? h(CodeSection, { label: t('Input'), text: fallbackArgs }) : null,
+  rawResult !== '' ? h(CodeSection, { label: isError ? t('Error') : t('Output'), text: rawResult, error: isError, ansi: true }) : null)
+}
+
+function cordisInspectSummary(block) {
+  const queryObj = readArgValue(block, 'query')
+  if (queryObj && typeof queryObj === 'object' && !Array.isArray(queryObj)) {
+    const provider = typeof queryObj.provider === 'string' ? queryObj.provider.trim() : ''
+    const method = typeof queryObj.method === 'string' ? queryObj.method.trim() : ''
+    const platform = typeof queryObj.platform === 'string' ? queryObj.platform.trim() : ''
+    const target = [provider, method].filter(Boolean).join('.')
+    const combined = [platform, target].filter(Boolean).join(' · ')
+    if (combined !== '') return compact(combined)
+  }
+  return compact(readArgText(block, 'target', 'scope', 'service', 'filter', 'query', 'kind') || argSummary(block?.args))
+}
+
+const CordisInspectToolView = makeSimpleToolView({
+  icon: PuzzleIcon,
+  label: 'Inspect runtime',
+  summaryOf: cordisInspectSummary,
+})
+
 const BUILTIN_VIEWS = [
   ['bash', ShellToolView],
   ['pwsh', ShellToolView],
@@ -1204,6 +1294,8 @@ const BUILTIN_VIEWS = [
   ['todo_write', TodoToolView],
   ['present', PresentToolView],
   ['run_code', RunCodeToolView],
+  ['cua_run_code', CuaRunCodeToolView],
+  ['cordis_inspect', CordisInspectToolView],
   ['skill', SkillToolView],
   ['working_directory', WorkingDirectoryToolView],
   ['enter_worktree', EnterWorktreeToolView],

@@ -49,6 +49,12 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Computer script": "电脑脚本",
+      "Inspect runtime": "检查运行时",
+      "Action schema": "操作定义",
+      "Mouse button": "鼠标按键",
+      "Copy summary": "复制摘要",
+      "Conversation ID": "对话 ID",
       "Install Grok CLI": "安装 Grok CLI",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
       "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -4191,6 +4197,12 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Computer script": "コンピュータースクリプト",
+      "Inspect runtime": "ランタイムを検査",
+      "Action schema": "アクションスキーマ",
+      "Mouse button": "マウスボタン",
+      "Copy summary": "要約をコピー",
+      "Conversation ID": "会話 ID",
       "Install Grok CLI": "Grok CLI をインストール",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
       "Downloading Grok CLI… {percent}%": "Grok CLI をダウンロード中… {percent}%",
@@ -8770,6 +8782,12 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Computer script": "컴퓨터 스크립트",
+      "Inspect runtime": "런타임 검사",
+      "Action schema": "동작 스키마",
+      "Mouse button": "마우스 버튼",
+      "Copy summary": "요약 복사",
+      "Conversation ID": "대화 ID",
       "Install Grok CLI": "Grok CLI 설치",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
       "Downloading Grok CLI… {percent}%": "Grok CLI 다운로드 중… {percent}%",
@@ -13394,6 +13412,12 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Computer script": "Script del equipo",
+      "Inspect runtime": "Inspeccionar entorno",
+      "Action schema": "Esquema de acción",
+      "Mouse button": "Botón del ratón",
+      "Copy summary": "Copiar resumen",
+      "Conversation ID": "ID de conversación",
       "Install Grok CLI": "Instalar Grok CLI",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Descargando Grok CLI… {percent}%",
@@ -18018,6 +18042,12 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Computer script": "Script ordinateur",
+      "Inspect runtime": "Inspecter le runtime",
+      "Action schema": "Schéma d’action",
+      "Mouse button": "Bouton de souris",
+      "Copy summary": "Copier le résumé",
+      "Conversation ID": "ID de la discussion",
       "Install Grok CLI": "Installer Grok CLI",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Téléchargement de Grok CLI… {percent}%",
@@ -22597,6 +22627,12 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Computer script": "Computerskript",
+      "Inspect runtime": "Laufzeit prüfen",
+      "Action schema": "Aktionsschema",
+      "Mouse button": "Maustaste",
+      "Copy summary": "Zusammenfassung kopieren",
+      "Conversation ID": "Chat-ID",
       "Install Grok CLI": "Grok CLI installieren",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
       "Downloading Grok CLI… {percent}%": "Grok CLI wird heruntergeladen… {percent}%",
@@ -43740,6 +43776,7 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-swatch[aria-pressed=true]{border-color:var(--bt-ink);box-shadow:inset 0 0 0 2px var(--bt-card)}
 .bt-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .bt-kv{display:flex;justify-content:space-between;gap:8px;font-size:12px;line-height:20px;color:var(--bt-ink-2)}
+.bt-drawer-id-row .bt-kv{align-items:center}
 .bt-kv span:last-child{color:var(--bt-ink);font-variant-numeric:tabular-nums}
 .bt-run-stats{display:flex;flex-wrap:wrap;justify-content:center;gap:0 6px;margin-top:-6px;font-size:12px;line-height:18px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
 .bt-run-sep{color:var(--bt-ink-3)}
@@ -115266,6 +115303,14 @@ init_text();
 init_i18n();
 var SECTION_COLORS = ["blue", "orange", "green", "violet", "rose"];
 var SUBMENU_CLOSE_MS = 150;
+function copyToClipboard(text, actions) {
+  if (!text) return void 0;
+  const run2 = typeof import_dsh_client_ui_primitives.writeClipboard === "function" ? (0, import_dsh_client_ui_primitives.writeClipboard)(text) : typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function" ? navigator.clipboard.writeText(text).then(() => true, () => false) : Promise.resolve(false);
+  return Promise.resolve(run2).then((ok) => {
+    if (ok) actions?.notice?.(t("Copied to clipboard"));
+    return Boolean(ok);
+  }, () => false);
+}
 function newSectionAction(entryId, actions) {
   return async () => {
     const sec = await actions.saveSection({ items: [entryId] });
@@ -115552,9 +115597,9 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
       [t("Copy conversation as Markdown"), CopyIcon, () => {
         const part = bot ? currentPart(bot) : menu.id;
         const transcript = transcriptOf(sessionsRef.current, part, bot?.name ?? room2?.name ?? t("Bot"), roster.exchangeTurns?.[part]);
-        if (transcript) return navigator.clipboard?.writeText(transcript);
+        if (transcript) return copyToClipboard(transcript, actions);
       }],
-      [t("Copy conversation ID"), CopyIcon, () => navigator.clipboard?.writeText(bot ? currentPart(bot) : menu.id)]
+      [t("Copy conversation ID"), CopyIcon, () => copyToClipboard(bot ? currentPart(bot) : menu.id, actions)]
     ],
     bot ? (waits?.waits ?? []).map((item) => [t("Give up waiting for {name}", { name: item.name ?? t("a Bot") }), SignOutIcon, () => actions.abandonWork(item.id)]) : [],
     [
@@ -115797,7 +115842,8 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   ].map((group) => group.filter(Boolean)).filter((group) => group.length > 0) : [
     [
       [t("Rename"), PencilIcon, () => actions.beginAgentRename(menu.id)],
-      typeof actions.forkSession === "function" ? [t("Fork session"), DuplicateIcon, () => actions.forkSession(menu.id)] : null
+      typeof actions.forkSession === "function" ? [t("Fork session"), DuplicateIcon, () => actions.forkSession(menu.id)] : null,
+      menu.id ? [t("Copy conversation ID"), CopyIcon, () => copyToClipboard(menu.id, actions)] : null
     ].filter(Boolean),
     [
       [t("Archive"), TrashIcon, () => actions.archiveAgentSession(agent.id, menu.id), true]
@@ -116234,6 +116280,57 @@ var hostOf2 = (url) => {
 };
 var shortUrl = (url) => String(url ?? "").replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
 var EMPTY_TABS = { ids: [], active: null };
+function ConversationIdRow({ id, actions }) {
+  const [copied, setCopied] = (0, import_react133.useState)(false);
+  const timerRef = (0, import_react133.useRef)(0);
+  const mountedRef = (0, import_react133.useRef)(true);
+  (0, import_react133.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+  (0, import_react133.useEffect)(() => {
+    setCopied(false);
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = 0;
+    }
+  }, [id]);
+  if (!id) return null;
+  const shown = id.length > 22 ? `${id.slice(0, 10)}…${id.slice(-8)}` : id;
+  const onCopy = () => {
+    const run2 = typeof import_dsh_client_ui_primitives.writeClipboard === "function" ? (0, import_dsh_client_ui_primitives.writeClipboard)(id) : typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function" ? navigator.clipboard.writeText(id).then(() => true, () => false) : Promise.resolve(false);
+    void Promise.resolve(run2).then((ok) => {
+      if (!ok || !mountedRef.current) return;
+      actions?.notice?.(t("Copied to clipboard"));
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = 0;
+        if (mountedRef.current) setCopied(false);
+      }, 1600);
+    }).catch(() => {
+    });
+  };
+  return (0, import_react133.createElement)(
+    "div",
+    { className: "bt-drawer-id-row" },
+    (0, import_react133.createElement)("div", { className: "bt-section-title" }, t("Conversation ID")),
+    (0, import_react133.createElement)(
+      "div",
+      { className: "bt-kv" },
+      (0, import_react133.createElement)("span", { className: "bt-note", title: id }, shown),
+      (0, import_react133.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-soft-sm",
+        "aria-label": t("Copy conversation ID"),
+        onClick: onCopy
+      }, copied ? t("Copied") : t("Copy"))
+    )
+  );
+}
 function PermissionRow({ bot, roster, actions, run: run2 }) {
   const catalog = roster.permissions;
   if (!catalog?.options?.length) return null;
@@ -116504,7 +116601,8 @@ function GroupOverview({ room: room2, roster, actions, usage, useWork, useComput
       { key: "usage" },
       (0, import_react133.createElement)("div", { className: "bt-section-title" }, t("Usage")),
       (0, import_react133.createElement)("div", { className: "bt-kv" }, (0, import_react133.createElement)("span", null, room2.name), (0, import_react133.createElement)("span", null, usage))
-    ) : null
+    ) : null,
+    (0, import_react133.createElement)(ConversationIdRow, { key: "conv-id", id: room2.id, actions })
   ];
 }
 function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
@@ -116704,6 +116802,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           (0, import_react133.createElement)("div", { className: "bt-section-title" }, t("Usage")),
           (0, import_react133.createElement)("div", { className: "bt-kv" }, (0, import_react133.createElement)("span", null, bot.name), (0, import_react133.createElement)("span", null, usage))
         ) : null,
+        (0, import_react133.createElement)(ConversationIdRow, { key: "conv-id", id: part, actions }),
         (0, import_react133.createElement)(ScheduleSummary, { key: "routines", bot, actions })
       ] : null,
       bot && activeTab === "browser" ? (0, import_react133.createElement)(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null

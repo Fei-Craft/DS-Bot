@@ -1,4 +1,5 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { writeClipboard } from './dsh-primitives.js'
 import { isMuted, toggleMuted } from './notifications.js'
 import { inkFill } from './inks.js'
 import { isMainOf } from './sources.js'
@@ -11,6 +12,19 @@ import { t } from './i18n.js'
 
 const SECTION_COLORS = ['blue', 'orange', 'green', 'violet', 'rose']
 const SUBMENU_CLOSE_MS = 150
+
+function copyToClipboard(text, actions) {
+  if (!text) return undefined
+  const run = typeof writeClipboard === 'function'
+    ? writeClipboard(text)
+    : (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function'
+      ? navigator.clipboard.writeText(text).then(() => true, () => false)
+      : Promise.resolve(false))
+  return Promise.resolve(run).then((ok) => {
+    if (ok) actions?.notice?.(t('Copied to clipboard'))
+    return Boolean(ok)
+  }, () => false)
+}
 
 function newSectionAction(entryId, actions) {
   return async () => {
@@ -300,9 +314,9 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
       [t('Copy conversation as Markdown'), CopyIcon, () => {
         const part = bot ? currentPart(bot) : menu.id
         const transcript = transcriptOf(sessionsRef.current, part, bot?.name ?? room?.name ?? t('Bot'), roster.exchangeTurns?.[part])
-        if (transcript) return navigator.clipboard?.writeText(transcript)
+        if (transcript) return copyToClipboard(transcript, actions)
       }],
-      [t('Copy conversation ID'), CopyIcon, () => navigator.clipboard?.writeText(bot ? currentPart(bot) : menu.id)],
+      [t('Copy conversation ID'), CopyIcon, () => copyToClipboard(bot ? currentPart(bot) : menu.id, actions)],
     ],
     bot ? (waits?.waits ?? []).map(item => [t('Give up waiting for {name}', { name: item.name ?? t('a Bot') }), SignOutIcon, () => actions.abandonWork(item.id)]) : [],
     [
@@ -478,6 +492,9 @@ function AgentMenu({ menu, roster, actions, leaving }) {
           [t('Rename'), PencilIcon, () => actions.beginAgentRename(menu.id)],
           typeof actions.forkSession === 'function'
             ? [t('Fork session'), DuplicateIcon, () => actions.forkSession(menu.id)]
+            : null,
+          menu.id
+            ? [t('Copy conversation ID'), CopyIcon, () => copyToClipboard(menu.id, actions)]
             : null,
         ].filter(Boolean),
         [

@@ -2,6 +2,7 @@ import { createElement as h, Fragment, useEffect, useRef, useState, useSyncExter
 import { isMainOf } from './sources.js'
 import { currentPart, runStatsOf, usageOf } from './text.js'
 import { PlusIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
+import { writeClipboard } from './dsh-primitives.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotMark, BotAvatar } from './mark.js'
 import { GlobeIcon, Favicon, PanelMenu, menuItemFor, sideAppMenuItems } from './browser-menu.js'
 import { sideAppsVersion, subscribeSideApps } from './side-apps.js'
@@ -29,6 +30,55 @@ const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', com
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' } }
 const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 const EMPTY_TABS = { ids: [], active: null }
+
+function ConversationIdRow({ id, actions }) {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
+  }, [])
+  useEffect(() => {
+    setCopied(false)
+    if (timerRef.current) {
+      clearTimeout(timerRef.current)
+      timerRef.current = 0
+    }
+  }, [id])
+  if (!id) return null
+  const shown = id.length > 22 ? `${id.slice(0, 10)}…${id.slice(-8)}` : id
+  const onCopy = () => {
+    const run = typeof writeClipboard === 'function'
+      ? writeClipboard(id)
+      : (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function'
+        ? navigator.clipboard.writeText(id).then(() => true, () => false)
+        : Promise.resolve(false))
+    void Promise.resolve(run).then((ok) => {
+      if (!ok || !mountedRef.current) return
+      actions?.notice?.(t('Copied to clipboard'))
+      setCopied(true)
+      if (timerRef.current) clearTimeout(timerRef.current)
+      timerRef.current = setTimeout(() => {
+        timerRef.current = 0
+        if (mountedRef.current) setCopied(false)
+      }, 1600)
+    }).catch(() => {})
+  }
+  return h('div', { className: 'bt-drawer-id-row' },
+    h('div', { className: 'bt-section-title' }, t('Conversation ID')),
+    h('div', { className: 'bt-kv' },
+      h('span', { className: 'bt-note', title: id }, shown),
+      h('button', {
+        type: 'button',
+        className: 'bt-soft bt-soft-sm',
+        'aria-label': t('Copy conversation ID'),
+        onClick: onCopy,
+      }, copied ? t('Copied') : t('Copy'))))
+}
 
 // The Bot's permission preset, from the presets DeepSeek Harness offers.
 function PermissionRow({ bot, roster, actions, run }) {
@@ -230,6 +280,7 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
     roster.memory === false ? null : h(MemoryRow, { key: 'memory', owner: { id: room.id, name: room.name, group: true }, actions }),
     usage ? h('div', { key: 'usage' }, h('div', { className: 'bt-section-title' }, t('Usage')),
       h('div', { className: 'bt-kv' }, h('span', null, room.name), h('span', null, usage))) : null,
+    h(ConversationIdRow, { key: 'conv-id', id: room.id, actions }),
   ]
 }
 
@@ -397,6 +448,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
         roster.memory === false ? null : h(MemoryRow, { key: 'memory', owner: { id: bot.id, name: bot.name }, actions }),
         usage ? h('div', { key: 'usage' }, h('div', { className: 'bt-section-title' }, t('Usage')),
           h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, usage))) : null,
+        h(ConversationIdRow, { key: 'conv-id', id: part, actions }),
         h(ScheduleSummary, { key: 'routines', bot, actions }),
       ] : null,
       bot && activeTab === 'browser' ? h(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null)]

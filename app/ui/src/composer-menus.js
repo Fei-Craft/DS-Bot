@@ -60,9 +60,97 @@ function fileTitleAndDir(rawPath) {
   return { title: clean.slice(slash + 1), dir: clean.slice(0, slash) }
 }
 
-function matchesQuery(needle, ...fields) {
-  if (needle === '') return true
-  return fields.some(field => typeof field === 'string' && field.toLowerCase().includes(needle))
+function subsequenceScore(needle, haystack) {
+  if (needle.length < 2 || haystack.length < needle.length) return 0
+  let qi = 0
+  let first = -1
+  let last = -1
+  let boundaryHits = 0
+  for (let i = 0; i < haystack.length && qi < needle.length; i += 1) {
+    if (haystack[i] !== needle[qi]) continue
+    if (first < 0) first = i
+    last = i
+    if (i === 0 || haystack[i - 1] === '-' || haystack[i - 1] === '_' || haystack[i - 1] === ' ' || haystack[i - 1] === '/') {
+      boundaryHits += 1
+    }
+    qi += 1
+  }
+  if (qi < needle.length) return 0
+  const span = last - first + 1
+  const compactness = Math.max(0, 40 - (span - needle.length) * 2)
+  const boundaryBonus = Math.min(50, boundaryHits * 8)
+  return 100 + compactness + boundaryBonus
+}
+
+/**
+ * Scores how well a slash-command query matches candidate fields.
+ * Primary identifiers (`fields`): exact (400) > prefix (300) > substring (200-250) > ordered subsequence (100-190).
+ * Secondary prose (`{ secondary }`): exact (85) > prefix (70) > substring (55-75), never subsequence,
+ * so short queries like `/np`, `/cpt`, or `/sc` always prioritize real command identifiers over UI prose.
+ * Returns 0 when nothing matches; returns 1 when needle is empty.
+ */
+export function fuzzyCommandScore(needle, ...fields) {
+  const q = typeof needle === 'string' ? needle.trim().toLowerCase() : ''
+  if (q === '') return 1
+  const strippedQuery = q.startsWith('/') ? q.slice(1) : q
+  let best = 0
+  const scoreField = (field, isPrimary) => {
+    if (typeof field !== 'string' || field === '') return
+    const lower = field.toLowerCase()
+    const stripped = lower.startsWith('/') ? lower.slice(1) : lower
+    if (lower === q || (strippedQuery !== '' && stripped === strippedQuery)) {
+      const exactScore = isPrimary ? 400 : 85
+      if (exactScore > best) best = exactScore
+      return
+    }
+    if (lower.startsWith(q) || (strippedQuery !== '' && stripped.startsWith(strippedQuery))) {
+      const prefixScore = isPrimary ? 300 : 70
+      if (prefixScore > best) best = prefixScore
+      return
+    }
+    const idx = strippedQuery !== '' ? stripped.indexOf(strippedQuery) : lower.indexOf(q)
+    if (idx >= 0) {
+      const subScore = isPrimary
+        ? 200 + Math.max(0, 50 - idx)
+        : 55 + Math.max(0, 20 - Math.floor(idx / 2))
+      if (subScore > best) best = subScore
+      return
+    }
+    if (isPrimary && strippedQuery.length >= 2) {
+      const sub = subsequenceScore(strippedQuery, stripped)
+      if (sub > best) best = sub
+    }
+  }
+  for (const field of fields) {
+    if (field && typeof field === 'object' && 'secondary' in field) {
+      scoreField(field.secondary, false)
+    } else {
+      scoreField(field, true)
+    }
+    if (best === 400) return 400
+  }
+  return best
+}
+
+function sortMatchedBySection(entries, needle) {
+  if (needle === '' || entries.length <= 1) return entries.map(entry => entry.item)
+  const sectionOrder = []
+  const bySection = new Map()
+  for (const entry of entries) {
+    const sec = entry.item.section ?? ''
+    if (!bySection.has(sec)) {
+      sectionOrder.push(sec)
+      bySection.set(sec, [])
+    }
+    bySection.get(sec).push(entry)
+  }
+  const out = []
+  for (const sec of sectionOrder) {
+    const bucket = bySection.get(sec)
+    bucket.sort((a, b) => (b.score - a.score) || (a.order - b.order))
+    for (const entry of bucket) out.push(entry.item)
+  }
+  return out
 }
 
 /**
@@ -91,7 +179,11 @@ export function buildSlashCommands({
   const needle = query.trim().toLowerCase()
 
   if (isAgent) {
-    const items = []
+    const scored = []
+    let order = 0
+    const pushItem = (score, item) => {
+      scored.push({ score, order: order += 1, item })
+    }
     const seenCmds = new Set()
     const hostCommands = Array.isArray(classicCatalog?.commands) ? classicCatalog.commands : []
     const skills = Array.isArray(classicCatalog?.skills) ? classicCatalog.skills : []
@@ -112,8 +204,9 @@ export function buildSlashCommands({
           label,
           code,
         )
-        if (!matchesQuery(needle, '/plan', code, 'plan', ...aliasTokens, label, description)) continue
-        items.push({
+        const score = fuzzyCommandScore(needle, '/plan', code, 'plan', ...aliasTokens, { secondary: label }, { secondary: description })
+        if (score === 0) continue
+        pushItem(score, {
           key: 'host-cmd:plan',
           kind: 'command',
           name: code,
@@ -132,9 +225,10 @@ export function buildSlashCommands({
       const rawDescription = face ? (face.description ? t(face.description) : '') : (cmd.description || '')
       const description = cleanSubtitle(rawDescription, label, code)
       const icon = face?.icon ?? TerminalIcon
-      if (!matchesQuery(needle, code, cmd.name, ...aliasTokens, label, description)) continue
+      const score = fuzzyCommandScore(needle, code, cmd.name, ...aliasTokens, { secondary: label }, { secondary: description })
+      if (score === 0) continue
       if (cmd.name === 'permission' && typeof onOpenPermission === 'function') {
-        items.push({
+        pushItem(score, {
           key: 'host-cmd:permission',
           kind: 'command',
           name: code,
@@ -148,7 +242,7 @@ export function buildSlashCommands({
         continue
       }
       if (cmd.name === 'feedback' && typeof onOpenFeedback === 'function') {
-        items.push({
+        pushItem(score, {
           key: 'host-cmd:feedback',
           kind: 'command',
           name: code,
@@ -163,7 +257,7 @@ export function buildSlashCommands({
       }
       // Commands with an input hint insert `/<name> ` so the user can supply arguments.
       const insertOnly = cmd.input !== undefined
-      items.push({
+      pushItem(score, {
         key: `host-cmd:${cmd.name}`,
         kind: insertOnly ? 'insert' : 'command',
         name: code,
@@ -181,8 +275,9 @@ export function buildSlashCommands({
     if (typeof onOpenModel === 'function' && !seenCmds.has('model')) {
       const label = t('Switch model')
       const description = t('Choose model and thinking level')
-      if (matchesQuery(needle, '/model', 'model', '/模型', '模型', label, description)) {
-        items.push({
+      const score = fuzzyCommandScore(needle, '/model', 'model', '/模型', '模型', { secondary: label }, { secondary: description })
+      if (score > 0) {
+        pushItem(score, {
           key: 'cmd:model',
           kind: 'command',
           name: '/model',
@@ -198,8 +293,9 @@ export function buildSlashCommands({
     if (typeof onAttachFile === 'function' && !seenCmds.has('file')) {
       const label = t('Add files')
       const description = t('Attach files to this message')
-      if (matchesQuery(needle, '/file', 'file', '/文件', '文件', label, description)) {
-        items.push({
+      const score = fuzzyCommandScore(needle, '/file', 'file', '/文件', '文件', { secondary: label }, { secondary: description })
+      if (score > 0) {
+        pushItem(score, {
           key: 'cmd:file',
           kind: 'command',
           name: '/file',
@@ -215,8 +311,9 @@ export function buildSlashCommands({
     if (typeof actions?.openFiles === 'function' && !seenCmds.has('files')) {
       const label = t('Files')
       const description = t('Browse workspace files')
-      if (matchesQuery(needle, '/files', label, description)) {
-        items.push({
+      const score = fuzzyCommandScore(needle, '/files', { secondary: label }, { secondary: description })
+      if (score > 0) {
+        pushItem(score, {
           key: 'cmd:files',
           kind: 'command',
           name: '/files',
@@ -231,8 +328,9 @@ export function buildSlashCommands({
     if (actions?.canOpenTerminal?.() === true && typeof actions?.newTerminal === 'function' && !seenCmds.has('terminal')) {
       const label = t('Terminal')
       const description = t('Open a workspace terminal')
-      if (matchesQuery(needle, '/terminal', label, description)) {
-        items.push({
+      const score = fuzzyCommandScore(needle, '/terminal', { secondary: label }, { secondary: description })
+      if (score > 0) {
+        pushItem(score, {
           key: 'cmd:terminal',
           kind: 'command',
           name: '/terminal',
@@ -247,8 +345,9 @@ export function buildSlashCommands({
     if (typeof actions?.openShortcuts === 'function' && !seenCmds.has('shortcuts')) {
       const label = t('Keyboard shortcuts')
       const description = t('View keyboard shortcuts')
-      if (matchesQuery(needle, '/shortcuts', label, description)) {
-        items.push({
+      const score = fuzzyCommandScore(needle, '/shortcuts', { secondary: label }, { secondary: description })
+      if (score > 0) {
+        pushItem(score, {
           key: 'cmd:shortcuts',
           kind: 'command',
           name: '/shortcuts',
@@ -265,8 +364,9 @@ export function buildSlashCommands({
       if (!skill?.name) continue
       const code = `/${skill.name}`
       const desc = cleanSubtitle(skill.description || skill.whenToUse || '', skill.name, code)
-      if (!matchesQuery(needle, code, skill.name, desc)) continue
-      items.push({
+      const score = fuzzyCommandScore(needle, code, skill.name, { secondary: desc })
+      if (score === 0) continue
+      pushItem(score, {
         key: `skill:${skill.name}`,
         kind: 'insert',
         name: code,
@@ -279,29 +379,40 @@ export function buildSlashCommands({
     }
 
     const fileLimit = needle === '' ? SLASH_FILES_LIMIT_EMPTY : SLASH_FILES_LIMIT_QUERY
-    let fileCount = 0
+    const matchedFiles = []
+    let fileOrder = 0
     for (const entry of files) {
-      if (fileCount >= fileLimit) break
+      if (needle === '' && matchedFiles.length >= fileLimit) break
       if (!entry?.path) continue
-      if (!matchesQuery(needle, entry.path)) continue
+      const score = fuzzyCommandScore(needle, entry.path)
+      if (score === 0) continue
       const formatted = formatClassicFileMention(entry, false)
       if (!formatted) continue
       const { title, dir } = fileTitleAndDir(entry.path)
       const label = entry.kind === 'directory' ? `${title}/` : title
-      items.push({
-        key: `file:${entry.kind}:${entry.path}`,
-        kind: 'insert',
-        name: entry.kind === 'directory' ? `${entry.path}/` : entry.path,
-        label,
-        description: cleanSubtitle(dir, label, title),
-        icon: entry.kind === 'directory' ? FolderIcon : FileIcon,
-        section: t('Files'),
-        insertText: entry.kind === 'directory' ? formatted : `${formatted} `,
+      matchedFiles.push({
+        score,
+        order: fileOrder += 1,
+        item: {
+          key: `file:${entry.kind}:${entry.path}`,
+          kind: 'insert',
+          name: entry.kind === 'directory' ? `${entry.path}/` : entry.path,
+          label,
+          description: cleanSubtitle(dir, label, title),
+          icon: entry.kind === 'directory' ? FolderIcon : FileIcon,
+          section: t('Files'),
+          insertText: entry.kind === 'directory' ? formatted : `${formatted} `,
+        },
       })
-      fileCount += 1
+    }
+    if (needle !== '' && matchedFiles.length > 1) {
+      matchedFiles.sort((a, b) => (b.score - a.score) || (a.order - b.order))
+    }
+    for (const entry of matchedFiles.slice(0, fileLimit)) {
+      pushItem(entry.score, entry.item)
     }
 
-    return items
+    return sortMatchedBySection(scored, needle)
   }
 
   const items = []
@@ -395,10 +506,14 @@ export function buildSlashCommands({
   }
 
   if (needle === '') return items
-  return items.filter(item => item.name.toLowerCase().includes(needle)
-    || item.label.toLowerCase().includes(needle)
-    || item.description.toLowerCase().includes(needle)
-    || (Array.isArray(item.aliases) && item.aliases.some(alias => alias.toLowerCase().includes(needle))))
+  const scored = []
+  let order = 0
+  for (const item of items) {
+    const aliasTokens = Array.isArray(item.aliases) ? item.aliases.flatMap(alias => [alias, `/${alias}`]) : []
+    const score = fuzzyCommandScore(needle, item.name, ...aliasTokens, { secondary: item.label }, { secondary: item.description })
+    if (score > 0) scored.push({ score, order: order += 1, item })
+  }
+  return sortMatchedBySection(scored, needle)
 }
 
 /**

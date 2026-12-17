@@ -1,6 +1,12 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'Computer script': '컴퓨터 스크립트',
+  'Inspect runtime': '런타임 검사',
+  'Action schema': '동작 스키마',
+  'Mouse button': '마우스 버튼',
+  'Copy summary': '요약 복사',
+  'Conversation ID': '대화 ID',
   'Install Grok CLI': 'Grok CLI 설치',
   'Downloading Grok CLI…': 'Grok CLI 다운로드 중…',
   'Downloading Grok CLI… {percent}%': 'Grok CLI 다운로드 중… {percent}%',

@@ -1,13 +1,14 @@
 // Rarely-rendered transcript rows split out of eager session-chat.js so normal
 // cold start only pays for user/assistant rows and loads compaction, trigger, event,
 // context-injection, status, and model-retry rows on demand.
-import { createElement as h, memo, useEffect, useMemo, useState } from 'react'
+import { createElement as h, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
 import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
+import { MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { ChevronRightIcon, FolderIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronRightIcon, CopyIcon, FolderIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
 import { clockLabel, messageClock } from '../../../ds-bot/src/client/text.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
@@ -16,10 +17,32 @@ import { DeliveredImage } from './delivered-image.js'
 
 export const CompactionRow = memo(function CompactionRow({ row }) {
   const [open, setOpen] = useState(false)
-  const hasSummary = typeof row.summary === 'string' && row.summary !== ''
+  const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+  const hasSummary = typeof row.summary === 'string' && row.summary.trim() !== ''
   const label = Number.isInteger(row.shadowedItemCount) && row.shadowedItemCount > 0
     ? t('{count} earlier messages compacted', { count: row.shadowedItemCount })
     : t('Conversation compacted')
+  const copySummary = () => {
+    if (!hasSummary) return
+    void Promise.resolve(writeClipboard(row.summary)).then((ok) => {
+      if (!ok || !mountedRef.current) return
+      setCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = 0
+        if (mountedRef.current) setCopied(false)
+      }, 1600)
+    }).catch(() => {})
+  }
   return h('div', { className: 'dsb-compaction', role: 'separator', 'data-open': open || undefined },
     h('div', { className: 'dsb-compaction-bar' },
       hasSummary
@@ -33,8 +56,26 @@ export const CompactionRow = memo(function CompactionRow({ row }) {
         h('span', { className: 'dsb-compaction-chev', 'aria-hidden': true }, h(ChevronRightIcon)))
         : h('span', { className: 'dsb-compaction-pill', 'data-static': '' }, label)),
     open && hasSummary
-      ? h(DeepView, { settled: true, className: 'dsb-compaction-summary', ariaLabel: label },
-          h('div', { className: 'dsb-compaction-summary-text' }, row.summary))
+      ? h(DeepView, {
+        settled: true,
+        open: true,
+        showBody: true,
+        icon: h(LayersIcon),
+        title: label,
+        ariaLabel: label,
+        className: 'dsb-compaction-summary',
+        headerAction: h('button', {
+          type: 'button',
+          className: 'bt-q-btn dsb-compaction-copy',
+          'aria-label': copied ? t('Copied') : t('Copy summary'),
+          title: copied ? t('Copied') : t('Copy summary'),
+          onClick: copySummary,
+        },
+        h(copied ? CheckIcon : CopyIcon),
+        h('span', null, copied ? t('Copied') : t('Copy'))),
+      },
+      h('div', { className: 'dsb-compaction-summary-text' },
+        h(MarkdownText, { text: row.summary })))
       : null)
 })
 
