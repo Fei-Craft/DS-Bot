@@ -882,6 +882,8 @@ export const JA = {
   "Everyone": "全員",
   "Every member answers in turn, admin first.": "管理者から順に、メンバー全員が順番に回答します。",
   "Members · {count}": "メンバー · {count}",
+  "Change every member's model": "メンバー全員のモデルを変更",
+  "This group: {result}": "このグループ: {result}",
   "Delegations": "委任",
   "Queued": "待機中",
   "Needs check": "要確認",

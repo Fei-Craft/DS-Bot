@@ -94,6 +94,7 @@ import { PRIVACY_CSS } from './privacy-page.js'
 import { ABOUT_CSS } from './about.js'
 import { INBOX_CSS } from './inbox.js'
 import { MEMBER_CSS } from './member-status.js'
+import { GROUP_MODEL_CSS } from './group-model.js'
 import { APPROVAL_CARD_CSS } from './approval-card.js'
 import { TASK_CSS } from './task-board.js'
 import { DELEGATIONS_CSS } from './group-delegations.js'
@@ -1225,7 +1226,7 @@ export function apply(ctx) {
     [FEEDBACK_CSS, 'feedback'],
     [PRIVACY_CSS, 'privacy'],
     [ABOUT_CSS, 'about'],
-    [MEMBER_CSS, 'members'],
+    [MEMBER_CSS + GROUP_MODEL_CSS, 'members'],
     [APPROVAL_CARD_CSS, 'approvals'],
     [TASK_CSS, 'tasks'],
     [DELEGATIONS_CSS, 'delegations'],

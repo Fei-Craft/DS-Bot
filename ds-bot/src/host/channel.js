@@ -809,6 +809,15 @@ export function install(rt) {
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
+  registerChannelRoutes('group', {
+    // A group chat's own Session is not a Bot, so update-bot cannot reach it.
+    'room-model': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return rt.setRoomModel(String(body.roomId ?? ''), body.ref, body.effort)
+      },
+    },
+  })
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 

@@ -2,6 +2,7 @@
 // are testable: how a Bot runs is its own property, so a Bot on a local agent keeps
 // that and is reported as skipped instead of being moved onto a DS Bot model.
 import { isLocalRoute } from './agent-routes.js'
+import { t } from './i18n.js'
 
 export const SKIP_LOCAL_AGENT = 'local-agent'
 export const SKIP_UNAVAILABLE = 'unavailable'
@@ -49,4 +50,21 @@ export async function runModelChange({ bots, ref, models, updateBot }) {
 export function summarizeModelChange(results) {
   const count = status => (results ?? []).filter(entry => entry.status === status).length
   return { total: (results ?? []).length, updated: count('updated'), unchanged: count('unchanged'), skipped: count('skipped'), failed: count('failed') }
+}
+
+// What one Bot's line says after a run, and the line above a list that sums a run up.
+export const resultLine = (entry) => {
+  if (entry.status === 'updated') return t('Changed')
+  if (entry.status === 'unchanged') return t('Already on this model')
+  if (entry.status === 'skipped') return entry.reason === SKIP_LOCAL_AGENT ? t('Skipped: runs on a local agent') : t('Skipped: not available now')
+  return t('Could not change: {error}', { error: entry.message })
+}
+
+export const summaryLine = (results) => {
+  const counts = summarizeModelChange(results)
+  const parts = [t('Changed {count} of {total} Bots.', { count: counts.updated, total: counts.total })]
+  if (counts.unchanged > 0) parts.push(t('Already on this model: {count}', { count: counts.unchanged }))
+  if (counts.skipped > 0) parts.push(t('Skipped: {count}', { count: counts.skipped }))
+  if (counts.failed > 0) parts.push(t('Failed: {count}', { count: counts.failed }))
+  return parts.join(' · ')
 }

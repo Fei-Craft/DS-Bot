@@ -895,6 +895,8 @@ export const KO = {
   Everyone: '모두 응답',
   'Every member answers in turn, admin first.': '관리자부터 시작해 모든 멤버가 순서대로 응답합니다.',
   'Members · {count}': '멤버 · {count}',
+  "Change every member's model": '모든 멤버의 모델 변경',
+  'This group: {result}': '이 그룹: {result}',
   Delegations: '위임',
   Queued: '대기열',
   'Needs check': '확인 필요',

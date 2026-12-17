@@ -756,6 +756,8 @@ export const ZH = {
   Everyone: '所有人',
   'Every member answers in turn, admin first.': '每位成员轮流回答，管理员先说。',
   'Members · {count}': '成员 · {count}',
+  "Change every member's model": '全部换成同一模型',
+  'This group: {result}': '本群：{result}',
   Delegations: '委派',
   Queued: '排队中',
   'Needs check': '待检查',

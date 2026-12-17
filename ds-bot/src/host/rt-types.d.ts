@@ -1630,6 +1630,8 @@ export interface HostRuntime {
   setPermission: any
   /** @owner src/host/providers.js */
   setProviderKey: any
+  /** @owner src/host/models.js */
+  setRoomModel: any
   /** @owner src/host/permissions.js */
   setRoomPermission: any
   /** @owner src/host/roster.js */
