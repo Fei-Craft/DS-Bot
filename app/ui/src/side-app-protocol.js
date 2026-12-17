@@ -8,7 +8,7 @@
 const forwarded = new Set(`
   activateSideApp addBackground agentModels answerApproval approveCapability askSide avatarLibrary
   browserActivate browserClearErrors browserCloseTab browserCommand browserEnsure browserExecute
-  browserFocus browserGiveBack browserNavigate browserNewTab browserPick browserPreview
+  browserFocus browserGiveBack browserNavigate browserNewTab browserPick browserPreview browserShow
   browserStop browserTakeover cancelSide captureInsertion closeMemory closeOtherWorkspaceTabs
   closeOverlay closePanel closeSettings closeSideAppTab closeSideChat closeSignIn
   closeWorkspaceTab closeWorkspaceTabsToRight composeGoal computerAllowForeground
@@ -34,11 +34,10 @@ const forwarded = new Set(`
 `.trim().split(/\s+/u))
 
 // What the panel asks for but this window answers itself. A capability is the window's
-// own; a toast belongs to the window that shows it; the Bot browser view is placed by
-// the main process; and a sign-in entry or the cookie-import bridge is a component or
-// an object of functions, which cannot cross.
+// own; a toast belongs to the window that shows it; and a sign-in entry or the
+// cookie-import bridge is a component or an object of functions, which cannot cross.
 const local = new Set([
-  'accountT', 'browserImport', 'browserShow', 'canOpenFiles', 'canOpenTerminal',
+  'accountT', 'browserImport', 'canOpenFiles', 'canOpenTerminal',
   'canSignIn', 'notice', 'reportError', 'signInEntry',
 ])
 
@@ -92,8 +91,9 @@ export function runPanelAction(actions, request, generation) {
 
 /**
  * The panel's actions in the Side App window: each one is the team window's action,
- * by name. The Bot browser view is the exception: its place belongs to the window
- * that shows it, so it goes to the main process instead.
+ * by name. Showing a Bot browser tab also asks the team window to open that tab
+ * first. The native view and its proxy live there; this window only places the
+ * view over its own rectangle once that open has finished.
  * @param {{act: Function, placeView: Function}} bridge
  * @param {string[]} names the action names the team window has
  * @param {{files: boolean, terminal: boolean}} capabilities
@@ -118,13 +118,41 @@ export function remoteActions(bridge, names, capabilities, notify) {
   // This window has no conversation and no dialog of its own, so closing "the overlay"
   // here closes the panel, whatever the team window has open beside it.
   actions.closeOverlay = () => bridge.act('closePanel', [])
+  // `opened` is the tab the team window has opened. A resize of that tab only moves
+  // the view. A resize after a failed open tries the open again, or the page stays
+  // blank. `pending` is the open still in flight, so a resize does not start a
+  // second one; that open places the newest box when it finishes. The number keeps
+  // an older open from clearing a newer one.
   let shown = null
-  actions.browserShow = (tabId, box) => {
+  let box = null
+  let opened = null
+  let pending = 0
+  let epoch = 0
+  const place = (tabId, rect) => bridge.placeView(tabId, rect, Boolean(rect)).catch(actions.reportError)
+  actions.browserShow = (tabId, rect) => {
+    const target = typeof tabId === 'string' && tabId !== '' ? tabId : null
     const previous = shown
-    shown = typeof tabId === 'string' && tabId !== '' ? tabId : null
-    if (previous && previous !== shown) void bridge.placeView(previous, null, false).catch(actions.reportError)
-    if (shown === null) return undefined
-    return bridge.placeView(shown, box ?? null, Boolean(box)).catch(actions.reportError)
+    shown = target
+    box = target === null ? null : (rect ?? null)
+    if (previous && previous !== target) void bridge.placeView(previous, null, false).catch(actions.reportError)
+    if (target === null) {
+      pending = 0
+      opened = null
+      return bridge.act('browserShow', [null, null]).catch(actions.reportError)
+    }
+    if (previous === target && (opened === target || pending !== 0)) return place(target, box)
+    const requested = target
+    const token = ++epoch
+    pending = token
+    return bridge.act('browserShow', [requested, null]).then(() => {
+      if (pending === token) pending = 0
+      if (shown !== requested) return undefined
+      opened = requested
+      return bridge.placeView(requested, box, Boolean(box))
+    }).catch(error => {
+      if (pending === token) pending = 0
+      actions.reportError(error)
+    })
   }
   return actions
 }

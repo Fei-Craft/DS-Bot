@@ -57,8 +57,9 @@ test('every action the panel calls is forwarded or answered by the window itself
   assert.deepEqual([...called].filter(name => !forwarded.includes(name) && !local.includes(name)), [], 'the panel calls it and neither list has it')
   assert.deepEqual(forwarded.filter(name => local.includes(name)), [], 'a name cannot be in both lists')
   assert.equal(isPanelAction('closePanel'), true)
+  assert.equal(isPanelAction('browserShow'), true)
   assert.equal(isPanelAction('signInEntry'), false)
-  assert.equal(isLocalPanelAction('browserShow'), true)
+  assert.equal(isLocalPanelAction('browserShow'), false)
 })
 
 // --- plain data ----------------------------------------------------------------------------
@@ -162,21 +163,87 @@ test('the page\'s actions are the team window\'s by name, with its own for what 
   assert.deepEqual(notices, [['Copied', 'good'], ['nope', 'error']])
 })
 
-test('the Bot browser view is placed by the main process, and one tab is never drawn twice', async () => {
+test('the Bot browser view is opened by the team window, then placed here, and one tab is never drawn twice', async () => {
   const bridge = fakeBridge()
   const actions = remoteActions(bridge, [], { files: false, terminal: false }, () => {})
   const box = { left: 0, top: 52, width: 400, height: 300 }
+  // The wake is an action the team window is allowed to run, with the tab hidden.
+  assert.deepEqual(runPanelAction(
+    { browserShow: (tabId, rect) => ({ tabId, rect }) },
+    { generation: 1, name: 'browserShow', args: ['T1', null] },
+    1,
+  ), { tabId: 'T1', rect: null })
   await actions.browserShow('T1', box)
+  assert.deepEqual(bridge.acted, [['browserShow', ['T1', null]]])
   assert.deepEqual(bridge.placed, [['T1', box, true]])
-  // A second tab takes the first one's place away.
+  // A second tab takes the first one's place away, and the team window opens that tab too.
   await actions.browserShow('T2', box)
+  assert.deepEqual(bridge.acted.at(-1), ['browserShow', ['T2', null]])
   assert.deepEqual(bridge.placed.at(-2), ['T1', null, false])
   assert.deepEqual(bridge.placed.at(-1), ['T2', box, true])
-  // The view without its box is hidden, and a view that is gone hides the one that was shown.
+  // The same tab only moves: a missing box hides it, and the team window is not asked again.
+  const acted = bridge.acted.length
   await actions.browserShow('T2', null)
+  assert.equal(bridge.acted.length, acted)
   assert.deepEqual(bridge.placed.at(-1), ['T2', null, false])
-  actions.browserShow(null)
+  // No tab is shown: the one that was up is hidden, and the team window hides its own too.
+  await actions.browserShow(null)
   assert.deepEqual(bridge.placed.at(-1), ['T2', null, false])
+  assert.deepEqual(bridge.acted.at(-1), ['browserShow', [null, null]])
+})
+
+test('a browser tab is placed at the newest box after the team window opens it, and a left tab is not placed', async () => {
+  const bridge = fakeBridge()
+  const waits = []
+  bridge.act = (name, args) => {
+    bridge.acted.push([name, args])
+    return new Promise(done => { waits.push(() => done('ok')) })
+  }
+  const actions = remoteActions(bridge, [], { files: false, terminal: false }, () => {})
+  const box = { left: 0, top: 52, width: 400, height: 300 }
+  const next = { left: 2, top: 52, width: 420, height: 280 }
+  const opening = actions.browserShow('T1', box)
+  assert.deepEqual(bridge.acted, [['browserShow', ['T1', null]]])
+  assert.deepEqual(bridge.placed, [], 'nothing is placed before the team window has the view')
+  // A resize while that open is in flight moves the view and does not open the tab again.
+  const resized = actions.browserShow('T1', next)
+  assert.equal(bridge.acted.length, 1)
+  assert.deepEqual(bridge.placed, [['T1', next, true]])
+  waits.shift()()
+  await opening
+  await resized
+  assert.deepEqual(bridge.placed.at(-1), ['T1', next, true], 'the open places the newest box')
+
+  // Leaving the tab before its open finishes does not place it afterwards.
+  const leaving = actions.browserShow('T2', box)
+  assert.deepEqual(bridge.placed.at(-1), ['T1', null, false])
+  const hiding = actions.browserShow(null)
+  assert.deepEqual(bridge.placed.at(-1), ['T2', null, false])
+  assert.deepEqual(bridge.acted.at(-1), ['browserShow', [null, null]])
+  const placed = bridge.placed.length
+  while (waits.length > 0) waits.shift()()
+  await leaving
+  await hiding
+  assert.equal(bridge.placed.length, placed, 'the abandoned tab is not placed once its open finishes')
+})
+
+test('a browser open that fails is reported and not placed, and the next show tries again', async () => {
+  const bridge = fakeBridge()
+  let fail = true
+  bridge.act = (name, args) => {
+    bridge.acted.push([name, args])
+    return fail ? Promise.reject(new Error('asleep')) : Promise.resolve('ok')
+  }
+  const notices = []
+  const actions = remoteActions(bridge, [], { files: false, terminal: false }, (text, tone) => notices.push([text, tone]))
+  const box = { left: 0, top: 52, width: 400, height: 300 }
+  await actions.browserShow('T1', box)
+  assert.deepEqual(bridge.placed, [])
+  assert.deepEqual(notices, [['asleep', 'error']])
+  fail = false
+  await actions.browserShow('T1', box)
+  assert.deepEqual(bridge.acted, [['browserShow', ['T1', null]], ['browserShow', ['T1', null]]])
+  assert.deepEqual(bridge.placed, [['T1', box, true]])
 })
 
 // --- the coordinator -------------------------------------------------------------------------
