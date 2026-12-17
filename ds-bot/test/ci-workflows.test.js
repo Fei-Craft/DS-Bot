@@ -366,8 +366,11 @@ describe('CI workflow separation and path classification', () => {
     const pub = publishWf.jobs['publish-docker']
     assert.deepEqual([...pub.needs].sort(), ['test'])
     assert.equal(publishWf.jobs.test.uses, './.github/workflows/test.yml')
-    assert.match(String(pub.if || ''), /needs\.test\.outputs\.docker_result == 'success'/)
-    assert.match(String(pub.if || ''), /needs\.test\.outputs\.result_result == 'success'/)
+    assert.equal(publishWf.jobs.test.secrets?.SCAN_EXTRA_PATTERNS, '${{ secrets.SCAN_EXTRA_PATTERNS }}')
+    assert.notEqual(publishWf.jobs.test.secrets, 'inherit')
+    assert.match(String(pub.if || ''), /needs\.test\.result == 'success'/)
+    assert.match(String(pub.if || ''), /needs\.test\.outputs\.image_uploaded == 'true'/)
+    assert.doesNotMatch(String(pub.if || ''), /docker_result|result_result/)
     assert.match(String(pub.if || ''), /github\.repository == 'Fei-Craft\/DS-Bot'/)
     assert.match(String(pub.if || ''), /refs\/heads\/main/)
     assert.match(String(pub.if || ''), /github\.event_name == 'schedule'/)
@@ -1150,6 +1153,8 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.deepEqual(wf.on.pull_request.types, ['labeled'])
     assert.equal(wf.jobs.test.uses, './.github/workflows/test.yml')
     assert.equal(wf.jobs.test.with.force_full, true)
+    assert.equal(wf.jobs.test.secrets?.SCAN_EXTRA_PATTERNS, '${{ secrets.SCAN_EXTRA_PATTERNS }}')
+    assert.notEqual(wf.jobs.test.secrets, 'inherit')
     assert.match(String(wf.jobs.test.if), /github\.event\.label\.name == 'ci\/run-draft'/)
     assert.match(String(wf.jobs.test.if), /github\.event\.pull_request\.draft == true/)
     assert.match(String(wf.concurrency.group), /github\.event\.label\.name == 'ci\/run-draft'/)
@@ -1190,6 +1195,23 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.equal(publishWf.on.pull_request, undefined)
     assert.equal(publishWf.jobs['publish-docker'].permissions.packages, 'write')
     assert.equal(publishWf.jobs.test.permissions, undefined, 'the calling job must inherit the read-only workflow permissions')
+
+    assert.equal(testWf.on.workflow_call.secrets?.SCAN_EXTRA_PATTERNS?.required, false)
+    assert.equal(testWf.on.workflow_call.outputs.docker_result, undefined)
+    assert.equal(testWf.on.workflow_call.outputs.result_result, undefined)
+    assert.equal(testWf.on.workflow_call.outputs.image_uploaded?.value, '${{ jobs.docker.outputs.image_uploaded }}')
+    for (const output of Object.values(testWf.on.workflow_call.outputs)) {
+      assert.doesNotMatch(String(output.value || ''), /jobs\.[A-Za-z0-9_-]+\.result/u, 'workflow_call outputs must not read jobs.<id>.result')
+    }
+    assert.equal(testWf.jobs.docker.outputs.image_uploaded, '${{ steps.mark-image.outputs.image_uploaded }}')
+    const upload = testWf.jobs.docker.steps.find((step) => step.id === 'upload-image')
+    const marked = testWf.jobs.docker.steps.find((step) => step.id === 'mark-image')
+    assert.ok(upload?.uses?.startsWith('actions/upload-artifact@'))
+    assert.ok(testWf.jobs.docker.steps.indexOf(marked) > testWf.jobs.docker.steps.indexOf(upload))
+    assert.match(String(marked?.run || ''), /image_uploaded=true/)
+    assert.match(String(marked?.if || ''), /steps\.upload-image\.outcome == 'success'/)
+    const scan = testWf.jobs.scan.steps.find((step) => String(step.run || '').includes('scripts/scan.mjs'))
+    assert.equal(scan?.env?.SCAN_EXTRA_PATTERNS, '${{ secrets.SCAN_EXTRA_PATTERNS }}')
   })
 
   it('executes the result script: draft light never passes, required skips or failures fail, and a ready result passes', () => {

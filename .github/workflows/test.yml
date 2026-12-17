@@ -15,6 +15,13 @@ on:
         required: false
         default: false
         type: boolean
+    # Callers must pass this explicitly. secrets: inherit would also hand the
+    # release and signing secrets to every job in this workflow. required: false
+    # so a fork pull request can call with an empty value.
+    secrets:
+      SCAN_EXTRA_PATTERNS:
+        description: 'Extra must-fix leak scan patterns'
+        required: false
     outputs:
       image_sha:
         description: 'Git SHA stamped on the tested image'
@@ -22,12 +29,11 @@ on:
       image_branch:
         description: 'Branch the tested image was built for (main or dev)'
         value: ${{ jobs.docker.outputs.image_branch }}
-      docker_result:
-        description: 'Result of the docker job'
-        value: ${{ jobs.docker.result }}
-      result_result:
-        description: 'Result of the Test result job'
-        value: ${{ jobs.result.result }}
+      # jobs.<id>.result is empty in workflow_call outputs (actions/runner#2495).
+      # Publish reads this step output and the called workflow's own result.
+      image_uploaded:
+        description: 'true when the tested image artifact was uploaded'
+        value: ${{ jobs.docker.outputs.image_uploaded }}
   workflow_dispatch:
     inputs:
       ref:
@@ -640,6 +646,7 @@ jobs:
     outputs:
       image_sha: ${{ steps.build-meta.outputs.sha }}
       image_branch: ${{ steps.build-meta.outputs.branch }}
+      image_uploaded: ${{ steps.mark-image.outputs.image_uploaded }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -693,6 +700,7 @@ jobs:
         if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && github.repository == 'Fei-Craft/DS-Bot'
         run: docker save --output "$RUNNER_TEMP/ds-bot-image.tar" ds-bot:test
       - name: Upload the tested image
+        id: upload-image
         if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && github.repository == 'Fei-Craft/DS-Bot'
         uses: actions/upload-artifact@v4
         with:
@@ -702,6 +710,10 @@ jobs:
           compression-level: 1
           retention-days: 7
           overwrite: true
+      - name: Mark the tested image as uploaded
+        id: mark-image
+        if: steps.upload-image.outcome == 'success'
+        run: echo "image_uploaded=true" >> "$GITHUB_OUTPUT"
 
   # The one check that branch rules require. A job whose needs failed is skipped,
   # and GitHub counts a skipped required check as passed, so this job always runs

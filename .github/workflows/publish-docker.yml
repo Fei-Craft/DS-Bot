@@ -27,10 +27,15 @@ concurrency:
 jobs:
   test:
     uses: ./.github/workflows/test.yml
+    secrets:
+      SCAN_EXTRA_PATTERNS: ${{ secrets.SCAN_EXTRA_PATTERNS }}
   publish-docker:
     name: Publish Docker image
     needs: [test]
-    if: ${{ !cancelled() && needs.test.outputs.docker_result == 'success' && needs.test.outputs.result_result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && github.repository == 'Fei-Craft/DS-Bot' }}
+    # needs.test.result is the called workflow's result. The result job always runs
+    # and fails the workflow when a required job fails, so this does not read
+    # jobs.<id>.result through workflow_call outputs (those stay empty).
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.test.outputs.image_uploaded == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && github.repository == 'Fei-Craft/DS-Bot' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

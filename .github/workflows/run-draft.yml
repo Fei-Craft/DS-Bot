@@ -26,3 +26,5 @@ jobs:
     uses: ./.github/workflows/test.yml
     with:
       force_full: true
+    secrets:
+      SCAN_EXTRA_PATTERNS: ${{ secrets.SCAN_EXTRA_PATTERNS }}
