@@ -7,7 +7,7 @@ import { install as installSide } from './side.js'
 import { handoffReply, partsRoutes, questionReply, viewReply } from './parts.js'
 import { threadCurrentOfPart, threadOfPart } from './threads.js'
 import { validateViewAnswer } from '../deep-view/core.js'
-import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
+import { secretProviderRoutes } from './secret-provider-routes.js'
 import { splitRef } from './text.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS, ROUTE, SEND_CONFIRM_CLAIM_WAIT_MS, SEND_CONFIRM_REMOTE_WAIT_MS, SEND_CONFIRM_WAIT_MS, safeSendConfirmErrorCode } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
@@ -809,6 +809,7 @@ export function install(rt) {
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
+  registerChannelRoutes('secret-provider', secretProviderRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -855,6 +856,7 @@ export function install(rt) {
       rt.onSecretPrefsChanged?.({
         shellModeChanged: secretChanges.secretShellModeChanged,
         providersChanged: secretChanges.secretProvidersChanged,
+        changedProviderKinds: secretChanges.changedProviderKinds,
       })
     }
     if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
@@ -1012,6 +1014,7 @@ export function install(rt) {
     }
     let secretShellModeChanged = false
     let secretProvidersChanged = false
+    let changedProviderKinds = []
     if (body.secretShellMode !== undefined) {
       const prevMode = state.prefs.secretShellMode ?? 'env'
       if (body.secretShellMode === null || body.secretShellMode === 'env') delete state.prefs.secretShellMode
@@ -1020,31 +1023,28 @@ export function install(rt) {
       secretShellModeChanged = (state.prefs.secretShellMode ?? 'env') !== prevMode
     }
     if (body.secretProviders !== undefined) {
-      const prevJson = JSON.stringify(state.prefs.secretProviders ?? {})
+      const prev = state.prefs.secretProviders ?? {}
+      const prevJson = JSON.stringify(prev)
       if (body.secretProviders === null) {
         delete state.prefs.secretProviders
       } else if (typeof body.secretProviders === 'object' && !Array.isArray(body.secretProviders)) {
-        const next = { ...state.prefs.secretProviders }
-        if (body.secretProviders.onepassword !== undefined) {
-          if (body.secretProviders.onepassword === null) {
-            delete next.onepassword
-          } else {
-            let cleaned
-            try {
-              cleaned = validateOnePasswordConfig(body.secretProviders.onepassword)
-            } catch (error) {
-              throw invalid(error?.message ?? 'Invalid 1Password configuration.')
-            }
-            if (cleaned.account === '') delete next.onepassword
-            else next.onepassword = cleaned
-          }
+        let next
+        try {
+          next = rt.secrets.applySecretProvidersPrefs(prev, body.secretProviders)
+        } catch (error) {
+          throw invalid(error?.message ?? 'Invalid secret provider configuration.')
         }
-        if (Object.keys(next).length === 0) delete state.prefs.secretProviders
+        if (next === undefined) delete state.prefs.secretProviders
         else state.prefs.secretProviders = next
       } else {
         throw invalid('Secret providers settings must be an object')
       }
-      secretProvidersChanged = JSON.stringify(state.prefs.secretProviders ?? {}) !== prevJson
+      const after = state.prefs.secretProviders ?? {}
+      secretProvidersChanged = JSON.stringify(after) !== prevJson
+      if (secretProvidersChanged) {
+        const keys = new Set([...Object.keys(prev), ...Object.keys(after)])
+        changedProviderKinds = [...keys].filter(kind => JSON.stringify(prev[kind]) !== JSON.stringify(after[kind]))
+      }
     }
     if (body.approvalModel !== undefined && (requests.approvalModel === undefined || requests.approvalModel === modelRequests.approvalModel)) {
       rt.cancelApprovalReviews?.({})
@@ -1052,7 +1052,7 @@ export function install(rt) {
       else delete state.prefs.approvalModel
     }
     rt.appearancePrefs(body)
-    return { secretShellModeChanged, secretProvidersChanged }
+    return { secretShellModeChanged, secretProvidersChanged, changedProviderKinds }
   }
 
   const handle = async (endpoint, payload, signal, metaOrRemote = false) => {

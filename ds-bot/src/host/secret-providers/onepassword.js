@@ -207,6 +207,11 @@ export function createOnePasswordDriver({
   return {
     kind: ONEPASSWORD_KIND,
     label: '1Password',
+    referencePrefix: 'op://',
+    referenceHint: 'op://vault/item/field',
+    configFields: [
+      { key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com', hint: 'Optional 1Password account identifier.' },
+    ],
     isReference: isOnePasswordReference,
     validateConfig: validateOnePasswordConfig,
     async readBatch(config, refs, signal) {

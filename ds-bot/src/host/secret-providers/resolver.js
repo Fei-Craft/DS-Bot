@@ -39,8 +39,19 @@ export function createSecretResolver({ registry }) {
   const clearInflight = (item) => {
     if (inflight.get(item.key) === item.entry) inflight.delete(item.key)
   }
+  const isTransient = (providerId, reference, item) => (
+    item?.transient === true || registry.get(providerId)?.isTransientReference?.(reference) === true
+  )
+  const abortBatches = (entries) => {
+    const batches = new Set()
+    for (const entry of entries) {
+      if (entry?.batch && entry.batch.settled !== true) batches.add(entry.batch)
+    }
+    for (const batch of batches) batch.controller.abort()
+  }
 
   function getCached(providerId, config, reference) {
+    if (isTransient(providerId, reference)) return undefined
     return cache.get(entryKey(providerId, configKeyOf(config), reference))
   }
 
@@ -49,6 +60,7 @@ export function createSecretResolver({ registry }) {
       globalGeneration += 1
       providerGenerations.clear()
       cache.clear()
+      abortBatches([...inflight.values()])
       inflight.clear()
       groupLocks.clear()
       keyGenerations.clear()
@@ -59,9 +71,14 @@ export function createSecretResolver({ registry }) {
     for (const key of cache.keys()) {
       if (key.startsWith(prefix)) cache.delete(key)
     }
-    for (const key of inflight.keys()) {
-      if (key.startsWith(prefix)) inflight.delete(key)
+    const invalidated = []
+    for (const [key, entry] of inflight.entries()) {
+      if (key.startsWith(prefix)) {
+        invalidated.push(entry)
+        inflight.delete(key)
+      }
     }
+    abortBatches(invalidated)
     for (const key of groupLocks.keys()) {
       if (key.startsWith(prefix)) groupLocks.delete(key)
     }
@@ -102,11 +119,12 @@ export function createSecretResolver({ registry }) {
     for (const item of list) {
       const configKey = configKeyOf(item.config)
       const key = entryKey(item.providerId, configKey, item.reference)
-      const hit = cache.get(key)
+      const volatile = isTransient(item.providerId, item.reference, item)
+      const hit = volatile ? undefined : cache.get(key)
       if (hit !== undefined) {
         results.set(item.reference, hit)
       } else {
-        missed.push({ ...item, configKey, key })
+        missed.push({ ...item, configKey, key, volatile })
       }
     }
     if (missed.length === 0) return results
@@ -157,6 +175,7 @@ export function createSecretResolver({ registry }) {
         reference: item.reference,
         key: item.key,
         keyGen: keyGenerations.get(item.key) ?? 0,
+        volatile: item.volatile === true,
         entry,
         resolve: done,
       })
@@ -198,7 +217,7 @@ export function createSecretResolver({ registry }) {
           const error = Object.assign(new Error(`Unknown secret provider "${group.providerId}".`), { code: 'SECRET_PROVIDER_UNKNOWN' })
           for (const item of pending) {
             const outcome = { ok: false, error }
-            if (isFreshForCache(group, item)) {
+            if (!item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)
             }
             clearInflight(item)
@@ -227,7 +246,7 @@ export function createSecretResolver({ registry }) {
               }
             }
             const skipCache = !outcome.ok && outcome.error?.code === 'ABORT_ERR' && batch.controller.signal.aborted
-            if (!skipCache && isFreshForCache(group, item)) {
+            if (!skipCache && !item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)
             }
             clearInflight(item)
@@ -241,7 +260,7 @@ export function createSecretResolver({ registry }) {
             const outcome = { ok: false, error: err }
             // Cache provider errors so subsequent tool calls don't repeatedly pop OS prompts;
             // skip caching only when all callers explicitly aborted before completion.
-            if (!batchAborted && isFreshForCache(group, item)) {
+            if (!batchAborted && !item.volatile && isFreshForCache(group, item)) {
               cache.set(item.key, outcome)
             }
             clearInflight(item)

@@ -90,7 +90,7 @@ import * as sideApp from './src/host/side-app.js'
 import * as mentions from './src/host/mentions.js'
 
 export { COLORS } from './src/host/constants.js'
-export { defineBotPlugin, defineBrowserProvider } from './src/host/plugins/sdk.js'
+export { defineBotPlugin, defineBrowserProvider, defineSecretProvider } from './src/host/plugins/sdk.js'
 
 export { name, inject } from './src/host/entry.js'
 

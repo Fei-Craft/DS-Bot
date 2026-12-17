@@ -33,6 +33,8 @@ export const WHOLE_VALUE = 8
 export const MAX_VALUE = 16384
 const MAX_REQUESTS = 20
 const MAX_EPHEMERAL_REDACTIONS = 256
+export const TRANSIENT_SECRET_TTL_MS = 30_000
+const TRANSIENT_REDACTION_MS = 120_000
 const USED_SAVE_MS = 5000
 const DELIVERIES = new Set(['vault', 'ref', 'file'])
 const SHELL_ENV_TOOLS = new Set(['bash', 'pwsh', 'terminal_open', 'terminal_send', VAULT_SHELL_TOOL])
@@ -385,6 +387,12 @@ export function install(rt) {
     locked: store.locked === true,
     source: store.locked ? null : store.source,
     ...(store.locked && store.reason ? { reason: store.reason } : {}),
+    // Pure JSON declarations for the client: each registered provider's metadata and
+    // the saved configuration. Providers of disabled/uninstalled plugins are absent.
+    providers: providerRegistry.list().map(metadata => ({
+      ...metadata,
+      config: { ...providerConfigOf(metadata.kind) },
+    })),
   })
   const LOCKED = 'The secrets store is locked. Unlock it in Settings → Secrets, or start DS Bot with DS_BOT_SECRETS_PASSPHRASE_FILE set to a file that holds the passphrase.'
 
@@ -406,6 +414,10 @@ export function install(rt) {
   const retiredExternalRedactions = new Map()
   /** @type {Map<string, { name: string, value: string, expiresAt: number }>} */
   const ephemeralRedactions = new Map()
+  /** @type {Map<string, { name: string, providerId: string, reference: string, value: string, expiresAt: number, timer: any }>} */
+  const transientExternalValues = new Map()
+  const disposedProviderDrivers = new WeakSet()
+  let expiringTransientValues = false
   let hasRedactions = false
   let hasExternalSecrets = false
   const shellMode = () => (state.prefs?.secretShellMode === 'file' ? 'file' : 'env')
@@ -413,7 +425,7 @@ export function install(rt) {
   const resolvedValueOf = (secret) => {
     if (secret === undefined) return undefined
     if (secret.kind === 'external') {
-      const hit = resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)
+      const hit = cachedResolutionOf(secret)
       return hit?.ok ? hit.value : undefined
     }
     return secret.value
@@ -427,6 +439,7 @@ export function install(rt) {
     if (secret?.kind !== 'external') return
     const value = resolvedValueOf(secret)
     if (value !== undefined) retireExternalValue(secret.name, value)
+    dropTransientValue(secret.name)
   }
   const retireCachedExternals = (providerId) => {
     for (const secret of secrets.values()) {
@@ -539,6 +552,97 @@ export function install(rt) {
       ephemeralRedactions.delete(oldest)
     }
     rebuildRedactor()
+  }
+  function isTransientExternal(providerId, reference, item) {
+    if (item?.transient === true) return true
+    return providerRegistry.get(providerId)?.isTransientReference?.(reference) === true
+  }
+  function dropTransientValue(name, { retire = false } = {}) {
+    const entry = transientExternalValues.get(name)
+    if (entry === undefined) return false
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+    transientExternalValues.delete(name)
+    if (retire) retireExternalValue(entry.name, entry.value)
+    return true
+  }
+  function retireTransientValues(providerId) {
+    let changed = false
+    for (const [name, entry] of transientExternalValues) {
+      if (providerId !== undefined && entry.providerId !== providerId) continue
+      if (entry.timer !== undefined) clearTimeout(entry.timer)
+      transientExternalValues.delete(name)
+      retireExternalValue(entry.name, entry.value)
+      changed = true
+    }
+    return changed
+  }
+  function expireTransientValues(now = Date.now()) {
+    if (expiringTransientValues) return false
+    let changed = false
+    for (const [name, entry] of transientExternalValues) {
+      if (entry.expiresAt > now) continue
+      if (entry.timer !== undefined) clearTimeout(entry.timer)
+      transientExternalValues.delete(name)
+      retireExternalValue(entry.name, entry.value)
+      changed = true
+    }
+    if (!changed) return false
+    expiringTransientValues = true
+    try {
+      pruneShellFiles()
+      rebuildRedactor()
+      scheduleRefreshEnv()
+      rt.secretsChanged?.()
+    } finally {
+      expiringTransientValues = false
+    }
+    return true
+  }
+  function transientEntryFor(secret) {
+    if (secret === undefined || (secret.kind !== undefined && secret.kind !== 'external')) return undefined
+    if (typeof secret.name !== 'string' || typeof secret.providerId !== 'string' || typeof secret.reference !== 'string') return undefined
+    const entry = transientExternalValues.get(secret.name)
+    if (entry === undefined) return undefined
+    if (entry.providerId !== secret.providerId || entry.reference !== secret.reference) {
+      dropTransientValue(secret.name, { retire: true })
+      return undefined
+    }
+    if (entry.expiresAt <= Date.now()) {
+      expireTransientValues()
+      return undefined
+    }
+    return entry
+  }
+  function cachedResolutionOf(secret) {
+    if (secret === undefined || (secret.kind !== undefined && secret.kind !== 'external')) return undefined
+    if (typeof secret.providerId !== 'string' || typeof secret.reference !== 'string') return undefined
+    const transient = transientEntryFor(secret)
+    if (transient !== undefined) return { ok: true, value: transient.value }
+    return resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)
+  }
+  function armTransientTimer(entry) {
+    entry.timer = setTimeout(() => {
+      if (transientExternalValues.get(entry.name) !== entry) return
+      expireTransientValues(entry.expiresAt)
+    }, Math.max(1, entry.expiresAt - Date.now()))
+    entry.timer.unref?.()
+  }
+  function storeTransientValue(name, providerId, reference, value) {
+    if (typeof value !== 'string' || value.length === 0) return
+    const now = Date.now()
+    const previous = transientExternalValues.get(name)
+    if (previous !== undefined) {
+      if (previous.timer !== undefined) clearTimeout(previous.timer)
+      transientExternalValues.delete(name)
+      retireExternalValue(previous.name, previous.value)
+    }
+    // Never outlive the 30s window it was created in: a code read at the end of a
+    // window must not be reused at the start of the next one.
+    const boundary = (Math.floor(now / TRANSIENT_SECRET_TTL_MS) + 1) * TRANSIENT_SECRET_TTL_MS
+    const expiresAt = Math.min(now + TRANSIENT_SECRET_TTL_MS, boundary)
+    const entry = { name, providerId, reference, value, expiresAt, timer: undefined }
+    transientExternalValues.set(name, entry)
+    armTransientTimer(entry)
   }
   const secretRefs = createSecretRefs({
     home,
@@ -669,6 +773,7 @@ export function install(rt) {
   }
   // The parsed body becomes the map. Only entries that name a key are kept.
   const fillSecrets = (parsed) => {
+    retireTransientValues()
     secrets.clear()
     groupTombstones = (Array.isArray(parsed.groupTombstones) ? parsed.groupTombstones : [])
       .filter(entry => SECRET_NAME.test(entry?.name ?? '') && typeof entry.purpose === 'string'
@@ -1469,7 +1574,8 @@ export function install(rt) {
     const reference = String(raw ?? '').trim()
     const driver = providerRegistry.findForReference(reference)
     if (driver === undefined) {
-      throw new Error('Enter a valid 1Password reference like op://vault/item/field')
+      const hint = providerRegistry.list().find(entry => entry.referenceHint !== '')?.referenceHint
+      throw new Error(hint ? `Enter a valid secret reference like ${hint}` : 'Enter a valid secret reference')
     }
     return { providerId: driver.kind, reference }
   }
@@ -1484,13 +1590,15 @@ export function install(rt) {
       ...(secret.lastUsedAt !== undefined ? { lastUsedAt: secret.lastUsedAt } : {}),
     }
     if (secret.kind !== 'external') return base
-    const hit = resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)
+    const hit = cachedResolutionOf(secret)
+    const available = providerRegistry.has(secret.providerId)
     return {
       ...base,
       kind: 'external',
       providerId: secret.providerId,
       reference: secret.reference,
-      externalStatus: hit === undefined ? 'pending' : hit.ok ? 'ready' : 'error',
+      providerAvailable: available,
+      externalStatus: !available ? 'unavailable' : hit === undefined ? 'pending' : hit.ok ? 'ready' : 'error',
       ...(hit && !hit.ok ? { externalError: String(hit.error?.message ?? 'Failed to resolve').slice(0, 200) } : {}),
     }
   }
@@ -1525,7 +1633,7 @@ export function install(rt) {
     for (const secret of secrets.values()) {
       if (secret.kind !== 'external') continue
       if (botId !== undefined && !canUse(secret, botId)) continue
-      if (resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference) === undefined) return true
+      if (cachedResolutionOf(secret) === undefined) return true
     }
     return false
   }
@@ -1534,18 +1642,40 @@ export function install(rt) {
     if (!hasExternalSecrets) return { resolved: 0, failed: 0, errors: {} }
     const items = externalItemsForBot(botId, names)
     if (items.length === 0) return { resolved: 0, failed: 0, errors: {} }
-    const hadBefore = items.map(item => resolver.getCached(item.providerId, item.config, item.reference))
-    const results = await resolver.resolve(items, { signal })
+    const hadBefore = items.map(item => cachedResolutionOf(item))
+    const versions = new Map()
+    for (const item of items) {
+      if (!versions.has(item.providerId)) versions.set(item.providerId, externalRefreshVersion(item.providerId).join('\0'))
+    }
+    const pendingItems = items.filter((item, index) => !(isTransientExternal(item.providerId, item.reference) && hadBefore[index]?.ok === true))
+    const results = pendingItems.length > 0 ? await resolver.resolve(pendingItems, { signal }) : new Map()
     let resolved = 0
     let failed = 0
     let changedAny = false
     const errors = {}
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]
-      const res = results.get(item.reference)
+      // A lock, provider switch or uninstall bumped this provider's generation while the
+      // driver call was in flight. Even a driver that ignores AbortSignal must not refill
+      // the cache or the environment with its late answer.
+      if (versions.get(item.providerId) !== externalRefreshVersion(item.providerId).join('\0')) {
+        failed += 1
+        errors[item.name] = 'External secret changed during resolution.'
+        if (hadBefore[i] === undefined) changedAny = true
+        continue
+      }
+      let res = results.get(item.reference)
+      if (res === undefined) res = hadBefore[i]
       if (res?.ok) {
         resolved += 1
-        retireExternalValue(item.name, res.value)
+        if (isTransientExternal(item.providerId, item.reference)) {
+          if (results.has(item.reference)) {
+            trackEphemeralPlaintext(res.value, item.name, { expiresAt: Date.now() + TRANSIENT_REDACTION_MS })
+            storeTransientValue(item.name, item.providerId, item.reference, res.value)
+          }
+        } else {
+          retireExternalValue(item.name, res.value)
+        }
         if (!hadBefore[i]?.ok || hadBefore[i].value !== res.value) changedAny = true
       } else {
         failed += 1
@@ -1592,12 +1722,18 @@ export function install(rt) {
   }
   let externalGlobalRefresh = 0
   const externalProviderRefresh = new Map()
+  const providerSessionEpochs = new Map()
   const externalRefreshVersion = (providerId) => [
     externalGlobalRefresh,
     typeof providerId === 'string' && providerId !== '' ? (externalProviderRefresh.get(providerId) ?? 0) : 0,
   ]
+  const sessionEpochOf = providerId => providerSessionEpochs.get(providerId) ?? 0
+  const bumpSessionEpoch = (providerId) => {
+    providerSessionEpochs.set(providerId, sessionEpochOf(providerId) + 1)
+  }
   const invalidateExternal = (providerId) => {
     retireCachedExternals(providerId)
+    retireTransientValues(providerId)
     resolver.invalidate(providerId)
     if (typeof providerId === 'string' && providerId !== '') {
       externalProviderRefresh.set(providerId, (externalProviderRefresh.get(providerId) ?? 0) + 1)
@@ -1608,14 +1744,154 @@ export function install(rt) {
     rebuildRedactor()
     scheduleRefreshEnv()
   }
-  const onPrefsChanged = ({ shellModeChanged = false, providersChanged = false } = {}) => {
+  const isPlainConfigObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  const isEmptyProviderConfig = value => isPlainConfigObject(value)
+    && Object.values(value).every(entry => entry === '' || entry === null || entry === undefined)
+  const RESERVED_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  // Atomic validation of `prefs.secretProviders`: every registered provider runs its own
+  // validateConfig; an unloaded plugin's historical config is kept verbatim, never
+  // overwritten with unvalidated data and never turned into a plaintext secret.
+  const applySecretProvidersPrefs = (current, incoming) => {
+    const next = isPlainConfigObject(current) ? { ...current } : {}
+    for (const [kind, raw] of Object.entries(incoming ?? {})) {
+      if (RESERVED_CONFIG_KEYS.has(kind)) throw new Error('Invalid secret provider configuration key.')
+      if (raw === null) {
+        delete next[kind]
+        continue
+      }
+      const driver = providerRegistry.get(kind)
+      if (driver === undefined) continue
+      if (!isPlainConfigObject(raw)) {
+        throw new Error(`Secret provider "${kind}" configuration must be an object.`)
+      }
+      let cleaned
+      try {
+        cleaned = typeof driver.validateConfig === 'function' ? driver.validateConfig(raw) : raw
+      } catch (error) {
+        throw new Error(error?.message ?? `Invalid configuration for secret provider "${kind}".`)
+      }
+      if (cleaned === undefined || cleaned === null || isEmptyProviderConfig(cleaned)) {
+        delete next[kind]
+        continue
+      }
+      if (!isPlainConfigObject(cleaned)) {
+        throw new Error(`Secret provider "${kind}" configuration must be an object.`)
+      }
+      const safe = {}
+      for (const [key, value] of Object.entries(cleaned)) {
+        if (RESERVED_CONFIG_KEYS.has(key)) throw new Error('Invalid secret provider configuration key.')
+        if (value !== undefined) safe[key] = value
+      }
+      next[kind] = safe
+    }
+    return Object.keys(next).length === 0 ? undefined : next
+  }
+  const onPrefsChanged = ({ shellModeChanged = false, providersChanged = false, changedProviderKinds } = {}) => {
     if (providersChanged) {
-      retireCachedExternals()
-      resolver.invalidate()
+      const kinds = Array.isArray(changedProviderKinds) && changedProviderKinds.length > 0 ? changedProviderKinds : null
+      const resetKinds = kinds ?? providerRegistry.kinds()
+      for (const kind of resetKinds) {
+        const driver = providerRegistry.get(kind)
+        try { driver?.clearSession?.() } catch { /* ignore */ }
+        try { driver?.reset?.() } catch { /* ignore */ }
+        bumpSessionEpoch(kind)
+        if (kinds !== null) invalidateExternal(kind)
+      }
+      if (kinds === null) invalidateExternal()
     }
     if (shellModeChanged || providersChanged) {
       secretRefs.cleanupShellFiles()
       changed()
+    }
+  }
+  const refusedProviderError = message => Object.assign(new Error(message), { code: 'bot/refused' })
+  const providerIdOf = (body = {}) => {
+    const providerId = typeof body?.providerId === 'string' ? body.providerId.trim() : ''
+    if (providerId === '') {
+      throw Object.assign(new Error('A secret provider id is required.'), { code: 'bot/invalid' })
+    }
+    return providerId
+  }
+  const requireProviderDriver = (body, method) => {
+    const providerId = providerIdOf(body)
+    const driver = providerRegistry.get(providerId)
+    if (driver === undefined) {
+      throw Object.assign(new Error('Unknown secret provider.'), { code: 'bot/invalid' })
+    }
+    if (method !== undefined && typeof driver[method] !== 'function') {
+      throw Object.assign(new Error(`Secret provider "${providerId}" does not support ${method}.`), { code: 'bot/invalid' })
+    }
+    return { providerId, driver }
+  }
+  // Registers a plugin-provided driver for this host lifetime. The returned function is
+  // idempotent: it clears the driver session synchronously, revokes only this driver
+  // instance, disposes it, and invalidates every cached/transient value while retiring
+  // the last value into the redaction memory.
+  function disposeProviderDriver(driver) {
+    if (!driver || disposedProviderDrivers.has(driver)) return
+    disposedProviderDrivers.add(driver)
+    try { driver.clearSession?.() } catch { /* ignore */ }
+    try { driver.dispose?.() } catch { /* ignore */ }
+  }
+  function registerProvider(driver) {
+    const revoke = providerRegistry.register(driver)
+    const kind = driver.kind
+    bumpSessionEpoch(kind)
+    invalidateExternal(kind)
+    rt.secretsChanged?.()
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      try { driver.clearSession?.() } catch { /* ignore */ }
+      try { revoke() } catch { /* ignore */ }
+      bumpSessionEpoch(kind)
+      disposeProviderDriver(driver)
+      invalidateExternal(kind)
+      rt.secretsChanged?.()
+    }
+  }
+  async function secretProviderStatus(body = {}, options = {}) {
+    if (options.trusted !== true) {
+      throw refusedProviderError('Secret provider status is only available in the window on the computer.')
+    }
+    const { providerId, driver } = requireProviderDriver(body, 'status')
+    return await driver.status(providerConfigOf(providerId), { signal: options.signal })
+  }
+  async function secretProviderUnlock(body = {}, options = {}) {
+    if (options.trusted !== true) {
+      throw refusedProviderError('Secret provider unlock is only available in the window on the computer.')
+    }
+    const { providerId, driver } = requireProviderDriver(body, 'unlock')
+    const secret = typeof body.secret === 'string'
+      ? body.secret
+      : typeof body.masterPassword === 'string' ? body.masterPassword : ''
+    const epoch = sessionEpochOf(providerId)
+    const view = await driver.unlock(providerConfigOf(providerId), secret, { signal: options.signal })
+    // A lock, config switch or uninstall while the CLI call was in flight wins: the late
+    // session must not survive or be reported as ready.
+    if (providerRegistry.get(providerId) !== driver || sessionEpochOf(providerId) !== epoch) {
+      try { driver.clearSession?.() } catch { /* ignore */ }
+      throw refusedProviderError('Secret provider session changed during unlock.')
+    }
+    invalidateExternal(providerId)
+    return view
+  }
+  async function secretProviderLock(body = {}, options = {}) {
+    if (options.trusted !== true) {
+      throw refusedProviderError('Secret provider lock is only available in the window on the computer.')
+    }
+    const { providerId, driver } = requireProviderDriver(body, 'lock')
+    const config = providerConfigOf(providerId)
+    // Cut off in-flight resolutions and the transient cache before the CLI round-trip;
+    // the finally sweep covers resolutions that started while the lock was running.
+    try { driver.clearSession?.() } catch { /* ignore */ }
+    bumpSessionEpoch(providerId)
+    invalidateExternal(providerId)
+    try {
+      return await driver.lock(config)
+    } finally {
+      invalidateExternal(providerId)
     }
   }
 
@@ -1956,6 +2232,9 @@ export function install(rt) {
   const LOCKED_ENDPOINTS = new Set(['secret-set', 'secret-allow', 'secret-update', 'secret-delete'])
   function secretEndpoint(endpoint, body) {
     return mutate(async () => {
+      if (typeof endpoint === 'string' && endpoint.startsWith('secret-provider-')) {
+        throw Object.assign(new Error('Secret provider endpoints are only available in the window on the computer.'), { code: 'bot/refused' })
+      }
       await loadSecrets()
       if (['secret-set', 'secret-allow', 'secret-cancel'].includes(endpoint) && body?.requestId !== undefined) {
         const found = findRequest(String(body.requestId))
@@ -2589,8 +2868,15 @@ export function install(rt) {
     })
     return () => {
       if (usedTimer !== null) clearTimeout(usedTimer)
+      for (const entry of transientExternalValues.values()) {
+        if (entry.timer !== undefined) clearTimeout(entry.timer)
+      }
+      transientExternalValues.clear()
       retiredExternalRedactions.clear()
       ephemeralRedactions.clear()
+      for (const driver of providerRegistry.drivers()) {
+        disposeProviderDriver(driver)
+      }
       secretRefs.dispose()
     }
   }, 'ds-bot: load secrets')
@@ -2613,6 +2899,11 @@ export function install(rt) {
     isExternalReference: value => providerRegistry.findForReference(value) !== undefined,
     shellMode,
     onPrefsChanged,
+    registerProvider,
+    applySecretProvidersPrefs,
+    secretProviderStatus,
+    secretProviderUnlock,
+    secretProviderLock,
   }
 
   Object.assign(rt, {

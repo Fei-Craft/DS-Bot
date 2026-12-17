@@ -1,0 +1,149 @@
+// Contract validation and pure-JSON metadata for external secret provider drivers.
+// A driver is a plain object:
+//   { kind, label?, referencePrefix?, referenceHint?, configFields?,
+//     isReference(value), validateConfig?(config), readBatch(config, refs, signal),
+//     isTransientReference?(reference), status?(config, options),
+//     unlock?(config, secret, options), lock?(config),
+//     clearSession?(), reset?(), dispose?() }
+// `host.registerSecretProvider(driver)` accepts a driver that passes validation here.
+
+export const SECRET_PROVIDER_KIND_RE = /^[a-z][a-z0-9._-]{0,63}$/
+export const SECRET_PROVIDER_CONFIG_FIELD_TYPES = Object.freeze(['text', 'https-url', 'enum'])
+const CONFIG_FIELD_TYPES = new Set(SECRET_PROVIDER_CONFIG_FIELD_TYPES)
+const CONFIG_FIELD_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+const MAX_CONFIG_FIELDS = 32
+const MAX_CONFIG_OPTIONS = 64
+const MAX_SHORT_TEXT = 200
+const MAX_HINT_TEXT = 300
+const MAX_PREFIX_LENGTH = 64
+
+function fail(message) {
+  throw new TypeError(message)
+}
+
+function optionalString(value, name, max) {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') fail(`Secret provider ${name} must be a string.`)
+  if (value.length > max) fail(`Secret provider ${name} is too long.`)
+  return value
+}
+
+function normalizeConfigField(field, index) {
+  if (!field || typeof field !== 'object' || Array.isArray(field)) {
+    fail(`Secret provider configFields[${index}] must be an object.`)
+  }
+  const key = typeof field.key === 'string' ? field.key.trim() : ''
+  if (!CONFIG_FIELD_KEY_RE.test(key)) {
+    fail(`Secret provider configFields[${index}].key must start with a letter and use letters, digits, "_" or "-".`)
+  }
+  if (typeof field.label !== 'string' || field.label.trim() === '') {
+    fail(`Secret provider configFields[${index}].label is required.`)
+  }
+  if (!CONFIG_FIELD_TYPES.has(field.type)) {
+    fail(`Secret provider configFields[${index}].type must be one of ${SECRET_PROVIDER_CONFIG_FIELD_TYPES.join(', ')}.`)
+  }
+  const out = { key, label: field.label.trim().slice(0, MAX_SHORT_TEXT), type: field.type }
+  const placeholder = optionalString(field.placeholder, 'config field placeholder', MAX_SHORT_TEXT)
+  if (placeholder !== undefined) out.placeholder = placeholder
+  const hint = optionalString(field.hint, 'config field hint', MAX_HINT_TEXT)
+  if (hint !== undefined) out.hint = hint
+  if (field.required !== undefined) {
+    if (typeof field.required !== 'boolean') fail(`Secret provider configFields[${index}].required must be a boolean.`)
+    if (field.required) out.required = true
+  }
+  const fallback = optionalString(field.default, 'config field default', MAX_SHORT_TEXT)
+  if (fallback !== undefined) out.default = fallback
+  if (field.type === 'enum') {
+    if (!Array.isArray(field.options) || field.options.length === 0 || field.options.length > MAX_CONFIG_OPTIONS) {
+      fail(`Secret provider configFields[${index}].options must list the enum choices.`)
+    }
+    const seen = new Set()
+    out.options = field.options.map((option, optionIndex) => {
+      let value
+      let label
+      if (typeof option === 'string') {
+        value = option
+        label = option
+      } else if (option && typeof option === 'object' && !Array.isArray(option)) {
+        value = typeof option.value === 'string' ? option.value : ''
+        label = typeof option.label === 'string' && option.label.trim() !== '' ? option.label.trim() : value
+      } else {
+        fail(`Secret provider configFields[${index}].options[${optionIndex}] is invalid.`)
+      }
+      if (value === '' || value.length > MAX_SHORT_TEXT) {
+        fail(`Secret provider configFields[${index}].options[${optionIndex}].value is required.`)
+      }
+      if (seen.has(value)) fail(`Secret provider configFields[${index}].options has duplicate value "${value}".`)
+      seen.add(value)
+      return { value, label: label.slice(0, MAX_SHORT_TEXT) }
+    })
+  } else if (field.options !== undefined) {
+    fail(`Secret provider configFields[${index}].options is only valid for enum fields.`)
+  }
+  return out
+}
+
+export function normalizeSecretProviderConfigFields(fields) {
+  if (fields === undefined) return []
+  if (!Array.isArray(fields)) fail('Secret provider configFields must be an array.')
+  if (fields.length > MAX_CONFIG_FIELDS) {
+    fail(`Secret provider configFields supports at most ${MAX_CONFIG_FIELDS} fields.`)
+  }
+  const seen = new Set()
+  return fields.map((field, index) => {
+    const normalized = normalizeConfigField(field, index)
+    if (seen.has(normalized.key)) fail(`Secret provider configFields has duplicate key "${normalized.key}".`)
+    seen.add(normalized.key)
+    return normalized
+  })
+}
+
+export function validateSecretProviderDriver(driver) {
+  if (!driver || typeof driver !== 'object' || Array.isArray(driver)) {
+    fail('Secret provider driver must be an object.')
+  }
+  if (typeof driver.kind !== 'string' || !SECRET_PROVIDER_KIND_RE.test(driver.kind)) {
+    fail('Secret provider driver kind must start with a lowercase letter and use lowercase letters, digits, ".", "_" or "-".')
+  }
+  if (typeof driver.isReference !== 'function' || typeof driver.readBatch !== 'function') {
+    fail(`Secret provider driver "${driver.kind}" must implement isReference() and readBatch().`)
+  }
+  if (driver.label !== undefined && (typeof driver.label !== 'string' || driver.label.trim() === '')) {
+    fail(`Secret provider driver "${driver.kind}" label must be a non-empty string.`)
+  }
+  if (driver.referencePrefix !== undefined) {
+    if (typeof driver.referencePrefix !== 'string' || driver.referencePrefix === '' || driver.referencePrefix.length > MAX_PREFIX_LENGTH) {
+      fail(`Secret provider driver "${driver.kind}" referencePrefix must be a non-empty string.`)
+    }
+    if (/[\s\u0000-\u001f\u007f]/.test(driver.referencePrefix)) {
+      fail(`Secret provider driver "${driver.kind}" referencePrefix cannot contain whitespace or control characters.`)
+    }
+  }
+  if (driver.referenceHint !== undefined) {
+    if (typeof driver.referenceHint !== 'string' || driver.referenceHint.length > MAX_HINT_TEXT) {
+      fail(`Secret provider driver "${driver.kind}" referenceHint must be a string of at most ${MAX_HINT_TEXT} characters.`)
+    }
+  }
+  normalizeSecretProviderConfigFields(driver.configFields)
+  for (const method of ['validateConfig', 'isTransientReference', 'status', 'unlock', 'lock', 'clearSession', 'reset', 'dispose']) {
+    if (driver[method] !== undefined && typeof driver[method] !== 'function') {
+      fail(`Secret provider driver "${driver.kind}" ${method} must be a function.`)
+    }
+  }
+  return driver
+}
+
+export function secretProviderMetadataOf(driver, { builtin = false } = {}) {
+  return {
+    kind: driver.kind,
+    label: typeof driver.label === 'string' && driver.label.trim() !== '' ? driver.label.trim() : driver.kind,
+    referencePrefix: typeof driver.referencePrefix === 'string' ? driver.referencePrefix : '',
+    referenceHint: typeof driver.referenceHint === 'string' ? driver.referenceHint : '',
+    configFields: normalizeSecretProviderConfigFields(driver.configFields),
+    supportsUnlock: typeof driver.unlock === 'function',
+    supportsLock: typeof driver.lock === 'function',
+    supportsStatus: typeof driver.status === 'function',
+    supportsTransient: typeof driver.isTransientReference === 'function',
+    builtin: builtin === true,
+  }
+}
