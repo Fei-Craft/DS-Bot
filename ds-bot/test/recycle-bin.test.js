@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { classifyCommand, install, splitPatchDeletes } from '../src/host/recycle-bin.js'
 
-function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once' } = {}) {
+function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false } = {}) {
   if (home === undefined) home = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
   const workspace = join(home, 'workspace')
   mkdirSync(workspace, { recursive: true })
@@ -25,12 +25,13 @@ function harness({ enabled = true, bot = true, extras = [], home, sessionFolder,
     config: { recycleBin: enabled },
     home,
     isBotSession: id => bot === true && id === 'sess',
+    isLocalAgentSession: () => localAgent === true,
     sessionFolder: sessionFolder ?? (() => workspace),
     extraDirsOfSession: () => extras,
     ...(readOnly !== undefined ? { readOnly } : {}),
     ...(inScheduledCheck !== undefined ? { inScheduledCheck } : {}),
-    requestActionApproval: async (request, evidence) => {
-      asked.push({ request, evidence })
+    requestActionApproval: async (request, evidence, options) => {
+      asked.push({ request, evidence, options })
       return outcome
     },
   }
@@ -51,11 +52,11 @@ function harness({ enabled = true, bot = true, extras = [], home, sessionFolder,
   }
 }
 
-function execOf(name, workspace, args) {
+function execOf(name, workspace, args, headerCwd = workspace) {
   return {
     name,
     arguments: args,
-    agent: { id: 'sess', session: { id: 'sess', header: { cwd: workspace } } },
+    agent: { id: 'sess', session: { id: 'sess', header: { cwd: headerCwd } } },
   }
 }
 
@@ -112,15 +113,39 @@ test('splitPatchDeletes never reads a hunk line quoting a Delete File header', (
   assert.deepEqual(splitPatchDeletes(removed).deletes, [])
 })
 
-test('classifyCommand sees deletes inside subshell and brace grouping but refuses loops and conditionals', () => {
+test('classifyCommand keeps quoted names and refuses deletes hidden in groups, loops, or env wrappers', () => {
   assert.equal(classifyCommand('(rm notes.txt)').action, 'trash')
   assert.equal(classifyCommand('{ rm notes.txt; }').action, 'trash')
+  assert.equal(classifyCommand('( (rm notes.txt) )').action, 'trash')
+  assert.equal(classifyCommand('! rm notes.txt').action, 'trash')
+  assert.equal(classifyCommand('! (rm notes.txt)').action, 'trash')
+  assert.equal(classifyCommand('if rm a.txt; then rm b.txt; fi').action, 'trash')
+  const quoted = classifyCommand('rm -rf -- "backup (2026)"')
+  assert.equal(quoted.action, 'trash')
+  assert.deepEqual(quoted.ops[0].paths, ['backup (2026)'])
+  assert.deepEqual(classifyCommand("rm -rf -- 'backup (2026)'").ops[0].paths, ['backup (2026)'])
+  assert.deepEqual(classifyCommand('rm file{1}.txt').ops[0].paths, ['file{1}.txt'])
+  assert.equal(classifyCommand('# cleanup\nrm -rf notes.txt').action, 'trash')
+  assert.equal(classifyCommand('echo start\nrm notes.txt').action, 'refuse')
+  assert.equal(classifyCommand('if [ -f a.txt ]; then rm a.txt; fi').action, 'refuse')
+  assert.equal(classifyCommand('if [ -f x ]; then (rm x); fi').action, 'refuse')
+  assert.equal(classifyCommand('case x in x) rm x ;; esac').action, 'refuse')
+  assert.equal(classifyCommand('fn() { rm x; }; fn').action, 'refuse')
   assert.equal(classifyCommand('for f in a.txt b.txt; do rm "$f"; done').action, 'refuse')
   assert.equal(classifyCommand('for f in a.txt b.txt; do rm a.txt; done').action, 'refuse')
+  assert.equal(classifyCommand('for f in x; do (rm x); done').action, 'refuse')
   assert.equal(classifyCommand('while read f; do rm "$f"; done < list.txt').action, 'refuse')
-  assert.equal(classifyCommand('if [ -f a.txt ]; then rm a.txt; fi').action, 'refuse')
-  assert.equal(classifyCommand('! rm notes.txt').action, 'trash')
-  assert.equal(classifyCommand('for f in a.txt; do echo "$f"; done').action, 'refuse')
+  assert.equal(classifyCommand('for f in a.txt; do "$f"; done').action, 'refuse')
+  assert.equal(classifyCommand('for f in a.txt; do echo "$f"; done').action, 'passthrough')
+  assert.equal(classifyCommand('while [ -f a.txt ]; do echo hi; done').action, 'passthrough')
+  assert.equal(classifyCommand('env -C sub rm notes.txt').action, 'refuse')
+  assert.equal(classifyCommand('env --chdir sub rm notes.txt').action, 'refuse')
+  assert.equal(classifyCommand('env -S "rm -rf notes.txt"').action, 'refuse')
+  assert.equal(classifyCommand('env --split-string "rm notes.txt"').action, 'refuse')
+  assert.equal(classifyCommand('env -C sub echo hi').action, 'passthrough')
+  assert.equal(classifyCommand('env FOO=1 rm notes.txt').action, 'trash')
+  assert.equal(classifyCommand('if (Test-Path x) { Remove-Item x }', { tool: 'pwsh' }).action, 'refuse')
+  assert.equal(classifyCommand('{ Remove-Item -LiteralPath notes.txt }', { tool: 'pwsh' }).action, 'trash')
 })
 
 test('a malformed apply_patch input is left for apply_patch to reject', async t => {
@@ -439,6 +464,7 @@ test('an enabled recycle bin moves a delete from an extra folder after the user 
   assert.equal(readFileSync(trashPayloads(env.home)[0].path, 'utf8'), 'hello')
   assert.equal(env.asked.length, 1)
   assert.deepEqual(env.asked[0].evidence.paths, [file])
+  assert.deepEqual(env.asked[0].options, { allowFullAccess: true })
 })
 
 test('an enabled recycle bin does not move a delete from an extra folder the user rejects', async t => {
@@ -463,4 +489,175 @@ test('an enabled recycle bin falls back to the session header cwd when there is 
   assert.equal(result.isError, false)
   assert.equal(existsSync(file), false)
   assert.equal(readFileSync(trashPayloads(env.home)[0].path, 'utf8'), 'hello')
+})
+
+test('splitPatchDeletes strips an indented Delete File and keeps an indented Add File', () => {
+  const indentedDelete = '*** Begin Patch\n*** Add File: keep.txt\n+hello\n  *** Delete File: notes.txt\n*** End Patch'
+  const deleted = splitPatchDeletes(indentedDelete)
+  assert.deepEqual(deleted.deletes, ['notes.txt'])
+  assert.equal(deleted.stripped, 1)
+  assert.equal(deleted.hasOtherOps, true)
+  assert.equal(deleted.input.includes('*** Delete File:'), false)
+  assert.equal(deleted.input.includes('*** Add File: keep.txt'), true)
+  const indentedAdd = '*** Begin Patch\n  *** Add File: keep.txt\n+hello\n*** Delete File: notes.txt\n*** End Patch'
+  const added = splitPatchDeletes(indentedAdd)
+  assert.equal(added.hasOtherOps, true)
+  assert.deepEqual(added.deletes, ['notes.txt'])
+  assert.equal(added.stripped, added.deletes.length)
+  assert.equal(added.input.includes('Add File: keep.txt'), true)
+  const disagreed = splitPatchDeletes('*** Begin Patch\n*** Delete File: a.txt\n*** End Patch', [
+    { kind: 'delete', path: 'a.txt' },
+    { kind: 'delete', path: 'b.txt' },
+  ])
+  assert.equal(disagreed.stripped, 1)
+  assert.deepEqual(disagreed.deletes, ['a.txt', 'b.txt'])
+  assert.notEqual(disagreed.stripped, disagreed.deletes.length)
+})
+
+test('an indented Delete File is removed before apply_patch runs the other changes', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const input = '*** Begin Patch\n*** Add File: keep.txt\n+hello\n  *** Delete File: notes.txt\n*** End Patch'
+  const failed = await env.run(execOf('apply_patch', env.workspace, { input }), async () => {
+    return { isError: true, content: [{ type: 'text', text: 'Error: denied' }] }
+  })
+  assert.equal(failed.isError, true)
+  assert.equal(existsSync(file), true)
+  const call = execOf('apply_patch', env.workspace, { input })
+  const ok = await env.run(call, async () => ({ isError: false, content: [{ type: 'text', text: 'patched' }] }))
+  assert.equal(ok.isError !== true, true)
+  assert.equal(existsSync(file), false)
+  assert.equal(call.arguments.input.includes('*** Delete File:'), false)
+  assert.equal(call.arguments.input.includes('Add File: keep.txt'), true)
+  const onlyAdd = '*** Begin Patch\n  *** Add File: keep.txt\n+hello\n*** Delete File: notes.txt\n*** End Patch'
+  writeFileSync(file, 'hello')
+  let called = false
+  const kept = execOf('apply_patch', env.workspace, { input: onlyAdd })
+  await env.run(kept, async () => { called = true; return { isError: false, content: [{ type: 'text', text: 'patched' }] } })
+  assert.equal(called, true, 'an indented Add File is still applied')
+  assert.equal(kept.arguments.input.includes('Add File: keep.txt'), true)
+  assert.equal(existsSync(file), false)
+})
+
+test('a comment line and a quoted parenthesis name move the real file', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const notes = join(env.workspace, 'notes.txt')
+  writeFileSync(notes, 'hello')
+  let called = false
+  const commented = await env.run(execOf('bash', env.workspace, { command: '# cleanup\nrm -rf notes.txt' }), async () => { called = true })
+  assert.equal(called, false)
+  assert.equal(commented.isError, false)
+  assert.equal(existsSync(notes), false)
+  writeFileSync(notes, 'hello')
+  const mixed = await env.run(execOf('bash', env.workspace, { command: 'echo start\nrm notes.txt' }), async () => { called = true })
+  assert.equal(called, false)
+  assert.equal(mixed.isError, true)
+  assert.equal(existsSync(notes), true)
+  const real = join(env.workspace, 'backup (2026)')
+  const decoy = join(env.workspace, 'backup (2026')
+  writeFileSync(real, 'real')
+  writeFileSync(decoy, 'decoy')
+  const quoted = await env.run(execOf('bash', env.workspace, { command: 'rm -rf -- "backup (2026)"' }), async () => { throw new Error('ran') })
+  assert.equal(quoted.isError, false)
+  assert.equal(existsSync(real), false)
+  assert.equal(readFileSync(decoy, 'utf8'), 'decoy')
+})
+
+test('env -C and env -S around a delete are refused in place', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const sub = join(env.workspace, 'sub')
+  mkdirSync(sub)
+  const parent = join(env.workspace, 'notes.txt')
+  const child = join(sub, 'notes.txt')
+  writeFileSync(parent, 'parent')
+  writeFileSync(child, 'child')
+  const chdir = await env.run(execOf('bash', env.workspace, { command: 'env -C sub rm notes.txt' }), async () => { throw new Error('ran') })
+  assert.equal(chdir.isError, true)
+  assert.equal(readFileSync(parent, 'utf8'), 'parent')
+  assert.equal(readFileSync(child, 'utf8'), 'child')
+  const split = await env.run(execOf('bash', env.workspace, { command: 'env -S "rm -rf notes.txt"' }), async () => { throw new Error('ran') })
+  assert.equal(split.isError, true)
+  assert.equal(readFileSync(parent, 'utf8'), 'parent')
+  assert.deepEqual(trashPayloads(env.home), [])
+})
+
+test('a read-only loop still runs, and a repeated or nested delete is moved once', async t => {
+  const env = harness()
+  t.after(env.stop)
+  let called = false
+  await env.run(execOf('bash', env.workspace, { command: 'for f in a.txt; do echo "$f"; done' }), async () => { called = true; return { isError: false } })
+  assert.equal(called, true)
+  const dup = join(env.workspace, 'dup.txt')
+  writeFileSync(dup, 'x')
+  const repeated = await env.run(execOf('bash', env.workspace, { command: 'rm -f dup.txt dup.txt' }), async () => { throw new Error('ran') })
+  assert.equal(repeated.isError, false)
+  assert.equal(existsSync(dup), false)
+  assert.equal(trashPayloads(env.home).length, 1)
+  const parent = join(env.workspace, 'parent')
+  mkdirSync(parent)
+  writeFileSync(join(parent, 'child'), 'x')
+  const nested = await env.run(execOf('bash', env.workspace, { command: 'rm -rf parent parent/child' }), async () => { throw new Error('ran') })
+  assert.equal(nested.isError, false)
+  assert.equal(existsSync(parent), false)
+  mkdirSync(parent)
+  writeFileSync(join(parent, 'child'), 'x')
+  const withoutForce = await env.run(execOf('bash', env.workspace, { command: 'rm -r parent parent/child' }), async () => { throw new Error('ran') })
+  assert.equal(withoutForce.isError, false)
+  assert.equal(existsSync(parent), false)
+  writeFileSync(dup, 'x')
+  const bare = await env.run(execOf('bash', env.workspace, { command: 'rm dup.txt dup.txt' }), async () => { throw new Error('ran') })
+  assert.equal(bare.isError, true)
+})
+
+test('approval lists only paths outside the primary root and allows full access', async t => {
+  const extra = mkdtempSync(join(tmpdir(), 'ds-bot-extra-'))
+  t.after(() => rmSync(extra, { recursive: true, force: true, maxRetries: 5 }))
+  const env = harness({ extras: [extra] })
+  t.after(env.stop)
+  const inside = join(env.workspace, 'in.txt')
+  const outside = join(extra, 'out.txt')
+  writeFileSync(inside, 'in')
+  writeFileSync(outside, 'out')
+  const command = `rm ${inside.replace(/\\/g, '/')} ${outside.replace(/\\/g, '/')}`
+  const result = await env.run(execOf('bash', env.workspace, { command }), async () => { throw new Error('ran') })
+  assert.equal(result.isError, false)
+  assert.equal(existsSync(inside), false)
+  assert.equal(existsSync(outside), false)
+  assert.equal(env.asked.length, 1)
+  assert.deepEqual(env.asked[0].evidence.paths, [outside])
+  assert.equal(env.asked[0].request.reason.includes(inside), false)
+  assert.equal(env.asked[0].request.reason.includes(outside), true)
+  assert.deepEqual(env.asked[0].options, { allowFullAccess: true })
+})
+
+test('a stale session header cwd is not the primary root when the workspace or a local agent folder is', async t => {
+  let root
+  const env = harness({ sandboxPolicy: { resolve: () => ({ workspaceRoot: root }) } })
+  t.after(env.stop)
+  root = env.workspace
+  const team = join(env.home, 'team')
+  mkdirSync(team)
+  const old = join(team, 'old.txt')
+  const notes = join(env.workspace, 'notes.txt')
+  writeFileSync(old, 'old')
+  writeFileSync(notes, 'hello')
+  const moved = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt' }, team), async () => { throw new Error('ran') })
+  assert.equal(moved.isError, false)
+  assert.equal(env.asked.length, 0)
+  assert.equal(existsSync(notes), false)
+  const refused = await env.run(execOf('bash', env.workspace, { command: `rm ${old.replace(/\\/g, '/')}` }, team), async () => { throw new Error('ran') })
+  assert.equal(refused.isError, true)
+  assert.equal(readFileSync(old, 'utf8'), 'old')
+  const local = harness({ home: env.home, localAgent: true })
+  writeFileSync(notes, 'hello')
+  const localMoved = await local.run(execOf('bash', env.workspace, { command: 'rm notes.txt' }, team), async () => { throw new Error('ran') })
+  assert.equal(localMoved.isError, false)
+  assert.equal(local.asked.length, 0)
+  const localRefused = await local.run(execOf('bash', env.workspace, { command: `rm ${old.replace(/\\/g, '/')}` }, team), async () => { throw new Error('ran') })
+  assert.equal(localRefused.isError, true)
+  assert.equal(readFileSync(old, 'utf8'), 'old')
 })

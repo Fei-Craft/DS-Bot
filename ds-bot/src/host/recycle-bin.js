@@ -7,7 +7,6 @@
 import { randomBytes } from 'node:crypto'
 import { cp, lstat, mkdir, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { analyzeShell } from './approval-review.js'
 import { expandHome, within } from './folders.js'
 import { unquote } from './text.js'
 
@@ -29,12 +28,15 @@ const CMD_VERBS = new Set(['del', 'erase', 'rd'])
 const NESTED_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'pwsh', 'powershell', 'cmd'])
 const INTERPRETERS = new Set(['python', 'python2', 'python3', 'node', 'nodejs', 'perl', 'ruby', 'php', 'osascript', 'deno', 'bun'])
 const DELETE_SNIPPET = /\b(unlinkSync|rmSync|rmdirSync|removeSync|os\.remove|os\.unlink|shutil\.rmtree|fs\.rm|fs\.unlink|fs\.rmdir|File\.Delete|Directory\.Delete|\.unlink\(|Remove-Item)\b/
-// File-level directives sit at column 0. Indented lookalikes are hunk content:
-// a context line starts with one space, an added line with +, a removed one
-// with -, so a whitespace-tolerant header pattern would eat real hunk lines.
-const PATCH_HEADER = /^\*\*\*\s+(Begin Patch|End Patch|Add File|Update File|Delete File|Move to)(?::\s*(.*))?$/
+// Same prefixes parsePatch matches. The space after the colon is part of the
+// prefix, so a hunk line that merely mentions the words does not qualify.
+const PATCH_ADD = '*** Add File: '
+const PATCH_DELETE = '*** Delete File: '
+const PATCH_UPDATE = '*** Update File: '
+// parsePatch trims with Unicode White_Space, not JavaScript \s.
+const PATCH_WHITE = /\p{White_Space}/u
 const MAX_SHELL_DEPTH = 4
-const CONTROL_PREFIXES = new Set(['then', 'do', 'else', 'elif', '!'])
+const CONTROL_PREFIXES = new Set(['if', 'while', 'until', 'then', 'do', 'else', 'elif', '!'])
 const LOOP_KEYWORDS = new Set(['for', 'while', 'until'])
 const TERMINATORS = new Set(['done', 'fi', 'esac'])
 
@@ -150,28 +152,91 @@ function parsePowerShell(rest) {
   return { action: 'trash', ops: [{ paths, recursive, force, dirOnly: false }] }
 }
 
-// Shell grouping markers a scan cannot see as separate tokens: `(rm x)` scans
-// as one token `(rm`. Unquoted grouping characters at a token edge are syntax,
-// never part of a file name, so stripping them exposes the command inside.
-function normalizeGrouping(tokens) {
-  const out = tokens.map(token => ({ ...token }))
-  if (out.length === 0) return out
-  const first = out[0]
-  while (first.text.startsWith('(') || first.text.startsWith('{')) first.text = first.text.slice(1)
-  const last = out.at(-1)
-  while (last !== first && (last.text.endsWith(')') || last.text.endsWith('}')) && last.text.length > 0) {
-    last.text = last.text.slice(0, -1)
-  }
-  if (last === first) {
-    while (first.text.endsWith(')') || first.text.endsWith('}')) first.text = first.text.slice(0, -1)
-  }
-  return out.filter(token => token.text !== '' || token.substitution)
+// Unquoted grouping is syntax. Quoted parentheses stay inside the token, so a
+// name like "backup (2026)" is one path. `{` `}` split only at a word edge:
+// `file{1}.txt` is still one path, while `{ rm x; }` is a group.
+function wordEdge(char) {
+  return char === undefined || /[\s;|&(){}<>#"'\\\n\r]/.test(char)
 }
 
-// Substitution analysis misreads expansions as literal: `$x` in a token is
-// dynamic unless the scan proves it came from single quotes or an escape.
-function hasDynamicExpansion(tokens) {
-  return tokens.some(token => /[$`]/.test(token.text) && token.substitution !== false)
+function scanCommand(command) {
+  const segments = []
+  let current = { tokens: [], redirections: [] }
+  let token = ''
+  let quote = null
+  let tokenQuoted = false
+  let tokenSingleQuoted = true
+  let escapedFrom = null
+  let redirecting = false
+  const resetToken = () => {
+    token = ''
+    tokenQuoted = false
+    tokenSingleQuoted = true
+  }
+  const pushToken = () => {
+    if (token === '' && !tokenQuoted) return
+    if (redirecting) {
+      current.redirections.push(token)
+      redirecting = false
+      resetToken()
+      return
+    }
+    const substitution = !tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token)
+    current.tokens.push({ text: token, substitution })
+    resetToken()
+  }
+  const pushSegment = () => {
+    pushToken()
+    if (current.tokens.length > 0 || current.redirections.length > 0) segments.push(current)
+    current = { tokens: [], redirections: [] }
+    redirecting = false
+  }
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i]
+    if (escapedFrom !== null) {
+      token += char
+      if (escapedFrom !== "'") tokenSingleQuoted = false
+      quote = escapedFrom
+      escapedFrom = null
+      continue
+    }
+    if (quote !== null) {
+      if (char === quote) { quote = null; tokenQuoted = true; continue }
+      if (char === '\\' && quote !== "'") { escapedFrom = quote; quote = null; continue }
+      token += char
+      if (quote === '"') tokenSingleQuoted = false
+      continue
+    }
+    if (char === '\r' || char === '\n') { pushSegment(); continue }
+    if (char === '#' && token === '' && !tokenQuoted) {
+      while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
+      continue
+    }
+    if (char === '"' || char === "'") { quote = char; tokenQuoted = true; if (char === '"') tokenSingleQuoted = false; continue }
+    if (char === '\\') {
+      escapedFrom = null
+      tokenSingleQuoted = false
+      if (command[i + 1] === '\n') { i += 1; continue }
+      if (command[i + 1] === '\r' && command[i + 2] === '\n') { i += 2; continue }
+      i += 1
+      if (i < command.length) token += command[i]
+      continue
+    }
+    if (/[\s]/.test(char)) { pushToken(); continue }
+    if (char === '>' || char === '<') {
+      if (!tokenQuoted && /^\d+$/.test(token)) resetToken()
+      else pushToken()
+      redirecting = true
+      continue
+    }
+    if (char === ';' || char === '|' || char === '&' || char === '(' || char === ')') { pushSegment(); continue }
+    if (char === '{' && token === '' && !tokenQuoted) { pushSegment(); continue }
+    if (char === '}' && wordEdge(command[i + 1])) { pushSegment(); continue }
+    tokenSingleQuoted = false
+    token += char
+  }
+  pushSegment()
+  return segments
 }
 
 function peel(tokens) {
@@ -212,21 +277,41 @@ function peel(tokens) {
     }
     if (name === 'env') {
       i += 1
+      let chdir = false
+      let sawSplit = false
+      let splitText = ''
       while (i < tokens.length) {
         const item = tokens[i].text
         if (item === '--') { i += 1; break }
+        if (item === '-C' || item === '--chdir') { chdir = true; i += 2; continue }
+        if (item === '-S' || item === '--split-string') {
+          sawSplit = true
+          splitText = tokens[i + 1]?.text ?? ''
+          i += 2
+          continue
+        }
+        const chdirArg = /^--chdir=(.*)$/.exec(item)
+        if (chdirArg) { chdir = true; i += 1; continue }
+        const splitArg = /^--split-string=(.*)$/.exec(item)
+        if (splitArg) { sawSplit = true; splitText = splitArg[1]; i += 1; continue }
         if (item.startsWith('-') && item !== '-') {
-          i += /^-(u|C|S)$/.test(item) ? 2 : 1
+          if (item.startsWith('-C') && item.length > 2) { chdir = true; i += 1; continue }
+          if (item.startsWith('-S') && item.length > 2) { sawSplit = true; splitText = item.slice(2); i += 1; continue }
+          i += item === '-u' || item === '--unset' ? 2 : 1
           continue
         }
         if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(item)) { i += 1; continue }
         break
       }
+      // -C runs in another directory and -S re-parses a string. Either one hides
+      // the path this module would resolve, so the caller refuses a delete there.
+      if (sawSplit) return { name: 'env', wrap: 'split', splitText, rest: tokens.slice(i), token: tokens[i] }
+      if (chdir) return { name: 'env', wrap: 'chdir', rest: tokens.slice(i), token: tokens[i] }
       continue
     }
-    return { name, rest: tokens.slice(i + 1) }
+    return { name, rest: tokens.slice(i + 1), token: tokens[i] }
   }
-  return { name: undefined, rest: [] }
+  return { name: undefined, rest: [], token: undefined }
 }
 
 function nestedScript(name, rest) {
@@ -260,11 +345,20 @@ function shellStyle(tool, verb, rest) {
 }
 
 function classifySegment(segment, tool, depth) {
-  const rawTokens = segment.tokens ?? []
-  if (rawTokens.length === 0) return passthrough()
-  const tokens = normalizeGrouping(rawTokens)
+  const tokens = segment.tokens ?? []
   if (tokens.length === 0) return passthrough()
+  if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
   const peeled = peel(tokens)
+  if (peeled.wrap === 'split') {
+    const inner = classifyCommand(peeled.splitText ?? '', { tool }, depth + 1)
+    if (inner.action !== 'passthrough') return refuse('env -S around a delete was not run')
+    return passthrough()
+  }
+  if (peeled.wrap === 'chdir') {
+    const inner = classifySegment({ tokens: peeled.rest, redirections: segment.redirections }, tool, depth + 1)
+    if (inner.action !== 'passthrough') return refuse('env -C around a delete was not run')
+    return passthrough()
+  }
   const substituted = tokens.some(token => token.substitution)
   if (substituted && (DELETE_VERBS.has(peeled.name) || peeled.name === 'find' || peeled.name === 'git' || peeled.name === 'shred')) {
     return refuse('a delete command uses substitution, so its paths are not literal')
@@ -321,35 +415,56 @@ function classifySegment(segment, tool, depth) {
   return parseUnix(name, rest)
 }
 
+function isSyntaxMarker(tokens) {
+  if (tokens.length === 0) return true
+  return tokens.every((token) => {
+    const text = token.text
+    if (/^[(){}]+$/.test(text)) return true
+    const name = commandName(text)
+    return CONTROL_PREFIXES.has(name) || TERMINATORS.has(name)
+  })
+}
+
+// A loop is refused only when some segment inside it actually deletes, or when
+// the command word itself is expanded (`do "$cmd"`). A read such as
+// `for f in a.txt; do echo "$f"; done` stays on the real shell.
+function refuseLoop(segments, tool, depth) {
+  let depthLoop = 0
+  for (const segment of segments) {
+    const tokens = segment.tokens ?? []
+    if (tokens.length === 0) continue
+    const first = commandName(tokens[0].text)
+    const opens = LOOP_KEYWORDS.has(first)
+    if (opens) depthLoop += 1
+    if (depthLoop > 0) {
+      const decision = classifySegment(segment, tool, depth)
+      if (decision.action === 'trash' || decision.action === 'refuse') {
+        return refuse('a delete inside a loop was not run; run the delete as one explicit path at a time')
+      }
+      const command = peel(tokens).token
+      if (command !== undefined && command.substitution === true) {
+        return refuse('a loop command is not a literal name, so it was not run')
+      }
+    }
+    if (depthLoop > 0 && commandName(peel(tokens).name) === 'done') depthLoop -= 1
+  }
+  return undefined
+}
+
 // What a shell command would delete. `passthrough` keeps the real tool.
 // `trash` is only explicit paths. `refuse` is a delete this module will not run.
 export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
   if (typeof command !== 'string' || command.trim() === '') return passthrough()
-  const segments = analyzeShell(command).segments ?? []
+  const segments = scanCommand(command)
   if (segments.length === 0) return passthrough()
-  // A loop body is opaque to the literal-path scan: its delete verb may run
-  // once per iteration and a variable expansion never names one file. Both
-  // shapes are refused so the model splits the delete into explicit calls.
-  const hasLoop = segments.some((segment) => {
-    const first = normalizeGrouping(segment.tokens ?? [])[0]
-    return first !== undefined && LOOP_KEYWORDS.has(commandName(first.text))
-  })
-  if (hasLoop) {
-    const allTokens = segments.flatMap(segment => normalizeGrouping(segment.tokens ?? []))
-    const mentionsDelete = allTokens.some(token => DELETE_VERBS.has(commandName(token.text)) || commandName(token.text) === 'shred')
-    if (mentionsDelete || hasDynamicExpansion(allTokens)) {
-      return refuse('a delete inside a loop was not run; run the delete as one explicit path at a time')
-    }
-  }
+  const loop = refuseLoop(segments, tool, depth)
+  if (loop !== undefined) return loop
   const ops = []
   let other = false
   for (const segment of segments) {
-    const tokens = normalizeGrouping(segment.tokens ?? [])
-    // Control-flow terminators (`done`, `fi`, `esac`) and bare grouping
-    // markers (`)`, `}`) are not commands.
-    if (tokens.length === 0) continue
-    if (tokens.length === 1 && (TERMINATORS.has(commandName(tokens[0].text)) || /^[)}\]]+$/.test(tokens[0].text))) continue
+    const tokens = segment.tokens ?? []
+    if (isSyntaxMarker(tokens)) continue
     const decision = classifySegment(segment, tool, depth)
     if (decision.action === 'refuse') return decision
     if (decision.action === 'trash') ops.push(...decision.ops)
@@ -360,37 +475,71 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   return { action: 'trash', ops }
 }
 
+function trimPatchEnd(value) {
+  let end = value.length
+  while (end > 0 && PATCH_WHITE.test(value.charAt(end - 1))) end -= 1
+  return value.slice(0, end)
+}
+
+function trimPatch(value) {
+  let start = 0
+  while (start < value.length && PATCH_WHITE.test(value.charAt(start))) start += 1
+  return trimPatchEnd(value.slice(start))
+}
+
 // Delete File sections of an apply_patch body, and the patch with those
-// sections removed. Headers match only at column 0: hunk content lines carry a
-// leading space, + or -, so a hunk line quoting patch instructions
-// (` *** Delete File: x` as context) stays in the patch and never names a file
-// to move, and column-0 *** lines are always directives because valid hunk
-// lines cannot start that way. `parsePatch` from @deepseek-ai/dsh-fs-patch
-// decides real operations when it can parse the patch at all; the scanner only
-// carries the text split.
+// sections removed. parsePatch allows an indented header only at a block
+// boundary: inside an Update File it keeps the leading whitespace (a context
+// line starts with a space), and an Add File body is only the `+` lines. A
+// `*** Delete File:` matched outside those bodies is removed. `stripped` is how
+// many such lines were removed; the caller refuses the patch when that count
+// disagrees with `deletes`, so a delete line is never handed to apply_patch.
 export function splitPatchDeletes(input, operations) {
   const lines = String(input ?? '').split(/\r?\n/)
-  const deletes = []
+  const textDeletes = []
   const kept = []
-  for (const line of lines) {
-    const header = PATCH_HEADER.exec(line)
-    if (header?.[1] === 'Delete File') {
-      const path = unquote(header[2] ?? '')
-      if (path !== '') deletes.push(path)
+  let stripped = 0
+  let sawOther = false
+  let op
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    const header = op === 'update' && index !== lines.length - 1 ? trimPatchEnd(line) : trimPatch(line)
+    if (header.startsWith(PATCH_ADD)) {
+      op = 'add'
+      sawOther = true
+      kept.push(line)
+      continue
+    }
+    if (header.startsWith(PATCH_DELETE)) {
+      op = 'delete'
+      stripped += 1
+      const path = unquote(header.slice(PATCH_DELETE.length))
+      if (path !== '') textDeletes.push(path)
+      continue
+    }
+    if (header.startsWith(PATCH_UPDATE)) {
+      op = 'update'
+      sawOther = true
+      kept.push(line)
+      continue
+    }
+    if (op === 'add' && line.startsWith('+')) {
+      kept.push(line)
+      continue
+    }
+    if (op === 'update') {
+      kept.push(line)
       continue
     }
     kept.push(line)
   }
-  // The parser's view of delete operations wins over the text scan when both
-  // are available: it follows the exact grammar apply_patch applies.
   const parsed = Array.isArray(operations)
-    ? operations.filter(op => op?.kind === 'delete').map(op => op.path).filter(path => typeof path === 'string' && path !== '')
+    ? operations.filter(item => item?.kind === 'delete').map(item => item.path).filter(path => typeof path === 'string' && path !== '')
     : undefined
-  const hasOtherOps = kept.some(line => {
-    const match = PATCH_HEADER.exec(line)
-    return match !== null && match[1] !== 'Begin Patch' && match[1] !== 'End Patch'
-  })
-  return { deletes: parsed ?? deletes, input: kept.join('\n'), hasOtherOps }
+  const hasOtherOps = Array.isArray(operations)
+    ? operations.some(item => item?.kind !== 'delete')
+    : sawOther
+  return { deletes: parsed ?? textDeletes, input: kept.join('\n'), hasOtherOps, stripped }
 }
 
 // parsePatch when available: a patch it rejects is handed to apply_patch
@@ -440,10 +589,11 @@ function cwdOf(rt, exec) {
   return undefined
 }
 
-// Trusted delete roots: the workspace the sandbox policy resolves for the
-// Session, the Session's live folder, its creation cwd, and its extra folders.
-// A tool workdir/cwd argument only resolves relative paths; it never widens
-// what may be moved.
+// Trusted delete roots. The primary workspace matches extra-folders: the sandbox
+// workspace when it has one, otherwise a local agent's own folder (its header
+// cwd is the shared team directory), otherwise the cwd the session was created
+// with. A stale header cwd is not a root of its own, and a tool workdir only
+// resolves relative paths.
 async function rootsFor(rt, exec) {
   const session = exec.agent?.session ?? { id: exec.agent?.id }
   const id = session.id ?? exec.agent?.id
@@ -456,20 +606,23 @@ async function rootsFor(rt, exec) {
     workspaceRoot = undefined
   }
   const folder = rt.sessionFolder?.(session)
-  const candidates = [workspaceRoot, folder, session?.header?.cwd, ...extraList]
+  const headerCwd = typeof session?.header?.cwd === 'string' && session.header.cwd !== '' ? session.header.cwd : undefined
+  const primaryPath = typeof workspaceRoot === 'string' && workspaceRoot !== ''
+    ? workspaceRoot
+    : rt.isLocalAgentSession?.(id) === true
+      ? folder
+      : headerCwd ?? folder
+  const candidates = [primaryPath, folder, ...extraList]
   const roots = []
-  const entries = []
+  let primary
   for (const path of candidates) {
     if (typeof path !== 'string' || path === '') continue
     const real = await realpath(path).catch(() => undefined)
-    if (real === undefined || roots.includes(real)) continue
+    if (real === undefined) continue
+    if (path === primaryPath) primary = real
+    if (roots.includes(real)) continue
     roots.push(real)
-    entries.push({ path, real })
   }
-  // The session workspace is primary: extra folders are the rest. A shell
-  // delete that lands outside the workspace asks, even when the session's live
-  // folder moved into a subdirectory of it.
-  const primary = entries.find(entry => entry.path === session?.header?.cwd)?.real ?? entries[0]?.real
   return { roots, primary }
 }
 
@@ -524,7 +677,7 @@ async function validatePath(token, op, { cwd, roots, trashRoot }) {
     parentReal = await realpath(dirname(absPath))
   } catch (error) {
     if (error?.code === 'ENOENT') {
-      if (op.force) return { missing: true, from: absPath }
+      if (op.force) return { missing: true, from: absPath, force: true }
       throw new Error(`cannot remove ${token}: No such file or directory`)
     }
     throw error
@@ -541,7 +694,7 @@ async function validatePath(token, op, { cwd, roots, trashRoot }) {
     info = await lstat(absPath)
   } catch (error) {
     if (error?.code === 'ENOENT') {
-      if (op.force) return { missing: true, from: absPath }
+      if (op.force) return { missing: true, from: absPath, force: true }
       throw new Error(`cannot remove ${token}: No such file or directory`)
     }
     throw error
@@ -551,14 +704,14 @@ async function validatePath(token, op, { cwd, roots, trashRoot }) {
     if (op.dirOnly && !op.recursive) {
       const names = await readdir(absPath)
       if (names.length > 0) {
-        if (op.force) return { skipped: true, from: absPath }
+        if (op.force) return { skipped: true, from: absPath, force: true }
         throw new Error(`cannot remove ${token}: Directory not empty`)
       }
     }
   } else if (op.dirOnly && !op.recursive) {
     throw new Error(`cannot remove ${token}: Not a directory`)
   }
-  return { from: absPath, entry }
+  return { from: absPath, entry, force: op.force === true }
 }
 
 // Everything validatePath accepts, for approval and pre-commit inspection.
@@ -571,15 +724,32 @@ export async function validateOps(ops, context) {
   return targets
 }
 
+function movedAncestor(from, placed) {
+  const path = resolve(from)
+  return placed.some(dir => path !== dir && within(path, dir))
+}
+
 async function commitTargets(targets, { trashRoot, tool, sessionId, now }) {
   const moved = []
+  const placed = []
   for (const target of targets) {
     if (target.missing === true || target.skipped === true || target.to !== undefined) {
       moved.push(target)
       continue
     }
-    const to = await place(target.from, { trashRoot, now, tool, sessionId })
-    moved.push({ ...target, to })
+    try {
+      const to = await place(target.from, { trashRoot, now, tool, sessionId })
+      moved.push({ ...target, to })
+      placed.push(resolve(target.from))
+    } catch (error) {
+      // Validation saw the path, then an earlier place in this batch removed it:
+      // `rm -f dup dup`, or `rm -rf parent parent/child` after parent is gone.
+      if (error?.code === 'ENOENT' && (target.force === true || movedAncestor(target.from, placed))) {
+        moved.push({ ...target, missing: true })
+        continue
+      }
+      throw error
+    }
   }
   return moved
 }
@@ -610,33 +780,42 @@ function writableNow(rt, exec) {
 // A shell delete into an extra folder asks the user, the same approval the
 // real shell tool would raise for writing outside the workspace. Targets in
 // the primary root (or already missing) are covered by the existing boundary.
-function needsExtraApproval(targets, primaryRoot) {
-  if (primaryRoot === undefined) return false
-  return targets.some((target) => {
+function outsidePrimary(targets, primaryRoot) {
+  if (primaryRoot === undefined) return []
+  const root = resolve(primaryRoot)
+  return targets.filter((target) => {
     // Canonical real paths on both sides: a symlinked workspace would read as
     // outside itself otherwise.
-    if (target.entry === undefined) return false
+    if (target.entry === undefined || target.missing === true || target.skipped === true) return false
     const path = resolve(target.entry)
-    return !within(path, primaryRoot) || path === resolve(primaryRoot)
+    return !within(path, root) || path === root
   })
 }
 
-async function askApproval(rt, exec, targets) {
+function needsExtraApproval(targets, primaryRoot) {
+  return outsidePrimary(targets, primaryRoot).length > 0
+}
+
+async function askApproval(rt, exec, targets, primaryRoot) {
   const approval = rt.ctx?.get?.('approval')
   const agent = exec.agent
-  const list = targets.filter(target => target.from !== undefined && target.missing !== true && target.skipped !== true).map(target => target.from)
+  const list = outsidePrimary(targets, primaryRoot).map(target => target.from)
   const reason = `Delete ${list.length === 1 ? list[0] : `${list.length} paths`} outside the working folder into the recycle bin?`
   if (approval === undefined || agent?.session === undefined) {
     throw new Error(`${reason.slice(0, -1)}, and there is no way to ask for approval, so it was not run.`)
   }
-  const outcome = await (rt.requestActionApproval ?? (request => approval.request(request)))({
+  const request = {
     agent,
     toolName: exec.name,
     ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
     reason,
     displayReason: { en: reason, zh: `把工作文件夹外的 ${list.length === 1 ? list[0] : `${list.length} 个路径`} 删除并移入回收站吗？` },
     ...(exec.signal ? { signal: exec.signal } : {}),
-  }, { kind: 'recycle-bin-delete', paths: list, arguments: exec.arguments })
+  }
+  const evidence = { kind: 'recycle-bin-delete', paths: list, arguments: exec.arguments }
+  // Full access otherwise pins this on a local approval card. The same option
+  // is what a shell delete outside the workspace uses when the recycle bin is off.
+  const outcome = await (rt.requestActionApproval ?? (item => approval.request(item)))(request, evidence, { allowFullAccess: true })
   if (outcome === 'allowed-once') return
   throw new Error(outcome === 'rejected'
     ? 'The delete was not allowed, so nothing was moved.'
@@ -679,6 +858,9 @@ export function install(rt) {
         // A patch the real parser cannot read is apply_patch's error to give.
         if (operations === null) return next()
         const split = splitPatchDeletes(input, operations ?? undefined)
+        if (split.stripped !== split.deletes.length) {
+          return resultOf('The recycle bin is on, so this delete was not run. The patch deletes could not be separated from the other changes, so nothing was changed.', { error: true })
+        }
         if (split.deletes.length === 0) return next()
         if (!writableNow(rt, exec)) return next()
         const cwd = cwdOf(rt, exec)
@@ -732,7 +914,7 @@ export function install(rt) {
       const targets = await validateOps(decision.ops, context)
       // A shell delete that lands outside the session workspace asks the user,
       // as the real shell tool would for writing outside the workspace.
-      if (needsExtraApproval(targets, primary)) await askApproval(rt, exec, targets)
+      if (needsExtraApproval(targets, primary)) await askApproval(rt, exec, targets, primary)
       const moved = await commitTargets(targets, context)
       return resultOf(reportMoved(moved))
     } catch (error) {
