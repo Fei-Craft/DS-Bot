@@ -1,0 +1,28 @@
+/* Keep in sync with SCREEN_SHARE_CSS in screen-share.js: the lazy UI module injects the
+   stylesheet string through installStyles so esbuild-based tests need no CSS loader. */
+.dsb-screen-share-dialog-body{display:flex;flex-direction:column;gap:12px;padding:12px 16px 16px;min-height:0}
+.dsb-screen-share-dialog-title{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.dsb-screen-share-privacy{margin:0;font-size:13px;line-height:19px;color:var(--bt-ink-2)}
+.dsb-screen-share-note{margin:0;font-size:12px;line-height:17px;color:var(--bt-ink-3)}
+.dsb-screen-share-warning{margin:0;padding:8px 10px;border-radius:8px;background:var(--bt-warn-soft,var(--bt-hover));color:var(--bt-warn);font-size:12px;line-height:17px}
+.dsb-screen-share-seg{max-width:100%}
+.dsb-screen-share-sources{display:flex;flex-direction:column;gap:8px;max-height:340px;overflow:auto;overscroll-behavior:contain;padding:2px}
+.dsb-screen-share-source{display:flex;align-items:center;gap:12px;width:100%;padding:6px;border:.5px solid transparent;border-radius:10px;background:none;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}
+.dsb-screen-share-source:hover{background:var(--bt-hover)}
+.dsb-screen-share-source[data-selected]{border-color:var(--bt-accent);background:color-mix(in srgb,var(--bt-accent) 10%,transparent)}
+.dsb-screen-share-source:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.dsb-screen-share-thumb{flex:none;width:160px;height:90px;object-fit:cover;border-radius:8px;background:var(--bt-hover)}
+.dsb-screen-share-thumb-blank{display:grid;place-items:center;color:var(--bt-ink-3)}
+.dsb-screen-share-source-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:18px}
+.dsb-screen-share-empty{margin:0;padding:16px;text-align:center;color:var(--bt-ink-3);font-size:13px}
+.dsb-screen-share-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:0 16px 16px}
+.dsb-screen-share-panel-body{display:flex;flex-direction:column;gap:8px}
+.dsb-screen-share-preview-wrap{position:relative;border-radius:10px;overflow:hidden;background:var(--bt-main)}
+.dsb-screen-share-preview{display:block;width:100%;max-height:220px;object-fit:contain;background:var(--bt-main)}
+.dsb-screen-share-paused-tag{position:absolute;inset:auto auto 8px 8px;padding:2px 8px;border-radius:999px;background:var(--bt-warn-soft,var(--bt-hover));color:var(--bt-warn);font-size:11px;line-height:16px}
+.dsb-screen-share-panel-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
+.dsb-screen-share-panel-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsb-screen-share-panel-state{flex:none;color:var(--bt-ink-3)}
+.dsb-screen-share-panel-actions{display:flex;flex-wrap:wrap;gap:6px}
+.dsb-screen-share-btn{color:var(--bt-ink-2)}
+.dsb-screen-share-btn[data-active]{color:var(--bt-accent)}

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js'
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
 import { currentPart, latestMemoryChange } from './text.js'
-import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
+import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, MonitorIcon, SearchIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
@@ -195,7 +195,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false, screenShare = null, screenShareState = null, screenSharePanel = null }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -428,6 +428,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const memberWorkExpandable = memberWorkItems > 1
   const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
+  const showScreenShare = screenShareState?.chatId === subjectId && !away
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
@@ -439,7 +440,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable])
+    else if (activeExtraPod === 'screen-share' && !showScreenShare) setOpenExtraPod(null)
+  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable, showScreenShare])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -456,8 +458,23 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const todoOpen = activeExtraPod === 'todo' && showTodos
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
+  const screenShareOpen = activeExtraPod === 'screen-share' && showScreenShare
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
+    showScreenShare ? {
+      id: 'screen-share',
+      node: h(IslandPod, {
+        icon: h(MonitorIcon),
+        label: screenShareState.phase === 'paused' ? t('Paused') : t('Share screen'),
+        meta: screenShareState.sourceName || null,
+        open: screenShareOpen,
+        onClick: () => toggleExtraPod('screen-share'),
+        panel: screenShareOpen && screenSharePanel
+          ? h(screenSharePanel, { controller: screenShare, snapshot: screenShareState })
+          : null,
+      }),
+      open: screenShareOpen,
+    } : null,
     showComputer ? {
       id: 'computer',
       node: h(ComputerIslandPod, {
@@ -510,7 +527,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen || screenShareOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.

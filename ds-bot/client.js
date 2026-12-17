@@ -49,6 +49,33 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Share paused": "共享已暂停",
+      "Share": "分享",
+      "Screens": "屏幕",
+      "Windows": "窗口",
+      "Screen sharing": "屏幕共享",
+      "Screen sharing paused": "屏幕共享已暂停",
+      "Share screen": "共享屏幕",
+      "Screen share preview": "屏幕共享预览",
+      "Shared screen": "共享的屏幕",
+      "Source type": "来源类型",
+      "No sources found": "没有找到可共享的来源",
+      "Untitled": "未命名",
+      "this chat": "当前聊天",
+      "Pause screen sharing": "暂停屏幕共享",
+      "Resume screen sharing": "继续屏幕共享",
+      "Switch source": "切换来源",
+      "Stop screen sharing": "停止屏幕共享",
+      "Choose what to share": "选择要共享的内容",
+      "Screen recording permission is blocked": "屏幕录制权限被阻止",
+      "Screen sharing failed. Try again.": "屏幕共享失败，请重试。",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "在系统设置 → 隐私与安全性 → 屏幕与系统音频录制中允许 DS Bot 录制屏幕，然后重试。",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "这块屏幕会与 {name} 共享。你每次发送消息时，当前画面都会作为图片附带发送。",
+      "In group chats, the screenshot is attached as a group message image.": "在群聊中，截图会作为群消息图片发送。",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "当前模型不接受图片。请选择支持图片的模型，或暂停屏幕共享。",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "屏幕共享画面尚未就绪。暂停屏幕共享后即可发送消息。",
+      "Could not capture the screen. Pause screen sharing to send your message.": "无法截取屏幕。暂停屏幕共享后即可发送消息。",
+      "Screen share too large. Pause sharing.": "屏幕共享图片过大。暂停屏幕共享后即可发送消息。",
       "Install Grok CLI": "安装 Grok CLI",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
       "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -4191,6 +4218,33 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Share paused": "共有は一時停止中",
+      "Share": "共有",
+      "Screens": "画面",
+      "Windows": "ウィンドウ",
+      "Screen sharing": "画面共有",
+      "Screen sharing paused": "画面共有は一時停止中",
+      "Share screen": "画面を共有",
+      "Screen share preview": "画面共有プレビュー",
+      "Shared screen": "共有中の画面",
+      "Source type": "共有元の種類",
+      "No sources found": "共有できるソースが見つかりません",
+      "Untitled": "無題",
+      "this chat": "このチャット",
+      "Pause screen sharing": "画面共有を一時停止",
+      "Resume screen sharing": "画面共有を再開",
+      "Switch source": "共有元を切り替え",
+      "Stop screen sharing": "画面共有を停止",
+      "Choose what to share": "共有する画面を選択",
+      "Screen recording permission is blocked": "画面収録の権限が許可されていません",
+      "Screen sharing failed. Try again.": "画面共有に失敗しました。もう一度お試しください。",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "システム設定 → プライバシーとセキュリティ → 画面収録とシステム音声収録 で DS Bot に画面収録を許可してから、もう一度お試しください。",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "この画面は {name} と共有されます。メッセージを送信するたびに、現在の画面が画像として添付されます。",
+      "In group chats, the screenshot is attached as a group message image.": "グループチャットでは、スクリーンショットはグループメッセージの画像として送信されます。",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "現在のモデルは画像に対応していません。画像に対応したモデルを選ぶか、画面共有を一時停止してください。",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "画面共有のフレームがまだ準備できていません。画面共有を一時停止してからメッセージを送信してください。",
+      "Could not capture the screen. Pause screen sharing to send your message.": "画面をキャプチャできませんでした。画面共有を一時停止してからメッセージを送信してください。",
+      "Screen share too large. Pause sharing.": "画面共有の画像が大きすぎます。画面共有を一時停止してからメッセージを送信してください。",
       "Install Grok CLI": "Grok CLI をインストール",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
       "Downloading Grok CLI… {percent}%": "Grok CLI をダウンロード中… {percent}%",
@@ -8770,6 +8824,33 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Share paused": "공유 일시중지됨",
+      "Share": "공유",
+      "Screens": "화면",
+      "Windows": "창",
+      "Screen sharing": "화면 공유",
+      "Screen sharing paused": "화면 공유 일시중지됨",
+      "Share screen": "화면 공유",
+      "Screen share preview": "화면 공유 미리보기",
+      "Shared screen": "공유 중인 화면",
+      "Source type": "소스 유형",
+      "No sources found": "공유할 소스를 찾을 수 없습니다",
+      "Untitled": "제목 없음",
+      "this chat": "이 채팅",
+      "Pause screen sharing": "화면 공유 일시중지",
+      "Resume screen sharing": "화면 공유 재개",
+      "Switch source": "소스 전환",
+      "Stop screen sharing": "화면 공유 중지",
+      "Choose what to share": "공유할 화면 선택",
+      "Screen recording permission is blocked": "화면 기록 권한이 차단되었습니다",
+      "Screen sharing failed. Try again.": "화면 공유에 실패했습니다. 다시 시도하세요.",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 기록에서 DS Bot의 화면 기록을 허용한 뒤 다시 시도하세요.",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "이 화면은 {name} 님과 공유됩니다. 메시지를 보낼 때마다 현재 화면이 이미지로 첨부됩니다.",
+      "In group chats, the screenshot is attached as a group message image.": "그룹 채팅에서는 스크린샷이 그룹 메시지 이미지로 전송됩니다.",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "현재 모델은 이미지를 지원하지 않습니다. 이미지를 지원하는 모델을 선택하거나 화면 공유를 일시중지하세요.",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "화면 공유 화면이 아직 준비되지 않았습니다. 화면 공유를 일시중지한 뒤 메시지를 보내세요.",
+      "Could not capture the screen. Pause screen sharing to send your message.": "화면을 캡처하지 못했습니다. 화면 공유를 일시중지한 뒤 메시지를 보내세요.",
+      "Screen share too large. Pause sharing.": "화면 공유 이미지가 너무 큽니다. 화면 공유를 일시중지한 뒤 메시지를 보내세요.",
       "Install Grok CLI": "Grok CLI 설치",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
       "Downloading Grok CLI… {percent}%": "Grok CLI 다운로드 중… {percent}%",
@@ -13394,6 +13475,33 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Share paused": "Uso compartido en pausa",
+      "Share": "Compartir",
+      "Screens": "Pantallas",
+      "Windows": "Ventanas",
+      "Screen sharing": "Pantalla compartida",
+      "Screen sharing paused": "Pantalla compartida en pausa",
+      "Share screen": "Compartir pantalla",
+      "Screen share preview": "Vista previa de la pantalla compartida",
+      "Shared screen": "Pantalla compartida",
+      "Source type": "Tipo de fuente",
+      "No sources found": "No se encontraron fuentes",
+      "Untitled": "Sin título",
+      "this chat": "este chat",
+      "Pause screen sharing": "Pausar pantalla compartida",
+      "Resume screen sharing": "Reanudar pantalla compartida",
+      "Switch source": "Cambiar fuente",
+      "Stop screen sharing": "Detener pantalla compartida",
+      "Choose what to share": "Elige qué compartir",
+      "Screen recording permission is blocked": "El permiso de grabación de pantalla está bloqueado",
+      "Screen sharing failed. Try again.": "Error al compartir pantalla. Inténtalo de nuevo.",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Permite la grabación de pantalla para DS Bot en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema y vuelve a intentarlo.",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Esta pantalla se comparte con {name}. Cada vez que envíes un mensaje, el fotograma actual se adjunta como imagen.",
+      "In group chats, the screenshot is attached as a group message image.": "En los chats de grupo, la captura se envía como imagen del mensaje grupal.",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "El modelo actual no admite imágenes. Elige un modelo que admita imágenes o pausa la pantalla compartida.",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "La pantalla compartida aún no está lista. Pausa la pantalla compartida para enviar tu mensaje.",
+      "Could not capture the screen. Pause screen sharing to send your message.": "No se pudo capturar la pantalla. Pausa la pantalla compartida para enviar tu mensaje.",
+      "Screen share too large. Pause sharing.": "La imagen de la pantalla compartida es demasiado grande. Pausa la pantalla compartida para enviar tu mensaje.",
       "Install Grok CLI": "Instalar Grok CLI",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Descargando Grok CLI… {percent}%",
@@ -18018,6 +18126,33 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Share paused": "Partage en pause",
+      "Share": "Partager",
+      "Screens": "Écrans",
+      "Windows": "Fenêtres",
+      "Screen sharing": "Partage d'écran",
+      "Screen sharing paused": "Partage d'écran en pause",
+      "Share screen": "Partager l'écran",
+      "Screen share preview": "Aperçu du partage d'écran",
+      "Shared screen": "Écran partagé",
+      "Source type": "Type de source",
+      "No sources found": "Aucune source trouvée",
+      "Untitled": "Sans titre",
+      "this chat": "cette discussion",
+      "Pause screen sharing": "Mettre le partage d'écran en pause",
+      "Resume screen sharing": "Reprendre le partage d'écran",
+      "Switch source": "Changer de source",
+      "Stop screen sharing": "Arrêter le partage d'écran",
+      "Choose what to share": "Choisissez ce que vous voulez partager",
+      "Screen recording permission is blocked": "L'autorisation d'enregistrement de l'écran est bloquée",
+      "Screen sharing failed. Try again.": "Le partage d'écran a échoué. Réessayez.",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Autorisez l'enregistrement de l'écran pour DS Bot dans Réglages Système → Confidentialité et sécurité → Enregistrement de l'écran et de l'audio du système, puis réessayez.",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Cet écran est partagé avec {name}. Chaque fois que vous envoyez un message, l'image actuelle est jointe en tant qu'image.",
+      "In group chats, the screenshot is attached as a group message image.": "Dans les discussions de groupe, la capture est envoyée comme image du message de groupe.",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "Le modèle actuel n'accepte pas les images. Choisissez un modèle compatible avec les images ou mettez le partage d'écran en pause.",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "L'image du partage d'écran n'est pas encore prête. Mettez le partage d'écran en pause pour envoyer votre message.",
+      "Could not capture the screen. Pause screen sharing to send your message.": "Impossible de capturer l'écran. Mettez le partage d'écran en pause pour envoyer votre message.",
+      "Screen share too large. Pause sharing.": "L'image du partage d'écran est trop volumineuse. Mettez le partage d'écran en pause pour envoyer votre message.",
       "Install Grok CLI": "Installer Grok CLI",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Téléchargement de Grok CLI… {percent}%",
@@ -22597,6 +22732,33 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Share paused": "Freigabe pausiert",
+      "Share": "Teilen",
+      "Screens": "Bildschirme",
+      "Windows": "Fenster",
+      "Screen sharing": "Bildschirmfreigabe",
+      "Screen sharing paused": "Bildschirmfreigabe pausiert",
+      "Share screen": "Bildschirm teilen",
+      "Screen share preview": "Vorschau der Bildschirmfreigabe",
+      "Shared screen": "Geteilter Bildschirm",
+      "Source type": "Quellentyp",
+      "No sources found": "Keine Quellen gefunden",
+      "Untitled": "Ohne Titel",
+      "this chat": "dieser Chat",
+      "Pause screen sharing": "Bildschirmfreigabe pausieren",
+      "Resume screen sharing": "Bildschirmfreigabe fortsetzen",
+      "Switch source": "Quelle wechseln",
+      "Stop screen sharing": "Bildschirmfreigabe beenden",
+      "Choose what to share": "Auswählen, was geteilt wird",
+      "Screen recording permission is blocked": "Die Berechtigung zur Bildschirmaufnahme ist blockiert",
+      "Screen sharing failed. Try again.": "Bildschirmfreigabe fehlgeschlagen. Bitte erneut versuchen.",
+      "Allow screen recording for DS Bot in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.": "Erlaube DS Bot die Bildschirmaufnahme unter Systemeinstellungen → Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme und versuche es dann erneut.",
+      "This screen is shared with {name}. Each time you send a message, the current frame is attached as an image.": "Dieser Bildschirm wird mit {name} geteilt. Bei jeder Nachricht wird das aktuelle Bild als Bild angehängt.",
+      "In group chats, the screenshot is attached as a group message image.": "In Gruppenchats wird der Screenshot als Gruppen-Nachrichtenbild gesendet.",
+      "The current model does not accept images. Choose an image-capable model or pause screen sharing.": "Das aktuelle Modell akzeptiert keine Bilder. Wähle ein bildfähiges Modell oder pausiere die Bildschirmfreigabe.",
+      "Screen sharing frame is not ready. Pause screen sharing to send your message.": "Der Bildschirmfreigabe-Rahmen ist noch nicht bereit. Pausiere die Bildschirmfreigabe, um deine Nachricht zu senden.",
+      "Could not capture the screen. Pause screen sharing to send your message.": "Der Bildschirm konnte nicht aufgenommen werden. Pausiere die Bildschirmfreigabe, um deine Nachricht zu senden.",
+      "Screen share too large. Pause sharing.": "Das Bildschirmfreigabe-Bild ist zu groß. Pausiere die Bildschirmfreigabe, um deine Nachricht zu senden.",
       "Install Grok CLI": "Grok CLI installieren",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
       "Downloading Grok CLI… {percent}%": "Grok CLI wird heruntergeladen… {percent}%",
@@ -109809,7 +109971,7 @@ function followsCleanPart(owner, parts, sessionId) {
   const index = sessionId === owner.sessionId ? parts.length : parts.indexOf(sessionId);
   return index > 0 && owner.cleanParts.includes(parts[index - 1]);
 }
-function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive2, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
+function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive2, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false, screenShare = null, screenShareState = null, screenSharePanel = null }) {
   const roster = useRoster((value) => value);
   const selectedView = useStore?.((state) => state.view);
   const away = useConversationViews?.((views) => views.some((view2) => view2.id === selectedView && view2.id !== "chat")) === true && typeof selectView === "function";
@@ -110018,6 +110180,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const memberWorkExpandable = memberWorkItems > 1;
   const hasComputerLeases = useComputer?.((live2) => computerLeasesOf(live2).total > 0) === true;
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases;
+  const showScreenShare = screenShareState?.chatId === subjectId && !away;
   const [openExtraPod, setOpenExtraPod] = (0, import_react116.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
@@ -110029,7 +110192,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     else if (activeExtraPod === "todo" && !showTodos) setOpenExtraPod(null);
     else if (activeExtraPod === "computer" && !showComputer) setOpenExtraPod(null);
     else if (activeExtraPod === "member-work" && !memberWorkExpandable) setOpenExtraPod(null);
-  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable]);
+    else if (activeExtraPod === "screen-share" && !showScreenShare) setOpenExtraPod(null);
+  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable, showScreenShare]);
   (0, import_react116.useEffect)(() => {
     if (externalPodOpen) setOpenExtraPod(null);
   }, [externalPodOpen]);
@@ -110046,8 +110210,21 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const todoOpen = activeExtraPod === "todo" && showTodos;
   const computerOpen = activeExtraPod === "computer" && showComputer;
   const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
+  const screenShareOpen = activeExtraPod === "screen-share" && showScreenShare;
   const extraPods = [
     connStatus ? { id: "connection", node: (0, import_react116.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
+    showScreenShare ? {
+      id: "screen-share",
+      node: (0, import_react116.createElement)(IslandPod, {
+        icon: (0, import_react116.createElement)(MonitorIcon),
+        label: screenShareState.phase === "paused" ? t("Paused") : t("Share screen"),
+        meta: screenShareState.sourceName || null,
+        open: screenShareOpen,
+        onClick: () => toggleExtraPod("screen-share"),
+        panel: screenShareOpen && screenSharePanel ? (0, import_react116.createElement)(screenSharePanel, { controller: screenShare, snapshot: screenShareState }) : null
+      }),
+      open: screenShareOpen
+    } : null,
     showComputer ? {
       id: "computer",
       node: (0, import_react116.createElement)(ComputerIslandPod, {
@@ -110100,7 +110277,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       count: memberWorkItems
     } : null
   ].filter(Boolean);
-  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen;
+  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen || screenShareOpen;
   const showIsland = showGoal || showApprovals || extraPods.length > 0;
   (0, import_react116.useEffect)(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.();
@@ -110986,7 +111163,7 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onShareScreen = null }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
   const isRoom = Boolean(roster.roomsById?.[sessionId]);
@@ -111118,6 +111295,10 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
         "data-leaving": leaving || void 0
       },
       shown.files ? (0, import_react117.createElement)("button", { type: "button", role: "menuitem", onClick: attach }, (0, import_react117.createElement)(PaperclipIcon), (0, import_react117.createElement)("span", { className: "bt-menu-label" }, t("Add files"))) : null,
+      onShareScreen ? (0, import_react117.createElement)("button", { type: "button", role: "menuitem", onClick: () => {
+        setOpen(null);
+        onShareScreen();
+      } }, (0, import_react117.createElement)(MonitorIcon), (0, import_react117.createElement)("span", { className: "bt-menu-label" }, t("Share screen"))) : null,
       canReference ? (0, import_react117.createElement)("button", { type: "button", role: "menuitem", onMouseDown: keepComposerFocus, onClick: reference }, (0, import_react117.createElement)(ChatsIcon), (0, import_react117.createElement)("span", { className: "bt-menu-label" }, t("Reference a chat"))) : null,
       canSetGoal(room2, roster) ? (0, import_react117.createElement)("button", { type: "button", role: "menuitem", onClick: goal }, (0, import_react117.createElement)(GoalIcon), (0, import_react117.createElement)("span", { className: "bt-menu-label" }, t("Set a goal"))) : null,
       (0, import_react117.createElement)("button", { type: "button", role: "menuitem", onClick: schedule }, (0, import_react117.createElement)(ClockIcon), (0, import_react117.createElement)("span", { className: "bt-menu-label" }, t("Scheduled task")))

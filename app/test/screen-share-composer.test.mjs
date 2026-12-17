@@ -1,0 +1,340 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: `export { Composer } from './app/ui/src/composer-area.js'`,
+    resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
+    loader: 'js',
+  },
+  bundle: true,
+  format: 'cjs',
+  platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+  write: false,
+  logLevel: 'silent',
+  external: ['react', 'react-dom'],
+  plugins: [{
+    name: 'screen-share-composer-stubs',
+    setup(bundler) {
+      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: 'assistant-stream.js', namespace: 'ss-stream' }))
+      bundler.onLoad({ filter: /.*/, namespace: 'ss-stream' }, () => ({
+        contents: `export const assembleAssistantStream = () => null; export const createAssistantStreamAccumulator = () => ({ apply() {}, snapshot: () => null })`,
+        loader: 'js',
+      }))
+      bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'dsh-primitives.js', namespace: 'ss-stub' }))
+      bundler.onLoad({ filter: /.*/, namespace: 'ss-stub' }, () => ({
+        contents: `
+          export const fileExtension = name => /\\.([^./\\\\]+)$/.exec(String(name ?? ''))?.[1] ?? ''
+          export const fileSizeText = bytes => Number.isFinite(bytes) ? bytes + ' B' : ''
+          export const writeClipboard = async () => true
+          export const MarkdownText = ({ text }) => text
+          export const CopyableText = ({ text }) => text
+          export const Shimmer = ({ children }) => children
+          export const Spinner = () => null
+          export const FishLogo = () => null
+          export const InlineNotice = ({ children }) => children
+          export const Pill = ({ children }) => children
+          export const Button = ({ children, ...p }) => children
+          export const Tooltip = ({ children }) => children
+          export const formatDuration = ms => ms + 'ms'
+        `,
+        loader: 'js',
+      }))
+      bundler.onResolve({ filter: /^\.\/screen-share\.js$/ }, args => {
+        if (args.importer.endsWith('composer-area.js')) return { path: 'screen-share-stub.js', namespace: 'ss-ui' }
+        return null
+      })
+      bundler.onLoad({ filter: /.*/, namespace: 'ss-ui' }, () => ({
+        contents: `
+          const shotFiles = new WeakSet()
+          export const state = globalThis.__ssState
+          export function markScreenShareFile(file) { shotFiles.add(file); return file }
+          export function isScreenShareFile(file) { return shotFiles.has(file) }
+          export function hasScreenShareFile(items) { return (items ?? []).some(item => shotFiles.has(item?.file)) }
+          export function captureScreenShareFrame(args) { state.calls += 1; state.args.push(args); return state.next(args) }
+          export const ScreenSharePickerDialog = () => null
+          if (state) state.mark = markScreenShareFile
+        `,
+        loader: 'js',
+      }))
+    },
+  }],
+})
+
+let current
+let effects = []
+const slot = (make) => {
+  const index = current.index++
+  return (current.slots[index] ??= make())
+}
+const depsChanged = (prev, next) => {
+  if (!prev || !next || prev.length !== next.length) return true
+  for (let i = 0; i < prev.length; i += 1) if (!Object.is(prev[i], next[i])) return true
+  return false
+}
+class MiniComponent { constructor(props) { this.props = props; this.state = {} } setState(next) { this.state = { ...this.state, ...(typeof next === 'function' ? next(this.state, this.props) : next) } } }
+let idSeq = 0
+const react = {
+  Component: MiniComponent,
+  Fragment: 'fragment',
+  Suspense: 'suspense',
+  lazy: () => function LazyStub() { return null },
+  memo: fn => fn,
+  createContext: value => ({ _v: value, Provider: ({ children }) => children }),
+  useContext: ctx => ctx?._v,
+  useId: () => slot(() => `id-${++idSeq}`),
+  createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
+  useState: (initial) => {
+    const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
+    return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
+  },
+  useRef: initial => slot(() => ({ current: initial })),
+  useEffect: (fn, deps) => {
+    const cell = slot(() => ({ deps: null, cleanup: null }))
+    if (cell.deps === null || deps === undefined || depsChanged(cell.deps, deps)) {
+      cell.deps = deps ?? []
+      effects.push(() => { cell.cleanup?.(); const clean = fn(); cell.cleanup = typeof clean === 'function' ? clean : null })
+    }
+  },
+  useLayoutEffect: (fn, deps) => react.useEffect(fn, deps),
+  useMemo: (make, deps) => {
+    const cell = slot(() => ({ deps: null, value: undefined }))
+    if (cell.deps === null || deps === undefined || depsChanged(cell.deps, deps)) { cell.deps = deps ?? []; cell.value = make() }
+    return cell.value
+  },
+  useCallback: (fn, deps) => react.useMemo(() => fn, deps),
+  useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+}
+let blobSeq = 0
+const blobUrls = new Map()
+const mod = { exports: {} }
+const sandbox = {
+  module: mod,
+  exports: mod.exports,
+  require: (name) => {
+    if (name === 'react') return react
+    if (name === 'react-dom') return { createPortal: node => node }
+    throw new Error(`unexpected require ${name}`)
+  },
+  URL: { createObjectURL: file => { const url = `blob:test/${++blobSeq}`; blobUrls.set(url, file); return url }, revokeObjectURL: url => { blobUrls.delete(url) } },
+  Buffer, Uint8Array, AbortController: globalThis.AbortController, AbortSignal: globalThis.AbortSignal,
+  console: { ...console, error() {} },
+  setTimeout: () => 0, clearTimeout() {},
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  document: { body: { dataset: {}, style: { setProperty() {} } }, querySelector: () => null, addEventListener() {}, removeEventListener() {} },
+  window: { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} },
+}
+sandbox.__ssState = { calls: 0, args: [], next: null, snapshot: null }
+runInNewContext(outputFiles[0].text, sandbox)
+const { Composer } = mod.exports
+
+function mount(Component, initialProps) {
+  const states = new Map()
+  let props = initialProps
+  const runEffects = () => { const batch = effects; effects = []; for (const eff of batch) eff() }
+  const expand = (node, path) => {
+    if (node === null || node === undefined || typeof node === 'boolean') return null
+    if (Array.isArray(node)) return node.map((item, idx) => expand(item, `${path}.${idx}`))
+    if (typeof node !== 'object') return node
+    if (typeof node.type === 'function') {
+      const key = `${path}:${node.type.name || 'fn'}`
+      const st = states.get(key) ?? { slots: [] }
+      states.set(key, st)
+      const prev = current
+      current = { slots: st.slots, index: 0 }
+      try { return expand(node.type(node.props), `${key}:fn`) } finally { current = prev }
+    }
+    return { ...node, props: { ...node.props, children: expand(node.props?.children, `${path}:c`) } }
+  }
+  return { render(nextProps = props) { props = nextProps; const tree = expand(react.createElement(Component, props), 'root'); runEffects(); return tree } }
+}
+const all = (node, match) => {
+  if (Array.isArray(node)) return node.flatMap(child => all(child, match))
+  if (!node || typeof node !== 'object') return []
+  return [...(match(node) ? [node] : []), ...all(node.props?.children, match)]
+}
+const textOf = (node) => {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join(' ')
+  return textOf(node.props?.children)
+}
+const tick = () => new Promise(resolve => setImmediate(resolve))
+const settle = async (n = 6) => { for (let i = 0; i < n; i += 1) await tick() }
+
+function makeRoster() {
+  const bot1 = { id: 'b1', name: 'Chief', role: 'Lead', sessionId: 'b1' }
+  return { ready: true, bots: [bot1], byId: { b1: bot1 }, rooms: [], roomsById: {}, prefs: {}, models: [] }
+}
+
+function makeShot() { return { name: 'screen-share-1.jpg', type: 'image/jpeg', size: 100, arrayBuffer: async () => new Uint8Array(100).buffer } }
+
+function makeState() {
+  const ss = sandbox.__ssState
+  ss.calls = 0
+  ss.args = []
+  ss.next = null
+  ss.snapshot = { phase: 'live', chatId: 'b1', sessionId: 'b1', generation: 1, pick: null, permission: null, error: null, supported: true, sourceName: 'Screen 1' }
+  const screenShare = {
+    getSnapshot: () => ss.snapshot,
+    setContext() {}, getVideo: () => ({ readyState: 2, videoWidth: 100, videoHeight: 100 }),
+    begin() {}, stop() {}, pause() {}, resume() {}, choose: async () => true, cancelPick() {}, clearError() {},
+  }
+  return { ss, screenShare }
+}
+
+function makeProps(ss, screenShare, onSend) {
+  const roster = makeRoster()
+  const addFilesRef = { current: null }
+  return {
+    sessionId: 'b1', placeholder: 'Message Chief', disabled: false, running: false,
+    onSend, addFilesRef,
+    actions: { stageImage: async () => ({ id: 'img-1' }), stageFile: async () => ({ id: 'file-1' }), noteSent: () => () => {}, canReferenceChat: () => false, speech: () => null, canOpenFiles: () => false, canOpenTerminal: () => false },
+    useUi: s => s({}), useRoster: s => s(roster), useWork: s => s({ bots: {}, approvals: [] }), useSessions: s => s({ ids: [], byId: {} }), useSessionQueues: s => s({}),
+    screenShare, screenShareState: ss.snapshot,
+  }
+}
+
+const typeText = (tree, value) => { const ta = all(tree, n => n.type === 'textarea')[0]; ta.props.onChange({ target: { value, selectionStart: value.length } }) }
+const clickSend = tree => all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+
+test('composer submits one screen-share frame for a new message', async () => {
+  const { ss, screenShare } = makeState()
+  ss.next = () => ({ file: makeShot() })
+  const sent = []
+  const inst = mount(Composer, makeProps(ss, screenShare, async (text, items, opts) => { sent.push({ text, items, opts }) }))
+  let tree = inst.render()
+  typeText(tree, 'hello')
+  tree = inst.render()
+  clickSend(tree)
+  await settle()
+  tree = inst.render()
+  assert.equal(ss.calls, 1)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].items.length, 1)
+  assert.equal(sent[0].items[0].isImage, true)
+  assert.equal(all(tree, n => n.type === 'textarea')[0].props.value, '')
+})
+
+test('composer reuses an existing screen-share file and does not capture again', async () => {
+  const { ss, screenShare } = makeState()
+  const file = makeShot()
+  ss.mark(file)
+  const sent = []
+  const props = makeProps(ss, screenShare, async (text, items) => { sent.push({ text, items }) })
+  const inst = mount(Composer, props)
+  let tree = inst.render()
+  props.addFilesRef.current([file])
+  tree = inst.render()
+  await settle()
+  typeText(tree, 'with restored shot')
+  tree = inst.render()
+  clickSend(tree)
+  await settle()
+  assert.equal(ss.calls, 0, 'an existing screen-share file must not capture a second frame')
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].items.length, 1)
+  assert.equal(sent[0].items[0].file, file)
+})
+
+test('a stale capture after a draft edit cancels the submit and keeps the new draft', async () => {
+  const { ss, screenShare } = makeState()
+  let resolveShot
+  ss.next = () => new Promise(resolve => { resolveShot = resolve })
+  const sent = []
+  const inst = mount(Composer, makeProps(ss, screenShare, async (...a) => sent.push(a)))
+  let tree = inst.render()
+  typeText(tree, 'first text'); tree = inst.render(); clickSend(tree)
+  await tick()
+  assert.equal(ss.calls, 1)
+  typeText(tree, 'edited while capturing'); tree = inst.render()
+  resolveShot({ file: makeShot() })
+  await settle()
+  assert.equal(sent.length, 0)
+  tree = inst.render()
+  assert.match(String(all(tree, n => n.type === 'textarea')[0].props.value), /edited while capturing/)
+})
+
+test('a capture lock blocks a double submit until the first capture resolves', async () => {
+  const { ss, screenShare } = makeState()
+  let resolveShot
+  ss.next = () => new Promise(resolve => { resolveShot = resolve })
+  const sent = []
+  const inst = mount(Composer, makeProps(ss, screenShare, async (...a) => sent.push(a)))
+  let tree = inst.render()
+  typeText(tree, 'double'); tree = inst.render()
+  const sendBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+  sendBtn.props.onClick(); sendBtn.props.onClick()
+  await tick()
+  assert.equal(ss.calls, 1)
+  resolveShot({ file: makeShot() })
+  await settle()
+  assert.equal(sent.length, 1)
+})
+
+test('paused screen share does not capture and a capture failure blocks the send with an inline message', async () => {
+  const { ss, screenShare } = makeState()
+  ss.snapshot.phase = 'paused'
+  const sent = []
+  const inst = mount(Composer, makeProps(ss, screenShare, async (...a) => sent.push(a)))
+  let tree = inst.render()
+  typeText(tree, 'paused message'); tree = inst.render(); clickSend(tree); await settle()
+  assert.equal(ss.calls, 0)
+  assert.equal(sent.length, 1)
+
+  ss.snapshot.phase = 'live'
+  ss.next = async () => { throw new Error('Screen sharing frame is not ready. Pause screen sharing to send your message.') }
+  typeText(tree, 'will fail'); tree = inst.render(); clickSend(tree); await settle()
+  tree = inst.render()
+  assert.equal(ss.calls, 1)
+  assert.equal(sent.length, 1)
+  assert.match(textOf(tree), /Screen sharing frame is not ready/)
+})
+
+test('the screen-share injection point sits after slash handling and before draft files and request identity', () => {
+  const src = readFileSync(new URL('../ui/src/composer-area.js', import.meta.url), 'utf8')
+  const share = src.indexOf('if (screenShare && !isAgentChat && !isSubagent)')
+  const before = src.indexOf('if (!fellThrough) return')
+  const sentAt = src.indexOf('const sentAt = Date.now()')
+  const files = src.indexOf('const files = draftFilesOf(items)', sentAt)
+  assert.ok(share > before && share < sentAt && sentAt < files)
+  assert.match(src, /hasScreenShareFile\(items\)/)
+  assert.match(src, /draftEditSeqRef\.current !== seq/)
+  assert.match(src, /now\.generation !== gen/)
+})
+
+test('the six screen-share dedupe rules are guarded in the send path', () => {
+  const src = readFileSync(new URL('../ui/src/composer-area.js', import.meta.url), 'utf8')
+  const chatSrc = readFileSync(new URL('../ui/src/chat.js', import.meta.url), 'utf8')
+  // New normal message captures once, and every later arrival of the same File is detected by
+  // the in-memory WeakSet (never by file name) and captures nothing.
+  assert.match(src, /if \(!frame\.hasScreenShareFile\(items\)\)/)
+  // FailedSendBar direct retry reuses the original items and request identity.
+  assert.match(src, /await onSend\(entry\.text, entry\.items, retryOptions\)/)
+  // bot/stale auto re-upload reuses the same staged items (no new capture exists on that path).
+  assert.match(chatSrc, /firstError\?\.code === 'bot\/stale' && staged\?\.hadPreStaged/)
+  assert.match(chatSrc, /await dispatchSend\(firstError\.code === 'bot\/stale'\)/)
+  // Queue / steer go through the same submit() and later sends reuse the submitted items.
+  assert.match(src, /void submit\(\{ mode: running \? submitMode : undefined \}\)/)
+  assert.match(src, /void submit\(\{ mode: running \? runningEnter : undefined \}\)/)
+  // Slash commands return before the capture block: the block sits after `if (!fellThrough) return`.
+  const share = src.indexOf('if (screenShare && !isAgentChat && !isSubagent)')
+  assert.ok(share > src.indexOf('if (!fellThrough) return'))
+  // A restored draft's screenshot is the same File object, so hasScreenShareFile stops a second capture.
+  assert.match(src, /frame\.hasScreenShareFile\(items\)/)
+})
+
+test('HeaderPill wires the screen-share pod through extraPods and activeExtraPod', () => {
+  const src = readFileSync(new URL('../../ds-bot/src/client/header.js', import.meta.url), 'utf8')
+  assert.match(src, /screenShareState\?\.chatId === subjectId/)
+  assert.match(src, /activeExtraPod === 'screen-share'/)
+  assert.match(src, /const screenShareOpen = activeExtraPod === 'screen-share' && showScreenShare/)
+  assert.match(src, /extraOpen = learningOpen \|\| todoOpen \|\| computerOpen \|\| memberWorkOpen \|\| screenShareOpen/)
+  assert.match(src, /h\(IslandPod, \{/)
+  assert.match(src, /screenSharePanel/)
+})
