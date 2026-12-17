@@ -15,14 +15,20 @@ import {
 // Sidebar sync: cachedOnly snapshot → controlled sidebarWarm for missing/expired
 // routes. All calls are effect/timer driven — rendering never probes anything.
 
+function finiteGeneration(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
 // `local-agent-quota-changed` local SSE payload: `{ quotas: { [route]: { view, generation } } }`.
-// Generation is per-route monotonic on the host: an older/replayed event is ignored.
+// Generation is per-route monotonic on one host process: an older/replayed event is ignored.
+// A restarted host counts from 0 again; only an authoritative snapshot may move the
+// stored generation backwards, and it does that with the generation map below.
 export function absorbSidebarQuotaChanged(payload) {
   const quotas = payload?.quotas
   if (!quotas || typeof quotas !== 'object') return
   for (const [route, entry] of Object.entries(quotas)) {
     if (typeof route !== 'string' || route === '' || !entry || typeof entry !== 'object') continue
-    const generation = typeof entry.generation === 'number' && Number.isFinite(entry.generation) ? entry.generation : null
+    const generation = finiteGeneration(entry.generation)
     if (generation === null) continue
     const prev = getSidebarQuotaState(route)
     if (generation < prev.generation) continue
@@ -30,18 +36,27 @@ export function absorbSidebarQuotaChanged(payload) {
   }
 }
 
+// cachedOnly / sidebarWarm answers carry `generations[route] = quotaProbes.generationOf(route)`.
+// Writing that value replaces whatever the previous host process had climbed to.
+function generationPatch(generations, route) {
+  if (!generations || typeof generations !== 'object' || !Object.hasOwn(generations, route)) return null
+  return finiteGeneration(generations[route])
+}
 
 // A local-agent-quotas cachedOnly answer: seeded at first paint, plus the passive
 // per-route capability metadata the host computes without scanning or probing.
 export function absorbSidebarQuotaSnapshot(response, since = Infinity) {
   const quotas = response?.quotas ?? {}
   const meta = response?.meta ?? {}
-  const routes = new Set([...Object.keys(quotas), ...Object.keys(meta)])
+  const generations = response?.generations ?? {}
+  const routes = new Set([...Object.keys(quotas), ...Object.keys(meta), ...Object.keys(generations)])
   for (const route of routes) {
     if (sidebarQuotaStampOf(route) > since) continue
     const patch = {}
     if (Object.hasOwn(quotas, route)) patch.view = quotas[route] ?? null
     if (Object.hasOwn(meta, route)) patch.meta = meta[route] ?? null
+    const generation = generationPatch(generations, route)
+    if (generation !== null) patch.generation = generation
     if (Object.keys(patch).length > 0) setSidebarQuotaState(route, patch)
   }
 }
@@ -51,9 +66,13 @@ export function absorbSidebarQuotaSnapshot(response, since = Infinity) {
 export function absorbSidebarQuotaWarm(response, since = Infinity) {
   const quotas = response?.quotas ?? {}
   const skipped = response?.skipped ?? {}
+  const generations = response?.generations ?? {}
   for (const [route, view] of Object.entries(quotas)) {
     if (sidebarQuotaStampOf(route) > since) continue
-    setSidebarQuotaState(route, { view: view ?? null })
+    const patch = { view: view ?? null }
+    const generation = generationPatch(generations, route)
+    if (generation !== null) patch.generation = generation
+    setSidebarQuotaState(route, patch)
   }
   for (const [route, entry] of Object.entries(skipped)) {
     if (sidebarQuotaStampOf(route) > since) continue
@@ -61,7 +80,15 @@ export function absorbSidebarQuotaWarm(response, since = Infinity) {
     if (entry && typeof entry === 'object') {
       patch.meta = { exists: entry.exists === true, warmable: entry.warmable === true, reason: entry.reason ?? null }
     }
+    const generation = generationPatch(generations, route)
+    if (generation !== null) patch.generation = generation
     setSidebarQuotaState(route, patch)
+  }
+  for (const route of Object.keys(generations)) {
+    if (Object.hasOwn(quotas, route) || Object.hasOwn(skipped, route)) continue
+    if (sidebarQuotaStampOf(route) > since) continue
+    const generation = generationPatch(generations, route)
+    if (generation !== null) setSidebarQuotaState(route, { generation })
   }
 }
 

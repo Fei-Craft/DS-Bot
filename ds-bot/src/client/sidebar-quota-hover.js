@@ -11,6 +11,18 @@ import { SidebarQuotaPopover, sidebarQuotaPopoverPlace } from './sidebar-quota-p
 // 0ms delay and at most one popover is open at a time.
 const SIDEBAR_QUOTA_HOVER_GROUP = createHoverGroup()
 
+// Blur on the row button is not "the user left the card" when the pointer is
+// already in the portaled popover, or when focus moved into it. Mousedown on
+// the portal blurs the button because the portal is outside its DOM subtree;
+// closing there unmounts the card before a text selection can start.
+export function sidebarQuotaBlurKeepsOpen(event, { pointerInside = false, pop = null } = {}) {
+  if (pointerInside) return true
+  const next = event?.relatedTarget
+  if (next == null) return false
+  if (next === pop) return true
+  return typeof pop?.contains === 'function' && pop.contains(next)
+}
+
 export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
   const view = state.view
   const anchorRef = refs[0]
@@ -18,6 +30,7 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
   const canOpen = state.slot != null && !isSidebarQuotaBlocked()
   const [place, setPlace] = useState(null)
   const popRef = useRef(null)
+  const pointerInPopover = useRef(false)
   const focusTimer = useRef(null)
   const pendingTimer = useRef(null)
   const open = place !== null && canOpen
@@ -81,7 +94,11 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
         hover.openNow('focus')
       }, 300)
     },
-    blur: () => { clearFocusTimer(); hover.closeNow('blur', { cool: false }) },
+    blur: (event) => {
+      clearFocusTimer()
+      if (sidebarQuotaBlurKeepsOpen(event, { pointerInside: pointerInPopover.current, pop: popRef.current })) return
+      hover.closeNow('blur', { cool: false })
+    },
   }
 
   // The eager shell records the pointer/focus time while this chunk was loading:
@@ -106,7 +123,9 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
     place,
     popRef,
     titleText: titleRef?.current ?? '',
-    onMouseEnter: (event) => { event?.stopPropagation?.(); hover.cancelClose() },
-    onMouseLeave: (event) => { event?.stopPropagation?.(); hover.scheduleClose() },
+    onMouseEnter: (event) => { pointerInPopover.current = true; event?.stopPropagation?.(); hover.cancelClose() },
+    onMouseLeave: (event) => { pointerInPopover.current = false; event?.stopPropagation?.(); hover.scheduleClose() },
+    onPointerDown: () => { pointerInPopover.current = true },
+    onMouseDown: () => { pointerInPopover.current = true },
   })
 }

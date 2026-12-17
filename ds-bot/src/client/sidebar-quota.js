@@ -1,7 +1,7 @@
 // Sidebar quota surfaces: a fixed 52px inline reading for a Bot row and a 64px
 // slot for the Main Bot tile. The detail popover is a lazy chunk — the first
 // load only carries this light module and quota-store.js.
-import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { getSidebarQuotaState, isSidebarQuotaBlocked, isSidebarQuotaRoute, subscribeSidebarQuota } from './quota-store-core.js'
 
 export const useSidebarQuota = route => useSyncExternalStore(
@@ -84,6 +84,19 @@ export function useSidebarQuotaHover(route, anchorRef, titleRef = null) {
     onMouseEnter: () => { if (canOpen) fire('enter', 'ea') },
     onMouseLeave: () => { if (host()) host().leave(); else box.current.ea = null },
     onFocus: (event) => { if (event?.target?.matches?.(':focus-visible') && canOpen) fire('focus', 'fa') },
-    onBlur: () => { box.current.fa = null; box.current.ui?.blur() },
+    onBlur: (event) => { box.current.fa = null; box.current.ui?.blur(event) },
   }
+}
+
+// Mounted by the sidebar once this chunk has loaded. The row reads `apiRef` for
+// pointer and focus handlers and `onView` for the title / aria label.
+export function SidebarQuotaLive({ route, anchorRef, titleRef, variant, wide, apiRef, onView }) {
+  const hover = useSidebarQuotaHover(route, anchorRef, titleRef)
+  const aria = hover.state.slot?.aria ?? null
+  useLayoutEffect(() => { apiRef.current = hover })
+  useEffect(() => {
+    onView(prev => (prev.canOpen === hover.canOpen && prev.aria === aria ? prev : { canOpen: hover.canOpen, aria }))
+  }, [hover.canOpen, aria, onView])
+  const slot = variant === 'tile' || wide ? h(SidebarQuotaSlot, { route, variant: variant === 'tile' ? 'tile' : 'row' }) : null
+  return h(Fragment, null, slot, hover.popover)
 }

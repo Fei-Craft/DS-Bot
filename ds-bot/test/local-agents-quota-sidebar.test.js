@@ -249,6 +249,24 @@ test('cachedOnly answers passive metadata without touching version or sign-in pr
   // Version was never probed, so warming stays gated until the version is known.
   assert.equal(answer.meta['local-codex-cli'].warmable, false)
   assert.equal(answer.meta['local-codex-cli'].reason, 'unknown-version')
+  assert.equal(typeof answer.generations['local-codex-cli'], 'number')
+  assert.equal(typeof answer.generations['local-codex-cli@work'], 'number')
+  assert.equal(typeof answer.generations['local-goose'], 'number')
+  assert.ok(Number.isFinite(answer.generations['local-codex-cli']))
+})
+
+test('cachedOnly and sidebarWarm report the generation a restarted client must adopt', async (t) => {
+  const { rt } = makeRt(t)
+  installWithCodex(rt)
+  await rt.localAgentsEndpoint('local-agent-quotas', { routes: ['local-codex-cli'] })
+  const snap = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes: ['local-codex-cli', 'local-goose'] })
+  assert.equal(typeof snap.generations['local-codex-cli'], 'number')
+  assert.ok(snap.generations['local-codex-cli'] >= 1, 'a committed probe advances the counter the snapshot returns')
+  assert.equal(snap.generations['local-goose'], 0)
+  const warm = await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes: ['local-codex-cli', 'local-goose'] })
+  assert.ok(warm.generations['local-codex-cli'] >= snap.generations['local-codex-cli'])
+  assert.equal(typeof warm.generations['local-goose'], 'number')
+  assert.equal(warm.skipped['local-goose'].reason, 'no-capability')
 })
 
 test('sidebarWarm never probes antigravity below the dedicated usage subcommand version', async (t) => {

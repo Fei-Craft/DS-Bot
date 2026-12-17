@@ -1091,11 +1091,15 @@ export function install(rt, {
             : quotaEligibleRoutes()
           const quotas = {}
           const meta = {}
+          const generations = {}
           for (const route of routes) {
             quotas[route] = quotaProbes.peek(route)
             meta[route] = quotaRouteMeta(route)
+            // The probe counter restarts at 0 with the host. Clients keep the
+            // previous process's generation until this snapshot replaces it.
+            generations[route] = quotaProbes.generationOf(route)
           }
-          return { quotas, meta }
+          return { quotas, meta, generations }
         }
         if (body?.sidebarWarm === true) {
           // The sidebar's controlled warm queue: explicit routes only, host-wide
@@ -1164,10 +1168,12 @@ export function install(rt, {
           for (const [route, view] of Object.entries(quotas)) {
             if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
           }
-          return {
-            quotas: Object.fromEntries(warmable.map(route => [route, quotas[route] ?? quotaProbes.peek(route)])),
-            skipped,
+          const warmQuotas = Object.fromEntries(warmable.map(route => [route, quotas[route] ?? quotaProbes.peek(route)]))
+          const generations = {}
+          for (const route of new Set([...Object.keys(warmQuotas), ...Object.keys(skipped)])) {
+            generations[route] = quotaProbes.generationOf(route)
           }
+          return { quotas: warmQuotas, skipped, generations }
         }
         await scan()
         await Promise.all([probeVersions(), probeSignIns()])

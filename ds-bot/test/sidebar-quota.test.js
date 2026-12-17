@@ -16,6 +16,7 @@ import {
   tightestSidebarQuotaWindow,
 } from '../src/client/sidebar-quota-slot-model.js'
 import { sidebarQuotaPopoverPlace } from '../src/client/sidebar-quota-popover.js'
+import { sidebarQuotaBlurKeepsOpen } from '../src/client/sidebar-quota-hover.js'
 
 const sidebarQuotaAriaLabel = state => { const model = sidebarQuotaSlotModel(state); return model === null ? null : model.aria ?? 'Quota unavailable' }
 const sidebarQuotaCanOpen = view => view?.status === 'error' || view?.status === 'ok' && (view.groups ?? []).some(group => (group?.windows?.length ?? 0) > 0)
@@ -118,6 +119,55 @@ test('sidebar quota store absorbs snapshots, warm answers and monotonic events p
   assert.equal(getSidebarQuotaState('local-codex-cli').view.groups[0].windows[0].remainingFraction, 0.7)
   assert.equal(getSidebarQuotaState('local-claude-code').meta.reason, 'version')
   assert.equal(sidebarQuotaCheckpoint() > 0, true)
+})
+
+test('a host restart snapshot resets generation so the new counter is not discarded', () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  absorbSidebarQuotaChanged({ quotas: { 'local-codex-cli': { view: okView(0.8), generation: 5 } } })
+  assert.equal(getSidebarQuotaState('local-codex-cli').generation, 5)
+  // A snapshot that omits generations must not rewind the live counter.
+  absorbSidebarQuotaSnapshot({
+    quotas: { 'local-codex-cli': okView(0.7) },
+    meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').generation, 5)
+  assert.equal(getSidebarQuotaState('local-codex-cli').view.groups[0].windows[0].remainingFraction, 0.7)
+  // The new process answers generation 0. Events 1..4 have to apply again.
+  absorbSidebarQuotaSnapshot({
+    quotas: { 'local-codex-cli': null },
+    meta: { 'local-codex-cli': { exists: true, warmable: false, reason: 'unknown-version' } },
+    generations: { 'local-codex-cli': 0 },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').generation, 0)
+  assert.equal(getSidebarQuotaState('local-codex-cli').view, null)
+  absorbSidebarQuotaChanged({ quotas: { 'local-codex-cli': { view: okView(0.4), generation: 1 } } })
+  assert.equal(getSidebarQuotaState('local-codex-cli').generation, 1)
+  assert.equal(getSidebarQuotaState('local-codex-cli').view.groups[0].windows[0].remainingFraction, 0.4)
+  const afterReset = getSidebarQuotaState('local-codex-cli')
+  absorbSidebarQuotaChanged({ quotas: { 'local-codex-cli': { view: okView(0.1), generation: 0 } } })
+  assert.equal(getSidebarQuotaState('local-codex-cli'), afterReset, 'a replay below the reset generation is still ignored')
+  absorbSidebarQuotaWarm({
+    quotas: { 'local-codex-cli': okView(0.55) },
+    skipped: { 'local-claude-code': { exists: true, warmable: false, reason: 'version', view: null } },
+    generations: { 'local-codex-cli': 2, 'local-claude-code': 0, 'local-grok-cli': 0 },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').generation, 2)
+  assert.equal(getSidebarQuotaState('local-codex-cli').view.groups[0].windows[0].remainingFraction, 0.55)
+  assert.equal(getSidebarQuotaState('local-claude-code').generation, 0)
+  assert.equal(getSidebarQuotaState('local-claude-code').meta.reason, 'version')
+  assert.equal(getSidebarQuotaState('local-grok-cli').generation, 0)
+})
+
+test('blur while the pointer or focus is inside the quota popover keeps it open', () => {
+  const pop = {}
+  const inside = {}
+  pop.contains = target => target === inside
+  assert.equal(sidebarQuotaBlurKeepsOpen({ relatedTarget: null }, { pointerInside: true, pop }), true)
+  assert.equal(sidebarQuotaBlurKeepsOpen({ relatedTarget: inside }, { pop }), true)
+  assert.equal(sidebarQuotaBlurKeepsOpen({ relatedTarget: pop }, { pop }), true)
+  assert.equal(sidebarQuotaBlurKeepsOpen({ relatedTarget: null }, { pointerInside: false, pop }), false)
+  assert.equal(sidebarQuotaBlurKeepsOpen(undefined, {}), false)
+  assert.equal(sidebarQuotaBlurKeepsOpen({ relatedTarget: {} }, { pop }), false)
 })
 
 test('sidebar quota sync reads cachedOnly first and defers the first sidebarWarm until the interface is stable', async () => {
@@ -256,70 +306,125 @@ test('SidebarQuotaSlot renders the fixed slot from the route store and hides on 
   harness.unmount()
 })
 
-test('wide BotRow puts the fixed 52px slot after the body; tile adds the 64px slot; rail adds nothing', async () => {
+function quotaRowReact() {
+  let si = 0
+  let ri = 0
+  const states = []
+  const refs = []
+  const effects = []
+  const react = {
+    createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
+    useContext: ctx => ctx.value, useCallback: fn => fn,
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } }), Fragment: Symbol('Fragment'),
+    useEffect(fn) { effects.push(fn) }, useLayoutEffect(fn) { effects.push(fn) },
+    useState(initial) {
+      const index = si++
+      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
+      return [states[index], (next) => { states[index] = typeof next === 'function' ? next(states[index]) : next }]
+    },
+    useMemo: make => make(),
+    useRef(current) {
+      const index = ri++
+      if (refs[index] === undefined) refs[index] = { current }
+      return refs[index]
+    },
+    useId: () => 'id',
+  }
+  // Cursor only: stored hook cells survive across the row's own re-renders.
+  // `clear` drops them after TeamSidebar, which shares this stub, has finished.
+  const reset = () => { si = 0; ri = 0; effects.length = 0 }
+  const clear = () => { reset(); states.length = 0; refs.length = 0 }
+  const flush = () => { const pending = effects.splice(0); for (const fn of pending) fn() }
+  return { react, reset, clear, flush }
+}
+
+function quotaWalk(node, match, out = []) {
+  if (Array.isArray(node)) { node.forEach(child => quotaWalk(child, match, out)); return out }
+  if (!node || typeof node !== 'object') return out
+  if (match(node)) out.push(node)
+  quotaWalk(node.props?.children, match, out)
+  return out
+}
+
+async function loadQuotaSidebar() {
   const code = await loadClientBundle(`
     export { TeamSidebar } from './src/client/sidebar.js'
     export { resetSidebarQuotaStore } from './src/client/quota-store.js'\n    export { absorbSidebarQuotaSnapshot } from './src/client/quota-sync.js'
   `)
-  const react = {
-    createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
-    useContext: ctx => ctx.value, useCallback: fn => fn,
-    useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
-    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: Symbol('Fragment'),
-    useEffect() {}, useLayoutEffect() {}, useState: initial => [initial, () => {}],
-    useMemo: make => make(), useRef: current => ({ current }), useId: () => 'id',
-  }
+  const hooks = quotaRowReact()
   const module = { exports: {} }
-  runInNewContext(code, { module, exports: module.exports, window: { innerWidth: 1280 }, require: name => (name === 'react' ? react : {}) })
-  const api = module.exports
-  const walk = (node, match, out = []) => {
-    if (Array.isArray(node)) { node.forEach(child => walk(child, match, out)); return out }
-    if (!node || typeof node !== 'object') return out
-    if (match(node)) out.push(node)
-    walk(node.props?.children, match, out)
-    return out
-  }
+  runInNewContext(code, { module, exports: module.exports, window: { innerWidth: 1280 }, setTimeout, clearTimeout, require: name => (name === 'react' ? hooks.react : {}) })
+  return { api: module.exports, hooks }
+}
+
+function quotaBotProps(mainBotId, pref = 'open') {
   const bot = { id: 'writer', name: 'Writer', engine: 'local-codex-cli', createdAt: 1 }
-  const props = (mainBotId) => ({
-    useSidebarPref: pick => pick('open'), actions: Object.fromEntries(['openSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
+  return {
+    useSidebarPref: pick => pick(pref),
+    actions: Object.fromEntries(['openSession', 'openMenu', 'openPalette', 'openNewChat', 'toggleSidebar', 'clearUnread'].map(name => [name, () => {}])),
     useRoster: pick => pick({ bots: [bot], rooms: [], agents: [], byId: { writer: bot }, mainBotId, ready: true, exchangeTurns: {} }),
     useUi: pick => pick({ unread: {} }), useRegistry: pick => pick({}),
     useSessions: pick => pick({ ids: [], byId: {} }), useUpdate: () => ({}),
     useSessionStatus: pick => pick(new Map()), useSessionRetainInfo: () => null,
     useActivity: pick => pick({}), useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
-  })
+  }
+}
+
+// The quota chunk loads after the row's first paint. Drive that row's own hooks
+// until the bridge, the live slot and the aria/title state have all committed.
+async function settleQuotaRow(hooks, rowEl) {
+  const call = (type, props) => (type?.type ?? type)(props)
+  const once = () => {
+    hooks.reset()
+    const out = call(rowEl.type, rowEl.props)
+    const bridge = quotaWalk(out, node => node.type?.name === 'SidebarQuotaBridge')[0]
+    const bridged = bridge ? call(bridge.type, bridge.props) : null
+    const live = bridged?.type?.name === 'SidebarQuotaLive' ? call(bridged.type, bridged.props) : null
+    hooks.flush()
+    return { out, live }
+  }
+  once()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  once()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  return once()
+}
+
+test('wide BotRow puts the fixed 52px slot after the body; tile adds the 64px slot; rail adds nothing', async () => {
+  const { api, hooks } = await loadQuotaSidebar()
   api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
   api.absorbSidebarQuotaSnapshot({ quotas: { 'local-codex-cli': okView(0.5) }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } })
-  const wideTree = api.TeamSidebar(props(null))
-  const [wideRow] = walk(wideTree, node => node.type?.name === 'BotRow')
-  const wideOut = wideRow.type(wideRow.props)
-  const wideSlots = walk(wideOut, node => node.type?.name === 'SidebarQuotaSlot')
+  const rowFrom = (sidebarProps) => {
+    const row = quotaWalk(api.TeamSidebar(sidebarProps), node => node.type?.name === 'BotRow')[0]
+    hooks.clear()
+    return row
+  }
+  const wide = await settleQuotaRow(hooks, rowFrom(quotaBotProps(null)))
+  const wideChildren = wide.out.props.children.flat(Infinity).filter(Boolean)
+  const bodyIndex = wideChildren.findIndex(node => String(node.props?.className ?? '').includes('bt-row-body'))
+  const bridgeIndex = wideChildren.findIndex(node => node.type?.name === 'SidebarQuotaBridge')
+  assert.ok(bridgeIndex > bodyIndex, 'slot follows .bt-row-body as its own flex child')
+  assert.equal(wideChildren[bridgeIndex].props.variant, 'row')
+  const wideSlots = quotaWalk(wide.live, node => node.type?.name === 'SidebarQuotaSlot')
   assert.equal(wideSlots.length, 1)
   assert.equal(wideSlots[0].props.variant, 'row')
   assert.ok(JSON.stringify(wideSlots[0].type(wideSlots[0].props)).includes('bt-sq'))
-  const wideChildren = wideOut.props.children.flat(Infinity).filter(Boolean)
-  const bodyIndex = wideChildren.findIndex(node => String(node.props?.className ?? '').includes('bt-row-body'))
-  const slotIndex = wideChildren.findIndex(node => node.type?.name === 'SidebarQuotaSlot')
-  assert.ok(slotIndex > bodyIndex, 'slot follows .bt-row-body as its own flex child')
-  assert.ok(String(wideOut.props['aria-label']).includes('5h 50%'))
-  const [mainRow] = walk(api.TeamSidebar(props('writer')), node => node.type?.name === 'BotRow')
-  const mainOut = mainRow.type(mainRow.props)
-  const mainSlots = walk(mainOut, node => node.type?.name === 'SidebarQuotaSlot')
-  assert.equal(mainSlots.length, 1)
-  assert.equal(mainSlots[0].props.variant, 'tile')
-  assert.ok(JSON.stringify(mainSlots[0].type(mainSlots[0].props)).includes('bt-sq-tile'))
-  const tileButton = walk(mainOut, node => node.props?.className === 'bt-tile')[0]
+  assert.ok(String(wide.out.props['aria-label']).includes('5h 50%'))
+  const tile = await settleQuotaRow(hooks, rowFrom(quotaBotProps('writer')))
+  const tileButton = quotaWalk(tile.out, node => node.props?.className === 'bt-tile')[0]
+  const tileSlots = quotaWalk(tile.live, node => node.type?.name === 'SidebarQuotaSlot')
+  assert.equal(tileSlots.length, 1)
+  assert.equal(tileSlots[0].props.variant, 'tile')
+  assert.ok(JSON.stringify(tileSlots[0].type(tileSlots[0].props)).includes('bt-sq-tile'))
   assert.equal(tileButton.props.title, undefined, 'the tile title moves to the popover head when the popover is available')
   assert.ok(String(tileButton.props['aria-label']).includes('5h 50%'))
-  const railTree = api.TeamSidebar({ ...props(null), useSidebarPref: pick => pick('rail') })
-  const [railRow] = walk(railTree, node => node.type?.name === 'BotRow')
-  const railOut = railRow.type(railRow.props)
-  assert.equal(walk(railOut, node => node.type?.name === 'SidebarQuotaSlot').length, 0)
-  assert.equal(railOut.props.title, undefined, 'the rail title moves to the popover when the popover is available')
+  const rail = await settleQuotaRow(hooks, rowFrom(quotaBotProps(null, 'rail')))
+  assert.equal(quotaWalk(rail.live, node => node.type?.name === 'SidebarQuotaSlot').length, 0)
+  assert.equal(rail.out.props.title, undefined, 'the rail title moves to the popover when the popover is available')
   api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
-  const [closedRailRow] = walk(api.TeamSidebar({ ...props(null), useSidebarPref: pick => pick('rail') }), node => node.type?.name === 'BotRow')
-  const closedRail = closedRailRow.type(closedRailRow.props)
-  assert.equal(closedRail.props.title, 'Writer', 'the rail keeps a native title when the popover cannot open')
+  const closed = await settleQuotaRow(hooks, rowFrom(quotaBotProps(null, 'rail')))
+  assert.equal(closed.out.props.title, 'Writer', 'the rail keeps a native title when the popover cannot open')
 })
 
 // Stateless TeamSidebar harness shared by the rail-sync and native-title
@@ -340,14 +445,6 @@ async function sidebarHarness(useEffectMock = () => {}) {
   const module = { exports: {} }
   runInNewContext(code, { module, exports: module.exports, window: { innerWidth: 1280 }, require: name => (name === 'react' ? react : {}) })
   return module.exports
-}
-
-const sidebarWalk = (node, match, out = []) => {
-  if (Array.isArray(node)) { node.forEach(child => sidebarWalk(child, match, out)); return out }
-  if (!node || typeof node !== 'object') return out
-  if (match(node)) out.push(node)
-  sidebarWalk(node.props?.children, match, out)
-  return out
 }
 
 const sidebarBotProps = (pref, mainBotId = null) => {
@@ -379,13 +476,12 @@ test('quota sync stays active in the rail layout and only stops when the column 
 })
 
 test('rail native title survives hover while wide canOpen hover clears the imperative truncation title', async () => {
-  const api = await sidebarHarness()
-  // No quota snapshot: the popover cannot open, the rail must keep its native title.
+  const { api, hooks } = await loadQuotaSidebar()
   api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
-  const railTree = api.TeamSidebar(sidebarBotProps('rail'))
-  const [railRow] = sidebarWalk(railTree, node => node.type?.name === 'BotRow' || (typeof node.type === 'object' && node.type?.type?.name === 'BotRow'))
-  const railOut = (railRow.type?.type ?? railRow.type)(railRow.props)
-  assert.equal(railOut.props.title, 'Writer')
+  const railRow = quotaWalk(api.TeamSidebar(quotaBotProps(null, 'rail')), node => node.type?.name === 'BotRow')[0]
+  hooks.clear()
+  const rail = await settleQuotaRow(hooks, railRow)
+  assert.equal(rail.out.props.title, 'Writer')
   const row = {
     title: 'Writer',
     removed: [],
@@ -393,29 +489,30 @@ test('rail native title survives hover while wide canOpen hover clears the imper
     getAttribute: () => null,
     removeAttribute(name) { this.removed.push(name); delete this[name] },
   }
-  railOut.props.onMouseEnter({ currentTarget: row })
+  rail.out.props.onMouseEnter({ currentTarget: row })
   assert.equal(row.title, 'Writer', 'the rail hover must never erase the native fallback title')
   assert.deepEqual(row.removed, [])
-
   // Wide + popover available: a truncation title nameIfCut wrote while the quota
-  // was unresolved must be cleared, or it overlaps the popover.
+  // was unresolved must be cleared, or it overlaps the popover. A name that is
+  // actually cut would be written back by nameIfCut, so only the canOpen branch
+  // leaves the attribute removed.
   api.absorbSidebarQuotaSnapshot({
     quotas: { 'local-codex-cli': okView(0.5) },
     meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } },
   })
-  const wideTree = api.TeamSidebar(sidebarBotProps('open'))
-  const [wideRow] = sidebarWalk(wideTree, node => node.type?.name === 'BotRow' || (typeof node.type === 'object' && node.type?.type?.name === 'BotRow'))
-  const wideOut = (wideRow.type?.type ?? wideRow.type)(wideRow.props)
+  const wideRow = quotaWalk(api.TeamSidebar(quotaBotProps(null)), node => node.type?.name === 'BotRow')[0]
+  hooks.clear()
+  const wide = await settleQuotaRow(hooks, wideRow)
   const wideTarget = {
     title: 'Writer',
     removed: [],
-    querySelector: () => null,
+    querySelector: () => ({ scrollWidth: 80, clientWidth: 40, textContent: 'Writer' }),
     getAttribute: () => null,
     removeAttribute(name) { this.removed.push(name); delete this[name] },
   }
-  wideOut.props.onMouseEnter({ currentTarget: wideTarget })
+  wide.out.props.onMouseEnter({ currentTarget: wideTarget })
   assert.deepEqual(wideTarget.removed, ['title'], 'hovering with an openable popover clears the imperative truncation title')
-  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  assert.equal(wideTarget.title, undefined)
 })
 
 test('the sidebar quota popover stops click and contextmenu propagation into the row button', async () => {
@@ -437,6 +534,15 @@ test('the sidebar quota popover stops click and contextmenu propagation into the
     portal.props[prop]({ stopPropagation() { stopped = true } })
     assert.equal(stopped, true, `${prop} stops propagation so it cannot reach the row's openSession or menu`)
   }
+  assert.equal(typeof portal.props.onDragStart, 'function', 'onDragStart is intercepted on the popover root')
+  let dragStopped = false
+  let dragPrevented = false
+  portal.props.onDragStart({
+    stopPropagation() { dragStopped = true },
+    preventDefault() { dragPrevented = true },
+  })
+  assert.equal(dragStopped, true, 'dragstart must not bubble into the row onDragStart')
+  assert.equal(dragPrevented, true, 'dragstart inside the card must not start a row or image drag')
 })
 
 test('the sidebar quota hover opens the shared QuotaStrip popover without a refresh control', async () => {
@@ -468,6 +574,31 @@ test('the sidebar quota hover opens the shared QuotaStrip popover without a refr
   assert.ok(text.includes('bt-la-q-pct'))
   assert.ok(!text.includes('bt-la-q-refresh'), 'no onRefresh → no refresh button in the sidebar popover')
   assert.ok(text.includes('42%'))
+  const findPop = (node) => {
+    if (!node || typeof node !== 'object') return null
+    if (node.props?.className === 'bt-la-q-pop') return node
+    for (const child of node.children ?? []) {
+      const found = findPop(child)
+      if (found) return found
+    }
+    return null
+  }
+  const pop = findPop(tree)
+  assert.equal(typeof pop?.props?.onPointerDown, 'function')
+  assert.equal(typeof pop?.props?.onMouseDown, 'function')
+  // Mousedown in the portaled card blurs the row button. The card must stay mounted.
+  pop.props.onPointerDown()
+  latest.onBlur({ relatedTarget: null })
+  const kept = harness.render(harness.React.createElement(Probe))
+  assert.equal(JSON.stringify(kept).includes('bt-la-q-pop'), true, 'blur while the pointer is inside the popover keeps it open')
+  findPop(kept).props.onMouseDown()
+  latest.onBlur({ relatedTarget: null })
+  const keptMouse = harness.render(harness.React.createElement(Probe))
+  assert.equal(JSON.stringify(keptMouse).includes('bt-la-q-pop'), true, 'mousedown inside the popover counts as pointer-inside for the blur that follows')
+  findPop(keptMouse).props.onMouseLeave({ stopPropagation() {} })
+  latest.onBlur({ relatedTarget: {} })
+  const closed = harness.render(harness.React.createElement(Probe))
+  assert.equal(JSON.stringify(closed).includes('bt-la-q-pop'), false, 'blur outside the popover still closes it')
   harness.unmount()
 })
 

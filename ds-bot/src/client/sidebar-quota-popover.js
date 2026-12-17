@@ -82,7 +82,7 @@ function sidebarQuotaHead(route, view, titleText) {
         : null))
 }
 
-export function SidebarQuotaPopover({ route, view, place, popRef, titleText = '', onMouseEnter, onMouseLeave }) {
+export function SidebarQuotaPopover({ route, view, place, popRef, titleText = '', onMouseEnter, onMouseLeave, onPointerDown, onMouseDown }) {
   const bodyRef = useRef(null)
   useScrollFade(bodyRef, { axis: 'y', active: true })
   // The popover is a portal in the DOM but stays inside the row <button> in the
@@ -90,6 +90,9 @@ export function SidebarQuotaPopover({ route, view, place, popRef, titleText = ''
   // openSession and a right-click opens the Bot menu while the user only meant
   // to select text on the card.
   const stop = event => event.stopPropagation()
+  // dragstart bubbles through the React portal into a draggable row's
+  // onDragStart. Selecting text (or pressing on the logo) must not reorder the row.
+  const stopDrag = event => { event.preventDefault?.(); event.stopPropagation() }
   return createPortal(h('div', {
     ref: popRef,
     id: 'bt-sq-pop',
@@ -100,8 +103,11 @@ export function SidebarQuotaPopover({ route, view, place, popRef, titleText = ''
     style: place.style,
     onClick: stop,
     onContextMenu: stop,
+    onDragStart: stopDrag,
     onMouseEnter,
     onMouseLeave,
+    onPointerDown,
+    onMouseDown,
   }, h('div', { ref: bodyRef, className: 'bt-la-q-body' },
     sidebarQuotaHead(route, view, titleText),
     h(QuotaStrip, { result: view, loading: false, compact: true, hideMeta: true }))), document.body)

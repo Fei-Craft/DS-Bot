@@ -26,7 +26,6 @@ import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
 import { InboxEntry, waitLineOf, waitsOf } from './inbox-summary.js'
 import { awayText, minutesLabel, statusFacts, useMinuteNow, waitText } from './bot-status.js'
-import { SidebarQuotaSlot, useSidebarQuotaHover, useSidebarQuotaSync } from './sidebar-quota.js'
 import { isSidebarQuotaRoute } from './quota-model.js'
 
 // Maximum retries to collapse DSH's own sidebar before stopping, so a shell that
@@ -86,6 +85,38 @@ function dropHalf(event) {
   return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
 }
 
+// The quota slot, hover shell and store stay out of the first-load graph. A tile
+// still reserves its 16px box before that chunk arrives, so the column does not jump.
+let sidebarQuotaMod = null
+let sidebarQuotaPromise = null
+function loadSidebarQuota() {
+  if (sidebarQuotaMod) return Promise.resolve(sidebarQuotaMod)
+  return (sidebarQuotaPromise ??= import('./sidebar-quota.js').then(mod => (sidebarQuotaMod = mod)))
+}
+
+const QUOTA_VIEW_EMPTY = { canOpen: false, aria: null }
+const QUOTA_API_EMPTY = {
+  canOpen: false,
+  state: { slot: null },
+  popover: null,
+  onMouseEnter() {},
+  onMouseLeave() {},
+  onFocus() {},
+  onBlur() {},
+}
+
+function SidebarQuotaBridge({ route, anchorRef, titleRef, variant, wide, apiRef, onView }) {
+  const [mod, setMod] = useState(sidebarQuotaMod)
+  useEffect(() => {
+    if (mod) return undefined
+    let live = true
+    loadSidebarQuota().then(loaded => { if (live) setMod(loaded) }).catch(() => {})
+    return () => { live = false }
+  }, [mod])
+  if (!mod) return variant === 'tile' ? h('span', { className: 'bt-la-q-meter bt-sq bt-sq-tile bt-sq-empty', 'aria-hidden': true }) : null
+  return h(mod.SidebarQuotaLive, { route, anchorRef, titleRef, variant, wide, apiRef, onView })
+}
+
 const sameBotRow = (a, b) => a.bot === b.bot
   && a.wide === b.wide
   && a.marked === b.marked
@@ -117,9 +148,9 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const quotaRoute = isSidebarQuotaRoute(bot.engine) ? bot.engine : null
   const quotaAnchorRef = useRef(null)
   const quotaTitleRef = useRef('')
-  const quotaHover = useSidebarQuotaHover(quotaRoute, quotaAnchorRef, quotaTitleRef)
-  const quotaModel = quotaHover.state.slot ?? null
-  const quotaAria = quotaModel ? quotaModel.aria ?? t('Quota unavailable') : null
+  const quotaApi = useRef(QUOTA_API_EMPTY)
+  const [quotaView, setQuotaView] = useState(QUOTA_VIEW_EMPTY)
+  const quotaAria = quotaView.canOpen ? (quotaView.aria ?? t('Quota unavailable')) : null
   const part = currentPart(bot)
   const livePreview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
   const preview = livePreview || roster.botTails?.[id]?.preview
@@ -188,21 +219,24 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   if (tile && wide) {
     return h('div', { className: 'bt-tile-wrap' }, h('button', {
       type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-      'data-bot-id': id, title: quotaHover.canOpen ? undefined : quotaTitleText, onClick: () => actions.openSession(id), onContextMenu,
-      ref: quotaAnchorRef, onMouseEnter: quotaHover.onMouseEnter, onMouseLeave: quotaHover.onMouseLeave, onFocus: quotaHover.onFocus, onBlur: quotaHover.onBlur,
+      'data-bot-id': id, title: quotaView.canOpen ? undefined : quotaTitleText, onClick: () => actions.openSession(id), onContextMenu,
+      ref: quotaAnchorRef,
+      onMouseEnter: quotaRoute ? () => quotaApi.current.onMouseEnter() : undefined,
+      onMouseLeave: quotaRoute ? () => quotaApi.current.onMouseLeave() : undefined,
+      onFocus: quotaRoute ? event => quotaApi.current.onFocus(event) : undefined,
+      onBlur: quotaRoute ? event => quotaApi.current.onBlur(event) : undefined,
     },
     h(BotAvatar, { bot, size: 60, state, main: true }),
     alert && !active && state !== 'alert' ? h('span', { className: 'bt-dot bt-dot-wait', 'aria-hidden': true }) : null,
     h('span', { className: 'bt-tile-name' }, bot.name),
     bot.role ? h('span', { className: 'bt-chip' }, bot.role) : null,
-    quotaRoute ? h(SidebarQuotaSlot, { route: quotaRoute, variant: 'tile' }) : null,
-    quotaHover.popover))
+    quotaRoute ? h(SidebarQuotaBridge, { route: quotaRoute, anchorRef: quotaAnchorRef, titleRef: quotaTitleRef, variant: 'tile', wide: true, apiRef: quotaApi, onView: setQuotaView }) : null))
   }
   const draggable = wide && !tile && (canDrag ?? Boolean(onDragStart)) && Boolean(onDragStart)
   const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-    'data-bot-id': id, title: wide || quotaHover.canOpen ? undefined : [bot.name, ...statusLines, quotaAria].filter(Boolean).join('\n'),
+    'data-bot-id': id, title: wide || quotaView.canOpen ? undefined : [bot.name, ...statusLines, quotaAria].filter(Boolean).join('\n'),
     'data-status': wide && statusLines.length > 0 ? statusLines.join('\n') : undefined,
     'data-dragging': dragging ? 'true' : undefined,
     'data-drop-pos': dropPos || undefined,
@@ -216,13 +250,14 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     // When the popover can open, any title nameIfCut wrote earlier must go,
     // or the native tooltip overlaps the popover.
     onMouseEnter: quotaRoute ? (event) => {
-      quotaHover.onMouseEnter()
+      quotaApi.current.onMouseEnter()
       if (!wide) return
-      if (!quotaHover.canOpen) nameIfCut(event)
+      if (!quotaApi.current.canOpen) nameIfCut(event)
       else event.currentTarget.removeAttribute('title')
     } : (wide ? nameIfCut : undefined),
-    onMouseLeave: quotaRoute ? () => quotaHover.onMouseLeave() : undefined,
-    onFocus: quotaRoute ? quotaHover.onFocus : undefined, onBlur: quotaRoute ? quotaHover.onBlur : undefined,
+    onMouseLeave: quotaRoute ? () => quotaApi.current.onMouseLeave() : undefined,
+    onFocus: quotaRoute ? event => quotaApi.current.onFocus(event) : undefined,
+    onBlur: quotaRoute ? event => quotaApi.current.onBlur(event) : undefined,
     onClick: () => actions.openSession(id), onContextMenu,
     ref: quotaAnchorRef,
   },
@@ -236,11 +271,10 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
           : deferredWaitLine ? previewLine('bt-row-preview bt-row-preview-wait', deferredWaitLine, askTime)
             : waitsFor ? previewLine('bt-row-preview', waitsFor, waitsTime)
               : preview ? h('span', { className: 'bt-row-preview' }, preview) : null) : null,
-  wide && quotaRoute ? h(SidebarQuotaSlot, { route: quotaRoute, variant: 'row' }) : null,
+  quotaRoute ? h(SidebarQuotaBridge, { route: quotaRoute, anchorRef: quotaAnchorRef, titleRef: quotaTitleRef, variant: 'row', wide, apiRef: quotaApi, onView: setQuotaView }) : null,
   wide && alert && !active ? h('span', { className: 'bt-unread bt-unread-wait', 'aria-hidden': true })
     : wide && unread && !active ? h('span', { className: 'bt-unread', 'aria-hidden': true })
-      : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null,
-  quotaHover.popover)
+      : !wide && !active && (alert || unread) ? h('span', { className: `bt-dot${alert ? ' bt-dot-wait' : ''}`, 'aria-hidden': true }) : null)
 }, sameBotRow, 'BotRow')
 
 const sameRoomRow = (a, b) => a.room === b.room
@@ -847,14 +881,22 @@ export function TeamSidebar(props) {
   const shown = mode !== 'hidden' ? mode : (heldMode ?? 'hidden')
   const leaving = mode === 'hidden' && heldMode !== null
   const wideContent = shown !== 'rail'
-  const quotaRoutes = useMemo(
-    () => [...new Set((roster.bots ?? []).map(bot => bot.engine).filter(isSidebarQuotaRoute))],
+  const quotaRoutesKey = useMemo(
+    () => JSON.stringify([...new Set((roster.bots ?? []).map(bot => bot.engine).filter(isSidebarQuotaRoute))].sort()),
     [roster.bots],
   )
   // The rail renders quota popovers and aria summaries too, so quota sync must
   // stay on in every visible layout — not just the wide list. Only a fully
   // hidden column stops the reconcile and warm timers.
-  useSidebarQuotaSync(quotaRoutes, mode !== 'hidden')
+  const quotaSyncOn = mode !== 'hidden'
+  useEffect(() => {
+    const list = JSON.parse(quotaRoutesKey)
+    if (!quotaSyncOn || list.length === 0) return undefined
+    let live = true
+    let stop
+    import('./quota-sync.js').then(mod => { if (live) stop = mod.startSidebarQuotaSync(list) }).catch(() => {})
+    return () => { live = false; stop?.() }
+  }, [quotaSyncOn, quotaRoutesKey])
   const updated = useSessions(list => {
     const stamps = {}
     for (const id of list.ids) {
