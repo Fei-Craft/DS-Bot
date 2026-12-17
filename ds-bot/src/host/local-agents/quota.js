@@ -11,8 +11,8 @@
 // - Keep-last-good on transient refresh failures, single-flight dedup, exponential
 //   backoff, and model-turn latch so a stale CLI never bills a turn.
 import { spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { satisfies } from 'semver'
@@ -25,6 +25,191 @@ import {
 } from './discover.js'
 
 export const QUOTA_TTL_MS = 60_000
+// The providers a Codex CLI reaches over the official ChatGPT/OpenAI endpoints. Any
+// other host — a local OpenAI-compatible proxy, a company gateway — serves its own
+// limits, so the ChatGPT quota readings say nothing about it (#3926).
+const OPENAI_QUOTA_HOSTS = ['api.openai.com', 'chatgpt.com', 'chat.openai.com']
+const officialOpenAiHost = hostname => OPENAI_QUOTA_HOSTS.includes(hostname) || /\.openai\.com$/i.test(hostname)
+
+// Environment keys follow the platform's own rule: Windows ignores case, POSIX does
+// not, so a lower-case `openai_base_url` must never mask an upper-case OPENAI_BASE_URL.
+const envEntry = (env, key, platform) => {
+  if (env === null || typeof env !== 'object') return undefined
+  const names = Object.keys(env)
+  const name = platform === 'win32'
+    ? names.find(candidate => candidate.toUpperCase() === key)
+    : (Object.hasOwn(env, key) ? key : undefined)
+  if (name === undefined) return undefined
+  return { declared: true, value: typeof env[name] === 'string' ? env[name] : '' }
+}
+const envString = (env, key, platform) => {
+  const entry = envEntry(env, key, platform)
+  return entry === undefined ? undefined : entry.value.trim() === '' ? undefined : entry.value.trim()
+}
+// A URL on a non-OpenAI host (or one that does not parse) means this CLI is not talking
+// to the official endpoint whose quota the ChatGPT readings describe.
+const isCustomOpenAiUrl = (value) => {
+  if (typeof value !== 'string' || value.trim() === '') return false
+  try {
+    return !officialOpenAiHost(new URL(value.trim()).hostname.toLowerCase())
+  } catch {
+    return true
+  }
+}
+
+// Enough TOML for config.toml's own shape: [section] headers, quoted keys and string
+// values, and comments outside quotes. Anything it cannot read is simply not a signal.
+function stripTomlComment(line) {
+  let quote = ''
+  for (let at = 0; at < line.length; at += 1) {
+    const char = line[at]
+    if (quote !== '') {
+      if (char === '\\') { at += 1; continue }
+      if (char === quote) quote = ''
+      continue
+    }
+    if (char === '"' || char === "'") { quote = char; continue }
+    if (char === '#') return line.slice(0, at)
+  }
+  return line
+}
+
+function tomlString(value) {
+  const text = String(value ?? '').trim()
+  if (text.startsWith('"') && text.endsWith('"') && text.length >= 2) {
+    try { return JSON.parse(text) } catch { return text.slice(1, -1) }
+  }
+  if (text.startsWith("'") && text.endsWith("'") && text.length >= 2) return text.slice(1, -1)
+  return text
+}
+
+// A dotted header splits on the dots outside quotes only: `[profiles."codex.proxy"]` is
+// the profile named `codex.proxy`, not a nested table of literal quotes.
+function tomlSectionName(header) {
+  const parts = []
+  let raw = ''
+  let quote = ''
+  for (let at = 0; at < header.length; at += 1) {
+    const char = header[at]
+    if (quote !== '') {
+      raw += char
+      if (char === '\\' && quote === '"') {
+        raw += header[at + 1] ?? ''
+        at += 1
+        continue
+      }
+      if (char === quote) quote = ''
+      continue
+    }
+    if (char === '"' || char === "'") { quote = char; raw += char; continue }
+    if (char === '.') { parts.push(raw); raw = ''; continue }
+    raw += char
+  }
+  parts.push(raw)
+  return parts.map(part => tomlString(part.trim())).join('.')
+}
+
+export function parseCodexConfigToml(text) {
+  const sections = new Map([['', new Map()]])
+  let current = ''
+  for (const raw of String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = stripTomlComment(raw).trim()
+    if (line === '') continue
+    const header = /^\[([^\]]+)\]$/.exec(line)
+    if (header !== null) {
+      current = tomlSectionName(header[1].trim())
+      if (!sections.has(current)) sections.set(current, new Map())
+      continue
+    }
+    const pair = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/.exec(line)
+    if (pair === null) continue
+    sections.get(current)?.set(pair[1].trim(), tomlString(pair[2]))
+  }
+  return {
+    get: (section, key) => sections.get(section)?.get(key),
+    sectionNames: () => [...sections.keys()],
+  }
+}
+
+// config.toml is read on every turn-gating decision, so the parse is cached against the
+// file's identity and timestamps: a hot edit misses the cache at once, and a missing or
+// unreadable file drops whatever was cached for that path.
+const CONFIG_CACHE = new Map()
+const CONFIG_CACHE_MAX = 16
+function readCodexConfigToml(path) {
+  try {
+    const info = statSync(path, { bigint: true, throwIfNoEntry: false })
+    if (info === undefined) {
+      CONFIG_CACHE.delete(path)
+      return undefined
+    }
+    const stamp = `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`
+    const cached = CONFIG_CACHE.get(path)
+    if (cached?.stamp === stamp) return cached.config
+    const config = parseCodexConfigToml(readFileSync(path, 'utf8'))
+    CONFIG_CACHE.delete(path)
+    CONFIG_CACHE.set(path, { stamp, config })
+    if (CONFIG_CACHE.size > CONFIG_CACHE_MAX) CONFIG_CACHE.delete(CONFIG_CACHE.keys().next().value)
+    return config
+  } catch {
+    CONFIG_CACHE.delete(path)
+    return undefined
+  }
+}
+
+// `[model_providers.<provider>]` is matched without case: `[model_providers.OpenAI]` is
+// the same table as `[model_providers.openai]` to a TOML reader.
+function modelProviderSection(config, provider) {
+  const wanted = `model_providers.${provider}`.toLowerCase()
+  return config.sectionNames().find(section => section.toLowerCase() === wanted)
+}
+
+/**
+ * Whether a Codex CLI route points at a provider of its own — a custom `model_provider`
+ * in $CODEX_HOME/config.toml or a non-OpenAI `OPENAI_BASE_URL` — so the ChatGPT quota
+ * readings (and their cooldowns) do not describe it. Read live on every call: editing the
+ * config or the profile env takes effect on the next turn. Any I/O or parse failure reads
+ * as "not custom", which keeps the official behaviour.
+ */
+export function isCodexCustomProvider(spec, { env = process.env, home = homedir(), platform = process.platform } = {}) {
+  try {
+    if (spec?.kind !== 'codex') return false
+    const specEnv = isRecord(spec.env) ? spec.env : {}
+    const codexHome = spec.profile === true && typeof spec.profileDir === 'string' && spec.profileDir !== ''
+      ? spec.profileDir
+      : (envString(specEnv, 'CODEX_HOME', platform) ?? envString(env, 'CODEX_HOME', platform) ?? join(home, '.codex'))
+    const config = readCodexConfigToml(join(codexHome, 'config.toml'))
+    // The provider the CLI would actually use: the selected profile wins over the
+    // top-level key, and no key at all means the built-in OpenAI provider.
+    const selected = config?.get('', 'profile')
+    const profileSection = selected === undefined ? undefined : `profiles.${selected}`
+    const provider = String((profileSection === undefined ? undefined : config?.get(profileSection, 'model_provider'))
+      ?? config?.get('', 'model_provider') ?? '').trim().toLowerCase()
+    if (provider !== '' && provider !== 'openai') return true
+
+    // OPENAI_BASE_URL: an explicit spec.env key wins even when it is empty (an empty
+    // value clears the host's variable for the CLI), and only an absent key falls back
+    // to the host environment.
+    const fromSpec = envEntry(specEnv, 'OPENAI_BASE_URL', platform)
+    if (fromSpec !== undefined) {
+      if (fromSpec.value.trim() !== '') return isCustomOpenAiUrl(fromSpec.value)
+    } else {
+      const fromHost = envEntry(env, 'OPENAI_BASE_URL', platform)
+      if (fromHost !== undefined && fromHost.value.trim() !== '') return isCustomOpenAiUrl(fromHost.value)
+    }
+
+    // No environment override: the config's own base URL decides, in Codex's order —
+    // the active profile's override, then the provider table, then the top-level key.
+    const profileBase = profileSection === undefined ? undefined : config?.get(profileSection, 'openai_base_url')
+    const providerSection = config === undefined ? undefined : modelProviderSection(config, 'openai')
+    const providerBase = providerSection === undefined ? undefined : config?.get(providerSection, 'base_url')
+    return isCustomOpenAiUrl(profileBase ?? providerBase ?? config?.get('', 'openai_base_url'))
+  } catch {
+    return false
+  }
+}
+
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const UNSUPPORTED_TTL_MS = 5 * 60_000
 const ERROR_BACKOFF_BASE_MS = 60_000
 const ERROR_BACKOFF_MAX_MS = 10 * 60_000
