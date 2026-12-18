@@ -1238,3 +1238,214 @@ test('forkSession refuses when bound profile A was removed, and re-enabling an u
   assert.ok(rt2.state.bots.bUninst.blocked, 're-enabling an uninstalled CLI must not clear LOCAL_AGENT_MISSING')
   assert.ok(rt && getAdapter !== undefined)
 })
+
+test('direct stream() re-checks route gate after openCwdFor(), and disabling B during openCwdFor() reroutes cleanly to C', async (t) => {
+  const { rt, getAdapter } = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const b = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Beta' })
+  const c = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Gamma' })
+  const adapter = getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+
+  const drain = async (iter) => {
+    let text = ''
+    for await (const chunk of iter) {
+      if (chunk.type === 'text-delta' || chunk.type === 'text') text += chunk.text ?? ''
+    }
+    return text
+  }
+
+  // Part 1: Direct route A paused in openCwdFor(); gate acquired on A -> must NOT open CLI while gate is held.
+  let pauseFirstCwd = true
+  let releaseCwd1
+  let cwd1Started
+  const cwd1StartedP = new Promise(resolve => { cwd1Started = resolve })
+  const origCwdFor = adapter.deps.cwdFor
+  adapter.deps.cwdFor = async (sid, sess) => {
+    if (pauseFirstCwd) {
+      pauseFirstCwd = false
+      cwd1Started()
+      await new Promise(resolve => { releaseCwd1 = resolve })
+    }
+    return await origCwdFor(sid, sess)
+  }
+  let openedWhileGated = false
+  let openedRoutes = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    route,
+    async open() {
+      if (adapter.hasRouteGate(route)) openedWhileGated = true
+      openedRoutes.push(route)
+      const queue = []
+      let waiter
+      return {
+        acpSessionId: `${route}-cli-1`,
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    async prompt(sess) {
+      sess.push({ type: 'text', text: `direct-or-reroute-${route}` })
+      sess.push({ type: 'done' })
+    },
+    async closeSession(sess) { sess.dead = true },
+    async close() {},
+    forget() {},
+    abortSession() {},
+  })
+
+  const s1 = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-direct-gate',
+    messages: [{ role: 'user', content: 'hi' }],
+  }))
+  await cwd1StartedP
+  const releaseGateA = adapter.gateRoute('local-codex-cli')
+  releaseCwd1()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(openedRoutes.length, 0, 'CLI must not open while gate on A is held')
+  releaseGateA()
+  const t1 = await s1
+  assert.equal(t1, 'direct-or-reroute-local-codex-cli')
+  assert.equal(openedWhileGated, false)
+
+  // Part 2: A cooled down -> B claimed -> B disabled (closing live) during openCwdFor() -> reroutes cleanly to C.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+  openedRoutes = []
+  let pauseSecondCwd = true
+  let releaseCwd2
+  let cwd2Started
+  const cwd2StartedP = new Promise(resolve => { cwd2Started = resolve })
+  adapter.deps.cwdFor = async (sid, sess) => {
+    if (pauseSecondCwd) {
+      pauseSecondCwd = false
+      cwd2Started()
+      await new Promise(resolve => { releaseCwd2 = resolve })
+    }
+    return await origCwdFor(sid, sess)
+  }
+  const s2 = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-disable-b-cwd',
+    messages: [{ role: 'user', content: 'hi2' }],
+  }))
+  await cwd2StartedP
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, enabled: false })
+  releaseCwd2()
+  const t2 = await s2
+  assert.equal(t2, `direct-or-reroute-${c.route}`)
+  assert.deepEqual(openedRoutes, [c.route])
+})
+
+test('implicit ask() rebinds cleanly if Bot switches engines during gate wait, and profile-update stages edits transactionally', async (t) => {
+  const sessionOwners = new Map([['s-rebind', 'b1']])
+  let capturedSnapshotDuringMidSave = null
+  let rejectNextRequiredSave = false
+  const home = mkdtempSync(join(tmpdir(), 'dsb-la-rebind-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  let adapter
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: { bots: {}, rooms: {}, agents: {} },
+    teamTools: [],
+    save: async (opts) => {
+      if (opts?.stage) {
+        const rev = opts.stage()
+        rev?.()
+        if (rejectNextRequiredSave) {
+          rejectNextRequiredSave = false
+          throw new Error('required save failed')
+        }
+        opts.commit?.()
+      } else {
+        capturedSnapshotDuringMidSave = structuredClone(rt.state.localAgents)
+      }
+    },
+    catalog: async () => {},
+    botOf: id => rt.state.bots[id],
+    roomOf: id => rt.state.rooms[id],
+    selfOf: sid => sessionOwners.get(sid),
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : cmd === 'claude' ? '/fake/bin/claude' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '2.0.0' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // Part 1: Implicit ask() waiting on Codex gate when Bot rebinds to Claude -> uses Claude & its model.
+  rt.state.bots.b1 = { id: 'b1', name: 'SwitchBot', model: 'local-codex-cli/gpt-5' }
+  const opened = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    route,
+    async open(_id, opts) {
+      opened.push({ route, model: opts.model })
+      const queue = []
+      let waiter
+      return {
+        acpSessionId: `${route}-cli-1`,
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    async prompt(sess) {
+      sess.push({ type: 'text', text: `asked-${route}` })
+      sess.push({ type: 'done' })
+    },
+    async closeSession(sess) { sess.dead = true },
+    async close() {},
+    forget() {},
+    abortSession() {},
+  })
+
+  const releaseCodexGate = adapter.gateRoute('local-codex-cli')
+  const askP = rt.localAgentAsk('s-rebind', { prompt: 'hello' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  rt.state.bots.b1.model = 'local-claude-code/sonnet'
+  releaseCodexGate()
+  const ans = await askP
+  assert.equal(ans, 'asked-local-claude-code')
+  assert.deepEqual(opened, [{ route: 'local-claude-code', model: 'sonnet' }])
+
+  // Part 2: profile-update does not mutate shared entry before transactional commit; failed save leaves shared state clean.
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const origCloseRoute = adapter.closeRoute.bind(adapter)
+  adapter.closeRoute = async (...args) => {
+    await rt.save() // Simulate unrelated ordinary team save while profile-update is awaiting closeRoute.
+    return await origCloseRoute(...args)
+  }
+  rejectNextRequiredSave = true
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-update', { route: work.route, enabled: false }),
+    /required save failed/,
+  )
+  assert.equal(capturedSnapshotDuringMidSave.profiles[0].enabled, undefined, 'unrelated save never observed uncommitted disable')
+  assert.equal(rt.state.localAgents.profiles[0].enabled, undefined)
+})

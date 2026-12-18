@@ -2198,53 +2198,78 @@ export class LocalAgentAdapter extends LlmAdapter {
       ? await this.openCwdFor(live, sessionId)
       : live.cwd ?? await this.deps.cwdFor(sessionId)
     live.cwd = cwd
-    const mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
-    // Re-verify bound route A and effective route B right before opening/sending to CLI:
-    // openCwdFor() and ensureMcp() suspend after liveFor(), so a concurrent disable,
-    // removal, or autoFailover change must either hard-fail (if A is disabled) or
-    // reroute cleanly to healthy sibling C (if B became ineligible).
-    const effectiveSpecNow = this.specOf(effectiveRoute)
-    if (effectiveRoute !== requestedRoute) {
-      const requestedSpecNow = this.specOf(requestedRoute)
-      if (requestedSpecNow === undefined || requestedSpecNow.enabled === false) {
+    const recheckBeforeOpen = async () => {
+      const effectiveSpecNow = this.specOf(effectiveRoute)
+      if (effectiveRoute !== requestedRoute) {
+        const requestedSpecNow = this.specOf(requestedRoute)
+        if (requestedSpecNow === undefined || requestedSpecNow.enabled === false) {
+          releaseClaim()
+          await this.closeLive(live)
+          throw new LlmError(
+            requestedSpecNow === undefined
+              ? `Unknown local agent ${requestedRoute}`
+              : `${requestedSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+            'LOCAL_AGENT_MISSING',
+          )
+        }
+        if (effectiveSpecNow === undefined
+          || effectiveSpecNow.enabled === false
+          || effectiveSpecNow.autoFailover === false
+          || requestedSpecNow.autoFailover === false
+          || live.dead
+          || live.closeFailure !== undefined
+          || this.hasRouteGate(effectiveRoute)
+          || this.hasRouteGate(requestedRoute)) {
+          const disqualified = effectiveSpecNow === undefined
+            || effectiveSpecNow.enabled === false
+            || effectiveSpecNow.autoFailover === false
+          releaseClaim()
+          if (disqualified || requestedSpecNow.autoFailover === false) {
+            await this.closeLive(live, { idle: true }).catch(() => {})
+          }
+          const nextTried = new Set(triedRoutes)
+          if (disqualified) nextTried.add(effectiveRoute)
+          return { reroute: true, nextTried }
+        }
+        return { reroute: false }
+      }
+      if (effectiveSpecNow === undefined || effectiveSpecNow.enabled === false) {
         releaseClaim()
         await this.closeLive(live)
         throw new LlmError(
-          requestedSpecNow === undefined
-            ? `Unknown local agent ${requestedRoute}`
-            : `${requestedSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+          effectiveSpecNow === undefined
+            ? `Unknown local agent ${effectiveRoute}`
+            : `${effectiveSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
           'LOCAL_AGENT_MISSING',
         )
       }
-      if (effectiveSpecNow === undefined
-        || effectiveSpecNow.enabled === false
-        || effectiveSpecNow.autoFailover === false
-        || requestedSpecNow.autoFailover === false
-        || live.dead
-        || live.closeFailure !== undefined
-        || this.hasRouteGate(effectiveRoute)
-        || this.hasRouteGate(requestedRoute)) {
-        const disqualified = effectiveSpecNow === undefined
-          || effectiveSpecNow.enabled === false
-          || effectiveSpecNow.autoFailover === false
+      if (live.dead || live.closeFailure !== undefined || this.hasRouteGate(effectiveRoute)) {
         releaseClaim()
-        if (disqualified || requestedSpecNow.autoFailover === false) {
-          await this.closeLive(live, { idle: true }).catch(() => {})
-        }
-        const nextTried = new Set(triedRoutes)
-        if (disqualified) nextTried.add(effectiveRoute)
-        yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+        return { reroute: true, nextTried: new Set(triedRoutes) }
+      }
+      return { reroute: false }
+    }
+    const afterCwd = await recheckBeforeOpen()
+    if (afterCwd.reroute) {
+      yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: afterCwd.nextTried })
+      return
+    }
+    let mcp
+    try {
+      mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
+    } catch (mcpError) {
+      if (options.signal?.aborted) throw mcpError
+      const afterMcpErr = await recheckBeforeOpen()
+      if (afterMcpErr.reroute) {
+        yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: afterMcpErr.nextTried })
         return
       }
-    } else if (effectiveSpecNow === undefined || effectiveSpecNow.enabled === false) {
-      releaseClaim()
-      await this.closeLive(live)
-      throw new LlmError(
-        effectiveSpecNow === undefined
-          ? `Unknown local agent ${effectiveRoute}`
-          : `${effectiveSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
-        'LOCAL_AGENT_MISSING',
-      )
+      throw mcpError
+    }
+    const afterMcp = await recheckBeforeOpen()
+    if (afterMcp.reroute) {
+      yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: afterMcp.nextTried })
+      return
     }
     const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
     const extraDirsSig = JSON.stringify(extraDirs)
@@ -4191,6 +4216,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       signal?.throwIfAborted()
     }
     const boundRouteAfter = named ?? this.deps.boundRouteFor?.(sid)
+    if (named === undefined && boundRouteAfter !== boundRoute) {
+      // Bot binding changed while waiting on a route gate: discard stale route/model/tried
+      // state and re-resolve cleanly from the new binding.
+      return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+    }
     const spec = route === undefined ? undefined : this.specOf(route)
     if (boundRouteAfter !== undefined && route !== boundRouteAfter) {
       const boundSpecAfter = this.specOf(boundRouteAfter)

@@ -1331,15 +1331,30 @@ export function install(rt, {
               )
             }
             ensureProfileDir(newDir, { managed })
-            entry.name = clean.name
-            if (clean.configDir !== undefined) entry.configDir = clean.configDir
-            else delete entry.configDir
-            if (clean.env !== undefined && Object.keys(clean.env).length > 0) entry.env = clean.env
-            else delete entry.env
-            if (clean.enabled === false) entry.enabled = false
-            else delete entry.enabled
-            if (clean.autoFailover === false) entry.autoFailover = false
-            else delete entry.autoFailover
+            const applyNextEntry = (target) => {
+              target.name = clean.name
+              if (clean.configDir !== undefined) target.configDir = clean.configDir
+              else delete target.configDir
+              if (clean.env !== undefined && Object.keys(clean.env).length > 0) target.env = clean.env
+              else delete target.env
+              if (clean.enabled === false) target.enabled = false
+              else delete target.enabled
+              if (clean.autoFailover === false) target.autoFailover = false
+              else delete target.autoFailover
+            }
+            const restoreEntry = (target) => {
+              target.name = snapshot.name
+              if (snapshot.hadConfigDir) target.configDir = snapshot.configDir
+              else delete target.configDir
+              if (snapshot.hadEnv) target.env = snapshot.env
+              else delete target.env
+              if (snapshot.hadEnabled) target.enabled = snapshot.enabled
+              else delete target.enabled
+              if (snapshot.hadAutoFailover) target.autoFailover = snapshot.autoFailover
+              else delete target.autoFailover
+            }
+            const candidateEntry = { ...entry }
+            applyNextEntry(candidateEntry)
             if (configChanged) {
               bumpRouteConfigGen(route)
               quotaProbes.invalidate(route, { dropLastGood: true })
@@ -1347,22 +1362,44 @@ export function install(rt, {
               adapter.dropWindows(route)
               rt.contextRuntime?.clearWindowCache?.()
               await adapter.closeRoute(route, 'the local agent configuration changed', { code: 'LOCAL_AGENT_EXIT' })
-              if (dirChanged) clearRouteSessions(route)
               clearProfileProbe(route)
               manager.clearIdentityCache(route)
-              if (enabledNow) await probeProfileSignIn(entry, { force: true })
+              if (enabledNow) await probeProfileSignIn(candidateEntry, { force: true })
             } else if (enabledChanged) {
               if (!enabledNow) {
                 bumpRouteConfigGen(route)
                 await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
                 quotaProbes.invalidate(route)
               } else {
-                await probeProfileSignIn(entry, { force: true })
+                await probeProfileSignIn(candidateEntry, { force: true })
               }
             }
+            const prevSessions = dirChanged
+              ? Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route))
+              : null
+            let committed = false
+            await rt.save({
+              required: true,
+              stage: () => {
+                applyNextEntry(entry)
+                if (dirChanged) clearRouteSessions(route)
+                return () => {
+                  restoreEntry(entry)
+                  if (dirChanged && prevSessions !== null) Object.assign(store().sessions, prevSessions)
+                }
+              },
+              commit: () => {
+                applyNextEntry(entry)
+                if (dirChanged) clearRouteSessions(route)
+                committed = true
+              },
+            })
+            if (!committed) {
+              applyNextEntry(entry)
+              if (dirChanged) clearRouteSessions(route)
+            }
             if (enabledChanged) applyRoutes()
-            await rt.catalog?.({ fresh: true })
-            await rt.save({ required: true })
+            await rt.catalog?.({ fresh: true }).catch(() => {})
             if (enabledChanged && enabledNow) unblockAfterRelease = true
           } catch (error) {
             entry.name = snapshot.name
