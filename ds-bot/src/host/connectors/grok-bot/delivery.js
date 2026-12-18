@@ -219,6 +219,7 @@ export function createDeliveryManager({
         routeTarget.logicalAddress = roomMemberAddress(routeTarget.roomId, record.botId)
       }
       const deliveryKey = `grok-bot:cb:${record.id}`
+      let abortedByLifecycle = false
       const deliveredId = await rt.deliver({
         toId: record.botId,
         ...routeTarget,
@@ -227,10 +228,22 @@ export function createDeliveryManager({
         text: deliveryText,
         wake: true,
         idempotencyKey: deliveryKey,
-        shouldEnqueue: (agent) => !hasDeliveredKeyInAgent(agent, deliveryKey),
+        shouldEnqueue: (agent) => {
+          if (
+            isDisposed()
+            || myEpoch !== getLifecycleEpoch()
+            || !isHostWritable()
+            || record.status === 'canceled'
+            || store.requests.get(record.id) !== record
+          ) {
+            abortedByLifecycle = true
+            return 'cancel'
+          }
+          return !hasDeliveredKeyInAgent(agent, deliveryKey)
+        },
         flushWhenSkipped: true,
         onFlushSettled: ({ ok }) => {
-          if (!ok || isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) return
+          if (!ok || abortedByLifecycle || isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) return
           if (record.deliveryState === 'pending') {
             clearTimer(record.id)
             record.deliveryState = 'delivered'
@@ -240,7 +253,7 @@ export function createDeliveryManager({
           }
         },
       })
-      if (isDisposed() || myEpoch !== getLifecycleEpoch()) return false
+      if (abortedByLifecycle || isDisposed() || myEpoch !== getLifecycleEpoch()) return false
       if (deliveredId === undefined) {
         record.deliveryState = 'abandoned'
         record.deliveryError = 'Target session or group room is no longer active'
@@ -289,27 +302,40 @@ export function createDeliveryManager({
 
   function flushPendingDeliveries() {
     if (isDisposed() || !isHostWritable()) return Promise.resolve()
-    const now = Date.now()
+    const myEpoch = getLifecycleEpoch()
     const jobs = []
-    for (const record of store.requests.values()) {
-      if (record.status !== 'completed' && record.status !== 'failed') continue
-      // Recover replies that crashed between persisting `sync_pending` and waking
-      // a synchronous waiter: once no live waiter exists, hand off to idempotent
-      // async delivery so replies are never stranded across restarts.
-      if (record.deliveryState === 'sync_pending' && (replyWaiters.get(record.id)?.size ?? 0) === 0) {
-        record.deliveryState = 'pending'
-        record.deliveryAttempts = record.deliveryAttempts ?? 0
-        delete record.nextDeliveryAt
-      }
-      if (record.deliveryState !== 'pending') continue
-      // Never burn retry budget early while an in-flight delivery or backoff
-      // timer is already scheduled for this record.
+    for (const record of [...store.requests.values()]) {
       if (deliveryInFlight.has(record.id) || deliveryTimers.has(record.id)) continue
-      if (typeof record.nextDeliveryAt === 'number' && record.nextDeliveryAt > now) {
-        scheduleRetryTimer(record, record.nextDeliveryAt - now)
-        continue
-      }
-      jobs.push(attemptAsyncDelivery(record))
+      // Inspect and promote recovery candidates strictly inside the per-request
+      // serializer so an uncommitted inbound callback whose disk write is still
+      // in progress (and might fail with HTTP 503) can never wake a Bot early.
+      jobs.push(
+        store.serializeForRequest(record.id, async () => {
+          if (isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) return null
+          const current = store.requests.get(record.id)
+          if (current !== record) return null
+          if (current.status !== 'completed' && current.status !== 'failed') return null
+          // Recover replies that crashed between persisting `sync_pending` and waking
+          // a synchronous waiter: once no live waiter exists, hand off to idempotent
+          // async delivery so replies are never stranded across restarts.
+          if (current.deliveryState === 'sync_pending' && (replyWaiters.get(current.id)?.size ?? 0) === 0) {
+            current.deliveryState = 'pending'
+            current.deliveryAttempts = current.deliveryAttempts ?? 0
+            delete current.nextDeliveryAt
+          }
+          if (current.deliveryState !== 'pending') return null
+          if (deliveryInFlight.has(current.id) || deliveryTimers.has(current.id)) return null
+          const now = Date.now()
+          if (typeof current.nextDeliveryAt === 'number' && current.nextDeliveryAt > now) {
+            scheduleRetryTimer(current, current.nextDeliveryAt - now)
+            return null
+          }
+          return current
+        }).then((readyRecord) => {
+          if (readyRecord) return attemptAsyncDelivery(readyRecord)
+          return undefined
+        }),
+      )
     }
     return jobs.length > 0 ? Promise.allSettled(jobs) : Promise.resolve()
   }

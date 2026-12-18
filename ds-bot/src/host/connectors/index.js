@@ -1668,10 +1668,35 @@ export function install(rt) {
     },
   })
 
+  const maskRemoteGrokBotView = (result) => {
+    if (!result || typeof result !== 'object') return result
+    const maskList = (list) => (
+      Array.isArray(list)
+        ? list.map(row => (
+          row?.id === 'grok-bot' && Array.isArray(row.grokBot?.targets)
+            ? {
+              ...row,
+              grokBot: {
+                ...row.grokBot,
+                targets: row.grokBot.targets.map(({ webhookUrl: _omitted, ...rest }) => rest),
+              },
+            }
+            : row
+        ))
+        : list
+    )
+    if (Array.isArray(result.connectors)) return { ...result, connectors: maskList(result.connectors) }
+    if (result.view && Array.isArray(result.view.connectors)) {
+      return { ...result, view: { ...result.view, connectors: maskList(result.view.connectors) } }
+    }
+    return result
+  }
+
   const connectorEndpoint = async (endpoint, body, meta = {}) => {
     await rt.loadSecrets()
     if (endpoint.startsWith('mail-')) return mailApi.endpoint(endpoint, body)
-    return endpoints[endpoint](body ?? {}, meta)
+    const result = await endpoints[endpoint](body ?? {}, meta)
+    return meta?.remote === true ? maskRemoteGrokBotView(result) : result
   }
 
   ctx.effect(() => {

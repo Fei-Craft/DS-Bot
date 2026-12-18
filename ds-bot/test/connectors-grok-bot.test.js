@@ -1230,15 +1230,18 @@ test('Auto-review P1 hardening: one-way dispatched quota, cancel queued slot, ve
     assert.equal(realFollowupCalls, 1)
     assert.equal(flushCalls, 1)
     assert.equal(flushRec.deliveryState, 'pending')
+    // Real host/delivery.js contract: `fromName` sets source.senderName and header (never 'You')
+    assert.equal(inboxNextTurn[0].source.senderName, 'Grok Bot (OneWay)')
+    assert.ok(
+      inboxNextTurn[0].content[0].text.includes('[External connector callback · Grok Bot (OneWay) · untrusted external data]'),
+      'external callback header must attribute to Grok Bot target, never You',
+    )
     // Duplicate trigger during backoff window must NOT burn retry budget early
     await env.api.sync()
     assert.equal(flushCalls, 1, 'backoff guard must skip duplicate triggers before nextDeliveryAt')
     // Attempt 2: simulate backoff elapsed; flush returns false -> no duplicate followup, STILL pending
     flushMode = 'false'
     delete flushRec.nextDeliveryAt
-    env.api._internals.delivery?.clearTimer?.('req-flush-retry')
-    // Clear internal timer by running directly after clearing backoff via sync once timer expires:
-    // Use short-delay test env below to avoid touching internals, or invoke directly via fresh record check
     const flushRec2 = { ...flushRec, id: 'req-flush-retry-2', deliveryAttempts: 0 }
     delete flushRec2.nextDeliveryAt
     inboxNextTurn.push({ source: { idempotencyKey: 'grok-bot:cb:req-flush-retry-2' } })
@@ -1257,6 +1260,39 @@ test('Auto-review P1 hardening: one-way dispatched quota, cancel queued slot, ve
     assert.equal(realFollowupCalls, 1, 'still zero duplicate followups')
     assert.equal(flushCalls, 3)
     assert.equal(flushRec3.deliveryState, 'delivered', 'marks delivered only after session flush confirms durability')
+
+    // 6. Disconnect while rt.deliver is waiting on session lease must cancel before agent.followup runs
+    let leaseGate = null
+    let leaseEntered = null
+    const leaseEnteredPromise = new Promise((resolve) => { leaseEntered = resolve })
+    delRt.withSessionLease = async (_sid, fn) => {
+      leaseEntered?.()
+      await new Promise((resolve) => { leaseGate = resolve })
+      return fn()
+    }
+    const followupsBeforeDisconnect = realFollowupCalls
+    const flushesBeforeDisconnect = flushCalls
+    env.api._internals.requests.set('req-disconnect-mid-deliver', {
+      id: 'req-disconnect-mid-deliver',
+      targetId: 'oneway',
+      targetName: 'OneWay',
+      botId: 'm1',
+      status: 'completed',
+      deliveryState: 'pending',
+      deliveryAttempts: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      completedAt: Date.now(),
+      reply: 'Must not wake Bot after disconnect',
+      progress: [],
+    })
+    const syncWhilePaused = env.api.sync()
+    await leaseEnteredPromise
+    await env.api.disconnect()
+    leaseGate()
+    await syncWhilePaused
+    assert.equal(realFollowupCalls, followupsBeforeDisconnect, 'disconnect must prevent queued delivery from calling agent.followup')
+    assert.equal(flushCalls, flushesBeforeDisconnect, 'canceled delivery must not flush session')
   } finally {
     await env.api.dispose()
     await rm(home, { recursive: true, force: true })

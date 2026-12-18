@@ -888,7 +888,13 @@ export function install(rt) {
             }
 
             const injectStartedAt = performance.now()
-            const skipEnqueue = shouldEnqueue?.(agent) === false
+            const enqueueDecision = shouldEnqueue?.(agent)
+            if (enqueueDecision === 'cancel') {
+              timings.injectMs = elapsedSince(injectStartedAt)
+              timings.flushMs = 0
+              return undefined
+            }
+            const skipEnqueue = enqueueDecision === false
             if (skipEnqueue) {
               timings.injectMs = elapsedSince(injectStartedAt)
               if (!flushWhenSkipped) {

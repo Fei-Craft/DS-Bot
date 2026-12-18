@@ -284,14 +284,9 @@ export function createGrokBotTools({
 
         // Synchronous check + reservation BEFORE any further `await` so concurrent
         // sends with the same idempotency_key can never race past deduplication.
+        // Check `inFlightIdempotency` FIRST so followers wait for the leader's
+        // durable `persistNow()` instead of observing an uncommitted placeholder.
         if (idemSlotKey !== '') {
-          const existing = store.findByIdempotencyKey(bot.id, idempotencyKey)
-          if (existing) {
-            if (existing.requestFingerprint && existing.requestFingerprint !== fingerprint) {
-              throw new Error(`Idempotency key "${idempotencyKey}" was already used with different request parameters.`)
-            }
-            return formatDedupedResult({ existing, idempotencyKey, target: initialTarget, wait, waitSec, exec })
-          }
           const inFlight = inFlightIdempotency.get(idemSlotKey)
           if (inFlight) {
             if (inFlight.fingerprint !== fingerprint) {
@@ -307,6 +302,13 @@ export function createGrokBotTools({
               return formatDedupedResult({ existing: retryRec, idempotencyKey, target: initialTarget, wait, waitSec, exec })
             }
             throw new Error(`Concurrent request with idempotency_key "${idempotencyKey}" failed before dispatch.`)
+          }
+          const existing = store.findByIdempotencyKey(bot.id, idempotencyKey)
+          if (existing) {
+            if (existing.requestFingerprint && existing.requestFingerprint !== fingerprint) {
+              throw new Error(`Idempotency key "${idempotencyKey}" was already used with different request parameters.`)
+            }
+            return formatDedupedResult({ existing, idempotencyKey, target: initialTarget, wait, waitSec, exec })
           }
         }
 
