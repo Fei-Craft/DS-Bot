@@ -6,6 +6,7 @@
 // what the start window and the tray need is imported up front; the rest loads once the start
 // window is up (docs/plans/2026-10-26-start-window.md §11).
 import './install-socket-tos-guard.mjs'
+import './install-h2-idle-guard.mjs'
 import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { startCrashDumps } from './crash-dumps.mjs'
 import { createChatGPTSignIn } from './chatgpt-signin.mjs'
@@ -24,6 +25,15 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { canonicalExecPath } from './canonical-path.mjs'
+import {
+  acquireSingleInstanceLock,
+  clearUpdateHandoffMarker,
+  detectUpdateHandoff,
+  formatLockFailureDiagnostic,
+  formatLockRecoveryLog,
+  resolveLockTiming,
+  writeUpdateHandoffMarker,
+} from './single-instance.mjs'
 import { attachContextMenu } from './context-menu.mjs'
 import { disk } from './copy-tree.mjs'
 import { configureIdentity } from './legacy.mjs'
@@ -40,7 +50,14 @@ import { createDeferredPrompt } from './update-prompt.mjs'
 import { CAPTION_HEIGHT, cssColor, frameOptions, framelessOn, keepVibrancy, materialOf, nativeThemeSource } from './window-frame.mjs'
 import { deferMaximizeOnShow, isAllowedWindowTitle, readWindowBounds, resolveRestoredBounds, watchWindowBounds, WINDOW_BOUNDS_FILE } from './window-bounds.mjs'
 import { pickPreferredLanguageTag } from './locale-match.mjs'
-import { subframeNavigationAllowed } from './frame-navigation.mjs'
+import {
+  createSubframeNavigationGuard,
+  hasHostCookie,
+  installHostCookieIsolation,
+  isTrustedTopLevelFrame,
+  sweepHostCookieJar,
+  windowOpenAction,
+} from './frame-navigation.mjs'
 import { zoomKey, zoomLevel } from './zoom-keys.mjs'
 import { appCommandHistoryDirection, matchBrowserViewSurfaceAction, matchForwardedShortcut } from './shortcut-match.mjs'
 import { clearDetectedAppsCache, detectInstalledAppsCached, openInExternalApp, OpenInAppStore, withinRoot } from './open-in-app.mjs'
@@ -139,7 +156,7 @@ const preferredSystemLanguage = () => pickPreferredLanguageTag(
 let BotBrowserGuests, partitionOf, BotViews, isBotId, probeSource, importFromBrowser, launchBrowserForDebug, listSources, SAFARI_FULL_DISK_ACCESS_URL, safariContainerLibrary, applyCookies, applyImportToTargets, seedOriginsInPartition, CookieImports, parseCookieFile
 let downloadSaver, chooseLocations, defaultPlaces, lang, pickerLabels, pickRoot, programFolder, saveLocations, teamIn, teamsAt, tx, HostProcess
 let copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome, copyData, copyReason, moveProblem, BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES, ImportFlow
-let watchReleases, watchUpdates, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, normalizeUpdateChannel, getDshRuntimeVersion, electronUpdater
+let watchReleases, watchUpdates, relaunchOptionsForApp, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, normalizeUpdateChannel, getDshRuntimeVersion, electronUpdater
 
 let mainWindow
 let mainReady = false
@@ -218,6 +235,8 @@ function isActiveCustomProxyAuth(authInfo) {
 
 /** Match active custom proxy credentials with a 2 s retry guard so bad credentials cannot loop. */
 function resolveProxyLogin(details, authInfo) {
+  const bridgeCreds = proxyBridge?.answerLogin(authInfo)
+  if (bridgeCreds) return bridgeCreds
   if (!isActiveCustomProxyAuth(authInfo)) return null
   const key = `${authInfo.host}:${String(authInfo.port)}:${details?.url ?? ''}`
   const now = Date.now()
@@ -244,6 +263,14 @@ async function applySessionProxy(ses) {
 // environment and $DSH_HOME/.env in `system` mode, and SOCKS proxies with credentials, which
 // Chromium's own `system` and `fixed_servers` modes do not.
 const updaterSessionProxy = config => proxyBridge?.sessionProxy() ?? config
+const guestSessionProxy = config => proxyBridge?.guestSessionProxy() ?? config
+
+async function applyGuestSessionProxy(ses) {
+  if (!ses?.setProxy) return
+  const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
+  proxyChromiumAuth = auth
+  await ses.setProxy(guestSessionProxy(config))
+}
 
 async function applyProxyToAllSessions() {
   const { config, auth } = toChromiumProxyConfig(currentProxyPrefs())
@@ -256,7 +283,9 @@ async function applyProxyToAllSessions() {
     Promise.resolve(session.defaultSession?.setProxy?.(config)),
     Promise.resolve(updaterSession?.setProxy?.(updaterSessionProxy(config)))
       .then(() => updaterSession?.closeAllConnections?.()),
-    browserGuests ? browserGuests.applyProxy(ses => ses?.setProxy?.(config)) : Promise.resolve(),
+    browserGuests
+      ? browserGuests.applyProxy(ses => Promise.resolve(ses?.setProxy?.(guestSessionProxy(config))).then(() => ses?.closeAllConnections?.()))
+      : Promise.resolve(),
   ])
 }
 // The Host's loopback origin, which the window loads.
@@ -302,7 +331,9 @@ let stopReloadWatch
 let reloadFromTray
 // The tray's reload waits while the page asks before dropping unsent attachments.
 let trayReloadAsk
-// Where Crashpad keeps the minidumps of crashed processes; set before the app is ready.
+// Where Crashpad keeps the minidumps of crashed processes. On normal launches this starts
+// before app.whenReady(); on update/relaunch handoffs it starts inside bootPrimaryInstance()
+// after lock acquisition so a waiting replacement does not race a live predecessor's Crashpad DB.
 let crashDumps = { dir: undefined, waitFor: async () => undefined }
 // The Host's launch URL: the first window trades it for the Host's cookie.
 let launchUrl
@@ -312,8 +343,9 @@ let bootstrap
 // The launch URL is good for one use only: once a browser has carried it, no browser
 // carries it again.
 let tokenSpent = false
-// The download handler of the app's session is bound once, not once per window.
+// The download handler and Host cookie isolation of the app's session are bound once, not once per window.
 let downloadsBound = false
+let cookieIsolationBound = false
 // Quitting during the first run's import (its card or its copy) or a data move waits for it to
 // stop at a safe point, so that it leaves no half team and no temporary copy.
 let copying
@@ -382,21 +414,29 @@ app.on('login', (event, _webContents, details, authInfo, callback) => {
   else callback()
 })
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
-app.once('will-quit', () => { clearPendingMenuActions(); chatgptGates.get(host)?.cancel(); shell.dispose(); botViews?.dispose(); updates?.stop(); webFetch?.close(); void chatgpt?.close(); void proxyBridge?.close() })
+app.once('will-quit', () => {
+  clearPendingMenuActions()
+  chatgptGates.get(host)?.cancel()
+  shell.dispose()
+  botViews?.dispose()
+  updates?.stop()
+  webFetch?.close()
+  void chatgpt?.close()
+  void proxyBridge?.close()
+})
+// Release Electron's ProcessSingleton lock only after will-quit finishes un-prevented
+// (and after flushBeforeQuit has flushed main.log) so a replacement launch does not race
+// with trailing Chromium teardown or log rotation, and a prevented quit never drops the lock.
+app.once('quit', () => {
+  app.releaseSingleInstanceLock?.()
+})
 
-// A packaged app started through an 8.3 short path or a junction restarts once on the
-// canonical path: the lock below and every path the Host sees then agree with the long
-// form, and the profile patch layer stops mixing the two.
-const canonical = app.isPackaged ? canonicalExecPath(process.execPath) : undefined
-if (canonical !== undefined) {
-  app.relaunch({ execPath: canonical, args: process.argv.slice(1) })
-  app.exit(0)
-} else if (!app.requestSingleInstanceLock()) {
-  app.exit(0)
-} else {
+function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
+  clearUpdateHandoffMarker(app.getPath('userData'))
   logs = new LogFile({ dir: join(app.getPath('userData'), 'logs') })
   rawOutput = captureStdio(logs)
   console.log(`DS Bot ${app.getVersion()} (${process.platform} ${process.arch}), Electron ${process.versions.electron}`)
+  if (lockRecovery !== undefined) console.log(lockRecovery)
   crashDumps = startCrashDumps({ crashReporter, app })
   const bannerAt = Date.now()
   startWindow = new StartWindow({
@@ -432,7 +472,12 @@ if (canonical !== undefined) {
   })
   // A second launch shows the window that is showing: the start window until the hand-off
   // (also after a failed start), then the team window, built anew when it is gone.
-  app.on('second-instance', () => { if (!startWindow.focus()) shell.open() })
+  // Ignore probes once quitting (so an updating replacement does not focus a closing window)
+  // and ignore subsequent retry probes from an updating handoff.
+  app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
+    if (shell.isQuitting() || additionalData?.handoffRetry === true) return
+    if (!startWindow.focus()) shell.open()
+  })
   // An error that nothing caught would get Electron's own message box (start-window §7: nothing
   // native). Until the team window shows, the failure page says it; after that it is logged, and
   // the team goes on.
@@ -484,13 +529,89 @@ if (canonical !== undefined) {
       })
   })
   quitLogs = flushBeforeQuit(app, logs)
-  app.whenReady().then(async () => {
+  const finishReady = async () => {
     startupStep('whenReady', bannerAt)
     const trayAt = Date.now()
     shell.install()
     startupStep('shell.install', trayAt)
     await start()
-  }).catch(fail)
+  }
+  ;(readyAlready ? finishReady() : app.whenReady().then(finishReady)).catch(fail)
+}
+
+// A packaged app started through an 8.3 short path or a junction restarts once on the
+// canonical path: the lock below and every path the Host sees then agree with the long
+// form, and the profile patch layer stops mixing the two.
+const canonical = app.isPackaged ? canonicalExecPath(process.execPath) : undefined
+if (canonical !== undefined) {
+  app.relaunch({ execPath: canonical, args: process.argv.slice(1) })
+  app.exit(0)
+} else {
+  const handoff = detectUpdateHandoff({ argv: process.argv, userData: app.getPath('userData') })
+  if (handoff === null) {
+    if (!app.requestSingleInstanceLock()) {
+      app.exit(0)
+    } else {
+      bootPrimaryInstance()
+    }
+  } else {
+    // Verified on Electron 44.7.0: calling requestSingleInstanceLock() before ready when
+    // the lock is held prevents app.whenReady() from resolving even if a later retry succeeds.
+    // Waiting for whenReady() on update/relaunch handoffs keeps normal second instances
+    // zero-delay while letting a replacement launch wait cleanly for the exiting predecessor
+    // to release its lock (#3581).
+    const lockAbort = new AbortController()
+    const abortLockWait = () => { lockAbort.abort() }
+    app.once('before-quit', abortLockWait)
+    app.whenReady().then(async () => {
+      const { maxWaitMs, retryIntervalMs } = resolveLockTiming(process.env)
+      const lockResult = await acquireSingleInstanceLock({
+        requestLock: attempt => app.requestSingleInstanceLock({
+          handoff: handoff.reason,
+          attempt,
+          ...(attempt > 1 ? { handoffRetry: true } : {}),
+        }),
+        retry: true,
+        backoff: true,
+        maxWaitMs,
+        retryIntervalMs,
+        signal: lockAbort.signal,
+      })
+      app.off?.('before-quit', abortLockWait)
+      if (!lockResult.acquired) {
+        clearUpdateHandoffMarker(app.getPath('userData'))
+        if (!lockResult.aborted) {
+          const message = formatLockFailureDiagnostic({
+            version: app.getVersion(),
+            attempts: lockResult.attempts,
+            elapsedMs: lockResult.elapsedMs,
+            handoff,
+          })
+          const diagLog = new LogFile({ dir: join(app.getPath('userData'), 'logs') })
+          diagLog.write('main', `${message}\n`)
+          diagLog.flush()
+          diagLog.close()
+          console.error(message)
+        }
+        app.exit(0)
+        return
+      }
+      const lockRecovery = lockResult.attempts > 1
+        ? formatLockRecoveryLog({ attempts: lockResult.attempts, elapsedMs: lockResult.elapsedMs, handoff })
+        : undefined
+      bootPrimaryInstance({ readyAlready: true, lockRecovery })
+    }).catch((error) => {
+      app.off?.('before-quit', abortLockWait)
+      const body = `DS Bot: update handoff startup failed: ${error instanceof Error ? error.stack || error.message : String(error)}\n`
+      const targetLog = logs ?? new LogFile({ dir: join(app.getPath('userData'), 'logs') })
+      targetLog.write('main', body)
+      targetLog.flush()
+      targetLog.close()
+      console.error(error)
+      app.releaseSingleInstanceLock?.()
+      app.exit(1)
+    })
+  }
 }
 
 const startupStep = (step, since) => {
@@ -617,6 +738,9 @@ async function start() {
 async function prepare() {
   // Open the start window first so nothing async (port checks, dynamic imports, or OS keychain
   // access) blocks the first paint (#2415, #2436). ChatGPT sign-in initializes lazily on first use.
+  if (!cookieIsolationBound) {
+    cookieIsolationBound = installHostCookieIsolation(session.defaultSession, () => origin)
+  }
   const openAt = Date.now()
   startWindow.open(startKind())
   startupStep('startWindow.open', openAt)
@@ -649,6 +773,11 @@ async function prepare() {
         port = await hostPort(join(app.getPath('userData'), 'host-port.json'))
         origin = `http://127.0.0.1:${String(port)}`
         startupStep('hostPort', portAt)
+        // The cookie watcher of installHostCookieIsolation only sees writes after it was
+        // wired, and it is wired before the origin is known: sweep the Host jar once here
+        // so a non-HttpOnly cookie planted before this build cannot persist (#4011).
+        await sweepHostCookieJar(session.defaultSession, origin)
+          .catch((error) => { console.error('DS Bot: Host cookie jar sweep failed:', error) })
       })()
     : Promise.resolve()
   const modulesWork = (modulesLoading ??= (async () => {
@@ -688,7 +817,7 @@ async function loadModules() {
   ;({ ImportFlow } = flows)
   ;({ copyData, copyReason, moveProblem } = moves)
   ;({ BUNDLES, CHECK_PROFILE, INSTALL_ANCHOR, PROFILE, RETIRED_BUNDLES } = profile)
-  ;({ watchReleases, watchUpdates, RELEASE_PAGE } = updatesModule)
+  ;({ watchReleases, watchUpdates, relaunchOptionsForApp, RELEASE_PAGE } = updatesModule)
   ;({ createMacUpdater, resolveMacAppBundle } = macUpdaterModule)
   ;({ readUpdatePrefs, writeAutoUpdate, writeUpdateChannel, normalizeUpdateChannel } = updatePrefsModule)
   ;({ getDshRuntimeVersion } = boot)
@@ -697,7 +826,7 @@ async function loadModules() {
     session,
     origin: () => origin,
     devTools: !app.isPackaged,
-    configureSession: applySessionProxy,
+    configureSession: applyGuestSessionProxy,
     onProxyLogin: resolveProxyLogin,
   })
   botViews = new BotViews({
@@ -1003,7 +1132,7 @@ function dshTelemetryEnv(dataDir) {
 function newHost() {
   // A Host of an attempt that a retry has replaced no longer stands for the start.
   const mine = attempt
-  const baseEnv = { ...process.env, ...dshTelemetryEnv(places.dataDir), DSH_HOME: places.dataDir, DS_BOT_PORT: String(port), DS_BOT_APP: '1', DS_BOT_APP_VERSION: app.getVersion(), DS_BOT_UI_DIR: join(here, '..', 'ui', 'dist'), DS_BOT_USER_DSH_HOME: userDshHome(), DS_BOT_RUNTIME_DIR: runtimeDir(), ...(app.isPackaged && process.platform === 'darwin' ? { DS_BOT_COMPUTER_HELPER_HOME: join(app.getPath('userData'), 'computer-use') } : {}), ...(places.workspace ? { DS_BOT_WORKSPACE: places.workspace } : {}) }
+  const baseEnv = { ...process.env, ...dshTelemetryEnv(places.dataDir), DSH_HOME: places.dataDir, DS_BOT_PORT: String(port), DS_BOT_APP: '1', DS_BOT_APP_VERSION: app.getVersion(), DS_BOT_UI_DIR: join(here, '..', 'ui', 'dist'), DS_BOT_USER_DSH_HOME: userDshHome(), DS_BOT_APP_USER_DATA: app.getPath('userData'), DS_BOT_RUNTIME_DIR: runtimeDir(), ...(app.isPackaged && process.platform === 'darwin' ? { DS_BOT_COMPUTER_HELPER_HOME: join(app.getPath('userData'), 'computer-use') } : {}), ...(places.workspace ? { DS_BOT_WORKSPACE: places.workspace } : {}) }
   const env = proxyBridge ? proxyBridge.applyHostEnv(baseEnv) : baseEnv
   const child = new HostProcess({
     entry: join(here, 'host.mjs'),
@@ -1972,11 +2101,16 @@ async function runMove(to, workspace) {
     await stopHost()
     const from = places.dataDir
     const stay = { kind: 'moveFailed', dataDir: from }
+    const relaunchSelf = () => {
+      relaunching = true
+      writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
+      app.relaunch()
+    }
     // The app may have heard of a team workspace change while the Host stopped.
     const reason = moveReason(to, workspace)
     if (reason !== undefined) {
       await askCard({ ...stay, why: 'place', place: reason, path: to }, { signal })
-      if (!signal.aborted) { relaunching = true; app.relaunch() }
+      if (!signal.aborted) relaunchSelf()
       return
     }
     // Another DSH on the same data would go on writing while the copy is made.
@@ -1985,7 +2119,7 @@ async function runMove(to, workspace) {
       const answer = await askCard({ ...stay, why: 'inUse' }, { signal, settle: until(() => !teamInUse(from), free.signal) })
       free.abort()
       if (answer !== 'settled') {
-        if (!signal.aborted) { relaunching = true; app.relaunch() }
+        if (!signal.aborted) relaunchSelf()
         return
       }
       startWindow.card(undefined)
@@ -2015,8 +2149,7 @@ async function runMove(to, workspace) {
         setProgress(-1)
       }
     }
-    relaunching = true
-    app.relaunch()
+    relaunchSelf()
   })()
   await copying
   copying = undefined
@@ -2034,6 +2167,23 @@ function startUpdates() {
   if (!app.isPackaged || (throwaway && feed === undefined)) return undefined
   const currentVersion = app.getVersion()
   const { autoUpdate, channel } = readUpdatePrefs(updatePrefsFile(), currentVersion)
+  const beforeInstallUpdate = () => {
+    shell.beginQuit()
+    writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'update' })
+    return stopHost()
+  }
+  const abortInstallUpdate = () => {
+    if (shell.isSessionEnding()) {
+      app.quit()
+      return
+    }
+    relaunching = true
+    writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
+    const relaunchOpts = relaunchOptionsForApp()
+    if (relaunchOpts !== undefined) app.relaunch(relaunchOpts)
+    else app.relaunch()
+    app.quit()
+  }
   if (process.platform === 'darwin') {
     const bundle = resolveMacAppBundle(process.execPath)
     if (bundle.eligible) {
@@ -2051,7 +2201,8 @@ function startUpdates() {
       })
       return watchUpdates({
         updater: macUpdater, current: currentVersion, channel, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
-        beforeInstall: () => { shell.beginQuit(); return stopHost() },
+        beforeInstall: beforeInstallUpdate,
+        onInstallAborted: abortInstallUpdate,
       })
     }
     console.log(`DS Bot: macOS in-place update unavailable (${bundle.reason}); falling back to release page`)
@@ -2086,7 +2237,8 @@ function startUpdates() {
     return watchUpdates({
       updater: electronUpdater.autoUpdater, current: currentVersion, channel, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
       createCancellationToken: typeof electronUpdater?.CancellationToken === 'function' ? () => new electronUpdater.CancellationToken() : undefined,
-      beforeInstall: () => { shell.beginQuit(); return stopHost() },
+      beforeInstall: beforeInstallUpdate,
+      onInstallAborted: abortInstallUpdate,
     })
   }
   return undefined
@@ -2512,7 +2664,10 @@ function createWindow() {
       reloadTeamView(win, () => recoveryFailed('the team view failed to reload'))
     })
   })
-  // The session is the same for every window of the app, so the handler is bound once.
+  // The session is the same for every window of the app, so the handlers are bound once.
+  if (!cookieIsolationBound) {
+    cookieIsolationBound = installHostCookieIsolation(contents.session, () => origin)
+  }
   if (!downloadsBound) {
     downloadsBound = true
     contents.session.on('will-download', downloadSaver({
@@ -2549,14 +2704,31 @@ function createWindow() {
   contents.on('dom-ready', () => { void contents.insertCSS(fonts) })
   const card = readFileSync(join(here, 'page-card.css'), 'utf8')
   contents.on('dom-ready', () => { void contents.insertCSS(card) })
-  contents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler((details) => {
     // DSH's sign-in opens a blank window during the click and sends it to the sign-in page later.
-    if (url === 'about:blank') return { action: 'allow', overrideBrowserWindowOptions: { show: false, webPreferences: { sandbox: true, webviewTag: false } } }
-    openOutside(url)
+    // Electron 44's HandlerDetails carries no initiating frame, so `about:blank` may be
+    // reserved only when the referrer proves the exact Host origin; untrusted subframes
+    // (such as loopback preview iframes) produce a foreign or empty referrer and are
+    // denied outright, and `did-create-window` independently re-verifies the opener.
+    const action = windowOpenAction(details, origin)
+    if (action === 'allow-blank') {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          show: false,
+          webPreferences: { sandbox: true, webviewTag: false, contextIsolation: true, nodeIntegration: false },
+        },
+      }
+    }
+    if (action === 'open-external') openOutside(details.url)
     return { action: 'deny' }
   })
   contents.on('did-create-window', (child) => {
     const destroyChild = () => { if (!child.isDestroyed()) child.destroy() }
+    if (!isTrustedTopLevelFrame(child.webContents?.opener, origin, contents.mainFrame)) {
+      destroyChild()
+      return
+    }
     const timer = setTimeout(destroyChild, 30_000)
     timer.unref?.()
     const cleanup = () => {
@@ -2565,22 +2737,48 @@ function createWindow() {
     }
     child.once('closed', cleanup)
     win.once('closed', destroyChild)
-    const away = (event, url) => {
+    child.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
+    let handedOff = false
+    const awayMain = (event, url) => {
       if (url === 'about:blank') return
-      event.preventDefault()
-      openOutside(url)
+      event?.preventDefault?.()
+      if (!handedOff) {
+        handedOff = true
+        if (typeof url === 'string') openOutside(url)
+      }
       destroyChild()
     }
-    child.webContents.on('will-navigate', away)
-    child.webContents.on('will-redirect', away)
+    child.webContents.on('will-navigate', awayMain)
+    // Refuse every subframe navigation and redirect inside the temporary blank popup so it
+    // can never host an unguarded iframe; main-frame navigation hands off externally once.
+    child.webContents.on('will-frame-navigate', (navDetails) => {
+      if (navDetails?.isMainFrame !== true) {
+        navDetails?.preventDefault?.()
+        return
+      }
+      awayMain(navDetails, navDetails.url)
+    })
+    child.webContents.on('will-redirect', (redirDetails, legacyUrl, _isInPlace, legacyIsMainFrame) => {
+      const url = typeof redirDetails?.url === 'string' ? redirDetails.url : legacyUrl
+      const isMainFrame = typeof redirDetails?.isMainFrame === 'boolean'
+        ? redirDetails.isMainFrame
+        : legacyIsMainFrame === true
+      if (!isMainFrame) {
+        redirDetails?.preventDefault?.()
+        return
+      }
+      awayMain(redirDetails, url)
+    })
   })
+  const subframeGuard = createSubframeNavigationGuard(origin)
   contents.on('will-frame-navigate', (details) => {
-    if (details.isMainFrame || subframeNavigationAllowed(details.url, origin, details.frame, details)) return
+    if (details.isMainFrame || subframeGuard.allowNavigate(details.url, details.frame, details)) return
     details.preventDefault()
   })
   // Server-side redirects navigate the frame too, without ever firing will-frame-navigate:
-  // a subframe redirect answers the same subframe guard, a main-frame redirect the same
-  // same-origin rule as will-navigate, so neither can smuggle a navigation past them.
+  // a subframe redirect answers the same subframe guard (pinned to the approved loopback
+  // origin so a preview server cannot 302-pivot to another host/port), a main-frame redirect
+  // the same same-origin rule as will-navigate, so neither can smuggle a navigation past them.
   contents.on('will-redirect', (details, legacyUrl) => {
     // Electron 44 passes one details object; the positional url argument is the deprecated form.
     const url = typeof details?.url === 'string' ? details.url : legacyUrl
@@ -2591,7 +2789,7 @@ function createWindow() {
       openOutside(url)
       return
     }
-    if (subframeNavigationAllowed(url, origin, details.frame ?? null, details)) return
+    if (subframeGuard.allowRedirect(url, details.frame ?? null, details)) return
     details.preventDefault()
   })
   contents.on('will-navigate', (event, url) => {
@@ -2717,12 +2915,12 @@ async function connectHost(win) {
   await win.loadURL(`${origin}/`)
 }
 
-// The Host's cookie: the launch URL trades its token for it. The app does not need to know
-// its name, only whether the browser holds one for the Host's address.
+// The Host's cookie: the launch URL trades its token for it. Only genuine HttpOnly Host
+// cookies count — non-HttpOnly or Partitioned (CHIPS) cookies planted by a loopback
+// preview iframe via `document.cookie` must never be mistaken for a Host session.
 async function hostCookie() {
   try {
-    const cookies = await session.defaultSession.cookies.get({ url: `${origin}/` })
-    return cookies.length > 0
+    return await hasHostCookie(session.defaultSession, origin)
   } catch (error) {
     console.error(error)
     return false

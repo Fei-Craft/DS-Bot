@@ -119,7 +119,9 @@ export function createTeamStore({
     viewport: initialViewport,
     sidebarWidth: sidebarSaved.width,
     collapsedWidth: 0,
-    collapsed: false,
+    collapsed: null,
+    hasDesktopSidebar: false,
+    drawerLayout: false,
   })
   const surface = createSource({ mode: readMode(), ...surfaceExtra })
 

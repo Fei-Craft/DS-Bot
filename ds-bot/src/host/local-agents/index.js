@@ -33,6 +33,7 @@ import {
   signedInFor,
   splitProfileRoute,
   supportsProfiles,
+  supportsSecretEnv,
   validateCustom,
   validateProfile,
   validateProfileDirUnique,
@@ -44,11 +45,9 @@ import { QuotaProbes, parseClaudeRateLimitEvent, parseCodexRateLimits, unsupport
 const SIGNED_IN_TTL_MS = 60_000
 const SIGNED_IN_RETRY_MS = 20_000
 const VERSION_FAIL_TTL_MS = 30_000
-// DSH's harness-level schedule and plugin-management tools the loopback MCP may carry;
-// DS Bot's own guards (this_session target, no background-task scheduling/plugin edits,
-// and human-only plugin approval + kill-list/slot sync) still apply when bridged calls execute.
+// Bridged DSH tools still execute in the calling Session under its normal guards.
 const BRIDGED_SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']
-const BRIDGED_HARNESS_TOOLS = [...BRIDGED_SCHEDULE_TOOLS, 'plugin_manager']
+const BRIDGED_HARNESS_TOOLS = [...BRIDGED_SCHEDULE_TOOLS, 'plugin_manager', 'present']
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
 const ACCOUNT_CHANNEL_ROUTES = Object.freeze({
@@ -148,6 +147,7 @@ export function install(rt, {
   findExecutable: locateExecutable = findExecutable,
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
   now = Date.now,
+  platform = process.platform,
 } = {}) {
   const { ctx, state } = rt
   const ownOf = (object, key) => (typeof rt.own === 'function'
@@ -213,7 +213,7 @@ export function install(rt, {
         found.delete(route)
         clearEngineProfileProbes(route)
       } else {
-        found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path) })
+        found.set(route, { route, name: spec.name, path, version: undefined, signIn: signInFor(spec, path, { platform }) })
       }
     }
     applyRoutes()
@@ -276,7 +276,7 @@ export function install(rt, {
       entry = {}
       profileProbes.set(route, entry)
     }
-    const check = signedInFor(spec, baseFound.path)
+    const check = signedInFor(spec, baseFound.path, { platform })
     if (check === undefined) {
       entry.signedIn = null
       return
@@ -292,7 +292,7 @@ export function install(rt, {
       const controller = new AbortController()
       entry.signInAbort = controller
       const probe = Promise.resolve()
-        .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, signal: controller.signal }))
+        .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, platform, signal: controller.signal }))
         .catch(() => null)
         .then((result) => {
           if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || profileProbes.get(route) !== entry) return
@@ -316,7 +316,7 @@ export function install(rt, {
   async function probeSignIns({ force = false } = {}) {
     await Promise.all([
       ...[...found.values()].map(async (entry) => {
-        const check = signedInFor(ENGINES[entry.route], entry.path)
+        const check = signedInFor(ENGINES[entry.route], entry.path, { platform })
         if (check === undefined) {
           entry.signedIn = null
           return
@@ -332,7 +332,7 @@ export function install(rt, {
           const controller = new AbortController()
           entry.signInAbort = controller
           const probe = Promise.resolve()
-            .then(() => checkSignIn(entry.path, check, { signal: controller.signal }))
+            .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
             .catch(() => null)
             .then((result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
@@ -497,6 +497,7 @@ export function install(rt, {
     },
     prepareSecretEnvForSession: (sessionId, signal) => rt.prepareSecretEnvForSession?.(sessionId, signal),
     secretEnvForSession: sessionId => rt.secretEnvForSession?.(sessionId),
+    isGroupSession: sessionId => rt.isGroupSession?.(sessionId) === true,
     usedModels: route => usedRefs().map(ref => splitRef(ref)).filter(used => used?.provider === route).map(used => used.model),
     record: sessionId => store().sessions[sessionId],
     saveRecord: (sessionId, record) => {
@@ -716,6 +717,7 @@ export function install(rt, {
         allowForkHandoff: true,
         exclusiveWorkspace: false,
         cwdPerProcess: false,
+        supportsSecretEnv: true,
       }
     }
     const route = splitRef(ref)?.provider ?? null
@@ -737,6 +739,7 @@ export function install(rt, {
       // Kept false intentionally so multiple local CLI Bots can work concurrently in a shared folder.
       exclusiveWorkspace: false,
       cwdPerProcess: spec?.cwdPerProcess === true,
+      supportsSecretEnv: supportsSecretEnv(spec),
     }
   }
 
@@ -756,6 +759,14 @@ export function install(rt, {
     output,
     localAgentOnly: true,
     async execute(args, exec) {
+      if (exec.signal?.aborted) {
+        adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'deny')
+        return JSON.stringify({ decision: 'deny' })
+      }
+      if (rt.isFullAccessSession?.(exec.agent)) {
+        adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'allow')
+        return JSON.stringify({ decision: 'allow' })
+      }
       const approval = ctx.get?.('approval')
       if (approval === undefined || exec.agent?.session === undefined) return 'denied: approvals are not available here'
       const text = `${args.action}${args.detail ? `\n${args.detail}` : ''}`
@@ -770,7 +781,7 @@ export function install(rt, {
       const evidence = adapter.approvalEvidence(exec.agent.session.id, exec.callId)
         ?? (exec.rootCallId !== undefined ? adapter.approvalEvidence(exec.agent.session.id, exec.rootCallId) : undefined)
       const outcome = await (rt.requestActionApproval
-        ? rt.requestActionApproval(request, evidence)
+        ? rt.requestActionApproval(request, evidence, { allowFullAccess: true })
         : approval.request(request))
       // The adapter decides the CLI's option from this structured result;
       // only an explicit {"decision":"allow"} counts. Report it in-process too:
@@ -785,9 +796,23 @@ export function install(rt, {
   // Any Session can pick a local route, but a Bot's scope is the only one
   // tools.js gives approve_agent_action. Every other Session gets it globally
   // on the steps that run on a local route, so its CLI's prompts are asked.
+  // DSH 0.3.0 removed `tools.register(def, { when })`; use a scoped `tools.include`
+  // source when available so `approve_agent_action` never leaks into non-local sessions.
   const tools = ctx.get?.('tools')
-  if (typeof tools?.register === 'function') {
-    ctx.effect(() => tools.register(rt.localAgentTools[0], {
+  const approveTool = rt.localAgentTools[0]
+  if (typeof tools?.include === 'function') {
+    const isLocalNonBot = (scope) => {
+      const agent = scope?.session !== undefined ? scope : undefined
+      if (agent === undefined || rt.isBotSession?.(agent.session?.id) === true) return false
+      const provider = agent.session?.requestHeader?.()?.config?.provider ?? agent.options?.provider
+      return isLocalAgentRoute(provider)
+    }
+    ctx.effect(() => tools.include({
+      get: (name, scope) => (name === approveTool.name && isLocalNonBot(scope) ? approveTool : undefined),
+      getAll: scope => (isLocalNonBot(scope) ? [approveTool] : []),
+    }), 'ds-bot: local agent approvals')
+  } else if (typeof tools?.register === 'function') {
+    ctx.effect(() => tools.register(approveTool, {
       when: ({ agent, modelSelection }) => isLocalAgentRoute(modelSelection?.provider) && rt.isBotSession?.(agent?.session?.id) !== true,
     }), 'ds-bot: local agent approvals')
   }
@@ -802,7 +827,7 @@ export function install(rt, {
       signedIn: entry.signedIn ?? null, supportsProfiles: supportsProfiles(entry.route),
       // Whether this CLI has a sign-in check at all. Without one, `signedIn` stays null
       // and the page says "Sign-in unknown" instead of reading null as "not signed in" (#2648).
-      signInCheckable: signedInFor(ENGINES[entry.route], entry.path) !== undefined,
+      signInCheckable: signedInFor(ENGINES[entry.route], entry.path, { platform }) !== undefined,
       supportsQuota: supportsQuota(ENGINES[entry.route]?.quota, entry.version),
       quota,
       cooldown: quotaFailover.statusOf(entry.route, { quotaView: quota }),
@@ -827,7 +852,7 @@ export function install(rt, {
       available,
       path: baseFound?.path ?? null,
       version: baseFound?.version ?? null,
-      signIn: signInFor(spec, baseFound?.path),
+      signIn: signInFor(spec, baseFound?.path, { platform }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
       supportsQuota: available && supportsQuota(spec?.quota, baseFound?.version),
       quota,
@@ -1030,10 +1055,12 @@ export function install(rt, {
       case 'local-agent-update': {
         const entry = store().custom.find(agent => agent.id === body.id)
         if (entry === undefined) throw new Error('Unknown agent')
-        const clean = validateCustom({ name: body.name ?? entry.name, command: body.command ?? entry.command, args: body.args ?? entry.args })
+        const nextSupportsSecretEnv = body.supportsSecretEnv === undefined ? entry.supportsSecretEnv : body.supportsSecretEnv
+        const clean = validateCustom({ name: body.name ?? entry.name, command: body.command ?? entry.command, args: body.args ?? entry.args, supportsSecretEnv: nextSupportsSecretEnv })
         const route = customRoute(entry.id)
         const launchChanged = clean.command !== entry.command || JSON.stringify(clean.args) !== JSON.stringify(entry.args)
         Object.assign(entry, clean)
+        if (clean.supportsSecretEnv !== false) delete entry.supportsSecretEnv
         adapter.dropModelCache(route)
         if (launchChanged) {
           dropPersistedWindows(route)
@@ -1337,6 +1364,7 @@ export function install(rt, {
     versionForBase: baseRoute => found.get(baseRoute)?.version,
     warn: (...args) => rt.warn?.(...args),
     probeSignIn: checkSignIn,
+    platform,
   })
 
   // Every reference a route has: the Bots bound to it (each counts once, however
@@ -1366,7 +1394,7 @@ export function install(rt, {
         if (typeof sid === 'string') privateArchiveIds.add(sid)
       }
     }
-    const archivedRaw = ctx.get?.('workspaceRegistry')?.archivedSessionIds ?? ctx.workspaceRegistry?.archivedSessionIds
+    const archivedRaw = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
     const restorableArchived = new Set()
     if (Array.isArray(archivedRaw) || archivedRaw instanceof Set) {
       for (const sid of archivedRaw) {
@@ -1457,7 +1485,7 @@ export function install(rt, {
       capabilities,
       version: baseFound?.version ?? null,
       available: Boolean(baseFound && registeredRoutes.has(route)),
-      signIn: signInFor(spec, executable),
+      signIn: signInFor(spec, executable, { platform }),
       cooldown: quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) }),
       ...(run !== undefined ? { login: manager.snapshotOf(run) } : {}),
     }
@@ -1538,7 +1566,7 @@ export function install(rt, {
         if (typeof sid === 'string') privateArchiveIds.add(sid)
       }
     }
-    const archivedRaw = ctx.get?.('workspaceRegistry')?.archivedSessionIds ?? ctx.workspaceRegistry?.archivedSessionIds
+    const archivedRaw = serviceOf(ctx, 'workspaceRegistry')?.archivedSessionIds
     const restorableArchived = new Set()
     if (Array.isArray(archivedRaw) || archivedRaw instanceof Set) {
       for (const sid of archivedRaw) {
@@ -1612,6 +1640,7 @@ export function install(rt, {
     retainLocalAgentSession,
     engineNameOf: ref => (isLocalAgentRef(ref) ? adapter.providerInfo(splitRef(ref).provider).name : `the model ${ref}`),
     closeLocalAgentSession: (sessionId, reason) => adapter.closeSession(sessionId, reason),
+    hasWarmLocalAgentSession: sessionId => adapter.hasWarmSession(sessionId),
     localAgentLaunchPreset: sessionId => adapter.live.get(String(sessionId))?.preset,
     // The parts module's view of a CLI session's context, and the requests it makes of
     // the CLI when the conversation grows long: condense, write the handoff note, and

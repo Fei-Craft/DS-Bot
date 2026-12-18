@@ -14,6 +14,7 @@
 //   POST api/bot `session-page` { sessionId, parent?, mode?, beforeSeq?, throughSeq?, maxMessages? }
 // Reading never wakes a Session: the follow is passive.
 import { randomUUID } from 'node:crypto'
+import { isCorruptSessionError } from '../shared/session-corruption.js'
 import { errorCode } from './errors.js'
 import { redactDeep, streamVaultText } from './secrets.js'
 import { CLASSIC_STATS_KEYS, classicStatsValue, requireClassicSession } from './classic-session.js'
@@ -150,6 +151,7 @@ export function windowError(error) {
   const message = error?.message ?? String(error)
   if (GONE.has(error?.code) || /^session ".*" not found$/.test(message)) return Object.assign(new Error(message), { code: 'bot/not-found' })
   if (TURNED_AWAY.has(error?.code)) return Object.assign(new Error(message), { code: 'bot/refused' })
+  if (isCorruptSessionError(error)) return Object.assign(new Error(message, { cause: error }), { code: 'bot/session-corrupt' })
   return error
 }
 
@@ -160,6 +162,7 @@ export function install(rt) {
   /** @type {Set<() => void>} */
   const open = new Set()
   const ownerSession = address => address.kind === 'session' ? address.sessionId : address.parentSessionId
+  const targetSession = address => address.kind === 'session' ? address.sessionId : address.childSessionId
   const hiddenRoomMember = id => {
     if (rt.groupOwners.has(id)) return true
     const owner = rt.pastOwners.get(id)
@@ -583,7 +586,13 @@ export function install(rt) {
     requireGenericRead(request.address)
     if (groupAddress(request.address)) await rt.loadSecrets()
     // `events` is DSH's name for the page read (`page` stays for its own web client).
-    const page = await controller().events(request, signal ?? AbortSignal.timeout(30_000)).catch((error) => { throw windowError(error) })
+    const page = await controller().events(request, signal ?? AbortSignal.timeout(30_000)).catch(async (error) => {
+      if (rt.isCorruptSessionError?.(error)) {
+        await rt.noteCorruptSession?.(targetSession(request.address), error).catch(() => {})
+      }
+      throw windowError(error)
+    })
+    rt.clearCorruptSession?.(targetSession(request.address))
     return withMentionRecords(request.address, page)
   }
 
@@ -671,6 +680,7 @@ export function install(rt) {
                   : frame?.type === 'event' ? { ...frame, event: projectEvent(address, frame.event, { live }) } : projectStream(address, frame, projectText)
                 if (stop.signal.aborted || !write('frame', value, { live })) break
                 if (frame?.type === 'snapshot') {
+                  rt.clearCorruptSession?.(targetSession(address))
                   statsFollow?.baseline(frame)
                   live = true
                 }
@@ -678,6 +688,9 @@ export function install(rt) {
               if (!stop.signal.aborted) write('end', {})
             } catch (error) {
               if (!stop.signal.aborted) {
+                if (rt.isCorruptSessionError?.(error)) {
+                  await rt.noteCorruptSession?.(targetSession(follow.request.address), error).catch(() => {})
+                }
                 const mapped = windowError(error)
                 const code = errorCode(mapped)
                 if (code === 'bot/internal') rt.noteFailure?.({ source: 'api', text: `session follow: ${mapped.message}`, code: error?.code ?? error?.name, stack: error?.stack })

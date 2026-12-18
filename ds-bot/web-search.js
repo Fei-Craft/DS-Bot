@@ -68,9 +68,10 @@ const CATALOG = {
   opencode: [undefined, 'https://opencode.ai/zen/v1', 'OPENCODE_API_KEY'],
   'opencode-go': [undefined, 'https://opencode.ai/zen/go/v1', 'OPENCODE_API_KEY'],
   openrouter: [undefined, 'https://openrouter.ai/api/v1', 'OPENROUTER_API_KEY'],
-  'qwen-token-plan': ['openai-completions', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'QWEN_TOKEN_PLAN_API_KEY'],
-  'qwen-token-plan-cn': ['openai-completions', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
-  'qwen-token-plan-individual': ['openai-completions', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'QWEN_TOKEN_PLAN_API_KEY'],
+  'qwen-token-plan': ['openai-completions', 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1', ['QWEN_TOKEN_PLAN_TEAM_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY']],
+  'qwen-token-plan-cn': ['openai-completions', 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', ['QWEN_TOKEN_PLAN_TEAM_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY']],
+  'qwen-token-plan-individual': ['openai-completions', 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1', ['QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY', 'QWEN_TOKEN_PLAN_API_KEY']],
+  'qwen-token-plan-individual-cn': ['openai-completions', 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', ['QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY']],
   together: ['openai-completions', 'https://api.together.ai/v1', 'TOGETHER_API_KEY'],
   'vercel-ai-gateway': ['anthropic-messages', 'https://ai-gateway.vercel.sh', 'AI_GATEWAY_API_KEY'],
   xai: ['openai-responses', 'https://api.x.ai/v1', 'XAI_API_KEY'],
@@ -706,12 +707,19 @@ export function createAutoSearchProvider(deps, config = {}) {
         ? { reason: 'it is not signed in to a DeepSeek account' }
         : { headers: () => ({ 'x-dsh-auth-token': token }), via: 'the DeepSeek account sign-in' }
     }
-    if (route.apiKeyEnv === undefined) return { reason: 'it names no API key' }
+    const keyRefs = Array.isArray(route.apiKeyEnv)
+      ? route.apiKeyEnv.map(str).filter(Boolean)
+      : (str(route.apiKeyEnv) ? [str(route.apiKeyEnv)] : [])
+    if (keyRefs.length === 0) return { reason: 'it names no API key' }
     let key
-    try { key = str(await deps.resolveKey(route.apiKeyEnv)) } catch (error) { return { reason: `the key ${route.apiKeyEnv} could not be read: ${reasonOf(error)}` } }
+    let resolvedRef
+    for (const ref of keyRefs) {
+      try { key = str(await deps.resolveKey(ref)) } catch (error) { return { reason: `the key ${ref} could not be read: ${reasonOf(error)}` } }
+      if (key !== undefined) { resolvedRef = ref; break }
+    }
     return key === undefined
-      ? { reason: `no API key is stored for ${route.apiKeyEnv}` }
-      : { headers: candidate => candidate.auth(key), via: `the API key ${route.apiKeyEnv}` }
+      ? { reason: `no API key is stored for ${keyRefs.join(' or ')}` }
+      : { headers: candidate => candidate.auth(key), via: `the API key ${resolvedRef}` }
   }
 
   async function attempt(candidate, route, credential, request, signal, budget, known) {
