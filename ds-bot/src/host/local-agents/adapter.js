@@ -666,10 +666,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     const prev = this.closingRoutes.get(route)
     const deferred = Promise.withResolvers()
     this.closingRoutes.set(route, deferred.promise)
-    const firstWaits = revokeRouteState()
     try {
+      const firstWaits = revokeRouteState()
+      const firstSettled = firstWaits.length > 0 ? Promise.allSettled(firstWaits) : undefined
       if (prev !== undefined) await prev.catch(() => {})
-      if (firstWaits.length > 0) await Promise.allSettled(firstWaits)
+      if (firstSettled !== undefined) await firstSettled
       if (prev !== undefined) {
         const secondWaits = revokeRouteState()
         if (secondWaits.length > 0) await Promise.allSettled(secondWaits)
@@ -897,12 +898,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     live.push = (event) => {
       if (live.dead) return
-      if (TURN_CONFIRMING_EVENTS.has(event?.type)) {
-        live.preDispatchAbort = undefined
-        live.pendingAttempt = undefined
-      }
       const canConfirm = hasWireAttempt(live)
       if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
+        live.preDispatchAbort = undefined
+        live.pendingAttempt = undefined
         const hadFlushed = live.flushedContext !== undefined
         live.turnConfirmed = true
         live.flushedContext = undefined
@@ -2560,7 +2559,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     const preDispatch = new AbortController()
     live.preDispatchAbort = preDispatch
     live.staleRecovery = undefined
-    live.pendingAttempt = { blocks: attemptBlocks, flushedContext: live.flushedContext, preserveReadOnlyRetry, fromDrain, delivery }
+    const attempt = { blocks: attemptBlocks, flushedContext: live.flushedContext, preserveReadOnlyRetry, fromDrain, delivery }
+    live.pendingAttempt = attempt
     const promptSignal = signal === undefined ? preDispatch.signal : AbortSignal.any([signal, preDispatch.signal])
     const beforeDispatch = (commit = false) => {
       if (this.disposed) {
@@ -2580,13 +2580,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       if (commit) {
         if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
-        live.pendingAttempt = undefined
+        if (live.pendingAttempt === attempt) live.pendingAttempt = undefined
       }
     }
     try {
       const markDispatched = () => {
         if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
-        live.pendingAttempt = undefined
+        if (live.pendingAttempt === attempt) live.pendingAttempt = undefined
         live.dispatched = true
         onDispatch?.()
       }
@@ -2594,7 +2594,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const started = Promise.resolve(live.engine.prompt(live.engineSession, blocks, promptOpts))
         .then((turnId) => {
           if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
-          live.pendingAttempt = undefined
+          if (live.pendingAttempt === attempt) live.pendingAttempt = undefined
           if (live.spec.kind === 'codex') {
             const hadFlushed = live.flushedContext !== undefined
             live.turnConfirmed = true
