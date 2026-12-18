@@ -789,6 +789,14 @@ export function install(rt) {
   // Sessions whose current turn began with non-IM input; async dispatch/task returns
   // coalesced into the same turn must not retroactively claim IM delivery for it.
   const nonImTurn = new Set()
+  // Sessions whose current turn took any non-IM user input, even one joining an IM turn.
+  // A live chat keeps answering the IM chat that opened the turn, but a switching or
+  // archived part's approval is no longer that chat's alone.
+  const nonImInput = new Set()
+  // Group member Session → the IM group origin of the pure IM round its current turn took
+  // (`{ mixed: true }` once any other input joined). The origin stays on the group relay,
+  // so a member whose part starts switching mid-round reads it from here.
+  const memberRoundOrigins = new Map()
   // Groups that started a live non-IM (Web/Desktop) round in this process; cleared once
   // the room becomes idle or an IM chat claims it.
   const roomWebRounds = new Set()
@@ -1134,6 +1142,8 @@ export function install(rt) {
     origins.delete(sessionId)
     mixed.delete(sessionId)
     nonImTurn.delete(sessionId)
+    nonImInput.delete(sessionId)
+    memberRoundOrigins.delete(sessionId)
     withheldOrigins.delete(sessionId)
   }
   const warnWithheldOrigin = (sessionId, turn) => {
@@ -1302,18 +1312,94 @@ export function install(rt) {
   }
   // The Session a Bot writes into now, for a card that carries no Session of its own.
   const chatOfBot = botId => rt.botOf(botId) === undefined ? undefined : rt.chatOf(botId)
+  const isArchivedOrSwitchingSession = (sid) => typeof sid === 'string' && sid !== ''
+    && (rt.pastOwners?.has(sid) === true || rt.own?.(state?.switching, sid) !== undefined)
+
+  const isArchivedOrSwitchingApproval = (entry) => {
+    if (!entry) return false
+    const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
+    if (entry.archived === true || raw?.archived === true) return true
+    const ownerSid = entry.ownerSessionId ?? raw?.ownerSessionId ?? entry.sessionId
+    return isArchivedOrSwitchingSession(ownerSid) || isArchivedOrSwitchingSession(entry.sessionId)
+  }
+
+  const verifiedApprovalOrigin = (entry, origin) => {
+    if (origin === undefined) return undefined
+    if (entry.taskId === undefined) {
+      const expectedBinding = entry.roomId !== undefined
+        ? `room:${entry.roomId}`
+        : (entry.botId !== undefined ? `bot:${entry.botId}` : undefined)
+      if (expectedBinding !== undefined && bindingOf(origin.conn, origin.chatKey) !== expectedBinding) {
+        return undefined
+      }
+    }
+    return origin
+  }
+
+  // Historical (`pastOwners`) and switching (`state.switching`) segment approvals may only
+  // route to the live IM origin of a turn that took no non-IM input, or to the single pure
+  // IM origin of the still running Work that holds this approval's own open wait. They never
+  // guess a Work by Session id: a finished or waiting Work's old chat must not receive a
+  // later desktop turn's card, and a turn with desktop input is not the chat's alone.
+  const archivedApprovalOrigin = (entry) => {
+    const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
+    const ownerSid = entry.ownerSessionId ?? raw?.ownerSessionId ?? entry.sessionId
+    const sessionIds = [...new Set([entry.sessionId, ownerSid, ...(raw?.lineageSessionIds ?? [])].filter(sid => typeof sid === 'string' && sid !== ''))]
+    if (sessionIds.some(sid => mixed.has(sid) || apiOrigins.has(sid) || nonImTurn.has(sid) || nonImInput.has(sid))) return undefined
+    for (const sid of sessionIds) {
+      const live = verifiedApprovalOrigin(entry, originOf(sid))
+      if (live !== undefined) return live
+    }
+    for (const sid of sessionIds) {
+      const round = memberRoundOrigins.get(sid)
+      if (round === undefined) continue
+      if (round.mixed === true || entry.roomId === undefined || round.roomId !== entry.roomId) return undefined
+      const room = rt.roomOf(round.roomId)
+      const roomSid = room === undefined ? undefined : rt.sessionOfRoom(room)
+      if (roomSid === undefined || mixed.has(roomSid) || apiOrigins.has(roomSid) || nonImTurn.has(roomSid) || roomWebRounds.has(room.id)) return undefined
+      const relay = origins.get(roomSid)
+      if (relay !== undefined && !sameImChat(relay, round.origin)) return undefined
+      return verifiedApprovalOrigin(entry, originFromSaved(round.origin))
+    }
+    if (entry.id === undefined) return undefined
+    const db = readableCoordDb()
+    if (!db) return undefined
+    try {
+      const waits = db.listWaits({ kind: 'approval', status: 'open', targetId: `approval:${entry.id}`, limit: 2 })
+        .filter(wait => wait?.meta?.approvalId === entry.id && typeof wait.workId === 'string')
+      if (waits.length !== 1) return undefined
+      const [wait] = waits
+      if (raw?.coordWait?.workId !== undefined && raw.coordWait.workId !== wait.workId) return undefined
+      const work = db.getWork(wait.workId)
+      // Only a Work still running the turn that asked owns its approval's delivery. An idle
+      // foreground row says nothing about the turn: an IM turn there claims its Session's
+      // live origin above.
+      if (!work || work.status !== 'running') return undefined
+      if (work.apiRunId) return undefined
+      if (work.kind === 'foreground' && !sessionIds.includes(work.sessionId)) return undefined
+      const saved = extractWorkImOrigin(work)
+      if (saved === undefined || saved.mixed === true) return undefined
+      return verifiedApprovalOrigin(entry, originFromSaved(saved))
+    } catch {
+      return undefined
+    }
+  }
+
   // A card answered here continues that turn: its replies belong to this chat too.
   // Only approvals that belong directly to this chat's bound target claim it; approvals
-  // forwarded from a background task or a dispatched group report must never claim an
-  // unrelated foreground Web or IM turn on this Bot.
+  // forwarded from a background task, archived/switching segment, or a dispatched group report
+  // must never claim an unrelated foreground Web or IM turn on this Bot.
   const shouldClaimApprovalChat = (conn, chat, entry) => {
-    if (entry === undefined || entry.taskId !== undefined) return false
+    if (entry === undefined || entry.taskId !== undefined || isArchivedOrSwitchingApproval(entry)) return false
     const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
     if (target === undefined) return false
     if (target.roomId !== undefined) return entry.roomId === target.roomId
     return entry.roomId === undefined && entry.botId === target.botId
   }
   const approvalOrigin = (entry) => {
+    if (isArchivedOrSwitchingApproval(entry)) return archivedApprovalOrigin(entry)
+    const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
+    const ownerSid = entry.ownerSessionId ?? raw?.ownerSessionId ?? entry.sessionId
     if (entry.taskId !== undefined) {
       const coordOrigin = coordImOriginOfTask(entry.taskId)
       if (coordOrigin?.mixed === true) return undefined
@@ -1332,13 +1418,22 @@ export function install(rt) {
       return undefined
     }
     if (entry.roomId !== undefined) {
-      const roomSid = rt.roomOf(entry.roomId)?.sessionId ?? entry.roomId
+      const room = rt.roomOf(entry.roomId)
+      const currentMemberSid = room?.sessions?.[entry.botId]
+      if (ownerSid !== undefined && currentMemberSid !== undefined && ownerSid !== currentMemberSid) {
+        return archivedApprovalOrigin(entry)
+      }
+      const roomSid = room?.sessionId ?? entry.roomId
       if (mixed.has(roomSid)) return undefined
       const coordRoom = coordImOriginOfRoom(entry.roomId, entry.botId)
       if (coordRoom?.mixed === true) return undefined
       return originOf(roomSid) ?? originFromSaved(coordRoom ?? rt.roomReportImOrigin?.(entry.roomId, entry.botId))
     }
-    return originOf(chatOfBot(entry.botId))
+    const currentChat = chatOfBot(entry.botId)
+    if (ownerSid !== undefined && currentChat !== undefined && ownerSid !== currentChat) {
+      return archivedApprovalOrigin(entry)
+    }
+    return originOf(currentChat)
   }
   const claimChat = (conn, chat, senderId) => {
     const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
@@ -1404,6 +1499,11 @@ export function install(rt) {
           continue
         }
         const job = queue.jobs[0]
+        if (typeof job.beforeSend === 'function' && !job.beforeSend()) {
+          queue.jobs.shift()
+          await Promise.resolve(job.onDrop?.()).catch(() => {})
+          continue
+        }
         queue.sending = true
         let sent
         try {
@@ -2731,11 +2831,20 @@ export function install(rt) {
         }
       }
       const message = entries.find(entry => entry.chatKey === chatKey).text
+      const approvalId = (cardKey.startsWith('a:') || cardKey.startsWith('p:')) ? cardKey.slice(2) : undefined
       inFlightCards.add(inFlightCardKey(conn.id, cardKey, chatKey))
       enqueueAfterStage(conn, chatKey, {
         chat: { key: chatKey, kind: chat.kind, title: chat.title },
         text: message,
         buttons,
+        ...(approvalId === undefined ? {} : {
+          beforeSend: () => {
+            const current = (rt.approvalsView?.() ?? []).find(entry => entry.id === approvalId)
+            if (current === undefined) return false
+            const liveOrigin = approvalOrigin(current)
+            return liveOrigin?.conn.id === conn.id && liveOrigin.chatKey === chatKey
+          },
+        }),
         after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
         onDrop: () => unmarkCard(conn.id, cardKey, chatKey),
       })
@@ -4480,6 +4589,8 @@ export function install(rt) {
     if (event.type === 'turn/start') {
       turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
+      nonImInput.delete(session.id)
+      memberRoundOrigins.delete(session.id)
       const room = rt.roomOf(session.id)
       if (room === undefined) {
         resetOrigin(session.id)
@@ -4606,14 +4717,22 @@ export function install(rt) {
               const memberRoomSid = memberRoom === undefined ? undefined : rt.sessionOfRoom(memberRoom)
               const imGroupCall = source?.kind === SOURCE_KIND && source.role === 'room'
                 && memberRoomSid !== undefined && origins.has(memberRoomSid) && !mixed.has(memberRoomSid)
-              if (!imGroupCall) {
+              if (imGroupCall) {
+                const roomOrigin = origins.get(memberRoomSid)
+                const round = memberRoundOrigins.get(session.id)
+                const clean = !nonImTurn.has(session.id) && !nonImInput.has(session.id)
+                  && (round === undefined || (round.mixed !== true && round.roomId === memberRoom.id && sameImChat(round.origin, roomOrigin)))
+                memberRoundOrigins.set(session.id, clean ? { roomId: memberRoom.id, origin: { ...roomOrigin } } : { mixed: true })
+              } else {
+                memberRoundOrigins.set(session.id, { mixed: true })
                 nonImTurn.add(session.id)
                 if (memberRoom !== undefined && (memberRoomSid === undefined || !origins.has(memberRoomSid))) {
                   roomWebRounds.add(memberRoom.id)
                 }
               }
-            } else if (!origins.has(session.id)) {
-              nonImTurn.add(session.id)
+            } else {
+              if (!origins.has(session.id)) nonImTurn.add(session.id)
+              nonImInput.add(session.id)
             }
           }
         }
@@ -4650,6 +4769,8 @@ export function install(rt) {
       }
       turnWork.delete(session.id)
       nonImTurn.delete(session.id)
+      nonImInput.delete(session.id)
+      memberRoundOrigins.delete(session.id)
       // A group's own Session ends its relay turn at once while its members keep
       // working and post later; only a Bot's turn ending ends the chat's claim. A
       // pending reset means the turn never got a message to classify, so apply it now.

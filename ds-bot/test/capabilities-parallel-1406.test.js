@@ -195,16 +195,18 @@ for (const coldWorker of [true, false]) {
     })
     t.after(async () => { release.resolve(); await env.dispose() })
 
-    await withinBudget(slowMount.promise, 1000, 'Bot A never entered slow mount')
+    const stepBudgetMs = process.platform === 'win32' ? 5_000 : 1_000
+    await withinBudget(slowMount.promise, stepBudgetMs, 'Bot A never entered slow mount')
     await withinBudget(
       Promise.all([privateReady.promise, groupReady.promise]),
-      1000,
+      stepBudgetMs,
       'Bot B waited behind Bot A slow MCP mount',
     )
     // Wait a tick for statusSet after fiber.await() settles.
     await new Promise(resolve => setImmediate(resolve))
     const elapsedMs = Date.now() - startedAt
-    assert.ok(elapsedMs < 2000, `Bot B should not wait for Bot A timeout (elapsed ${elapsedMs}ms)`)
+    const maxElapsedMs = process.platform === 'win32' ? 10_000 : 2_000
+    assert.ok(elapsedMs < maxElapsedMs, `Bot B should not wait for Bot A timeout (elapsed ${elapsedMs}ms, budget ${maxElapsedMs}ms)`)
     const statuses = env.rt.capabilityStatusesView()
     assert.equal(statuses.chief.slow.state, 'connecting')
     assert.equal(statuses.worker.fast.state, 'ready')

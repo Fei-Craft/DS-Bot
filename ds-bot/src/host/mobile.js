@@ -15,6 +15,7 @@ import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
 import { extractLocalMarkdownImages } from './im/outbound-images.js'
 import { PREVIEW_EDGE, previewImage } from './preview.js'
+import { isRelayRunCode } from './room-message.js'
 import { addressOf } from './session-follow.js'
 import { serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
@@ -597,8 +598,16 @@ export function install(rt) {
     if (id === undefined) return
     const room = rt.roomOf(id)
     if (room !== undefined) {
-      // A round starts or ends.
-      if (event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'user/message') roomChanged(room.id)
+      // A round starts or ends, or a user message enters/leaves the room's pending inbox.
+      if (
+        event.type === 'tool/call'
+        || event.type === 'tool/result'
+        || event.type === 'user/message'
+        || (event.type === 'agent/inbox/spliced' && (
+          (Array.isArray(event.data?.inserted) && event.data.inserted.some(m => m?.source?.kind === 'user'))
+          || (Number.isInteger(event.data?.removedCount) && event.data.removedCount > 0)
+        ))
+      ) roomChanged(room.id)
       return
     }
     if (event.type !== 'assistant/message') return
@@ -760,6 +769,46 @@ export function install(rt) {
       }
       return items
     }
+    const collectPendingInboxItems = () => {
+      if (cursor !== undefined || index !== parts.length - 1 || !headAgent?.inbox) return []
+      const lanes = [
+        ...(Array.isArray(headAgent.inbox.nextStep) ? headAgent.inbox.nextStep : []),
+        ...(Array.isArray(headAgent.inbox.nextTurn) ? headAgent.inbox.nextTurn : []),
+      ]
+      if (lanes.length === 0) return []
+      const out = []
+      const seenKeys = new Set()
+      for (let i = 0; i < lanes.length; i += 1) {
+        const raw = lanes[i]
+        if (raw?.source?.kind !== 'user') continue
+        const inboxId = typeof raw.id === 'string' && raw.id !== '' ? raw.id : undefined
+        const requestId = typeof raw.source?.rpcId === 'string' && raw.source.rpcId.trim() !== '' ? raw.source.rpcId.trim() : ''
+        if (rt.isRoomIdentityCancelled?.(room.id, { inboxId, rpcId: requestId || undefined }) === true) continue
+        const dedupeKey = requestId !== '' ? `rpc:${requestId}` : (inboxId ? `id:${inboxId}` : `idx:${i}`)
+        if (seenKeys.has(dedupeKey)) continue
+        seenKeys.add(dedupeKey)
+        const projected = rt.projectPendingMessage?.(headPart.sessionId, raw) ?? raw
+        const content = Array.isArray(projected?.content) ? projected.content : []
+        const imageBlocks = content.filter(block => block?.type === 'image' && block.attachment !== undefined)
+        const imageRefs = imageBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, mime: mediaOf(block.attachment), name: block.attachment.name }))
+        const fileBlocks = content.filter(block => block?.type === 'file' && block.attachment !== undefined)
+        const fileRefs = fileBlocks.map(block => ({ attachmentId: block.attachment.attachmentId, name: block.attachment.name, bytes: block.attachment.bytes }))
+        const rawTime = raw.time ?? raw.createdAt ?? raw.enqueuedAt
+        out.push({
+          id: `inbox:${inboxId ?? (requestId || i)}`,
+          kind: 'user',
+          text: textOf(content),
+          ...(requestId !== '' ? { requestId } : {}),
+          ...(imageBlocks.length > 0 ? { images: imageBlocks.length, imageRefs } : {}),
+          ...(fileBlocks.length > 0 ? { fileRefs } : {}),
+          time: Number.isFinite(rawTime) ? rawTime : null,
+          live: true,
+        })
+      }
+      return stampPartSession(out, headPart.sessionId)
+    }
+    const pendingInboxItems = collectPendingInboxItems()
+    const pendingInboxSig = pendingInboxItems.map(item => `${item.id}:${item.requestId ?? ''}`).join('\0')
     const makeTip = (openCounts) => ({
       boot,
       sessionId: headPart.sessionId,
@@ -768,6 +817,7 @@ export function install(rt) {
       roomSeq: currentRoomSeq,
       ledgerGen: currentLedgerGen,
       openCounts,
+      ...(pendingInboxSig !== '' ? { pendingInboxSig } : {}),
     })
 
     // Incremental fast path: strictly an optimization (fail-closed to a full page on any doubt).
@@ -784,6 +834,8 @@ export function install(rt) {
       after !== null
       && body.steps !== true
       && index === parts.length - 1
+      && pendingInboxSig === ''
+      && (after.pendingInboxSig ?? '') === ''
       && after.boot === boot
       && after.sessionId === headPart.sessionId
       && after.part === index
@@ -814,6 +866,7 @@ export function install(rt) {
           return {
             roomId: room.id,
             items: [],
+            pendingInbox: [],
             incremental: true,
             tip: makeTip(nextOpenCounts),
             running: running.length > 0,
@@ -855,6 +908,7 @@ export function install(rt) {
               return {
                 roomId: room.id,
                 items: dedupeRoomUserItems(deltaItems),
+                pendingInbox: [],
                 incremental: true,
                 tip: makeTip(nextOpenCounts),
                 running: running.length > 0,
@@ -969,10 +1023,26 @@ export function install(rt) {
       curBeforeSeq = nextCursor.beforeSeq
     }
 
+    const dedupedItems = dedupeRoomUserItems(items)
+    let remainingPendingInbox = []
+    if (cursor === undefined && pendingInboxItems.length > 0) {
+      const committedRequestIds = new Set()
+      for (const item of dedupedItems) {
+        if (item?.kind === 'user' && typeof item.requestId === 'string' && item.requestId.trim() !== '') {
+          committedRequestIds.add(item.requestId.trim())
+        }
+      }
+      remainingPendingInbox = pendingInboxItems.filter(item => !(
+        typeof item.requestId === 'string'
+        && item.requestId.trim() !== ''
+        && committedRequestIds.has(item.requestId.trim())
+      ))
+    }
+
     return {
       roomId: room.id,
-      ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)) } : {}),
-      items: dedupeRoomUserItems(items),
+      ...(cursor === undefined ? { tip: makeTip(collectOpenCounts(running)), pendingInbox: remainingPendingInbox } : {}),
+      items: dedupedItems,
       cursor: nextCursor,
       running: running.length > 0,
       speaking,
@@ -1499,9 +1569,8 @@ export function install(rt) {
     if (event.data?.name !== 'run_code') return false
     let args
     try { args = JSON.parse(event.data.arguments) } catch { return false }
-    // Only the code that returns the relay itself can vouch for its result.
-    return typeof args?.code === 'string'
-      && /^return await tools\.group_relay\(\{(?: roundId: "[\da-f-]+" )?\}\)$/.test(args.code)
+    // Only the code that returns or inspects the relay itself can vouch for its result.
+    return isRelayRunCode(args?.code)
   }
 
   async function roomHasImageReply(roomId, sessionId, botId, path, memberSession) {

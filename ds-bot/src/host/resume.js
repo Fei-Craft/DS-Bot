@@ -1295,6 +1295,12 @@ export function install(rt) {
 
   const notePendingDelivery = (sessionId, entry) => {
     if (typeof sessionId !== 'string' || sessionId === '' || !entry?.exchangeId) return
+    const previousSessionId = pendingDirectIndex.get(entry.exchangeId)
+    if (previousSessionId !== undefined && previousSessionId !== sessionId) {
+      const previous = pendingDirectBySession.get(previousSessionId)
+      previous?.delete(entry.exchangeId)
+      if (previous !== undefined && previous.size === 0) pendingDirectBySession.delete(previousSessionId)
+    }
     let map = pendingDirectBySession.get(sessionId)
     if (map === undefined) pendingDirectBySession.set(sessionId, map = new Map())
     map.set(entry.exchangeId, entry)
@@ -1323,6 +1329,20 @@ export function install(rt) {
       if (map.size === 0) pendingDirectBySession.delete(sessionId)
     }
   }
+
+  const forgetSessionDeliveries = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    const map = pendingDirectBySession.get(sessionId)
+    if (map === undefined) return
+    pendingDirectBySession.delete(sessionId)
+    for (const exchangeId of map.keys()) {
+      if (pendingDirectIndex.get(exchangeId) === sessionId) pendingDirectIndex.delete(exchangeId)
+    }
+  }
+
+  rt.onSessionReleased?.((sessionId, { reason } = {}) => {
+    if (reason !== 'idle-unload') forgetSessionDeliveries(sessionId)
+  })
 
   // Compatibility helpers backed by `rt.coordDb` + process-local pending direct deliveries (zero `inflight.json`).
   const existingCoordDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : (rt.coordDb && !rt.coordDb.isClosed?.() ? rt.coordDb : null))

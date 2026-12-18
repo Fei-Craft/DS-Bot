@@ -133,6 +133,7 @@ test('direct chat reports the actual image input used and offers a fresh retry w
     { seq: failure.seq, outcomes: ['native'] },
     { seq: described.seq, outcomes: ['native'] },
   ])
+  assert.deepEqual(outcomes().filter(result => result.seq === mixed.seq), [], 'the partly offloaded message of this turn keeps no record')
 })
 
 test('a later turn updates the status of an image an earlier turn sent', async (t) => {
