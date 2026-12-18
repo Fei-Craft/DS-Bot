@@ -134,13 +134,14 @@ export function SessionRecoveryCard({
 
   const copy = (key, text) => {
     if (!text) return
+    const targetSessionId = record.sessionId ?? null
     void Promise.resolve(copyText(text)).then((ok) => {
-      if (ok === false || !mountedRef.current) return
+      if (ok === false || !mountedRef.current || activeSessionRef.current !== targetSessionId) return
       setCopied(key)
       if (timerRef.current !== null) clearTimeout(timerRef.current)
       timerRef.current = setTimeout(() => {
         timerRef.current = null
-        if (mountedRef.current) setCopied('')
+        if (mountedRef.current && activeSessionRef.current === targetSessionId) setCopied('')
       }, 1500)
     })
   }
@@ -318,6 +319,7 @@ export function SessionRecoveryTail({ ctx }) {
     ? () => ctx.actions.recoverOpening(recoverableBotId)
     : null
   return h(SessionRecoveryCard, {
+    key: record.sessionId ?? sessionId ?? 'session-recovery',
     record,
     loading: rosterRecord === null && activeProbe?.status === 'loading',
     onStartNewChat,

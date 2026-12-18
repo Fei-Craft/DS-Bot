@@ -20,17 +20,33 @@ export const OFFLINE_REPAIR_PACKAGES = Object.freeze([
   ...DSH_REPAIR_PACKAGES.map(name => `${name}@${OFFLINE_REPAIR_DSH_VERSION}`),
 ])
 
-const CORRUPT_MESSAGE_RE = /\bis corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i
+const CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i
 const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u
+const GENERIC_ERROR_CODES = new Set(['gateway/internal', 'INTERNAL_ERROR', 'UNKNOWN', 'ERR_INTERNAL'])
+
+/**
+ * True only when the error explicitly identifies DSH session persistence or format
+ * corruption by its error name or code (never a loose text match).
+ */
+export function isExplicitCorruptSessionError(error) {
+  if (error === undefined || error === null || typeof error !== 'object') return false
+  if (error.name === 'SessionPersistenceCorruptionError' || error.name === 'SessionFormatError') return true
+  return error.code === 'session/log_unreadable'
+    || error.code === 'SESSION_DATA_CORRUPT'
+    || error.code === 'bot/session-corrupt'
+}
 
 /**
  * Detect DSH persistence / format corruption errors across live Error instances
  * and serialized RemoteError / OpenError payloads.
+ * Message matching is skipped when the error already carries an unrelated explicit code.
  */
 export function isCorruptSessionError(error) {
   if (error === undefined || error === null) return false
-  if (error.name === 'SessionPersistenceCorruptionError' || error.name === 'SessionFormatError') return true
-  if (error.code === 'session/log_unreadable' || error.code === 'SESSION_DATA_CORRUPT' || error.code === 'bot/session-corrupt') return true
+  if (isExplicitCorruptSessionError(error)) return true
+  if (typeof error === 'object' && error.code !== undefined && error.code !== null && error.code !== '') {
+    if (!GENERIC_ERROR_CODES.has(String(error.code))) return false
+  }
   const message = String(error?.message ?? error)
   return CORRUPT_MESSAGE_RE.test(message)
 }

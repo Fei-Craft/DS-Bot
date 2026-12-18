@@ -113317,12 +113317,20 @@ var OFFLINE_REPAIR_PACKAGES = Object.freeze([
   `@deepseek-ai/cordis@${OFFLINE_REPAIR_CORDIS_VERSION}`,
   ...DSH_REPAIR_PACKAGES.map((name) => `${name}@${OFFLINE_REPAIR_DSH_VERSION}`)
 ]);
-var CORRUPT_MESSAGE_RE = /\bis corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
+var CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
 var CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
+var GENERIC_ERROR_CODES = /* @__PURE__ */ new Set(["gateway/internal", "INTERNAL_ERROR", "UNKNOWN", "ERR_INTERNAL"]);
+function isExplicitCorruptSessionError(error) {
+  if (error === void 0 || error === null || typeof error !== "object") return false;
+  if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
+  return error.code === "session/log_unreadable" || error.code === "SESSION_DATA_CORRUPT" || error.code === "bot/session-corrupt";
+}
 function isCorruptSessionError(error) {
   if (error === void 0 || error === null) return false;
-  if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
-  if (error.code === "session/log_unreadable" || error.code === "SESSION_DATA_CORRUPT" || error.code === "bot/session-corrupt") return true;
+  if (isExplicitCorruptSessionError(error)) return true;
+  if (typeof error === "object" && error.code !== void 0 && error.code !== null && error.code !== "") {
+    if (!GENERIC_ERROR_CODES.has(String(error.code))) return false;
+  }
   const message = String(error?.message ?? error);
   return CORRUPT_MESSAGE_RE.test(message);
 }
@@ -113496,13 +113504,14 @@ function SessionRecoveryCard({
   const hasViolations = typeof record.violationSummary === "string" && record.violationSummary !== "" && record.violationSummary !== "none";
   const copy2 = (key, text) => {
     if (!text) return;
+    const targetSessionId = record.sessionId ?? null;
     void Promise.resolve(copyText(text)).then((ok) => {
-      if (ok === false || !mountedRef.current) return;
+      if (ok === false || !mountedRef.current || activeSessionRef.current !== targetSessionId) return;
       setCopied(key);
       if (timerRef.current !== null) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        if (mountedRef.current) setCopied("");
+        if (mountedRef.current && activeSessionRef.current === targetSessionId) setCopied("");
       }, 1500);
     });
   };
@@ -113659,6 +113668,7 @@ function SessionRecoveryTail({ ctx }) {
   if (record === null) return null;
   const onStartNewChat = recoverableBotId && typeof ctx.actions?.recoverOpening === "function" ? () => ctx.actions.recoverOpening(recoverableBotId) : null;
   return (0, import_react120.createElement)(SessionRecoveryCard, {
+    key: record.sessionId ?? sessionId ?? "session-recovery",
     record,
     loading: rosterRecord === null && activeProbe?.status === "loading",
     onStartNewChat
