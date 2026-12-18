@@ -81,11 +81,12 @@ test('the thinking level of the picked model goes to the group and every member;
     ['bot', 'chief', { model: 'official/flash', effort: 'high' }],
     ['bot', 'writer', { model: 'official/flash', effort: 'high' }],
   ])
-  // Default clears every member's level; a group that has none is already there.
+  // Default clears every member's level, and the group the first run moved to high too.
   calls.length = 0
   menu.props.onPickEffort(undefined)
   await settle()
   assert.deepEqual(plain(calls), [
+    ['room-model', { roomId: 'r1', ref: 'official/flash', effort: null }],
     ['bot', 'chief', { model: 'official/flash', effort: null }],
     ['bot', 'writer', { model: 'official/flash', effort: null }],
   ])
@@ -127,6 +128,52 @@ test('a level picked while a run is out follows it instead of being dropped', as
     ['bot', 'chief', { model: 'official/flash', effort: 'low' }],
     ['bot', 'writer', { model: 'official/flash', effort: 'low' }],
   ])
+})
+
+// `EffortBar` calls its next pick before React commits the render that carries the first
+// run's writes, so a drag back to the stop the group started on must be written again
+// instead of looking unchanged against the props the first run rendered.
+test('a pick that returns to the starting stop while a run is out is written again', async () => {
+  const calls = []
+  const gates = []
+  const actions = {
+    updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
+    sideCall: async (name, body) => { calls.push([name, body]); await new Promise(resolve => gates.push(resolve)) },
+  }
+  const onPick = [{ id: 'chief', name: 'Chief', model: 'official/flash' }, { id: 'writer', name: 'Writer', model: 'official/flash' }]
+  const roster = { models: MODELS, byId: Object.fromEntries(onPick.map(bot => [bot.id, bot])) }
+  const tree = GroupModelPicker({ room: { ...room, model: 'official/flash' }, members: onPick, roster, actions })
+  const menu = walk(tree).find(node => typeof node.props?.onPickEffort === 'function')
+  const first = menu.props.onPickEffort('high')
+  await settle()
+  assert.equal(gates.length, 1, 'the first run is out')
+  const second = menu.props.onPickEffort(undefined)
+  gates.shift()()
+  await first
+  await settle()
+  assert.equal(gates.length, 1, 'the second run follows the first one')
+  gates.shift()()
+  await second
+  assert.deepEqual(plain(calls), [
+    ['room-model', { roomId: 'r1', ref: 'official/flash', effort: 'high' }],
+    ['bot', 'chief', { model: 'official/flash', effort: 'high' }],
+    ['bot', 'writer', { model: 'official/flash', effort: 'high' }],
+    ['room-model', { roomId: 'r1', ref: 'official/flash', effort: null }],
+    ['bot', 'chief', { model: 'official/flash', effort: null }],
+    ['bot', 'writer', { model: 'official/flash', effort: null }],
+  ])
+})
+
+test('a model the catalog stopped serving rejects too, so the slider falls back', async () => {
+  const calls = []
+  const actions = {
+    updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
+    sideCall: async (name, body) => { calls.push([name, body]) },
+  }
+  const tree = GroupModelPicker({ room: { ...room, model: 'official/flash' }, members, roster: { models: [], byId: {} }, actions })
+  const menu = walk(tree).find(node => typeof node.props?.onPickEffort === 'function')
+  await assert.rejects(menu.props.onPickEffort('high'), /not available now/)
+  assert.deepEqual(plain(calls), [])
 })
 
 test('a group write the host refuses rejects, so the slider falls back, and no member is written', async () => {

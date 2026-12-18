@@ -25,29 +25,60 @@ export function GroupModelPicker({ room, members, roster, actions }) {
   // its next stop behind it, so a pick that lands mid-run follows the run before it.
   const last = useRef(Promise.resolve())
   const running = useRef(0)
+  // The queue runs after the render that started it, and `EffortBar` calls its next pick in
+  // the microtask its save settled in, before React commits a new render. A queued run
+  // therefore reads the newest props here, plus what this picker already wrote to the host:
+  // a pick that returns to a stop an earlier run moved away from is a change again.
+  const latest = useRef({ room, members, roster, actions })
+  latest.current = { room, members, roster, actions }
+  const written = useRef({ room: null, bots: new Map() })
+  const drained = useRef(false)
+  // A render that follows the last run carries the host's answers, so the overlay can go.
+  if (drained.current && running.current === 0) {
+    drained.current = false
+    written.current = { room: null, bots: new Map() }
+  }
   const readOnly = Boolean(roster?.readOnly)
   const apply = (ref, effort) => {
     if (readOnly || !ref) return undefined
     // A group chat's own Session is not a Bot, so update-bot cannot change its model. The
     // host call goes through the actions' generic passthrough: this picker loads with the
     // panel, and a named action would add its bytes to every cold start.
-    const setRoomModel = (roomId, model, level) => actions.sideCall('room-model', { roomId, ref: model, ...(level === undefined ? {} : { effort: level }) })
-    const run = last.current.then(() => runGroupModelChange({ members, room, ref, effort, models: roster.models, updateBot: actions.updateBot, setRoomModel }))
+    const setRoomModel = async (roomId, model, level) => {
+      const reply = await latest.current.actions.sideCall('room-model', { roomId, ref: model, ...(level === undefined ? {} : { effort: level }) })
+      const applied = reply !== null && typeof reply === 'object' ? { model: typeof reply.ref === 'string' ? reply.ref : model, effort: reply.effort ?? null } : { model, effort: level }
+      written.current.room = applied
+      return reply
+    }
+    const updateBot = async (id, patch) => {
+      const reply = await latest.current.actions.updateBot(id, patch)
+      written.current.bots.set(id, { ...(written.current.bots.get(id) ?? {}), ...patch })
+      return reply
+    }
+    const run = last.current.then(() => {
+      const { room: current, members: people, roster: team } = latest.current
+      const own = written.current.room === null ? current : { ...current, ...written.current.room }
+      const bots = people.map(bot => (written.current.bots.has(bot.id) ? { ...bot, ...written.current.bots.get(bot.id) } : bot))
+      return runGroupModelChange({ members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel })
+    })
     last.current = run.then(() => {}, () => {})
     running.current += 1
     setBusy(true)
     return run.then((entries) => {
       setResults(entries)
-      // The knob follows the group's own Session, so only its refusal sends the save back
-      // as a failure and lets `EffortBar` fall back to what the group really runs on.
+      // The knob follows the group's own Session, so anything short of a write there sends
+      // the save back as a failure and lets `EffortBar` fall back to what it really runs on.
       const own = entries.find(entry => entry.group)
-      if (own?.status === 'failed') throw new Error(own.message ?? 'The group chat was not changed')
+      if (own?.status === 'failed' || own?.status === 'skipped') throw new Error(resultLine(own))
     }, (error) => {
-      actions.reportError?.(error, 'group-model')
+      latest.current.actions.reportError?.(error, 'group-model')
       throw error
     }).finally(() => {
       running.current -= 1
-      if (running.current === 0) setBusy(false)
+      if (running.current === 0) {
+        drained.current = true
+        setBusy(false)
+      }
     })
   }
   return h('div', { className: 'bt-gm' },

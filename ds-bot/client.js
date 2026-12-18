@@ -116433,11 +116433,34 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
   const [results, setResults] = (0, import_react132.useState)(null);
   const last = (0, import_react132.useRef)(Promise.resolve());
   const running = (0, import_react132.useRef)(0);
+  const latest = (0, import_react132.useRef)({ room: room2, members, roster, actions });
+  latest.current = { room: room2, members, roster, actions };
+  const written = (0, import_react132.useRef)({ room: null, bots: /* @__PURE__ */ new Map() });
+  const drained = (0, import_react132.useRef)(false);
+  if (drained.current && running.current === 0) {
+    drained.current = false;
+    written.current = { room: null, bots: /* @__PURE__ */ new Map() };
+  }
   const readOnly = Boolean(roster?.readOnly);
   const apply2 = (ref, effort) => {
     if (readOnly || !ref) return void 0;
-    const setRoomModel = (roomId, model, level) => actions.sideCall("room-model", { roomId, ref: model, ...level === void 0 ? {} : { effort: level } });
-    const run2 = last.current.then(() => runGroupModelChange({ members, room: room2, ref, effort, models: roster.models, updateBot: actions.updateBot, setRoomModel }));
+    const setRoomModel = async (roomId, model, level) => {
+      const reply = await latest.current.actions.sideCall("room-model", { roomId, ref: model, ...level === void 0 ? {} : { effort: level } });
+      const applied = reply !== null && typeof reply === "object" ? { model: typeof reply.ref === "string" ? reply.ref : model, effort: reply.effort ?? null } : { model, effort: level };
+      written.current.room = applied;
+      return reply;
+    };
+    const updateBot = async (id, patch) => {
+      const reply = await latest.current.actions.updateBot(id, patch);
+      written.current.bots.set(id, { ...written.current.bots.get(id) ?? {}, ...patch });
+      return reply;
+    };
+    const run2 = last.current.then(() => {
+      const { room: current2, members: people, roster: team } = latest.current;
+      const own = written.current.room === null ? current2 : { ...current2, ...written.current.room };
+      const bots = people.map((bot) => written.current.bots.has(bot.id) ? { ...bot, ...written.current.bots.get(bot.id) } : bot);
+      return runGroupModelChange({ members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel });
+    });
     last.current = run2.then(() => {
     }, () => {
     });
@@ -116446,13 +116469,16 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
     return run2.then((entries3) => {
       setResults(entries3);
       const own = entries3.find((entry) => entry.group);
-      if (own?.status === "failed") throw new Error(own.message ?? "The group chat was not changed");
+      if (own?.status === "failed" || own?.status === "skipped") throw new Error(resultLine(own));
     }, (error) => {
-      actions.reportError?.(error, "group-model");
+      latest.current.actions.reportError?.(error, "group-model");
       throw error;
     }).finally(() => {
       running.current -= 1;
-      if (running.current === 0) setBusy(false);
+      if (running.current === 0) {
+        drained.current = true;
+        setBusy(false);
+      }
     });
   };
   return (0, import_react132.createElement)(
