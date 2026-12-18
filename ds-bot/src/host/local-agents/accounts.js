@@ -522,6 +522,7 @@ export class AccountManager {
     this.globalIdentityEpoch = 0
     this.children = new Set()    // live login/logout child processes, for host dispose
     this.activeLogouts = new Set() // live logout subprocesses, for lease-loss abort and host dispose
+    this.unsettledLogins = new Map() // route -> login ChildProcess whose process group could not be proven down
     this.unsettledLogouts = new Map() // route -> logout ChildProcess whose process group could not be proven down
     this.invalidationChains = new Map() // route -> in-flight invalidation promise chain
     this.pendingReleases = new Map() // route -> route-gate releases parked on failed cleanups
@@ -662,6 +663,40 @@ export class AccountManager {
   adapterFor(spec) {
     if (spec === undefined) return undefined
     return ACCOUNT_ADAPTERS[spec.id]
+  }
+
+  // Confirms any previously unsettled login process group for `route` has exited
+  // before a retry login, logout, or heal may touch credentials or release gates.
+  async settleUnsettledLogin(route) {
+    const stray = this.unsettledLogins.get(route)
+    if (stray !== undefined) {
+      try {
+        terminateChild(stray, { processGroup: process.platform !== 'win32' })
+      } catch {}
+      const down = await this.awaitChildSettled(stray)
+      if (!down) return false
+      this.unsettledLogins.delete(route)
+      this.children.delete(stray)
+    }
+    const existing = this.runs.get(route)
+    if (existing !== undefined && (existing.done || existing.settleStarted) && existing.child !== undefined) {
+      const alive = process.platform !== 'win32'
+        ? processGroupAlive(existing.child.pid)
+        : (existing.child.exitCode == null && existing.child.signalCode == null)
+      if (alive) {
+        try {
+          terminateChild(existing.child, { processGroup: process.platform !== 'win32' })
+        } catch {}
+        const down = await this.awaitChildSettled(existing.child)
+        if (!down) {
+          this.unsettledLogins.set(route, existing.child)
+          this.children.add(existing.child)
+          return false
+        }
+        this.children.delete(existing.child)
+      }
+    }
+    return true
   }
 
   // Confirms any previously unsettled logout process group for `route` has exited
@@ -836,6 +871,12 @@ export class AccountManager {
                 { code: 'bot/invalid' },
               )
             }
+          }
+          if (!(await this.settleUnsettledLogin(clean))) {
+            throw Object.assign(
+              new Error('The previous login process did not stop in time; retry before signing in'),
+              { code: 'bot/invalid' },
+            )
           }
           if (!(await this.settleUnsettledLogout(clean))) {
             throw Object.assign(
@@ -1272,6 +1313,8 @@ export class AccountManager {
         const groupSettled = await this.awaitChildSettled(run.child)
         if (!groupSettled) {
           run.cleanupFailed = true
+          this.unsettledLogins.set(run.route, run.child)
+          this.children.add(run.child)
           parkHold(run.sessionTracker?.sessions ?? run.baselineSessions)
           if (!run.done && !this.disposed) {
             this.finishRun(run, { state: 'failed', error: `${run.spec.name} login process did not stop in time; retry the login` })
@@ -1456,7 +1499,7 @@ export class AccountManager {
       // A failure REJECTS: no caller may declare its identity change complete
       // when the cleanup never persisted. The chain itself survives because
       // the next link catches the previous rejection before running.
-      await this.deps.invalidateRoute(route, allowWhileDisposing && this.disposed ? { ...outcome, allowWhileDisposing: true } : outcome)
+      await this.deps.invalidateRoute(route, allowWhileDisposing ? { ...outcome, allowWhileDisposing: true } : outcome)
     })
     this.invalidationChains.set(route, chained)
     // `.finally` would mint a second promise that inherits the rejection with
@@ -1468,13 +1511,16 @@ export class AccountManager {
     void chained.then(cleanup, cleanup)
     await chained
     // Persistence proven: every hold a previous failed cleanup parked on this
-    // route may finally release — this successful pass supersedes them.
-    const pending = this.pendingReleases.get(route)
-    if (pending !== undefined) {
-      this.pendingReleases.delete(route)
-      for (const entry of pending) {
-        const fn = typeof entry === 'function' ? entry : entry?.release
-        try { fn?.() } catch {}
+    // route may finally release — unless an unsettled login/logout process group
+    // is still live on the route.
+    if (!this.unsettledLogins.has(route) && !this.unsettledLogouts.has(route)) {
+      const pending = this.pendingReleases.get(route)
+      if (pending !== undefined) {
+        this.pendingReleases.delete(route)
+        for (const entry of pending) {
+          const fn = typeof entry === 'function' ? entry : entry?.release
+          try { fn?.() } catch {}
+        }
       }
     }
   }
@@ -1514,6 +1560,12 @@ export class AccountManager {
   // mutation then, because the memory/disk baseline the mutation rolls back
   // to is only trustworthy once the heal landed.
   async healRoute(route) {
+    if (!(await this.settleUnsettledLogin(route))) {
+      throw Object.assign(
+        new Error('The previous login process did not stop in time; retry before continuing'),
+        { code: 'bot/invalid' },
+      )
+    }
     if (!(await this.settleUnsettledLogout(route))) {
       throw Object.assign(
         new Error('The previous logout process did not stop in time; retry before continuing'),
@@ -1720,6 +1772,12 @@ export class AccountManager {
           if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
           if (this.deps.hasConfigGate?.(clean)) {
             return { retryGate: true }
+          }
+          if (!(await this.settleUnsettledLogin(clean))) {
+            throw Object.assign(
+              new Error('The previous login process did not stop in time; retry the logout'),
+              { code: 'bot/invalid' },
+            )
           }
           if (!(await this.settleUnsettledLogout(clean))) {
             throw Object.assign(

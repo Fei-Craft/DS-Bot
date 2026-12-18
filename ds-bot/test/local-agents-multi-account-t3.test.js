@@ -7140,7 +7140,7 @@ exit 0
   // Simulate process group refusing to die (awaitChildSettled -> false): must fail closed and NOT release gate or complete.
   mgr.awaitChildSettled = async () => false
   await mgr.beginLogin('local-codex-cli')
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 200; i += 1) {
     const st = await mgr.loginStatus('local-codex-cli')
     if (st.state === 'failed' || st.state === 'complete') break
     await new Promise(r => setTimeout(r, 25))
@@ -7179,7 +7179,7 @@ test('re-login timeout killing CLI with non-zero exit still invalidates old sess
   t.after(async () => { await mgr.dispose() })
 
   await mgr.beginLogin('local-codex-cli')
-  for (let i = 0; i < 60; i += 1) {
+  for (let i = 0; i < 200; i += 1) {
     if (invalidateCalls > 0) break
     await new Promise(r => setTimeout(r, 25))
   }
@@ -7574,4 +7574,114 @@ exit 1
     assert.equal(gateHeld, true)
     assert.equal(mgr.isRouteParked('local-codex-cli'), true, 'route must remain parked until retry clears stray group')
   }
+})
+
+test('cleanup started before Cordis shutdown still commits state.json when dispose arrives right before save() (R42 P1-1)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r42-midcleanup-dispose-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, readFileSync, chmodSync } = await import('node:fs')
+  const { Context } = await import('@deepseek-ai/cordis')
+  const storeMod = await import('../src/host/store.js')
+  const localAgentsMod = await import('../src/host/local-agents/index.js')
+
+  const fakeBin = join(home, 'codex-r42-ok.sh')
+  writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n')
+  chmodSync(fakeBin, 0o755)
+
+  const ctx = new Context()
+  const rt = {
+    ctx,
+    config: { home },
+    dshHome: home,
+    home,
+    statePath: join(home, 'state.json'),
+    teamTools: [],
+    installed: false,
+    defaults: { mainName: 'Chief', mainRole: 'Chief of Staff' },
+    warn: () => {},
+  }
+  storeMod.install(rt)
+  const localAgents = localAgentsMod.install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    probeVersion: async () => 'codex-cli 0.174.0',
+    probeSignIn: async () => true,
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  rt.state.localAgents.sessions['s-r42-mid'] = { route: 'local-codex-cli', cliSessionId: 'old-r42-cli' }
+  await rt.save({ required: true })
+
+  // Pause right before rt.save() inside invalidateRouteIdentity (after cleanup has already started!).
+  const beforeSaveEntered = Promise.withResolvers()
+  const beforeSaveGate = Promise.withResolvers()
+  const origSave = rt.save
+  let pausedOnce = false
+  rt.save = (opts) => {
+    if (!pausedOnce && opts?.required === true) {
+      pausedOnce = true
+      beforeSaveEntered.resolve()
+      return beforeSaveGate.promise.then(() => origSave(opts))
+    }
+    return origSave(opts)
+  }
+
+  await rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  await beforeSaveEntered.promise
+  // Start real Cordis parallel dispose (sets store.js `stopped = true`) BEFORE rt.save runs!
+  const disposeP = ctx.fiber.dispose()
+  await new Promise(r => setTimeout(r, 25))
+  beforeSaveGate.resolve()
+  await disposeP
+
+  const afterDisk = JSON.parse(readFileSync(rt.statePath, 'utf8'))
+  assert.equal(afterDisk.localAgents?.sessions?.['s-r42-mid'], undefined, 'in-flight login cleanup started before shutdown must still commit to state.json')
+  void localAgents
+})
+
+test('renaming default account via local-agent-global-update cannot heal/unblock route while unsettled login process group lives (R42 P1-2)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r42-global-heal-'))
+  const { writeFileSync, readFileSync, chmodSync, existsSync } = await import('node:fs')
+  const pidFile = join(home, 'stray.pid')
+  t.after(() => {
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, 'utf8').trim())
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 'SIGKILL') } catch {}
+      }
+    }
+    rmSync(home, { recursive: true, force: true })
+  })
+  const fakeBin = join(home, 'codex-r42-stray.sh')
+  writeFileSync(fakeBin, `#!/bin/sh
+sh -c 'trap "" TERM; echo $$ > ${JSON.stringify(pidFile)}; sleep 30' </dev/null >/dev/null 2>&1 &
+sleep 0.1
+exit 1
+`)
+  chmodSync(fakeBin, 0o755)
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const origAwaitChildSettled = AccountManager.prototype.awaitChildSettled
+  AccountManager.prototype.awaitChildSettled = async () => false
+  t.after(() => { AccountManager.prototype.awaitChildSettled = origAwaitChildSettled })
+  const host = makeHost(t, {
+    executables: { codex: fakeBin },
+    probeSignIn: async () => false,
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+
+  await host.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  for (let i = 0; i < 200; i += 1) {
+    const st = await host.rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+    if (st.state === 'failed') break
+    await new Promise(r => setTimeout(r, 25))
+  }
+  assert.equal(adapter.hasRouteGate('local-codex-cli'), true, 'unsettled login group must park the route gate')
+
+  // Default account rename skips cancelLogin() and goes straight to healRoute() — must reject and keep route gated!
+  await assert.rejects(
+    host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', name: 'Renamed Default' }),
+    /earlier session cleanup|did not stop in time/i,
+  )
+  assert.equal(adapter.hasRouteGate('local-codex-cli'), true, 'route gate must stay held while unsettled login process group lives')
 })

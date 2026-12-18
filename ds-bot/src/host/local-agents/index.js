@@ -2401,6 +2401,7 @@ export function install(rt, {
       return
     }
     const allowWhileStopping = outcome?.allowWhileDisposing === true || disposed
+    const isDisposing = () => disposed || manager?.disposed === true
     const leaseState = captureWriteLease({ allowWhileStopping })
     const readOnlyReason = rt.readOnly?.()
     if (readOnlyReason !== undefined) {
@@ -2418,7 +2419,7 @@ export function install(rt, {
     await adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
     if (configChangedAfterAdoption()) return
     if (noSessionsToDeleteAfterAdoption()) {
-      if (!allowWhileStopping) await refreshLiveSignInOnly()
+      if (!isDisposing()) await refreshLiveSignInOnly()
       return
     }
     const scopedTargets = currentScopedTargets()
@@ -2428,7 +2429,7 @@ export function install(rt, {
     manager.clearIdentityCache(route)
     quotaProbes.invalidate(route, { dropLastGood: true })
     quotaFailover.clear(route)
-    if (!allowWhileStopping) {
+    if (!isDisposing()) {
       const split = splitProfileRoute(route)
       if (split !== null) {
         clearProfileProbe(route)
@@ -2460,7 +2461,7 @@ export function install(rt, {
     }
     if (configChangedAfterAdoption()) return
     if (noSessionsToDeleteAfterAdoption()) {
-      if (!allowWhileStopping) await rt.catalog?.({ fresh: true }).catch(() => {})
+      if (!isDisposing()) await rt.catalog?.({ fresh: true }).catch(() => {})
       return
     }
     try {
@@ -2506,7 +2507,7 @@ export function install(rt, {
       }
       throw error
     }
-    if (!allowWhileStopping) {
+    if (!isDisposing()) {
       await rt.catalog?.({ fresh: true }).catch(() => {})
       if (currentEffectiveSignedIn() === true) {
         unblockSameEngineBots(route, { includeQuota: false, includeSignIn: true, includeDisabled: true, trustSameRouteSignIn: true })
