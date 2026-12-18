@@ -19,6 +19,7 @@ import { FolderMenu } from './folder-menu.js'
 import { ModelMenu } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { isLocalRoute } from './agent-routes.js'
+import { localAgentsInvalidationKey } from './agent-cards.js'
 import { noteClientError } from './diagnostics.js'
 import { requestWindowReload } from './reload-action.js'
 import { t } from './i18n.js'
@@ -1293,7 +1294,7 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
       case 'general': return h(GeneralPage, { roster, actions, run, dsh, openAdvanced: advancedToken })
       case 'shortcuts': return h(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? 'bot', Section: SetSection, Row: SetRow, resetFilterToken: shortcutsResetToken })
       case 'models': return h(ProvidersPage, { actions, roster, Section: SetSection })
-      case 'local-agents': return h(LocalAgentsPage, { run, Section: SetSection, Row: SetRow, readOnly: Boolean(roster?.readOnly) })
+      case 'local-agents': return h(LocalAgentsPage, { run, Section: SetSection, Row: SetRow, readOnly: Boolean(roster?.readOnly), invalidationKey: localAgentsInvalidationKey(roster) })
       // A preset opens the page afresh each time search offers it.
       case 'bot-models': return h(BotModelsPage, { key: request('bot-models')?.key ?? 'bot-models', roster, actions, run, Section: SetSection, preset: request('bot-models')?.id ?? null })
       // It reads the DeepSeek key once; a key saved under Providers changes the catalog's key.

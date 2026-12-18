@@ -576,7 +576,7 @@ export class AccountManager {
     // promise to a run the scan already passed.
     for (let pass = 0; pass < 2; pass += 1) {
       for (const run of this.runs.values()) {
-        if (run.settling === undefined || run.settleCounted === true) continue
+        if (run.settling === undefined || run.settleStarted !== true || run.settleCounted === true) continue
         const left = Math.max(0, deadline - this.now())
         // eslint-disable-next-line no-await-in-loop -- settlement order is serial by design: the budget is shared.
         let timer
@@ -934,9 +934,52 @@ export class AccountManager {
     }
     run.child = child
     this.children.add(child)
+    // Register the awaitable settlement promise immediately at spawn time (not
+    // lazily on `close`) so a cancel/mutation racing between `exit` and `close`
+    // (for example when a stray child holds stdout open) ALWAYS waits for the
+    // exit-triggered hold and invalidation to finish.
+    const settleDeferred = Promise.withResolvers()
+    run.settling = settleDeferred.promise
+    run.settleStarted = false
     const streams = {
       stdout: { decoder: new StringDecoder('utf8'), pending: '' },
       stderr: { decoder: new StringDecoder('utf8'), pending: '' },
+    }
+    const flushStreams = () => {
+      for (const stream of ['stdout', 'stderr']) {
+        const io = streams[stream]
+        const rest = io.pending + io.decoder.end()
+        io.pending = ''
+        if (!run.done && rest.trim() !== '') {
+          for (const rawLine of rest.split('\n')) this.parseLine(run, stripAnsi(rawLine).replace(/\r$/, ''))
+        }
+      }
+    }
+    const startSettlement = (code, signal) => {
+      if (run.settleStarted) return
+      run.settleStarted = true
+      flushStreams()
+      // Acquire the route gate synchronously on exit 0 so no model request or
+      // profile mutation can slip in before `onLoginClose` starts its invalidation.
+      if (code === 0 && !this.disposed && typeof this.deps.holdRoute === 'function' && run.releaseHold === undefined) {
+        run.releaseHold = this.deps.holdRoute(run.route)
+      }
+      void this.onLoginClose(run, code, signal).then(
+        () => undefined,
+        (error) => {
+          run.settleError = error
+          this.deps.warn?.('ds-bot: login close settlement failed: %s', error)
+        },
+      ).finally(() => {
+        settleDeferred.resolve()
+        // run.child is intentionally NOT cleared: a cancel/logout/retry may
+        // still need the process handle (and on POSIX its process-group id)
+        // after close. What leaves the disposal set is what is verifiably
+        // over: a POSIX leader whose process group still lives stays in it —
+        // host shutdown then re-attacks the group and counts it honestly
+        // instead of losing sight of a credential-writing stray.
+        if (process.platform === 'win32' || !processGroupAlive(child.pid)) this.children.delete(child)
+      })
     }
     const parse = (stream, chunk) => {
       if (run.done) return
@@ -959,41 +1002,18 @@ export class AccountManager {
     run.timer.unref?.()
     child.once('error', () => {
       if (!run.done) this.finishRun(run, { state: 'failed', error: `${run.spec.name} login could not start` })
+      if (!run.settleStarted) {
+        run.settleStarted = true
+        this.children.delete(child)
+        settleDeferred.resolve()
+      }
+    })
+    child.once('exit', (code, signal) => {
+      startSettlement(code, signal)
     })
     child.once('close', (code, signal) => {
-      // Flush partial tails so a URL or code printed without a newline still counts.
-      for (const stream of ['stdout', 'stderr']) {
-        const io = streams[stream]
-        const rest = io.pending + io.decoder.end()
-        io.pending = ''
-        if (!run.done && rest.trim() !== '') {
-          for (const rawLine of rest.split('\n')) this.parseLine(run, stripAnsi(rawLine).replace(/\r$/, ''))
-        }
-      }
-      // The run is not settled when its process closes — it is settled when
-      // everything the close started has landed: the probe, the invalidation
-      // chain with its rt.save, and the gate bookkeeping. Cancels, logouts
-      // and profile mutations MUST wait for this promise after the child is
-      // verifiably down, because until it resolves the round can still write
-      // back into the identity the mutation is trying to replace (Hiro P1
-      // round 3). The promise never rejects: the run's terminal state and
-      // run.settleError carry the honest outcome.
-      run.settling = this.onLoginClose(run, code, signal).then(
-        () => undefined,
-        (error) => {
-          run.settleError = error
-          this.deps.warn?.('ds-bot: login close settlement failed: %s', error)
-        },
-      )
-      void run.settling.then(() => {
-        // run.child is intentionally NOT cleared: a cancel/logout/retry may
-        // still need the process handle (and on POSIX its process-group id)
-        // after close. What leaves the disposal set is what is verifiably
-        // over: a POSIX leader whose process group still lives stays in it —
-        // host shutdown then re-attacks the group and counts it honestly
-        // instead of losing sight of a credential-writing stray.
-        if (process.platform === 'win32' || !processGroupAlive(child.pid)) this.children.delete(child)
-      })
+      flushStreams()
+      startSettlement(code, signal)
     })
   }
 
@@ -1104,6 +1124,7 @@ export class AccountManager {
     if (run.child !== undefined) {
       childSettled = await this.awaitChildSettled(run.child)
     }
+    if (!childSettled) return false
     let settlingLanded = true
     if (run.settling !== undefined) {
       let timer
@@ -1616,6 +1637,33 @@ export class AccountManager {
           const startFingerprint = this.fingerprintOf(spec)
           const startStateEpoch = this.deps.stateEpoch?.()
           const startSessions = this.deps.snapshotRouteSessions?.(clean)
+          const parkLogoutGate = (targetSessions = startSessions) => {
+            if (release !== undefined) {
+              this.deferRelease(clean, release, {
+                expectedConfigFingerprint: startFingerprint,
+                expectedStateEpoch: startStateEpoch,
+                targetSessions,
+              })
+              release = undefined
+            }
+          }
+          const runLogoutInvalidation = async (signedInHint) => {
+            this.statusCache.delete(clean)
+            this.clearIdentityCache(clean)
+            try {
+              await this.invalidateIdentity(clean, {
+                signedIn: signedInHint,
+                expectedConfigFingerprint: startFingerprint,
+                expectedStateEpoch: startStateEpoch,
+                ...(startSessions instanceof Map ? { baselineSessions: startSessions } : {}),
+              })
+            } catch (error) {
+              this.deps.warn?.('ds-bot: account invalidation failed: %s', error)
+              parkLogoutGate(error?.targetSessions ?? startSessions)
+              return false
+            }
+            return true
+          }
           if (fileLogout) {
             this.deps.assertWriteLease?.(writeLease)
             removeAntigravityProfileTokens(spec.profileDir)
@@ -1630,7 +1678,7 @@ export class AccountManager {
             try {
               result = await runProbeCommand(launch.file, launch.args, {
                 env: cleanEnv(spec.env ?? {}),
-                timeoutMs: 15_000,
+                timeoutMs: this.deps.logoutTimeoutMs ?? 15_000,
                 signal: logoutController.signal,
                 spawnOptions: { ...launch.options, windowsHide: true },
               })
@@ -1638,12 +1686,26 @@ export class AccountManager {
               this.activeLogouts.delete(logoutOp)
               logoutDone.resolve()
             }
+            if (result.processSettled === false) {
+              // Subprocess could not be confirmed exited after kill: keep the
+              // route gated (fail closed) instead of releasing over an active writer.
+              parkLogoutGate()
+              throw Object.assign(new Error(`${spec.name} logout did not stop cleanly; retry the logout`), { code: 'bot/invalid' })
+            }
             if (result.aborted) {
               if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+              // Credentials may have already been modified before abort landed:
+              // park the route gate so a later lock reclaim heals old sessions safely.
+              parkLogoutGate()
               this.deps.assertWriteLease?.(writeLease)
               throw Object.assign(new Error(`${spec.name} logout was cancelled`), { code: 'bot/invalid' })
             }
             if (result.timedOut) {
+              const postTimeoutProbe = await this.probeSignIn({ spec, executable }).catch(() => null)
+              if (postTimeoutProbe !== true) {
+                const stateEpochChanged = startStateEpoch !== undefined && this.deps.stateEpoch?.() !== startStateEpoch
+                await runLogoutInvalidation(stateEpochChanged ? undefined : (postTimeoutProbe === false ? false : undefined))
+              }
               throw Object.assign(new Error(`${spec.name} logout timed out`), { code: 'bot/invalid' })
             }
           }
@@ -1652,6 +1714,9 @@ export class AccountManager {
             throw Object.assign(new Error(`${spec.name} still reports signed in after logout`), { code: 'bot/invalid' })
           }
           if (!result.ok && probe !== false) {
+            // Logout exited non-zero and sign-in probe was inconclusive: credentials
+            // may have been partially cleared, so invalidate before reporting failure.
+            await runLogoutInvalidation(undefined)
             // The CLI's own output never surfaces in the failure: it is not a
             // trusted channel, and a credential store error needs no echo.
             throw Object.assign(new Error(`${spec.name} logout failed`), { code: 'bot/invalid' })
@@ -1662,30 +1727,13 @@ export class AccountManager {
           if (!sameConfigAfter && stateEpochChanged) {
             throw Object.assign(new Error(`${spec.name} logout finished under an outdated configuration; retry the logout`), { code: 'bot/invalid' })
           }
-          this.statusCache.delete(clean)
-          this.clearIdentityCache(clean)
           // Identity is gone even when the directory is unchanged: the route's
           // CLI threads belong to the previous account and must never be
           // continued. Invalidation completes before the gate releases; a cleanup
           // that never persisted fails the logout honestly — the gate stays
           // parked, and the retry of any login or logout finishes the job.
-          try {
-            await this.invalidateIdentity(clean, {
-              signedIn: stateEpochChanged ? undefined : false,
-              expectedConfigFingerprint: startFingerprint,
-              expectedStateEpoch: startStateEpoch,
-              ...(startSessions instanceof Map ? { baselineSessions: startSessions } : {}),
-            })
-          } catch (error) {
-            this.deps.warn?.('ds-bot: account invalidation failed: %s', error)
-            if (release !== undefined) {
-              this.deferRelease(clean, release, {
-                expectedConfigFingerprint: startFingerprint,
-                expectedStateEpoch: startStateEpoch,
-                targetSessions: error?.targetSessions ?? startSessions,
-              })
-              release = undefined
-            }
+          const cleaned = await runLogoutInvalidation(stateEpochChanged ? undefined : false)
+          if (!cleaned) {
             throw Object.assign(
               new Error(`${spec.name} signed out, but its session cleanup could not be saved; retry the logout`),
               { code: 'bot/invalid' },

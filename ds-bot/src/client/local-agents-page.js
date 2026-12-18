@@ -460,7 +460,7 @@ function matchesAccountQuery(group, account, tokens) {
   return tokens.every(token => hay.includes(token))
 }
 
-export function LocalAgentsPage({ run, readOnly = false }) {
+export function LocalAgentsPage({ run, readOnly = false, invalidationKey = '' }) {
   const [view, setView] = useState(null)
   // null | 'new' | 'profile:new' | 'profile:new:<baseRoute>' | 'profile:dup:<route>' | 'profile:<route>' | 'global:<route>' | custom.id
   const [editSession, setEditSession] = useState(null)
@@ -537,7 +537,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     latestLoadPromiseRef.current = task
     return task
   }
-  useEffect(() => { void load('local-agents') }, [])
+  useEffect(() => { void load('local-agents') }, [invalidationKey, readOnly])
 
   const groups = useMemo(() => (view && view.available !== false ? accountGroups(view, accounts) : []), [view, accounts])
   const addableAgents = useMemo(

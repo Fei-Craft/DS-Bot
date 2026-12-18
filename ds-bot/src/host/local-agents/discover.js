@@ -293,10 +293,10 @@ export function runProbeCommand(file, args, {
   spawnCommand = spawn,
 } = {}) {
   if (signal?.aborted) {
-    return Promise.resolve({ ok: false, timedOut: false, aborted: true, overflowed: false, stdout: '', stderr: '', code: null, signal: null, error: new Error('probe aborted') })
+    return Promise.resolve({ ok: false, timedOut: false, aborted: true, overflowed: false, processSettled: true, stdout: '', stderr: '', code: null, signal: null, error: new Error('probe aborted') })
   }
   if (timeoutMs <= 0) {
-    return Promise.resolve({ ok: false, timedOut: true, aborted: false, overflowed: false, stdout: '', stderr: '', code: null, signal: null, error: new Error('probe timed out') })
+    return Promise.resolve({ ok: false, timedOut: true, aborted: false, overflowed: false, processSettled: true, stdout: '', stderr: '', code: null, signal: null, error: new Error('probe timed out') })
   }
   return new Promise((resolve) => {
     const processGroup = process.platform !== 'win32'
@@ -310,7 +310,7 @@ export function runProbeCommand(file, args, {
         detached: processGroup,
       })
     } catch (error) {
-      resolve({ ok: false, timedOut: false, aborted: false, overflowed: false, stdout: '', stderr: '', code: null, signal: null, error })
+      resolve({ ok: false, timedOut: false, aborted: false, overflowed: false, processSettled: true, stdout: '', stderr: '', code: null, signal: null, error })
       return
     }
 
@@ -336,7 +336,7 @@ export function runProbeCommand(file, args, {
       signal?.removeEventListener('abort', onAbort)
     }
 
-    const finish = ({ code = null, sig = null, spawnError } = {}) => {
+    const finish = ({ code = null, sig = null, spawnError, processSettled = true } = {}) => {
       if (settled) return
       settled = true
       cleanup()
@@ -349,14 +349,18 @@ export function runProbeCommand(file, args, {
             : overflowed ? 'probe output limit exceeded'
               : `probe exited${sig !== null ? ` on ${sig}` : code !== null ? ` with code ${code}` : ''}`,
       ))
-      resolve({ ok, timedOut, aborted, overflowed, stdout, stderr, code, signal: sig, error })
+      resolve({ ok, timedOut, aborted, overflowed, processSettled, stdout, stderr, code, signal: sig, error })
     }
 
     const schedulePostKillClose = (fallbackSig) => {
       postKillTimer = setTimeout(() => {
         child.stdout?.destroy()
         child.stderr?.destroy()
-        finish({ code: child.exitCode, sig: child.signalCode ?? fallbackSig })
+        finish({
+          code: child.exitCode,
+          sig: child.signalCode ?? fallbackSig,
+          processSettled: child.exitCode !== null || child.signalCode !== null,
+        })
       }, POST_KILL_CLOSE_MS)
       postKillTimer.unref?.()
     }

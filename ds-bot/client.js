@@ -93782,7 +93782,7 @@ function matchesAccountQuery(group, account, tokens) {
   ].filter(Boolean).join(" ").toLowerCase();
   return tokens.every((token) => hay.includes(token));
 }
-function LocalAgentsPage({ run: run2, readOnly = false }) {
+function LocalAgentsPage({ run: run2, readOnly = false, invalidationKey = "" }) {
   const [view, setView] = (0, import_react87.useState)(null);
   const [editSession, setEditSession] = (0, import_react87.useState)(null);
   const [armedRemove, setArmedRemove] = (0, import_react87.useState)(null);
@@ -93857,7 +93857,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   };
   (0, import_react87.useEffect)(() => {
     void load("local-agents");
-  }, []);
+  }, [invalidationKey, readOnly]);
   const groups = (0, import_react87.useMemo)(() => view && view.available !== false ? accountGroups(view, accounts) : [], [view, accounts]);
   const addableAgents = (0, import_react87.useMemo)(
     () => groups.filter((group) => group.installed && group.canAdd).map((group) => group.agent),
@@ -106165,7 +106165,7 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
       case "models":
         return (0, import_react104.createElement)(ProvidersPage, { actions, roster, Section: SettingSection });
       case "local-agents":
-        return (0, import_react104.createElement)(LocalAgentsPage, { run: run2, Section: SettingSection, Row: SettingRow, readOnly: Boolean(roster?.readOnly) });
+        return (0, import_react104.createElement)(LocalAgentsPage, { run: run2, Section: SettingSection, Row: SettingRow, readOnly: Boolean(roster?.readOnly), invalidationKey: localAgentsInvalidationKey(roster) });
       // A preset opens the page afresh each time search offers it.
       case "bot-models":
         return (0, import_react104.createElement)(BotModelsPage, { key: request2("bot-models")?.key ?? "bot-models", roster, actions, run: run2, Section: SettingSection, preset: request2("bot-models")?.id ?? null });

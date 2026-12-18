@@ -253,7 +253,7 @@ export function install(rt, {
     const pState = profileProbes.get(route)
     pState?.signInAbort?.abort()
     profileProbes.delete(route)
-    quotaProbes.invalidate(route)
+    quotaProbes.invalidate(route, { dropLastGood: true })
     quotaFailover.clear(route)
   }
   const clearEngineProfileProbes = (baseRoute) => {
@@ -529,6 +529,9 @@ export function install(rt, {
   const captureWriteLease = () => {
     const hasLeaseApi = typeof rt.teamWriteLease === 'function'
     const lease = hasLeaseApi ? rt.teamWriteLease() : undefined
+    if (hasLeaseApi && lease === undefined) {
+      throw Object.assign(new Error('This host does not hold the team write lease; retry the change.'), { code: 'ELOCKLOST' })
+    }
     return {
       lease,
       hasLeaseApi,
@@ -536,11 +539,13 @@ export function install(rt, {
     }
   }
   const assertWriteLease = (captured) => {
-    if (captured.lease !== undefined && typeof rt.assertTeamWriteLease === 'function') {
-      rt.assertTeamWriteLease(captured.lease)
-    } else if (captured.hasLeaseApi && typeof rt.teamWriteLease === 'function') {
-      const current = rt.teamWriteLease()
-      if (current !== undefined && captured.lease === undefined) {
+    if (captured.hasLeaseApi) {
+      if (captured.lease === undefined) {
+        throw Object.assign(new Error('This host does not hold the team write lease; retry the change.'), { code: 'ELOCKLOST' })
+      }
+      if (typeof rt.assertTeamWriteLease === 'function') {
+        rt.assertTeamWriteLease(captured.lease)
+      } else if (typeof rt.teamWriteLease === 'function' && rt.teamWriteLease() !== captured.lease) {
         throw Object.assign(new Error('Bot team state changed during this update; retry the change.'), { code: 'ELOCKLOST' })
       }
     }
@@ -967,6 +972,12 @@ export function install(rt, {
     prevSecretsChanged?.()
     if (!disposed) void adapter.secretsChanged?.().catch(() => {})
   }
+  const prevOnStoreSync = rt.onStoreSync
+  const onLocalAgentsStoreSync = () => {
+    prevOnStoreSync?.()
+    if (!disposed) manager?.cancelStaleLeaseLogins?.()
+  }
+  rt.onStoreSync = onLocalAgentsStoreSync
   let staleFlushTimer
   let staleFlushInFlight = false
   const schedulePendingStaleFlush = (delayMs = 0) => {
@@ -1153,6 +1164,7 @@ export function install(rt, {
     disposed = true
     clearTimeout(staleFlushTimer)
     staleFlushTimer = undefined
+    if (rt.onStoreSync === onLocalAgentsStoreSync) rt.onStoreSync = prevOnStoreSync
     offAdopted?.()
     for (const entry of found.values()) {
       entry.versionAbort?.abort()
@@ -1821,7 +1833,9 @@ export function install(rt, {
           const blocksConcurrentProbe = configChanged || (enabledChanged && enabledNow)
           if (blocksConcurrentProbe) pendingConfigUpdates.add(route)
           try {
-            await manager.cancelLogin(route, { cancelPending: false })
+            if (configChanged || (enabledChanged && !enabledNow)) {
+              await manager.cancelLogin(route, { cancelPending: false })
+            }
             try {
               await manager.healRoute(route)
             } catch (error) {

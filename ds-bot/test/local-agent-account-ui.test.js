@@ -2389,3 +2389,65 @@ test('open useLocalAgents menu re-fetches when roster revision or catalog change
   assert.equal(latest.disabledRoutes.has('local-codex-cli@work'), true)
   harness.unmount()
 })
+
+test('LocalAgentsPage reloads live when invalidationKey or readOnly changes without dropping an open edit draft (R38 P2-3)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let round = 0
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      round += 1
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: round === 1 ? 'Codex CLI' : 'Codex Updated', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: round === 1 ? 'Work' : 'Work Live',
+          displayName: round === 1 ? 'Codex CLI (Work)' : 'Codex CLI (Work Live)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: round === 1 ? 'Work' : 'Work Live', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = (props) => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    ...props,
+  }))
+  let tree = render({ readOnly: true, invalidationKey: '1#local-codex-cli:Codex CLI' })
+  await flush(8)
+  tree = render({ readOnly: true, invalidationKey: '1#local-codex-cli:Codex CLI' })
+  assert.equal(calls.filter(c => c.endpoint === 'local-agents').length, 1)
+  assert.match(textOf(tree), /Work/)
+
+  // Host becomes writable and roster revision updates -> page reloads live.
+  tree = render({ readOnly: false, invalidationKey: '2#local-codex-cli:Codex Updated' })
+  await flush(8)
+  tree = render({ readOnly: false, invalidationKey: '2#local-codex-cli:Codex Updated' })
+  assert.equal(calls.filter(c => c.endpoint === 'local-agents').length, 2)
+  assert.match(textOf(tree), /Work Live/)
+
+  // Open an edit form on Work, type an unsaved draft, then trigger another external revision -> edit form stays mounted with unsaved draft.
+  buttonByText(tree, 'Edit').props.onClick({ stopPropagation: () => {} })
+  tree = render({ readOnly: false, invalidationKey: '2#local-codex-cli:Codex Updated' })
+  const nameInput = find(tree, node => node.type === 'input' && node.props?.value === 'Work Live')
+  assert.ok(nameInput, 'edit form should open for Work Live')
+  nameInput.props.onChange({ target: { value: 'Unsaved Draft' } })
+  tree = render({ readOnly: false, invalidationKey: '3#local-codex-cli:Codex Updated' })
+  await flush(8)
+  tree = render({ readOnly: false, invalidationKey: '3#local-codex-cli:Codex Updated' })
+  assert.equal(calls.filter(c => c.endpoint === 'local-agents').length, 3)
+  assert.ok(find(tree, node => node.type === 'input' && node.props?.value === 'Unsaved Draft'), 'live reload must preserve open edit draft')
+  harness.unmount()
+})

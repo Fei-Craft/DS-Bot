@@ -6770,3 +6770,201 @@ test('explicit ephemeral ask() on another route does not erase main conversation
   assert.equal(mainSel.route, backupRoute, 'ephemeral ask must not delete main session warm failover binding')
   assert.equal(mainSel.sticky, true)
 })
+
+test('empty write lease is rejected and lock loss via onStoreSync cancels active login/logout without file change (R38 P1-1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r38-sync-lease-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  const fakeBin = join(home, 'codex-r38-lease.mjs')
+  writeFileSync(fakeBin, '#!/usr/bin/env node\nconsole.log("https://auth.openai.com/device"); setInterval(() => {}, 1000);\n')
+  chmodSync(fakeBin, 0o755)
+  let currentLease
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+    },
+    readOnly: () => undefined,
+    teamWriteLease: () => currentLease,
+    assertTeamWriteLease: (captured) => {
+      if (captured === undefined || captured !== currentLease) throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+    },
+    teamTools: [],
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => false,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // 1) Empty lease when teamWriteLease API exists must reject beginLogin even if readOnly() has not flipped yet.
+  currentLease = undefined
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' }),
+    err => err?.code === 'ELOCKLOST',
+  )
+
+  // 2) Active login started under lease 1 -> lock changes to lease 2 -> onStoreSync (without onAdopted) cancels active login.
+  currentLease = { epoch: 1, serial: 1 }
+  const started = await rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  assert.ok(started.state === 'starting' || started.state === 'waiting')
+  currentLease = undefined
+  rt.onStoreSync?.()
+  for (let i = 0; i < 40; i += 1) {
+    const st = await rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+    if (st.state === 'cancelled') break
+    await new Promise(r => setTimeout(r, 25))
+  }
+  const afterSync = await rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+  assert.equal(afterSync.state, 'cancelled', 'onStoreSync lock loss must cancel active login without waiting for file change')
+})
+
+test('login exit 0 settles invalidation immediately even while a grandchild holds stdout open before close (R38 P1-2)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r38-exit-close-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  const fakeBin = join(home, 'codex-exit-before-close.mjs')
+  // Spawns a brief child inheriting stdout so `exit` fires immediately while `close` lags ~300ms.
+  writeFileSync(fakeBin, `#!/usr/bin/env node
+import { spawn } from 'node:child_process'
+const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)'], { stdio: ['ignore', 'inherit', 'inherit'] })
+helper.unref()
+process.exit(0)
+`)
+  chmodSync(fakeBin, 0o755)
+  let invalidateCount = 0
+  let releaseSave
+  const saveGate = new Promise(resolve => { releaseSave = resolve })
+  const host = makeHost(t, {
+    executables: { codex: fakeBin },
+    probeSignIn: async () => true,
+    onSave: async () => {
+      invalidateCount += 1
+      await saveGate
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  host.rt.state.localAgents.sessions['s-exit-gap'] = { route: 'local-codex-cli', cliSessionId: 'old-cli-1' }
+
+  await host.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  // Wait for exit 0 -> onLoginClose starts save and blocks on saveGate BEFORE close arrives.
+  for (let i = 0; i < 40 && invalidateCount === 0; i += 1) {
+    await new Promise(r => setTimeout(r, 15))
+  }
+  assert.equal(invalidateCount, 1, 'exit 0 must trigger invalidation immediately without waiting for close')
+
+  // Concurrent cancelLogin during the exit-to-close gap MUST wait for invalidation to finish.
+  let cancelResolved = false
+  const cancelP = host.rt.localAgentsEndpoint('local-agent-login-cancel', { route: 'local-codex-cli' }).then((res) => {
+    cancelResolved = true
+    return res
+  })
+  await new Promise(r => setTimeout(r, 40))
+  assert.equal(cancelResolved, false, 'cancelLogin must wait for exit-triggered invalidation to finish')
+  releaseSave()
+  await cancelP
+  assert.equal(host.rt.state.localAgents.sessions['s-exit-gap'], undefined, 'old session must be cleared before cancel resolves')
+})
+
+test('logout timeout after deleting credentials invalidates stale CLI sessions before reporting failure (R38 P1-3)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r38-logout-timeout-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync, unlinkSync, existsSync } = await import('node:fs')
+  const credFile = join(home, 'creds.json')
+  writeFileSync(credFile, '{"token":"live"}')
+  const fakeBin = join(home, 'codex-timeout-logout.sh')
+  writeFileSync(fakeBin, `#!/bin/sh
+rm -f ${JSON.stringify(credFile)}
+exec sleep 10
+`)
+  chmodSync(fakeBin, 0o755)
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const sessions = new Map([['s-stale', 'cli-stale-1']])
+  let invalidated = false
+  const gateReleased = []
+  const mgr = new AccountManager({
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    scan: async () => {},
+    specForRoute: () => ({ id: 'codex-cli', name: 'Codex CLI', command: 'codex', baseRoute: 'local-codex-cli', profile: false, env: {} }),
+    executableForBase: () => fakeBin,
+    logoutTimeoutMs: 450,
+    probeSignIn: async () => existsSync(credFile),
+    holdRoute: () => () => gateReleased.push(true),
+    snapshotRouteSessions: () => new Map(sessions),
+    invalidateRoute: async () => {
+      invalidated = true
+      sessions.clear()
+    },
+  })
+  t.after(async () => { await mgr.dispose() })
+
+  await assert.rejects(mgr.logout('local-codex-cli'), /logout timed out/i)
+  assert.equal(existsSync(credFile), false, 'logout deleted credentials before hanging')
+  assert.equal(invalidated, true, 'timeout after credential deletion must still run session invalidation')
+  assert.equal(sessions.size, 0, 'stale sessions must be cleared before unlocking route')
+  void unlinkSync
+})
+
+test('local profile configDir rebind clears old account runtime cooldown and renaming a profile preserves active login (R38 P2-1 & P2-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r38-p2-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync, mkdirSync } = await import('node:fs')
+  const dirB = join(home, 'dir-b')
+  mkdirSync(dirB, { recursive: true })
+  const fakeBin = join(home, 'codex-r38-p2.mjs')
+  writeFileSync(fakeBin, '#!/usr/bin/env node\nconsole.log("https://auth.openai.com/device"); setInterval(() => {}, 1000);\n')
+  chmodSync(fakeBin, 0o755)
+  const host = makeHost(t, {
+    executables: { codex: fakeBin },
+    probeSignIn: async () => true,
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const workRoute = added.route
+  const adapter = host.getAdapter()
+
+  // P2-2: Start active login on named profile, then ONLY rename it -> login stays running (not cancelled).
+  const started = await host.rt.localAgentsEndpoint('local-agent-login-begin', { route: workRoute })
+  assert.ok(started.state === 'starting' || started.state === 'waiting')
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { baseRoute: 'local-codex-cli', id: added.id, name: 'Work Renamed' })
+  const afterRename = await host.rt.localAgentsEndpoint('local-agent-login-status', { route: workRoute })
+  assert.notEqual(afterRename.state, 'cancelled', 'renaming a named profile must not cancel its active login')
+  await host.rt.localAgentsEndpoint('local-agent-login-cancel', { route: workRoute })
+
+  // P2-1: Disable default so Work is sole enabled account, put Work in 1h cooldown, rebind configDir to dirB -> cooldown cleared.
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  adapter.deps.onQuotaExhausted(workRoute, { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+  assert.equal(adapter.deps.resolveQuotaRoute(workRoute, { sessionId: 's-rebind-cool' }).allExhausted, true)
+
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { baseRoute: 'local-codex-cli', id: added.id, configDir: dirB })
+  const afterDirChange = adapter.deps.resolveQuotaRoute(workRoute, { sessionId: 's-rebind-cool' })
+  assert.equal(afterDirChange.route, workRoute, 'rebinding configDir locally must clear old account cooldown')
+  assert.equal(afterDirChange.allExhausted, false)
+})
