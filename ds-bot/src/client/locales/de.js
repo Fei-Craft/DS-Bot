@@ -3,6 +3,7 @@
 export const DE = {
   'Work mode': 'Arbeitsmodus',
   'Execution history': 'Ausführungsverlauf',
+  'Worker reported': 'Rückmeldung',
   'Work directly': 'Direkt ausführen',
   Router: 'Router',
   'Worker model': 'Ausführungsmodell',

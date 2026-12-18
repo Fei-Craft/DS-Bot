@@ -3,6 +3,7 @@ import { t } from './i18n.js'
 import { DeepView } from './ui/deep-view.js'
 import { DeepViewActions, DeepViewFields, useCardAction } from './ui/deep-view-blocks.js'
 import { WorkerHistory, workerLabel } from './worker-island.js'
+export { WorkerIslandPod } from './worker-island.js'
 
 function WorkerReply({ botId, worker, actions, readOnly }) {
   const [text, setText] = useState('')
@@ -38,12 +39,12 @@ function WorkerResult({ botId, worker, actions }) {
   return h('div', { className: 'bt-q-inline' },
     h(DeepView, {
       settled: true, wide: true, title: worker.title,
-      detail: [summary, gap].filter(Boolean).join(' '),
+      detail: open ? worker.model : [summary, gap].filter(Boolean).join(' '),
       dataAttrs: { 'data-worker-result': worker.status },
       badge: h('span', { className: 'bt-q-badge' }, workerLabel(worker)),
       expandable: true, open, showBody: open, onToggle: () => setOpen(value => !value),
     }, h('div', { className: 'bt-q-detail' },
-      [summary, gap, artifacts, verification, worker.model].filter(Boolean).map((text, i) => h('p', { key: i }, text)),
+      [summary, gap, artifacts, verification].filter(Boolean).map((text, i) => h('p', { key: i }, text)),
       h(WorkerHistory, { botId, workerId: worker.id, actions }))))
 }
 

@@ -15,9 +15,9 @@ import { SecretTail } from '../../../ds-bot/src/client/secret-card.js'
 import { SessionRecoveryTail } from '../../../ds-bot/src/client/session-recovery-card.js'
 import { RequestTail } from '../../../ds-bot/src/client/transcript-tail.js'
 import { ViewTail } from '../../../ds-bot/src/client/widget-cell.js'
-import { WorkerQuestionTail } from '../../../ds-bot/src/client/worker-result.js'
 import { ApprovalTail } from './approval-tail.js'
 import { ClassicPlanReviewTail, ClassicQuestionTail } from './classic-questions.js'
+import { WorkerQuestionTail } from './lazy-client/worker-lazy.js'
 
 const entry = (kind, order, scope, Comp) => ({ kind, order, scope, render: ctx => h(Comp, { ctx }) })
 

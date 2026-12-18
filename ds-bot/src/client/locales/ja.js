@@ -3,6 +3,7 @@
 export const JA = {
   'Work mode': '作業モード',
   'Execution history': '実行履歴',
+  'Worker reported': '実行側の報告',
   'Work directly': '直接実行',
   Router: 'ルーター',
   'Worker model': '実行モデル',

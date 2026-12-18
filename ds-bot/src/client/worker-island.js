@@ -6,7 +6,7 @@ import { IslandPanel, IslandPod } from './ui/island.js'
 const labels = {
   queued: 'Queued', starting: 'Working', running: 'Working', stopping: 'Stopping...',
   needs_input: 'Waiting for input', needs_verification: 'Check required', partial: 'Partial result',
-  completed: 'Completed', failed: 'Failed', stopped: 'Stopped',
+  completed: 'Completed', reported: 'Worker reported', failed: 'Failed', stopped: 'Stopped',
 }
 export const workerLabel = w => t(labels[w.status] ?? 'Worker')
 const active = w => ['queued', 'starting', 'running', 'stopping'].includes(w.status)

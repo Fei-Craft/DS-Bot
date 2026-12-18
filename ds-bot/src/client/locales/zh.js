@@ -3,6 +3,7 @@
 export const ZH = {
   'Work mode': '工作模式',
   'Execution history': '执行记录',
+  'Worker reported': '工作会话自述',
   'Work directly': '直接执行',
   Router: '路由模式',
   'Worker model': '执行模型',

@@ -1,0 +1,10 @@
+import { loadWorkerViews } from '../../../../ds-bot/src/client/team-core/index.js'
+import { createChunkLoader, createLazyGate } from '../retryable-lazy.js'
+
+const load = createChunkLoader(loadWorkerViews, 'worker-result')
+
+export const WorkerIslandPod = createLazyGate(load, 'WorkerIslandPod', ({ bot }) => Boolean(bot?.workers?.length))
+export const WorkerQuestionTail = createLazyGate(load, 'WorkerQuestionTail', ({ ctx }) =>
+  ctx.use.roster(r => r.byId?.[ctx.sessionId]?.workers?.some(w => w.status === 'needs_input') === true))
+export const WorkerTurnTail = createLazyGate(load, 'WorkerTurnTail', ({ useRoster, turn, sessionId }) =>
+  useRoster(r => r.byId?.[sessionId]?.workers?.some(w => w.parentSessionId === sessionId && w.parentTurn === turn?.turn && w.report) === true))
