@@ -32,21 +32,29 @@ export function ConnectorMark({ connector }) {
 }
 
 
-export function cliSetupText(setup) {
+export function cliSetupText(setup, connector) {
   if (!setup) return null
+  const isDoubao = setup.cliName === 'Doubao CLI' || connector?.auth?.cli === 'doubao'
   if (setup.phase === 'downloading') {
+    if (isDoubao) {
+      return typeof setup.progress === 'number'
+        ? t('Downloading Doubao CLI… {percent}%', { percent: setup.progress })
+        : t('Downloading Doubao CLI…')
+    }
     return typeof setup.progress === 'number'
       ? t('Downloading Grok CLI… {percent}%', { percent: setup.progress })
       : t('Downloading Grok CLI…')
   }
-  if (setup.phase === 'verifying') return t('Setting up Grok CLI…')
+  if (setup.phase === 'verifying') {
+    return isDoubao ? t('Setting up Doubao CLI…') : t('Setting up Grok CLI…')
+  }
   return null
 }
 
 function statusText(connector) {
   if (connector.state === 'connecting') {
     if (connector.pending) return t('Waiting for sign-in…')
-    return cliSetupText(connector.cli?.setup) ?? t('Connecting…')
+    return cliSetupText(connector.cli?.setup, connector) ?? t('Connecting…')
   }
   if (connector.state === 'needs-sign-in') return t('Sign in again')
   if (connector.state === 'needs-client') return t('This service needs an app client ID')
@@ -105,11 +113,33 @@ function DevicePanel({ connector, actions, run, onUseToken }) {
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void run(actions.connectorCancel(connector.id)) }, t('Cancel'))))
 }
 
+function QrPanel({ connector, actions, run }) {
+  const raw = connector.pending?.qrDataUrl
+  const src = typeof raw === 'string' && raw.startsWith('data:image/png;base64,') ? raw : ''
+  return h('div', { className: 'bt-connector-form' },
+    h('div', { className: 'bt-connector-qr' },
+      src
+        ? h('span', { className: 'bt-connector-qr-frame' },
+          h('img', {
+            className: 'bt-connector-qr-img',
+            src,
+            alt: t('Doubao sign-in QR code'),
+            width: 140,
+            height: 140,
+          }))
+        : null,
+      h('div', { className: 'bt-connector-qr-copy' },
+        h('span', { className: 'bt-connector-wait' }, t('Scan with the Doubao app on your phone and confirm.')),
+        h('div', { className: 'bt-connector-form-row' },
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void run(actions.connectorCancel(connector.id)) }, t('Cancel'))))))
+}
+
 // What a sign-in in progress shows, on a catalog tile and in the app's own view.
 export function SignInPanel({ connector, actions, run, onUseToken }) {
   const kind = connector.pending?.kind
   if (kind === 'browser') return h(BrowserPanel, { connector, actions, run })
   if (kind === 'device') return h(DevicePanel, { connector, actions, run, onUseToken })
+  if (kind === 'qr') return h(QrPanel, { connector, actions, run })
   return null
 }
 
@@ -422,6 +452,113 @@ function CliPanel({ connector, actions, run, onCliConnect, readOnly, busy = fals
         }, cliActionLabel)))
 }
 
+function DouyinCliPanel({ connector, actions, run, onCliConnect, readOnly, busy = false }) {
+  const cli = connector.cli ?? {}
+  const [command, setCommand] = useState(cli.command ?? '')
+  const [showPath, setShowPath] = useState(Boolean(cli.command))
+  useEffect(() => {
+    setCommand(cli.command ?? '')
+    if (cli.command) setShowPath(true)
+  }, [cli.command])
+
+  const dirty = command.trim() !== (cli.command ?? '')
+  const settingUp = connector.state === 'connecting' && Boolean(cli.setup)
+  if (settingUp || connector.pending) return null
+
+  const ready = connector.state === 'ready'
+  if (ready) {
+    if (readOnly) return null
+    return h('div', { className: 'bt-connector-form' },
+      !showPath
+        ? h('div', { className: 'bt-connector-form-row' },
+          h('span', { className: 'bt-x-links' },
+            h('button', { type: 'button', className: 'bt-connector-link', onClick: () => setShowPath(true) }, t('Custom CLI path')),
+            h('button', {
+              type: 'button',
+              className: 'bt-connector-link',
+              disabled: busy,
+              onClick: () => void run(actions.connectorDisconnect(connector.id, { logout: true })),
+            }, t('Switch account'))))
+        : h('div', { className: 'bt-connector-form-row' },
+          h('input', {
+            className: 'bt-input',
+            'aria-label': t('Doubao CLI path'),
+            placeholder: 'doubao',
+            value: command,
+            spellCheck: false,
+            autoComplete: 'off',
+            onChange: e => setCommand(e.target.value),
+          }),
+          dirty ? h('button', {
+            type: 'button',
+            className: 'bt-soft bt-soft-sm',
+            disabled: busy,
+            onClick: () => void run(actions.connectorSet(connector.id, { command: command.trim() }), () => { if (!command.trim()) setShowPath(false) }),
+          }, t('Save')) : null,
+          !cli.command && !dirty ? h('button', {
+            type: 'button',
+            className: 'bt-soft bt-soft-sm',
+            onClick: () => setShowPath(false),
+          }, t('Cancel')) : null))
+  }
+
+  if (readOnly) return null
+
+  const canInstallManaged = Boolean(cli.command) && cli.installed === false
+  const cliSummary = t('Auto-installs Doubao CLI and signs in by QR code')
+  const cliHint = t('Uses Doubao CLI built-in search — no Douyin API key required')
+  const cliActionLabel = busy
+    ? t('Connecting…')
+    : connector.state === 'needs-sign-in'
+      ? t('Sign in again')
+      : connector.state === 'error'
+        ? t('Try again')
+        : t('Connect')
+
+  return h('div', { className: 'bt-connector-form bt-x-form' },
+    h('div', { className: 'bt-douyin-body' },
+      showPath
+        ? [
+          h('div', { key: 'path', className: 'bt-x-path-row' },
+            h('input', {
+              className: 'bt-input',
+              'aria-label': t('Doubao CLI path'),
+              placeholder: 'doubao',
+              value: command,
+              spellCheck: false,
+              autoComplete: 'off',
+              disabled: busy,
+              onChange: e => setCommand(e.target.value),
+            }),
+            dirty ? h('button', {
+              type: 'button',
+              className: 'bt-soft bt-soft-sm',
+              disabled: busy,
+              onClick: () => void run(actions.connectorSet(connector.id, { command: command.trim() }), () => { if (!command.trim()) setShowPath(false) }),
+            }, t('Save')) : null,
+            !cli.command && !dirty ? h('button', {
+              type: 'button',
+              className: 'bt-soft bt-soft-sm',
+              onClick: () => setShowPath(false),
+            }, t('Cancel')) : null),
+          h('span', { key: 'hint', className: 'bt-x-hint', title: cliHint }, cliHint),
+        ]
+        : [
+          h('span', { key: 'summary', className: 'bt-x-summary', title: cliSummary }, cliSummary),
+          h('span', { key: 'hint', className: 'bt-x-hint', title: cliHint }, cliHint),
+        ]),
+    h('div', { className: 'bt-connector-form-row bt-x-foot' },
+      h('span', { className: 'bt-x-links' },
+        canInstallManaged ? h('button', { key: 'install', type: 'button', className: 'bt-connector-link', disabled: busy, onClick: () => void run(actions.connectorConnect(connector.id, { mode: 'cli', install: true })) }, t('Install Doubao CLI')) : null,
+        !showPath ? h('button', { key: 'path', type: 'button', className: 'bt-connector-link', onClick: () => setShowPath(true) }, t('Custom CLI path')) : null),
+      h('button', {
+        type: 'button',
+        className: 'bt-soft bt-soft-sm',
+        disabled: busy,
+        onClick: onCliConnect,
+      }, cliActionLabel)))
+}
+
 export function ConnectorRow({ connector, actions, readOnly = false, initialError = null }) {
   const [form, setForm] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -449,8 +586,13 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
   const locked = busy || readOnly
   const row = useRef(null)
   useMorph(row, `${form}:${error !== null}:${connector.state}:${pending?.kind ?? ''}`)
+  const isDoubaoCli = connector.auth?.kind === 'cli' && connector.auth?.cli === 'doubao'
   const signIn = () => {
     if (readOnly) return
+    if (isDoubaoCli) {
+      void run(actions.connectorConnect(connector.id, { mode: 'cli' }))
+      return
+    }
     const win = reserveWindow()
     void run(actions.connectorConnect(connector.id, connector.auth?.kind === 'cli' ? { mode: 'cli' } : {}), view => openSignIn(win, connector.id, view), () => win.close())
   }
@@ -490,7 +632,11 @@ export function ConnectorRow({ connector, actions, readOnly = false, initialErro
     connector.readOnly !== undefined && on && connector.state === 'ready' ? h('div', { className: 'bt-connector-ro' },
       h(SwitchRow, { label: t('Read-only'), on: connector.readOnly === true, disabled: readOnly, onChange: checked => { if (!readOnly) void run(actions.connectorSet(connector.id, { readOnly: checked })) } })) : null,
     h(SignInPanel, { connector, actions, run, onUseToken: () => { if (!readOnly) setForm('token') } }),
-    connector.auth?.kind === 'cli' ? h(CliPanel, { connector, actions, run, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => { setXMode(next); setError(null) } }) : null,
+    connector.auth?.kind === 'cli'
+      ? (isDoubaoCli
+        ? h(DouyinCliPanel, { connector, actions, run, onCliConnect: signIn, readOnly, busy })
+        : h(CliPanel, { connector, actions, run, onCliConnect: signIn, readOnly, busy, xMode, onModeChange: (next) => { setXMode(next); setError(null) } }))
+      : null,
     !readOnly && connector.state === 'needs-client' && !pending?.kind ? h(ClientPanel, { connector, actions, run }) : null,
     !readOnly && form === 'token' ? h(TokenPanel, { connector, actions, run, onDone: () => { setForm(null); setError(null) } }) : null,
     error ? h('div', { className: 'bt-connector-error', role: 'alert' }, hostText(error)) : null)
@@ -1002,6 +1148,12 @@ export const CONNECTOR_CSS = `
 .bt-connector-chips .bt-secret-seg[aria-pressed=true]{background:var(--bt-active)}
 .bt-connector-ro{padding-left:48px}
 .bt-connector-device{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.bt-connector-qr{display:flex;flex-wrap:wrap;align-items:center;gap:12px;min-width:0}
+.bt-connector-qr-frame{flex:none;display:inline-flex;align-items:center;justify-content:center;padding:8px;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-qr-paper)}
+.bt-connector-qr-img{display:block;width:140px;height:140px;border-radius:4px}
+.bt-connector-qr-copy{flex:1 1 150px;min-width:0;display:flex;flex-direction:column;gap:8px}
+.bt-app .bt-connector-qr-img{width:112px;height:112px}
+.bt-douyin-body{display:flex;flex-direction:column;justify-content:center;gap:6px;min-height:48px;min-width:0}
 .bt-connector-copied:empty{display:none}
 .bt-connector-copied-text{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);animation:bt-veil-in .2s ease-out}
 .bt-connector-copied-text svg{flex:none;width:13px;height:13px;color:var(--bt-green)}

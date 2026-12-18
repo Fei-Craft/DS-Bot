@@ -865,3 +865,106 @@ test('X connector tile opens dual-mode detail view supporting both Grok CLI mana
   await flush()
   assert.deepEqual(structuredClone(connectCalls.at(-1)), { id: 'x', body: { mode: 'api', bearerToken: 'AAAA-DEMO-TOKEN' } })
 })
+
+test('Douyin connector connects in place, renders QR sign-in panel, supports Switch account, and appears for local-agent Bots', async () => {
+  const connectCalls = []
+  const disconnectCalls = []
+  const cancelCalls = []
+  const douyinBase = {
+    id: 'douyin',
+    name: 'Douyin',
+    category: 'search',
+    about: 'Search Douyin videos, creators, and comments via Doubao CLI',
+    auth: { kind: 'cli', cli: 'doubao' },
+    bridged: true,
+    mode: 'cli',
+    state: 'off',
+    offFor: [],
+    tools: 0,
+    cli: { name: 'Doubao CLI', installed: false, version: null, signedIn: false, command: '' },
+  }
+  const actions = {
+    connectorConnect: (id, body) => { connectCalls.push({ id, body }); return Promise.resolve({ connectors: [douyinBase] }) },
+    connectorCancel: (id) => { cancelCalls.push(id); return Promise.resolve() },
+    connectorRetry: () => Promise.resolve(),
+    connectorDisconnect: (id, body) => { disconnectCalls.push({ id, body }); return Promise.resolve() },
+    connectorSet: () => Promise.resolve(),
+  }
+
+  // 1. Tile click on Connect starts Doubao CLI connect directly without opening a browser window.
+  opened.length = 0
+  slots.length = 0
+  renderPage({ roster: { connectors: { connectors: [douyinBase], mail: { accounts: [], google: false } } }, actions })
+  const tile = collect(n => n.props?.className === 'bt-app' && flatten(n).includes('Douyin'))[0]
+  assert.ok(tile, 'Douyin app tile rendered')
+  const douyinConnectBtn = (() => {
+    let found = null
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (node.type === 'button' && flatten(node).join('') === 'Connect') found = node
+      walk(node.props?.children)
+    }
+    walk(tile)
+    return found
+  })()
+  assert.ok(douyinConnectBtn, 'Douyin tile Connect button')
+  douyinConnectBtn.props.onClick()
+  await flush()
+  assert.deepEqual(opened, [], 'Douyin QR sign-in must not open an empty browser window')
+  assert.deepEqual(structuredClone(connectCalls.at(-1)), { id: 'douyin', body: { mode: 'cli' } })
+
+  // 2. Downloading progress displays Doubao CLI wording (not Grok CLI).
+  slots.length = 0
+  props = {
+    connector: { ...douyinBase, state: 'connecting', cli: { ...douyinBase.cli, setup: { phase: 'downloading', cliName: 'Doubao CLI', progress: 42 } } },
+    actions,
+  }
+  render(ConnectorRow)
+  assert.ok(flatten(concrete).join(' ').includes('Downloading Doubao CLI… 42%'))
+
+  // 3. Pending QR renders QrPanel with PNG data URL and Cancel button (and rejects non-PNG URLs).
+  slots.length = 0
+  props = {
+    connector: { ...douyinBase, state: 'connecting', pending: { kind: 'qr', qrDataUrl: 'data:image/png;base64,AAAA' } },
+    actions,
+  }
+  render(ConnectorRow)
+  const qrImg = collect(n => n.type === 'img' && n.props?.className === 'bt-connector-qr-img')[0]
+  assert.ok(qrImg, 'QR image rendered')
+  assert.equal(qrImg.props.src, 'data:image/png;base64,AAAA')
+  click('Cancel')
+  await flush()
+  assert.deepEqual(cancelCalls, ['douyin'])
+
+  slots.length = 0
+  props = {
+    connector: { ...douyinBase, state: 'connecting', pending: { kind: 'qr', qrDataUrl: 'javascript:alert(1)' } },
+    actions,
+  }
+  render(ConnectorRow)
+  assert.equal(collect(n => n.type === 'img').length, 0, 'non-PNG data URL must never render as img')
+
+  // 4. Ready Douyin row shows Custom CLI path and Switch account (which sends logout: true).
+  slots.length = 0
+  props = {
+    connector: { ...douyinBase, state: 'ready', account: '小豆包', tools: 3, cli: { ...douyinBase.cli, installed: true, signedIn: true } },
+    actions,
+  }
+  render(ConnectorRow)
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Grok CLI').length, 0, 'Douyin row must not render X mode switcher')
+  click('Switch account')
+  await flush()
+  assert.deepEqual(structuredClone(disconnectCalls.at(-1)), { id: 'douyin', body: { logout: true } })
+
+  // 5. Local-agent Bots see Douyin in BotConnectors because it is a bridged team-tool connector.
+  slots.length = 0
+  props = {
+    bot: { id: 'b1', engine: 'claude-code', model: 'local:claude' },
+    roster: { connectors: { connectors: [{ ...douyinBase, state: 'ready' }], mail: { accounts: [] } } },
+    actions,
+    run: task => task,
+  }
+  render(BotConnectors)
+  assert.ok(flatten(concrete).join(' ').includes('Douyin'))
+})

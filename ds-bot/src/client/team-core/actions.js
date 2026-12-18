@@ -568,7 +568,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     secretDecrypt: passphrase => after(call('secret-decrypt', { passphrase })),
     secretRefreshExternal: (providerId, resolve = false) => after(call('secret-refresh-external', { ...(providerId ? { providerId } : {}), ...(resolve ? { resolve: true } : {}) })),
     connectorConnect: (id, payload = {}) => call('connector-connect', { id, ...payload }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
-    connectorDisconnect: id => after(call('connector-disconnect', { id })),
+    connectorDisconnect: (id, payload = {}) => after(call('connector-disconnect', { id, ...payload })),
     connectorRetry: id => call('connector-retry', { id }).then(value => after(Promise.resolve(value)), async (error) => { await after(Promise.resolve()).catch(() => {}); throw error }),
     connectorSignInCode: (id, input) => after(call('connector-sign-in-code', { id, input })),
     connectorCancel: id => after(call('connector-cancel', { id })),

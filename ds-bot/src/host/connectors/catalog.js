@@ -76,6 +76,11 @@ export const CATALOG = [
     about: 'Search, read, and post on X',
     auth: { kind: 'cli', cli: 'grok' },
   },
+  {
+    id: 'douyin', name: 'Douyin', category: 'search',
+    about: 'Search Douyin videos, creators, and comments via Doubao CLI',
+    auth: { kind: 'cli', cli: 'doubao' },
+  },
   { id: 'mail', name: 'Mailbox', category: 'mail', about: 'Read and send email over IMAP and SMTP', auth: { kind: 'none' } },
 ]
 

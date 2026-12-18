@@ -142,6 +142,13 @@ const AmapMark = mark(
   path('M20.6 3.4L9.1 14.4l1.1 5.8 3.2-3.7 7.2-13.1Z', '#1565C0'),
   path('M20.6 3.4l-7.2 13.1 4.8 3.9 2.4-17Z', '#1E88E5'))
 
+// Douyin: stylized musical note with cyan and crimson chromatic offsets.
+const DOUYIN_NOTE = 'M15.6 3.2v9.9a4.6 4.6 0 1 1-3.3-4.4v3a1.9 1.9 0 1 0 1.4 1.8V3.2h2.7a4.7 4.7 0 0 0 4.2 4.1v2.6a7.3 7.3 0 0 1-5-2z'
+const DouyinMark = () => svg(
+  h('g', { transform: 'translate(-1.1 -0.9)' }, path(DOUYIN_NOTE, '#25F4EE')),
+  h('g', { transform: 'translate(1.1 0.9)' }, path(DOUYIN_NOTE, '#FE2C55')),
+  path(DOUYIN_NOTE, 'var(--bt-mark-ink)'))
+
 // The mailbox and the mail providers with no separate symbol.
 const envelope = fill => mark(
   path('M3.2 5.2h17.6c.7 0 1.3.4 1.6 1L12 13.4 1.6 6.2c.3-.6.9-1 1.6-1Z', fill),
@@ -168,6 +175,7 @@ export const MARKS = {
   context7: Context7Mark,
   mslearn: MslearnMark,
   amap: AmapMark,
+  douyin: DouyinMark,
   mail: EnvelopeBlue,
   'mail-163': EnvelopeRed,
   'mail-126': EnvelopeRed,

@@ -43,7 +43,7 @@ function referencedSecretNames(item) {
 
 // Connector ids are reserved: a capability named like one would collide with
 // its mcp__<id>__* tool prefix. The connectors module registers its ids here.
-export const CONNECTOR_IDS = new Set(['github', 'mail', 'x'])
+export const CONNECTOR_IDS = new Set(['github', 'mail', 'x', 'douyin'])
 export function validateCapabilityName(value, reserved = CONNECTOR_IDS) {
   const name = String(value ?? '').trim()
   if (name.length > 32 || !NAME.test(name) || name === 'github' || reserved.has(name)) {
