@@ -2606,3 +2606,24 @@ test('Chat passes explicit placement (queued / steering / transcript) to noteSen
     inst.unmount()
   }
 })
+
+test('empty brand-new group chat shows a Group chat created separator until the first reply arrives', async () => {
+  let items = []
+  const room = mountRoom(async () => ({ roomId: 'r1', items, cursor: null }))
+  try {
+    await tick()
+    let { tree } = room.rowsOf()
+    const seps = all(tree, child => child.props?.className === 'bt-time-sep' && child.props?.role === 'separator')
+    assert.equal(seps.length, 1, 'shows Group chat created separator on empty new group chat')
+    assert.equal(seps[0].props.children.join(''), 'Group chat created')
+
+    items = [{ id: '1', kind: 'bot', botId: 'b1', name: 'Alpha', color: 'blue', text: 'Hello!', time: 100 }]
+    room.emit('room', { roomId: 'r1' })
+    await tick()
+    ;({ tree } = room.rowsOf())
+    const afterSeps = all(tree, child => child.props?.className === 'bt-time-sep' && child.props?.children?.join?.('') === 'Group chat created')
+    assert.equal(afterSeps.length, 0, 'removes Group chat created separator once first message lands')
+  } finally {
+    room.unmount()
+  }
+})

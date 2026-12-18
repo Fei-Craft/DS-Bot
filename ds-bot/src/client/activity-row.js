@@ -1,7 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { BotMark, RoomAvatar } from './mark.js'
-import { Elapsed, Shimmer, PHRASES, localActivityNote } from './cells.js'
+import { BotMark, RoomAvatar, toolState } from './mark.js'
+import { Elapsed, Shimmer, PHRASES, localActivityNote, workPhrase } from './cells.js'
 import { noteClientError } from './diagnostics.js'
 import { reducedEffects, reducedMotion } from './motion.js'
 import { currentPart } from './text.js'
@@ -236,6 +236,33 @@ export function serverSteeredAt({ sessionId, bot, room, work }) {
   return undefined
 }
 
+// Active speaking members in a group chat (shown at the transcript tail when the
+// transcript does not render its own GroupRelay typing row, e.g. Desktop). Non-speaking
+// background workers stay in the header island (`member-status.js` excludes `speaking`).
+export function roomSpeakers(room, work, roster) {
+  if (!room) return []
+  const list = work?.rooms?.[room.id]
+  if (!Array.isArray(list) || list.length === 0) return []
+  const out = []
+  for (const entry of list) {
+    if (!entry || entry.speaking !== true || typeof entry.botId !== 'string') continue
+    const bot = roster?.byId?.[entry.botId]
+    if (!bot) continue
+    const state = entry.switching === true || !entry.tool ? 'thinking' : toolState(entry.tool)
+    const since = typeof entry.since === 'number' && Number.isFinite(entry.since) && entry.since > 0 ? entry.since : undefined
+    out.push({
+      botId: entry.botId,
+      bot,
+      entry,
+      state,
+      phrase: workPhrase(entry),
+      since,
+      switching: entry.switching === true,
+    })
+  }
+  return out
+}
+
 export function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive, useWork, actions }) {
   const roster = useRoster(value => value)
   const bot = roster.byId[sessionId]
@@ -273,6 +300,21 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     const parsed = JSON.parse(localWorkKey)
     return localActivityNote(parsed.note, parsed.tool)
   }, [localWorkKey])
+  const roomSpeakersKey = useWork?.((work) => {
+    if (!running || room === undefined) return ''
+    const list = work?.rooms?.[room.id]
+    if (!Array.isArray(list) || list.length === 0) return ''
+    const speaking = list
+      .filter(item => item?.speaking === true && typeof item.botId === 'string')
+      .map(({ botId, speaking: isSpeaking, tool, said, note, target, since, switching, folder }) => ({
+        botId, speaking: isSpeaking, tool, said, note, target, since, switching, folder,
+      }))
+    return speaking.length > 0 ? JSON.stringify(speaking) : ''
+  }) ?? ''
+  const activeSpeakers = useMemo(() => {
+    if (!room || !roomSpeakersKey) return []
+    return roomSpeakers(room, { rooms: { [room.id]: JSON.parse(roomSpeakersKey) } }, roster)
+  }, [room, roomSpeakersKey, roster])
   const waitingLocal = localNote?.waiting === true
   const liveKey = useLive((state) => {
     const bucket = state[sessionId]
@@ -359,9 +401,46 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   useEffect(() => { if (!running) actions.clearLive(sessionId) }, [running, sessionId])
   // Only rows that take the activity row's place grow out of it.
   useRowEntrances(() => leaving.current || Date.now() - endedAt.current < 300)
+  const keptSpeakers = useRef([])
+  if (moveAt !== 0) keptSpeakers.current = []
+  else if (activeSpeakers.length > 0) keptSpeakers.current = activeSpeakers
+  else if (phase === null) keptSpeakers.current = []
+  const speakers = moveAt !== 0 ? [] : (activeSpeakers.length > 0 ? activeSpeakers : (leaving.current ? keptSpeakers.current : []))
   const host = useRunningHost(!away && (running || moveAt !== 0 || phase !== null))
-  if (!host || phase === null || !shown) return null
+  if (!host || phase === null || (!shown && speakers.length === 0)) return null
   const exiting = phase === 'out'
+  if (speakers.length > 0) {
+    const canOpen = room !== undefined && typeof actions?.openGroupActivity === 'function'
+    const renderSpeaker = (speaker, index) => {
+      const speakerElapsed = Math.max(speaker.since ?? turnAt ?? runAt.current, inputAt)
+      const labelText = `${speaker.bot.name} · ${speaker.phrase}…`
+      const openLabel = t('View {name}’s group activity', { name: speaker.bot.name })
+      const content = [
+        h('span', { key: `${speaker.botId}:${speaker.phrase}`, className: 'bt-typing-label' }, h(Shimmer, null, labelText)),
+        speakerElapsed > 0 ? h(Elapsed, { key: 'time', at: speakerElapsed, className: 'bt-typing-time' }) : null,
+      ]
+      return h('div', {
+        key: `speaker:${speaker.botId}`,
+        className: 'bt-typing',
+        'data-exiting': exiting ? '' : undefined,
+        'data-speaker': speaker.botId,
+        'data-stack': index > 0 ? '' : undefined,
+      },
+        h('span', { className: 'bt-typing-mark', 'aria-hidden': true },
+          h(BotMark, { bot: speaker.bot, size: 28, state: speaker.state, live: true, pokeable: true })),
+        canOpen
+          ? h('button', {
+            type: 'button',
+            className: 'bt-typing-text bt-typing-task',
+            disabled: exiting,
+            title: openLabel,
+            'aria-label': `${labelText} · ${openLabel}`,
+            onClick: () => actions.openGroupActivity(room.id, speaker.botId, speaker.since, speaker.switching),
+          }, ...content)
+          : h('span', { className: 'bt-typing-text', 'aria-hidden': true }, ...content))
+    }
+    return createPortal(speakers.length === 1 ? renderSpeaker(speakers[0], 0) : speakers.map(renderSpeaker), host)
+  }
   const elapsedAt = moveAt !== 0 ? moveAt : Math.max(turnAt ?? runAt.current, inputAt)
   const textContent = [
     h('span', { key: `${shown.key}:${shown.at}`, className: 'bt-typing-label' }, h(Shimmer, null, `${shown.text}…`)),

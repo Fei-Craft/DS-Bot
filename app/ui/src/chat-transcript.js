@@ -1559,6 +1559,13 @@ export const Transcript = memo(function Transcript({
     () => (deferRoomHead ? roomChat.view.items.slice(-roomMounted) : roomChat.view.items),
     [deferRoomHead, roomChat.view.items, roomMounted],
   )
+  const showRoomCreatedSep = isRoom
+    && roomMatches
+    && !roomChat.view.loading
+    && !roomChat.view.failed
+    && !roomChat.view.cursor
+    && visibleRoomItems.length === 0
+    && transcriptPending.length === 0
 
   return h(Fragment, null,
     viewingSubagent ? h(SubagentLineageBar, {
@@ -1597,6 +1604,7 @@ export const Transcript = memo(function Transcript({
           onKeyDownCapture: onFlowKeyDownCapture,
         },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator' }, t('Conversation history was reloaded')) : null,
+          showRoomCreatedSep ? h('div', { key: 'room-created', className: 'bt-time-sep', role: 'separator' }, t('Group chat created')) : null,
           isRoom
             ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
             : h(SessionTranscript, {

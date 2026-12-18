@@ -2972,6 +2972,7 @@ export const FR = {
   "File is too large for diff preview": "Fichier trop volumineux pour l'aperçu des différences",
   "Earlier output was trimmed": "La sortie précédente a été omise",
   "Conversation history was reloaded": "L’historique de la conversation a été rechargé",
+  "Group chat created": "Discussion de groupe créée",
   "New terminal": "Nouveau terminal",
   "Select shell": "Choisir un shell",
   "Double-click to rename": "Double-cliquer pour renommer",

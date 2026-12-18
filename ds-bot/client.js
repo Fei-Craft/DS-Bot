@@ -2794,6 +2794,7 @@ var init_zh = __esm({
       "File is too large for diff preview": "文件过大，暂不支持差异预览",
       "Earlier output was trimmed": "已省略较早的输出",
       "Conversation history was reloaded": "对话历史已重新加载",
+      "Group chat created": "群聊已创建",
       "New terminal": "新建终端",
       "Select shell": "选择 Shell",
       "Double-click to rename": "双击重命名",
@@ -7188,6 +7189,7 @@ var init_ja = __esm({
       "File is too large for diff preview": "ファイルが大きすぎて差分を表示できません",
       "Earlier output was trimmed": "以前の出力は省略されました",
       "Conversation history was reloaded": "会話履歴を再読み込みしました",
+      "Group chat created": "グループチャットを作成しました",
       "New terminal": "新しいターミナル",
       "Select shell": "シェルを選択",
       "Double-click to rename": "ダブルクリックで名前を変更",
@@ -11839,6 +11841,7 @@ var init_ko = __esm({
       "File is too large for diff preview": "파일이 너무 커서 차이를 미리 볼 수 없습니다",
       "Earlier output was trimmed": "이전 출력이 생략되었습니다",
       "Conversation history was reloaded": "대화 기록을 다시 불러왔습니다",
+      "Group chat created": "그룹 채팅이 생성되었습니다",
       "New terminal": "새 터미널",
       "Select shell": "셸 선택",
       "Double-click to rename": "더블 클릭하여 이름 변경",
@@ -16491,6 +16494,7 @@ var init_es = __esm({
       "File is too large for diff preview": "El archivo es demasiado grande para ver diferencias",
       "Earlier output was trimmed": "La salida anterior se omitió",
       "Conversation history was reloaded": "Se recargó el historial de la conversación",
+      "Group chat created": "Chat grupal creado",
       "New terminal": "Nueva terminal",
       "Select shell": "Seleccionar shell",
       "Double-click to rename": "Doble clic para renombrar",
@@ -21099,6 +21103,7 @@ var init_fr = __esm({
       "File is too large for diff preview": "Fichier trop volumineux pour l'aperçu des différences",
       "Earlier output was trimmed": "La sortie précédente a été omise",
       "Conversation history was reloaded": "L’historique de la conversation a été rechargé",
+      "Group chat created": "Discussion de groupe créée",
       "New terminal": "Nouveau terminal",
       "Select shell": "Choisir un shell",
       "Double-click to rename": "Double-cliquer pour renommer",
@@ -25750,6 +25755,7 @@ var init_de = __esm({
       "File is too large for diff preview": "Datei zu groß für Diff-Vorschau",
       "Earlier output was trimmed": "Frühere Ausgabe wurde ausgelassen",
       "Conversation history was reloaded": "Der Unterhaltungsverlauf wurde neu geladen",
+      "Group chat created": "Gruppenchat erstellt",
       "New terminal": "Neues Terminal",
       "Select shell": "Shell wählen",
       "Double-click to rename": "Doppelklicken zum Umbenennen",
@@ -45474,7 +45480,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-group-replies{display:contents}
 [data-bt-running]{display:block!important;width:100%;min-height:0!important;margin:0!important;padding:0!important}
 [data-bt-running]>span:not([role=status]){display:none!important}
-[data-bt-flow]>.bt-typing{margin-top:var(--bt-flow-gap,12px)!important}
+[data-bt-flow]>.bt-typing:not([data-stack]){margin-top:var(--bt-flow-gap,12px)!important}
 .bt-typing{display:flex;align-items:center;gap:12px;width:fit-content;max-width:100%;height:36px;min-width:0;box-sizing:border-box;padding-inline:8px 4px;contain:layout style;transform-origin:0 50%;animation:bt-typing-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing} backwards}
 .bt-typing[data-exiting]{animation:bt-typing-out .14s cubic-bezier(.22,1,.36,1) forwards}
 .bt-typing>.bt-typing-mark{display:inline-flex;flex-shrink:0}
@@ -81803,6 +81809,29 @@ function serverSteeredAt({ sessionId, bot, room: room2, work }) {
   if (bot !== void 0) return validTime(work?.steered?.[currentPart(bot)]) ?? validTime(work?.steered?.[bot.id]);
   return void 0;
 }
+function roomSpeakers(room2, work, roster) {
+  if (!room2) return [];
+  const list = work?.rooms?.[room2.id];
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const out = [];
+  for (const entry of list) {
+    if (!entry || entry.speaking !== true || typeof entry.botId !== "string") continue;
+    const bot = roster?.byId?.[entry.botId];
+    if (!bot) continue;
+    const state = entry.switching === true || !entry.tool ? "thinking" : toolState(entry.tool);
+    const since = typeof entry.since === "number" && Number.isFinite(entry.since) && entry.since > 0 ? entry.since : void 0;
+    out.push({
+      botId: entry.botId,
+      bot,
+      entry,
+      state,
+      phrase: workPhrase(entry),
+      since,
+      switching: entry.switching === true
+    });
+  }
+  return out;
+}
 function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatus, useLive: useLive2, useWork, actions }) {
   const roster = useRoster((value) => value);
   const bot = roster.byId[sessionId];
@@ -81835,6 +81864,27 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     const parsed = JSON.parse(localWorkKey);
     return localActivityNote(parsed.note, parsed.tool);
   }, [localWorkKey]);
+  const roomSpeakersKey = useWork?.((work) => {
+    if (!running || room2 === void 0) return "";
+    const list = work?.rooms?.[room2.id];
+    if (!Array.isArray(list) || list.length === 0) return "";
+    const speaking = list.filter((item) => item?.speaking === true && typeof item.botId === "string").map(({ botId, speaking: isSpeaking, tool, said, note, target, since, switching, folder }) => ({
+      botId,
+      speaking: isSpeaking,
+      tool,
+      said,
+      note,
+      target,
+      since,
+      switching,
+      folder
+    }));
+    return speaking.length > 0 ? JSON.stringify(speaking) : "";
+  }) ?? "";
+  const activeSpeakers = (0, import_react66.useMemo)(() => {
+    if (!room2 || !roomSpeakersKey) return [];
+    return roomSpeakers(room2, { rooms: { [room2.id]: JSON.parse(roomSpeakersKey) } }, roster);
+  }, [room2, roomSpeakersKey, roster]);
   const waitingLocal = localNote?.waiting === true;
   const liveKey = useLive2((state) => {
     const bucket = state[sessionId];
@@ -81917,9 +81967,50 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     if (!running) actions.clearLive(sessionId);
   }, [running, sessionId]);
   useRowEntrances(() => leaving.current || Date.now() - endedAt.current < 300);
+  const keptSpeakers = (0, import_react66.useRef)([]);
+  if (moveAt !== 0) keptSpeakers.current = [];
+  else if (activeSpeakers.length > 0) keptSpeakers.current = activeSpeakers;
+  else if (phase === null) keptSpeakers.current = [];
+  const speakers = moveAt !== 0 ? [] : activeSpeakers.length > 0 ? activeSpeakers : leaving.current ? keptSpeakers.current : [];
   const host = useRunningHost(!away && (running || moveAt !== 0 || phase !== null));
-  if (!host || phase === null || !shown) return null;
+  if (!host || phase === null || !shown && speakers.length === 0) return null;
   const exiting = phase === "out";
+  if (speakers.length > 0) {
+    const canOpen = room2 !== void 0 && typeof actions?.openGroupActivity === "function";
+    const renderSpeaker = (speaker, index) => {
+      const speakerElapsed = Math.max(speaker.since ?? turnAt ?? runAt.current, inputAt);
+      const labelText = `${speaker.bot.name} · ${speaker.phrase}…`;
+      const openLabel = t("View {name}’s group activity", { name: speaker.bot.name });
+      const content = [
+        (0, import_react66.createElement)("span", { key: `${speaker.botId}:${speaker.phrase}`, className: "bt-typing-label" }, (0, import_react66.createElement)(Shimmer, null, labelText)),
+        speakerElapsed > 0 ? (0, import_react66.createElement)(Elapsed, { key: "time", at: speakerElapsed, className: "bt-typing-time" }) : null
+      ];
+      return (0, import_react66.createElement)(
+        "div",
+        {
+          key: `speaker:${speaker.botId}`,
+          className: "bt-typing",
+          "data-exiting": exiting ? "" : void 0,
+          "data-speaker": speaker.botId,
+          "data-stack": index > 0 ? "" : void 0
+        },
+        (0, import_react66.createElement)(
+          "span",
+          { className: "bt-typing-mark", "aria-hidden": true },
+          (0, import_react66.createElement)(BotMark, { bot: speaker.bot, size: 28, state: speaker.state, live: true, pokeable: true })
+        ),
+        canOpen ? (0, import_react66.createElement)("button", {
+          type: "button",
+          className: "bt-typing-text bt-typing-task",
+          disabled: exiting,
+          title: openLabel,
+          "aria-label": `${labelText} · ${openLabel}`,
+          onClick: () => actions.openGroupActivity(room2.id, speaker.botId, speaker.since, speaker.switching)
+        }, ...content) : (0, import_react66.createElement)("span", { className: "bt-typing-text", "aria-hidden": true }, ...content)
+      );
+    };
+    return (0, import_react_dom14.createPortal)(speakers.length === 1 ? renderSpeaker(speakers[0], 0) : speakers.map(renderSpeaker), host);
+  }
   const elapsedAt = moveAt !== 0 ? moveAt : Math.max(turnAt ?? runAt.current, inputAt);
   const textContent = [
     (0, import_react66.createElement)("span", { key: `${shown.key}:${shown.at}`, className: "bt-typing-label" }, (0, import_react66.createElement)(Shimmer, null, `${shown.text}…`)),

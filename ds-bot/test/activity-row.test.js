@@ -16,7 +16,7 @@ const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..
 const { outputFiles } = await build({
   stdin: {
     contents: [
-      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt } from './src/client/activity-row.js'",
+      "export { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, roomSpeakers } from './src/client/activity-row.js'",
       "export { clientErrors } from './src/client/diagnostics.js'",
     ].join('\n'),
     resolveDir: PLUGIN,
@@ -44,7 +44,7 @@ runInNewContext(outputFiles[0].text, {
   cancelAnimationFrame: id => clearTimeout(id),
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, clientErrors } = module.exports
+const { findHost, releaseHost, rowVisible, pickActivity, freshInputAt, backgroundActivity, serverTurnStart, serverSteeredAt, roomSpeakers, clientErrors } = module.exports
 
 // The shell renders its running status inside the flow, before the pending steering
 // rows, so hosting the row there puts it above an interjection's echo until the echo
@@ -680,6 +680,162 @@ test('ActivityIndicator keeps the real turn clock and tool label while a steer o
     tree = render(React.createElement(ActivityIndicator, makeProps()))
     const elapsed3 = findNode(tree, n => n.props?.className === 'bt-typing-time')
     assert.match(textOf(elapsed3), /^· (20|21)s$/, 'next turn uses its own server start without leaking previous steeredAt')
+  } finally {
+    unmount()
+  }
+})
+
+test('roomSpeakers extracts only active speaking members with accurate state and workPhrase', () => {
+  const room = { id: 'r1', name: 'Design' }
+  const roster = {
+    byId: {
+      b1: { id: 'b1', name: 'Engineer C' },
+      b2: { id: 'b2', name: 'Reviewer' },
+    },
+  }
+  const work = {
+    rooms: {
+      r1: [
+        { botId: 'b1', speaking: true, since: 10_000 },
+        { botId: 'b2', speaking: true, tool: 'read_file', target: 'app.js', since: 12_000 },
+        { botId: 'b2', speaking: false, tool: 'bash', since: 11_000 },
+        { botId: 'missing', speaking: true, since: 13_000 },
+        { self: true, switching: true, folder: true, since: 14_000 },
+      ],
+    },
+  }
+  const speakers = roomSpeakers(room, work, roster)
+  assert.equal(speakers.length, 2)
+  assert.equal(speakers[0].botId, 'b1')
+  assert.equal(speakers[0].state, 'thinking')
+  assert.equal(speakers[0].phrase, 'Thinking about it')
+  assert.equal(speakers[0].since, 10_000)
+  assert.equal(speakers[1].botId, 'b2')
+  assert.equal(speakers[1].state, 'searching')
+  assert.match(speakers[1].phrase, /app\.js/)
+  assert.equal(speakers[1].since, 12_000)
+})
+
+test('ActivityIndicator renders clickable per-speaker rows in group chats, preserves speaker on exit, and yields when relaying', async () => {
+  const { outputFiles: compFiles } = await build({
+    stdin: { contents: "export { ActivityIndicator } from './src/client/activity-row.js'", resolveDir: PLUGIN },
+    bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+  const { React: baseReact, render: baseRender, unmount } = makeStatefulReact()
+  const deferredEffects = []
+  const React = {
+    ...baseReact,
+    useEffect: (fn, deps) => baseReact.useEffect(() => {
+      let cleanup
+      deferredEffects.push(() => { cleanup = fn() })
+      return () => { if (typeof cleanup === 'function') cleanup() }
+    }, deps),
+  }
+  const render = (el) => {
+    const tree = baseRender(el)
+    while (deferredEffects.length > 0) deferredEffects.shift()()
+    return tree
+  }
+  const compDom = new JSDOM('<!doctype html><body><div data-bt-flow id="flow"><div data-bt-running></div></div></body>')
+  const compMod = { exports: {} }
+  runInNewContext(compFiles[0].text, {
+    module: compMod, exports: compMod.exports,
+    document: compDom.window.document,
+    window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+    Element: compDom.window.Element,
+    MutationObserver: compDom.window.MutationObserver,
+    requestAnimationFrame: fn => setTimeout(fn, 0),
+    cancelAnimationFrame: id => clearTimeout(id),
+    setTimeout: () => 1, clearTimeout: () => {},
+    require: name => (name === 'react' ? React : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const { ActivityIndicator } = compMod.exports
+  const findAll = (node, pred) => {
+    if (Array.isArray(node)) return node.flatMap(child => findAll(child, pred))
+    if (!node || typeof node !== 'object') return []
+    return [...(pred(node) ? [node] : []), ...findAll(node.children ?? [], pred)]
+  }
+  const textOf = node => (Array.isArray(node) ? node.map(textOf).join('') : typeof node === 'string' || typeof node === 'number' ? String(node) : (node?.children ?? []).map(textOf).join(''))
+
+  const opened = []
+  const startedAt = Date.now() - 11_000
+  let state = {
+    running: true,
+    live: {},
+    work: {
+      turns: { r1: startedAt },
+      rooms: {
+        r1: [
+          { botId: 'b1', speaking: true, since: startedAt },
+          { botId: 'b2', speaking: true, tool: 'read_file', target: 'chat.js', since: startedAt + 2_000 },
+        ],
+      },
+    },
+  }
+  const makeProps = () => ({
+    sessionId: 'r1',
+    away: false,
+    useRoster: sel => sel({
+      byId: {
+        b1: { id: 'b1', name: 'Engineer C' },
+        b2: { id: 'b2', name: 'Optimizer' },
+      },
+      roomsById: { r1: { id: 'r1', name: 'You, Engineer C, Optimizer', members: ['b1', 'b2'] } },
+    }),
+    useSessionStatus: sel => sel(new Map([['r1', { running: state.running }]])),
+    useSession: sel => sel({ pendingSubmissions: [] }),
+    useLive: sel => sel(state.live),
+    useWork: sel => sel(state.work),
+    actions: {
+      clearLive() {},
+      reportError() {},
+      openGroupActivity: (...args) => opened.push(args),
+    },
+  })
+
+  try {
+    let tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const rows = findAll(tree, n => n.props?.className === 'bt-typing')
+    assert.equal(rows.length, 2, 'renders one row per active speaker in group chat')
+    assert.equal(rows[0].props['data-speaker'], 'b1')
+    assert.equal(rows[1].props['data-speaker'], 'b2')
+    const btns = findAll(tree, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-typing-task'))
+    assert.equal(btns.length, 2, 'speaker rows are clickable buttons when openGroupActivity is available')
+    assert.match(textOf(btns[0]), /Engineer C · Thinking about it…/)
+    assert.match(textOf(btns[0]), /· (11|12)s/)
+    assert.match(textOf(btns[1]), /Optimizer · .*chat\.js…/)
+
+    btns[0].props.onClick()
+    btns[1].props.onClick()
+    assert.deepEqual(opened, [
+      ['r1', 'b1', startedAt, false],
+      ['r1', 'b2', startedAt + 2_000, false],
+    ])
+
+    // When running stops, both the pre-effect frame and exit animation keep speaker rows without flashing back to RoomAvatar.
+    state = { ...state, running: false, work: { turns: {}, rooms: {} } }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-typing' && n.props?.['data-speaker']).length, 2)
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const exitingRows = findAll(tree, n => n.props?.className === 'bt-typing')
+    assert.equal(exitingRows.length, 2)
+    assert.equal(exitingRows[0].props['data-exiting'], '')
+    assert.equal(exitingRows[0].props['data-speaker'], 'b1')
+    assert.equal(exitingRows[1].props['data-stack'], '')
+    const exitingBtns = findAll(tree, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-typing-task'))
+    assert.equal(exitingBtns[0].props.disabled, true)
+
+    // When GroupRelay is active (relay: true), ActivityIndicator yields so DSH plugin mode never double-renders.
+    state = {
+      running: true,
+      live: { r1: { relay1: { relay: true, state: 'orbit', at: startedAt } } },
+      work: { turns: { r1: startedAt }, rooms: { r1: [{ botId: 'b1', speaking: true, since: startedAt }] } },
+    }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const yieldingRows = findAll(tree, n => n.props?.className === 'bt-typing' && n.props['data-exiting'] === undefined)
+    assert.equal(yieldingRows.length, 0)
   } finally {
     unmount()
   }
