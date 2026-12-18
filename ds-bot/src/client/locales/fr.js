@@ -622,6 +622,8 @@ export const FR = {
   "{count} models": "{count} modèles",
   "Refresh models": "Actualiser les modèles",
   "Refreshing…": "Actualisation…",
+  "Refresh {name} models": "Actualiser les modèles de {name}",
+  "Could not refresh models.": "Impossible d’actualiser les modèles.",
   "Models from the endpoint": "Modèles de l’endpoint",
   "Upstream didn't return": "Non renvoyé par l’amont",
   "Keep the ids you still want by hand.": "Cochez à la main les ID que vous voulez garder.",

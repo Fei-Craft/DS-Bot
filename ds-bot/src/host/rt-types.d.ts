@@ -1878,6 +1878,8 @@ export interface HostRuntime {
   updateBot: any
   /** @owner src/host/update.js */
   updateCheck: any
+  /** @owner src/host/models.js */
+  updateLocalAgentCatalog: any
   /** @owner src/host/roster.js */
   updateRoom: any
   /** @owner src/host/update.js */

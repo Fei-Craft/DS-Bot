@@ -1,0 +1,776 @@
+// On-demand SWR refresh for local-agent model lists: 15-minute TTL, 60-second
+// retry cooldown after a warm failure, manual single-route refresh, ACP catalog
+// replacement, and the narrow host catalog sync.
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { LlmRuntime } from '@deepseek-ai/dsh-llm'
+import { createRuntime } from '../index.js'
+import { AcpEngine } from '../src/host/local-agents/acp.js'
+import { LocalAgentAdapter, MODEL_CACHE_FAILURE_RETRY_MS, MODEL_CACHE_TTL_MS } from '../src/host/local-agents/adapter.js'
+import { refreshSearchDirs } from '../src/host/local-agents/discover.js'
+import { ENGINES } from '../src/host/local-agents/engines.js'
+import { install as installLocalAgents } from '../src/host/local-agents/index.js'
+import { JsonRpcPeer } from '../src/host/local-agents/jsonrpc.js'
+import { install as installModels } from '../src/host/models.js'
+import { fakeContext } from './fake-ctx.js'
+
+const ROUTE_A = 'local-acp-refresh-a'
+const ROUTE_B = 'local-acp-refresh-b'
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+const until = async (check, what = 'the condition') => {
+  const end = Date.now() + 4000
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error(`until: ${what} did not hold within 4 s`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
+function makeAdapter(t, { engines, onModelsUpdated } = {}) {
+  const calls = []
+  const updates = []
+  const clock = { now: 1_000_000 }
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    now: () => clock.now,
+    customAgents: () => [
+      { id: 'refresh-a', name: 'Refresh A', command: process.execPath, args: [] },
+      { id: 'refresh-b', name: 'Refresh B', command: process.execPath, args: [] },
+    ],
+    findExecutable: path => path,
+    spawnEngine: (_kind, route) => {
+      const handler = engines?.[route]
+      const engine = {
+        route,
+        listModels: async (options) => {
+          calls.push({ route, options })
+          if (handler !== undefined) return handler(options, calls.filter(entry => entry.route === route).length)
+          return []
+        },
+        async close() {},
+        hasProbedThoughtOptions: () => false,
+      }
+      return engine
+    },
+    usedModels: () => [],
+    record: () => undefined,
+    saveRecord: () => {},
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => tmpdir(),
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+    onModelsUpdated: onModelsUpdated === undefined
+      ? async (route, models) => { updates.push({ route, models }); return true }
+      : onModelsUpdated,
+  })
+  t.after(() => adapter.dispose())
+  return { adapter, calls, updates, clock }
+}
+
+test('a fresh list returns at once and is re-probed in the background only after its TTL', async (t) => {
+  let reply = [{ id: 'm-old', name: 'Old' }]
+  let gate
+  const { adapter, calls, updates, clock } = makeAdapter(t, {
+    engines: {
+      [ROUTE_A]: async () => {
+        if (gate !== undefined) await gate.promise
+        return reply
+      },
+    },
+  })
+
+  // Cold cache waits for the probe; later hot reads start nothing.
+  const first = await adapter.readModels(ROUTE_A)
+  assert.deepEqual(first.map(model => model.id), ['default', 'm-old'])
+  assert.equal(calls.length, 1)
+  assert.equal(updates.length, 1)
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default', 'm-old'])
+  assert.equal(calls.length, 1, 'a fresh list starts no CLI')
+
+  // Stale: the old list returns immediately while one background probe runs.
+  clock.now += MODEL_CACHE_TTL_MS + 1
+  reply = [{ id: 'm-new', name: 'New' }]
+  gate = deferred()
+  const stale = await adapter.readModels(ROUTE_A)
+  assert.deepEqual(stale.map(model => model.id), ['default', 'm-old'])
+  assert.equal(calls.length, 2, 'the expired route is re-probed in the background')
+  // Another look while that probe is in flight merges and still answers at once.
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default', 'm-old'])
+  assert.equal(calls.length, 2, 'concurrent reads merge onto the in-flight probe')
+  gate.resolve()
+  await until(async () => (await adapter.listModels(ROUTE_A)).some(model => model.id === 'm-new'), 'the refreshed model')
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-new'])
+  assert.equal(updates.length, 2)
+  assert.deepEqual(updates.at(-1).models.map(model => model.id), ['default', 'm-new'])
+
+  // The refreshed list has a fresh TTL again.
+  clock.now += 1_000
+  await adapter.readModels(ROUTE_A)
+  assert.equal(calls.length, 2)
+})
+
+test('a warm probe failure keeps the old list and waits out a 60-second retry cooldown', async (t) => {
+  let fail = false
+  let reply = [{ id: 'm-old', name: 'Old' }]
+  const { adapter, calls, clock } = makeAdapter(t, {
+    engines: {
+      [ROUTE_A]: async () => {
+        if (fail) throw new Error('CLI failed')
+        return reply
+      },
+    },
+  })
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default', 'm-old'])
+  clock.now += MODEL_CACHE_TTL_MS + 1
+  fail = true
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default', 'm-old'])
+  await until(() => calls.length === 2, 'the failed background probe')
+  await until(() => adapter.modelFreshness.get(ROUTE_A)?.failedAt !== undefined, 'failure cooldown')
+  await until(() => !adapter.probes.has(ROUTE_A), 'the failed probe teardown')
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-old'])
+
+  // Inside the cooldown a menu read does not keep re-launching the failing CLI.
+  clock.now += MODEL_CACHE_FAILURE_RETRY_MS - 1_000
+  await adapter.readModels(ROUTE_A)
+  assert.equal(calls.length, 2)
+
+  // Manual refresh skips TTL and cooldown and surfaces the failure while keeping the old list.
+  fail = false
+  reply = [{ id: 'm-new', name: 'New' }]
+  const refreshed = await adapter.readModels(ROUTE_A, { refresh: true })
+  assert.deepEqual(refreshed.map(model => model.id), ['default', 'm-new'])
+  assert.equal(calls.length, 3)
+
+  // Now a failing manual refresh keeps the last good list and reports an error.
+  clock.now += MODEL_CACHE_TTL_MS + 1
+  fail = true
+  await assert.rejects(adapter.readModels(ROUTE_A, { refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-new'])
+  await assert.rejects(adapter.readModels(ROUTE_A, { refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-new'])
+
+  // An empty reply counts as a failure too and never clears the warm list.
+  fail = false
+  let empty = false
+  const { adapter: emptyAdapter } = makeAdapter(t, {
+    engines: { [ROUTE_B]: async () => (empty ? [] : [{ id: 'm-one', name: 'One' }]) },
+  })
+  assert.deepEqual((await emptyAdapter.readModels(ROUTE_B)).map(model => model.id), ['default', 'm-one'])
+  empty = true
+  await assert.rejects(emptyAdapter.readModels(ROUTE_B, { refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
+  assert.deepEqual((await emptyAdapter.listModels(ROUTE_B)).map(model => model.id), ['default', 'm-one'])
+})
+
+test('a cold failure retries immediately and concurrent manual refreshes share one probe', async (t) => {
+  let attempts = 0
+  let gate
+  const { adapter, calls } = makeAdapter(t, {
+    engines: {
+      [ROUTE_A]: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('not yet')
+        if (gate !== undefined) await gate.promise
+        return [{ id: 'm-real', name: 'Real' }]
+      },
+    },
+  })
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default'])
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default', 'm-real'])
+  assert.equal(calls.length, 2, 'a cold failure is retryable at once')
+
+  // Manual refresh skips the fresh TTL and merges two concurrent callers.
+  gate = deferred()
+  const one = adapter.readModels(ROUTE_A, { refresh: true })
+  const two = adapter.readModels(ROUTE_A, { refresh: true })
+  await until(() => calls.length === 3, 'the manual refresh probe')
+  gate.resolve()
+  const [a, b] = await Promise.all([one, two])
+  assert.deepEqual(a.map(model => model.id), ['default', 'm-real'])
+  assert.deepEqual(b.map(model => model.id), ['default', 'm-real'])
+  assert.equal(calls.length, 3, 'concurrent manual refreshes merge')
+})
+
+test('a route gate or dispose blocks probing and publishing; a late old probe never wins', async (t) => {
+  let reply = [{ id: 'm-old', name: 'Old' }]
+  const { adapter, calls } = makeAdapter(t, {
+    engines: { [ROUTE_A]: async () => reply, [ROUTE_B]: async () => [{ id: 'm-b', name: 'B' }] },
+  })
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default', 'm-old'])
+  const release = adapter.gateRoute(ROUTE_A)
+  const before = calls.length
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default', 'm-old'])
+  await assert.rejects(adapter.readModels(ROUTE_A, { refresh: true }), { code: 'LOCAL_AGENT_BUSY' })
+  assert.equal(calls.length, before, 'no CLI starts while the identity is switching')
+  // Another route is unaffected by this gate.
+  assert.deepEqual((await adapter.readModels(ROUTE_B, { refresh: true })).map(model => model.id), ['default', 'm-b'])
+  release()
+
+  // A refresh in flight when the cache is dropped must not overwrite the newer answer.
+  const oldGate = deferred()
+  const slow = makeAdapter(t, {
+    engines: {
+      [ROUTE_A]: async (_options, count) => {
+        if (count === 1) {
+          await oldGate.promise
+          return [{ id: 'm-stale', name: 'Stale' }]
+        }
+        return [{ id: 'm-fresh', name: 'Fresh' }]
+      },
+    },
+  })
+  const pending = slow.adapter.readModels(ROUTE_A, { refresh: true })
+  await until(() => slow.calls.length === 1, 'the first probe')
+  slow.adapter.dropModelCache(ROUTE_A)
+  const fresh = await slow.adapter.readModels(ROUTE_A, { refresh: true })
+  assert.deepEqual(fresh.map(model => model.id), ['default', 'm-fresh'])
+  oldGate.resolve()
+  await assert.rejects(pending, { code: 'LOCAL_AGENT_BUSY' })
+  assert.deepEqual((await slow.adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-fresh'], 'the late old probe must not repopulate the cache')
+  assert.equal(slow.updates.some(update => update.models.some(model => model.id === 'm-stale')), false, 'stale evidence is never published')
+
+  // Dispose blocks new work and publishing.
+  const disposed = makeAdapter(t, { engines: { [ROUTE_A]: async () => [{ id: 'm-1' }] } })
+  await disposed.adapter.readModels(ROUTE_A)
+  const updatesBefore = disposed.updates.length
+  await disposed.adapter.dispose()
+  await assert.rejects(disposed.adapter.readModels(ROUTE_A, { refresh: true }), { code: 'LOCAL_AGENT_BUSY' })
+  assert.equal(disposed.updates.length, updatesBefore)
+})
+
+test('OpenCode targeted workspace probes keep their target and do not extend the catalog TTL; Claude stays static', async (t) => {
+  const { adapter, calls, clock } = makeAdapter(t, {
+    engines: {
+      'local-opencode': async (options) => {
+        const models = [{ id: 'op-model', name: 'Open Model', reasoning: { efforts: [{ id: 'high', name: 'high' }] } }]
+        options.publishModels?.(models)
+        return models
+      },
+      'local-claude-code': async () => ['default', 'opus', 'sonnet', 'haiku'].map(id => ({ id, name: id === 'default' ? 'CLI default' : id })),
+    },
+  })
+  const now = clock.now
+  const fresh = await adapter.readModels('local-opencode', { refresh: true })
+  assert.deepEqual(fresh.map(model => model.id), ['default', 'op-model'])
+  const refreshCall = calls.at(-1)
+  assert.equal(refreshCall.options.target, undefined)
+  assert.equal(refreshCall.options.refresh, true)
+  assert.equal(adapter.modelFreshness.get('local-opencode')?.at, now)
+
+  clock.now += 5_000
+  const workspace = mkdtempSync(join(tmpdir(), 'dsb-ws-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true }))
+  const scoped = await adapter.modelsInWorkspace('local-opencode', 'op-model', workspace)
+  assert.ok(scoped.some(model => model.id === 'op-model'))
+  const workspaceCall = calls.at(-1)
+  assert.equal(workspaceCall.options.target, 'op-model')
+  assert.equal(workspaceCall.options.refresh, false)
+  assert.equal(adapter.modelFreshness.get('local-opencode')?.at, now, 'a targeted probe does not renew the catalog TTL')
+
+  // Claude Code's static list is filled once and never expires on TTL.
+  const claudeCalls = () => calls.filter(entry => entry.route === 'local-claude-code').length
+  await adapter.readModels('local-claude-code')
+  await adapter.readModels('local-claude-code', { refresh: true })
+  assert.equal(claudeCalls(), 1)
+  clock.now += MODEL_CACHE_TTL_MS * 3
+  assert.deepEqual((await adapter.readModels('local-claude-code')).map(model => model.id), ['default', 'opus', 'sonnet', 'haiku'])
+  assert.equal(claudeCalls(), 1, 'Claude Code is never re-probed on TTL')
+  adapter.expireModelCache('local-claude-code')
+  await adapter.readModels('local-claude-code')
+  assert.equal(claudeCalls(), 1)
+  // Identity invalidation still resets the static list.
+  adapter.dropModelCache('local-claude-code')
+  await adapter.readModels('local-claude-code')
+  assert.equal(claudeCalls(), 2)
+})
+
+test('Local agents Refresh expires lists without clearing them or starting CLIs', async (t) => {
+  let reply = [{ id: 'm-old', name: 'Old' }]
+  const { adapter, calls } = makeAdapter(t, { engines: { [ROUTE_A]: async () => reply } })
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default', 'm-old'])
+  adapter.expireModelCache(ROUTE_A)
+  reply = [{ id: 'm-new', name: 'New' }]
+  const during = await adapter.readModels(ROUTE_A)
+  assert.deepEqual(during.map(model => model.id), ['default', 'm-old'], 'the old list is kept while re-probing')
+  await until(async () => (await adapter.listModels(ROUTE_A)).some(model => model.id === 'm-new'), 'the background refresh')
+  assert.equal(calls.length, 2)
+})
+
+test('local-agent-models validates refresh strictly and reports manual failures', async (t) => {
+  await refreshSearchDirs()
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  ENGINES['local-devin-cli'] = { ...saved['local-devin-cli'], command: process.execPath, commands: [process.execPath], version: ['-v'] }
+  t.after(() => {
+    for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+    Object.assign(ENGINES, saved)
+  })
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  const rt = { ctx, state: { bots: {}, localAgents: { custom: [], sessions: {} } }, save: async () => {} }
+  t.after(async () => { await ctx.dispose(); await owner.fiber.dispose() })
+  const seen = []
+  let fail = false
+  t.mock.method(LocalAgentAdapter.prototype, 'readModels', async function (route, options) {
+    seen.push([route, options])
+    if (fail) throw Object.assign(new Error('Could not refresh the models of this local agent.'), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
+    return [{ provider: route, id: 'default', name: 'CLI default' }, { provider: route, id: 'm-one', name: 'One' }]
+  })
+  installLocalAgents(rt, { probeSignIn: async () => true, probeVersion: async () => ({ ok: true, version: 'devin 1.0.0' }) })
+  await until(() => rt.isLocalAgentAvailable('local-devin-cli'), 'route registration')
+  await assert.rejects(rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli', refresh: 'yes' }), /boolean/)
+  assert.deepEqual(await rt.localAgentsEndpoint('local-agent-models', { route: 'nope' }), [])
+  const value = await rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli', refresh: true })
+  assert.deepEqual(value.map(model => model.id), ['default', 'm-one'])
+  assert.deepEqual(seen.at(-1), ['local-devin-cli', { refresh: true }])
+  await rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli' })
+  assert.deepEqual(seen.at(-1), ['local-devin-cli', { refresh: false }])
+  fail = true
+  await assert.rejects(rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli', refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
+})
+
+test('a successful refresh invalidates the target workspace probe cache while other workspaces stay isolated', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'dsb-ws-a-'))
+  const other = mkdtempSync(join(tmpdir(), 'dsb-ws-b-'))
+  t.after(() => {
+    rmSync(workspace, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  })
+  let level = 'low'
+  const calls = []
+  let hold
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    customAgents: () => [],
+    findExecutable: path => path,
+    spawnEngine: () => ({
+      async listModels({ workspace: probeWorkspace, target, publishModels, publishWorkspaceModels, refresh }) {
+        calls.push({ workspace: probeWorkspace, target, refresh })
+        if (target !== undefined) {
+          const current = level
+          if (hold !== undefined && probeWorkspace === workspace) await hold.promise
+          const models = [{ id: target, name: target, reasoning: { efforts: [{ id: current, name: current }] } }]
+          publishWorkspaceModels?.(new Map([[target, [{ id: current, name: current }]]]))
+          return models
+        }
+        if (refresh) level = 'high'
+        const models = [{ id: 'm', name: 'm', reasoning: { efforts: [{ id: level, name: level }] } }]
+        publishModels?.(models)
+        return models
+      },
+      async close() {},
+      hasProbedThoughtOptions: () => false,
+    }),
+    record: () => undefined,
+    saveRecord: () => {},
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => workspace,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+  t.after(() => adapter.dispose())
+  const route = 'local-opencode'
+  adapter.modelCatalogCwds.set(route, workspace)
+
+  const before = await adapter.modelsInWorkspace(route, 'm', workspace)
+  assert.equal(before[0].reasoning.efforts[0].id, 'low')
+  const otherBefore = await adapter.modelsInWorkspace(route, 'm', other)
+  assert.equal(otherBefore[0].reasoning.efforts[0].id, 'low')
+  const otherCalls = calls.filter(call => call.workspace === other).length
+
+  // An old workspace probe is still in flight when the catalog refresh lands.
+  hold = deferred()
+  adapter.workspaceModelProbes.get(route).delete(`${workspace}\u0000m`)
+  const late = adapter.modelsInWorkspace(route, 'm', workspace)
+  await until(() => calls.some(call => call.workspace === workspace && call.target === 'm' && calls.length >= 3), 'the late workspace probe')
+
+  const refreshed = await adapter.readModels(route, { refresh: true })
+  assert.deepEqual(refreshed.map(model => model.id), ['default', 'm'])
+  assert.deepEqual(adapter.modelCache.get(route)?.find(model => model.id === 'm')?.reasoning, { efforts: [{ id: 'high', name: 'high' }] })
+  assert.equal(adapter.workspaceModelProbes.get(route)?.has(`${workspace}\u0000m`), false, 'the target workspace cache is dropped on refresh')
+
+  // The late old probe resolves with the pre-refresh level but must not refill the cache.
+  hold.resolve()
+  hold = undefined
+  assert.equal((await late)[0].reasoning.efforts[0].id, 'low')
+  assert.equal(adapter.workspaceModelProbes.get(route)?.has(`${workspace}\u0000m`), false)
+
+  const after = await adapter.modelsInWorkspace(route, 'm', workspace)
+  assert.equal(after[0].reasoning.efforts[0].id, 'high', 'the same workspace re-probes and sees the refreshed level')
+  // The other workspace keeps its own cached probe untouched.
+  assert.equal((await adapter.modelsInWorkspace(route, 'm', other))[0].reasoning.efforts[0].id, 'low')
+  assert.equal(calls.filter(call => call.workspace === other).length, otherCalls, 'other workspaces stay isolated')
+})
+
+// ---------------------------------------------------------------------------
+// ACP catalog replacement on refresh.
+
+function acpPeerFor(worker, reply) {
+  let sessions = 0
+  const peer = new JsonRpcPeer(({ id, method }) => {
+    const respond = response => peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id, ...response }))
+    if (method === 'session/new') {
+      reply.started?.resolve()
+      const answer = () => {
+        const sessionId = `${reply.name}-${++sessions}`
+        respond({ result: {
+          sessionId,
+          ...(reply.modes === undefined ? {} : { modes: { availableModes: reply.modes } }),
+          ...(reply.configOptions === undefined ? {} : { configOptions: reply.configOptions }),
+          ...(reply.models === undefined ? {} : { models: { availableModels: reply.models } }),
+        } })
+        if (reply.notifyUpdate !== undefined) {
+          // Simulate a CLI config notification arriving while the probe is open.
+          worker.sessions.set('probe-session', { acpSessionId: sessionId, _peer: peer, configOptions: [], modes: [], push() {} })
+          peer.handleLine(JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: { sessionId, update: { sessionUpdate: 'config_option_update', configOptions: reply.notifyUpdate } },
+          }))
+        }
+      }
+      if (reply.holdSession !== undefined) void reply.holdSession.then(answer)
+      else answer()
+    } else if (method === 'session/set_config_option' || method === 'session/set_model') {
+      respond({ result: { configOptions: reply.configOptions ?? [] } })
+    } else {
+      respond({ error: { code: -32601, message: 'method not found' } })
+    }
+  })
+  peer.notificationHandler = (method, params) => worker.onNotice(method, params, peer)
+  worker.caps.mcpMode = 'http'
+  worker.peer = peer
+  worker.ensure = async () => peer
+  return peer
+}
+
+const modelOption = ids => ({
+  id: 'model',
+  category: 'model',
+  currentValue: ids[0],
+  options: ids.map(id => ({ value: id, name: id.toUpperCase() })),
+})
+const modeOption = { id: 'mode', category: 'mode', currentValue: 'code', options: [{ value: 'code', name: 'Code' }] }
+const rawModels = ids => ids.map(id => ({ modelId: id, name: id.toUpperCase(), _meta: { reasoningEfforts: [{ id: 'medium', name: 'medium' }] } }))
+
+function acpRefreshEngine(t, replies) {
+  const engine = new AcpEngine('local-acp-refresh-test', { name: 'Refresh ACP', cwdPerProcess: true }, {})
+  const spawnWorker = engine.spawnWorker.bind(engine)
+  const workers = []
+  let index = 0
+  t.mock.method(engine, 'spawnWorker', (...args) => {
+    const worker = spawnWorker(...args)
+    workers.push(worker)
+    const reply = replies[index++]
+    assert.ok(reply, 'unexpected extra probe worker')
+    acpPeerFor(worker, reply)
+    return worker
+  })
+  t.after(() => engine.close())
+  engine.spawnedProbeWorkers = workers
+  return engine
+}
+
+test('ACP refresh replaces the listed models so delisted ones leave while modes stay', async (t) => {
+  const engine = acpRefreshEngine(t, [
+    { name: 'first', modes: [{ id: 'code', name: 'Code' }, { id: 'chat', name: 'Chat' }], configOptions: [modeOption, modelOption(['alpha', 'beta'])], models: rawModels(['alpha', 'beta']) },
+    { name: 'second', configOptions: [modelOption(['alpha', 'gamma'])], models: rawModels(['alpha', 'gamma']) },
+  ])
+  const cwd = tmpdir()
+  const first = await engine.listModels({ cwd, workspace: undefined, target: undefined })
+  assert.deepEqual(first.map(model => model.id), ['alpha', 'beta'])
+  assert.deepEqual(engine.listed.modes.map(mode => mode.id), ['code', 'chat'])
+  const refreshed = await engine.listModels({ cwd, workspace: undefined, target: undefined, refresh: true })
+  assert.deepEqual(refreshed.map(model => model.id), ['alpha', 'gamma'])
+  assert.deepEqual(engine.listed.models.map(entry => entry.modelId), ['alpha', 'gamma'], 'a delisted model leaves the catalog')
+  assert.deepEqual(engine.listed.modes.map(mode => mode.id), ['code', 'chat'], 'modes kept for session resumes')
+  assert.equal(engine.listed.configOptions.find(option => option.id === 'model')?.options.some(option => option.value === 'beta'), false)
+})
+
+test('ACP refresh failure or empty evidence keeps the previous catalog and thinking levels', async (t) => {
+  const engine = acpRefreshEngine(t, [
+    { name: 'first', modes: [{ id: 'code', name: 'Code' }], configOptions: [modeOption, modelOption(['alpha', 'beta'])], models: rawModels(['alpha', 'beta']) },
+    { name: 'empty', configOptions: [modeOption], models: [] },
+  ])
+  const cwd = tmpdir()
+  await engine.listModels({ cwd, workspace: undefined, target: undefined })
+  const refreshed = await engine.listModels({ cwd, workspace: undefined, target: undefined, refresh: true })
+  assert.deepEqual(refreshed, [])
+  assert.deepEqual(engine.listed.models.map(entry => entry.modelId), ['alpha', 'beta'])
+  assert.deepEqual(engine.listed.modes.map(mode => mode.id), ['code'])
+})
+
+test('ACP refresh keeps newer live session evidence that landed while the probe was running', async (t) => {
+  const held = deferred()
+  const started = deferred()
+  const engine = acpRefreshEngine(t, [
+    { name: 'first', modes: [{ id: 'code', name: 'Code' }], configOptions: [modeOption, modelOption(['alpha', 'beta'])], models: rawModels(['alpha', 'beta']) },
+    {
+      name: 'second',
+      configOptions: [modeOption, modelOption(['alpha'])],
+      models: rawModels(['alpha']),
+      holdSession: held.promise,
+      started,
+    },
+  ])
+  const cwd = tmpdir()
+  await engine.listModels({ cwd, workspace: undefined, target: undefined })
+  const refreshing = engine.listModels({ cwd, workspace: undefined, target: undefined, refresh: true })
+  await started.promise
+  // A live session reports a newer model while the refresh probe is still open.
+  engine.remember({
+    configOptions: [modeOption, modelOption(['alpha', 'beta', 'live-only'])],
+    models: { availableModels: rawModels(['alpha', 'beta', 'live-only']) },
+  })
+  held.resolve()
+  const refreshed = await refreshing
+  assert.ok(refreshed.some(model => model.id === 'live-only'), 'newer live evidence is preserved')
+  assert.ok(refreshed.some(model => model.id === 'alpha'))
+})
+
+test('an isolated cwdPerProcess probe worker cannot write a live config notice into the parent catalog', async (t) => {
+  const engine = acpRefreshEngine(t, [
+    { name: 'first', modes: [{ id: 'code', name: 'Code' }], configOptions: [modeOption, modelOption(['alpha', 'beta'])], models: rawModels(['alpha', 'beta']) },
+    {
+      name: 'second',
+      configOptions: [modeOption, modelOption(['alpha'])],
+      models: rawModels(['alpha']),
+      notifyUpdate: [modeOption, modelOption(['alpha', 'beta', 'leaked'])],
+    },
+  ])
+  const cwd = tmpdir()
+  await engine.listModels({ cwd, workspace: undefined, target: undefined })
+  const writeBefore = engine.catalog.writeEpoch
+  const refreshed = await engine.listModels({ cwd, workspace: undefined, target: undefined, refresh: true })
+  assert.ok(engine.spawnedProbeWorkers.every(worker => worker.onListedUpdate === undefined), 'probe workers must not carry onListedUpdate')
+  assert.deepEqual(refreshed.map(model => model.id), ['alpha'], 'the refresh still replaces the delisted model')
+  assert.deepEqual(engine.listed.models.map(entry => entry.modelId), ['alpha'])
+  assert.deepEqual(engine.listed.configOptions.find(option => option.id === 'model')?.options.map(option => option.value), ['alpha'])
+  assert.ok(engine.catalog.writeEpoch >= writeBefore)
+})
+
+test('a plain ACP refresh with a concurrent live write and an empty probe returns [] without touching the live catalog', async (t) => {
+  const live = () => ({
+    configOptions: [modeOption, modelOption(['alpha', 'beta', 'live-only'])],
+    models: { availableModels: rawModels(['alpha', 'beta', 'live-only']) },
+  })
+  const engine = new AcpEngine('local-acp-plain-refresh', { name: 'Plain ACP' }, {})
+  t.after(() => engine.close())
+  engine.remember({
+    modes: { availableModes: [{ id: 'code', name: 'Code' }] },
+    configOptions: [modeOption, modelOption(['alpha', 'beta'])],
+    models: { availableModels: rawModels(['alpha', 'beta']) },
+  })
+  t.mock.method(AcpEngine.prototype, 'probeOnOwnPeer', async function () {
+    assert.notEqual(this, engine, 'the parent engine must not be the probe')
+    // A live session reports newer models while the refresh probe is open.
+    engine.remember(live())
+    return { sessionId: 'probe-empty', configOptions: [modeOption], models: { availableModels: [] } }
+  })
+  const refreshed = await engine.listModels({ cwd: tmpdir(), workspace: undefined, target: undefined, refresh: true })
+  assert.deepEqual(refreshed, [], 'an empty refresh probe must fail even when a live write made the epoch stale')
+  assert.deepEqual(engine.listed.models.map(entry => entry.modelId), ['alpha', 'beta', 'live-only'])
+  assert.ok(engine.listed.configOptions.find(option => option.id === 'model')?.options.some(option => option.value === 'live-only'))
+})
+
+test('a model-scoped refresh with a concurrent live write and an empty probe returns [] and publishes nothing', async (t) => {
+  const live = () => ({
+    configOptions: [modeOption, modelOption(['alpha', 'beta', 'live-only'])],
+    models: { availableModels: rawModels(['alpha', 'beta', 'live-only']) },
+  })
+  const engine = new AcpEngine('local-acp-scoped-refresh', { name: 'Scoped ACP', modelScopedThoughtLevels: true }, {})
+  t.after(() => engine.close())
+  engine.remember({
+    modes: { availableModes: [{ id: 'code', name: 'Code' }] },
+    configOptions: [modeOption, modelOption(['alpha', 'beta'])],
+    models: { availableModels: rawModels(['alpha', 'beta']) },
+  })
+  const published = []
+  t.mock.method(AcpEngine.prototype, 'probeOnOwnPeer', async function () {
+    assert.notEqual(this, engine, 'the parent engine must not be the probe')
+    engine.remember(live())
+    return { sessionId: 'probe-empty', configOptions: [modeOption], models: { availableModels: [] } }
+  })
+  const refreshed = await engine.listModels({
+    cwd: tmpdir(),
+    workspace: tmpdir(),
+    target: undefined,
+    refresh: true,
+    publishModels: (models) => { published.push(models); return true },
+  })
+  assert.deepEqual(refreshed, [], 'an empty refresh probe must not fall back to the old/live list')
+  assert.equal(published.length, 0, 'a failed refresh must not publish the old/live list to the adapter')
+  assert.deepEqual(engine.listed.models.map(entry => entry.modelId), ['alpha', 'beta', 'live-only'])
+  assert.ok(engine.listed.configOptions.find(option => option.id === 'model')?.options.some(option => option.value === 'live-only'))
+})
+
+// ---------------------------------------------------------------------------
+// Narrow host catalog sync and modelsKey.
+
+test('updateLocalAgentCatalog replaces only its route and reports whether the visible list changed', async () => {
+  const localModels = {
+    [ROUTE_A]: [{ provider: ROUTE_A, id: 'default', name: 'CLI default' }, { provider: ROUTE_A, id: 'old', name: 'Old' }],
+  }
+  const otherCalls = []
+  const ctx = {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: ROUTE_A, name: 'Refresh A' }],
+      listModels: async (provider) => {
+        if (provider === ROUTE_A) return localModels[ROUTE_A]
+        otherCalls.push(provider)
+        return [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }]
+      },
+      resolveModelInfo: async () => ({}),
+    },
+    get: () => undefined,
+  }
+  const rt = {
+    ctx,
+    state: { bots: { b: { id: 'b', model: `${ROUTE_A}/old`, appliedModel: `${ROUTE_A}/old` } } },
+    isLocalAgentRoute: route => route === ROUTE_A,
+    isLocalAgentAvailable: route => route === ROUTE_A,
+    isLocalAgentRef: ref => ref.startsWith(`${ROUTE_A}/`),
+    localAgentModels: async () => [],
+    save: async () => {},
+    warn() {},
+  }
+  installModels(rt)
+  await rt.catalog({ fresh: true })
+  assert.deepEqual(rt.cachedCatalog().filter(entry => entry.provider === ROUTE_A).map(entry => entry.id), ['default', 'old'])
+  const otherBefore = otherCalls.length
+
+  // Same list: no change, no feed trigger.
+  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, localModels[ROUTE_A]), false)
+  // Renamed and added models replace the route's entries in place.
+  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, [
+    { provider: ROUTE_A, id: 'default', name: 'CLI default' },
+    { provider: ROUTE_A, id: 'old', name: 'Old Renamed', inputModalities: ['text', 'image'] },
+    { provider: ROUTE_A, id: 'new', name: 'New' },
+  ]), true)
+  const entries = rt.cachedCatalog().filter(entry => entry.provider === ROUTE_A)
+  assert.deepEqual(entries.map(entry => [entry.id, entry.name]), [['default', 'CLI default'], ['old', 'Old Renamed'], ['new', 'New']])
+  assert.deepEqual(entries.find(entry => entry.id === 'old').input, ['text', 'image'])
+  assert.equal(otherCalls.length, otherBefore, 'another provider is never listed again')
+
+  // An unknown model re-asks only that route once and can resolve a new model.
+  rt.localAgentModels = async (route, options) => {
+    assert.equal(route, ROUTE_A)
+    assert.deepEqual(options, { refresh: true })
+    return [{ provider: ROUTE_A, id: 'default', name: 'CLI default' }, { provider: ROUTE_A, id: 'fresh', name: 'Fresh' }]
+  }
+  assert.equal(await rt.resolveModel(`${ROUTE_A}/fresh`), `${ROUTE_A}/fresh`)
+})
+
+test('a successful narrow sync clears thinking levels the CLI no longer reports', async () => {
+  const ctx = {
+    llm: {
+      listProviders: () => [{ id: ROUTE_A, name: 'Refresh A' }],
+      listModels: async () => [{ provider: ROUTE_A, id: 'default', name: 'CLI default' }, { provider: ROUTE_A, id: 'm', name: 'M' }],
+      resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'high', name: 'high' }] } }),
+    },
+    get: () => undefined,
+  }
+  const rt = {
+    ctx,
+    state: { bots: { b: { id: 'b', model: `${ROUTE_A}/m`, appliedModel: `${ROUTE_A}/m` } } },
+    isLocalAgentRoute: route => route === ROUTE_A,
+    isLocalAgentAvailable: () => true,
+    isLocalAgentRef: ref => ref.startsWith(`${ROUTE_A}/`),
+    localAgentModels: async () => [],
+    save: async () => {},
+    warn() {},
+  }
+  installModels(rt)
+  await rt.catalog({ fresh: true })
+  assert.deepEqual(rt.cachedCatalog().find(entry => entry.ref === `${ROUTE_A}/m`)?.reasoning, { efforts: [{ id: 'high', name: 'high' }] })
+
+  // The fresh list still lists m but reports no reasoning: the levels were revoked.
+  const withoutReasoning = [{ provider: ROUTE_A, id: 'default', name: 'CLI default' }, { provider: ROUTE_A, id: 'm', name: 'M' }]
+  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, withoutReasoning), true)
+  assert.equal(rt.cachedCatalog().find(entry => entry.ref === `${ROUTE_A}/m`)?.reasoning, undefined)
+  // The same fresh list again is a no-op, so no repeated live feed is sent.
+  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, withoutReasoning), false)
+
+  // New reasoning evidence replaces the cleared value and is visible as a change.
+  const withNewReasoning = [withoutReasoning[0], { ...withoutReasoning[1], reasoning: { efforts: [{ id: 'low', name: 'low' }] } }]
+  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, withNewReasoning), true)
+  assert.deepEqual(rt.cachedCatalog().find(entry => entry.ref === `${ROUTE_A}/m`)?.reasoning, { efforts: [{ id: 'low', name: 'low' }] })
+})
+
+function stateWithModel(model) {
+  return {
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', instructions: '', createdAt: 1, model } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }
+}
+
+async function startHostWithLocalProvider(t) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-refresh-host-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(stateWithModel(`${ROUTE_A}/named`)))
+  const root = new Context()
+  t.after(async () => {
+    await root.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+  const fake = fakeContext()
+  let local = [{ id: 'named', name: 'Named' }]
+  const llm = {
+    listProviders: () => [{ id: ROUTE_A, name: 'Refresh A' }],
+    listModels: async () => local,
+    resolveModelInfo: async () => ({}),
+  }
+  root.provide('events', fake.events)
+  root.provide('tools', fake.tools)
+  root.provide('systemPrompt', fake.systemPrompt)
+  root.provide('connection', fake.connection)
+  root.provide('llm', llm)
+  root.provide('workspaceRegistry', { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} })
+  root.provide('sessionController', {
+    create: async () => ({ sessionId: 's1' }),
+    resolveAgent: async id => ({ agent: { session: { id, seq: 1 }, followup() {}, status: 'idle' } }),
+    selectModel: async () => {},
+    prompt: async () => {},
+    page: async () => ({ records: [], hasMore: false }),
+  })
+  root.provide('sessionTitle', { rename: async () => {} })
+  root.provide('sessions', { flush: async () => {} })
+  let rt
+  await root.plugin((sub) => { rt = createRuntime(sub, { home }) })
+  rt.isLocalAgentRef = ref => ref.startsWith(`${ROUTE_A}/`)
+  rt.isLocalAgentRoute = route => route === ROUTE_A
+  rt.isLocalAgentAvailable = () => true
+  return { rt, setLocal: (next) => { local = next } }
+}
+
+test('modelsKey follows a renamed local-agent model under the same revision', async (t) => {
+  const { rt, setLocal } = await startHostWithLocalProvider(t)
+  // Let the startup state sync settle so the baseline revision is stable.
+  await rt.channelCall('state', {})
+  await new Promise(resolve => setTimeout(resolve, 150))
+  const first = await rt.channelCall('state', {})
+  assert.equal(first.ok, true, JSON.stringify(first))
+  assert.equal(first.value.models.find(entry => entry.ref === `${ROUTE_A}/named`)?.name, 'Named')
+  const changed = await rt.updateLocalAgentCatalog(ROUTE_A, [{ provider: ROUTE_A, id: 'named', name: 'Named Again' }])
+  assert.equal(changed, true)
+  setLocal([{ id: 'named', name: 'Named Again' }])
+  const second = await rt.channelCall('state', { since: first.value.revision, models: first.value.modelsKey })
+  assert.equal(second.value.revision, first.value.revision)
+  assert.notEqual(second.value.modelsKey, first.value.modelsKey, 'a name-only change must be visible to open menus')
+  assert.equal(second.value.models.find(entry => entry.ref === `${ROUTE_A}/named`)?.name, 'Named Again')
+})

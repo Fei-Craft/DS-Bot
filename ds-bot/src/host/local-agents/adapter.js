@@ -52,6 +52,11 @@ const TURN_CONFIRMING_EVENTS = new Set(['text', 'thought', 'activity', 'call', '
 // breaks during real tasks do not trigger unnecessary cold starts.
 const IDLE_CLOSE_MS = 10 * 60_000
 const IDLE_SESSION_CLOSE_MS = 45 * 60_000
+// A successful local CLI model listing is reused while it is fresh; a stale
+// warm list is handed back at once and re-probed in the background, and a
+// failed re-probe waits before trying again while the last good list stays.
+export const MODEL_CACHE_TTL_MS = 15 * 60_000
+export const MODEL_CACHE_FAILURE_RETRY_MS = 60_000
 const hasUnackedCancel = live => live?.engineSession !== undefined && live.engine?.hasPendingCancel?.(live.engineSession) === true
 // A turn whose CLI reports a tool call still running (a long build or test run)
 // is not idle; only one silent this long is treated as stalled.
@@ -263,6 +268,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.engineSpecs = new Map() // route -> the spec args/env handed to spawnEngine
     this.live = new Map()      // sessionId -> live session
     this.modelCache = new Map()
+    this.modelFreshness = new Map() // route -> { at, failedAt } for modelCache
     this.modelCatalogCwds = new Map()
     this.workspaceModelProbes = new Map()
     this.workspaceModelScope = new AsyncLocalStorage()
@@ -437,9 +443,24 @@ export class LocalAgentAdapter extends LlmAdapter {
     return next
   }
 
+  nowMs() {
+    return (this.deps.now ?? Date.now)()
+  }
+
+  markModelFresh(route) {
+    this.modelFreshness.set(route, { at: this.nowMs() })
+  }
+
+  markModelFailure(route) {
+    const prev = this.modelFreshness.get(route)
+    this.modelFreshness.set(route, { at: prev?.at ?? 0, failedAt: this.nowMs() })
+  }
+
   recordDiscoveredModels(route, models, { epoch, cwd, liveModel } = {}) {
     const current = this.modelEpochOf(route)
     if (epoch !== undefined && epoch !== current) return false
+    // Identity switches and teardown must never publish model evidence.
+    if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return false
     const discovered = (models ?? []).filter(model => model.id !== 'default')
     if (discovered.length === 0) return false
     const scoped = this.specOf(route)?.modelScopedThoughtLevels
@@ -450,6 +471,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.bumpModelEpoch(route)
       this.probes.delete(route)
     }
+    const hadCache = (this.modelCache.get(route)?.length ?? 0) > 0
     const listed = discovered.map(model => ({
       provider: route,
       id: model.id,
@@ -461,6 +483,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       ...(model.reasoning ? { reasoning: { ...model.reasoning, efforts: sortEfforts(model.reasoning.efforts ?? []) } } : {}),
     }))
     this.modelCache.set(route, listed)
+    // A live session's first discovery may seed freshness; later notices must
+    // not keep extending the full catalog's lifetime.
+    if (epoch === undefined && !hadCache) this.markModelFresh(route)
     if (scoped && cwd !== undefined && epoch === undefined) this.workspaceModelProbes.get(route)?.delete(`${cwd}\u0000default`)
     // Only the selected model's live options are authoritative; other entries
     // may still be filled in from a probe.
@@ -486,8 +511,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (this.engines.get(route)?.hasProbedThoughtOptions(workspace, wanted)) return this.listModels(route)
       }
       if (entry === undefined || entry.epoch !== epoch) {
-        entry = { epoch, target, promise: undefined }
-        entry.promise = this.askModels(route, epoch, workspace, target).finally(() => {
+        entry = { epoch, target, promise: undefined, ok: false }
+        entry.promise = this.askModels(route, epoch, workspace, target, { outcome: entry }).finally(() => {
           if (this.probes.get(route) === entry) this.probes.delete(route)
         })
         this.probes.set(route, entry)
@@ -501,6 +526,116 @@ export class LocalAgentAdapter extends LlmAdapter {
       // A catalog probe may have stopped before it reached this model.
       if (!spec.modelScopedThoughtLevels || target === undefined || ((attempted || entry.target === target) && this.modelCatalogCwds.get(route) === workspace)) return this.listModels(route)
     }
+  }
+
+  // A forced catalog re-probe for a warm cache: same shape as probeModels, but
+  // the cached list never short-circuits it. Concurrent callers on the same
+  // route and epoch share the in-flight probe.
+  async refreshModels(route) {
+    const spec = this.specOf(route)
+    if (spec === undefined) return { ok: false }
+    for (;;) {
+      if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return { ok: false, blocked: true }
+      const epoch = this.modelEpochOf(route)
+      let entry = this.probes.get(route)
+      // Let a targeted (OpenCode) probe finish first, then start the catalog pass.
+      if (entry !== undefined && entry.epoch === epoch && entry.target !== undefined) {
+        await entry.promise.catch(() => {})
+        continue
+      }
+      if (entry === undefined || entry.epoch !== epoch) {
+        const workspace = this.modelCatalogCwds.get(route)
+        const created = { epoch, target: undefined, promise: undefined, ok: false }
+        created.promise = this.askModels(route, epoch, workspace, undefined, { outcome: created, refresh: true }).finally(() => {
+          if (this.probes.get(route) === created) this.probes.delete(route)
+        })
+        this.probes.set(route, created)
+        entry = created
+      }
+      await entry.promise.catch(() => {})
+      const current = this.probes.get(route)
+      if (current !== undefined && current !== entry && current.epoch === epoch) continue
+      if (this.modelEpochOf(route) !== epoch) return { ok: false, blocked: true }
+      if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return { ok: false, blocked: true }
+      return { ok: entry.ok === true }
+    }
+  }
+
+  // Whether the route's cached list has aged past its TTL (used to decide when
+  // an on-demand version re-check is worthwhile).
+  isModelCacheStale(route) {
+    const spec = this.specOf(route)
+    if (spec === undefined || spec.kind === 'claude') return false
+    if ((this.modelCache.get(route)?.length ?? 0) === 0) return false
+    const at = this.modelFreshness.get(route)?.at
+    return typeof at !== 'number' || this.nowMs() - at >= MODEL_CACHE_TTL_MS
+  }
+
+  // Marks a cached list stale without clearing it: the next menu read hands
+  // back the last good list and re-probes that one CLI.
+  expireModelCache(route) {
+    if ((this.modelCache.get(route)?.length ?? 0) > 0) this.modelFreshness.set(route, { at: 0 })
+  }
+
+  // A refreshed catalog carries newer per-model thinking levels; cached
+  // workspace probes from before it must not answer for that workspace again.
+  // Other workspaces keep their own isolated cache. When the refresh had no
+  // workspace, every cached workspace probe for the route is superseded.
+  invalidateWorkspaceModelProbes(route, workspace) {
+    const probes = this.workspaceModelProbes.get(route)
+    if (probes === undefined) return
+    if (workspace === undefined) {
+      probes.clear()
+      return
+    }
+    const prefix = `${workspace}\u0000`
+    for (const key of probes.keys()) {
+      if (key.startsWith(prefix)) probes.delete(key)
+    }
+  }
+
+  expireModelCaches() {
+    for (const route of this.modelCache.keys()) this.expireModelCache(route)
+  }
+
+  // What a model menu reads. A cold cache waits for its probe; a fresh warm
+  // list returns without starting anything; a stale warm list returns the last
+  // good list at once and re-probes in the background. `refresh: true` waits
+  // for a fresh probe and surfaces a failure while keeping the old list.
+  async readModels(route, { refresh = false } = {}) {
+    const spec = this.specOf(route)
+    if (spec === undefined) return []
+    const staticModels = spec.kind === 'claude'
+    if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) {
+      if (refresh && !staticModels) throw new LlmError('The local agent is not available right now; try again once it settles.', 'LOCAL_AGENT_BUSY')
+      return this.listModels(route)
+    }
+    if (staticModels) {
+      // Claude Code serves a static list: never re-probe it on TTL.
+      if ((this.modelCache.get(route)?.length ?? 0) > 0) return this.listModels(route)
+      await this.probeModels(route).catch(() => {})
+      return this.listModels(route)
+    }
+    const hasCache = (this.modelCache.get(route)?.length ?? 0) > 0
+    if (refresh) {
+      const result = await this.refreshModels(route)
+      if (!result.ok) {
+        if (result.blocked) throw new LlmError('The local agent is not available right now; try again once it settles.', 'LOCAL_AGENT_BUSY')
+        throw new LlmError('Could not refresh the models of this local agent.', 'LOCAL_AGENT_MODELS_UNAVAILABLE')
+      }
+      return this.listModels(route)
+    }
+    if (!hasCache) {
+      await this.refreshModels(route)
+      return this.listModels(route)
+    }
+    const meta = this.modelFreshness.get(route)
+    const now = this.nowMs()
+    const fresh = typeof meta?.at === 'number' && now - meta.at < MODEL_CACHE_TTL_MS
+    const cooling = typeof meta?.failedAt === 'number' && now - meta.failedAt < MODEL_CACHE_FAILURE_RETRY_MS
+    if (fresh || cooling) return this.listModels(route)
+    void this.refreshModels(route).catch(() => {})
+    return this.listModels(route)
   }
 
   workspaceProbesFor(route) {
@@ -536,14 +671,14 @@ export class LocalAgentAdapter extends LlmAdapter {
     return this.workspaceModelScope.run({ route, models }, run)
   }
 
-  async askModels(route, epoch = this.modelEpochOf(route), workspace, target, { publishWorkspaceModels } = {}) {
-    // A probe must not spawn its CLI while the route's identity is switching —
-    // but it must NOT wait on the gate either: the invalidation that holds it
-    // itself awaits the catalog, and the catalog of a used local model reaches
-    // back into exactly this probe. Waiting would deadlock the chain; the
-    // empty answer degrades to "models unknown" for the switch's duration,
+  async askModels(route, epoch = this.modelEpochOf(route), workspace, target, { publishWorkspaceModels, outcome, refresh = false } = {}) {
+    // A probe must not spawn its CLI while the route's identity is switching or
+    // closing — and it must NOT wait on the gate either: the invalidation that
+    // holds it itself awaits the catalog, and the catalog of a used local model
+    // reaches back into exactly this probe. Waiting would deadlock the chain;
+    // the empty answer degrades to "models unknown" for the switch's duration,
     // which is correct — no CLI starts against the identity being replaced.
-    if (this.hasRouteGate(route)) return []
+    if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return []
     const engine = this.engine(route)
     const token = { route, engine, epoch }
     const cwd = workspace ?? this.deps.probeCwd()
@@ -551,10 +686,32 @@ export class LocalAgentAdapter extends LlmAdapter {
     try {
       const publishModels = models => this.recordDiscoveredModels(route, models, { epoch })
       const scoped = this.specOf(route)?.modelScopedThoughtLevels
-      const models = await engine.listModels({ cwd, mcp: undefined, workspace, target, publishModels: scoped ? publishModels : undefined, publishWorkspaceModels })
+      const models = await engine.listModels({ cwd, mcp: undefined, workspace, target, refresh, publishModels: scoped ? publishModels : undefined, publishWorkspaceModels })
       if (!scoped) publishModels(models)
+      const valid = this.modelEpochOf(route) === epoch
+        && !this.disposed
+        && !this.hasRouteGate(route)
+        && !this.closingRoutes.has(route)
+      let succeeded = false
+      if (target === undefined && valid) {
+        const real = (models ?? []).filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id !== '' && model.id !== 'default')
+        if (real.length > 0) {
+          succeeded = true
+          this.markModelFresh(route)
+          this.invalidateWorkspaceModelProbes(route, workspace)
+        } else if ((this.modelCache.get(route)?.length ?? 0) > 0) {
+          this.markModelFailure(route)
+        }
+      }
+      if (outcome !== undefined) outcome.ok = succeeded
+      if (succeeded) await this.syncDiscoveredModels(route, epoch)
       return models
     } catch {
+      if (target === undefined && this.modelEpochOf(route) === epoch && !this.disposed
+        && !this.hasRouteGate(route) && !this.closingRoutes.has(route)
+        && (this.modelCache.get(route)?.length ?? 0) > 0) {
+        this.markModelFailure(route)
+      }
       return []
     } finally {
       this.activeProbes.delete(token)
@@ -563,10 +720,22 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
+  // Hands a freshly accepted catalog to the host's narrow catalog sync so the
+  // model list and menu update in place. Never runs for superseded evidence.
+  async syncDiscoveredModels(route, epoch) {
+    if (typeof this.deps.onModelsUpdated !== 'function') return
+    if (this.modelEpochOf(route) !== epoch) return
+    const models = await this.listModels(route).catch(() => undefined)
+    if (models === undefined || this.modelEpochOf(route) !== epoch) return
+    if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return
+    await this.deps.onModelsUpdated(route, models)
+  }
+
   dropModelCache(route) {
     if (route === undefined) {
       this.globalModelEpoch = ++this.nextModelEpoch
       this.modelCache.clear()
+      this.modelFreshness.clear()
       this.modelCatalogCwds.clear()
       this.workspaceModelProbes.clear()
       this.probes.clear()
@@ -574,6 +743,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     } else {
       this.bumpModelEpoch(route)
       this.modelCache.delete(route)
+      this.modelFreshness.delete(route)
       this.modelCatalogCwds.delete(route)
       this.workspaceModelProbes.delete(route)
       this.probes.delete(route)

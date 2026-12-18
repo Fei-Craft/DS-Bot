@@ -1,11 +1,12 @@
 // Local agent discovery, CLI logos, CLI pickers and the engine-switch confirmation shared
 // by Create Bot, Bot details and Bot settings.
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
-import { agentAvatar, isLocalRoute, routeOf } from './agent-routes.js'
+import { agentAvatar, isLocalRoute, routeOf, splitProfileRoute } from './agent-routes.js'
 import { call } from './api.js'
 import { runModeNotes } from './bot-draft.js'
-import { CheckIcon } from './icons.js'
+import { CheckIcon, RefreshIcon } from './icons.js'
 import { Segmented } from './motion.js'
+import { HoverTip } from './ui/hover.js'
 import { t } from './i18n.js'
 
 const MenuCaret = () => h('svg', { className: 'bt-model-caret', width: 12, height: 12, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M5.5 8l4.5 4.5L14.5 8' }))
@@ -114,6 +115,12 @@ export function CliList({ agents, known, scanning, refresh, selected, onPick, ac
   })))
 }
 
+// A route has a real cached list once a probe returned models; the always-present CLI
+// default alone means the first look has not answered yet.
+export function hasLocalModels(rosterModels, route) {
+  return route !== '' && (rosterModels ?? []).some(model => routeOf(model.ref) === route && model.id !== 'default')
+}
+
 // Models offered under one local CLI route: whatever the host already knows for it,
 // falling back to its CLI default so the user can pick immediately before probing finishes.
 export function localAgentModelsFor(rosterModels, agent) {
@@ -193,8 +200,34 @@ function CliGroupSignIn({ command }) {
   }, copied ? t('Copied') : t('Sign in'))
 }
 
+// Claude Code keeps a fixed model list, so a refresh button would promise nothing.
+export function isStaticLocalAgent(route) {
+  const base = splitProfileRoute(route)?.baseRoute ?? route
+  return base === 'local-claude-code'
+}
+
+// One route's manual re-probe, shared by the CLI groups and the single-CLI picker.
+// The button stays a sibling of the group toggle so a click never expands or picks.
+export function CliRefreshButton({ route, name, busy = false, onRefresh }) {
+  return h(HoverTip, { label: busy ? t('Refreshing…') : t('Refresh models'), className: 'bt-cli-refresh-wrap' },
+    h('button', {
+      type: 'button',
+      className: 'bt-icon-btn bt-cli-refresh',
+      'aria-label': t('Refresh {name} models', { name: name ?? route }),
+      'aria-busy': busy || undefined,
+      disabled: busy,
+      'data-busy': busy ? '' : undefined,
+      'data-route': route,
+      onClick: (event) => {
+        event?.preventDefault?.()
+        event?.stopPropagation?.()
+        if (!busy) onRefresh?.(route)
+      },
+    }, h(RefreshIcon)))
+}
+
 // Expandable CLI groups inside the unified ModelMenu's Local agents tab.
-export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current, currentEngine, query = '', opening = 0, readingRoute = '', onExpand, onPick, actions, onClose }) {
+export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current, currentEngine, query = '', opening = 0, readingRoute = '', readingRoutes = {}, readErrors = {}, onExpand, onRefresh, onPick, actions, onClose }) {
   const [state, setState] = useState({ opening, manual: NO_MANUAL })
   const expandedRef = useRef('')
   const merged = mergeLocalAgents(agents, rosterModels, currentEngine)
@@ -242,6 +275,9 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
   return groups.map(({ agent, models }) => {
     const open = openOf(agent.route)
     const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : ''
+    const reading = readingRoutes?.[agent.route] !== undefined || readingRoute === agent.route
+    const cached = hasLocalModels(rosterModels, agent.route)
+    const error = readErrors?.[agent.route]
     return h(Fragment, { key: `cli:${agent.route}` },
       h('div', { className: 'bt-cli-group-row' },
         filtering
@@ -259,7 +295,16 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
             h(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: 'bt-cli-menu-logo' }),
             h('span', { className: 'bt-menu-label' }, agent.name),
             statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null),
-        agent.signedIn === false && agent.signIn ? h(CliGroupSignIn, { command: agent.signIn }) : null),
+        agent.signedIn === false && agent.signIn ? h(CliGroupSignIn, { command: agent.signIn }) : null,
+        typeof onRefresh === 'function' && !isStaticLocalAgent(agent.route)
+          ? h(CliRefreshButton, {
+              route: agent.route,
+              name: agent.name,
+              busy: reading,
+              onRefresh: target => onRefresh(target),
+            })
+          : null),
+      error ? h('div', { className: 'bt-cli-refresh-error', role: 'alert' }, error) : null,
       open ? h(Fragment, null,
         models.map(model => h('button', {
           key: model.ref, type: 'button', role: 'menuitemradio',
@@ -269,7 +314,7 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
         },
         h('span', { className: 'bt-menu-label' }, localModelLabel(model)),
         h('span', { className: 'bt-model-tick', 'aria-hidden': true }, model.ref === current ? h(CheckIcon) : null))),
-        readingRoute === agent.route ? h('div', { className: 'bt-model-none bt-cli-reading', role: 'status' }, t('Reading models…')) : null) : null)
+        reading && !cached ? h('div', { className: 'bt-model-none bt-cli-reading', role: 'status' }, t('Reading models…')) : null) : null)
   })
 }
 
@@ -346,6 +391,11 @@ export const AGENT_CARDS_CSS = `
 .bt-cli-menu-dot[data-state=true]{background:var(--bt-green)}
 .bt-cli-menu-dot[data-state=false]{background:var(--bt-warn)}
 .bt-cli-menu-login{flex:none;min-height:22px;padding:0 6px}
+.bt-cli-refresh-wrap{flex:none}
+.bt-cli-refresh{flex:none}
+.bt-cli-refresh[data-busy] svg{animation:bt-model-spin .9s linear infinite}
+.bt-cli-refresh-error{padding:4px 8px 6px 28px;font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
+.bt-model-scroll>.bt-cli-refresh-error{padding-left:8px}
 .bt-menu button.bt-cli-model-item{padding-left:28px}
 .bt-cli-reading{padding:4px 8px 6px 28px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-runmode{display:flex;flex-direction:column;gap:12px;padding:0 12px 12px}
@@ -367,5 +417,5 @@ export const AGENT_CARDS_CSS = `
 .bt-runmode-drawer .bt-runmode-target-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-runmode-drawer .bt-runmode-notes{gap:5px;padding-left:14px;line-height:18px;text-wrap:pretty}
 .bt-runmode-drawer .bt-runmode-notes li::marker{color:var(--bt-ink-3)}
-@media (prefers-reduced-motion:reduce){.bt-loading-spin{animation-duration:2s}}
+@media (prefers-reduced-motion:reduce){.bt-loading-spin{animation-duration:2s}.bt-cli-refresh[data-busy] svg{animation:none}}
 `

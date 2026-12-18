@@ -322,7 +322,9 @@ export function install(rt) {
     if (catalog === cachedModelsKeyCatalog && def === cachedModelsKeyDefault) return cachedModelsKeyStr
     cachedModelsKeyCatalog = catalog
     cachedModelsKeyDefault = def
-    cachedModelsKeyStr = `${catalog.map(entry => `${entry.ref}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')}|${def}`
+    // The display fields matter too: a renamed model (same ref) must still
+    // reach an open picker through a same-revision roster update.
+    cachedModelsKeyStr = `${catalog.map(entry => `${entry.ref}\u0000${entry.name ?? ''}\u0000${entry.providerName ?? ''}${entry.input ? `\u0001${entry.input.join('+')}` : ''}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')}|${def}`
     return cachedModelsKeyStr
   }
   const publicCards = (cards, decorate) => Object.fromEntries(Object.entries(cards ?? {}).map(([sessionId, raw]) => {
