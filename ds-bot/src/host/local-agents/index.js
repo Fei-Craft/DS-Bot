@@ -549,7 +549,7 @@ export function install(rt, {
     }
   }
 
-  const unblockSameEngineBots = (route, { includeQuota = true, includeSignIn = false, includeDisabled = false } = {}) => {
+  const unblockSameEngineBots = (route, { includeQuota = true, includeSignIn = false, includeDisabled = false, trustSameRouteSignIn = false } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
     if (!isRouteEnabled(route)) return
     const baseRoute = baseRouteOf(route)
@@ -575,7 +575,10 @@ export function install(rt, {
       if (includeQuota && blocked.code === 'LOCAL_AGENT_QUOTA' && baseRouteOf(blocked.provider) === baseRoute) {
         return canRunBlockedProvider()
       }
-      if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
+      if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && baseRouteOf(blocked.provider) === baseRoute) {
+        if (trustSameRouteSignIn && blocked.provider === route) return true
+        return canRunBlockedProvider()
+      }
       if (includeDisabled && blocked.code === 'LOCAL_AGENT_MISSING' && baseRouteOf(blocked.provider) === baseRoute) {
         return canRunBlockedProvider()
       }
@@ -606,7 +609,7 @@ export function install(rt, {
       }
     }
     if (view !== null && quotaFailover.observeQuota(route, view)) {
-      unblockSameEngineBots(route, { includeQuota: true, includeDisabled: true })
+      unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true })
     }
   }
   const spawnEngine = (kind, route, spec) => spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate })
@@ -840,22 +843,24 @@ export function install(rt, {
     const signatures = new Map()
     const globals = globalsMap()
     for (const route of Object.keys(ENGINES)) {
-      signatures.set(route, JSON.stringify({
-        kind: 'global',
+      signatures.set(route, {
+        identitySig: JSON.stringify({ kind: 'global' }),
         enabled: globals[route]?.enabled !== false,
-      }))
+      })
     }
     for (const profile of visibleProfiles()) {
       if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) continue
       const route = profileRoute(profile.baseRoute, profile.id)
       const spec = engineSpecOf(route, [], [profile], { home: rt.home, globals })
       const envEntries = Object.entries(profile.env ?? {}).sort(([a], [b]) => a.localeCompare(b))
-      signatures.set(route, JSON.stringify({
-        kind: 'profile',
+      signatures.set(route, {
+        identitySig: JSON.stringify({
+          kind: 'profile',
+          profileDir: spec?.profileDir ?? null,
+          env: envEntries,
+        }),
         enabled: profile.enabled !== false,
-        profileDir: spec?.profileDir ?? null,
-        env: envEntries,
-      }))
+      })
     }
     return signatures
   }
@@ -886,15 +891,12 @@ export function install(rt, {
     const prevSignatures = adoptedRouteSignatures
     const nextSignatures = snapshotRouteSignatures()
     adoptedRouteSignatures = nextSignatures
-    const changedRoutes = new Set()
-    for (const route of new Set([...prevSignatures.keys(), ...nextSignatures.keys(), ...profileProbes.keys()])) {
-      if (prevSignatures.get(route) !== nextSignatures.get(route) || (profileProbes.has(route) && !nextSignatures.has(route))) {
-        changedRoutes.add(route)
+    const clearSignInProbeOnly = (route) => {
+      const pState = profileProbes.get(route)
+      if (pState !== undefined) {
+        pState.signInAbort?.abort()
+        profileProbes.delete(route)
       }
-    }
-    for (const route of changedRoutes) {
-      bumpRouteConfigGen(route)
-      if (profileProbes.has(route)) clearProfileProbe(route)
       const baseEntry = found.get(route)
       if (baseEntry !== undefined) {
         baseEntry.signInEpoch = ++nextProbeEpoch
@@ -904,9 +906,24 @@ export function install(rt, {
         delete baseEntry.signedIn
         delete baseEntry.signedInAt
       }
-      manager?.clearIdentityCache(route)
-      quotaProbes.invalidate(route, { dropLastGood: true })
-      quotaFailover.clear(route)
+    }
+    for (const route of new Set([...prevSignatures.keys(), ...nextSignatures.keys(), ...profileProbes.keys()])) {
+      const prev = prevSignatures.get(route)
+      const next = nextSignatures.get(route)
+      const identityChanged = (prev?.identitySig !== next?.identitySig) || (profileProbes.has(route) && next === undefined)
+      const enabledChanged = !identityChanged && prev !== undefined && next !== undefined && prev.enabled !== next.enabled
+      if (identityChanged) {
+        bumpRouteConfigGen(route)
+        if (profileProbes.has(route)) clearProfileProbe(route)
+        clearSignInProbeOnly(route)
+        manager?.clearIdentityCache(route)
+        quotaProbes.invalidate(route, { dropLastGood: true })
+        quotaFailover.clear(route)
+      } else if (enabledChanged) {
+        bumpRouteConfigGen(route)
+        clearSignInProbeOnly(route)
+        quotaProbes.invalidate(route, { dropLastGood: false })
+      }
     }
     adapter.invalidateStaleRoutes()
     applyRoutes()
@@ -1213,9 +1230,10 @@ export function install(rt, {
   }
 
   async function readRouteQuota(route, { refresh = false } = {}) {
+    if (typeof route !== 'string' || route === '') return unsupportedQuota('engine')
+    await initialScan
     const target = resolveQuotaTarget(route)
     if (target === null) return unsupportedQuota('engine')
-    await initialScan
     const entry = found.get(target.baseRoute)
     if (disposed || entry === undefined || !registeredRoutes.has(route) || !isRouteEnabled(route) || adapter.hasRouteGate(route)) {
       return unsupportedQuota('unavailable')
@@ -1267,7 +1285,9 @@ export function install(rt, {
     if ((routeConfigGen.get(route) ?? 0) !== gen || adapter.hasRouteGate(route)) {
       return unsupportedQuota('unavailable')
     }
-    if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route, { includeQuota: true, includeDisabled: true })
+    if (quotaFailover.observeQuota(route, view)) {
+      unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true })
+    }
     return view
   }
 
@@ -1482,7 +1502,7 @@ export function install(rt, {
           applyRoutes()
           await rt.catalog?.({ fresh: true }).catch(() => {})
           if (clean.enabled !== false && profileProbes.get(addedRoute)?.signedIn !== false) {
-            unblockSameEngineBots(addedRoute, { includeQuota: true, includeDisabled: true })
+            unblockSameEngineBots(addedRoute, { includeQuota: true, includeSignIn: true, includeDisabled: true })
           }
           return profileViewOf(clean)
         })
@@ -1683,6 +1703,7 @@ export function install(rt, {
             if (runnable?.route != null && isRouteRunnable(runnable.route)) {
               unblockSameEngineBots(route, {
                 includeQuota: autoFailoverEnabled || signedInNow !== false,
+                includeSignIn: true,
                 includeDisabled: enabledChanged && enabledNow,
               })
             }
@@ -1927,6 +1948,7 @@ export function install(rt, {
             if (runnable?.route != null && isRouteRunnable(runnable.route)) {
               unblockSameEngineBots(route, {
                 includeQuota: autoFailoverEnabled || signedInNow !== false,
+                includeSignIn: true,
                 includeDisabled: enabledChanged && enabledNow,
               })
             }
@@ -1996,7 +2018,7 @@ export function install(rt, {
         quotaFailover.clear(route)
         const remainingCooldown = quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) })
         const cleared = remainingCooldown?.coolingDown !== true
-        if (cleared) unblockSameEngineBots(route, { includeQuota: true, includeDisabled: true })
+        if (cleared) unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true })
         return { route, ok: cleared, cooldown: remainingCooldown }
       }
       case 'local-agent-login-begin':
@@ -2109,7 +2131,9 @@ export function install(rt, {
       clearRouteSessions(route)
     }
     await rt.catalog?.({ fresh: true }).catch(() => {})
-    if (outcome?.signedIn === true) unblockSameEngineBots(route, { includeQuota: false, includeSignIn: true, includeDisabled: true })
+    if (outcome?.signedIn === true) {
+      unblockSameEngineBots(route, { includeQuota: false, includeSignIn: true, includeDisabled: true, trustSameRouteSignIn: true })
+    }
   }
 
   manager = new AccountManager({

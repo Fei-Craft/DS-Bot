@@ -4778,3 +4778,176 @@ test('local-agent-refresh clears cooldown and lifts LOCAL_AGENT_MISSING block on
   assert.notEqual(codex?.cooldown?.coolingDown, true)
   assert.equal(host.rt.state.bots.b1.blocked, undefined, 'full refresh clearing cooldown must unblock LOCAL_AGENT_MISSING')
 })
+
+test('readRouteQuota resolves target config and generation after initialScan so adoption during initialScan never writes old account quota into new account cache (R27 P1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r27-quota-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dirA = join(home, 'acct-a')
+  const dirB = join(home, 'acct-b')
+  let releaseRefreshDirs
+  let refreshDirsEntered
+  const refreshDirsReady = new Promise(r => { refreshDirsEntered = r })
+  let onAdoptedCb
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: {},
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  const probedDirs = []
+  const origQuotaProbe = engineOf('local-codex-cli').quota.probe
+  engineOf('local-codex-cli').quota.probe = async (_bin, opts) => {
+    probedDirs.push(opts?.env?.CODEX_HOME)
+    const remainingPct = opts?.env?.CODEX_HOME === dirB ? 80 : 17
+    return { status: 'ok', groups: [{ id: 'primary', label: 'Primary', windows: [{ id: '5h', label: '5h', remainingPct }] }] }
+  }
+  t.after(() => { engineOf('local-codex-cli').quota.probe = origQuotaProbe })
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {
+      if (refreshDirsEntered) {
+        const enter = refreshDirsEntered
+        refreshDirsEntered = null
+        enter()
+        await new Promise(r => { releaseRefreshDirs = r })
+      }
+    },
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+
+  await refreshDirsReady
+  // Start quota read while initialScan is paused.
+  const quotaP = rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli@work', refresh: true })
+  await new Promise(r => setTimeout(r, 10))
+  // External adoption switches the profile from dirA to dirB before initialScan completes.
+  rt.state.localAgents.profiles = [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirB }]
+  onAdoptedCb()
+  releaseRefreshDirs()
+
+  const view = await quotaP
+  assert.equal(view.status, 'ok')
+  assert.deepEqual(probedDirs, [dirB], 'probe must read newly adopted dirB, never stale dirA')
+  assert.equal(view.groups?.[0]?.windows?.[0]?.remainingPct, 80, 'quota cache must hold dirB reading, never stale dirA reading')
+})
+
+test('enabling a signed-in backup unblocks LOCAL_AGENT_SIGNIN on same-engine Bot and triggers kickoff (R27 P2-1)', async (t) => {
+  let kickoffCount = 0
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async (_path, _check, opts) => Boolean(opts?.extraEnv?.CODEX_HOME),
+    state: {
+      bots: {
+        b1: {
+          id: 'b1',
+          name: 'Bot',
+          model: 'local-codex-cli/default',
+          blocked: { code: 'LOCAL_AGENT_SIGNIN', provider: 'local-codex-cli' },
+        },
+      },
+      rooms: {},
+      agents: {},
+    },
+  })
+  host.rt.releaseKickoff = async () => { kickoffCount += 1 }
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', {
+    baseRoute: 'local-codex-cli',
+    name: 'Backup',
+    enabled: false,
+  })
+  assert.equal(host.rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_SIGNIN', 'disabled backup must not unblock Bot')
+
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, enabled: true })
+  assert.equal(host.rt.state.bots.b1.blocked, undefined, 'enabling healthy signed-in backup must lift LOCAL_AGENT_SIGNIN via failover')
+  assert.equal(kickoffCount, 1, 'unblocking LOCAL_AGENT_SIGNIN via backup must trigger releaseKickoff')
+})
+
+test('external adoption toggling enabled preserves unexpired runtime quota cooldown (R27 P2-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r27-adopt-en-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let onAdoptedCb
+  const ctx = new Context()
+  let adapter
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: new Error('rate limit reached; try again in 1 hour') })
+  rt.state.localAgents.globals = { 'local-codex-cli': { enabled: false } }
+  onAdoptedCb()
+  const whileDisabled = (await rt.localAgentsEndpoint('local-agents', {})).detected.find(d => d.route === 'local-codex-cli')
+  assert.equal(whileDisabled?.cooldown?.coolingDown, true, 'external enabled:false adoption must preserve active runtime cooldown')
+
+  rt.state.localAgents.globals = {}
+  onAdoptedCb()
+  const afterReenable = (await rt.localAgentsEndpoint('local-agents', {})).detected.find(d => d.route === 'local-codex-cli')
+  assert.equal(afterReenable?.cooldown?.coolingDown, true, 'external re-enable adoption must keep unexpired runtime cooldown')
+})
