@@ -10,6 +10,7 @@ import { pluginRuntime, usePlugins } from './plugin-runtime.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 export { createRetryableLazy }
 import {
+  SETTINGS_GENERAL_GROUP_ITEM_SLOTS,
   SETTINGS_GENERAL_ITEM_SLOT,
   SETTINGS_SECTION_ICON_SLOT,
   SETTINGS_SECTION_SLOT,
@@ -39,10 +40,7 @@ const LazyFallback = () => h('div', { className: 'dsb-engine-loading', role: 'st
 
 function renderSlotComponent(entry, props, slotName, isLazy = true, registry = defaultSlots) {
   const Component = entry.component
-  const needsAdapter = Boolean(entry.inject || entry.locale || entry.store || entry.children)
-  const inner = needsAdapter
-    ? h(SlotComponent, { entry, owner: props, registry })
-    : h(Component, props)
+  const inner = h(SlotComponent, { entry, owner: props, registry })
   const isExternalSection = slotName.startsWith(`${SETTINGS_SECTION_SLOT}:`) && entry.pluginId !== 'ds-bot.engine-settings'
   const child = isExternalSection ? h('div', { className: 'dsb-dsh-plugin-surface' }, inner) : inner
   return h(SlotErrorBoundary, {
@@ -195,10 +193,13 @@ export function registerEngineSettingsPlugin(runtime, { pages, loadEngineSetting
  * Builds the reactive `dsh` prop consumed by `SettingsDialog`.
  * Sets `ownWindow: true` so `AppearancePage` retains desktop-owned theme/font/material controls.
  */
+const ALL_GENERAL_SLOTS = [SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS]
+
 export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
   const sectionEntries = useSlotEntries(registry, SETTINGS_SECTION_SLOT)
   const iconEntries = useSlotEntries(registry, SETTINGS_SECTION_ICON_SLOT)
-  const itemEntries = useSlotEntries(registry, SETTINGS_GENERAL_ITEM_SLOT)
+  // Fixed 6-slot list: call count and order are constant across every render.
+  const groupItemLists = ALL_GENERAL_SLOTS.map(slot => useSlotEntries(registry, slot))
   const actionEntries = useSlotEntries(registry, SETTINGS_ACTION_SLOT)
   const runtime = extraProps.runtime ?? pluginRuntime
   const plugins = usePlugins(runtime)
@@ -222,16 +223,20 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     if (failedEnginePlugin && !sections.some(s => s.id === 'plugins')) {
       sections.push({ id: 'plugins', label: t('Plugins') })
     }
-    const items = itemEntries
-      .filter(entry => typeof entry.id === 'string' && entry.id !== '')
-      .map(entry => ({ id: entry.id }))
-
+    const seenItems = new Map()
     const byName = {
       [SETTINGS_SECTION_SLOT]: visibleSectionEntries,
       [SETTINGS_SECTION_ICON_SLOT]: iconEntries,
-      [SETTINGS_GENERAL_ITEM_SLOT]: itemEntries,
       [SETTINGS_ACTION_SLOT]: actionEntries,
     }
+    ALL_GENERAL_SLOTS.forEach((slot, i) => {
+      const list = groupItemLists[i]
+      byName[slot] = list
+      for (const entry of list) {
+        if (typeof entry.id === 'string' && entry.id !== '') seenItems.set(entry.id, { id: entry.id, slot })
+      }
+    })
+    const items = [...seenItems.values()]
 
     return {
       ownWindow: true,
@@ -242,6 +247,7 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
       renderSlot(name, props = {}, options = {}) {
         const list = byName[name] ?? []
         const { only, fallback = null } = options
+        const merged = { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }
         if (only !== undefined) {
           const match = list.find(entry => entry.id === only)
           if (!match) {
@@ -256,13 +262,12 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
             }
             return fallback
           }
-          const merged = { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }
           return renderSlotComponent(match, merged, `${name}:${only}`, match.meta?.sync !== true, registry)
         }
         if (list.length === 0) return fallback
         return list.map((entry, idx) => h('span', { key: entry.id ?? idx, className: 'dsb-slot-item' },
-          renderSlotComponent(entry, { ...props, readOnly, surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true, registry)))
+          renderSlotComponent(entry, merged, `${name}:${entry.id ?? idx}`, entry.meta?.sync !== true, registry)))
       },
     }
-  }, [sectionEntries, iconEntries, itemEntries, actionEntries, plugins, registry, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
+  }, [sectionEntries, iconEntries, ...groupItemLists, actionEntries, plugins, registry, runtime, readOnly, surfaceMode, localeVersion, onRestoredSession, onOpenClassicSession, onStartPresetCreator])
 }

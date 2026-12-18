@@ -5,6 +5,22 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 
+## [0.4.13] - 2026-12-15
+
+### Added
+
+- **Granular Settings search with anchor spotlight**: indexed individual settings items across Settings pages with smart CJK/English matching, automatic section expansion, and spotlight ring highlight on jump ([#3697](https://github.com/Fei-Craft/DS-Bot/pull/3697)).
+
+### Fixed
+
+- **IM table card formatting & channel origin**: rendered `show_view` tables cleanly for Feishu and other IM platforms, preserved sanitized IM channel labels in indexed history and group context, and kept group IM channel hints ephemeral with vault redaction ([#3801](https://github.com/Fei-Craft/DS-Bot/pull/3801)).
+- **Stranded running delegated work recovery**: settled completed or failed delegated child work that missed `turn/end` via D2 reconciliation (with DSH `snapshotEvents` fallback), notified callers when interrupted tool turns pause for verification, and preserved long nested deliverable metadata ([#3794](https://github.com/Fei-Craft/DS-Bot/pull/3794), fixes [#3783](https://github.com/Fei-Craft/DS-Bot/issues/3783)).
+- **Fail-closed `deliver()` logical address routing**: stopped falling back to the foreground DM when a `deliver()` `logicalAddress` cannot resolve or fails cross-Bot ownership checks ([#3800](https://github.com/Fei-Craft/DS-Bot/pull/3800), fixes [#3785](https://github.com/Fei-Craft/DS-Bot/issues/3785)).
+- **Cold session working folder preservation**: preserved original working directories for cold and archived sessions across restarts so history views and outbound file resolution keep locating session files ([#3860](https://github.com/Fei-Craft/DS-Bot/pull/3860), fixes [#3822](https://github.com/Fei-Craft/DS-Bot/issues/3822)).
+- **Cloud Auth D1 refresh reliability**: reduced unnecessary D1 writes on token refresh, dropped the legacy refresh index on schema reapply, and returned clean HTTP 503 responses instead of Worker 1101 crashes on transient D1 failures ([#3779](https://github.com/Fei-Craft/DS-Bot/pull/3779)).
+- **Group restart durability tests**: stabilized R5 restart durability barriers and exact-once checks ([#3858](https://github.com/Fei-Craft/DS-Bot/pull/3858)).
+
+
 ## [0.4.12] - 2026-12-12
 
 ### Fixed

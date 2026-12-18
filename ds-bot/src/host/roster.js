@@ -277,7 +277,10 @@ export function install(rt) {
         const inventory = await presets.compositionInventory()
         return new Set((Array.isArray(inventory) ? inventory : [])
           .filter(entry => (entry?.rows ?? []).some(row => row?.enabled !== false
-            && (row?.moduleName === '@deepseek-ai/dsh-tool-executor-ptc' || row?.entryId === 'tool-executor-ptc')))
+            && (row?.moduleName === '@deepseek-ai/dsh-tool-registry-ptc'
+              || row?.moduleName === '@deepseek-ai/dsh-tool-executor-ptc'
+              || row?.entryId === 'tool-registry-ptc'
+              || row?.entryId === 'tool-executor-ptc')))
           .map(entry => entry.id))
       } catch {
         // The id-shape fallback below still keeps the deterministic order.
