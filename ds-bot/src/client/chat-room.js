@@ -13,6 +13,10 @@ export function registerHostCollapsed(reader) {
   }
 }
 
+export function hasHostCollapsedReader() {
+  return hostCollapsedReader !== null
+}
+
 export function dshCollapsed() {
   return hostCollapsedReader ? hostCollapsedReader() : null
 }

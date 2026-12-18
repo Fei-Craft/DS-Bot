@@ -19,8 +19,8 @@ import { useTheme, useMentions } from './window-appearance.js'
 import { Chat } from './chat.js'
 import { ClassicGoalIslandPod } from './classic-goal-island.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
-import { useDshSettingsBridge } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
+import { attachLazyMouseNavigation } from './lazy-client/mouse-navigation-lazy.js'
 import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
 import { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel-tabs.js'
@@ -29,7 +29,6 @@ import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcut
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
 import { SidebarFooterActions, SidebarMainPanel, SidebarSlotRows, useSidebarPanel } from './sidebar-slots.js'
 import { SHORTCUT_BY_ID, isCommandAvailable, isShortcutRecording, resolveMouseShortcutEvent, shortcutsStore, visibleClassicSessions, visibleSidebarTargets } from '../../../ds-bot/src/client/shortcuts-model.js'
-import { attachMouseNavigation } from '../../../ds-bot/src/client/session-history.js'
 import { RIGHT_PANE_TAB_SLOT, SIDEBAR_SETTINGS_SLOT, ShellOverlayHost, slots, useSlotEntries } from './slots.js'
 export { ShellOverlayHost }
 import { createTeam } from './team.js'
@@ -248,14 +247,14 @@ export function App({ initialTeam } = {}) {
       void actions.refreshLocale?.()
     })
   }, [actions])
-  const dshBridge = useDshSettingsBridge(slots, {
+  const dshBridgeProps = useMemo(() => ({
     readOnly,
     surfaceMode,
     localeVersion,
     onRestoredSession: () => actions.refreshClassicSessions?.(),
     onOpenClassicSession: actions.openAgentSession,
     onStartPresetCreator: () => actions.startPresetCreator?.(),
-  })
+  }), [readOnly, surfaceMode, localeVersion, actions])
   const isNarrow = useNarrowViewport()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [sidebarPanelId, setSidebarPanelId] = useState(null)
@@ -767,7 +766,7 @@ export function App({ initialTeam } = {}) {
     }
   }, [team, activeModalOf, capabilitiesOf, browserEnabled, hasSurfaceCap, hasInboxCap, inClassicMode])
 
-  useEffect(() => attachMouseNavigation({
+  useEffect(() => attachLazyMouseNavigation({
     target: typeof window === 'undefined' ? null : window,
     bridge: globalThis.dsBotApp,
     resolveEvent: (event) => {
@@ -1060,7 +1059,7 @@ export function App({ initialTeam } = {}) {
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
         : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
   h(Contain, { onError: closeOverlays },
-    h(Overlays, { ...views, workspace, dsh: dshBridge }),
+    h(Overlays, { ...views, workspace, dshBridgeProps }),
     h(DeepSeekSignIn, views),
     shortcutsOpen ? h(Suspense, { fallback: null }, h(LazyShortcutsDialog, {
       open: shortcutsOpen,

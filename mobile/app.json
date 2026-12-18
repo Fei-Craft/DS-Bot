@@ -32,7 +32,8 @@
       "predictiveBackGestureEnabled": false,
       "package": "io.github.fei2411.dsbot",
       "permissions": [
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.POST_PROMOTED_NOTIFICATIONS"
       ]
     },
     "scheme": "dsbot",
@@ -48,6 +49,7 @@
       ],
       "./plugins/android-release-signing.js",
       "./plugins/android-native.js",
+      "./plugins/ios-live-activity.js",
       [
         "expo-build-properties",
         {

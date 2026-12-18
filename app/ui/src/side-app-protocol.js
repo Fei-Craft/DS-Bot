@@ -14,7 +14,7 @@ const forwarded = new Set(`
   closeWorkspaceTab closeWorkspaceTabsToRight composeGoal computerAllowForeground
   computerAppAnswer computerHandback computerHoldAnswer computerPermission computerProviderRetry
   computerRevokeApp computerSetEnabled computerSetLevel computerShot computerStop
-  computerSystemStatus computerTakeover connectorAdd connectorCancel connectorClient
+  computerSystemStatus computerTakeover computerTargetIcon connectorAdd connectorCancel connectorClient
   connectorConnect connectorDisconnect connectorImport connectorImportScan connectorRequestCancel
   connectorRetry connectorSet connectorSignInCode consumeTerminalNonce copyMarkdown createRoom
   deleteAvatar deleteBot deleteCapability deleteRoom dismissToast draftInsert duplicateBot efforts
