@@ -290,7 +290,7 @@ export function install(rt) {
     if (rt.taskOwners?.has(session.id)) return
     const botId = rt.chatOwners.get(session.id)
     if (botId === undefined) return
-    const items = rt.displayItems(session.id, [event])
+    const items = rt.displayItems(session.id, [event], session)
     for (let block = 0; block < items.length; block += 1) {
       const raw = items[block]
       const item = Number.isInteger(raw?.seq) && !Number.isInteger(raw.block) ? { ...raw, block } : raw
