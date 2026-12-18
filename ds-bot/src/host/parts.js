@@ -24,7 +24,7 @@ import { LlmError, createAssistantMessage, createSystemMessage, createUserMessag
 import { openTurnAt } from './btw.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, STEER_CUT, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
-import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
+import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOffEffortRefusal, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
 import { DEFAULT_BYTES_PER_TOKEN, computeHandoffBudget, countMessageAttachments, fitHandoffHistory, measureMessagesBytes, utf8Bytes } from './handoff-budget.js'
 import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMessage, isContextOnlySource, isSilentBotSource } from './context-messages.js'
@@ -103,7 +103,7 @@ export function questionReply(question, answer) {
   const given = { id: question.id, selected, ...(custom !== '' ? { custom } : {}) }
   return {
     text: JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user', callId, questions: [asked], answers: [given] }),
-    source: { kind: REPLY_KIND, callId, outcome: 'answered' },
+    source: { kind: REPLY_KIND, callId, ...(typeof question?.rootCallId === 'string' && question.rootCallId !== '' ? { rootCallId: question.rootCallId } : {}), outcome: 'answered' },
   }
 }
 
@@ -129,7 +129,7 @@ export function handoffReply(hold, outcome) {
       outcome: settled,
       message,
     }),
-    source: { kind: REPLY_KIND, callId, outcome: 'answered' },
+    source: { kind: REPLY_KIND, callId, ...(typeof hold?.rootCallId === 'string' && hold.rootCallId !== '' ? { rootCallId: hold.rootCallId } : {}), outcome: 'answered' },
   }
 }
 
@@ -1381,11 +1381,32 @@ export function install(rt) {
   // output budget, so ask for the least the model offers — 'off' when it has one, else
   // its lowest level; a model without reasoning levels gets none. The output room is the
   // route's own cap, else the model's declared default, else the retry budget.
-  async function notePlan(route) {
+  // `skipOff` steps down past 'off' for the retry of a request it already failed on:
+  // 'off' is config-declared support, not verified wire behavior — an adaptive-only
+  // model (claude-opus-5-5) or a strict gateway rejects it with a 400, and asking for
+  // it again would repeat the exact same rejection (#4057).
+  function finishFailureError(finish) {
+    const failure = finish?.failure
+    const err = new Error(
+      failure?.message ?? finish?.kind ?? 'error',
+      failure?.cause !== undefined ? { cause: failure.cause } : undefined,
+    )
+    if (failure !== null && typeof failure === 'object') {
+      for (const key of ['code', 'status', 'statusCode', 'param', 'parameter', 'path', 'pointer', 'field', 'error', 'details']) {
+        if (failure[key] !== undefined) err[key] = failure[key]
+      }
+      err.failure = failure
+    }
+    return err
+  }
+
+  async function notePlan(route, { skipOff = false } = {}) {
     const info = await ctx.llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
     const efforts = info?.reasoning?.efforts ?? []
+    const nonOff = efforts.find(entry => entry.id !== 'off')?.id
+    const knownOffRefusal = Boolean(route?.provider && route?.model && rt.offRefusalOf?.(route.provider, route.model) !== undefined)
     const effort = efforts.length === 0 ? undefined
-      : efforts.some(entry => entry.id === 'off') ? 'off' : efforts.at(0)?.id
+      : !skipOff && !knownOffRefusal && efforts.some(entry => entry.id === 'off') ? 'off' : nonOff
     const limit = route.maxTokens ?? info?.defaultMaxTokens ?? NOTE_RETRY_MAX_TOKENS
     const resolved = await contextRuntime.resolveWindow?.(undefined, { route, info }).catch(() => undefined)
     const window = Number.isInteger(resolved?.window) && resolved.window > 0 ? resolved.window : undefined
@@ -1610,16 +1631,35 @@ export function install(rt) {
   // retry or tool-stripped retry does it step down reasoning via notePlan.
   async function noteThrough(session, header, messages, route, base, signal, { withoutTools: startWithoutTools = false } = {}) {
     let plan
-    const planned = async (refresh = false) => {
-      if (refresh || plan === undefined) plan = await notePlan(route)
+    let planSkipsOff = false
+    const planned = async (refresh = false, skipOff = false) => {
+      // 'off' is never asked twice in one chain (see notePlan); a refresh that skipped
+      // it once keeps skipping it for the rest of the note's attempts, and a caller
+      // that already knows the plan must skip 'off' never gets a stale one back (#4057).
+      if (refresh || plan === undefined || (skipOff && !planSkipsOff)) {
+        planSkipsOff = planSkipsOff || skipOff
+        plan = await notePlan(route, { skipOff: planSkipsOff })
+      }
       return plan
     }
-    return noteAttempts(session, route, base, async (prompt, _attempt, { withoutTools = false, lowerEffort = false, compactInput = false } = {}) => {
-      const { effort, limit, window } = await planned(compactInput)
+    // Which attempts actually carried `reasoningEffort: 'off'` on the wire. Only those
+    // failures prove anything about the level — a 400 on any other effort is the
+    // request's own shape, and retrying past 'off' for it heals nothing (#4057).
+    const effortAsked = { off: false }
+    return noteAttempts(session, route, base, async (prompt, _attempt, { withoutTools = false, lowerEffort = false, compactInput = false, skipOff = false } = {}) => {
+      const { effort, limit, window } = await planned(compactInput, skipOff)
       const windowCap = Number.isInteger(window) && window > 0 ? Math.max(512, Math.floor(window * 0.25)) : NOTE_RETRY_MAX_TOKENS
       const retryBudget = Math.min(NOTE_RETRY_MAX_TOKENS, limit, windowCap)
       const dropTools = withoutTools || compactInput
-      const keepPrefix = !dropTools && !lowerEffort
+      const knownOffRefusal = Boolean(route?.provider && route?.model && rt.offRefusalOf?.(route.provider, route.model) !== undefined)
+      // The verbatim full-prefix ask must never survive a confirmed 'off' refusal: it
+      // inherits the session route byte for byte, so with the route itself configured
+      // at 'off' it would resend the exact rejected shape and the recovery could loop
+      // forever (#4057 review).
+      const keepPrefix = !dropTools && !lowerEffort && !((skipOff || knownOffRefusal) && route.reasoningEffort === 'off')
+      // The full-prefix ask inherits the session route verbatim, so its effort is the
+      // configured one; a stepped-down ask goes out at the planned level.
+      effortAsked.off = keepPrefix ? route.reasoningEffort === 'off' : effort === 'off'
       const maxTokens = keepPrefix ? (route.maxTokens ?? limit) : (compactInput ? retryBudget : limit)
       const stripped = dropTools ? stripToolBlocks(messages, route, session.id) : messages
       const history = compactInput
@@ -1665,13 +1705,10 @@ export function install(rt) {
       }
       const finish = assembler.finish
       if (finish.kind === 'error' || finish.kind === 'aborted') {
-        const err = new Error(finish.failure?.message ?? finish.kind)
-        if (finish.failure?.code !== undefined) err.code = finish.failure.code
-        if (finish.failure?.status !== undefined) err.status = finish.failure.status
-        throw err
+        throw finishFailureError(finish)
       }
       return { text: assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n').trim(), finish: finish.kind, usage: assembler.usage }
-    }, { signal, canCompact: true, initialWithoutTools: startWithoutTools })
+    }, { signal, canCompact: true, initialWithoutTools: startWithoutTools, effortAsked })
   }
 
   // Requires at least half the canonical handoff sections AND non-trivial body text
@@ -1691,7 +1728,7 @@ export function install(rt) {
   // some headings — or even hit the output limit after writing a substantial set of
   // canonical sections — keep the best usable partial note (preferring a non-truncated
   // one) instead of discarding it back to an older part's stale note.
-  async function noteAttempts(session, route, base, request, { signal, canCompact = true, initialWithoutTools = false } = {}) {
+  async function noteAttempts(session, route, base, request, { signal, canCompact = true, initialWithoutTools = false, effortAsked } = {}) {
     let retry
     let problem
     let withoutTools = initialWithoutTools
@@ -1703,6 +1740,13 @@ export function install(rt) {
       current === undefined || candidate.score > current.score || (candidate.score === current.score && candidate.note.length > current.note.length)
         ? candidate : current
     )
+    let skipOff = false
+    // Whether the one off-recovery retry this chain is owed already ran. It is NOT one
+    // of the NOTE_ATTEMPTS: a refusal of the thinking level is evidence about the level
+    // alone, so the retry that steps past `off` costs no attempt — the full attempt
+    // count remains available for the content and size problems (empty notes, missing
+    // sections, output cut-offs, 413) that retry budget exists for (#4057 review).
+    let offRetried = false
     for (let attempt = 1; attempt <= NOTE_ATTEMPTS; attempt += 1) {
       const prompt = retry === undefined ? base : `${base}\n\n${retry}`
       const routeEpoch = route?.provider && route?.model ? contextRuntime.captureRouteEpoch?.(route) : undefined
@@ -1710,7 +1754,7 @@ export function install(rt) {
       let finish
       let usage
       try {
-        ;({ text, finish, usage } = await request(prompt, attempt, { withoutTools, lowerEffort, compactInput }))
+        ;({ text, finish, usage } = await request(prompt, attempt, { withoutTools, lowerEffort, compactInput, skipOff }))
       } catch (error) {
         const sizeFailure = isSizeError(error)
         if (sizeFailure && route?.provider && route?.model) {
@@ -1728,11 +1772,31 @@ export function install(rt) {
             routeEpoch,
           })
         }
+        // A request that actually carried 'off' is proven unanswerable only when the
+        // refusal accuses the request-level thinking switch itself — never a bare 400,
+        // which is likelier the compacted request's own shape, a content audit, or a
+        // tool schema, none of which skipping 'off' heals (#4057 review). Handle this
+        // BEFORE the shared compact/shape retry so an attempt-1 off refusal never
+        // consumes NOTE_ATTEMPTS or forces premature compaction.
+        const offRejection = !sizeFailure && effortAsked?.off === true && isOffEffortRefusal(error)
+        if (!offRetried && !skipOff && offRejection && !signal?.aborted) {
+          offRetried = true
+          skipOff = true
+          rt.warn('ds-bot: handoff note attempt %d of %d for %s on %s/%s rejected the off thinking level; retrying once at a positive level outside the attempt budget: %s',
+            attempt, NOTE_ATTEMPTS, session.id, route.provider, route.model, error?.message ?? error)
+          attempt -= 1
+          continue
+        }
         const shapeFailure = !sizeFailure && !withoutTools && isPrefixShapeError(error)
         if (attempt < NOTE_ATTEMPTS && canCompact && !compactInput && !signal?.aborted && (sizeFailure || shapeFailure)) {
           compactInput = true
           withoutTools = true
           lowerEffort = true
+          // A rejected request proves nothing about size but everything about what it
+          // asked for: a config-declared 'off' effort is omission-on-the-wire, which an
+          // adaptive-only model or strict gateway refuses. The retry must not ask it
+          // again, or it dies on the exact same 400 (#4057).
+          skipOff = skipOff || shapeFailure
           problem = sizeFailure
             ? 'the conversation was too large for a full-prefix note'
             : 'the provider rejected the full-prefix note request'
@@ -2018,14 +2082,24 @@ export function install(rt) {
       const wanted = splitRef(ref)
       if (wanted !== undefined && routes.every(one => one.provider !== wanted.provider || one.model !== wanted.model)) routes.push({ ...wanted, sameRoute: false })
     }
-    const callOnce = async (one, { routeMaxTokens, withoutTools = false, compactInput = false, trimmed = false, shorter = false, lowerEffort = false, plannedEffort } = {}) => {
+    // Whether the ask in flight (or last failed) carried `reasoningEffort: 'off'` on
+    // the wire — the only failures that prove the level itself unanswerable (#4057).
+    let askedOff = false
+    const callOnce = async (one, { routeMaxTokens, withoutTools = false, compactInput = false, trimmed = false, shorter = false, lowerEffort = false, plannedEffort, skipOff = false } = {}) => {
       const dropTools = withoutTools || compactInput
-      const keepPrefix = prefixPreserved && one.sameRoute === true && !dropTools && !trimmed && !shorter && !lowerEffort
+      const knownOffRefusal = Boolean(one?.provider && one?.model && rt.offRefusalOf?.(one.provider, one.model) !== undefined)
+      // The verbatim full-prefix ask must never survive a confirmed 'off' refusal: it
+      // inherits the session route byte for byte, so with the route itself configured
+      // at 'off' it would resend the exact rejected shape and the recovery could loop
+      // forever (#4057 review).
+      const keepPrefix = prefixPreserved && one.sameRoute === true && !dropTools && !trimmed && !shorter && !lowerEffort && !((skipOff || knownOffRefusal) && one.reasoningEffort === 'off')
       const retryPrompt = shorter ? `${prompt}\n\n${CHECKPOINT_RETRY_SHORTER}` : prompt
       const effectivePrompt = dropTools ? `${retryPrompt}\n\nOutput only the summary as plain text, without calling any tools.` : retryPrompt
       let callOptions
       if (keepPrefix) {
         const { sameRoute: _sameRoute, ...preserved } = one
+        // The preserved ask goes out at the session's configured effort verbatim.
+        askedOff = one.reasoningEffort === 'off'
         callOptions = {
           ...preserved,
           provider: one.provider,
@@ -2039,8 +2113,10 @@ export function install(rt) {
           signal,
         }
       } else {
-        const plan = await notePlan({ ...one, ...(routeMaxTokens === undefined ? {} : { maxTokens: routeMaxTokens }) })
+        const plan = await notePlan({ ...one, ...(routeMaxTokens === undefined ? {} : { maxTokens: routeMaxTokens }) }, { skipOff })
         const effort = plannedEffort !== undefined ? plannedEffort : plan.effort
+        // Which level this ask carries decides what its rejection proves (#4057).
+        askedOff = effort === 'off'
         const windowCap = Number.isInteger(plan.window) && plan.window > 0 ? Math.max(512, Math.floor(plan.window * 0.25)) : NOTE_RETRY_MAX_TOKENS
         const retryBudget = Math.min(NOTE_RETRY_MAX_TOKENS, plan.limit, windowCap)
         const callMaxTokens = shorter ? retryBudget : routeMaxTokens
@@ -2070,10 +2146,7 @@ export function install(rt) {
       }
       const finish = assembler.finish
       if (finish.kind === 'error' || finish.kind === 'aborted') {
-        const err = new Error(finish.failure?.message ?? finish.kind)
-        if (finish.failure?.code !== undefined) err.code = finish.failure.code
-        if (finish.failure?.status !== undefined) err.status = finish.failure.status
-        throw err
+        throw finishFailureError(finish)
       }
       const rawOutput = assembler.blocks()
       const summary = rawOutput.filter(block => block.type === 'text').map(block => block.text).join('\n').trim()
@@ -2086,18 +2159,23 @@ export function install(rt) {
       let bestTruncated
       let compacted = false
       let withoutTools = false
+      let offSkipped = false
       const rememberTruncated = (candidate) => {
         if (candidate?.finish !== 'max-tokens' || candidate.summary.length < CHECKPOINT_PARTIAL_MIN) return
         if (bestTruncated === undefined || candidate.summary.length > bestTruncated.summary.length) bestTruncated = candidate
       }
       let routeEpoch
       try {
+        askedOff = false
         routeEpoch = one?.provider && one?.model ? contextRuntime.captureRouteEpoch?.(one) : undefined
         let res = await callOnce(one, { routeMaxTokens })
         if (res.finish !== 'max-tokens' && (res.summary === '' || res.finish === 'tool-calls') && input.tools?.length > 0) {
           withoutTools = true
           routeEpoch = one?.provider && one?.model ? contextRuntime.captureRouteEpoch?.(one) : undefined
-          res = await callOnce(one, { routeMaxTokens, withoutTools })
+          // The chain's skipOff state rides every later ask: after an off recovery, a
+          // success-shaped retry (empty answer, tool-call finish) must not quietly
+          // re-ask the level that was just proven dead (#4057 review).
+          res = await callOnce(one, { routeMaxTokens, withoutTools, skipOff: offSkipped })
         }
         if (res.finish === 'max-tokens') {
           rememberTruncated(res)
@@ -2105,7 +2183,7 @@ export function install(rt) {
           withoutTools = true
           compacted = true
           routeEpoch = one?.provider && one?.model ? contextRuntime.captureRouteEpoch?.(one) : undefined
-          res = await callOnce(one, { routeMaxTokens, withoutTools, compactInput: true, shorter: true, lowerEffort: true })
+          res = await callOnce(one, { routeMaxTokens, withoutTools, compactInput: true, shorter: true, lowerEffort: true, skipOff: offSkipped })
           rememberTruncated(res)
         }
         if (res.finish !== 'max-tokens' && res.summary !== '') {
@@ -2119,35 +2197,86 @@ export function install(rt) {
         throw new Error('the checkpoint was empty')
       } catch (error) {
         let failure = error
-        if (isSizeError(failure) && one?.provider && one?.model) {
-          const currentLines = !compacted
-            ? await contextRuntime.linesForSession?.(session, { route: one, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
-            : undefined
-          contextRuntime.learnWindowCeiling?.(one, {
-            error: failure,
-            code: failure?.code ?? failure?.failure?.code,
-            status: failure?.status ?? failure?.statusCode ?? failure?.failure?.status ?? failure?.failure?.statusCode,
-            message: failure?.message ?? failure?.failure?.message,
-            lastInputTokens: !compacted ? tokensOf(session) : undefined,
-            currentHard: currentLines?.hard,
-            currentWindowSource: currentLines?.source,
-            routeEpoch,
-          })
-        }
-        const sizeFailure = isSizeError(failure)
-        const shapeFailure = !sizeFailure && !compacted && !withoutTools && isPrefixShapeError(failure)
-        if (!signal?.aborted && ((sizeFailure && (!compacted || (forSwitch && index > 0))) || shapeFailure)) {
-          try {
-            const res = forSwitch && index > 0
-              ? await callOnce(one, { routeMaxTokens, withoutTools: true, trimmed: true })
-              : await callOnce(one, { routeMaxTokens, withoutTools: true, compactInput: true, shorter: sizeFailure })
-            rememberTruncated(res)
-            if (res.finish !== 'max-tokens' && res.summary !== '') {
-              return { summary: res.summary, rawOutput: res.rawOutput, provider: one.provider, model: one.model, usage: res.usage }
-            }
-          } catch (trimmedError) {
-            failure = trimmedError
+        // Two independent recovery budgets: `offRetried` answers an endpoint's own
+        // accusation of the `off` thinking level once without spending the size/shape
+        // degradation budget (`sizeRetried`), and `sizeRetried` answers size or prefix
+        // shape failures once without losing `offRetried` if the compacted retry asks
+        // `off` and gets refused (#4057 review).
+        let offRetried = false
+        let sizeRetried = false
+        let sizeEvidence = false
+        for (;;) {
+          const sizeFailure = isSizeError(failure)
+          if (sizeFailure && one?.provider && one?.model) {
+            const currentLines = !compacted
+              ? await contextRuntime.linesForSession?.(session, { route: one, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
+              : undefined
+            contextRuntime.learnWindowCeiling?.(one, {
+              error: failure,
+              code: failure?.code ?? failure?.failure?.code,
+              status: failure?.status ?? failure?.statusCode ?? failure?.failure?.status ?? failure?.failure?.statusCode,
+              message: failure?.message ?? failure?.failure?.message,
+              lastInputTokens: !compacted ? tokensOf(session) : undefined,
+              currentHard: currentLines?.hard,
+              currentWindowSource: currentLines?.source,
+              routeEpoch,
+            })
           }
+          // A rejection landing on an ask that actually carried 'off' proves the level
+          // itself unanswerable only when the refusal accuses the request-level
+          // thinking switch — never a bare 400, which is likelier the compacted
+          // request's own shape (#4057 review).
+          const offRejection = !sizeFailure && !offSkipped && askedOff === true && isOffEffortRefusal(failure)
+          if (!signal?.aborted && !offRetried && !offSkipped && offRejection) {
+            offRetried = true
+            offSkipped = true
+            try {
+              let res = forSwitch && index > 0 && sizeRetried
+                ? await callOnce(one, { routeMaxTokens, withoutTools: true, trimmed: true, skipOff: true })
+                : await callOnce(one, { routeMaxTokens, withoutTools, compactInput: compacted, shorter: sizeEvidence, skipOff: true })
+              rememberTruncated(res)
+              if (res.finish === 'max-tokens' && !compacted && !sizeRetried && !signal?.aborted) {
+                sizeRetried = true
+                compacted = true
+                withoutTools = true
+                res = await callOnce(one, { routeMaxTokens, withoutTools: true, compactInput: true, shorter: true, lowerEffort: true, skipOff: true })
+                rememberTruncated(res)
+              }
+              if (res.finish !== 'max-tokens' && res.summary !== '') {
+                return { summary: res.summary, rawOutput: res.rawOutput, provider: one.provider, model: one.model, usage: res.usage }
+              }
+              failure = new Error(res.finish === 'max-tokens' ? 'the checkpoint was cut off at the output limit' : 'the checkpoint was empty')
+              break
+            } catch (retryError) {
+              failure = retryError
+              continue
+            }
+          }
+          const shapeFailure = !sizeFailure && !compacted && !withoutTools && isPrefixShapeError(failure)
+          const sizeRetry = sizeFailure && (!compacted || (forSwitch && index > 0))
+          if (!signal?.aborted && !sizeRetried && (sizeRetry || shapeFailure)) {
+            sizeRetried = true
+            sizeEvidence = sizeFailure
+            compacted = true
+            withoutTools = true
+            const skipOff = offSkipped || shapeFailure
+            offSkipped = skipOff
+            try {
+              const res = forSwitch && index > 0
+                ? await callOnce(one, { routeMaxTokens, withoutTools: true, trimmed: true, skipOff })
+                : await callOnce(one, { routeMaxTokens, withoutTools: true, compactInput: true, shorter: sizeFailure, skipOff })
+              rememberTruncated(res)
+              if (res.finish !== 'max-tokens' && res.summary !== '') {
+                return { summary: res.summary, rawOutput: res.rawOutput, provider: one.provider, model: one.model, usage: res.usage }
+              }
+              failure = new Error('the checkpoint was empty')
+              break
+            } catch (trimmedError) {
+              failure = trimmedError
+              continue
+            }
+          }
+          break
         }
         if (!signal?.aborted && bestTruncated !== undefined) {
           rt.warn('ds-bot: using truncated checkpoint summary for %s on %s/%s (%d chars) after retry failed: %s', session.id, one.provider, one.model, bestTruncated.summary.length, failure?.message ?? failure)
@@ -2189,31 +2318,51 @@ export function install(rt) {
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
     if (local) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) })))
     const route = own
-    const { effort, limit } = await notePlan(route)
-    // The decision needs no long thinking.
-    const callOptions = {
-      provider: route.provider,
-      model: route.model,
-      ...(effort === undefined ? {} : { reasoningEffort: effort }),
-      system: STEWARD_SYSTEM,
-      messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
-      maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
-      sessionId: session.id,
-      // The steward decides whether and how room is made; it is no compaction
-      // checkpoint itself, so gateways that refuse 'compaction' still answer it,
-      // while its usage stays in the "Compaction and handoff" bucket through the tag.
-      purpose: 'steward',
-      signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+    // The decision needs no long thinking: the cheapest level first. A gateway or
+    // adaptive-only model that rejects that ask gets one retry without it — the
+    // steward failing entirely would default the decision blind (#4057).
+    // `plan` is the single object the ask actually sends, shared with the error
+    // judgment below: re-planning beside the call would let the two drift apart —
+    // including nondeterministic effort ordering — so what was judged could differ
+    // from what was sent (#4057 review).
+    const askOnce = async (plan) => {
+      const { effort, limit } = plan
+      const callOptions = {
+        provider: route.provider,
+        model: route.model,
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
+        system: STEWARD_SYSTEM,
+        messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
+        maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
+        sessionId: session.id,
+        // The steward decides whether and how room is made; it is no compaction
+        // checkpoint itself, so gateways that refuse 'compaction' still answer it,
+        // while its usage stays in the "Compaction and handoff" bucket through the tag.
+        purpose: 'steward',
+        signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+      }
+      const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+      const finish = assembler.finish
+      if (finish.kind === 'error' || finish.kind === 'aborted') {
+        throw finishFailureError(finish)
+      }
+      return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
     }
-    const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
-    const finish = assembler.finish
-    if (finish.kind === 'error' || finish.kind === 'aborted') {
-      const err = new Error(finish.failure?.message ?? finish.kind)
-      if (finish.failure?.code !== undefined) err.code = finish.failure.code
-      if (finish.failure?.status !== undefined) err.status = finish.failure.status
-      throw err
+    const firstPlan = await notePlan(route, { skipOff: false })
+    try {
+      return await askOnce(firstPlan)
+    } catch (error) {
+      // The retry is owed exactly when the ask that actually went out carried 'off' AND
+      // the refusal accuses the request-level thinking switch AND a positive-level
+      // retry would send something different. A first ask at any other level fails
+      // again byte-for-byte at the same or a missing level, and a bare 400 against
+      // 'off' is the ask's own shape — retrying either heals nothing (#4057 review).
+      if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
+      const retryPlan = await notePlan(route, { skipOff: true })
+      if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
+      rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
+      return askOnce(retryPlan)
     }
-    return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
   }
 
   // Structured live signals proving work is still under way on this part. Checking
@@ -2224,6 +2373,7 @@ export function install(rt) {
     const id = agent.id
     const reasons = []
     let hasLiveActivity = false
+    let hasDelegatedWorkWait = false
     if ((rt.runningJobs?.(id)?.length ?? 0) > 0) {
       reasons.push('running-jobs')
       hasLiveActivity = true
@@ -2269,7 +2419,10 @@ export function install(rt) {
             if (openRequired.length > 0) {
               if (!reasons.includes('waiting-work')) reasons.push('waiting-work')
               hasLiveActivity = true
-              break
+              if (openRequired.some(wait => wait.kind === 'call')) {
+                hasDelegatedWorkWait = true
+                break
+              }
             }
           }
         }
@@ -2299,7 +2452,7 @@ export function install(rt) {
     }
     const room = place?.roomId === undefined ? undefined : rt.roomOf(place.roomId)
     if (room?.goal?.status === 'active' || room?.goal?.status === 'drafting') reasons.push('active-goal')
-    return { reasons, hasLiveActivity }
+    return { reasons, hasLiveActivity, hasDelegatedWorkWait }
   }
 
   // What the steward decides. Active structured work short-circuits to compact;
@@ -9352,12 +9505,17 @@ export function install(rt) {
     const hasQueuedGroupInput = place.roomId !== undefined
       && !samePartStalled
       && ((agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0)
-    if (manualClean && (
-      activeWorkSignals(agent).hasLiveActivity
-      || (place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, bot.id) === true)
-      || hasQueuedGroupInput
-    )) {
-      throw new Error('Wait for the current turn to finish before starting a new part')
+    if (manualClean) {
+      const signals = activeWorkSignals(agent)
+      if (manualAllowed && place.roomId === undefined && signals.hasDelegatedWorkWait
+        && signals.reasons.length === 1 && signals.reasons[0] === 'waiting-work') {
+        throw new Error('Wait for the delegated work to finish before starting a new part')
+      }
+      if (signals.hasLiveActivity
+        || (place.roomId !== undefined && rt.isRoomMemberActive?.(place.roomId, bot.id) === true)
+        || hasQueuedGroupInput) {
+        throw new Error('Wait for the current turn to finish before starting a new part')
+      }
     }
     const hadStalledSwitch = isStalledSwitchingEntry(targetId)
     const moved = manualClean

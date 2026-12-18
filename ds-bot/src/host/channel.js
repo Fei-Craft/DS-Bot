@@ -1721,6 +1721,10 @@ export function install(rt) {
           if (new Set(ids).size !== ids.length || new Set(fileIds).size !== fileIds.length) return fail('Duplicate attachment reference', 'bot/invalid')
           const callerRequestId = typeof body.requestId === 'string' && body.requestId.trim() !== '' ? body.requestId.trim() : undefined
           const requestId = callerRequestId ?? randomUUID()
+          const freshAttempt = body.fresh === true
+            && callerRequestId !== undefined
+            && !callerRequestId.startsWith('im:')
+            && !callerRequestId.startsWith('api:')
           const mode = body.mode === 'steer' ? 'steer' : 'queue'
           const ownerId = stagedUploads.resolveOwner(meta)
           stagedUploads.sweep(Date.now())
@@ -1810,6 +1814,7 @@ export function install(rt) {
               sessionId: body.sessionId,
               requestId,
               callerSupplied: callerRequestId !== undefined,
+              freshAttempt,
               ownerComposer: meta?.ownerComposer === true,
               mode,
               ...(rawTimeZone !== '' ? { timeZone: rawTimeZone } : {}),
@@ -1910,7 +1915,7 @@ export function install(rt) {
           // Taking over a handoff keeps its reason, note, and call, so its card stays up.
           const asked = rt.browserChannel.holdOf(botId)
           rt.browserChannel.setHold(botId, asked?.callId !== undefined
-            ? { by: 'user', reason: asked.reason, note: asked.note, callId: asked.callId, ...(Number.isFinite(asked.at) ? { at: asked.at } : {}), ...(asked.sessionId !== undefined ? { sessionId: asked.sessionId } : {}) }
+            ? { by: 'user', reason: asked.reason, note: asked.note, callId: asked.callId, ...(typeof asked.rootCallId === 'string' && asked.rootCallId !== '' ? { rootCallId: asked.rootCallId } : {}), ...(Number.isFinite(asked.at) ? { at: asked.at } : {}), ...(asked.sessionId !== undefined ? { sessionId: asked.sessionId } : {}) }
             : { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' })
           return ok(true)
         }
@@ -3038,20 +3043,21 @@ export function install(rt) {
     }
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
     const sessionId = resolveTarget()
-    const reconcileCommittedRoomRetry = async (sid) => {
+    const reconcileCommittedRoomRetry = async (sid, { skipColdRecovery = false } = {}) => {
       if (typeof sid !== 'string' || sid === '') return
       const roomId = rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId ?? rt.roomOf?.(sid)?.id
       if (roomId === undefined) return
       const liveRoomAgent = ctx.get?.('agents')?.get?.(sid)
       if (liveRoomAgent !== undefined) rt.pruneCommittedRoomInbox?.(roomId, liveRoomAgent)
+      else if (skipColdRecovery) return
       await rt.recoverPendingRoomLedgerDispatches?.(roomId, liveRoomAgent)
     }
-    const admittedBefore = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
+    const admittedBefore = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied, freshAttempt })
     if (admittedBefore?.admitted === true) {
       await reconcileCommittedRoomRetry(admittedBefore.sessionId ?? sessionId)
       return {
@@ -3167,7 +3173,10 @@ export function install(rt) {
         }
         try {
           if (beforeGroupPrompt?.(sessionId) === false) return false
-          await reconcileCommittedRoomRetry(sessionId)
+          // When the room agent is cold, `sessionController.prompt` immediately loads it and
+          // serially awaits `agent/created` recovery against the in-memory session; skip the
+          // redundant cold disk pre-read here so large historical rooms never double-read on send.
+          await reconcileCommittedRoomRetry(sessionId, { skipColdRecovery: true })
           await rt.drainPendingNotes?.(sessionId)
           beforePrompt?.()
           const timeZone = validPromptTimeZone(providedTimeZone)

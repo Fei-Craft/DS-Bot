@@ -43,9 +43,10 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var zh_exports = {};
 __export(zh_exports, {
   HOST_ERRORS: () => HOST_ERRORS,
+  LOCAL_AGENT_HOST_ERRORS: () => LOCAL_AGENT_HOST_ERRORS,
   ZH: () => ZH
 });
-var ZH, HOST_ERRORS, HOST_ZH;
+var ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
@@ -140,7 +141,7 @@ var init_zh = __esm({
       "Session views": "会话视图",
       "Prompt trace": "提示词轨迹",
       "Inactive": "未运行",
-      "No subagents": "没有子智能体",
+      "No subagents": "没有子 Agent",
       "Turn {turn} · Step {step}": "第 {turn} 轮 · 第 {step} 步",
       "Recorded prompt before provider formatting.": "这里显示按提供商格式转换前记录的提示词。",
       "Model step": "模型步骤",
@@ -689,8 +690,8 @@ var init_zh = __esm({
       "Could not reach the model service.": "连不上模型服务。",
       "Too many requests. Wait a moment, then try again.": "请求太频繁，稍等一会儿再试。",
       "The model service failed.": "模型服务出错了。",
-      "DeepSeek Harness stopped before this turn finished.": "这一轮还没完成，DeepSeek Harness 就停下了。",
-      "This turn failed.": "这一轮运行失败了。",
+      "DeepSeek Harness stopped before this turn finished.": "DeepSeek Harness 中断，本轮未能完成。",
+      "This turn failed.": "本轮执行失败。",
       "The conversation could not be compacted for this model. Try again or choose another model.": "无法为这个模型压缩对话。请重试或选择其他模型。",
       "Open model settings": "打开模型设置",
       "The model service": "模型服务",
@@ -1210,7 +1211,7 @@ var init_zh = __esm({
       "Check the Bots whose model you want to switch together.": "勾选需要批量切换模型的 Bot。",
       'Click "Select all" or pick a model here to apply it in one click.': "点「全选」或在这里选一个模型，一键应用到已选 Bot。",
       'Click "Refresh" to scan local CLIs, or "Sign in" to copy the login command.': "点「刷新」扫描本机 CLI，未登录时点「登录」复制登录命令。",
-      'Click "+ Add agent" to register an ACP-compatible command.': "点「添加代理」，通过命令接入自定义 ACP 代理。",
+      'Click "+ Add agent" to register an ACP-compatible command.': "点「添加 Agent」，通过命令接入自定义 ACP Agent。",
       'Confirm the API key is ready, or click "Manage models" to set it up.': "先确认密钥已就绪，未配置时点「管理模型」填入。",
       "Turn on this switch to read images and documents with DeepSeek.": "打开开关，用 DeepSeek 识别图片和文档文字。",
       "Switch to DeepSeek here for voice replies, or enable dictation below.": "在这里切到 DeepSeek 朗读回复，或在下方开启语音听写。",
@@ -1225,7 +1226,7 @@ var init_zh = __esm({
       "Click a platform below and follow its steps to bind a Bot.": "选一个聊天平台点击「连接」，按步骤填好凭证并绑定 Bot。",
       'Click "Turn on & pair" to show a one-time QR code, then scan it on your phone.': "点「开启并配对」生成一次性二维码，用手机端扫码即可连上。",
       'Click "Edit" here only if you host your own relay server.': "只有自建中继服务器时，才需要点这里修改地址。",
-      "Turn on this switch so other local agents can reach your Bots.": "打开开关，允许本机其他代理访问你的 Bot 团队。",
+      "Turn on this switch so other local agents can reach your Bots.": "打开开关，允许本机其他本地 Agent 访问你的 Bot 团队。",
       'Enter a client name, click "Create token", then pick allowed Bots below.': "填客户端名称点「生成令牌」，再在下方勾选允许访问的 Bot。",
       "Turn on this switch and grant system permissions when prompted.": "打开开关，按提示授予辅助功能和录屏权限。",
       "Pick how each Bot may control the computer from its dropdown.": "在这里为每个 Bot 单独设置电脑操控级别。",
@@ -1505,7 +1506,7 @@ var init_zh = __esm({
       "{count} actions": "{count} 个操作",
       "Earlier messages": "更早的消息",
       "Loading earlier messages…": "正在加载更早的消息…",
-      "Couldn’t load earlier messages · Retry": "更早的消息没加载出来 · 重试",
+      "Couldn’t load earlier messages · Retry": "更早的消息加载失败 · 重试",
       "Load earlier": "加载更早的消息",
       "1 image": "1 张图片",
       "{count} images": "{count} 张图片",
@@ -1530,11 +1531,11 @@ var init_zh = __esm({
       "Searching online": "上网搜索",
       "Reading a page": "阅读网页",
       "Running shell commands": "运行命令",
-      "Running subagent": "运行子代理",
-      "Running subagent · {role}": "运行子代理 · {role}",
-      "Waiting on subagent": "等待子代理",
-      "Waiting on subagent · {role}": "等待子代理 · {role}",
-      "Waiting on {count} subagents": "等待 {count} 个子代理",
+      "Running subagent": "运行子 Agent",
+      "Running subagent · {role}": "运行子 Agent · {role}",
+      "Waiting on subagent": "等待子 Agent",
+      "Waiting on subagent · {role}": "等待子 Agent · {role}",
+      "Waiting on {count} subagents": "等待 {count} 个子 Agent",
       "Opening a file": "打开文件",
       "Looking through files": "查找文件",
       "Writing changes": "写入修改",
@@ -1557,20 +1558,20 @@ var init_zh = __esm({
       "{name} looked up its own chat for “{text}”": "{name} 在自己的对话里查找「{text}」",
       "{name} is typing…": "{name} 正在输入…",
       "{name} didn't answer in time": "{name} 没有及时回应",
-      "{name} did not answer or delegate to anyone. The user can address a member with @Name.": "{name} 没有回答，也没有给其他成员分配任务。用户可以用 @名字 指定由哪位成员回答。",
-      "The group replies could not be shown": "群里的回复显示不出来",
-      "Paused after {count} Bot relays. Waiting: {names}": "Bot 之间已接力 {count} 次，先停下了。还在等：{names}",
-      "{names} went back and forth {count} times without progress and paused. Write here to go on": "{names} 来回 {count} 次没有进展，先停下了。你发言后继续",
-      "{name} paused for your approval": "{name} 停下来等你批准",
-      "{name} started on it": "{name} 开始做了",
-      "You stopped {name}'s work": "你停下了 {name} 的工作",
-      "{name} finished its work": "{name} 做完了",
-      "{name} was cut off by a restart and picked its work back up": "{name} 的工作被重启打断，已经接着做",
-      "{name} was cut off by a restart again and stopped": "{name} 的工作又被重启打断，已停下",
-      "Picked up its work after a restart": "重启后接着做之前的工作",
+      "{name} did not answer or delegate to anyone. The user can address a member with @Name.": "{name} 未回复，也未分配给其他成员。你可以 @名字 指定成员回复。",
+      "The group replies could not be shown": "群聊回复暂时无法显示",
+      "Paused after {count} Bot relays. Waiting: {names}": "Bot 已接力 {count} 次，已自动暂停。等待中：{names}",
+      "{names} went back and forth {count} times without progress and paused. Write here to go on": "{names} 往返 {count} 次无进展，已自动暂停。发消息即可继续",
+      "{name} paused for your approval": "{name} 等待你的批准",
+      "{name} started on it": "{name} 开始处理",
+      "You stopped {name}'s work": "已停止 {name} 的任务",
+      "{name} finished its work": "{name} 已完成",
+      "{name} was cut off by a restart and picked its work back up": "{name} 重启后已自动继续",
+      "{name} was cut off by a restart again and stopped": "{name} 再次因重启中断，已停止",
+      "Picked up its work after a restart": "重启后已自动继续",
       "Profile updated": "资料已更新",
-      "Asked to make the tool call it wrote as text": "工具调用被写成了文字，已让它重新调用",
-      "Went on after the failed turn": "上一轮失败后，已让它接着做",
+      "Asked to make the tool call it wrote as text": "工具调用输出为纯文本，已自动重试",
+      "Went on after the failed turn": "已继续上一轮",
       "A Bot": "一个 Bot",
       "{name} is waiting for your approval": "{name} 等你批准",
       "{first} and {second} are waiting for your approval": "{first}、{second} 等你批准",
@@ -2043,8 +2044,8 @@ var init_zh = __esm({
       Clear: "清空",
       "Settings → Feedback has the details.": "详情见 设置 → 反馈。",
       "Could not reach DSH. Check that it is still running.": "连不上 DSH，请确认它还在运行。",
-      "{name} stopped: {reason}. Switch its model or ask it to go on.": "{name} 停下了：{reason}。换个模型，或让它继续。",
-      "{name}'s background helper did not finish: {reason}. Ask it to go on if it still matters.": "{name} 的后台子代理没做完：{reason}。如果还需要，让它继续。",
+      "{name} stopped: {reason}. Switch its model or ask it to go on.": "{name} 已停止：{reason}。可换个模型或重试。",
+      "{name}'s background helper did not finish: {reason}. Ask it to go on if it still matters.": "{name} 的后台子 Agent 未完成：{reason}。如需继续可再次触发。",
       "Run failed": "运行出错",
       "Reached the output limit": "达到输出上限",
       "Stopped before finishing": "未完成即停止",
@@ -2059,7 +2060,7 @@ var init_zh = __esm({
       "The account is out of quota": "账户额度已用尽",
       "Too many requests to the model": "模型请求太频繁",
       "The conversation is too long for the model": "对话太长，超出模型上限",
-      "The local agent session could not be resumed": "本地代理会话无法恢复",
+      "The local agent session could not be resumed": "本地 Agent 会话无法恢复",
       "This conversation no longer fits in the context window. Start a new part to continue.": "这段对话已超出上下文窗口。换到新的一段即可继续。",
       "Start a new part": "换到新的一段",
       "The model service blocked this input.": "模型服务拦截了这次输入。",
@@ -2090,20 +2091,21 @@ var init_zh = __esm({
       "Unknown group member": "未找到该群成员",
       "This group has no members": "这个群聊里没有成员",
       "Wait for the current turn to finish before starting a new part": "请等当前回复完成后再换到新的一段",
+      "Wait for the delegated work to finish before starting a new part": "请等已委派的任务完成后再换到新的一段",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "已连续失败 {count} 次。换到全新的一段可清除卡住的上下文或上游拦截。",
       "Starting a new part…": "正在换到新的一段…",
       "The model service refused the request": "模型服务拒绝了请求",
       "The model service blocked this input": "模型服务拦截了这次输入",
       "The request is too large for the model service": "请求体积过大，超出模型服务限制",
       "The conversation history has an incomplete tool call": "对话历史里的工具调用记录不完整",
-      "The local agent is not available": "本地代理不可用",
-      "The local agent needs a sign-in": "本地代理需要登录",
-      "The local agent is out of quota": "本地代理额度已用尽",
-      "The local agent is busy right now": "本地代理当前正忙",
-      "The local agent closed unexpectedly": "本地代理意外退出了",
-      "The local agent failed": "本地代理出错",
-      "The local agent could not switch to that model": "本地代理无法切换到该模型",
-      "The local agent could not switch permission mode": "本地代理无法切换权限模式",
+      "The local agent is not available": "本地 Agent 不可用",
+      "The local agent needs a sign-in": "本地 Agent 需要登录",
+      "The local agent is out of quota": "本地 Agent 额度已用尽",
+      "The local agent is busy right now": "本地 Agent 正忙",
+      "The local agent closed unexpectedly": "本地 Agent 意外退出",
+      "The local agent failed": "本地 Agent 出错",
+      "The local agent could not switch to that model": "本地 Agent 无法切换该模型",
+      "The local agent could not switch permission mode": "本地 Agent 无法切换权限模式",
       "This model is unavailable or not found": "这个模型不存在或当前不可用",
       "This model is not supported by the provider": "当前服务商不支持这个模型",
       "This model does not support part of the message": "当前模型不支持这条消息里的部分内容",
@@ -2112,26 +2114,26 @@ var init_zh = __esm({
       "The model returned an empty reply": "模型返回了空回复",
       "The connection closed before the model finished": "模型还没答完连接就断开了",
       "The model returned an unreadable reply": "模型返回的内容无法解析",
-      "The conversation history could not be replayed": "这段对话的历史记录无法重放",
+      "The conversation history could not be replayed": "对话历史无法恢复",
       "The model configuration is invalid": "模型配置有误",
       "DS Bot needs to be updated to use this model service": "需要更新 DS Bot 才能使用这个模型服务",
-      "DeepSeek Harness stopped before this turn finished": "DeepSeek Harness 在本轮完成前停止了",
+      "DeepSeek Harness stopped before this turn finished": "DeepSeek Harness 中断，本轮未完成",
       "The team coordination service hit an error": "团队协调服务出错",
-      "{name} stopped: {reason}. {hint}": "{name} 停下了：{reason}。{hint}",
+      "{name} stopped: {reason}. {hint}": "{name} 已停止：{reason}。{hint}",
       "Hide details": "收起详情",
       "Check its model API key in Settings.": "请在设置里检查该模型的 API Key。",
       "Sign in to the DeepSeek account again.": "请重新登录 DeepSeek 账号。",
-      "Top up the account or switch its model.": "请充值或给它换个模型。",
+      "Top up the account or switch its model.": "请充值或切换模型。",
       "Switch to a larger-context model or start a new part.": "请换个上下文更大的模型，或换到新的一段。",
-      "Send less content or switch its model.": "请减少发送的内容，或给它换个模型。",
+      "Send less content or switch its model.": "请精简发送内容或切换模型。",
       "Start a new part for this Bot to continue.": "给这个 Bot 换到新的一段即可继续。",
       "Edit the input or start a clean part.": "请调整输入内容，或换到全新的一段。",
-      "Switch its model in Bot settings.": "请在 Bot 设置里给它换个模型。",
-      "Wait a moment, then ask it to go on.": "稍等片刻后再让它继续。",
-      "Ask it to go on, or switch its model.": "让它继续，或换个模型。",
-      "Check its local agent settings or switch its model.": "请检查本地代理设置，或给它换个模型。",
+      "Switch its model in Bot settings.": "请在 Bot 设置中切换模型。",
+      "Wait a moment, then ask it to go on.": "请稍后再试。",
+      "Ask it to go on, or switch its model.": "请重试，或切换模型。",
+      "Check its local agent settings or switch its model.": "请检查本地 Agent 设置，或切换模型。",
       "Update DS Bot to use this model service.": "请更新 DS Bot 后再使用这个模型服务。",
-      "Switch its model or ask it to go on.": "换个模型，或让它继续。",
+      "Switch its model or ask it to go on.": "请切换模型或重试。",
       "Too many requests ({status}). Wait a moment, then try again.": "请求太频繁（{status}）。稍等片刻再重试。",
       "{provider} failed ({status}).": "{provider} 出错了（{status}）。",
       "The model service refused the request.": "模型服务拒绝了请求。",
@@ -2139,7 +2141,7 @@ var init_zh = __esm({
       "This request is too large for {provider}. Start a new part or send less content.": "这次请求体积过大，超出了 {provider} 的限制。换到新的一段或减少发送内容再试。",
       "{provider} rejected this request because it is too large ({status}). Start a new part or send less content.": "{provider} 因请求体积过大拒绝了这次请求（{status}）。换到新的一段或减少发送内容再试。",
       "This conversation has an incomplete tool call in its history. Start a new part to continue.": "这段对话的历史里留有不完整的工具调用记录。换到新的一段即可继续。",
-      "The conversation history could not be replayed. Start a new part to continue.": "这段对话的历史记录无法重放。换到新的一段即可继续。",
+      "The conversation history could not be replayed. Start a new part to continue.": "对话历史无法恢复，换到新的一段即可继续。",
       "This model is unavailable or not found. Pick another model.": "这个模型不存在或当前不可用。换个模型试试。",
       "This model is not supported by {provider}. Pick another model.": "{provider} 不支持这个模型。换个模型试试。",
       "This model does not support part of this message (such as an image or attachment).": "当前模型不支持这条消息里的部分内容（如图片或附件）。",
@@ -2150,21 +2152,21 @@ var init_zh = __esm({
       "The model returned an unreadable reply. Try again.": "模型返回的内容无法解析。再试一次。",
       "The model configuration is invalid. Check model settings or pick another model.": "模型配置有误。检查模型设置，或换个模型。",
       "DS Bot needs to be updated to use this model service.": "需要更新 DS Bot 才能使用这个模型服务。",
-      "The local agent is not available. Check its installation or pick another model.": "本地代理不可用。检查安装状态，或换个模型。",
-      "The local agent needs a sign-in before it can run.": "本地代理需要先登录才能运行。",
-      "The local agent is out of quota.": "本地代理额度已用尽。",
-      "The local agent is busy right now. Wait a moment, then try again.": "本地代理当前正忙。稍等片刻再重试。",
-      "The local agent closed unexpectedly. Try again.": "本地代理意外退出了。再试一次。",
-      "The local agent ran into an error.": "本地代理运行出错。",
-      "The local agent could not switch to that model. Pick another model.": "本地代理无法切换到该模型。换个模型试试。",
-      "The local agent could not switch to the selected permission mode.": "本地代理无法切换到所选的权限模式。",
+      "The local agent is not available. Check its installation or pick another model.": "本地 Agent 不可用，请检查安装状态或换个模型。",
+      "The local agent needs a sign-in before it can run.": "本地 Agent 需要先登录才能运行。",
+      "The local agent is out of quota.": "本地 Agent 额度已用尽。",
+      "The local agent is busy right now. Wait a moment, then try again.": "本地 Agent 正忙，请稍后重试。",
+      "The local agent closed unexpectedly. Try again.": "本地 Agent 意外退出，请重试。",
+      "The local agent ran into an error.": "本地 Agent 运行出错。",
+      "The local agent could not switch to that model. Pick another model.": "本地 Agent 无法切换该模型，请换个模型试试。",
+      "The local agent could not switch to the selected permission mode.": "本地 Agent 无法切换到所选权限模式。",
       "The model service failed": "模型服务出错",
       "The model service this Bot is set to no longer exists": "这个 Bot 使用的模型服务已不存在",
       "The model took too long to answer": "模型响应超时",
       "Could not reach the model service": "连不上模型服务",
       "The conversation could not be compacted for the model switch": "切换模型时无法压缩对话",
-      "Its group conversation could not open": "它的群聊会话打不开",
-      "Its group conversation could not open, so it starts a new one next time": "它的群聊会话打不开，下次会换一个新的",
+      "Its group conversation could not open": "群聊会话无法打开",
+      "Its group conversation could not open, so it starts a new one next time": "群聊会话无法打开，下次将新建会话",
       // A long paste, folded into a card
       "Pasted text · {count} characters": "粘贴的文本 · {count} 字",
       "Put back": "放回",
@@ -2174,7 +2176,7 @@ var init_zh = __esm({
       // A Session that is still landing
       "Opening…": "正在打开…",
       "Still opening…": "还在打开…",
-      "This session is not available yet.": "这个会话暂时还打不开。",
+      "This session is not available yet.": "会话暂时无法打开。",
       "This session is no longer available.": "这个会话已不存在。",
       "Add files": "添加文件",
       "Reference a chat": "引用对话",
@@ -2718,7 +2720,7 @@ var init_zh = __esm({
       "Deliverables": "交付文件",
       "Working directory": "工作目录",
       "Background job": "后台任务",
-      "Subagent": "子代理",
+      "Subagent": "子 Agent",
       "Run code": "运行代码",
       "exit {code}": "退出码 {code}",
       "signal {signal}": "信号 {signal}",
@@ -2894,8 +2896,8 @@ var init_zh = __esm({
       "Set default": "设为默认",
       "Bash": "Bash",
       "PowerShell": "PowerShell",
-      "Subagent models": "子代理模型",
-      "Subagents": "子代理",
+      "Subagent models": "子 Agent 模型",
+      "Subagents": "子 Agent",
       "Top up": "充值",
       "Usage details": "用量明细",
       "Web": "网页",
@@ -2943,7 +2945,7 @@ var init_zh = __esm({
       "Shutdown grace (ms)": "终止等待时间（毫秒）",
       "PowerShell path": "PowerShell 路径",
       "Max depth": "最大递归深度",
-      "Max active subagents": "最大并发子代理数",
+      "Max active subagents": "最大并发子 Agent 数",
       "Allow model selection": "允许选择模型",
       "Default provider": "默认提供方",
       "Default preset": "默认预设",
@@ -3094,9 +3096,9 @@ var init_zh = __esm({
       "Stopping": "停止中",
       "Already finished": "已结束",
       "{count} running": "{count} 个运行中",
-      "Subagent session": "子智能体会话",
+      "Subagent session": "子 Agent 会话",
       "Parent session": "主会话",
-      "Viewing read-only subagent session": "正在查看只读子智能体会话",
+      "Viewing read-only subagent session": "正在查看只读子 Agent 会话",
       "Back to parent": "返回主会话",
       "Read image": "读取图片",
       "Always allow file edits in {dir}": "总是允许在 {dir} 中修改文件",
@@ -3176,11 +3178,11 @@ var init_zh = __esm({
       "Write clipboard": "写入剪贴板",
       "Desktop state": "桌面状态",
       "Cursor position": "光标位置",
-      "Fork subagent": "派生子智能体",
-      "List agents": "智能体列表",
-      "Wait for agent": "等待智能体",
-      "Send to agent": "发送消息给智能体",
-      "Interrupt agent": "中断智能体",
+      "Fork subagent": "派生子 Agent",
+      "List agents": "Agent 列表",
+      "Wait for agent": "等待 Agent",
+      "Send to agent": "发送消息给 Agent",
+      "Interrupt agent": "中断 Agent",
       "Teammate": "协作者",
       "Background jobs": "后台任务",
       "Job output": "任务输出",
@@ -3386,12 +3388,12 @@ var init_zh = __esm({
       "Show all {count} files": "展开全部 {count} 个文件",
       "Show fewer files": "收起文件列表",
       "Split": "分栏",
-      "Subagent completed": "子代理已完成",
-      "Subagent failed": "子代理失败",
-      "Subagent finished": "子代理已结束",
-      "Subagent reached output limit": "子代理已达输出上限",
-      "Subagent refused": "子代理已拒绝",
-      "Subagent stopped": "子代理已停止",
+      "Subagent completed": "子 Agent 已完成",
+      "Subagent failed": "子 Agent 失败",
+      "Subagent finished": "子 Agent 已结束",
+      "Subagent reached output limit": "子 Agent 已达输出上限",
+      "Subagent refused": "子 Agent 已拒绝",
+      "Subagent stopped": "子 Agent 已停止",
       "Submitting feedback includes this conversation log to help improve responses.": "提交反馈将附带本次对话记录，以帮助改进回复质量。",
       "Team message": "团队消息",
       "This file diff is no longer available": "此文件差异已不可用",
@@ -3433,6 +3435,8 @@ var init_zh = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "插件已被安全拦截列表停用：$1"],
       [/^Plugin disabled by the kill list\.$/, "插件已被安全拦截列表停用。"],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "这个插件在批准后发生了变化（能力、执行层级、可执行入口、内容或位置）。需要明确批准后才能重新运行。"],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "插件文件无法验证（$1）。目录可安全读取前它不能运行；请重启 DS Bot 再试，问题依旧的话更新或重装桌面端。"],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "插件文件无法验证（$1）。目录可安全读取前无法批准；请重启 DS Bot 再试，问题依旧的话更新或重装桌面端。"],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "插件文件无法验证（$1）。目录可安全读取前它不能运行；问题依旧的话，移除后重新安装。"],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "插件文件无法验证（$1）。目录可安全读取前无法批准；问题依旧的话，移除后重新安装。"],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "插件文件超过内容哈希上限（$1），未能完成文件校验。如仍需运行，请在「设置 → 插件」中明确批准，或移除后重新安装。"],
@@ -3535,6 +3539,43 @@ var init_zh = __esm({
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
       [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+    ];
+    LOCAL_AGENT_HOST_ERRORS = [
+      [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
+      [/^(.+?) did not switch to the model (.+?)\.?$/, "$1 无法切换模型 $2。请在 Bot 设置中更换模型"],
+      [/^(.+?) did not switch to a (.+?) mode, so the turn did not start(?:\.\s*Pick a permission preset for this Session\.?)?$/, "$1 无法切换到 $2 权限模式，本轮未启动。请为该会话选择权限预设"],
+      [/^(.+?) could not start: ([\s\S]+)$/, "$1 启动失败：$2"],
+      [/^(.+?) could not start\.?$/, "$1 启动失败"],
+      [/^(.+?) closed while starting\.?$/, "$1 启动过程中意外退出"],
+      [/^(.+?) session closed while opening\.?$/, "$1 会话打开过程中意外关闭"],
+      [/^(.+?) session closed before opening\.?$/, "$1 会话尚未打开即已关闭"],
+      [/^(.+?) session closed before MCP started\.?$/, "$1 会话在 MCP 启动前已关闭"],
+      [/^(.+?) session closed while (?:claiming|starting) MCP\.?$/, "$1 会话在启动 MCP 时意外关闭"],
+      [/^the (.+?) session closed before its prompt was sent\.?$/i, "$1 会话在发送提示词前已关闭"],
+      [/^the session closed\.?$/i, "会话已关闭"],
+      [/^(.+?) session closed\.?$/, "$1 会话已关闭"],
+      [/^(.+?) worker is closed\.?$/, "$1 进程已关闭"],
+      [/^(.+?) stalled: no activity before the local-agent idle timeout\.?$/, "$1 长时间无响应，已空闲超时"],
+      [/^(.+?) stopped reading input: ([\s\S]+)$/, "$1 停止读取输入：$2"],
+      [/^(.+?) stopped reading input\.?$/, "$1 停止读取输入"],
+      [/^(.+?) stopped: the local agent configuration changed\.?$/, "$1 已停止：运行中修改了本地 Agent 配置"],
+      [/^(.+?) stopped: the local agent profile was removed\.?$/, "$1 已停止：运行中移除了本地 Agent 配置"],
+      [/^(.+?) stopped: the account on this route changed\.?$/, "$1 已停止：运行中切换了该线路的账号"],
+      [/^(.+?) permission mode changed repeatedly while opening\.?$/, "$1 打开过程中权限模式反复变更"],
+      [/^(.+?) stdin is closed\.?$/, "$1 输入通道已关闭"],
+      [/^(.+?) exited while cancelling\.?$/, "$1 取消过程中意外退出"],
+      [/^(.+?) exited with code ([^:]+): ([\s\S]+)$/, "$1 意外退出（退出码 $2）：$3"],
+      [/^(.+?) exited with code ([^:]+?)\.?$/, "$1 意外退出（退出码 $2）"],
+      [/^(.+?) exited on ([^:]+): ([\s\S]+)$/, "$1 意外退出（$2）：$3"],
+      [/^(.+?) exited on ([^:]+?)\.?$/, "$1 意外退出（$2）"],
+      [/^(.+?) exited \(([^)]+)\): ([\s\S]+)$/, "$1 意外退出（$2）：$3"],
+      [/^(.+?) exited \(([^)]+)\)\.?$/, "$1 意外退出（$2）"],
+      [/^(.+?) exited: ([\s\S]+)$/, "$1 意外退出：$2"],
+      [/^(.+?) exited\.?$/, "$1 意外退出"],
+      [/^(.+?) no longer has this conversation\.?$/, "$1 中已找不到这段对话"],
+      [/^(.+?) did not acknowledge (?:cancel|interrupt) in time\.?$/, "$1 未及时响应中断请求"],
+      [/^(.+?) previous turn start timed out\.?$/, "$1 上一轮启动超时"],
+      [/^the saved local agent session could not be resumed(?: for maintenance)?\.?$/i, "无法恢复已保存的本地 Agent 会话"]
     ];
     HOST_ZH = {
       "The Server address must start with ws:// or wss://": "服务器地址必须以 ws:// 或 wss:// 开头",
@@ -3755,7 +3796,7 @@ var init_zh = __esm({
       "You control the computer": "你在操控电脑",
       "{name} · foreground": "{name} · 前台",
       "{name} waits for the computer": "{name} 等你停手",
-      "Allow agents to choose models for subagents": "允许 Agent 为子代理选择模型",
+      "Allow agents to choose models for subagents": "允许 Agent 为子 Agent 选择模型",
       "Automatic": "自动",
       "Click a cell to inspect": "点击单元格查看内容",
       "Copy path": "复制路径",
@@ -6156,6 +6197,7 @@ var init_ja = __esm({
       "Unknown group member": "グループメンバーが見つかりません",
       "This group has no members": "このグループにはメンバーがいません",
       "Wait for the current turn to finish before starting a new part": "現在の応答が終わってから新しいパートを開始してください",
+      "Wait for the delegated work to finish before starting a new part": "委任したタスクが完了してから新しいパートを開始してください",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "{count} 回連続で失敗しました。新しい空のパートを開始すると、詰まったコンテキストや上流のブロックを解消できる場合があります。",
       "Starting a new part…": "新しいパートに切り替え中…",
       "The model service refused the request": "モデルサービスがリクエストを拒否しました",
@@ -8085,6 +8127,8 @@ var init_ja = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "プラグインはセキュリティキルリストによって無効化されました：$1"],
       [/^Plugin disabled by the kill list\.$/, "プラグインはセキュリティキルリストによって無効化されました。"],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "このプラグインは承認後に変更されました（機能、実行ティア、実行エントリ、コンテンツ、または配置）。明示的な承認なしには再実行できません。"],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "プラグインファイルを検証できません（$1）。ディレクトリが安全に読み取れるまで実行できません。DS Bot を再起動してからもう一度お試しください。解決しない場合は、デスクトップアプリを更新するか再インストールしてください。"],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "プラグインファイルを検証できません（$1）。ディレクトリが安全に読み取れるまで承認できません。DS Bot を再起動してからもう一度お試しください。解決しない場合は、デスクトップアプリを更新するか再インストールしてください。"],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "プラグインファイルを検証できません（$1）。ディレクトリが安全に読み取れるまで実行できません。解決しない場合は削除して再インストールしてください。"],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "プラグインファイルを検証できません（$1）。ディレクトリが安全に読み取れるまで承認できません。解決しない場合は削除して再インストールしてください。"],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "プラグインファイルがコンテンツハッシュの上限を超えています（$1）。ファイルはハッシュ化されていません。このまま実行するには「設定 → プラグイン」で承認するか、プラグインを削除して再インストールしてください。"],
@@ -10802,6 +10846,7 @@ var init_ko = __esm({
       "Unknown group member": "알 수 없는 그룹 멤버입니다",
       "This group has no members": "이 그룹에는 멤버가 없습니다",
       "Wait for the current turn to finish before starting a new part": "현재 응답이 끝난 뒤 새 파트를 시작해 주세요",
+      "Wait for the delegated work to finish before starting a new part": "위임한 작업이 끝난 뒤 새 파트를 시작해 주세요",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "연속으로 {count}회 실패했습니다. 빈 파트를 새로 시작하면 막힌 컨텍스트나 업스트림 차단을 해소할 수 있습니다.",
       "Starting a new part…": "새 파트로 전환 중…",
       "The model service refused the request": "모델 서비스가 요청을 거부했습니다",
@@ -12736,6 +12781,8 @@ var init_ko = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "플러그인이 보안 킬 리스트에 의해 비활성화되었습니다: $1"],
       [/^Plugin disabled by the kill list\.$/, "플러그인이 보안 킬 리스트에 의해 비활성화되었습니다."],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "이 플러그인은 승인 후 변경되었습니다(기능, 실행 계층, 실행 진입점, 콘텐츠 또는 위치). 명시적 승인 전까지 다시 실행할 수 없습니다."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "플러그인 파일을 검증할 수 없습니다($1). 디렉터리를 안전하게 읽을 수 있을 때까지 실행할 수 없습니다. DS Bot을 다시 시작한 후 다시 시도하세요. 문제가 지속되면 데스크톱 앱을 업데이트하거나 다시 설치하세요."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "플러그인 파일을 검증할 수 없습니다($1). 디렉터리를 안전하게 읽을 수 있을 때까지 승인할 수 없습니다. DS Bot을 다시 시작한 후 다시 시도하세요. 문제가 지속되면 데스크톱 앱을 업데이트하거나 다시 설치하세요."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "플러그인 파일을 검증할 수 없습니다($1). 디렉터리를 안전하게 읽을 수 있을 때까지 실행할 수 없습니다. 문제가 지속되면 제거 후 다시 설치하세요."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "플러그인 파일을 검증할 수 없습니다($1). 디렉터리를 안전하게 읽을 수 있을 때까지 승인할 수 없습니다. 문제가 지속되면 제거 후 다시 설치하세요."],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "플러그인 파일이 콘텐츠 해시 한도를 초과했습니다($1). 파일 해시가 계산되지 않았습니다. 그대로 실행하려면 설정 → 플러그인에서 승인하거나 플러그인을 제거 후 다시 설치하세요."],
@@ -15454,6 +15501,7 @@ var init_es = __esm({
       "Unknown group member": "Miembro del grupo desconocido",
       "This group has no members": "Este grupo no tiene miembros",
       "Wait for the current turn to finish before starting a new part": "Espera a que termine el turno actual antes de iniciar una nueva parte",
+      "Wait for the delegated work to finish before starting a new part": "Espera a que termine la tarea delegada antes de iniciar una nueva parte",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "Falló {count} veces seguidas. Iniciar una parte desde cero puede despejar contexto atascado o bloqueos del servicio.",
       "Starting a new part…": "Iniciando una nueva parte…",
       "The model service refused the request": "El servicio de modelos rechazó la solicitud",
@@ -17388,6 +17436,8 @@ var init_es = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "Plugin desactivado por la lista de bloqueo: $1"],
       [/^Plugin disabled by the kill list\.$/, "Plugin desactivado por la lista de bloqueo."],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "Este plugin cambió desde que fue aprobado (capacidades, nivel de ejecución, entrada ejecutable, contenido o ubicación). Necesita aprobación explícita antes de poder ejecutarse de nuevo."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "No se pueden verificar los archivos del plugin ($1). No puede ejecutarse hasta que su directorio sea seguro de leer. Reinicia DS Bot y vuelve a intentarlo; si el problema persiste, actualiza o vuelve a instalar la aplicación de escritorio."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "No se pueden verificar los archivos del plugin ($1). No puede aprobarse hasta que su directorio sea seguro de leer. Reinicia DS Bot y vuelve a intentarlo; si el problema persiste, actualiza o vuelve a instalar la aplicación de escritorio."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "No se pueden verificar los archivos del plugin ($1). No puede ejecutarse hasta que su directorio sea seguro de leer. Si el problema persiste, elimínalo y vuelve a instalarlo."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "No se pueden verificar los archivos del plugin ($1). No puede aprobarse hasta que su directorio sea seguro de leer. Si el problema persiste, elimínalo y vuelve a instalarlo."],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "Los archivos del plugin superan el límite de hash de contenido ($1). No se calculó el hash de sus archivos; apruébalo en Configuración → Plugins para ejecutarlo de todos modos, o elimínalo y vuelve a instalarlo."],
@@ -20067,6 +20117,7 @@ var init_fr = __esm({
       "Unknown group member": "Membre du groupe introuvable",
       "This group has no members": "Ce groupe n’a aucun membre",
       "Wait for the current turn to finish before starting a new part": "Attendez la fin du tour en cours avant de démarrer une nouvelle partie",
+      "Wait for the delegated work to finish before starting a new part": "Attendez la fin de la tâche déléguée avant de démarrer une nouvelle partie",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "Échec {count} fois de suite. Démarrer une partie vierge peut débloquer un contexte figé ou un blocage en amont.",
       "Starting a new part…": "Passage à une nouvelle partie…",
       "The model service refused the request": "Le service de modèles a refusé la requête",
@@ -21996,6 +22047,8 @@ var init_fr = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "Plugin désactivé par la liste de blocage : $1"],
       [/^Plugin disabled by the kill list\.$/, "Plugin désactivé par la liste de blocage."],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "Ce plugin a changé depuis son approbation (capacités, niveau d'exécution, entrée exécutable, contenu ou emplacement). Il nécessite une approbation explicite avant de pouvoir s'exécuter à nouveau."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "Les fichiers du plugin ne peuvent pas être vérifiés ($1). Il ne peut pas s’exécuter tant que son répertoire ne peut pas être lu en toute sécurité. Redémarrez DS Bot et réessayez ; si le problème persiste, mettez à jour ou réinstallez l’application de bureau."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "Les fichiers du plugin ne peuvent pas être vérifiés ($1). Il ne peut pas être approuvé tant que son répertoire ne peut pas être lu en toute sécurité. Redémarrez DS Bot et réessayez ; si le problème persiste, mettez à jour ou réinstallez l’application de bureau."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "Les fichiers du plugin ne peuvent pas être vérifiés ($1). Il ne peut pas s’exécuter tant que son répertoire ne peut pas être lu en toute sécurité. Si le problème persiste, supprimez-le puis réinstallez-le."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "Les fichiers du plugin ne peuvent pas être vérifiés ($1). Il ne peut pas être approuvé tant que son répertoire ne peut pas être lu en toute sécurité. Si le problème persiste, supprimez-le puis réinstallez-le."],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "Les fichiers du plugin dépassent la limite de hachage de contenu ($1). Ses fichiers n’ont pas été hachés ; approuvez-le dans Paramètres → Plugins pour l’exécuter malgré tout, ou supprimez-le puis réinstallez-le."],
@@ -24713,6 +24766,7 @@ var init_de = __esm({
       "Unknown group member": "Unbekanntes Gruppenmitglied",
       "This group has no members": "Diese Gruppe hat keine Mitglieder",
       "Wait for the current turn to finish before starting a new part": "Warte, bis der aktuelle Durchgang fertig ist, bevor du einen neuen Abschnitt startest",
+      "Wait for the delegated work to finish before starting a new part": "Warte, bis die delegierte Aufgabe abgeschlossen ist, bevor du einen neuen Abschnitt startest",
       "Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.": "{count} Mal hintereinander fehlgeschlagen. Ein leerer Abschnitt kann feststeckenden Kontext oder vorgelagerte Blockierungen lösen.",
       "Starting a new part…": "Neuer Abschnitt wird gestartet…",
       "The model service refused the request": "Der Modelldienst hat die Anfrage abgelehnt",
@@ -26647,6 +26701,8 @@ var init_de = __esm({
       [/^Plugin disabled by the kill list: (.+)$/, "Plugin von der Kill-Liste deaktiviert: $1"],
       [/^Plugin disabled by the kill list\.$/, "Plugin von der Kill-Liste deaktiviert."],
       [/^This plugin changed since it was approved \(capabilities, execution tier, executable entry, content, or placement\)\. It needs explicit approval before it can run again\.$/, "Dieses Plugin hat sich seit der Genehmigung geändert (Fähigkeiten, Ausführungsebene, ausführbarer Einstieg, Inhalt oder Platzierung). Es benötigt eine explizite Genehmigung, bevor es wieder ausgeführt werden kann."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "Plugin-Dateien können nicht verifiziert werden ($1). Es kann nicht ausgeführt werden, bis sein Verzeichnis sicher gelesen werden kann. Starte DS Bot neu und versuche es erneut; besteht das Problem weiterhin, aktualisiere oder installiere die Desktop-App neu."],
+      [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\. Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app\.$/, "Plugin-Dateien können nicht verifiziert werden ($1). Es kann nicht genehmigt werden, bis sein Verzeichnis sicher gelesen werden kann. Starte DS Bot neu und versuche es erneut; besteht das Problem weiterhin, aktualisiere oder installiere die Desktop-App neu."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot run until its directory is safe to read\..*$/, "Plugin-Dateien können nicht verifiziert werden ($1). Es kann nicht ausgeführt werden, bis sein Verzeichnis sicher gelesen werden kann. Besteht das Problem weiterhin, entferne das Plugin und installiere es erneut."],
       [/^Plugin files cannot be verified \((.+)\)\. It cannot be approved until its directory is safe to read\..*$/, "Plugin-Dateien können nicht verifiziert werden ($1). Es kann nicht genehmigt werden, bis sein Verzeichnis sicher gelesen werden kann. Besteht das Problem weiterhin, entferne das Plugin und installiere es erneut."],
       [/^Plugin files exceed the content hash limit \((.+)\)\. Its files were not hashed; approve it in Settings → Plugins to run anyway, or remove and reinstall the plugin\.$/, "Die Plugin-Dateien überschreiten das Inhalts-Hash-Limit ($1). Seine Dateien wurden nicht gehasht; genehmige es in Einstellungen → Plugins, um es trotzdem auszuführen, oder entferne und installiere es erneut."],
@@ -27430,6 +27486,7 @@ function setLocaleTestHooks(hooks) {
     lastFailedChunkUrls.delete(lang.toLowerCase());
     delete DICTIONARY[lang];
     delete HOST_ERROR_TABLE[lang];
+    delete LOCAL_AGENT_HOST_ERROR_TABLE[lang];
     delete DSH_LOCALE_PACKS[lang];
   }
 }
@@ -27449,6 +27506,7 @@ function registerLocalePack(langId, pack) {
   loadedPacks.set(langId, pack);
   DICTIONARY[langId] = pack.dict;
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors;
+  if (pack.localAgentHostErrors) LOCAL_AGENT_HOST_ERROR_TABLE[langId] = pack.localAgentHostErrors;
   if (pack.dsh) DSH_LOCALE_PACKS[langId] = pack.dsh;
   if (pack.convertDict || pack.toTraditional) {
     zhTwTools = { convertDict: pack.convertDict, toTraditional: pack.toTraditional };
@@ -27641,6 +27699,26 @@ function hostText(message) {
   }
   return message;
 }
+function applyLocalAgentTemplate(message, pattern, template) {
+  return message.replace(pattern, (...args) => {
+    const captures = args.slice(1, -2);
+    return template.replace(/\$(\d+)(。(?=[请請]))?/g, (_match, idx, seam) => {
+      const value = captures[Number(idx) - 1] ?? "";
+      if (!seam) return value;
+      return `${value.replace(/[.。]+$/, "")}${seam}`;
+    });
+  });
+}
+function localAgentHostText(message) {
+  if (typeof message !== "string" || message === "") return message;
+  const lang = resolveLangKey(language());
+  if (lang === "en") return message;
+  const trimmed2 = message.trim();
+  for (const [pattern, template] of LOCAL_AGENT_HOST_ERROR_TABLE[lang] ?? []) {
+    if (pattern.test(trimmed2)) return applyLocalAgentTemplate(trimmed2, pattern, template);
+  }
+  return message;
+}
 function language() {
   const active = service?.getLocale?.().active;
   return typeof active === "string" ? active : "en";
@@ -27657,7 +27735,7 @@ function mdLabels() {
   }
   return labels;
 }
-var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
+var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
     NAMESPACE = "ds-bot";
@@ -27671,6 +27749,7 @@ var init_i18n = __esm({
     ];
     DICTIONARY = {};
     HOST_ERROR_TABLE = {};
+    LOCAL_AGENT_HOST_ERROR_TABLE = {};
     DSH_LOCALE_PACKS = {};
     SUPPORTED_LOCALES = /* @__PURE__ */ new Set(["zh", "zh-TW", "ja", "ko", "es", "fr", "de"]);
     DATE_LOCALES = {
@@ -27690,17 +27769,18 @@ var init_i18n = __esm({
     localeTestHooks = null;
     LOCALE_LOADERS = {
       zh: async (attempt = 0) => {
-        const { ZH: ZH2, HOST_ERRORS: HOST_ERRORS2 } = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
-        return { dict: ZH2, hostErrors: HOST_ERRORS2 };
+        const { ZH: ZH2, HOST_ERRORS: HOST_ERRORS2, LOCAL_AGENT_HOST_ERRORS: LOCAL_AGENT_HOST_ERRORS2 } = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
+        return { dict: ZH2, hostErrors: HOST_ERRORS2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS2 };
       },
       "zh-TW": async (attempt = 0) => {
-        const [{ ZH: ZH2, HOST_ERRORS: HOST_ERRORS2 }, { convertDict: convertDict2, convertHostErrors: convertHostErrors2, toTraditional: toTraditional2 }] = await Promise.all([
+        const [{ ZH: ZH2, HOST_ERRORS: HOST_ERRORS2, LOCAL_AGENT_HOST_ERRORS: LOCAL_AGENT_HOST_ERRORS2 }, { convertDict: convertDict2, convertHostErrors: convertHostErrors2, toTraditional: toTraditional2 }] = await Promise.all([
           importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt),
           importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw(), zh_tw_exports)), attempt)
         ]);
         return {
           dict: convertDict2(ZH2),
           hostErrors: convertHostErrors2(HOST_ERRORS2),
+          localAgentHostErrors: convertHostErrors2(LOCAL_AGENT_HOST_ERRORS2),
           convertDict: convertDict2,
           toTraditional: toTraditional2
         };
@@ -27739,6 +27819,315 @@ var init_i18n = __esm({
 });
 
 // src/shared/mentions.js
+function parseFenceLead(value, lineStart, fencePos) {
+  let i = lineStart;
+  let openQuotes = 0;
+  let afterLastQuote = lineStart;
+  let hasListMarker = false;
+  let sp = 0;
+  while (i < fencePos && value.charCodeAt(i) === 32 && sp < 3) {
+    i += 1;
+    sp += 1;
+  }
+  while (i < fencePos) {
+    const c = value.charCodeAt(i);
+    if (c === 62) {
+      openQuotes += 1;
+      i += 1;
+      if (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      afterLastQuote = i;
+      hasListMarker = false;
+    } else if (c === 45 || c === 42 || c === 43) {
+      i += 1;
+      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
+      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      hasListMarker = true;
+      continue;
+    } else if (c >= 48 && c <= 57) {
+      let d = 0;
+      while (i < fencePos && value.charCodeAt(i) >= 48 && value.charCodeAt(i) <= 57 && d < 9) {
+        i += 1;
+        d += 1;
+      }
+      if (i >= fencePos || value.charCodeAt(i) !== 46 && value.charCodeAt(i) !== 41) return null;
+      i += 1;
+      if (i >= fencePos || value.charCodeAt(i) !== 32) return null;
+      while (i < fencePos && value.charCodeAt(i) === 32) i += 1;
+      hasListMarker = true;
+      continue;
+    } else {
+      return null;
+    }
+    let leadSp = 0;
+    while (i < fencePos && value.charCodeAt(i) === 32 && leadSp < 3) {
+      i += 1;
+      leadSp += 1;
+    }
+  }
+  const maxCloseSpaces = hasListMarker ? fencePos - afterLastQuote + 3 : 3;
+  return { openQuotes, maxCloseSpaces };
+}
+function literalSpans(text) {
+  const value = String(text ?? "");
+  if (value === "") return [];
+  const hasLink = value.indexOf("](") !== -1 || value.indexOf("][") !== -1;
+  if (value.indexOf("`") === -1 && value.indexOf("~") === -1 && !hasLink) return [];
+  const spans = [];
+  const len2 = value.length;
+  const matchFenceLine = (lineStart, contentEnd) => {
+    let s = lineStart;
+    while (s < contentEnd) {
+      const c = value.charCodeAt(s);
+      if (c === 96 || c === 126) break;
+      s += 1;
+    }
+    if (s >= contentEnd) return null;
+    const fenceChar = value.charCodeAt(s);
+    if (s + 2 >= contentEnd || value.charCodeAt(s + 1) !== fenceChar || value.charCodeAt(s + 2) !== fenceChar) return null;
+    const leadInfo = parseFenceLead(value, lineStart, s);
+    if (leadInfo === null) return null;
+    let run2 = 3;
+    while (s + run2 < contentEnd && value.charCodeAt(s + run2) === fenceChar) run2 += 1;
+    if (fenceChar === 96) {
+      for (let j2 = s + run2; j2 < contentEnd; j2 += 1) {
+        if (value.charCodeAt(j2) === 96) return null;
+      }
+    }
+    const { openQuotes, maxCloseSpaces } = leadInfo;
+    let j = contentEnd;
+    while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
+    let prevLineEnd = contentEnd;
+    let closeEnd = len2;
+    while (j < len2) {
+      if (value.charCodeAt(j) === 10) j += 1;
+      let cPos = j;
+      let matchedQuotes = 0;
+      while (matchedQuotes < openQuotes) {
+        let sp2 = 0;
+        while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp2 < 3) {
+          cPos += 1;
+          sp2 += 1;
+        }
+        if (cPos < len2 && value.charCodeAt(cPos) === 62) {
+          cPos += 1;
+          if (cPos < len2 && value.charCodeAt(cPos) === 32) cPos += 1;
+          matchedQuotes += 1;
+        } else {
+          break;
+        }
+      }
+      if (matchedQuotes < openQuotes) {
+        closeEnd = prevLineEnd;
+        break;
+      }
+      let sp = 0;
+      while (cPos < len2 && value.charCodeAt(cPos) === 32 && sp < maxCloseSpaces) {
+        cPos += 1;
+        sp += 1;
+      }
+      let closeRun = 0;
+      while (cPos + closeRun < len2 && value.charCodeAt(cPos + closeRun) === fenceChar) closeRun += 1;
+      if (closeRun >= run2) {
+        let k = cPos + closeRun;
+        while (k < len2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9 || value.charCodeAt(k) === 13)) k += 1;
+        if (k === len2 || value.charCodeAt(k) === 10) {
+          closeEnd = k;
+          break;
+        }
+      }
+      while (j < len2 && value.charCodeAt(j) !== 10) j += 1;
+      prevLineEnd = j > 0 && value.charCodeAt(j - 1) === 13 ? j - 1 : j;
+    }
+    return { start: s, end: closeEnd };
+  };
+  const indexBacktickRuns = (lineStart, lineEnd2) => {
+    const runs = /* @__PURE__ */ new Map();
+    let j = lineStart;
+    while (j < lineEnd2) {
+      if (value.charCodeAt(j) === 96) {
+        const start = j;
+        while (j < lineEnd2 && value.charCodeAt(j) === 96) j += 1;
+        const runLen = j - start;
+        let entry = runs.get(runLen);
+        if (!entry) {
+          entry = { starts: [], cursor: 0 };
+          runs.set(runLen, entry);
+        }
+        entry.starts.push(start);
+      } else {
+        j += 1;
+      }
+    }
+    return runs;
+  };
+  const matchInlineCodeAt = (pos, lineEnd2, btRuns) => {
+    let run2 = 0;
+    while (pos + run2 < lineEnd2 && value.charCodeAt(pos + run2) === 96) run2 += 1;
+    const entry = btRuns.get(run2);
+    if (!entry) return -1;
+    const afterOpen = pos + run2;
+    while (entry.cursor < entry.starts.length && entry.starts[entry.cursor] < afterOpen) {
+      entry.cursor += 1;
+    }
+    if (entry.cursor < entry.starts.length) {
+      return entry.starts[entry.cursor] + run2;
+    }
+    return -1;
+  };
+  const matchLinkDestAfter = (pos, lineEnd2, lastCloseParen) => {
+    if (pos >= lineEnd2) return -1;
+    const next = value.charCodeAt(pos);
+    if (next === 40) {
+      if (lastCloseParen < pos) return -1;
+      let k = pos + 1;
+      while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+      if (k < lineEnd2 && value.charCodeAt(k) === 60) {
+        k += 1;
+        while (k < lineEnd2 && value.charCodeAt(k) !== 62) {
+          const c = value.charCodeAt(k);
+          if (c === 60) return -1;
+          if (c === 92 && k + 1 < lineEnd2) {
+            k += 2;
+            continue;
+          }
+          k += 1;
+        }
+        if (k >= lineEnd2 || value.charCodeAt(k) !== 62) return -1;
+        k += 1;
+        const hadSpace = k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9);
+        while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+        if (k >= lineEnd2) return -1;
+        const q2 = value.charCodeAt(k);
+        if (q2 === 41) return k + 1;
+        if (hadSpace && (q2 === 34 || q2 === 39)) {
+          k += 1;
+          while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+            if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
+            else k += 1;
+          }
+          if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+          k += 1;
+          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+          return k < lineEnd2 && value.charCodeAt(k) === 41 ? k + 1 : -1;
+        }
+        return -1;
+      }
+      let pDepth = 1;
+      while (k < lineEnd2 && pDepth > 0) {
+        const c = value.charCodeAt(k);
+        if (c === 92 && k + 1 < lineEnd2) {
+          k += 2;
+          continue;
+        }
+        if (c === 32 || c === 9) {
+          while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+          if (k >= lineEnd2) return -1;
+          const q2 = value.charCodeAt(k);
+          if (q2 === 41 && pDepth === 1) return k + 1;
+          if (q2 === 34 || q2 === 39) {
+            k += 1;
+            while (k < lineEnd2 && value.charCodeAt(k) !== q2) {
+              if (value.charCodeAt(k) === 92 && k + 1 < lineEnd2) k += 2;
+              else k += 1;
+            }
+            if (k >= lineEnd2 || value.charCodeAt(k) !== q2) return -1;
+            k += 1;
+            while (k < lineEnd2 && (value.charCodeAt(k) === 32 || value.charCodeAt(k) === 9)) k += 1;
+            return k < lineEnd2 && value.charCodeAt(k) === 41 && pDepth === 1 ? k + 1 : -1;
+          }
+          return -1;
+        }
+        if (c === 40) {
+          pDepth += 1;
+          if (pDepth > 33) return -1;
+        } else if (c === 41) {
+          pDepth -= 1;
+        }
+        k += 1;
+      }
+      return pDepth === 0 ? k : -1;
+    }
+    if (next === 91) {
+      let k = pos + 1;
+      while (k < lineEnd2) {
+        const c = value.charCodeAt(k);
+        if (c === 91) return -1;
+        if (c === 92 && k + 1 < lineEnd2) {
+          k += 2;
+          continue;
+        }
+        if (c === 93) return k + 1;
+        k += 1;
+      }
+      return -1;
+    }
+    return -1;
+  };
+  const pushSpan = (start, end) => {
+    while (spans.length > 0 && spans[spans.length - 1].start >= start) spans.pop();
+    spans.push({ start, end });
+  };
+  let i = 0;
+  while (i < len2) {
+    let lineEnd2 = value.indexOf("\n", i);
+    if (lineEnd2 === -1) lineEnd2 = len2;
+    const contentEnd = lineEnd2 > i && value.charCodeAt(lineEnd2 - 1) === 13 ? lineEnd2 - 1 : lineEnd2;
+    const fence = matchFenceLine(i, contentEnd);
+    if (fence !== null) {
+      pushSpan(fence.start, fence.end);
+      i = fence.end < len2 && value.charCodeAt(fence.end) === 10 ? fence.end + 1 : fence.end;
+      continue;
+    }
+    const bracketStack = [];
+    let btRuns = null;
+    let lastCloseParen = -2;
+    let p = i;
+    while (p < contentEnd) {
+      const c = value.charCodeAt(p);
+      if (c === 92 && p + 1 < contentEnd) {
+        p += 2;
+        continue;
+      }
+      if (c === 96) {
+        if (btRuns === null) btRuns = indexBacktickRuns(p, contentEnd);
+        const closeEnd = matchInlineCodeAt(p, contentEnd, btRuns);
+        if (closeEnd !== -1) {
+          pushSpan(p, closeEnd);
+          p = closeEnd;
+          continue;
+        }
+        while (p < contentEnd && value.charCodeAt(p) === 96) p += 1;
+        continue;
+      }
+      if (hasLink) {
+        if (c === 91) {
+          bracketStack.push(p);
+          p += 1;
+          continue;
+        }
+        if (c === 93 && bracketStack.length > 0) {
+          const open = bracketStack.pop();
+          if (lastCloseParen === -2 && p + 1 < contentEnd && value.charCodeAt(p + 1) === 40) {
+            let q2 = contentEnd - 1;
+            while (q2 >= i && value.charCodeAt(q2) !== 41) q2 -= 1;
+            lastCloseParen = q2 >= i ? q2 : -1;
+          }
+          const linkEnd = matchLinkDestAfter(p + 1, contentEnd, lastCloseParen);
+          if (linkEnd !== -1) {
+            pushSpan(open, linkEnd);
+            p = linkEnd;
+            continue;
+          }
+          p += 1;
+          continue;
+        }
+      }
+      p += 1;
+    }
+    i = lineEnd2 < len2 ? lineEnd2 + 1 : len2;
+  }
+  return spans;
+}
 function sortedBotEntries(bots) {
   if (!Array.isArray(bots) || bots.length === 0) return [];
   const cached = sortedBotsCache.get(bots);
@@ -27794,13 +28183,7 @@ function mentionSpans(text, bots, { references = [] } = {}) {
   const value = String(text ?? "");
   let at3 = value.indexOf("@");
   if (at3 === -1) return [];
-  const skip = [];
-  if (value.indexOf("`") !== -1 || value.indexOf("](") !== -1) {
-    LITERAL.lastIndex = 0;
-    for (let match = LITERAL.exec(value); match !== null; match = LITERAL.exec(value)) {
-      skip.push({ start: match.index, end: match.index + match[0].length });
-    }
-  }
+  const skip = literalSpans(value);
   if (references.length > 0) {
     const refs = referenceSpans(value, references);
     for (let i = 0; i < refs.length; i += 1) skip.push(refs[i]);
@@ -27860,7 +28243,7 @@ function resolvedMentionSpans(text, bots, time, { references = [], refs } = {}) 
     return bot ? [{ start, end, bot, renamed: true }] : [];
   });
 }
-var ALL_WORDS, USER_NAMES, speakerOf, isWordAscii, isGoesOnAt, isAddressBefore, LITERAL, ALL_ENTRIES, asciiLower, fitsAtLower, overlaps, sortedBotsCache, captureMentionRefs, sliceMentionRefs;
+var ALL_WORDS, USER_NAMES, speakerOf, isWordAscii, isGoesOnAt, isAddressBefore, ALL_ENTRIES, asciiLower, fitsAtLower, overlaps, sortedBotsCache, captureMentionRefs, sliceMentionRefs;
 var init_mentions = __esm({
   "src/shared/mentions.js"() {
     ALL_WORDS = ["all", "everyone", "所有人", "全体"];
@@ -27875,7 +28258,6 @@ var init_mentions = __esm({
       return false;
     };
     isAddressBefore = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 46 || c === 47;
-    LITERAL = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\s]*(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/g;
     ALL_ENTRIES = ALL_WORDS.map((word) => ({ word, lower: word.toLowerCase(), len: word.length, first: word.toLowerCase().charCodeAt(0) }));
     asciiLower = (c) => c >= 65 && c <= 90 ? c + 32 : c;
     fitsAtLower = (text, at3, lower, len2, first) => {
@@ -29100,47 +29482,36 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
-// src/client/diagnostics.js
-init_i18n();
-var MAX = 30;
-var REPEAT_MS = 5 * 60 * 1e3;
-var entries = [];
-var noted = /* @__PURE__ */ new WeakSet();
-var markNoted = (error) => {
-  if (error !== null && typeof error === "object") noted.add(error);
-  return error;
-};
-function noteClientError(where, error) {
-  if (error !== null && typeof error === "object") {
-    if (noted.has(error)) return;
-    noted.add(error);
-  }
-  const message = String(error?.message ?? error ?? "error").slice(0, 300);
-  const code = typeof error?.code === "string" ? error.code : void 0;
-  const text = `${where}: ${message}`;
-  const now3 = Date.now();
-  const last = entries.at(-1);
-  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
-    last.time = now3;
-    last.count = (last.count ?? 1) + 1;
-    return;
-  }
-  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
-  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
-}
-var quietly = (where) => (error) => noteClientError(where, error);
-var clearClientErrors = () => {
-  entries.length = 0;
-};
-var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
-var FAILURES = {
+// src/shared/failure-reason.js
+var LOCAL_AGENT_FAILURE_CODES = /* @__PURE__ */ new Set([
+  "LOCAL_AGENT_MISSING",
+  "LOCAL_AGENT_SIGNIN",
+  "LOCAL_AGENT_QUOTA",
+  "LOCAL_AGENT_BUSY",
+  "LOCAL_AGENT_EXIT",
+  "LOCAL_AGENT_ERROR",
+  "LOCAL_AGENT_MODEL",
+  "LOCAL_AGENT_MODE",
+  "LOCAL_AGENT_SESSION_LOST"
+]);
+var LOCAL_AGENT_HOST_REASON_CODES = /* @__PURE__ */ new Set([
+  "LOCAL_AGENT_MISSING",
+  "LOCAL_AGENT_EXIT",
+  "LOCAL_AGENT_MODEL",
+  "LOCAL_AGENT_MODE",
+  "LOCAL_AGENT_SESSION_LOST"
+]);
+var LOCAL_AGENT_DETAIL_WRAPPERS = [
+  /^(.+? did not switch to the model .+?:\s+)([\s\S]+?)(\.\s*Pick another model in the Bot's settings\.?)?$/,
+  /^(.+? could not start:\s+)([\s\S]+)()$/,
+  /^(.+? stopped reading input:\s+)([\s\S]+)()$/,
+  /^(.+? exited with code [^:]+:\s+)([\s\S]+)()$/,
+  /^(.+? exited on [^:]+:\s+)([\s\S]+)()$/,
+  /^(.+? exited \([^)]+\):\s+)([\s\S]+)()$/,
+  /^(.+? exited:\s+)([\s\S]+)()$/
+];
+var LOCAL_AGENT_PROFILE_REMOVED = /\bstopped: the local agent profile was removed\.?\s*$/;
+var FAILURE_SHORT_LABELS = {
   MISSING_CREDENTIAL: "The model has no API key",
   INVALID_CREDENTIAL: "The API key is not in the right format",
   AUTH: "The API key was rejected",
@@ -29207,12 +29578,29 @@ var DETAIL_BEARING_CODES = /* @__PURE__ */ new Set([
   "LOCAL_AGENT_EXIT",
   "LOCAL_AGENT_MODEL",
   "LOCAL_AGENT_MODE",
+  "LOCAL_AGENT_SESSION_LOST",
   "COORDINATION",
   "SESSION",
   "SESSION_RESET"
 ]);
-var GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
+function isAuthLikeFailure(code, status) {
+  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
+  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
+  const numeric2 = Number(status);
+  return numeric2 === 401 || numeric2 === 403;
+}
+function shouldShowProviderReason(code, status, message) {
+  if (isAuthLikeFailure(code, status)) return false;
+  if (typeof code !== "string" || code === "") return true;
+  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
+  if (code === "LOCAL_AGENT_MISSING") return typeof message === "string" && LOCAL_AGENT_PROFILE_REMOVED.test(message.trim());
+  return !Object.hasOwn(FAILURE_SHORT_LABELS, code);
+}
 var PROVIDER_REASON_MAX = 180;
+var CLASS_PREFIX = /^(?:BadRequestError|AuthenticationError|PermissionDeniedError|NotFoundError|ConflictError|UnprocessableEntityError|RateLimitError|InternalServerError|APIConnectionError|APIError|LlmError|Error)\s*:\s*/i;
+var STATUS_PREFIX = /^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i;
+var FOREIGN_PREFIX = /^([A-Z][A-Z0-9_]{2,})(?:\s+(\d{3}))?\s*:\s*/;
+var escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var pickJsonReason = (value, depth = 0) => {
   if (depth > 4 || value === null || value === void 0) return "";
   if (typeof value === "string") return value.trim();
@@ -29241,53 +29629,172 @@ var pickJsonReason = (value, depth = 0) => {
   if (type !== "" && !/^(?:error|invalid_request_error)$/i.test(type)) return type;
   return "";
 };
-function isAuthLikeFailure(code, status) {
-  if (code === "AUTH" || code === "HTTP_401" || code === "HTTP_403") return true;
-  if (code === "CONTENT_POLICY" || code === "CONTENT_REFUSED") return false;
-  const numeric2 = Number(status);
-  return numeric2 === 401 || numeric2 === 403;
-}
-function extractProviderReason(raw, code, status) {
-  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
-  let text = raw.trim();
-  if (text === "") return "";
-  text = text.replace(/^[A-Z][A-Z0-9_]{2,}(?:\s+\d{3})?\s*:\s*/, "");
-  text = text.replace(/^(?:(?:HTTP\s*)?\d{3})(?::\s*|\s+)/i, "");
-  text = text.replace(/^(?:BadRequestError|APIError|LlmError|Error)\s*:\s*/i, "").trim();
+function jsonEmbeddedReason(text) {
   const jsonStart = text.search(/[{[]/);
-  if (jsonStart >= 0 && (jsonStart === 0 || /[:\s]$/.test(text.slice(0, jsonStart)))) {
-    const candidate = text.slice(jsonStart);
-    try {
-      const parsed = JSON.parse(candidate);
-      const picked = pickJsonReason(parsed);
-      if (picked !== "") text = picked;
-    } catch {
-      const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
-      if (match !== null) {
-        try {
-          text = JSON.parse(`"${match[1]}"`);
-        } catch {
-          text = match[1];
-        }
+  if (jsonStart < 0 || jsonStart > 0 && !/[:\s]$/.test(text.slice(0, jsonStart))) return "";
+  const candidate = text.slice(jsonStart);
+  try {
+    const picked = pickJsonReason(JSON.parse(candidate));
+    if (picked !== "") return picked;
+    return "";
+  } catch {
+    const match = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(candidate);
+    if (match !== null) return decodeJsonString(match[1]);
+    const cut = /"(?:message|msg|detail)"\s*:\s*"((?:[^"\\]|\\(?:u[0-9a-fA-F]{4}|[^u]))*)(?:\\(?:u[0-9a-fA-F]{0,3})?)?$/.exec(candidate);
+    if (cut === null) return "";
+    const partial = decodeJsonString(cut[1]).trim();
+    return partial === "" ? "" : `${partial}…`;
+  }
+}
+var decodeJsonString = (body) => {
+  try {
+    return JSON.parse(`"${body}"`);
+  } catch {
+    return body;
+  }
+};
+function htmlEmbeddedReason(text) {
+  const start = text.search(/<(?:!doctype|html|head|body)\b/i);
+  if (start < 0 || start > 0 && !/[:\s]$/.test(text.slice(0, start))) return "";
+  const page = text.slice(start);
+  const title = /<title[^>]*>([^<]+)<\/title>/i.exec(page)?.[1]?.trim();
+  return title || stripHtmlTags(page);
+}
+var stripHtmlTags = (text) => text.replace(/<[^>]*>/g, " ").replace(/<[^>]*$/, " ").replace(/\s+/g, " ").trim();
+var HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/i;
+var structuredReason = (text) => jsonEmbeddedReason(text) || htmlEmbeddedReason(text);
+var stripRequestId = (text) => text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
+function extractEmbeddedReason(rawText, { code } = {}) {
+  let text = rawText.trim();
+  if (text === "") return "";
+  const exactCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : void 0;
+  for (let guard = 0; guard < 6 && text !== ""; guard += 1) {
+    if (exactCode !== void 0) {
+      const own = new RegExp(`^${escapeRegExp(exactCode)}(?:\\s+\\d{3})?\\s*:\\s*`).exec(text);
+      if (own !== null) {
+        text = text.slice(own[0].length).trim();
+        continue;
       }
     }
+    const direct = structuredReason(text);
+    if (direct !== "") {
+      text = direct;
+      continue;
+    }
+    const status = STATUS_PREFIX.exec(text);
+    if (status !== null) {
+      const rest = text.slice(status[0].length);
+      if (structuredReason(rest) !== "" || CLASS_PREFIX.test(rest) || FOREIGN_PREFIX.test(rest) || /^\s*</.test(rest)) {
+        text = rest.trim();
+        continue;
+      }
+    }
+    const klass = CLASS_PREFIX.exec(text);
+    if (klass !== null) {
+      text = text.slice(klass[0].length).trim();
+      continue;
+    }
+    const foreign = FOREIGN_PREFIX.exec(text);
+    if (foreign !== null) {
+      const rest = text.slice(foreign[0].length).trim();
+      if (foreign[2] !== void 0 || structuredReason(rest) !== "") {
+        text = rest;
+        continue;
+      }
+    }
+    break;
   }
-  if (/^\s*<(?:!doctype|html|head|body)\b/i.test(text)) {
-    const title = /<title[^>]*>([^<]+)<\/title>/i.exec(text)?.[1]?.trim();
-    text = title || text.replace(/<[^>]+>/g, " ");
+  return stripRequestId(text.replace(/\s+/g, " ")).trim();
+}
+var HOST_GUIDANCE_TAILS = [
+  /(?:^|\s+)Pick another model in the Bot's settings\.?\s*$/i,
+  /(?:^|\s+)Pick a permission preset for this Session\.?\s*$/i
+];
+var dropHostGuidance = (text) => {
+  for (const tail of HOST_GUIDANCE_TAILS) {
+    if (tail.test(text)) return text.replace(tail, "").trim();
   }
-  text = text.replace(/\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i, "");
-  text = text.replace(/\s+/g, " ").trim();
-  if (text === "" || GENERIC_NOISE_MESSAGE.test(text) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(text)) return "";
+  return text;
+};
+var RAW_JSON_PAYLOAD = /^(?:(?:HTTP\s*)?\d{3}(?::\s*|\s+))?(?:\{|\[(?:\s*\{|\s*"|\s*\]))/i;
+function extractLocalAgentDetail(message) {
+  const stripped = message.trim();
+  for (const pattern of LOCAL_AGENT_DETAIL_WRAPPERS) {
+    const match = pattern.exec(stripped);
+    if (match === null) continue;
+    const [, prefix, inner] = match;
+    let cleanedInner = dropHostGuidance(extractEmbeddedReason(inner) || inner.trim().replace(/\s+/g, " "));
+    if (HTML_TAG.test(cleanedInner)) cleanedInner = stripHtmlTags(cleanedInner);
+    if (cleanedInner === "" || RAW_JSON_PAYLOAD.test(cleanedInner)) return prefix.replace(/:\s*$/, "").trim();
+    return `${prefix}${cleanedInner}`.replace(/\s+/g, " ").trim();
+  }
+  return null;
+}
+var GENERIC_NOISE_MESSAGE = /^(?:(?:http\s*)?\d{3}(?:\s*[:\-–]\s*|\s+)?)?(?:bad request|invalid request|payload too large|request entity too large|content too large|internal server error|bad gateway|service unavailable|gateway timeout|forbidden|unauthorized|not found|too many requests|status code(?:\s*\(no body\))?|request failed|the model call failed|unknown error|error)\.?$/i;
+function extractFailureReason(raw, { code, max = PROVIDER_REASON_MAX } = {}) {
+  if (typeof raw !== "string") return "";
+  const text = raw.trim();
+  if (text === "") return "";
+  let extracted;
+  if (LOCAL_AGENT_HOST_REASON_CODES.has(code)) {
+    const withoutCode = typeof code === "string" ? text.replace(new RegExp(`^${escapeRegExp(code)}(?:\\s+\\d{3})?\\s*:\\s*`), "").trim() : text;
+    extracted = extractLocalAgentDetail(withoutCode) ?? extractEmbeddedReason(withoutCode, { code });
+  } else {
+    extracted = extractEmbeddedReason(text, { code });
+  }
+  if (extracted === "" || RAW_JSON_PAYLOAD.test(extracted) || GENERIC_NOISE_MESSAGE.test(extracted) || /^\d{3}\s+status\s+code\b(?:\s*\(no body\))?$/i.test(extracted)) return "";
+  return max !== false && extracted.length > max ? `${extracted.slice(0, max - 1).trimEnd()}…` : extracted;
+}
+
+// src/client/diagnostics.js
+init_i18n();
+var MAX = 30;
+var REPEAT_MS = 5 * 60 * 1e3;
+var entries = [];
+var noted = /* @__PURE__ */ new WeakSet();
+var markNoted = (error) => {
+  if (error !== null && typeof error === "object") noted.add(error);
+  return error;
+};
+function noteClientError(where, error) {
+  if (error !== null && typeof error === "object") {
+    if (noted.has(error)) return;
+    noted.add(error);
+  }
+  const message = String(error?.message ?? error ?? "error").slice(0, 300);
+  const code = typeof error?.code === "string" ? error.code : void 0;
+  const text = `${where}: ${message}`;
+  const now3 = Date.now();
+  const last = entries.at(-1);
+  if (last && last.text === text && now3 - last.time < REPEAT_MS) {
+    last.time = now3;
+    last.count = (last.count ?? 1) + 1;
+    return;
+  }
+  entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
+  if (entries.length > MAX) entries.splice(0, entries.length - MAX);
+}
+var quietly = (where) => (error) => noteClientError(where, error);
+var clearClientErrors = () => {
+  entries.length = 0;
+};
+var clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+var HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
+function extractProviderReason(raw, code, status) {
+  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
+  const extracted = extractFailureReason(raw, { code, max: false });
+  if (extracted === "") return "";
+  const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
   return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
 }
-function shouldShowProviderReason(code, status) {
-  if (isAuthLikeFailure(code, status)) return false;
-  if (typeof code !== "string" || code === "") return true;
-  if (DETAIL_BEARING_CODES.has(code) || /^HTTP_\d{3}$/.test(code)) return true;
-  return !Object.hasOwn(FAILURES, code);
-}
-var knownFailure = (code) => Object.hasOwn(FAILURES, code ?? "") ? t(FAILURES[code]) : void 0;
+var knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
 function failureLabel(code, message, status) {
   if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
   return knownFailure(code) ?? (message || code || t("Unknown error"));
@@ -40001,7 +40508,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     roomTodoClear: (roomId) => after(call2("room-todo", { roomId, action: "clear" })),
     send: (sessionId, text, options = {}) => {
       const explicitRequestId = typeof options.requestId === "string" && options.requestId.trim() !== "" ? options.requestId.trim() : void 0;
+      const generatedFresh = options.request === void 0 && explicitRequestId === void 0;
       const request2 = options.request ?? { requestId: explicitRequestId ?? newSendRequestId() };
+      const freshFirstAttempt = options.fresh === true || generatedFresh;
       const payload = {
         sessionId: partFor(sessionId),
         text,
@@ -40017,7 +40526,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       };
       const send = async () => {
         try {
-          return await dispatch(payload);
+          return await dispatch(freshFirstAttempt ? { ...payload, fresh: true } : payload);
         } catch (error) {
           if (deliveryPhaseOf(error) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
             request2.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;
@@ -60152,6 +60661,16 @@ var REPLY_KIND = "user-question-reply";
 var REPLY_SOURCE_KIND = "deep-view-reply";
 var isRecord2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function resolveViewInput(title, view, base = void 0) {
+  if (base === void 0 && typeof view === "string" && view.length <= LANG_SOURCE_MAX_CHARS && view.trimStart().startsWith("{")) {
+    try {
+      view = JSON.parse(view);
+    } catch {
+      return { error: "The view is not JSON data." };
+    }
+    if (isRecord2(view.view) && view.type === void 0) {
+      return { error: "Pass the show_view arguments separately. The view field must contain only the component." };
+    }
+  }
   if (typeof view !== "string") {
     const shown2 = checkShownView(title, view);
     return shown2.error !== void 0 ? { error: shown2.error } : { shown: shown2 };
@@ -60210,7 +60729,7 @@ function viewReply(record, action, values, sourceKind = REPLY_KIND) {
   const given = { id: record.id, action, values: checked };
   return {
     text: JSON.stringify({ kind: "answer_to_pending_view", tool: "show_view", callId, views: [shown], answers: [given] }),
-    source: { kind: sourceKind, callId, outcome: "answered" }
+    source: { kind: sourceKind, callId, ...typeof record?.rootCallId === "string" && record.rootCallId !== "" ? { rootCallId: record.rootCallId } : {}, outcome: "answered" }
   };
 }
 function eachNode(view, visit) {
@@ -77237,7 +77756,7 @@ function turnErrorSignature(e) {
   if (!e || typeof e !== "object") return "unknown\0\0";
   const c = typeof e.code === "string" ? e.code.trim() : "";
   const s = e.status != null && e.status !== "" ? String(e.status) : "";
-  const reason = shouldShowProviderReason(c, e.status) ? extractProviderReason(e.message, c, e.status) : "";
+  const reason = shouldShowProviderReason(c, e.status, e.message) ? extractProviderReason(e.message, c, e.status) : "";
   const detail = reason !== "" ? reason : (() => {
     const m = normErrMsg(e.message);
     return m !== "" ? `h:${hashText(m)}` : "";
@@ -77758,7 +78277,8 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
   const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster);
   const status = data.status ?? blocked?.status;
   const text = failureText(data.code, { name: bot?.name ?? t("This Bot"), provider: providerName(roster, provider), status });
-  const reason = shouldShowProviderReason(data.code, status) ? extractProviderReason(data.message, data.code, status) : "";
+  const extractedReason = shouldShowProviderReason(data.code, status, data.message) ? extractProviderReason(data.message, data.code, status) : "";
+  const reason = extractedReason !== "" && extractedReason !== text ? extractedReason : "";
   const facts2 = failureFacts(data, blocked);
   const current2 = bot !== void 0 && (currentPart(bot) === sessionId || groupOwner !== void 0) && !later;
   const moveToAccount = () => {
@@ -77943,7 +78463,7 @@ function GroupFailureEvent({ reply, bot }) {
   const [copied, setCopied] = (0, import_react61.useState)(false);
   const reason = failureLabelWithStatus(reply.code, reply.status, reply.text);
   const hint = groupFailureHint(reply.code);
-  const extracted = shouldShowProviderReason(reply.code, reply.status) ? extractProviderReason(reply.text, reply.code, reply.status) : "";
+  const extracted = shouldShowProviderReason(reply.code, reply.status, reply.text) ? extractProviderReason(reply.text, reply.code, reply.status) : "";
   const detail = extracted !== "" && extracted !== reason ? extracted : "";
   const facts2 = failureFacts({
     code: reply.code,
@@ -82154,7 +82674,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
   };
   const pinned = bot.pinned === true && !tile;
-  const label = [bot.name, main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
+  const label = [bot.name, bot.role ?? "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   if (tile && wide) {
     return (0, import_react69.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react69.createElement)(
       "button",
@@ -82201,7 +82721,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     wide ? (0, import_react69.createElement)(
       "span",
       { className: "bt-row-body" },
-      (0, import_react69.createElement)("span", { className: "bt-row-name" }, (0, import_react69.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react69.createElement)(AgentBadge, { engine: bot.engine }) : null, pinned ? (0, import_react69.createElement)(PinMark) : null),
+      (0, import_react69.createElement)("span", { className: "bt-row-name" }, (0, import_react69.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react69.createElement)(AgentBadge, { engine: bot.engine }) : null, bot.role ? (0, import_react69.createElement)("span", { className: "bt-tag" }, bot.role) : null, pinned ? (0, import_react69.createElement)(PinMark) : null),
       waitLine ? previewLine("bt-row-preview bt-row-preview-wait", waitLine, askTime) : runningLine ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? previewLine("bt-row-preview", (0, import_react69.createElement)(Shimmer, null, awayLine), awayTime) : deferredWaitLine ? previewLine("bt-row-preview bt-row-preview-wait", deferredWaitLine, askTime) : waitsFor ? previewLine("bt-row-preview", waitsFor, waitsTime) : preview ? (0, import_react69.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
     wide && alert && !active ? (0, import_react69.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react69.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react69.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
@@ -84683,7 +85203,7 @@ function whenText(time) {
 function entrySummary(entry) {
   if (entry.source === "turn") {
     const label = failureLabel(entry.code, entry.text, entry.status);
-    if (shouldShowProviderReason(entry.code, entry.status)) {
+    if (shouldShowProviderReason(entry.code, entry.status, entry.text)) {
       const detail = extractProviderReason(entry.text, entry.code, entry.status);
       if (detail !== "" && detail !== label) return `${label}: ${detail}`;
     }
@@ -108595,7 +109115,7 @@ function useConnectionView(state) {
   }, [state]);
   return view;
 }
-var FAILURES2 = {
+var FAILURES = {
   check: "Could not check for updates. Try again later.",
   "check-network": "Could not check for updates. Check your connection and try again.",
   download: "Could not download the update. Try again.",
@@ -108621,7 +109141,7 @@ function updateCopy(view) {
     error: t("Retry update")
   }[state.phase] ?? "";
   if (state.phase === "checking" || state.phase === "verifying" || state.phase === "installing") return { label, detail: state.version ?? label };
-  if (state.phase === "error") return { label, detail: t(FAILURES2[state.failure ?? "install"] ?? FAILURES2.install) };
+  if (state.phase === "error") return { label, detail: t(FAILURES[state.failure ?? "install"] ?? FAILURES.install) };
   if (state.phase === "downloading" && state.version !== void 0) return { label, detail: t("Downloading the update: {percent}%, version {version}", { percent: state.percent ?? 0, version: state.version }) };
   return { label, detail: state.version === void 0 ? label : t("{label}: {version}", { label, version: state.version }) };
 }
@@ -123122,10 +123642,11 @@ init_ko();
 init_es();
 init_fr();
 init_de();
-registerLocalePack("zh", { dict: ZH, hostErrors: HOST_ERRORS });
+registerLocalePack("zh", { dict: ZH, hostErrors: HOST_ERRORS, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS });
 registerLocalePack("zh-TW", {
   dict: convertDict(ZH),
   hostErrors: convertHostErrors(HOST_ERRORS),
+  localAgentHostErrors: convertHostErrors(LOCAL_AGENT_HOST_ERRORS),
   convertDict,
   toTraditional
 });

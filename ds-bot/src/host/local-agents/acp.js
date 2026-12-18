@@ -1748,9 +1748,9 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress, onDispatch } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onDispatch })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch })
     const checkSessionActive = (expectedPeer) => {
       signal?.throwIfAborted()
       if (this.retired) {
@@ -1808,7 +1808,20 @@ export class AcpEngine {
     signal?.addEventListener('abort', onAbort, { once: true })
     session.running = true
     session.promptSeq = (session.promptSeq ?? 0) + 1
-    const reply = session.pendingPrompt = peer.request('session/prompt', { sessionId: session.acpSessionId, prompt: acpPrompt(blocks) }, { signal: turn.controller.signal, timeout: 0, onReply: () => { turn.replied = true }, onSent: onDispatch })
+    const reply = session.pendingPrompt = peer.request(
+      'session/prompt',
+      { sessionId: session.acpSessionId, prompt: acpPrompt(blocks) },
+      {
+        signal: turn.controller.signal,
+        timeout: 0,
+        onReply: () => { turn.replied = true },
+        onBeforeSend,
+        onSent: onDispatch === undefined ? undefined : () => {
+          if (turn.cancelled || signal?.aborted) return
+          onDispatch()
+        },
+      },
+    )
     reply.then(
       (result) => {
         if (turn.cancelled) return

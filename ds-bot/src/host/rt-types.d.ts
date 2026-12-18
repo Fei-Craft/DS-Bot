@@ -520,6 +520,8 @@ export interface HostRuntime {
   effortReplayTurn: any
   /** @owner src/host/dsh-adapter.js */
   emitWorkSettled: any
+  /** @owner src/host/providers.js */
+  enableAdaptiveCompat: any
   /** @owner src/host/room-reports.js */
   endWithdrawingRelay: any
   /** @owner src/host/engine-settings.js */
@@ -974,6 +976,8 @@ export interface HostRuntime {
   load: any
   /** @owner src/host/capabilities.js */
   loadedPacksOf: any
+  /** @owner src/host/capabilities.js */
+  loadedPackStatusesOf: any
   /** @owner src/host/secrets.js */
   loadSecrets: any
   /** @owner src/host/local-agents/index.js */
@@ -1100,6 +1104,8 @@ export interface HostRuntime {
   noteSendPrompted: any
   /** @owner src/host/parts.js */
   noteText: any
+  /** @owner src/host/models.js */
+  noteUserEffortEdit: any
   /** @owner src/host/handoffs.js */
   noteWorkCompleted: any
   /** @owner src/host/mobile.js */
@@ -1116,6 +1122,8 @@ export interface HostRuntime {
   observeSession: any
   /** @owner src/host/images.js */
   offloadColdImages: any
+  /** @owner src/host/models.js */
+  offRefusalOf: any
   /** @owner src/host/store.js */
   onAdopted: any
   /** @owner src/host/api/runs.js */
