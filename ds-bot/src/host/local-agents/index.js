@@ -223,9 +223,11 @@ export function install(rt, {
   }
   const isRouteEnabled = (route) => {
     if (Object.hasOwn(ENGINES, route)) return globalConfigOf(route).enabled !== false
-    const profile = profileEntryOf(route)
-    if (profile !== undefined) return profile.enabled !== false
-    return true
+    if (splitProfileRoute(route) !== null) {
+      const profile = profileEntryOf(route)
+      return profile !== undefined && profile.enabled !== false
+    }
+    return store().custom.some(agent => customRoute(agent.id) === route)
   }
   const isRouteFailoverEnabled = (route) => {
     if (Object.hasOwn(ENGINES, route)) return globalConfigOf(route).autoFailover !== false
@@ -815,6 +817,29 @@ export function install(rt, {
   const offAdopted = rt.onAdopted?.(() => {
     adapter.dropWindows()
     rt.contextRuntime?.clearWindowCache?.()
+    const routesToReset = new Set([...profileProbes.keys(), ...found.keys()])
+    for (const profile of visibleProfiles()) {
+      if (ENGINES[profile?.baseRoute] !== undefined && isValidProfileId(profile?.id)) {
+        routesToReset.add(profileRoute(profile.baseRoute, profile.id))
+      }
+    }
+    for (const route of routesToReset) {
+      bumpRouteConfigGen(route)
+      if (profileProbes.has(route)) clearProfileProbe(route)
+      const baseEntry = found.get(route)
+      if (baseEntry !== undefined) {
+        baseEntry.signInEpoch = ++nextProbeEpoch
+        baseEntry.signInAbort?.abort()
+        delete baseEntry.signInProbe
+        delete baseEntry.signInAbort
+        delete baseEntry.signedIn
+        delete baseEntry.signedInAt
+      }
+      manager?.clearIdentityCache(route)
+      quotaProbes.invalidate(route, { dropLastGood: true })
+      quotaFailover.clear(route)
+    }
+    applyRoutes()
   })
   // The callback returns the disposer: running adapter.dispose() inside the
   // setup would leave the adapter disposed from the moment it installs.
@@ -2278,7 +2303,11 @@ export function install(rt, {
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
     isLocalAgentAvailable: route => registeredRoutes.has(route),
-    isLocalAgentEnabled: route => isRouteEnabled(route),
+    isLocalAgentEnabled: (route) => {
+      if (!isRouteEnabled(route)) return false
+      const spec = adapter.specOf(route)
+      return spec !== undefined && spec.enabled !== false
+    },
     isLocalAgentInstalled(route) {
       const spec = registeredRoutes.has(route) ? adapter.specOf(route) : undefined
       return spec !== undefined && findEngineExecutable(spec, locateExecutable) !== undefined

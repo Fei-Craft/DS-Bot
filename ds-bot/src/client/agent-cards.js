@@ -256,11 +256,13 @@ export function mergeLocalAgents(agents, rosterModels, currentEngine, disabledRo
   for (const model of rosterModels ?? []) {
     const route = routeOf(model?.ref)
     if (!isLocalRoute(model?.ref) || seen.has(route) || fallbackRoutes.has(route)) continue
-    if (isDisabled(route) && route !== currentEngine) continue
-    fallbackRoutes.set(route, { route, name: model.providerName ?? route, signedIn: null })
+    const disabled = isDisabled(route)
+    if (disabled && route !== currentEngine) continue
+    fallbackRoutes.set(route, { route, name: model.providerName ?? route, signedIn: null, ...(disabled ? { enabled: false } : {}) })
   }
   if (currentEngine && isLocalRoute(currentEngine) && !seen.has(currentEngine) && !fallbackRoutes.has(currentEngine)) {
-    fallbackRoutes.set(currentEngine, { route: currentEngine, name: currentEngine, signedIn: null })
+    const disabled = isDisabled(currentEngine)
+    fallbackRoutes.set(currentEngine, { route: currentEngine, name: currentEngine, signedIn: null, ...(disabled ? { enabled: false } : {}) })
   }
   for (const entry of fallbackRoutes.values()) out.push(entry)
   return out
@@ -357,20 +359,22 @@ export function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, re
   }
   return groups.map(({ agent, models }) => {
     const open = openOf(agent.route)
-    const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : ''
-    const liveCd = liveCooldownOf(agent.cooldown, nowMs)
+    const disabled = agent.enabled === false || (disabledRoutes != null && typeof disabledRoutes.has === 'function' && disabledRoutes.has(agent.route))
+    const statusLabel = disabled ? t('Disabled') : (agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : '')
+    const liveCd = disabled ? null : liveCooldownOf(agent.cooldown, nowMs)
     const cooldownLabel = liveCd !== null
       ? t('Cooldown {time}', { time: liveCd.remainingLabel ?? '' }).trim()
       : ''
-    const menuSub = cooldownLabel || agent.accountLabel || ''
+    const menuSub = disabled ? t('Disabled') : (cooldownLabel || agent.accountLabel || '')
+    const warnSub = disabled || Boolean(cooldownLabel)
     return h(Fragment, { key: `cli:${agent.route}` },
       h('div', { className: agent.isProfile ? 'bt-cli-group-row bt-cli-group-profile' : 'bt-cli-group-row' },
         filtering
           ? h('div', { className: 'bt-model-group bt-cli-group-head', role: 'presentation' },
               h(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: 'bt-cli-menu-logo' }),
               h('span', { className: 'bt-menu-label' }, agent.name),
-              menuSub ? h('span', { className: cooldownLabel ? 'bt-cli-menu-sub bt-cli-menu-warn' : 'bt-cli-menu-sub', title: menuSub }, menuSub) : null,
-              statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null)
+              menuSub ? h('span', { className: warnSub ? 'bt-cli-menu-sub bt-cli-menu-warn' : 'bt-cli-menu-sub', title: menuSub }, menuSub) : null,
+              !disabled && statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null)
           : h('button', {
               type: 'button', role: 'menuitem',
               className: 'bt-model-group bt-model-group-toggle bt-cli-group-toggle',
@@ -380,11 +384,11 @@ export function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, re
             h(MenuCaret),
             h(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: 'bt-cli-menu-logo' }),
             h('span', { className: 'bt-menu-label' }, agent.name),
-            menuSub ? h('span', { className: cooldownLabel ? 'bt-cli-menu-sub bt-cli-menu-warn' : 'bt-cli-menu-sub', title: menuSub }, menuSub) : null,
-            statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null),
-        agent.signedIn === false && agent.signIn
+            menuSub ? h('span', { className: warnSub ? 'bt-cli-menu-sub bt-cli-menu-warn' : 'bt-cli-menu-sub', title: menuSub }, menuSub) : null,
+            !disabled && statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null),
+        !disabled && agent.signedIn === false && agent.signIn
           ? h(CliGroupSignIn, { command: agent.signIn })
-          : agent.signedIn === false && actions?.openSettings
+          : !disabled && agent.signedIn === false && actions?.openSettings
             ? h('button', {
               type: 'button', className: 'bt-mini bt-cli-menu-login',
               onClick: (event) => { event.stopPropagation(); onClose?.(); actions.openSettings('local-agents') },
@@ -394,8 +398,9 @@ export function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, re
         models.map(model => h('button', {
           key: model.ref, type: 'button', role: 'menuitemradio',
           className: 'bt-cli-model-item',
+          disabled,
           'aria-checked': model.ref === current, 'aria-description': model.ref,
-          onClick: () => onPick(model.ref, { agent }),
+          onClick: disabled ? undefined : () => onPick(model.ref, { agent }),
         },
         h('span', { className: 'bt-menu-label' }, localModelLabel(model)),
         h('span', { className: 'bt-model-tick', 'aria-hidden': true }, model.ref === current ? h(CheckIcon) : null))),

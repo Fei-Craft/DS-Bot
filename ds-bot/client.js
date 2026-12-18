@@ -68343,11 +68343,13 @@ function mergeLocalAgents(agents, rosterModels, currentEngine, disabledRoutes = 
   for (const model of rosterModels ?? []) {
     const route = routeOf(model?.ref);
     if (!isLocalRoute(model?.ref) || seen.has(route) || fallbackRoutes.has(route)) continue;
-    if (isDisabled(route) && route !== currentEngine) continue;
-    fallbackRoutes.set(route, { route, name: model.providerName ?? route, signedIn: null });
+    const disabled = isDisabled(route);
+    if (disabled && route !== currentEngine) continue;
+    fallbackRoutes.set(route, { route, name: model.providerName ?? route, signedIn: null, ...disabled ? { enabled: false } : {} });
   }
   if (currentEngine && isLocalRoute(currentEngine) && !seen.has(currentEngine) && !fallbackRoutes.has(currentEngine)) {
-    fallbackRoutes.set(currentEngine, { route: currentEngine, name: currentEngine, signedIn: null });
+    const disabled = isDisabled(currentEngine);
+    fallbackRoutes.set(currentEngine, { route: currentEngine, name: currentEngine, signedIn: null, ...disabled ? { enabled: false } : {} });
   }
   for (const entry of fallbackRoutes.values()) out.push(entry);
   return out;
@@ -68446,10 +68448,12 @@ function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, refresh, 
   };
   return groups.map(({ agent, models: models2 }) => {
     const open = openOf(agent.route);
-    const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : "";
-    const liveCd = liveCooldownOf(agent.cooldown, nowMs);
+    const disabled = agent.enabled === false || disabledRoutes != null && typeof disabledRoutes.has === "function" && disabledRoutes.has(agent.route);
+    const statusLabel = disabled ? t("Disabled") : agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : "";
+    const liveCd = disabled ? null : liveCooldownOf(agent.cooldown, nowMs);
     const cooldownLabel = liveCd !== null ? t("Cooldown {time}", { time: liveCd.remainingLabel ?? "" }).trim() : "";
-    const menuSub = cooldownLabel || agent.accountLabel || "";
+    const menuSub = disabled ? t("Disabled") : cooldownLabel || agent.accountLabel || "";
+    const warnSub = disabled || Boolean(cooldownLabel);
     return (0, import_react42.createElement)(
       import_react42.Fragment,
       { key: `cli:${agent.route}` },
@@ -68461,8 +68465,8 @@ function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, refresh, 
           { className: "bt-model-group bt-cli-group-head", role: "presentation" },
           (0, import_react42.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: "bt-cli-menu-logo" }),
           (0, import_react42.createElement)("span", { className: "bt-menu-label" }, agent.name),
-          menuSub ? (0, import_react42.createElement)("span", { className: cooldownLabel ? "bt-cli-menu-sub bt-cli-menu-warn" : "bt-cli-menu-sub", title: menuSub }, menuSub) : null,
-          statusLabel ? (0, import_react42.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
+          menuSub ? (0, import_react42.createElement)("span", { className: warnSub ? "bt-cli-menu-sub bt-cli-menu-warn" : "bt-cli-menu-sub", title: menuSub }, menuSub) : null,
+          !disabled && statusLabel ? (0, import_react42.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
         ) : (0, import_react42.createElement)(
           "button",
           {
@@ -68476,10 +68480,10 @@ function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, refresh, 
           (0, import_react42.createElement)(MenuCaret),
           (0, import_react42.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: "bt-cli-menu-logo" }),
           (0, import_react42.createElement)("span", { className: "bt-menu-label" }, agent.name),
-          menuSub ? (0, import_react42.createElement)("span", { className: cooldownLabel ? "bt-cli-menu-sub bt-cli-menu-warn" : "bt-cli-menu-sub", title: menuSub }, menuSub) : null,
-          statusLabel ? (0, import_react42.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
+          menuSub ? (0, import_react42.createElement)("span", { className: warnSub ? "bt-cli-menu-sub bt-cli-menu-warn" : "bt-cli-menu-sub", title: menuSub }, menuSub) : null,
+          !disabled && statusLabel ? (0, import_react42.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
         ),
-        agent.signedIn === false && agent.signIn ? (0, import_react42.createElement)(CliGroupSignIn, { command: agent.signIn }) : agent.signedIn === false && actions?.openSettings ? (0, import_react42.createElement)("button", {
+        !disabled && agent.signedIn === false && agent.signIn ? (0, import_react42.createElement)(CliGroupSignIn, { command: agent.signIn }) : !disabled && agent.signedIn === false && actions?.openSettings ? (0, import_react42.createElement)("button", {
           type: "button",
           className: "bt-mini bt-cli-menu-login",
           onClick: (event) => {
@@ -68499,9 +68503,10 @@ function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, refresh, 
             type: "button",
             role: "menuitemradio",
             className: "bt-cli-model-item",
+            disabled,
             "aria-checked": model.ref === current2,
             "aria-description": model.ref,
-            onClick: () => onPick(model.ref, { agent })
+            onClick: disabled ? void 0 : () => onPick(model.ref, { agent })
           },
           (0, import_react42.createElement)("span", { className: "bt-menu-label" }, localModelLabel(model)),
           (0, import_react42.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, model.ref === current2 ? (0, import_react42.createElement)(CheckIcon) : null)

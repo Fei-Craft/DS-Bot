@@ -4618,9 +4618,23 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (reboundChanged()) {
         return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
       }
+      const bCheck = named ?? this.deps.boundRouteFor?.(sid)
+      if (bCheck !== undefined && this.isRouteParked(bCheck)) {
+        throw this.parkedRouteError(bCheck)
+      }
+      if (route !== undefined && this.isRouteParked(route)) {
+        if (bCheck !== undefined && bCheck !== route) {
+          const nextTried = new Set(tried)
+          nextTried.add(route)
+          return await this.ask(sessionId, {
+            system, prompt, signal, route: named, model: namedModel, kind, retryCliFlags,
+            [FAILOVER_TRIED]: nextTried,
+          })
+        }
+        throw this.parkedRouteError(route)
+      }
       const gates = []
       if (route !== undefined && this.hasRouteGate(route)) gates.push(route)
-      const bCheck = named ?? this.deps.boundRouteFor?.(sid)
       if (bCheck !== undefined && bCheck !== route && this.hasRouteGate(bCheck)) gates.push(bCheck)
       if (gates.length === 0) break
       await this.waitAnyGate(gates, signal)

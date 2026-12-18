@@ -1022,6 +1022,12 @@ export function install(rt) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
         verifyPrivacy?.()
+        if (patch.model !== undefined && modelRef && rt.isLocalAgentRef?.(modelRef)) {
+          const provider = rt.engineOf?.(modelRef) ?? modelRef.split('/')[0]
+          if (rt.isLocalAgentEnabled?.(provider) === false) {
+            throw new Error(`Model ${modelRef} is not available: its local agent account is disabled`)
+          }
+        }
         permissionRestarts = permission?.apply()
       } while (permission !== undefined && permissionRestarts === undefined)
     } catch (error) {
@@ -1035,12 +1041,6 @@ export function install(rt) {
       throw error
     } finally {
       permission?.dispose()
-    }
-    if (patch.model !== undefined && modelRef && rt.isLocalAgentRef?.(modelRef)) {
-      const provider = rt.engineOf?.(modelRef) ?? modelRef.split('/')[0]
-      if (rt.isLocalAgentEnabled?.(provider) === false) {
-        throw new Error(`Model ${modelRef} is not available: its local agent account is disabled`)
-      }
     }
     if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]

@@ -3681,3 +3681,119 @@ test('invalidateRouteIdentity fails closed on read-only host instead of skipping
   )
   assert.ok(host.rt.state.localAgents.sessions['s-ro-clean'], 'read-only logout failure must not silently drop unpersisted sessions')
 })
+
+test('ask() fails fast instead of busy-looping when bound A is parked and backup B is healthy (R21 P1-1)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Cod', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+  const adapter = host.getAdapter()
+  const releaseParked = adapter.gateRoute('local-codex-cli')
+  t.after(() => releaseParked())
+  adapter.deps.isRouteParked = route => route === 'local-codex-cli'
+
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(new Error('ask() busy-looped on parked bound route')), 300)
+  try {
+    await assert.rejects(
+      adapter.ask('s-ask-r21-parked', { system: 'sys', prompt: 'hi', signal: ctrl.signal }),
+      err => err?.code === 'LOCAL_AGENT_EXIT' && /cleanup/i.test(err?.message ?? ''),
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+})
+
+test('onAdopted invalidates stale profile sign-in probe and re-probes adopted configDir (R21 P1-2 & P2-1)', async (t) => {
+  let onAdoptedCb
+  const dirA = join(tmpdir(), `dsb-adopt-a-${Date.now()}`)
+  const dirB = join(tmpdir(), `dsb-adopt-b-${Date.now()}`)
+  const probedDirs = []
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async (_exe, _check, opts = {}) => {
+      const d = opts?.extraEnv?.CODEX_HOME ?? ''
+      probedDirs.push(d)
+      if (d === dirA) return false
+      if (d === dirB) return true
+      return true
+    },
+  })
+  // Wire onAdopted on rt and re-install a fresh instance with onAdopted hook.
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home: host.home,
+    state: {
+      bots: { oldBot: { id: 'oldBot', name: 'Old', model: 'local-codex-cli@work/default' } },
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: {},
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => {
+      if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() }
+    },
+    catalog: async () => {},
+    botOf: id => rt.state.bots[id],
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async (_exe, _check, opts = {}) => {
+      const d = opts?.extraEnv?.CODEX_HOME ?? ''
+      probedDirs.push(d)
+      if (d === dirA) return false
+      if (d === dirB) return true
+      return true
+    },
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+
+  const before = await rt.localAgentsEndpoint('local-agents', {})
+  const workBefore = before.profiles.find(p => p.id === 'work')
+  assert.equal(workBefore.signedIn, false, 'dirA initially probes as signed out')
+
+  // Simulate external state adoption swapping work configDir from dirA to dirB.
+  rt.state.localAgents.profiles = [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirB }]
+  onAdoptedCb()
+
+  const after = await rt.localAgentsEndpoint('local-agents', {})
+  const workAfter = after.profiles.find(p => p.id === 'work')
+  assert.equal(workAfter.signedIn, true, 'after adoption, work must re-probe dirB instead of reusing stale dirA TTL')
+  assert.ok(probedDirs.includes(dirB), 'probeSignIn must have run against adopted dirB')
+
+  // R21 P2-1: deleting a profile still referenced by oldBot makes isLocalAgentEnabled false.
+  await rt.localAgentsEndpoint('local-agent-profile-remove', { route: 'local-codex-cli@work' })
+  assert.equal(rt.isLocalAgentEnabled('local-codex-cli@work'), false, 'deleted profile must report isLocalAgentEnabled=false even if an old Bot references it')
+})

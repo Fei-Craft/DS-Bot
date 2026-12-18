@@ -2025,3 +2025,28 @@ test('editing account name only submits modified fields without overwriting unto
   assert.deepEqual(globalCall.payload, { route: 'local-codex-cli', name: 'Primary' }, 'global rename must not resubmit unmodified autoFailover')
   harness.unmount()
 })
+
+test('LocalAgentMenuList labels a disabled current account as Disabled and disables its model buttons (R21 P2-3)', async () => {
+  const { harness, LocalAgentMenuList } = await loadPage()
+  const picked = []
+  const tree = harness.render(harness.React.createElement(LocalAgentMenuList, {
+    agents: [],
+    disabledRoutes: new Set(['local-codex-cli@work']),
+    known: true,
+    scanning: false,
+    rosterModels: [
+      { ref: 'local-codex-cli@work/gpt-5', id: 'gpt-5', name: 'GPT-5', provider: 'local-codex-cli@work', providerName: 'Codex CLI (Work)' },
+      { ref: 'local-codex-cli@work/o3', id: 'o3', name: 'o3', provider: 'local-codex-cli@work', providerName: 'Codex CLI (Work)' },
+    ],
+    current: 'local-codex-cli@work/gpt-5',
+    currentEngine: 'local-codex-cli@work',
+    onPick: ref => picked.push(ref),
+  }))
+  assert.match(textOf(tree), /Disabled/, 'disabled currently-bound account shows Disabled indicator')
+  const modelBtns = findAll(tree, node => node.type === 'button' && node.props?.role === 'menuitemradio')
+  assert.equal(modelBtns.length, 2)
+  assert.ok(modelBtns.every(btn => btn.props.disabled === true), 'every model option under disabled account must be disabled')
+  for (const btn of modelBtns) btn.props.onClick?.()
+  assert.deepEqual(picked, [], 'disabled account models must not invoke onPick')
+  harness.unmount()
+})
