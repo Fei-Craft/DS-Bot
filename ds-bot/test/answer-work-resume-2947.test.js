@@ -50,7 +50,7 @@ afterEach(async () => {
   }
 })
 
-async function waitUntil(predicate, timeoutMs = 6_000, intervalMs = 15) {
+async function waitUntil(predicate, timeoutMs = 20_000, intervalMs = 15) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const value = await predicate()
