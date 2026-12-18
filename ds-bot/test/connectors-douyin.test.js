@@ -821,7 +821,7 @@ test('douyin connector: deduplicates concurrent connect, honors cancel during pr
     assert.deepEqual(env.rt.state.connectors.douyin.offFor, ['b2'])
     env.rt.save = realSave
 
-    // If write lease is lost during disconnect({ logout: true }), logout must NOT run.
+    // If write lease is lost during disconnect({ logout: true }), logout must NOT run and state stays consistent.
     let logoutCalledOnLeaseLoss = false
     const leaseLossEnv = setup({
       logout: async () => { logoutCalledOnLeaseLoss = true; return { ok: true, code: 0 } },
@@ -831,6 +831,9 @@ test('douyin connector: deduplicates concurrent connect, honors cancel during pr
       leaseLossEnv.rt.save = async () => { throw Object.assign(new Error('ds-bot lost the state lock'), { code: 'ELOCKLOST' }) }
       await assert.rejects(() => leaseLossEnv.call('connector-disconnect', { id: 'douyin', logout: true }), /lost the state lock/)
       assert.equal(logoutCalledOnLeaseLoss, false, 'logout must not run when durable disable save failed')
+      const afterLoss = (await leaseLossEnv.call('state')).value.connectors.connectors.find(c => c.id === 'douyin')
+      assert.equal(afterLoss.state, 'ready', 'failed disconnect must not leave connector stuck in connecting')
+      assert.equal(afterLoss.tools, 3)
     } finally {
       await leaseLossEnv.close()
     }

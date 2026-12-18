@@ -374,11 +374,12 @@ export function install(rt, host) {
     if (lastProbe === null || lastProbe.command !== commandOf()) {
       await refreshProbe({ force: false })
     }
-    if (!lastProbe?.installed) {
-      throw new Error(lastProbe?.error || 'Doubao CLI is not installed. Reconnect Douyin in Settings → Connectors.')
+    const probe = lastProbe
+    if (!probe?.installed || !probe.executable) {
+      throw new Error(probe?.error || 'Doubao CLI is not installed. Reconnect Douyin in Settings → Connectors.')
     }
-    if (!lastProbe.signedIn) {
-      throw new Error(lastProbe.error || 'Doubao CLI is not signed in. Scan the QR code in Settings → Connectors → Douyin.')
+    if (!probe.signedIn) {
+      throw new Error(probe.error || 'Doubao CLI is not signed in. Scan the QR code in Settings → Connectors → Douyin.')
     }
 
     const myLifecycle = lifecycleEpoch
@@ -388,7 +389,7 @@ export function install(rt, host) {
 
     await acquireSlot(signal)
     try {
-      if (disposed || signal.aborted) {
+      if (disposed || signal.aborted || myLifecycle !== lifecycleEpoch) {
         throw Object.assign(new Error('Douyin query was canceled.'), { code: 'douyin/aborted' })
       }
       if (!isEnabled()) {
@@ -396,6 +397,9 @@ export function install(rt, host) {
       }
       if (host.offFor('douyin').includes(bot.id)) {
         throw new Error('Douyin is turned off for this Bot. The user can turn it on in Bot settings.')
+      }
+      if (!lastProbe?.installed || !lastProbe.executable || !lastProbe.signedIn) {
+        throw new Error(lastProbe?.error || 'Doubao CLI is not ready. Try again in Settings → Connectors → Douyin.')
       }
       const result = await track(runFn({
         executable: lastProbe.executable,
@@ -900,17 +904,12 @@ export function install(rt, host) {
   async function disconnect(body = {}) {
     const lease = captureWriteLease('douyin-disconnect')
     const priorExecutable = lastProbe?.executable ?? null
-    lifecycleEpoch += 1
-    probeEpoch += 1
-    abortSetup()
-    setupError = null
-    disposeController.abort(new Error('Douyin connector disconnected'))
-    disposeController = new AbortController()
-    lastProbe = null
-    probeInFlight = null
+    const priorCommand = commandOf()
 
-    // Durably persist disabled state under the exact write lease FIRST; if the
-    // host lost its lock, commitDouyinState rejects and CLI logout never runs.
+    // Durably persist disabled state under the exact write lease FIRST before
+    // tearing down in-memory probe/lifecycle state: if the host lost its lock,
+    // commitDouyinState rejects cleanly without leaving stale partial state or
+    // running CLI logout.
     if (state.connectors?.douyin !== undefined) {
       await commitDouyinState((current) => {
         if (current === undefined) return undefined
@@ -920,15 +919,31 @@ export function install(rt, host) {
         return Object.keys(kept).length > 0 ? { ...kept, enabled: false } : undefined
       }, { lease, context: 'douyin-disconnect' })
     }
+
+    lifecycleEpoch += 1
+    probeEpoch += 1
+    abortSetup()
+    setupError = null
+    disposeController.abort(new Error('Douyin connector disconnected'))
+    disposeController = new AbortController()
+    lastProbe = null
+    probeInFlight = null
     syncTools()
     rt.notifyLive?.()
 
-    if (body?.logout === true && priorExecutable) {
+    if (body?.logout === true) {
       assertWriteLease(lease, 'douyin-logout')
-      const res = await track(logoutFn({ executable: priorExecutable, signal: disposeController.signal }))
-      if (res && res.ok === false) {
-        const detail = String(res.stderr ?? res.error ?? '').trim() || `exit code ${res.code ?? 'unknown'}`
-        throw new Error(`Doubao CLI sign-out failed: ${detail.slice(0, 240)}`)
+      let targetExe = priorExecutable
+      if (!targetExe) {
+        const discovered = await track(probeFn({ command: priorCommand, managedDir, signal: disposeController.signal })).catch(() => null)
+        targetExe = discovered?.executable ?? null
+      }
+      if (targetExe) {
+        const res = await track(logoutFn({ executable: targetExe, signal: disposeController.signal }))
+        if (res && res.ok === false) {
+          const detail = String(res.stderr ?? res.error ?? '').trim() || `exit code ${res.code ?? 'unknown'}`
+          throw new Error(`Doubao CLI sign-out failed: ${detail.slice(0, 240)}`)
+        }
       }
     }
   }
