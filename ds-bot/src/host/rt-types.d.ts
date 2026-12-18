@@ -186,6 +186,8 @@ export interface HostRuntime {
   browserOpen: any
   /** @owner src/host/browser.js */
   browserOpenUrl: any
+  /** @owner src/host/browser-plugins.js */
+  browserPreStep: any
   /** @owner src/host/btw.js */
   btwCachedParts: any
   /** @owner src/host/btw.js */
