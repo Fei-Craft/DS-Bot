@@ -549,6 +549,31 @@ test('sidebarWarm cold start resolves profile routes through their own sign-in p
   assert.equal(warm.skipped['local-codex-cli@work'], undefined)
 })
 
+test('dispose() during a batch stops it: later routes never spawn a probe and the spacing is not waited out', async () => {
+  const probes = new QuotaProbes(() => 1_000_000)
+  const spawned = []
+  const probeFor = route => async () => { spawned.push(route); return okView(0.5) }
+  const batch = probes.readBatch(['r-a', 'r-b', 'r-c'], { probeFor, spacingMs: 5_000 })
+  await sleep(20)
+  assert.deepEqual(spawned, ['r-a'], 'the batch starts with its first route')
+  const started = Date.now()
+  await probes.dispose()
+  const elapsed = Date.now() - started
+  await batch
+  assert.deepEqual(spawned, ['r-a'], 'a disposed host never spawns the remaining routes')
+  assert.ok(elapsed < 1_000, `dispose must not wait out the batch spacing (took ${elapsed}ms)`)
+})
+
+test('a disposed QuotaProbes answers from its cleared cache and never spawns a probe again', async () => {
+  const probes = new QuotaProbes(() => 1_000_000)
+  probes.ingestLive('r-a', [{ window: '5h', remainingFraction: 0.7, resetAt: null, disabled: false }])
+  await probes.dispose()
+  let calls = 0
+  const view = await probes.read('r-a', { refresh: true, probe: async () => { calls += 1; return okView(0.5) } })
+  assert.equal(calls, 0, 'no subprocess may start after dispose')
+  assert.equal(view, null, 'the cleared cache answers null instead of probing')
+})
+
 test('profile routes stay isolated in cache: distinct readings never cross accounts', async (t) => {
   const { rt } = makeRt(t, {
     profiles: [

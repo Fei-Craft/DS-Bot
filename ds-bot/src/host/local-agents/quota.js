@@ -847,6 +847,25 @@ export class QuotaProbes {
     // Serializes `readBatch` callers: at most one controlled batch probe runs
     // host-wide, so a sidebar warm queue can never spike the CPU.
     this.batchTail = Promise.resolve()
+    // After `dispose()` nothing may spawn a probe again: a batch that is waiting
+    // out its spacing, or that was queued behind another one, has to stop here.
+    this.disposed = false
+    this.spacingWaiters = new Set()
+  }
+
+  // The gap between two probes of one batch. `dispose()` clears the timer and
+  // resolves early, so a stopping host never waits out a spacing it will not use.
+  spacing(ms) {
+    if (this.disposed) return Promise.resolve()
+    return new Promise((resolve) => {
+      const waiter = { resolve, timer: undefined }
+      waiter.timer = setTimeout(() => {
+        this.spacingWaiters.delete(waiter)
+        resolve()
+      }, ms)
+      waiter.timer.unref?.()
+      this.spacingWaiters.add(waiter)
+    })
   }
 
   generationOf(route) {
@@ -904,6 +923,7 @@ export class QuotaProbes {
   }
 
   read(route, { refresh = false, probe }) {
+    if (this.disposed) return this.peek(route)
     const pending = this.inFlight.get(route)
     if (pending !== undefined) return pending.promise
     const cached = this.cache.get(route)
@@ -995,8 +1015,10 @@ export class QuotaProbes {
     const run = async () => {
       const quotas = {}
       for (const [index, route] of unique.entries()) {
+        if (this.disposed) break
         if (index > 0 && spacingMs > 0) {
-          await new Promise(resolve => setTimeout(resolve, spacingMs))
+          await this.spacing(spacingMs)
+          if (this.disposed) break
         }
         const probe = probeFor?.(route)
         if (typeof probe !== 'function') {
@@ -1029,6 +1051,12 @@ export class QuotaProbes {
   }
 
   async dispose() {
+    this.disposed = true
+    for (const waiter of [...this.spacingWaiters]) {
+      clearTimeout(waiter.timer)
+      this.spacingWaiters.delete(waiter)
+      waiter.resolve()
+    }
     this.cache.clear()
     this.lastGood.clear()
     this.failureStreak.clear()
@@ -1036,5 +1064,8 @@ export class QuotaProbes {
     this.inFlight.clear()
     for (const { controller } of pending) controller.abort()
     await Promise.all(pending.map(({ promise }) => promise))
+    // A batch still walking its routes wakes from its spacing, sees `disposed` and
+    // returns; waiting here keeps the "no subprocess after dispose" promise.
+    await this.batchTail
   }
 }
