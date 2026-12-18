@@ -151,8 +151,8 @@ export class ClaudeEngine {
     return session !== undefined && (session.pendingCancel !== undefined || (session.cancelledPrompts ?? 0) > 0)
   }
 
-  compact(session) {
-    return session.compact()
+  compact(session, options) {
+    return session.compact(options)
   }
 
   // The adapter stopped reading this session. A process takes its model and tool
@@ -1029,8 +1029,8 @@ class ClaudeSession {
   }
 
   // `/compact` in stream-json runs the CLI's own compaction and ends with a result.
-  compact() {
-    void this.prompt([{ type: 'text', text: '/compact' }]).catch((error) => {
+  compact({ signal, beforeSend } = {}) {
+    void this.prompt([{ type: 'text', text: '/compact' }], { signal, beforeSend }).catch((error) => {
       this.emit({ type: 'error', error })
     })
     return true

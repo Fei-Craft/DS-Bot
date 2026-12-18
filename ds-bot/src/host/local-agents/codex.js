@@ -680,7 +680,7 @@ export class CodexEngine {
   }
 
   // The thread's own compaction: a turn of its own, which ends with turn/completed.
-  compact(thread, { signal } = {}) {
+  compact(thread, { signal, beforeSend } = {}) {
     if (this.peer === undefined) return false
     thread.awaitingFirstPrompt = false
     thread.turnId = undefined
@@ -688,6 +688,11 @@ export class CodexEngine {
     const needsWait = thread.pendingStart !== undefined || thread.pendingInterrupt !== undefined || thread.interruptFailed === true
     const startCompact = () => {
       if (this.peer === undefined) return Promise.reject(Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' }))
+      try {
+        beforeSend?.()
+      } catch (error) {
+        return Promise.reject(error)
+      }
       return this.peer.request('thread/compact/start', { threadId: thread.threadId }, { timeout: 30_000 })
     }
     const pending = needsWait

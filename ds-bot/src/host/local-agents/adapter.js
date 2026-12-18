@@ -1846,7 +1846,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       warmRoute: route,
       ephemeral: true,
     })
-    return resolved?.route === route
+    return resolved?.route === route && resolved?.sticky === true
   }
 
   // Forks a local CLI session natively when the engine supports it (Codex `thread/fork`
@@ -1861,7 +1861,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const route = sourceLive?.route ?? sourceRecord?.route
     const sourceCliId = sourceLive?.cliSessionId ?? sourceRecord?.cliSessionId
     if (!route || !sourceCliId) return undefined
-    const verifyForkReady = () => {
+    const verifyForkBase = () => {
       const liveNow = this.live.get(fromId)
       const recordNow = this.deps.record(fromId)
       const routeNow = liveNow?.route ?? recordNow?.route
@@ -1879,14 +1879,16 @@ export class LocalAgentAdapter extends LlmAdapter {
           const boundBase = boundSpecNow.baseRoute ?? boundRouteNow
           if (sourceBase !== boundBase) return null
           if (boundSpecNow.autoFailover === false || specNow.autoFailover === false) return null
-          if (!this.isValidFailoverRouteForBound(fromId, routeNow, boundRouteNow)) return null
         }
       }
       return { liveNow, recordNow, specNow, boundRouteNow }
     }
     const checkForkSync = () => {
-      const state = verifyForkReady()
+      const state = verifyForkBase()
       if (state === null) return null
+      // Reject parked gates immediately and wait on transient gates BEFORE checking
+      // failover affinity so a brief alias save on backup B does not discard a valid
+      // native fork.
       if (this.isRouteParked(route)) return null
       if (state.boundRouteNow !== undefined && state.boundRouteNow !== route && this.isRouteParked(state.boundRouteNow)) return null
       const gates = []
@@ -1894,7 +1896,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (state.boundRouteNow !== undefined && state.boundRouteNow !== route && this.hasRouteGate(state.boundRouteNow)) {
         gates.push(this.gateOfRoute(state.boundRouteNow))
       }
-      return gates.length > 0 ? { retry: gates } : state
+      if (gates.length > 0) return { retry: gates }
+      if (state.boundRouteNow !== undefined && state.boundRouteNow !== route
+        && !this.isValidFailoverRouteForBound(fromId, route, state.boundRouteNow)) {
+        return null
+      }
+      return state
     }
     let resolvedCwd = cwd
     let liveNow
@@ -4328,7 +4335,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.state = 'running'
       // Devin says "Context compacted" after the compaction ends, when no prompt runs.
       live.mute = true
-      const sent = live.engine.compact?.(live.engineSession, { signal: effectiveSignal }) === true
+      const beforeSend = typeof live.beforeSend === 'function' ? live.beforeSend : undefined
+      const sent = live.engine.compact?.(live.engineSession, { signal: effectiveSignal, beforeSend }) === true
       if (!sent) {
         live.state = 'idle'
         return 'unsupported'
@@ -4442,7 +4450,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         const route = live?.route ?? latestRecord?.route
         entry.route = route
         entry.boundRoute = this.deps.boundRouteFor?.(key)
-        const verifyMaintainRouteSync = () => {
+        const verifyMaintainRouteSync = ({ skipAffinity = false } = {}) => {
           if (route === undefined) {
             throw new LlmError('this conversation has no session of its local agent yet', 'LOCAL_AGENT_ERROR')
           }
@@ -4480,7 +4488,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             if (boundSpec.autoFailover === false || specNow.autoFailover === false) {
               throw new LlmError(`${specNow.name} is unavailable for failover`, 'LOCAL_AGENT_EXIT')
             }
-            if (!this.isValidFailoverRouteForBound(key, route, boundRoute)) {
+            if (!skipAffinity && !this.isValidFailoverRouteForBound(key, route, boundRoute)) {
               throw new LlmError('the Bot switched to a different local agent account', 'LOCAL_AGENT_EXIT')
             }
             return { specNow, boundRoute }
@@ -4533,7 +4541,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         const waitMaintainRouteReady = async () => {
           for (;;) {
             throwIfCancelled()
-            const { specNow, boundRoute } = verifyMaintainRouteSync()
+            const { specNow, boundRoute } = verifyMaintainRouteSync({ skipAffinity: true })
             const gates = []
             if (this.hasRouteGate(route)) gates.push(route)
             if (boundRoute !== undefined && boundRoute !== route && this.hasRouteGate(boundRoute)) gates.push(boundRoute)
@@ -4541,6 +4549,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               await this.waitAnyGate(gates, effectiveSignal)
               continue
             }
+            verifyMaintainRouteSync()
             refreshSessionTarget()
             return specNow
           }

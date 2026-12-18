@@ -3638,7 +3638,7 @@ test('maintain() on failover sibling B aborts before work() if bound A is disabl
   }
   const adapter = host.getAdapter()
   adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
-  adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-maint-bound' })
+  adapter.deps.onQuotaFailover({ sessionId: 's-maint-bound', requestedRoute: 'local-codex-cli', fromRoute: 'local-codex-cli', toRoute: b.route })
   adapter.deps.presetFor = () => 'standard'
   let openEntered
   let releaseOpen
@@ -4363,7 +4363,7 @@ test('maintain() rejects cross-engine Bot rebind before work() and forkSession()
   }
   const adapter = host.getAdapter()
   adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
-  adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-r24-maint' })
+  adapter.deps.onQuotaFailover({ sessionId: 's-r24-maint', requestedRoute: 'local-codex-cli', fromRoute: 'local-codex-cli', toRoute: b.route })
   adapter.deps.presetFor = () => 'standard'
   let openEntered
   let releaseOpen
@@ -8191,6 +8191,7 @@ test('rebinding Bot to same-CLI account C blocks maintain() and forkSession() fr
   adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
   const resolved = adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId })
   assert.equal(resolved.route, routeB)
+  adapter.deps.onQuotaFailover({ sessionId, requestedRoute: 'local-codex-cli', fromRoute: 'local-codex-cli', toRoute: routeB })
   host.rt.state.localAgents.sessions[sessionId] = { route: routeB, cliSessionId: 'cli-thread-B', model: 'default' }
 
   // 1) Rebind Bot to same-CLI account C while forkSession awaits cwdFor -> must return undefined without forking B!
@@ -8408,4 +8409,138 @@ test('structured 401 using data.error.type authentication_error classifies as LO
   }
   assert.equal(out.join(''), 'ok-from-B-on-type', 'data.error.type=authentication_error with status 401 must fail over to B')
   assert.equal(signInState.get('local-codex-cli'), false)
+})
+
+test('rebinding from A->B to cooling C rejects forkSession and maintain on stale B even when B is sole healthy sibling (R47 P1)', async (t) => {
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const addedB = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Account B' })
+  const addedC = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Account C' })
+  const routeB = addedB.route
+  const routeC = addedC.route
+  const adapter = host.getAdapter()
+  const sessionId = 's-r47-rebind-cool-c'
+  const bot = { id: 'bot-r47', sessionId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => (sid === sessionId ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+
+  // Fail over A -> B, record A->B affinity, then put C into cooldown too so B is sole healthy account.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+  adapter.deps.onQuotaFailover({ sessionId, requestedRoute: 'local-codex-cli', fromRoute: 'local-codex-cli', toRoute: routeB })
+  adapter.deps.onQuotaExhausted(routeC, { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+  host.rt.state.localAgents.sessions[sessionId] = { route: routeB, cliSessionId: 'cli-thread-B', cwd: process.cwd(), model: 'default' }
+
+  // Rebind Bot to cooling C: resolveQuotaRoute(C) returns { route: B, sticky: false }!
+  bot.model = `${routeC}/default`
+  const checkRes = adapter.deps.resolveQuotaRoute(routeC, { sessionId, warmRoute: routeB, ephemeral: true })
+  assert.equal(checkRes.route, routeB)
+  assert.equal(checkRes.sticky, false)
+
+  let forkRpcCalls = 0
+  adapter.deps.spawnEngine = () => ({
+    forkSupported: true,
+    fork: async () => { forkRpcCalls += 1; return { cliSessionId: 'should-not-fork' } },
+    close: async () => {},
+  })
+  const forked = await adapter.forkSession(sessionId, 's-r47-child', { cwd: process.cwd() })
+  assert.equal(forked, undefined, 'sticky:false selection of B under cooling C must NOT fork A->B thread')
+  assert.equal(forkRpcCalls, 0)
+
+  let maintainCalls = 0
+  await assert.rejects(
+    adapter.maintain(sessionId, undefined, async () => { maintainCalls += 1 }),
+    err => err.code === 'LOCAL_AGENT_EXIT',
+  )
+  assert.equal(maintainCalls, 0, 'sticky:false selection of B under cooling C must NOT maintain A->B thread')
+})
+
+test('forkSession waits for transient gate on active failover backup B before checking affinity and preserves native fork (R47 P2-1)', async (t) => {
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const addedB = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Account B' })
+  const routeB = addedB.route
+  const adapter = host.getAdapter()
+  const sessionId = 's-r47-fork-gate'
+  const bot = { id: 'bot-r47-gate', sessionId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => (sid === sessionId ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+  adapter.deps.onQuotaFailover({ sessionId, requestedRoute: 'local-codex-cli', fromRoute: 'local-codex-cli', toRoute: routeB })
+  host.rt.state.localAgents.sessions[sessionId] = { route: routeB, cliSessionId: 'cli-B-live', cwd: process.cwd(), model: 'default' }
+  adapter.deps.spawnEngine = () => ({
+    forkSupported: true,
+    fork: async (_src, _to, { beforeFork }) => {
+      if (beforeFork && !beforeFork()) return undefined
+      return { cliSessionId: 'cli-B-forked' }
+    },
+    close: async () => {},
+  })
+
+  // Hold a transient gate on B (simulating alias update) for 25ms during forkSession.
+  const releaseB = adapter.gateRoute(routeB)
+  setTimeout(() => releaseB(), 25)
+  const forked = await adapter.forkSession(sessionId, 's-r47-fork-child', { cwd: process.cwd() })
+  assert.equal(forked?.cliSessionId, 'cli-B-forked', 'forkSession must wait for transient gate on B and succeed instead of dropping context')
+  assert.equal(host.rt.state.localAgents.sessions['s-r47-fork-child']?.cliSessionId, 'cli-B-forked')
+})
+
+test('Codex compact passes beforeSend guard through waitForInterrupt so gating route mid-wait blocks thread/compact/start RPC (R47 P2-2)', async (t) => {
+  const { CodexEngine } = await import('../src/host/local-agents/codex.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  const sessionId = 's-r47-compact-gate'
+  const bot = { id: 'bot-r47-compact', sessionId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => (sid === sessionId ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+
+  const compactRequests = []
+  const engine = new CodexEngine(ENGINES['local-codex-cli'], () => '/usr/bin/codex', {})
+  engine.peer = {
+    request: async (method, params) => {
+      compactRequests.push({ method, params })
+      return {}
+    },
+  }
+  const interruptGate = Promise.withResolvers()
+  const events = []
+  const waiters = []
+  const fakeThread = {
+    threadId: 'thr-compact-1',
+    dead: false,
+    pendingInterrupt: { promise: interruptGate.promise, settle: () => {} },
+    push(ev) {
+      if (waiters.length > 0) waiters.shift()(ev)
+      else events.push(ev)
+    },
+    next() {
+      return events.length > 0
+        ? Promise.resolve(events.shift())
+        : new Promise(resolve => { waiters.push(resolve) })
+    },
+  }
+  engine.open = async () => fakeThread
+  adapter.deps.spawnEngine = () => engine
+  host.rt.state.localAgents.sessions[sessionId] = { route: 'local-codex-cli', cliSessionId: 'thr-compact-1', cwd: process.cwd(), model: 'default' }
+
+  const compactP = adapter.compact(sessionId)
+  await new Promise(r => setTimeout(r, 25))
+  // Acquire route gate while CodexEngine.compact is awaiting waitForInterrupt!
+  const releaseGate = adapter.gateRoute('local-codex-cli')
+  t.after(() => releaseGate())
+  interruptGate.resolve()
+
+  await assert.rejects(compactP, err => err?.code === 'LOCAL_AGENT_EXIT')
+  assert.equal(compactRequests.length, 0, 'thread/compact/start must NEVER be sent while route gate is held')
 })
