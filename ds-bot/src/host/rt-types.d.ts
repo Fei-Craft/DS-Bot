@@ -764,6 +764,8 @@ export interface HostRuntime {
   hasSubagents: any
   /** @owner src/host/local-agents/index.js */
   hasWarmLocalAgentSession: any
+  /** @owner src/host/dsh-adapter.js */
+  hasWorkExternalWaits: any
   /** @owner src/host/parts.js */
   heldBack: any
   /** @owner src/host/builtin-packs.js */
@@ -930,6 +932,8 @@ export interface HostRuntime {
   isUserMessageDurable: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
+  /** @owner src/host/turns.js */
+  jobsForWork: any
   /** @owner src/host/groups.js */
   keepGroupLine: any
   /** @owner src/host/handoffs.js */
