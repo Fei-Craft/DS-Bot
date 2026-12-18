@@ -397,31 +397,6 @@ test('a repository inside host data or another Bot\'s private folder is not read
   assert.equal(again.repos.some(repo => repo.name === basename(root)), true)
 })
 
-test('a cancelled build is unbound at once, and the next request builds for itself', { skip }, async (t) => {
-  const { rt, call } = start(t)
-  const { tag } = await tagOf(call)
-  const internals = repoAnalysisInternalsOf(rt)
-  const before = internals.builds()
-  const controller = new AbortController()
-  const cancelled = call('repo-analysis-report', { sessionId: 's1', tag }, controller.signal)
-  // Wait for the condition, not for a fixed delay: the build is in flight once it is registered.
-  for (let attempt = 0; attempt < 1500 && internals.flights() === 0; attempt += 1) {
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-  assert.equal(internals.flights() > 0, true, 'the build never started')
-  controller.abort()
-  // Unbound synchronously with the abort, while the killed git processes are still closing: a
-  // request that arrives in that window must not join a flight whose signal is already aborted.
-  assert.equal(internals.flights(), 0)
-  const again = await call('repo-analysis-report', { sessionId: 's1', tag })
-  assert.equal(again.ok, true, again.error?.message)
-  assert.equal(internals.builds() - before, 2)
-  assert.equal(internals.flights(), 0)
-  const first = await cancelled
-  assert.equal(first.ok, false)
-  assert.equal(first.error.code, 'bot/aborted')
-})
-
 test('views that open a cold repository share one build', { skip }, async (t) => {
   const { rt, call } = start(t)
   const { tag } = await tagOf(call)

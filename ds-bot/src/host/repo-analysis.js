@@ -11,6 +11,7 @@ import { buildModel, buildReport, fileDetail, personDetail, search } from './rep
 import { buildDescs, mapView, pickDescFiles } from './repo-analysis/codemap.js'
 import { buildTechStack, pickManifests } from './repo-analysis/techstack.js'
 import { abortedError, createGitRunner, hostError, probeGit } from './repo-analysis/git.js'
+import { createFlights } from './repo-analysis/flights.js'
 
 // Building a model is the expensive step; the six read views share it.
 const MODEL_TTL_MS = 10 * 60_000
@@ -41,13 +42,14 @@ export function repoAnalysisRoutes(rt) {
   // The runner owns the git processes it starts; the runtime takes them down with it.
   rt.ctx?.effect?.(() => () => runner.dispose(), 'ds-bot: repo analysis git')
   const models = new Map()
-  const flights = new Map()
+  const modelFlights = createFlights()
+  const descsFlights = createFlights()
   let builds = 0
   let gitProbe
   internals.set(rt, {
     builds: () => builds,
     models: () => models.size,
-    flights: () => flights.size,
+    flights: () => modelFlights.size() + descsFlights.size(),
     running: () => runner.running,
   })
 
@@ -200,39 +202,6 @@ export function repoAnalysisRoutes(rt) {
 
   // ---- the model cache -------------------------------------------------------
 
-  // One build, shared by every caller that asks for the same thing while it runs. A caller
-  // that is cancelled leaves at once; the build is stopped only when nobody is left waiting.
-  function startFlight(work, release) {
-    const flight = { controller: new AbortController(), waiters: new Set(), settled: false, promise: null, release }
-    flight.promise = work(flight.controller.signal).finally(() => { flight.settled = true })
-    flight.promise.catch(() => {})
-    return flight
-  }
-
-  function joinFlight(flight, signal) {
-    return new Promise((resolvePromise, reject) => {
-      const token = {}
-      flight.waiters.add(token)
-      const leave = () => {
-        if (!flight.waiters.delete(token)) return
-        signal?.removeEventListener('abort', onAbort)
-        if (flight.waiters.size === 0 && !flight.settled) {
-          // Nobody is left: stop the build and unbind it now, so a request that arrives while
-          // its git processes are still dying starts a fresh build instead of joining this one.
-          flight.controller.abort()
-          flight.release?.()
-        }
-      }
-      const onAbort = () => { leave(); reject(abortedError()) }
-      if (signal?.aborted) { onAbort(); return }
-      signal?.addEventListener('abort', onAbort, { once: true })
-      flight.promise.then(
-        value => { leave(); resolvePromise(value) },
-        error => { leave(); reject(error) },
-      )
-    })
-  }
-
   async function modelOf(root, signal) {
     const head = (await runner.git(['-C', root, 'rev-parse', 'HEAD'], { signal, timeout: 20_000 })).trim()
     if (head === '') throw refused('This repository has no commits yet')
@@ -245,24 +214,19 @@ export function repoAnalysisRoutes(rt) {
     }
     // Cold cache: every view that asks for this root at this head shares one build.
     const key = `${foldKey(root)}\0${head}`
-    let flight = flights.get(key)
-    if (flight === undefined || flight.controller.signal.aborted) {
-      flight = startFlight(async (flightSignal) => {
-        try {
-          builds += 1
-          const model = await buildModel(root, { signal: flightSignal, run: runner.git, head })
-          // Cached with the head the model was built from, and with the time it finished.
-          models.delete(root)
-          models.set(root, { head: model.head, at: Date.now(), model })
-          while (models.size > MAX_MODELS) models.delete(models.keys().next().value)
-          return model
-        } finally {
-          if (flights.get(key) === flight) flights.delete(key)
-        }
-      }, () => { if (flights.get(key) === flight) flights.delete(key) })
-      flights.set(key, flight)
+    let flight = modelFlights.get(key)
+    if (flight === undefined) {
+      flight = modelFlights.start(key, async (flightSignal) => {
+        builds += 1
+        const model = await buildModel(root, { signal: flightSignal, run: runner.git, head })
+        // Cached with the head the model was built from, and with the time it finished.
+        models.delete(root)
+        models.set(root, { head: model.head, at: Date.now(), model })
+        while (models.size > MAX_MODELS) models.delete(models.keys().next().value)
+        return model
+      })
     }
-    return joinFlight(flight, signal)
+    return modelFlights.join(flight, signal)
   }
 
   async function blobsOf(root, files, signal) {
@@ -272,19 +236,19 @@ export function repoAnalysisRoutes(rt) {
 
   function descsOf(root, model, signal) {
     if (model.descs !== undefined) return Promise.resolve(model.descs)
-    let flight = model.descsFlight
-    if (flight === undefined || flight.controller.signal.aborted) {
-      flight = startFlight(async (flightSignal) => {
+    // Descriptions are read once per model; a cancelled caller leaves, and a failed read
+    // leaves nothing behind, so the next view tries again.
+    const key = `${foldKey(root)}\0${model.head}\0descs`
+    let flight = descsFlights.get(key)
+    if (flight === undefined) {
+      flight = descsFlights.start(key, async (flightSignal) => {
         const files = pickDescFiles(model.tree, { limit: 200 })
         const descs = buildDescs(files, await blobsOf(root, files, flightSignal))
         model.descs = descs
         return descs
-      }, () => { if (model.descsFlight === flight) model.descsFlight = undefined })
-      model.descsFlight = flight
-      // A failed read must not stick: the next view tries again.
-      flight.promise.catch(() => { if (model.descsFlight === flight) model.descsFlight = undefined })
+      })
     }
-    return joinFlight(flight, signal)
+    return descsFlights.join(flight, signal)
   }
 
   // A plain repository-relative path, or nothing: no absolute path, no `..`, no NUL byte.

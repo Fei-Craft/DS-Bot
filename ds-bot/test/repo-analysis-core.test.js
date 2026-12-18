@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { buildModel } from '../src/host/repo-analysis/analyze.js'
-import { GitError, childEnv, createGitRunner, gitArgv, hostError, parseBlobs, probeGit, selectBlobs } from '../src/host/repo-analysis/git.js'
+import { createFlights } from '../src/host/repo-analysis/flights.js'
+import { GitError, abortedError, childEnv, createGitRunner, gitArgv, hostError, parseBlobs, probeGit, selectBlobs } from '../src/host/repo-analysis/git.js'
 import { buildTechStack } from '../src/host/repo-analysis/techstack.js'
 
 // The repository x-ray core without a window: what every git call runs with, what a failure
@@ -185,6 +186,65 @@ test('the git probe answers, and a cancelled request takes it with it', async ()
   controller.abort()
   await assert.rejects(pending, error => error instanceof GitError && error.code === 'aborted')
   assert.equal(hanging.killed, true)
+})
+
+test('a flight nobody waits for is unbound in the same tick', async () => {
+  const flights = createFlights()
+  const work = signal => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(abortedError()))
+  })
+  const flight = flights.start('k', work)
+  const first = new AbortController()
+  const second = new AbortController()
+  const a = flights.join(flight, first.signal)
+  const b = flights.join(flight, second.signal)
+  assert.equal(flights.size(), 1)
+  assert.equal(flights.get('k'), flight)
+  first.abort()
+  assert.equal(flights.size(), 1, 'one waiter is still waiting')
+  second.abort()
+  // Unbound synchronously with the last cancellation, not when the work settles.
+  assert.equal(flights.size(), 0)
+  assert.equal(flights.get('k'), undefined)
+  await assert.rejects(a, error => error instanceof GitError && error.code === 'aborted')
+  await assert.rejects(b, error => error instanceof GitError && error.code === 'aborted')
+})
+
+test('a new flight for a key is not removed by the old one settling', async () => {
+  const flights = createFlights()
+  let settleOld
+  const old = flights.start('k', signal => new Promise((resolve, reject) => {
+    settleOld = { resolve, reject }
+    signal.addEventListener('abort', () => reject(abortedError()))
+  }))
+  const controller = new AbortController()
+  const waiting = flights.join(old, controller.signal)
+  controller.abort()
+  assert.equal(flights.size(), 0)
+  // The next caller starts fresh work, and the abandoned flight settling leaves it registered.
+  let resolveNew
+  const next = flights.start('k', () => new Promise(resolve => { resolveNew = resolve }))
+  assert.equal(flights.get('k'), next)
+  settleOld.reject(abortedError())
+  await assert.rejects(waiting, error => error.code === 'aborted')
+  assert.equal(flights.get('k'), next)
+  assert.equal(flights.size(), 1)
+  resolveNew('done')
+  assert.equal(await flights.join(next), 'done')
+  assert.equal(flights.size(), 0)
+  assert.equal(flights.started(), 2)
+})
+
+test('a caller never joins a flight that is already abandoned', async () => {
+  const flights = createFlights()
+  const flight = flights.start('k', signal => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(abortedError()))
+  }))
+  const controller = new AbortController()
+  const waiting = flights.join(flight, controller.signal)
+  controller.abort()
+  await assert.rejects(waiting, error => error.code === 'aborted')
+  assert.equal(flights.get('k'), undefined)
 })
 
 test('a packageManager field adds to the count its lock file started', () => {
