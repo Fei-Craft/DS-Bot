@@ -8,6 +8,9 @@ import { within } from './folders.js'
 
 const HEADING_RE = /^#{1,3}\s+\S/
 const DEFAULT_MAX_READ_BYTES = 256_000
+// Match DSH's instruction loader maxFileBytes (1 MiB) so background tidy/review
+// never treats an oversized AGENTS.md that DSH skips as active project rules.
+const DSH_AGENTS_FILE_MAX_BYTES = 1_048_576
 const OUTLINE_SHARE = 0.35
 const HEAD_SHARE = 0.62
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0
@@ -32,8 +35,8 @@ export function clipAgentsMarkdown(raw, maxChars = 12_000) {
     const line = lines[i].trimEnd()
     const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1]
     if (fence) {
-      if (fenceMarker === '') fenceMarker = fence[0]
-      else if (fence[0] === fenceMarker) fenceMarker = ''
+      if (fenceMarker === '') fenceMarker = fence
+      else if (fence[0] === fenceMarker[0] && fence.length >= fenceMarker.length) fenceMarker = ''
       continue
     }
     if (fenceMarker !== '') continue
@@ -45,8 +48,8 @@ export function clipAgentsMarkdown(raw, maxChars = 12_000) {
       if (next === '') continue
       const innerFence = /^(`{3,}|~{3,})/.exec(next)?.[1]
       if (innerFence) {
-        if (bodyFence === '') bodyFence = innerFence[0]
-        else if (innerFence[0] === bodyFence) bodyFence = ''
+        if (bodyFence === '') bodyFence = innerFence
+        else if (innerFence[0] === bodyFence[0] && innerFence.length >= bodyFence.length) bodyFence = ''
         continue
       }
       if (bodyFence !== '') continue
@@ -119,7 +122,7 @@ export async function readAgentsFileBounded(folder, { maxReadBytes = DEFAULT_MAX
   try {
     fh = await open(resolved.realTarget, SAFE_READ_FLAGS)
     const info = await fh.stat()
-    if (info.isFile() !== true) return undefined
+    if (info.isFile() !== true || info.size > DSH_AGENTS_FILE_MAX_BYTES) return undefined
     if (resolved.expectedIno !== 0 && (info.dev !== resolved.expectedDev || info.ino !== resolved.expectedIno)) return undefined
     const postReal = await realpath(join(resolved.realFolder, 'AGENTS.md')).catch(() => undefined)
     if (postReal !== resolved.realTarget) return undefined
@@ -165,9 +168,9 @@ export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
     }
   }
   if (typeof bot.workDir === 'string' && isAbsolute(bot.workDir)) candidates.push(bot.workDir)
-  if (!bot.workDir && bot.private !== true && typeof rt?.teamFolder === 'function') {
+  if (!bot.workDir && bot.private !== true && (typeof rt?.teamFolder === 'function' || typeof rt?.defaultTeamFolder === 'function')) {
     try {
-      const team = rt.teamFolder()
+      const team = rt.teamFolder?.() ?? rt.defaultTeamFolder?.()
       if (typeof team === 'string' && isAbsolute(team)) candidates.push(team)
     } catch { /* best-effort */ }
   }
