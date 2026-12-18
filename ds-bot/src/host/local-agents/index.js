@@ -211,7 +211,7 @@ export function install(rt, {
       // runtime, the external official package and the product overlay all
       // resolve. The pseudo-path marks the entry as found without pretending
       // to be a file a version or sign-in probe could spawn.
-      const harnessResult = spec.harness === true ? harnessProbe(spec.productId, { managedDir }) : undefined
+      const harnessResult = spec.harness === true ? await harnessProbe(spec.productId, { managedDir }) : undefined
       const path = spec.harness === true
         ? (harnessResult !== undefined ? `harness://${spec.productId}` : undefined)
         : findEngineExecutable(spec, locateExecutable)

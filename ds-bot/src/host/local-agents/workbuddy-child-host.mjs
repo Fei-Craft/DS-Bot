@@ -44,12 +44,11 @@ try {
     // mapping; other assets keep their defaults.
     resolveRuntimeAssetPath(asset, defaultPath) {
       if (asset === 'ripgrep') {
-        const platformDir = process.platform === 'win32'
-          ? join('x64-win32', 'rg.exe')
-          : process.platform === 'darwin'
-            ? join(process.arch === 'arm64' ? 'arm64-darwin' : 'x64-darwin', 'rg')
-            : join('x64-linux', 'rg')
-        const candidate = join(packageRoot, 'cli', 'vendor', 'ripgrep', platformDir)
+        // The vendor tree is laid out per platform and architecture. An
+        // architecture the package does not ship falls back to the harness's own
+        // default rather than handing it a binary it cannot execute.
+        const binary = process.platform === 'win32' ? 'rg.exe' : 'rg'
+        const candidate = join(packageRoot, 'cli', 'vendor', 'ripgrep', `${process.arch}-${process.platform}`, binary)
         if (existsSync(candidate)) return candidate
       }
       return defaultPath

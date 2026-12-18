@@ -198,7 +198,6 @@ export class WorkbuddyHarnessEngine {
     this.child = undefined
     this.peer = undefined
     this.starting = undefined
-    this.retired = false
     this.sessions = new Map()
     this.catalog = { listed: { modes: [], configOptions: [], models: [] }, writeEpoch: 0, invalidateEpoch: 0 }
     this.listed = this.catalog.listed
@@ -221,13 +220,13 @@ export class WorkbuddyHarnessEngine {
   // Child lifecycle. One child per engine; it multiplexes every session of
   // this route. The runtime, package, overlay and config dir are all resolved
   // lazily so route registration never starts a process.
-  ensureSetup() {
+  async ensureSetup() {
     if (this.deps.setup !== undefined) return this.deps.setup
     const spec = this.engine
     const home = this.deps.home
     const managedDir = typeof home === 'string' && home !== '' ? resolve(home, 'local-agents') : undefined
     const configDir = spec.configDir ?? (managedDir === undefined ? undefined : join(managedDir, 'workbuddy-profiles', spec.id))
-    const setup = this.resolveSetup(spec.productId, {
+    const setup = await this.resolveSetup(spec.productId, {
       managedDir,
       configDir,
       runtimeOverride: spec.runtime,
@@ -240,7 +239,6 @@ export class WorkbuddyHarnessEngine {
   }
 
   async ensure() {
-    if (this.retired) throw Object.assign(new Error(`${this.name} worker is closed`), { code: 'LOCAL_AGENT_EXIT' })
     if (this.starting !== undefined) return this.starting
     if (this.peer !== undefined && this.peer.closeError === undefined) return this.peer
     this.starting = this.startPeer()
@@ -252,7 +250,7 @@ export class WorkbuddyHarnessEngine {
   }
 
   async startPeer() {
-    const setup = this.ensureSetup()
+    const setup = await this.ensureSetup()
     const childHost = resolve(this.childHostPath)
     const args = [
       childHost,
@@ -274,6 +272,7 @@ export class WorkbuddyHarnessEngine {
       configDir: setup.configDir,
       tempDir: setup.tempDir,
       runtimeEnv: setup.runtime.envPrefix ?? {},
+      hostVersion: this.deps.hostVersion ?? process.env.DSH_VERSION,
     })
     const child = this.spawnChild(setup.runtime.file, args, {
       env,
@@ -386,6 +385,7 @@ export class WorkbuddyHarnessEngine {
       running: false,
       push: event => queue.push(event),
       next: () => queue.next(),
+      drainQueue: () => queue.drain(),
     }
     this.sessions.set(dshSessionId, session)
     return session
@@ -467,6 +467,12 @@ export class WorkbuddyHarnessEngine {
         if (Array.isArray(update.configOptions)) {
           session.configOptions = update.configOptions
           this.rememberConfig(update.configOptions)
+          // A session that leaves a required mode mid-turn has the turn
+          // stopped, not run on wider than the Session allows.
+          if (session.running && session.promptTurn?.cancelled !== true && !this.modeHeld(session)) {
+            this.cancel(session)
+            session.push({ type: 'error', error: modeRefused(this.name, session.requiredPreset?.()) })
+          }
         }
         break
       }
@@ -666,7 +672,6 @@ export class WorkbuddyHarnessEngine {
   async open(dshSessionId, openArgs) {
     const { cwd, mcp, resumeId, resumeOnly = false, preset, model, signal, onAttach } = openArgs
     signal?.throwIfAborted()
-    if (this.retired) throw Object.assign(new Error(`${this.name} worker is closed`), { code: 'LOCAL_AGENT_EXIT' })
     const peer = await this.ensure()
     signal?.throwIfAborted()
     const session = this.sessionFor(dshSessionId)
@@ -735,41 +740,47 @@ export class WorkbuddyHarnessEngine {
     if (thoughtEntry?.type === 'select' && typeof thoughtEntry.currentValue === 'string') {
       session.defaultEffort = thoughtEntry.currentValue
     }
-    // The preset applies at open time, like v1: a required mode the agent does
-    // not take fails before any turn, because the session's own mode may
-    // allow more than the Session does. The mode stays held afterwards, and
-    // prompt() re-checks it.
-    signal?.throwIfAborted()
+    // Everything after the attachment goes through one cleanup: a failure here
+    // must leave neither a remote session behind nor an attachment the adapter
+    // still believes in.
     try {
+      // The preset applies at open time, like v1: a required mode the agent does
+      // not take fails before any turn, because the session's own mode may
+      // allow more than the Session does. The mode stays held afterwards, and
+      // prompt() re-checks it.
+      signal?.throwIfAborted()
       await this.holdMode(session, signal)
+      // A pinned model the agent does not take fails the turn the same way:
+      // answering on another model is not the model the user picked, and a
+      // model the agent does not list at all is never silently replaced by the
+      // one it happens to run on.
+      if (typeof model === 'string' && model !== '' && model !== 'default') {
+        const values = modelEntry?.type === 'select' ? selectValuesFlattened(modelEntry) : []
+        if (!values.includes(model)) {
+          throw Object.assign(new Error(`${this.name} does not serve the model ${model}. Pick another model in the Bot's settings.`), { code: 'LOCAL_AGENT_MODEL' })
+        }
+        if (modelEntry.currentValue !== model) {
+          const configId = String(modelEntry.configId ?? modelEntry.id ?? 'model')
+          try {
+            await this.setConfigOption(session, configId, model, { signal })
+          } catch (error) {
+            if (signal?.aborted || peer.closeError !== undefined) throw error
+            throw Object.assign(new Error(`${this.name} did not switch to the model ${model}: ${error?.message ?? error}. Pick another model in the Bot's settings.`), { code: 'LOCAL_AGENT_MODEL' })
+          }
+          const after = configEntryOf(session.configOptions ?? [], 'model')
+          session.liveModel = typeof after?.currentValue === 'string' ? after.currentValue : session.liveModel
+          if (session.liveModel !== model) {
+            throw Object.assign(new Error(`${this.name} did not switch to the model ${model}. Pick another model in the Bot's settings.`), { code: 'LOCAL_AGENT_MODEL' })
+          }
+        }
+      }
+      this.scheduleIdleClose()
+      return session
     } catch (error) {
       await this.closeSession(session, { forget: true }).catch(() => {})
       onAttach?.(undefined, { unloaded: true })
       throw error
     }
-    // A pinned model the agent does not take fails the turn the same way:
-    // answering on another model is not the model the user picked.
-    if (typeof model === 'string' && model !== '' && model !== 'default' && modelEntry?.type === 'select') {
-      const values = selectValuesFlattened(modelEntry)
-      if (values.includes(model) && modelEntry.currentValue !== model) {
-        const configId = String(modelEntry.configId ?? modelEntry.id ?? 'model')
-        try {
-          await this.setConfigOption(session, configId, model, { signal })
-        } catch (error) {
-          if (signal?.aborted || peer.closeError !== undefined) throw error
-          await this.closeSession(session, { forget: true }).catch(() => {})
-          throw Object.assign(new Error(`${this.name} did not switch to the model ${model}: ${error?.message ?? error}. Pick another model in the Bot's settings.`), { code: 'LOCAL_AGENT_MODEL' })
-        }
-        const after = configEntryOf(session.configOptions ?? [], 'model')
-        session.liveModel = typeof after?.currentValue === 'string' ? after.currentValue : session.liveModel
-        if (session.liveModel !== model) {
-          await this.closeSession(session, { forget: true }).catch(() => {})
-          throw Object.assign(new Error(`${this.name} did not switch to the model ${model}. Pick another model in the Bot's settings.`), { code: 'LOCAL_AGENT_MODEL' })
-        }
-      }
-    }
-    this.scheduleIdleClose()
-    return session
   }
 
   mcpModes(mcp) {
@@ -837,12 +848,17 @@ export class WorkbuddyHarnessEngine {
     throw Object.assign(new Error(`${this.name} could not resume the session`), { code: 'LOCAL_AGENT_SESSION_LOST' })
   }
 
+  // A cancelled turn still owns the session until its terminal idle arrives,
+  // so the next prompt waits for it. Noticing that never came isolates the
+  // session: late frames or approvals of the wedged turn could otherwise leak
+  // into the new one, and this driver has no second worker to move to.
   async waitForPrompt(session, signal) {
     signal?.throwIfAborted()
-    if (session.promptTurn === undefined) return
     const turn = session.promptTurn
+    if (turn === undefined) return
     let timer
     let onAbort
+    let timedOut = false
     try {
       await Promise.race([
         turn.settled ?? Promise.resolve(),
@@ -850,6 +866,7 @@ export class WorkbuddyHarnessEngine {
           onAbort = () => reject(signal.reason ?? new Error('aborted'))
           signal?.addEventListener('abort', onAbort, { once: true })
           if (turn.cancelled) timer = setTimeout(() => {
+            timedOut = true
             resolvePromise()
           }, this.cancelAckTimeoutMs)
         }),
@@ -857,6 +874,11 @@ export class WorkbuddyHarnessEngine {
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
+    }
+    if (timedOut) {
+      session.dead = true
+      turn.controller?.abort(new Error('cancel acknowledgement timed out'))
+      throw Object.assign(new Error('cancel acknowledgement timed out'), { code: 'LOCAL_AGENT_EXIT' })
     }
     signal?.throwIfAborted()
   }
@@ -869,7 +891,6 @@ export class WorkbuddyHarnessEngine {
   async prompt(session, blocks, { signal, effort, onProgress, onDispatch } = {}) {
     const checkActive = () => {
       signal?.throwIfAborted()
-      if (this.retired) throw Object.assign(new Error(`${this.name} worker is closed`), { code: 'LOCAL_AGENT_EXIT' })
       if (session?.dead === true) throw Object.assign(new Error(`${this.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
     }
     await this.waitForPrompt(session, signal)
@@ -898,17 +919,16 @@ export class WorkbuddyHarnessEngine {
     }
     await this.holdMode(session, signal)
     checkActive()
-    if (!this.modeHeld(session)) {
-      const error = modeRefused(this.name, session.requiredPreset?.())
-      session.push({ type: 'error', error })
-      throw error
-    }
+    // Only the throw: the adapter turns a rejected prompt into the turn's one
+    // error event, and a second copy in the queue would surface on the next turn.
+    if (!this.modeHeld(session)) throw modeRefused(this.name, session.requiredPreset?.())
     if (peer.closeError !== undefined) throw peer.closeError
     signal?.throwIfAborted()
 
     let settle
     const turn = session.promptTurn = {
       cancelled: false,
+      controller: new AbortController(),
       onProgress,
       settled: new Promise((resolvePromise) => { settle = resolvePromise }),
     }
@@ -918,10 +938,13 @@ export class WorkbuddyHarnessEngine {
     session.running = true
     let ack
     try {
+      // The turn's own controller, not the caller's signal: an aborted caller
+      // marks the turn cancelled and lets the wire finish it, so the terminal
+      // idle still settles this prompt and the next one keeps its barrier.
       ack = await peer.request('session/prompt', {
         sessionId: session.acpSessionId,
         prompt: acpPrompt(blocks),
-      }, { signal, timeout: 0, onReply: () => { turn.replied = true }, onSent: onDispatch })
+      }, { signal: turn.controller.signal, timeout: 0, onReply: () => { turn.replied = true }, onSent: onDispatch })
     } catch (error) {
       // Rejected before insertion (invalid input, hook drop) or the wire died.
       // Either way no terminal idle will follow for this prompt.
@@ -936,20 +959,14 @@ export class WorkbuddyHarnessEngine {
     turn.messageId = ack?._meta?.['codebuddy.ai/requestId'] ?? ack?.messageId
     // Now wait for the terminal idle. It arrives through onStateUpdate; the
     // settled promise resolves there. Crashes resolve through the peer close,
-    // which pushes error events into every session.
+    // which pushes an error event into every session; a cancel resolves through
+    // the turn's own terminal idle, never by the caller giving up on it.
     const exited = peer.exitPromise?.then(() => 'exited')
     try {
-      const outcome = await Promise.race([
+      await Promise.race([
         turn.settled.then(() => 'settled'),
         ...(exited !== undefined ? [exited] : []),
-        ...(signal !== undefined ? [new Promise((resolvePromise) => {
-          if (signal.aborted) resolvePromise('aborted')
-          else signal.addEventListener('abort', () => resolvePromise('aborted'), { once: true })
-        })] : []),
       ])
-      if (outcome === 'exited' && !turn.cancelled) {
-        // The peer close already pushed the error event; nothing more to do.
-      }
     } finally {
       signal?.removeEventListener('abort', onAbort)
       if (session.promptTurn === turn) {
@@ -991,6 +1008,11 @@ export class WorkbuddyHarnessEngine {
 
   cancel(session) {
     if (session?.promptTurn !== undefined) session.promptTurn.cancelled = true
+    // An approval still waiting in the queue belongs to the cancelled turn: it
+    // gets an explicit cancel, never a late answer into a turn that is gone.
+    for (const event of session?.drainQueue?.() ?? []) {
+      if (event?.type === 'permission') event.reply?.(null)
+    }
     if (session?.acpSessionId !== undefined && this.peer !== undefined && this.peer.closeError === undefined) {
       this.peer.notify('session/cancel', { sessionId: session.acpSessionId })
     }
@@ -1001,6 +1023,8 @@ export class WorkbuddyHarnessEngine {
       session.dead = true
       this.cancel(session)
       session.push({ type: 'error', error: Object.assign(new Error(`${this.name} session closed`), { code: 'LOCAL_AGENT_EXIT' }) })
+      this.endTurn(session)
+      this.rearmIdleClose()
     }
   }
 
@@ -1009,6 +1033,7 @@ export class WorkbuddyHarnessEngine {
     const session = this.sessions.get(key)
     if (session !== undefined && (expectedSession === undefined || expectedSession === session)) {
       this.sessions.delete(key)
+      this.rearmIdleClose()
     }
   }
 
@@ -1016,9 +1041,11 @@ export class WorkbuddyHarnessEngine {
   async closeSession(session, { forget = false } = {}) {
     if (session === undefined) return true
     session.dead = true
+    this.endTurn(session)
     const peer = this.peer
     if (peer === undefined || peer.closeError !== undefined || session.acpSessionId === undefined) {
       if (forget) this.forget(session.dshSessionId, { expectedSession: session })
+      this.rearmIdleClose()
       return true
     }
     try {
@@ -1028,6 +1055,7 @@ export class WorkbuddyHarnessEngine {
       // durable session and a later resume decides what became of it.
     }
     if (forget) this.forget(session.dshSessionId, { expectedSession: session })
+    this.rearmIdleClose()
     return true
   }
 
@@ -1099,15 +1127,40 @@ export class WorkbuddyHarnessEngine {
     if (this.deps.idleCloseMs === 0) return
     clearTimeout(this.idleTimer)
     this.idleTimer = setTimeout(() => {
-      const busy = [...this.sessions.values()].some(session => !session.dead)
-      if (!busy) void this.close({ forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS }).catch(() => {})
+      this.idleTimer = undefined
+      // A session that outlived the window keeps the child: its end re-arms
+      // this timer, so an idle child never stays behind for want of one.
+      if ([...this.sessions.values()].some(session => !session.dead)) return
+      void this.close({ forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS }).catch(() => {})
     }, this.deps.idleCloseMs ?? IDLE_CLOSE_MS)
     this.idleTimer.unref?.()
   }
 
+  // The last live session ended while the child still runs: the window open()
+  // armed has passed, so a new one starts here.
+  rearmIdleClose() {
+    if (this.child === undefined && this.peer === undefined) return
+    if ([...this.sessions.values()].some(session => !session.dead)) return
+    this.scheduleIdleClose()
+  }
+
+  // Releases whatever a session's turn still waits on: the prompt ACK and the
+  // terminal idle barrier.
+  endTurn(session) {
+    const turn = session?.promptTurn
+    if (turn === undefined) return
+    turn.controller?.abort(new Error(`${this.name} session closed`))
+    turn.settle?.()
+  }
+
+  // Stops the child and its peer. The driver itself stays usable: the adapter
+  // keeps one engine per route and closes it whenever the last live session or
+  // a model probe goes away, so the next open() has to be able to start a
+  // fresh child. A route that is really gone leaves the adapter's engine cache
+  // through closeRoute/dispose, which is where reuse stops.
   async close({ forceKillAfterMs } = {}) {
-    this.retired = true
     clearTimeout(this.idleTimer)
+    this.idleTimer = undefined
     const child = this.child
     const peer = this.peer
     this.child = undefined
@@ -1115,7 +1168,9 @@ export class WorkbuddyHarnessEngine {
     this.starting = undefined
     for (const session of this.sessions.values()) {
       session.dead = true
+      this.endTurn(session)
     }
+    this.sessions.clear()
     if (peer !== undefined) {
       peer.close(Object.assign(new Error(`${this.name} closed`), { code: 'LOCAL_AGENT_EXIT' }))
     }

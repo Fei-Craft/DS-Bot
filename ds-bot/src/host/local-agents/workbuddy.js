@@ -6,11 +6,15 @@
 // the child may run on. Nothing here reads tokens, account files or the
 // desktop's prompt assets; the overlay keeps only product identity fields the
 // schema marks as client-facing.
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { cleanEnv, withLoopbackNoProxy } from './discover.js'
+
+const execFileAsync = promisify(execFile)
 
 export const WORKBUDDY_PACKAGE = '@tencent-ai/agent-harness'
 export const WORKBUDDY_PACKAGE_PIN = '0.2.0-beta.16'
@@ -68,18 +72,20 @@ function hostRuntimeCandidate({ execPath = process.execPath, versions = process.
   }
 }
 
-// Probes one executable's Node version synchronously — bounded so a hung or
-// non-Node binary cannot stall the scan. Electron binaries need their plain
-// Node mode to answer.
-function defaultVersionOf(file) {
+// Probes one executable's Node version without blocking the host's event loop —
+// the scan runs on it, and a hung or GUI binary would otherwise freeze every
+// Bot session for the whole timeout. Electron binaries need their plain Node
+// mode to answer, and the probe environment is the same cleaned one the child
+// gets, so no host secret is handed to an arbitrary executable.
+async function defaultVersionOf(file) {
   try {
-    const out = execFileSync(file, ['--version'], {
+    const { stdout } = await execFileAsync(file, ['--version'], {
       encoding: 'utf8',
       timeout: 10_000,
       windowsHide: true,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      env: { ...cleanEnv(), ELECTRON_RUN_AS_NODE: '1' },
     })
-    return parseNodeVersionLine(out)
+    return parseNodeVersionLine(stdout)
   } catch {
     return undefined
   }
@@ -88,7 +94,7 @@ function defaultVersionOf(file) {
 // Resolve the runtime a WorkBuddy harness child may run on, or the reason none
 // qualifies. `spec.runtime` and DSH_WORKBUDDY_NODE name an executable the user
 // chose; both must still land inside the engines window.
-export function resolveNodeRuntime({
+export async function resolveNodeRuntime({
   override,
   env = process.env,
   probe = () => hostRuntimeCandidate(),
@@ -101,7 +107,7 @@ export function resolveNodeRuntime({
     if (!isAbsolute(configured)) {
       return { error: `WorkBuddy Node runtime must be an absolute path, got ${configured}` }
     }
-    const version = versionOf?.(configured)
+    const version = await versionOf?.(configured)
     if (version === undefined) {
       return { error: `WorkBuddy Node runtime at ${configured} did not report a version` }
     }
@@ -109,10 +115,13 @@ export function resolveNodeRuntime({
     if (out !== undefined) {
       return { error: `WorkBuddy needs Node 22.15–24.x; the configured runtime is v${version.major}.${version.minor}.${version.patch} (${out}). Point DSH_WORKBUDDY_NODE at a Node 22 LTS install.` }
     }
-    const electron = /electron(?:\.exe)?$/i.test(configured)
+    // A packaged Electron binary rarely carries the name `electron`, and a
+    // real node ignores the variable, so the configured runtime always gets it:
+    // without it a renamed Electron app would open a window instead of running
+    // the child host.
     return {
       file: configured,
-      envPrefix: electron ? { ELECTRON_RUN_AS_NODE: '1' } : {},
+      envPrefix: { ELECTRON_RUN_AS_NODE: '1' },
       version,
       source: 'configured',
     }
@@ -286,9 +295,12 @@ export function ensureOverlay(productId, {
     mkdir(targetDir)
     writeFile(path, `${JSON.stringify(overlay, null, 2)}\n`)
     // Stale overlays of the same product only confuse forensics; removing them
-    // is safe because a live child already mapped its own copy into memory.
+    // is safe because a live child already mapped its own copy into memory. The
+    // version follows the product id, so matching it keeps one product's id
+    // from being a prefix of another's (workbuddy-desktop vs workbuddy-desktop-ai).
+    const sameProduct = new RegExp(`^${productId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d`)
     for (const stale of readdirSync(targetDir)) {
-      if (stale.startsWith(`${productId}-`) && stale !== `${productId}-${install.version}-${digest}.overlay.json`) {
+      if (sameProduct.test(stale) && stale !== `${productId}-${install.version}-${digest}.overlay.json`) {
         try { rmSync(join(targetDir, stale), { force: true }) } catch {}
       }
     }
@@ -301,7 +313,7 @@ export function ensureOverlay(productId, {
 // Everything the engine needs to spawn one harness child: runtime, external
 // package, overlay, config dir. Returns { error } describing the first missing
 // piece in user terms — discovery never throws on a missing install.
-export function resolveHarnessSetup(productId, {
+export async function resolveHarnessSetup(productId, {
   env = process.env,
   managedDir,
   configDir,
@@ -313,8 +325,6 @@ export function resolveHarnessSetup(productId, {
   roots,
   exists,
 } = {}) {
-  const runtime = resolveNodeRuntime({ override: runtimeOverride, env, probe, versionOf })
-  if (runtime.error !== undefined) return { error: runtime.error, stage: 'runtime' }
   const install = findHarnessInstall({
     override: packageOverride,
     env,
@@ -330,6 +340,10 @@ export function resolveHarnessSetup(productId, {
   const desktop = findDesktopInstall(WORKBUDDY_PRODUCTS[productId].desktopFolder, { env, roots, exists })
   const overlay = ensureOverlay(productId, { env, managedDir, install: desktop, probeOnly, exists })
   if (overlay.error !== undefined) return { error: overlay.error, stage: 'overlay' }
+  // The runtime probe spawns a process, so it runs only once the package and
+  // the overlay resolve: a route nobody configured never pays for it.
+  const runtime = await resolveNodeRuntime({ override: runtimeOverride, env, probe, versionOf })
+  if (runtime.error !== undefined) return { error: runtime.error, stage: 'runtime' }
   // A probe answers servability without a live profile: the config dir is
   // only required when a child is actually launched.
   if (!probeOnly && (configDir === undefined || !isAbsolute(configDir))) return { error: 'no absolute isolated config dir configured', stage: 'config' }
@@ -346,8 +360,8 @@ export function resolveHarnessSetup(productId, {
 // checks, without writing the managed overlay or any directory. Returns the
 // harness package version for display, or undefined when the route is not
 // servable here.
-export function probeHarnessRoute(productId, { env = process.env, managedDir, versionOf, probe, roots, exists } = {}) {
-  const setup = resolveHarnessSetup(productId, { env, managedDir, versionOf, probe, probeOnly: true, roots, exists })
+export async function probeHarnessRoute(productId, { env = process.env, managedDir, versionOf, probe, roots, exists } = {}) {
+  const setup = await resolveHarnessSetup(productId, { env, managedDir, versionOf, probe, probeOnly: true, roots, exists })
   if (setup.error !== undefined) return undefined
   return {
     version: setup.install.version ?? 'unknown',
@@ -372,7 +386,7 @@ const CHILD_DROP_EXACT = new Set([
   'AGENT_HARNESS_PATH_PREFIX', 'ELECTRON_RUN_AS_NODE',
 ])
 
-export function workbuddyChildEnv(baseEnv, { configDir, tempDir, runtimeEnv = {} }) {
+export function workbuddyChildEnv(baseEnv, { configDir, tempDir, runtimeEnv = {}, hostVersion } = {}) {
   const env = {}
   for (const [key, value] of Object.entries(baseEnv ?? {})) {
     const upper = key.toUpperCase()
@@ -392,5 +406,15 @@ export function workbuddyChildEnv(baseEnv, { configDir, tempDir, runtimeEnv = {}
   // lives inside its own profile.
   env.TEMP = tempDir ?? join(configDir ?? tmpdir(), 'tmp')
   env.TMP = env.TEMP
-  return env
+  // macOS and Linux read TMPDIR first; without it the harness's own mkdtemp
+  // falls back to the system temp dir instead of the isolated profile.
+  env.TMPDIR = env.TEMP
+  // A host behind HTTP(S)_PROXY routes even 127.0.0.1 through the proxy unless
+  // loopback is excluded, which would make the dsbot MCP server unreachable
+  // from the child and its stdio bridge (#3347).
+  const scoped = withLoopbackNoProxy(env)
+  // cleanEnv() drops every DSH_ variable, so the version the child reports as
+  // its host has to be handed over explicitly.
+  if (typeof hostVersion === 'string' && hostVersion !== '') scoped.DSH_VERSION = hostVersion
+  return scoped
 }
