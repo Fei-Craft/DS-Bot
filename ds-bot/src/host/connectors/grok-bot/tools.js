@@ -131,6 +131,7 @@ export function createGrokBotTools({
   targetsOf,
   callbackConfigOf,
   readTargetSecret,
+  readCallbackSecret,
   resolveTarget,
   resolvedCallbackEndpoints,
   reconcileCallbackServer,
@@ -162,10 +163,11 @@ export function createGrokBotTools({
     return { agentId, bot }
   }
 
-  function formatStatus(rec) {
+  function formatStatus(rec, opts) {
     return formatStatusEntry(rec, {
       secrets: getKnownSecrets?.() ?? [],
       hostRedact: host.secrets?.redact,
+      ...opts,
     })
   }
 
@@ -196,7 +198,7 @@ export function createGrokBotTools({
       if (!isEnabled() || host.offFor('grok-bot').includes(record.botId)) {
         return 'Grok Bot is turned off for you. Callback content was not returned.'
       }
-      return formatStatus(record)
+      return formatStatus(record, { syncHandover: record.deliveryState === 'sync_pending' || record.deliveryState === 'sync' })
     }
     beginSyncCaller?.(record.id)
     try {
@@ -212,7 +214,7 @@ export function createGrokBotTools({
         if (!isEnabled() || host.offFor('grok-bot').includes(record.botId)) {
           return 'Grok Bot is turned off for you. Callback content was not returned.'
         }
-        return formatStatus(outcome.record)
+        return formatStatus(outcome.record, { syncHandover: outcome.record.deliveryState === 'sync_pending' || outcome.record.deliveryState === 'sync' })
       }
       if (outcome.aborted) {
         return `Stopped waiting for Grok Bot "${record.targetName}" (request_id: ${record.id}). The request is still ${record.status} and any later callback will be delivered asynchronously.`
@@ -418,6 +420,10 @@ export function createGrokBotTools({
           const now = Date.now()
           const replyToken = canCallback ? generateReplyToken() : ''
           const replyTokenExpiresAt = canCallback ? now + REPLY_TOKEN_TTL_MS : undefined
+          const hasCbSecret = typeof readCallbackSecret?.() === 'string' && readCallbackSecret().trim() !== ''
+          const callbackAuthMode = canCallback
+            ? (cb.requireSignature ? 'hmac' : (hasCbSecret ? 'hmac-or-token' : 'reply-token'))
+            : undefined
           const { callbackUrl } = resolvedCallbackEndpoints(requestId)
           const groupOwner = rt.groupOwners?.get?.(agentId)
           const roomId = typeof groupOwner === 'string' ? groupOwner : groupOwner?.roomId
@@ -438,6 +444,7 @@ export function createGrokBotTools({
             messagePreview: message.slice(0, 140),
             status: 'pending',
             expectsCallback: canCallback,
+            ...(callbackAuthMode ? { callbackAuthMode } : {}),
             dispatchPhase: 'queued',
             createdAt: now,
             updatedAt: now,
@@ -665,7 +672,7 @@ export function createGrokBotTools({
                 if (!isEnabled() || host.offFor('grok-bot').includes(bot.id)) {
                   return { settled: true, text: 'Grok Bot is turned off for you. Callback content was not returned.' }
                 }
-                return { settled: true, text: formatStatus(record) }
+                return { settled: true, text: formatStatus(record, { syncHandover: true }) }
               }
               if (dispatchState === 'not_dispatched' || dispatchState === 'canceled_before_dispatch') {
                 // Request never left the host (DNS/SSRF failure, pre-send abort, or
@@ -765,7 +772,7 @@ export function createGrokBotTools({
             if (!isEnabled() || host.offFor('grok-bot').includes(bot.id)) {
               return 'Grok Bot is turned off for you. Callback content was not returned.'
             }
-            return formatStatus(outcome.record)
+            return formatStatus(outcome.record, { syncHandover: outcome.record.deliveryState === 'sync_pending' || outcome.record.deliveryState === 'sync' })
           }
           if (outcome.aborted) {
             return `Stopped waiting for Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). The request is still ${record.status} and any later callback will be delivered asynchronously.`

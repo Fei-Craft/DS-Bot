@@ -24,8 +24,22 @@ export function isActiveStatus(status) {
   return status === 'pending' || status === 'unknown'
 }
 
-function isQuotaTrackedRecord(rec) {
-  return isActiveStatus(rec?.status) && rec?.expectsCallback !== false
+function isQuotaTrackedRecord(rec, { now = Date.now(), hasCallbackSecret = false } = {}) {
+  if (!isActiveStatus(rec?.status) || rec?.expectsCallback === false) return false
+  if (rec.callbackAuthMode === 'reply-token') {
+    return Boolean(rec.replyTokenHash)
+      && (typeof rec.replyTokenExpiresAt !== 'number' || now <= rec.replyTokenExpiresAt)
+  }
+  if (rec.callbackAuthMode === 'hmac') {
+    return hasCallbackSecret
+  }
+  if (hasCallbackSecret) return true
+  if (rec.replyTokenHash && (typeof rec.replyTokenExpiresAt !== 'number' || now <= rec.replyTokenExpiresAt)) {
+    return true
+  }
+  // Requests whose reply token expired with no HMAC secret can no longer authenticate
+  // a callback, so release their callback-waiting quota while retaining 24h idempotency history.
+  return rec.replyTokenExpired !== true
 }
 
 // Separate callback-waiting quota from history pruning:
@@ -59,6 +73,7 @@ export function createRequestStore({
   getLifecycleEpoch,
   isHostWritable,
   getKnownSecrets,
+  hasCallbackSecret,
   onReload,
 }) {
   const requests = new Map()
@@ -129,6 +144,7 @@ export function createRequestStore({
       ) {
         delete record.replyTokenHash
         delete record.replyTokenExpiresAt
+        record.replyTokenExpired = true
       }
       if (isActiveStatus(record.status) && now - record.createdAt > PENDING_TTL_MS) {
         record.status = 'timed_out'
@@ -152,9 +168,11 @@ export function createRequestStore({
   }
 
   function activeRequestCount() {
+    const now = Date.now()
+    const hasSecret = typeof hasCallbackSecret === 'function' ? hasCallbackSecret() === true : false
     let count = 0
     for (const rec of requests.values()) {
-      if (isQuotaTrackedRecord(rec)) count += 1
+      if (isQuotaTrackedRecord(rec, { now, hasCallbackSecret: hasSecret })) count += 1
     }
     return count
   }
@@ -200,9 +218,12 @@ export function createRequestStore({
           // before the previous process exited; drop them on load so safe idempotent
           // retries can dispatch cleanly instead of being suppressed.
           if (item.dispatchPhase === 'queued' && status === 'pending') continue
+          const tokenExpired = isActiveStatus(status)
+            && (item.replyTokenExpired === true
+              || (typeof item.replyTokenExpiresAt === 'number' && Date.now() > item.replyTokenExpiresAt))
           const keepToken = isActiveStatus(status)
             && typeof item.replyTokenHash === 'string'
-            && (typeof item.replyTokenExpiresAt !== 'number' || Date.now() <= item.replyTokenExpiresAt)
+            && !tokenExpired
           nextRequests.set(item.id, {
             id: item.id,
             targetId: String(item.targetId ?? ''),
@@ -217,6 +238,8 @@ export function createRequestStore({
             ...(isActiveStatus(status) && typeof item.dispatchPhase === 'string' && item.dispatchPhase !== '' ? { dispatchPhase: item.dispatchPhase } : {}),
             ...(typeof item.syncToolCallId === 'string' && item.syncToolCallId !== '' ? { syncToolCallId: item.syncToolCallId } : {}),
             ...(typeof item.expectsCallback === 'boolean' ? { expectsCallback: item.expectsCallback } : {}),
+            ...(typeof item.callbackAuthMode === 'string' && item.callbackAuthMode !== '' ? { callbackAuthMode: item.callbackAuthMode } : {}),
+            ...(tokenExpired ? { replyTokenExpired: true } : {}),
             messagePreview: String(item.messagePreview ?? ''),
             status,
             createdAt: Number(item.createdAt) || Date.now(),
@@ -287,6 +310,8 @@ export function createRequestStore({
       ...(isActiveStatus(rec.status) && rec.dispatchPhase ? { dispatchPhase: rec.dispatchPhase } : {}),
       ...(rec.syncToolCallId ? { syncToolCallId: rec.syncToolCallId } : {}),
       ...(typeof rec.expectsCallback === 'boolean' ? { expectsCallback: rec.expectsCallback } : {}),
+      ...(rec.callbackAuthMode ? { callbackAuthMode: rec.callbackAuthMode } : {}),
+      ...(rec.replyTokenExpired === true ? { replyTokenExpired: true } : {}),
       messagePreview: redact(rec.messagePreview),
       status: rec.status,
       createdAt: rec.createdAt,

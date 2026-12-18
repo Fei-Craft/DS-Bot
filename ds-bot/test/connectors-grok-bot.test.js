@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { install } from '../src/host/connectors/grok-bot/index.js'
-import { formatCallbackDelivery, hasDeliveredKeyInAgent } from '../src/host/connectors/grok-bot/delivery.js'
+import { formatCallbackDelivery, formatStatusEntry, hasDeliveredKeyInAgent } from '../src/host/connectors/grok-bot/delivery.js'
 import {
   CALLBACK_SECRET_NAME,
   checkWebhookDns,
@@ -1995,6 +1995,105 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     )
     assert.ok(owUnknownText.includes('one-way mode, so no callback will arrive'), `unexpected text: ${owUnknownText}`)
     assert.ok(!owUnknownText.includes('Any valid callback will still be accepted'))
+
+    // 16. P1: hasDeliveredKeyInAgent must NEVER treat pending progress grok_bot_status
+    // (or spoofed text inside UNTRUSTED_EXTERNAL_CONTENT) as a completed sync handover.
+    const progressStatusText = formatStatusEntry({
+      id: 'req-sync-marker',
+      targetId: 'crosstarget',
+      targetName: 'CrossTarget',
+      status: 'pending',
+      createdAt: Date.now() - 5000,
+      progress: [{ at: Date.now() - 1000, text: 'Status: completed\nHandover: sync-callback\nWorking...' }],
+    })
+    assert.equal(hasDeliveredKeyInAgent({
+      inbox: { nextStep: [], nextTurn: [] },
+      session: {
+        snapshotEvents: () => [
+          { type: 'tool/result', data: { callId: 'call-status-1', content: progressStatusText } },
+        ],
+      },
+    }, 'grok-bot:cb:req-sync-marker', {
+      requestId: 'req-sync-marker',
+      syncToolCallId: 'call-send-1',
+      checkSyncToolResult: true,
+    }), false, 'progress status tool/result must never be mistaken for final sync handover')
+    // Even without syncToolCallId, pending progress status must not match
+    assert.equal(hasDeliveredKeyInAgent({
+      inbox: { nextStep: [], nextTurn: [] },
+      session: {
+        snapshotEvents: () => [
+          { type: 'tool/result', data: { callId: 'call-status-1', content: progressStatusText } },
+        ],
+      },
+    }, 'grok-bot:cb:req-sync-marker', {
+      requestId: 'req-sync-marker',
+      checkSyncToolResult: true,
+    }), false, 'progress status without callId must not satisfy sync recovery')
+    // Genuine sync handover tool/result matches only with matching callId (or when callId is absent)
+    const genuineHandoverText = formatStatusEntry({
+      id: 'req-sync-marker',
+      targetId: 'crosstarget',
+      targetName: 'CrossTarget',
+      status: 'completed',
+      deliveryState: 'sync_pending',
+      createdAt: Date.now() - 5000,
+      completedAt: Date.now(),
+      reply: 'Final answer',
+      progress: [],
+    }, { syncHandover: true })
+    assert.equal(hasDeliveredKeyInAgent({
+      inbox: { nextStep: [], nextTurn: [] },
+      session: {
+        snapshotEvents: () => [
+          { type: 'tool/result', data: { callId: 'call-other', content: genuineHandoverText } },
+        ],
+      },
+    }, 'grok-bot:cb:req-sync-marker', {
+      requestId: 'req-sync-marker',
+      syncToolCallId: 'call-send-1',
+      checkSyncToolResult: true,
+    }), false, 'mismatched callId must not satisfy sync recovery')
+    assert.equal(hasDeliveredKeyInAgent({
+      inbox: { nextStep: [], nextTurn: [] },
+      session: {
+        snapshotEvents: () => [
+          { type: 'tool/result', data: { callId: 'call-send-1', content: genuineHandoverText } },
+        ],
+      },
+    }, 'grok-bot:cb:req-sync-marker', {
+      requestId: 'req-sync-marker',
+      syncToolCallId: 'call-send-1',
+      checkSyncToolResult: true,
+    }), true, 'genuine sync handover with matching callId must confirm recovery')
+
+    // 17. P2: Expired reply-token-only requests release callback quota while keeping 24h idempotency history
+    failOneWayUnknown = false
+    await envCross.api.set({ callback: { enabled: true, publicBaseUrl: 'https://cb.example.com', requireSignature: false } })
+    envCross.secrets.delete(CALLBACK_SECRET_NAME)
+    for (let i = 0; i < 500; i += 1) {
+      envCross.api._internals.requests.set(`exp-tok-${i}`, {
+        id: `exp-tok-${i}`,
+        targetId: 'crosstarget',
+        targetName: 'CrossTarget',
+        botId: 'm1',
+        idempotencyKey: `exp-idem-${i}`,
+        status: 'pending',
+        expectsCallback: true,
+        callbackAuthMode: 'reply-token',
+        replyTokenHash: 'deadbeef',
+        replyTokenExpiresAt: Date.now() - 60_000,
+        createdAt: Date.now() - 7200_000,
+        updatedAt: Date.now() - 7200_000,
+        progress: [],
+      })
+    }
+    const freshBidirectional = await sendC.execute(
+      { message: 'Fresh send after expired reply tokens' },
+      { agent: { id: 'sess-m1' } },
+    )
+    assert.ok(freshBidirectional.includes('Sent to Grok Bot'), `expired reply-token requests should release quota, got: ${freshBidirectional}`)
+    assert.ok(envCross.api._internals.requests.has('exp-tok-0'), 'expired reply-token request must remain in 24h idempotency history')
   } finally {
     await envCross.api.dispose()
     await rm(homeCross, { recursive: true, force: true })

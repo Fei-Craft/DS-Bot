@@ -233,6 +233,10 @@ export function install(rt, host) {
     getLifecycleEpoch: () => lifecycleEpoch,
     isHostWritable,
     getKnownSecrets,
+    hasCallbackSecret: () => {
+      const s = readCallbackSecret()
+      return typeof s === 'string' && s.trim() !== ''
+    },
     onReload: () => delivery?.clearAllTimers?.(),
   })
 
@@ -690,6 +694,7 @@ export function install(rt, host) {
     targetsOf,
     callbackConfigOf,
     readTargetSecret,
+    readCallbackSecret,
     resolveTarget,
     resolvedCallbackEndpoints,
     reconcileCallbackServer,

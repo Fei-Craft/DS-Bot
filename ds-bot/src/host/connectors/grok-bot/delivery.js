@@ -47,9 +47,11 @@ export function formatCallbackDelivery(record, { secrets = [], hostRedact } = {}
   return [header, wrapUntrustedBlock(record, redact(rawBody), MAX_REPLY_BYTES)].join('\n')
 }
 
+export const SYNC_CALLBACK_DELIVERY_MARKER = 'Handover: sync-callback'
+
 // Every remote-supplied field (progress, error, reply) is wrapped inside the
 // untrusted external content boundary so no callback text ever sits outside it.
-export function formatStatusEntry(record, { secrets = [], hostRedact } = {}) {
+export function formatStatusEntry(record, { secrets = [], hostRedact, syncHandover = false } = {}) {
   const redact = (text) => redactSensitiveText(text, { secrets, hostRedact })
   const safeRunUuid = sanitizeRunUuid(record.runUuid, { redact })
   const lines = [
@@ -61,6 +63,9 @@ export function formatStatusEntry(record, { secrets = [], hostRedact } = {}) {
   if (safeRunUuid) lines.push(`Run UUID: ${safeRunUuid}`)
   if (record.completedAt) lines.push(`Completed: ${formatIso(record.completedAt)}`)
   if (record.deliveryState) lines.push(`Delivery: ${record.deliveryState}`)
+  if (syncHandover && (record.status === 'completed' || record.status === 'failed')) {
+    lines.push(SYNC_CALLBACK_DELIVERY_MARKER)
+  }
 
   const externalSections = []
   if (record.progress?.length > 0) {
@@ -113,18 +118,19 @@ export function hasDeliveredKeyInAgent(agent, deliveryKey, { requestId = '', syn
       }
       claimed.clear()
     } else if (checkSyncToolResult && ev?.type === 'tool/result' && !ev.data?.error) {
-      if (
-        syncToolCallId !== ''
-        && (ev.data?.message?.source?.callId === syncToolCallId || ev.data?.callId === syncToolCallId)
-      ) {
-        return true
-      }
-      if (requestId !== '') {
-        const text = extractToolResultText(ev.data?.message?.content ?? ev.data?.content)
-        if (
-          text.includes(`Request: ${requestId}`)
-          && (text.includes('Status: completed') || text.includes('Status: failed') || text.includes(`request_id="${requestId}"`))
-        ) {
+      const evCallId = ev.data?.message?.source?.callId ?? ev.data?.callId ?? ''
+      const text = extractToolResultText(ev.data?.message?.content ?? ev.data?.content)
+      // Inspect ONLY the trusted header lines strictly before any external content
+      // boundary so neither untrusted callback text nor `grok_bot_status` progress
+      // snapshots can ever be mistaken for a completed synchronous callback handover.
+      const trustedPrefix = text.split('<<<UNTRUSTED_EXTERNAL_CONTENT')[0]
+      const headerLines = new Set(trustedPrefix.split(/\r?\n/).map(line => line.trim()))
+      const hasTerminalSyncMarker = requestId !== ''
+        && headerLines.has(`Request: ${requestId}`)
+        && (headerLines.has('Status: completed') || headerLines.has('Status: failed'))
+        && headerLines.has(SYNC_CALLBACK_DELIVERY_MARKER)
+      if (hasTerminalSyncMarker) {
+        if (syncToolCallId === '' || evCallId === '' || evCallId === syncToolCallId) {
           return true
         }
       }
