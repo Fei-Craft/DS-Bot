@@ -3,7 +3,7 @@
 // lists the saved keys and who may use them. Values only ever travel from these
 // inputs to the host; nothing here reads one back.
 import { createElement as h, useEffect, useId, useRef, useState } from 'react'
-import { CheckIcon, LockIcon, PlusIcon, TrashIcon, WarnIcon } from './icons.js'
+import { CheckIcon, LockIcon, PlusIcon, RefreshIcon, TrashIcon, WarnIcon } from './icons.js'
 import { BotAvatar, BotMark } from './mark.js'
 import { contentText, currentPart } from './text.js'
 import { dateLocale, t } from './i18n.js'
@@ -34,7 +34,7 @@ const BUILTIN_PROVIDERS = [{
   label: '1Password',
   referencePrefix: 'op://',
   referenceHint: 'op://vault/item/field',
-  configFields: [{ key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com', hint: 'Optional 1Password account identifier.' }],
+  configFields: [{ key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com' }],
   supportsUnlock: false,
   supportsLock: false,
   supportsStatus: false,
@@ -601,87 +601,107 @@ function providerOptionLabel(option) {
   return typeof option === 'string' ? option : String(option?.label ?? option?.value ?? '')
 }
 
-function ProviderConfigFields({ provider, actions, run, readOnly = false }) {
-  const fields = Array.isArray(provider.configFields) ? provider.configFields : []
-  const saved = provider.config ?? {}
-  const initial = () => {
-    const draft = {}
-    for (const field of fields) {
-      const value = saved[field.key]
-      draft[field.key] = value !== undefined ? value
-        : field.default !== undefined ? field.default
-          : field.type === 'enum' ? providerOptionValue(field.options?.[0]) : ''
-    }
-    return draft
+function providerBaseline(fields, saved) {
+  const out = {}
+  for (const field of fields) {
+    const value = saved[field.key]
+    out[field.key] = value !== undefined ? value
+      : field.default !== undefined ? field.default
+        : field.type === 'enum' ? providerOptionValue(field.options?.[0]) : ''
   }
-  const [draft, setDraft] = useState(initial)
-  const [savedNotice, setSavedNotice] = useState(false)
-  if (fields.length === 0) return null
-  const labelOf = value => (provider.builtin === true ? t(value) : value)
-  const change = (key, value) => { setDraft(prev => ({ ...prev, [key]: value })); setSavedNotice(false) }
-  const ready = !readOnly && typeof actions.setPrefs === 'function'
-    && fields.every(field => field.required !== true || String(draft[field.key] ?? '').trim() !== '')
-  const save = () => {
-    if (!ready) return
-    const config = {}
-    for (const field of fields) config[field.key] = draft[field.key] ?? ''
-    void run(actions.setPrefs({ secretProviders: { [provider.kind]: config } })).then(ok => { if (ok) setSavedNotice(true) })
-  }
-  return h('div', { className: 'bt-secret-provider-config' },
-    fields.map(field => field.type === 'enum'
-      ? h('div', { key: field.key, className: 'bt-secret-provider-field' },
-          h('span', { className: 'bt-secret-edit-label' }, labelOf(field.label)),
-          h(Segmented, { label: labelOf(field.label), value: String(draft[field.key] ?? ''), className: 'bt-secret-seg-compact' },
-            (field.options ?? []).map(option => {
-              const value = providerOptionValue(option)
-              return h('button', {
-                key: value, type: 'button', 'aria-pressed': String(draft[field.key] ?? '') === value,
-                onClick: () => { if (!readOnly) change(field.key, value) },
-              }, labelOf(providerOptionLabel(option)))
-            })),
-          field.hint ? h('span', { className: 'bt-set-hint' }, labelOf(field.hint)) : null)
-      : h('label', { key: field.key, className: 'bt-secret-provider-field' },
-          h('span', { className: 'bt-secret-edit-label' }, labelOf(field.label)),
-          h('input', {
-            className: 'bt-input bt-secret-account-input',
-            type: field.type === 'https-url' ? 'url' : 'text',
-            disabled: readOnly,
-            'aria-label': labelOf(field.label),
-            placeholder: field.placeholder ? labelOf(field.placeholder) : '',
-            value: String(draft[field.key] ?? ''),
-            spellCheck: false,
-            autoComplete: 'off',
-            onChange: event => { if (!readOnly) change(field.key, event.target.value) },
-          }),
-          field.hint ? h('span', { className: 'bt-set-hint' }, labelOf(field.hint)) : null)),
-    h('div', { className: 'bt-secret-row-actions' },
-      savedNotice ? h('span', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Saved.')) : null,
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t('Save'))))
+  return out
 }
 
-function ProviderSession({ provider, actions, readOnly = false }) {
+function providerStateMeta(state) {
+  if (state === 'ready') return { tone: 'ready', text: t('Ready') }
+  if (state === 'unlocked') return { tone: 'ready', text: t('Unlocked') }
+  if (state === 'locked') return { tone: 'warn', text: t('Locked') }
+  if (state === 'unavailable') return { tone: 'error', text: t('Unavailable') }
+  if (state === 'error') return { tone: 'error', text: t('Error') }
+  return { tone: 'neutral', text: state }
+}
+
+function ProviderFieldControl({ field, value, labelOf, readOnly, onChange, onEnter }) {
+  if (field.type === 'enum') {
+    return h(Segmented, { label: labelOf(field.label), value: String(value ?? ''), className: 'bt-secret-seg-compact' },
+      (field.options ?? []).map(option => {
+        const optionVal = providerOptionValue(option)
+        return h('button', {
+          key: optionVal,
+          type: 'button',
+          'aria-pressed': String(value ?? '') === optionVal,
+          disabled: readOnly,
+          onClick: () => { if (!readOnly) onChange(optionVal) },
+        }, labelOf(providerOptionLabel(option)))
+      }))
+  }
+  return h('input', {
+    className: 'bt-input bt-secret-provider-input',
+    type: field.type === 'https-url' ? 'url' : 'text',
+    disabled: readOnly,
+    'aria-label': labelOf(field.label),
+    placeholder: field.placeholder ? labelOf(field.placeholder) : '',
+    value: String(value ?? ''),
+    spellCheck: false,
+    autoComplete: 'off',
+    onChange: event => { if (!readOnly) onChange(event.target.value) },
+    onKeyDown: (event) => {
+      if (event.key !== 'Enter' || event.nativeEvent?.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      onEnter()
+    },
+  })
+}
+
+function ProviderItem({ provider, actions, run, readOnly = false }) {
+  const fields = Array.isArray(provider.configFields) ? provider.configFields : []
+  const saved = provider.config ?? {}
+  const savedKey = JSON.stringify(saved)
+  const baseline = providerBaseline(fields, saved)
+  const [draft, setDraft] = useState(() => baseline)
+  const [savedNotice, setSavedNotice] = useState(false)
   const [status, setStatus] = useState(null)
   const [secret, setSecret] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [failure, setFailure] = useState('')
-  const configKey = JSON.stringify(provider.config ?? {})
+  const checkStable = useStableBusyWidth(busy)
+
   useEffect(() => {
+    setDraft(providerBaseline(fields, provider.config ?? {}))
     setStatus(null)
     setSecret('')
     setMessage('')
     setFailure('')
-  }, [configKey])
+  }, [savedKey])
+
   const local = inLocalWindow()
   const canCheck = local && provider.supportsStatus === true && typeof actions.secretProviderStatus === 'function'
   const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === 'function'
   const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === 'function'
-  if (!local || (!canCheck && !canUnlock && !canLock)) return null
+  const hasSession = local && (canCheck || canUnlock || canLock)
   const showUnlock = canUnlock && (provider.supportsStatus !== true || status?.canUnlock === true)
   const stateName = status && typeof status.state === 'string' ? status.state : ''
+  const stateMeta = stateName ? providerStateMeta(stateName) : null
+  const labelOf = value => (provider.builtin === true ? t(value) : value)
+  const prefix = typeof provider.referencePrefix === 'string' && provider.referencePrefix !== '' ? provider.referencePrefix : ''
+  const name = providerNameOf(provider)
+
+  const change = (key, value) => { setDraft(prev => ({ ...prev, [key]: value })); setSavedNotice(false) }
+  const dirty = fields.some(field => String(draft[field.key] ?? '') !== String(baseline[field.key] ?? ''))
+  const valid = fields.every(field => field.required !== true || String(draft[field.key] ?? '').trim() !== '')
+  const canSave = !readOnly && typeof actions.setPrefs === 'function' && valid && dirty
+  const save = () => {
+    if (!canSave) return
+    const config = {}
+    for (const field of fields) config[field.key] = draft[field.key] ?? ''
+    void run(actions.setPrefs({ secretProviders: { [provider.kind]: config } })).then(ok => { if (ok) setSavedNotice(true) })
+  }
+
   const fail = error => setFailure(String(error?.message ?? error))
   const check = () => {
     if (busy || !canCheck) return
+    checkStable.capture()
     setBusy(true); setMessage(''); setFailure('')
     void Promise.resolve().then(() => actions.secretProviderStatus(provider.kind)).then(value => setStatus(value ?? null), fail).then(() => setBusy(false))
   }
@@ -696,21 +716,70 @@ function ProviderSession({ provider, actions, readOnly = false }) {
     setBusy(true); setMessage(''); setFailure('')
     void Promise.resolve().then(() => actions.secretProviderLock(provider.kind)).then(view => { setStatus(view ?? null); setMessage(t('Locked.')) }, fail).then(() => setBusy(false))
   }
-  return h('div', { className: 'bt-secret-provider-session' },
-    h('div', { className: 'bt-secret-provider-row' },
-      h('span', { className: 'bt-set-hint' }, t('Provider status')),
-      canCheck ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: check }, busy ? t('Checking…') : t('Check status')) : null),
-    status ? h('span', { className: 'bt-set-hint', role: 'status', 'data-state': stateName }, t('Status: {state}', { state: stateName })) : null,
-    message ? h('span', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, message) : null,
-    failure ? h('span', { className: 'bt-secret-error', role: 'alert' }, failure) : null,
-    showUnlock
-      ? h('div', { className: 'bt-secret-provider-row' },
-          h('label', { className: 'bt-q-field bt-secret-field' }, h(MaskedInput, { value: secret, onChange: setSecret, label: t('Unlock key'), disabled: busy || readOnly })),
-          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || secret === '', onClick: unlock }, t('Unlock')))
-      : null,
-    canLock
-      ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: lock }, t('Lock'))
-      : null)
+
+  const titleNode = h('span', { className: 'bt-secret-provider-title' },
+    h('span', { className: 'bt-bs-label' }, name),
+    prefix ? h('code', { className: 'bt-secret-prefix' }, prefix) : null)
+
+  // Compact single-row layout for single-field providers without session controls (e.g. built-in 1Password).
+  if (!hasSession && fields.length === 1) {
+    const field = fields[0]
+    return h('div', { className: 'bt-set-row bt-secret-provider-inline', 'data-provider': provider.kind },
+      h('span', { className: 'bt-set-copy' },
+        titleNode,
+        field.hint ? h('span', { className: 'bt-set-hint' }, labelOf(field.hint)) : null),
+      h('span', { className: 'bt-set-control bt-secret-provider-inline-ctrl' },
+        h(ProviderFieldControl, { field, value: draft[field.key], labelOf, readOnly, onChange: val => change(field.key, val), onEnter: save }),
+        savedNotice ? h('span', { className: 'bt-secret-inline-ok', role: 'status' }, h(CheckIcon), t('Saved.')) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canSave, onClick: save }, t('Save'))))
+  }
+
+  // Zero-config, zero-session provider: one quiet native row.
+  if (!hasSession && fields.length === 0) {
+    return h('div', { className: 'bt-set-row bt-secret-provider-inline', 'data-provider': provider.kind },
+      h('span', { className: 'bt-set-copy' }, titleNode),
+      h('span', { className: 'bt-set-control' },
+        h('span', { className: 'bt-secret-state', 'data-tone': 'ready' },
+          h('span', { className: 'bt-secret-state-dot', 'aria-hidden': true }),
+          h('span', null, t('Ready')))))
+  }
+
+  const hasBody = showUnlock || message !== '' || failure !== '' || fields.length > 0
+  return h('div', { className: 'bt-secret-provider', 'data-provider': provider.kind },
+    h('div', { className: 'bt-set-row bt-secret-provider-head' },
+      h('span', { className: 'bt-set-copy' }, titleNode),
+      hasSession ? h('span', { className: 'bt-set-control bt-secret-provider-actions' },
+        stateMeta ? h('span', { className: 'bt-secret-state', role: 'status', 'data-state': stateName, 'data-tone': stateMeta.tone },
+          h('span', { className: 'bt-secret-state-dot', 'aria-hidden': true }),
+          h('span', null, stateMeta.text)) : null,
+        canCheck ? h('button', {
+          type: 'button',
+          ref: checkStable.ref,
+          style: checkStable.style,
+          className: 'bt-soft bt-soft-sm',
+          disabled: busy,
+          onClick: check,
+        }, busy ? t('Checking…') : t('Check status')) : null,
+        canLock ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: lock }, t('Lock')) : null) : null),
+    hasBody ? h('div', { className: 'bt-secret-provider-body' },
+      message ? h('div', { className: 'bt-secret-provider-feedback bt-secret-ok', role: 'status' }, h(CheckIcon), h('span', null, message)) : null,
+      failure ? h('div', { className: 'bt-secret-provider-feedback bt-secret-error', role: 'alert' }, failure) : null,
+      showUnlock ? h('div', { className: 'bt-set-row bt-secret-provider-subrow' },
+        h('span', { className: 'bt-set-copy' },
+          h('span', { className: 'bt-secret-field-name' }, t('Unlock key'))),
+        h('span', { className: 'bt-set-control bt-secret-provider-unlock-ctrl' },
+          h('label', { className: 'bt-q-field bt-secret-field bt-secret-unlock-field' },
+            h(MaskedInput, { value: secret, onChange: setSecret, onEnter: unlock, label: t('Unlock key'), disabled: busy || readOnly })),
+          h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly || secret === '', onClick: unlock }, t('Unlock')))) : null,
+      fields.map(field => h('div', { key: field.key, className: 'bt-set-row bt-secret-provider-subrow' },
+        h('span', { className: 'bt-set-copy' },
+          h('span', { className: 'bt-secret-field-name' }, labelOf(field.label)),
+          field.hint ? h('span', { className: 'bt-set-hint' }, labelOf(field.hint)) : null),
+        h('span', { className: 'bt-set-control bt-secret-provider-field-ctrl' },
+          h(ProviderFieldControl, { field, value: draft[field.key], labelOf, readOnly, onChange: val => change(field.key, val), onEnter: save })))),
+      fields.length > 0 ? h('div', { className: 'bt-secret-provider-foot' },
+        savedNotice ? h('span', { className: 'bt-set-hint bt-secret-ok bt-secret-foot-ok', role: 'status' }, h(CheckIcon), t('Saved.')) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canSave, onClick: save }, t('Save'))) : null) : null)
 }
 
 function SecretOptionsCard({ prefs, hasExternal, providers = [], actions, run, Section, readOnly = false }) {
@@ -725,25 +794,25 @@ function SecretOptionsCard({ prefs, hasExternal, providers = [], actions, run, S
     setRefreshed(false)
     void run(actions.secretRefreshExternal()).then(ok => { if (ok) setRefreshed(true) })
   }
-  return h(Section, { title: t('Shell & external providers'), tour: 'secret-providers', settingId: 'secret-providers' },
-    h('div', { className: 'bt-set-row' },
-      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Shell exposure'))),
-      h('span', { className: 'bt-set-control' },
-        h('div', { className: 'bt-secret-scope', role: 'radiogroup', 'aria-label': t('Shell exposure') },
-          h('span', { className: 'bt-secret-glide', 'data-at': shellMode === 'env' ? 0 : 1, 'aria-hidden': true }),
-          [['env', t('Environment')], ['file', t('Temp file')]].map(([id, text]) => h('button', {
-            key: id, type: 'button', role: 'radio', 'aria-checked': shellMode === id, disabled: readOnly, className: 'bt-secret-seg', onClick: () => setMode(id),
-          }, text))))),
-    providers.map(provider => h('div', { key: `provider-${provider.kind}`, className: 'bt-secret-provider', 'data-provider': provider.kind },
-      h('div', { className: 'bt-secret-provider-head' }, h('span', { className: 'bt-bs-label' }, providerNameOf(provider))),
-      h(ProviderConfigFields, { provider, actions, run, readOnly }),
-      h(ProviderSession, { provider, actions, readOnly }))),
-    hasExternal || refreshed ? h('div', { className: 'bt-set-row' },
-      h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-bs-label' }, t('External secrets')),
-        refreshed ? h('span', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('External cache cleared.')) : null),
-      h('span', { className: 'bt-set-control' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: refreshExternal }, t('Refresh external secrets')))) : null)
+  const refreshBtn = hasExternal
+    ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', disabled: readOnly, onClick: refreshExternal }, h(RefreshIcon), t('Refresh external secrets'))
+    : null
+  return [
+    h(Section, { key: 'shell', title: t('Shell') },
+      h('div', { className: 'bt-set-row' },
+        h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Shell exposure'))),
+        h('span', { className: 'bt-set-control' },
+          h(Segmented, { label: t('Shell exposure'), value: shellMode, className: 'bt-secret-seg-compact' },
+            [['env', t('Environment')], ['file', t('Temp file')]].map(([id, text]) => h('button', {
+              key: id, type: 'button', 'aria-pressed': shellMode === id, disabled: readOnly, onClick: () => setMode(id),
+            }, text)))))),
+    providers.length > 0 || hasExternal || refreshed
+      ? h(Section, { key: 'providers', title: t('External providers'), action: refreshBtn, tour: 'secret-providers', settingId: 'secret-providers' },
+          refreshed ? h('div', { className: 'bt-set-row bt-secret-notice-row' },
+            h('span', { className: 'bt-set-hint bt-secret-ok bt-secret-foot-ok', role: 'status' }, h(CheckIcon), t('External cache cleared.'))) : null,
+          providers.map(provider => h(ProviderItem, { key: `provider-${provider.kind}`, provider, actions, run, readOnly })))
+      : null,
+  ]
 }
 
 export function SecretsPage({ roster, actions, run, Section }) {
@@ -789,7 +858,8 @@ export const SECRET_CSS = `
 .bt-secret-input[data-masked="blur"]{color:transparent;text-shadow:0 0 7px var(--bt-ink);caret-color:var(--bt-ink)}
 .bt-secret-input::placeholder{color:var(--bt-ink-3);font-family:var(--bt-font);letter-spacing:0;-webkit-text-security:none;text-shadow:none}
 .bt-secret-scope{position:relative;display:inline-grid;grid-template-columns:1fr 1fr;align-self:flex-start;padding:2px;border-radius:999px;background:var(--bt-hover)}
-.bt-secret-scope-seg{align-self:flex-start}
+.bt-secret-scope-seg{align-self:flex-start;max-width:100%}
+.bt-secret-scope-seg button{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .bt-secret-seg-compact{padding:2px;border-radius:8px;flex:0 1 auto;max-width:100%;min-width:0}
 .bt-secret-seg-compact button{flex:0 1 auto;min-width:0;min-height:24px;line-height:24px;padding:0 10px;border-radius:6px;font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis}
 .bt-secret-seg-compact>.bt-thumb{border-radius:6px}
@@ -850,15 +920,37 @@ export const SECRET_CSS = `
 .bt-secret-danger svg{width:13px;height:13px}
 .bt-secret-add .bt-input{height:34px}
 .bt-secret-ref-input{font-family:var(--bt-mono);font-size:13px}
-.bt-secret-account-ctrl{display:flex;align-items:center;gap:8px}
-.bt-secret-account-input{width:200px;height:32px;font-size:13px}
-.bt-secret-provider{display:flex;flex-direction:column;gap:10px;padding:12px 0;border-top:.5px solid var(--bt-line)}
-.bt-secret-provider-head{display:flex;align-items:center;gap:8px}
-.bt-secret-provider-config{display:flex;flex-direction:column;gap:8px}
-.bt-secret-provider-field{display:flex;flex-direction:column;gap:4px}
-.bt-secret-provider-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.bt-secret-provider-session{display:flex;flex-direction:column;gap:8px}
+.bt-secret-provider{display:flex;flex-direction:column}
+.bt-secret-provider-title{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.bt-secret-prefix{flex:none;font-family:var(--bt-mono);font-size:11px;line-height:16px;font-weight:500;padding:1px 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink)}
+.bt-secret-provider-inline-ctrl{flex:0 1 65%;min-width:0;justify-content:flex-end;flex-wrap:wrap}
+.bt-secret-provider-input{width:min(240px,100%);height:32px;font-size:13px;background:var(--bt-main)}
+.bt-secret-provider-field-ctrl{flex:0 1 65%;min-width:0;justify-content:flex-end}
+.bt-secret-provider-field-ctrl .bt-secret-provider-input{width:min(300px,100%)}
+.bt-secret-provider-actions{flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.bt-secret-provider-body{display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-hover) 32%,transparent)}
+.bt-secret-provider-subrow{min-height:42px;padding:9px 16px 9px 24px}
+.bt-secret-provider-body>.bt-secret-provider-subrow+.bt-secret-provider-subrow{border-top:.5px solid var(--bt-line)}
+.bt-secret-field-name{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-secret-provider-unlock-ctrl{flex:0 1 65%;min-width:0;justify-content:flex-end}
+.bt-secret-unlock-field{display:flex;align-items:center;flex:0 1 226px;width:min(226px,100%);min-height:32px;height:32px;padding:0 11px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);box-sizing:border-box;transition:border-color .14s ease}
+.bt-secret-unlock-field:focus-within{border-color:var(--bt-accent)}
+.bt-secret-unlock-field .bt-secret-input{font-size:13px;line-height:18px}
+.bt-secret-provider-feedback{display:flex;align-items:center;gap:6px;padding:10px 16px 2px 24px;margin-top:0;font-size:12px;line-height:16px}
+.bt-secret-provider-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:6px 16px 12px 24px}
+.bt-secret-foot-ok{margin-top:0}
+.bt-secret-inline-ok{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
+.bt-secret-inline-ok svg{width:13px;height:13px;color:var(--bt-green)}
+.bt-secret-notice-row{min-height:38px;padding:8px 16px}
+.bt-secret-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap;padding:0 4px}
+.bt-secret-state[data-tone=warn]{color:var(--bt-warn)}
+.bt-secret-state[data-tone=error]{color:var(--bt-danger)}
+.bt-secret-state-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
+.bt-secret-state[data-tone=ready] .bt-secret-state-dot{background:var(--bt-green)}
+.bt-secret-state[data-tone=warn] .bt-secret-state-dot{background:var(--bt-warn)}
+.bt-secret-state[data-tone=error] .bt-secret-state-dot{background:var(--bt-danger)}
 .bt-secret-tag-warn{color:var(--bt-warn);background:color-mix(in srgb,var(--bt-warn) 14%,transparent)}
+@container (max-width:520px){.bt-secret-provider-inline,.bt-secret-provider-subrow{flex-direction:column;align-items:stretch;gap:8px}.bt-secret-provider-inline-ctrl,.bt-secret-provider-field-ctrl,.bt-secret-provider-unlock-ctrl{flex:none;width:100%;max-width:100%;justify-content:flex-start}.bt-secret-provider-input,.bt-secret-provider-field-ctrl .bt-secret-provider-input,.bt-secret-unlock-field{flex:1 1 160px;width:100%;max-width:100%}}
 @media (max-width:640px){.bt-secret .bt-secret-seg-compact button{min-height:34px;line-height:34px}.bt-secret-foot .bt-q-btn,.bt-secret-foot .bt-q-submit{min-height:36px;height:auto}}
 @media (prefers-reduced-motion:reduce){.bt-secret-glide{transition:none}.bt-secret-check,.bt-secret-done,.bt-secret-ok,.bt-secret-edit{animation:none}}
 `

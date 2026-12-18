@@ -247,8 +247,11 @@ var init_zh = __esm({
       "1Password account": "1Password 账号",
       "Default account": "默认账号",
       "External secrets": "外部密钥",
+      "External providers": "外部密钥提供方",
       "External cache cleared.": "外部密钥缓存已清空。",
       "Refresh external secrets": "刷新外部密钥",
+      "Locked": "已锁定",
+      "Unlocked": "已解锁",
       "{provider} reference": "{provider} 引用",
       "Optional 1Password account identifier.": "可选的 1Password 账号标识。",
       " Use {hint}.": " 请使用 {hint} 格式。",
@@ -4463,8 +4466,11 @@ var init_ja = __esm({
       "1Password account": "1Password アカウント",
       "Default account": "既定のアカウント",
       "External secrets": "外部シークレット",
+      "External providers": "外部プロバイダー",
       "External cache cleared.": "外部キャッシュをクリアしました。",
       "Refresh external secrets": "外部シークレットを更新",
+      "Locked": "ロック中",
+      "Unlocked": "ロック解除済み",
       "{provider} reference": "{provider} 参照",
       "Optional 1Password account identifier.": "任意の 1Password アカウント識別子。",
       " Use {hint}.": " {hint} 形式で入力してください。",
@@ -9083,8 +9089,11 @@ var init_ko = __esm({
       "1Password account": "1Password 계정",
       "Default account": "기본 계정",
       "External secrets": "외부 시크릿",
+      "External providers": "외부 공급자",
       "External cache cleared.": "외부 캐시가 지워졌습니다.",
       "Refresh external secrets": "외부 시크릿 새로고침",
+      "Locked": "잠김",
+      "Unlocked": "잠금 해제됨",
       "{provider} reference": "{provider} 참조",
       "Optional 1Password account identifier.": "선택 사항인 1Password 계정 식별자.",
       " Use {hint}.": " {hint} 형식을 입력하세요.",
@@ -13748,8 +13757,11 @@ var init_es = __esm({
       "1Password account": "Cuenta de 1Password",
       "Default account": "Cuenta predeterminada",
       "External secrets": "Secretos externos",
+      "External providers": "Proveedores externos",
       "External cache cleared.": "Caché externa borrada.",
       "Refresh external secrets": "Actualizar secretos externos",
+      "Locked": "Bloqueado",
+      "Unlocked": "Desbloqueado",
       "{provider} reference": "Referencia de {provider}",
       "Optional 1Password account identifier.": "Identificador de cuenta de 1Password opcional.",
       " Use {hint}.": " Usa el formato {hint}.",
@@ -18413,8 +18425,11 @@ var init_fr = __esm({
       "1Password account": "Compte 1Password",
       "Default account": "Compte par défaut",
       "External secrets": "Secrets externes",
+      "External providers": "Fournisseurs externes",
       "External cache cleared.": "Cache externe vidé.",
       "Refresh external secrets": "Actualiser les secrets externes",
+      "Locked": "Verrouillé",
+      "Unlocked": "Déverrouillé",
       "{provider} reference": "Référence {provider}",
       "Optional 1Password account identifier.": "Identifiant de compte 1Password facultatif.",
       " Use {hint}.": " Utilisez le format {hint}.",
@@ -23033,8 +23048,11 @@ var init_de = __esm({
       "1Password account": "1Password-Konto",
       "Default account": "Standardkonto",
       "External secrets": "Externe Geheimnisse",
+      "External providers": "Externe Anbieter",
       "External cache cleared.": "Externer Cache geleert.",
       "Refresh external secrets": "Externe Geheimnisse aktualisieren",
+      "Locked": "Gesperrt",
+      "Unlocked": "Entsperrt",
       "{provider} reference": "{provider}-Referenz",
       "Optional 1Password account identifier.": "Optionaler 1Password-Kontobezeichner.",
       " Use {hint}.": " {hint} verwenden.",
@@ -67496,7 +67514,7 @@ var BUILTIN_PROVIDERS = [{
   label: "1Password",
   referencePrefix: "op://",
   referenceHint: "op://vault/item/field",
-  configFields: [{ key: "account", label: "Account", type: "text", placeholder: "my.1password.com", hint: "Optional 1Password account identifier." }],
+  configFields: [{ key: "account", label: "Account", type: "text", placeholder: "my.1password.com" }],
   supportsUnlock: false,
   supportsLock: false,
   supportsStatus: false,
@@ -68175,107 +68193,110 @@ function providerOptionValue(option) {
 function providerOptionLabel(option) {
   return typeof option === "string" ? option : String(option?.label ?? option?.value ?? "");
 }
-function ProviderConfigFields({ provider, actions, run: run2, readOnly = false }) {
+function providerBaseline(fields, saved) {
+  const out = {};
+  for (const field of fields) {
+    const value = saved[field.key];
+    out[field.key] = value !== void 0 ? value : field.default !== void 0 ? field.default : field.type === "enum" ? providerOptionValue(field.options?.[0]) : "";
+  }
+  return out;
+}
+function providerStateMeta(state) {
+  if (state === "ready") return { tone: "ready", text: t("Ready") };
+  if (state === "unlocked") return { tone: "ready", text: t("Unlocked") };
+  if (state === "locked") return { tone: "warn", text: t("Locked") };
+  if (state === "unavailable") return { tone: "error", text: t("Unavailable") };
+  if (state === "error") return { tone: "error", text: t("Error") };
+  return { tone: "neutral", text: state };
+}
+function ProviderFieldControl({ field, value, labelOf: labelOf2, readOnly, onChange, onEnter }) {
+  if (field.type === "enum") {
+    return (0, import_react42.createElement)(
+      Segmented,
+      { label: labelOf2(field.label), value: String(value ?? ""), className: "bt-secret-seg-compact" },
+      (field.options ?? []).map((option) => {
+        const optionVal = providerOptionValue(option);
+        return (0, import_react42.createElement)("button", {
+          key: optionVal,
+          type: "button",
+          "aria-pressed": String(value ?? "") === optionVal,
+          disabled: readOnly,
+          onClick: () => {
+            if (!readOnly) onChange(optionVal);
+          }
+        }, labelOf2(providerOptionLabel(option)));
+      })
+    );
+  }
+  return (0, import_react42.createElement)("input", {
+    className: "bt-input bt-secret-provider-input",
+    type: field.type === "https-url" ? "url" : "text",
+    disabled: readOnly,
+    "aria-label": labelOf2(field.label),
+    placeholder: field.placeholder ? labelOf2(field.placeholder) : "",
+    value: String(value ?? ""),
+    spellCheck: false,
+    autoComplete: "off",
+    onChange: (event) => {
+      if (!readOnly) onChange(event.target.value);
+    },
+    onKeyDown: (event) => {
+      if (event.key !== "Enter" || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      onEnter();
+    }
+  });
+}
+function ProviderItem({ provider, actions, run: run2, readOnly = false }) {
   const fields = Array.isArray(provider.configFields) ? provider.configFields : [];
   const saved = provider.config ?? {};
-  const initial = () => {
-    const draft2 = {};
-    for (const field of fields) {
-      const value = saved[field.key];
-      draft2[field.key] = value !== void 0 ? value : field.default !== void 0 ? field.default : field.type === "enum" ? providerOptionValue(field.options?.[0]) : "";
-    }
-    return draft2;
-  };
-  const [draft, setDraft] = (0, import_react42.useState)(initial);
+  const savedKey = JSON.stringify(saved);
+  const baseline = providerBaseline(fields, saved);
+  const [draft, setDraft] = (0, import_react42.useState)(() => baseline);
   const [savedNotice, setSavedNotice] = (0, import_react42.useState)(false);
-  if (fields.length === 0) return null;
+  const [status, setStatus] = (0, import_react42.useState)(null);
+  const [secret, setSecret] = (0, import_react42.useState)("");
+  const [busy, setBusy] = (0, import_react42.useState)(false);
+  const [message, setMessage] = (0, import_react42.useState)("");
+  const [failure, setFailure] = (0, import_react42.useState)("");
+  const checkStable = useStableBusyWidth(busy);
+  (0, import_react42.useEffect)(() => {
+    setDraft(providerBaseline(fields, provider.config ?? {}));
+    setStatus(null);
+    setSecret("");
+    setMessage("");
+    setFailure("");
+  }, [savedKey]);
+  const local = inLocalWindow();
+  const canCheck = local && provider.supportsStatus === true && typeof actions.secretProviderStatus === "function";
+  const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === "function";
+  const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === "function";
+  const hasSession = local && (canCheck || canUnlock || canLock);
+  const showUnlock = canUnlock && (provider.supportsStatus !== true || status?.canUnlock === true);
+  const stateName2 = status && typeof status.state === "string" ? status.state : "";
+  const stateMeta = stateName2 ? providerStateMeta(stateName2) : null;
   const labelOf2 = (value) => provider.builtin === true ? t(value) : value;
+  const prefix = typeof provider.referencePrefix === "string" && provider.referencePrefix !== "" ? provider.referencePrefix : "";
+  const name = providerNameOf(provider);
   const change = (key, value) => {
     setDraft((prev) => ({ ...prev, [key]: value }));
     setSavedNotice(false);
   };
-  const ready = !readOnly && typeof actions.setPrefs === "function" && fields.every((field) => field.required !== true || String(draft[field.key] ?? "").trim() !== "");
+  const dirty = fields.some((field) => String(draft[field.key] ?? "") !== String(baseline[field.key] ?? ""));
+  const valid = fields.every((field) => field.required !== true || String(draft[field.key] ?? "").trim() !== "");
+  const canSave = !readOnly && typeof actions.setPrefs === "function" && valid && dirty;
   const save = () => {
-    if (!ready) return;
+    if (!canSave) return;
     const config = {};
     for (const field of fields) config[field.key] = draft[field.key] ?? "";
     void run2(actions.setPrefs({ secretProviders: { [provider.kind]: config } })).then((ok) => {
       if (ok) setSavedNotice(true);
     });
   };
-  return (0, import_react42.createElement)(
-    "div",
-    { className: "bt-secret-provider-config" },
-    fields.map((field) => field.type === "enum" ? (0, import_react42.createElement)(
-      "div",
-      { key: field.key, className: "bt-secret-provider-field" },
-      (0, import_react42.createElement)("span", { className: "bt-secret-edit-label" }, labelOf2(field.label)),
-      (0, import_react42.createElement)(
-        Segmented,
-        { label: labelOf2(field.label), value: String(draft[field.key] ?? ""), className: "bt-secret-seg-compact" },
-        (field.options ?? []).map((option) => {
-          const value = providerOptionValue(option);
-          return (0, import_react42.createElement)("button", {
-            key: value,
-            type: "button",
-            "aria-pressed": String(draft[field.key] ?? "") === value,
-            onClick: () => {
-              if (!readOnly) change(field.key, value);
-            }
-          }, labelOf2(providerOptionLabel(option)));
-        })
-      ),
-      field.hint ? (0, import_react42.createElement)("span", { className: "bt-set-hint" }, labelOf2(field.hint)) : null
-    ) : (0, import_react42.createElement)(
-      "label",
-      { key: field.key, className: "bt-secret-provider-field" },
-      (0, import_react42.createElement)("span", { className: "bt-secret-edit-label" }, labelOf2(field.label)),
-      (0, import_react42.createElement)("input", {
-        className: "bt-input bt-secret-account-input",
-        type: field.type === "https-url" ? "url" : "text",
-        disabled: readOnly,
-        "aria-label": labelOf2(field.label),
-        placeholder: field.placeholder ? labelOf2(field.placeholder) : "",
-        value: String(draft[field.key] ?? ""),
-        spellCheck: false,
-        autoComplete: "off",
-        onChange: (event) => {
-          if (!readOnly) change(field.key, event.target.value);
-        }
-      }),
-      field.hint ? (0, import_react42.createElement)("span", { className: "bt-set-hint" }, labelOf2(field.hint)) : null
-    )),
-    (0, import_react42.createElement)(
-      "div",
-      { className: "bt-secret-row-actions" },
-      savedNotice ? (0, import_react42.createElement)("span", { className: "bt-set-hint bt-secret-ok", role: "status" }, (0, import_react42.createElement)(CheckIcon), t("Saved.")) : null,
-      (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !ready, onClick: save }, t("Save"))
-    )
-  );
-}
-function ProviderSession({ provider, actions, readOnly = false }) {
-  const [status, setStatus] = (0, import_react42.useState)(null);
-  const [secret, setSecret] = (0, import_react42.useState)("");
-  const [busy, setBusy] = (0, import_react42.useState)(false);
-  const [message, setMessage] = (0, import_react42.useState)("");
-  const [failure, setFailure] = (0, import_react42.useState)("");
-  const configKey = JSON.stringify(provider.config ?? {});
-  (0, import_react42.useEffect)(() => {
-    setStatus(null);
-    setSecret("");
-    setMessage("");
-    setFailure("");
-  }, [configKey]);
-  const local = inLocalWindow();
-  const canCheck = local && provider.supportsStatus === true && typeof actions.secretProviderStatus === "function";
-  const canUnlock = local && provider.supportsUnlock === true && typeof actions.secretProviderUnlock === "function";
-  const canLock = local && provider.supportsLock === true && typeof actions.secretProviderLock === "function";
-  if (!local || !canCheck && !canUnlock && !canLock) return null;
-  const showUnlock = canUnlock && (provider.supportsStatus !== true || status?.canUnlock === true);
-  const stateName2 = status && typeof status.state === "string" ? status.state : "";
   const fail2 = (error) => setFailure(String(error?.message ?? error));
   const check = () => {
     if (busy || !canCheck) return;
+    checkStable.capture();
     setBusy(true);
     setMessage("");
     setFailure("");
@@ -68303,25 +68324,123 @@ function ProviderSession({ provider, actions, readOnly = false }) {
       setMessage(t("Locked."));
     }, fail2).then(() => setBusy(false));
   };
+  const titleNode = (0, import_react42.createElement)(
+    "span",
+    { className: "bt-secret-provider-title" },
+    (0, import_react42.createElement)("span", { className: "bt-bs-label" }, name),
+    prefix ? (0, import_react42.createElement)("code", { className: "bt-secret-prefix" }, prefix) : null
+  );
+  if (!hasSession && fields.length === 1) {
+    const field = fields[0];
+    return (0, import_react42.createElement)(
+      "div",
+      { className: "bt-set-row bt-secret-provider-inline", "data-provider": provider.kind },
+      (0, import_react42.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        titleNode,
+        field.hint ? (0, import_react42.createElement)("span", { className: "bt-set-hint" }, labelOf2(field.hint)) : null
+      ),
+      (0, import_react42.createElement)(
+        "span",
+        { className: "bt-set-control bt-secret-provider-inline-ctrl" },
+        (0, import_react42.createElement)(ProviderFieldControl, { field, value: draft[field.key], labelOf: labelOf2, readOnly, onChange: (val) => change(field.key, val), onEnter: save }),
+        savedNotice ? (0, import_react42.createElement)("span", { className: "bt-secret-inline-ok", role: "status" }, (0, import_react42.createElement)(CheckIcon), t("Saved.")) : null,
+        (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !canSave, onClick: save }, t("Save"))
+      )
+    );
+  }
+  if (!hasSession && fields.length === 0) {
+    return (0, import_react42.createElement)(
+      "div",
+      { className: "bt-set-row bt-secret-provider-inline", "data-provider": provider.kind },
+      (0, import_react42.createElement)("span", { className: "bt-set-copy" }, titleNode),
+      (0, import_react42.createElement)(
+        "span",
+        { className: "bt-set-control" },
+        (0, import_react42.createElement)(
+          "span",
+          { className: "bt-secret-state", "data-tone": "ready" },
+          (0, import_react42.createElement)("span", { className: "bt-secret-state-dot", "aria-hidden": true }),
+          (0, import_react42.createElement)("span", null, t("Ready"))
+        )
+      )
+    );
+  }
+  const hasBody = showUnlock || message !== "" || failure !== "" || fields.length > 0;
   return (0, import_react42.createElement)(
     "div",
-    { className: "bt-secret-provider-session" },
+    { className: "bt-secret-provider", "data-provider": provider.kind },
     (0, import_react42.createElement)(
       "div",
-      { className: "bt-secret-provider-row" },
-      (0, import_react42.createElement)("span", { className: "bt-set-hint" }, t("Provider status")),
-      canCheck ? (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: check }, busy ? t("Checking…") : t("Check status")) : null
+      { className: "bt-set-row bt-secret-provider-head" },
+      (0, import_react42.createElement)("span", { className: "bt-set-copy" }, titleNode),
+      hasSession ? (0, import_react42.createElement)(
+        "span",
+        { className: "bt-set-control bt-secret-provider-actions" },
+        stateMeta ? (0, import_react42.createElement)(
+          "span",
+          { className: "bt-secret-state", role: "status", "data-state": stateName2, "data-tone": stateMeta.tone },
+          (0, import_react42.createElement)("span", { className: "bt-secret-state-dot", "aria-hidden": true }),
+          (0, import_react42.createElement)("span", null, stateMeta.text)
+        ) : null,
+        canCheck ? (0, import_react42.createElement)("button", {
+          type: "button",
+          ref: checkStable.ref,
+          style: checkStable.style,
+          className: "bt-soft bt-soft-sm",
+          disabled: busy,
+          onClick: check
+        }, busy ? t("Checking…") : t("Check status")) : null,
+        canLock ? (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: lock }, t("Lock")) : null
+      ) : null
     ),
-    status ? (0, import_react42.createElement)("span", { className: "bt-set-hint", role: "status", "data-state": stateName2 }, t("Status: {state}", { state: stateName2 })) : null,
-    message ? (0, import_react42.createElement)("span", { className: "bt-set-hint bt-secret-ok", role: "status" }, message) : null,
-    failure ? (0, import_react42.createElement)("span", { className: "bt-secret-error", role: "alert" }, failure) : null,
-    showUnlock ? (0, import_react42.createElement)(
+    hasBody ? (0, import_react42.createElement)(
       "div",
-      { className: "bt-secret-provider-row" },
-      (0, import_react42.createElement)("label", { className: "bt-q-field bt-secret-field" }, (0, import_react42.createElement)(MaskedInput, { value: secret, onChange: setSecret, label: t("Unlock key"), disabled: busy || readOnly })),
-      (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly || secret === "", onClick: unlock }, t("Unlock"))
-    ) : null,
-    canLock ? (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: lock }, t("Lock")) : null
+      { className: "bt-secret-provider-body" },
+      message ? (0, import_react42.createElement)("div", { className: "bt-secret-provider-feedback bt-secret-ok", role: "status" }, (0, import_react42.createElement)(CheckIcon), (0, import_react42.createElement)("span", null, message)) : null,
+      failure ? (0, import_react42.createElement)("div", { className: "bt-secret-provider-feedback bt-secret-error", role: "alert" }, failure) : null,
+      showUnlock ? (0, import_react42.createElement)(
+        "div",
+        { className: "bt-set-row bt-secret-provider-subrow" },
+        (0, import_react42.createElement)(
+          "span",
+          { className: "bt-set-copy" },
+          (0, import_react42.createElement)("span", { className: "bt-secret-field-name" }, t("Unlock key"))
+        ),
+        (0, import_react42.createElement)(
+          "span",
+          { className: "bt-set-control bt-secret-provider-unlock-ctrl" },
+          (0, import_react42.createElement)(
+            "label",
+            { className: "bt-q-field bt-secret-field bt-secret-unlock-field" },
+            (0, import_react42.createElement)(MaskedInput, { value: secret, onChange: setSecret, onEnter: unlock, label: t("Unlock key"), disabled: busy || readOnly })
+          ),
+          (0, import_react42.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly || secret === "", onClick: unlock }, t("Unlock"))
+        )
+      ) : null,
+      fields.map((field) => (0, import_react42.createElement)(
+        "div",
+        { key: field.key, className: "bt-set-row bt-secret-provider-subrow" },
+        (0, import_react42.createElement)(
+          "span",
+          { className: "bt-set-copy" },
+          (0, import_react42.createElement)("span", { className: "bt-secret-field-name" }, labelOf2(field.label)),
+          field.hint ? (0, import_react42.createElement)("span", { className: "bt-set-hint" }, labelOf2(field.hint)) : null
+        ),
+        (0, import_react42.createElement)(
+          "span",
+          { className: "bt-set-control bt-secret-provider-field-ctrl" },
+          (0, import_react42.createElement)(ProviderFieldControl, { field, value: draft[field.key], labelOf: labelOf2, readOnly, onChange: (val) => change(field.key, val), onEnter: save })
+        )
+      )),
+      fields.length > 0 ? (0, import_react42.createElement)(
+        "div",
+        { className: "bt-secret-provider-foot" },
+        savedNotice ? (0, import_react42.createElement)("span", { className: "bt-set-hint bt-secret-ok bt-secret-foot-ok", role: "status" }, (0, import_react42.createElement)(CheckIcon), t("Saved.")) : null,
+        (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !canSave, onClick: save }, t("Save"))
+      ) : null
+    ) : null
   );
 }
 function SecretOptionsCard({ prefs, hasExternal, providers = [], actions, run: run2, Section: Section2, readOnly = false }) {
@@ -68338,55 +68457,43 @@ function SecretOptionsCard({ prefs, hasExternal, providers = [], actions, run: r
       if (ok) setRefreshed(true);
     });
   };
-  return (0, import_react42.createElement)(
-    Section2,
-    { title: t("Shell & external providers"), tour: "secret-providers", settingId: "secret-providers" },
+  const refreshBtn = hasExternal ? (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", disabled: readOnly, onClick: refreshExternal }, (0, import_react42.createElement)(RefreshIcon), t("Refresh external secrets")) : null;
+  return [
     (0, import_react42.createElement)(
-      "div",
-      { className: "bt-set-row" },
-      (0, import_react42.createElement)("span", { className: "bt-set-copy" }, (0, import_react42.createElement)("span", { className: "bt-bs-label" }, t("Shell exposure"))),
+      Section2,
+      { key: "shell", title: t("Shell") },
       (0, import_react42.createElement)(
-        "span",
-        { className: "bt-set-control" },
+        "div",
+        { className: "bt-set-row" },
+        (0, import_react42.createElement)("span", { className: "bt-set-copy" }, (0, import_react42.createElement)("span", { className: "bt-bs-label" }, t("Shell exposure"))),
         (0, import_react42.createElement)(
-          "div",
-          { className: "bt-secret-scope", role: "radiogroup", "aria-label": t("Shell exposure") },
-          (0, import_react42.createElement)("span", { className: "bt-secret-glide", "data-at": shellMode === "env" ? 0 : 1, "aria-hidden": true }),
-          [["env", t("Environment")], ["file", t("Temp file")]].map(([id, text]) => (0, import_react42.createElement)("button", {
-            key: id,
-            type: "button",
-            role: "radio",
-            "aria-checked": shellMode === id,
-            disabled: readOnly,
-            className: "bt-secret-seg",
-            onClick: () => setMode(id)
-          }, text))
+          "span",
+          { className: "bt-set-control" },
+          (0, import_react42.createElement)(
+            Segmented,
+            { label: t("Shell exposure"), value: shellMode, className: "bt-secret-seg-compact" },
+            [["env", t("Environment")], ["file", t("Temp file")]].map(([id, text]) => (0, import_react42.createElement)("button", {
+              key: id,
+              type: "button",
+              "aria-pressed": shellMode === id,
+              disabled: readOnly,
+              onClick: () => setMode(id)
+            }, text))
+          )
         )
       )
     ),
-    providers.map((provider) => (0, import_react42.createElement)(
-      "div",
-      { key: `provider-${provider.kind}`, className: "bt-secret-provider", "data-provider": provider.kind },
-      (0, import_react42.createElement)("div", { className: "bt-secret-provider-head" }, (0, import_react42.createElement)("span", { className: "bt-bs-label" }, providerNameOf(provider))),
-      (0, import_react42.createElement)(ProviderConfigFields, { provider, actions, run: run2, readOnly }),
-      (0, import_react42.createElement)(ProviderSession, { provider, actions, readOnly })
-    )),
-    hasExternal || refreshed ? (0, import_react42.createElement)(
-      "div",
-      { className: "bt-set-row" },
-      (0, import_react42.createElement)(
-        "span",
-        { className: "bt-set-copy" },
-        (0, import_react42.createElement)("span", { className: "bt-bs-label" }, t("External secrets")),
-        refreshed ? (0, import_react42.createElement)("span", { className: "bt-set-hint bt-secret-ok", role: "status" }, (0, import_react42.createElement)(CheckIcon), t("External cache cleared.")) : null
-      ),
-      (0, import_react42.createElement)(
-        "span",
-        { className: "bt-set-control" },
-        (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: refreshExternal }, t("Refresh external secrets"))
-      )
+    providers.length > 0 || hasExternal || refreshed ? (0, import_react42.createElement)(
+      Section2,
+      { key: "providers", title: t("External providers"), action: refreshBtn, tour: "secret-providers", settingId: "secret-providers" },
+      refreshed ? (0, import_react42.createElement)(
+        "div",
+        { className: "bt-set-row bt-secret-notice-row" },
+        (0, import_react42.createElement)("span", { className: "bt-set-hint bt-secret-ok bt-secret-foot-ok", role: "status" }, (0, import_react42.createElement)(CheckIcon), t("External cache cleared."))
+      ) : null,
+      providers.map((provider) => (0, import_react42.createElement)(ProviderItem, { key: `provider-${provider.kind}`, provider, actions, run: run2, readOnly }))
     ) : null
-  );
+  ];
 }
 function SecretsPage({ roster, actions, run: run2, Section: Section2 }) {
   const readOnly = Boolean(roster?.readOnly);
@@ -68435,7 +68542,8 @@ var SECRET_CSS = `
 .bt-secret-input[data-masked="blur"]{color:transparent;text-shadow:0 0 7px var(--bt-ink);caret-color:var(--bt-ink)}
 .bt-secret-input::placeholder{color:var(--bt-ink-3);font-family:var(--bt-font);letter-spacing:0;-webkit-text-security:none;text-shadow:none}
 .bt-secret-scope{position:relative;display:inline-grid;grid-template-columns:1fr 1fr;align-self:flex-start;padding:2px;border-radius:999px;background:var(--bt-hover)}
-.bt-secret-scope-seg{align-self:flex-start}
+.bt-secret-scope-seg{align-self:flex-start;max-width:100%}
+.bt-secret-scope-seg button{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .bt-secret-seg-compact{padding:2px;border-radius:8px;flex:0 1 auto;max-width:100%;min-width:0}
 .bt-secret-seg-compact button{flex:0 1 auto;min-width:0;min-height:24px;line-height:24px;padding:0 10px;border-radius:6px;font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis}
 .bt-secret-seg-compact>.bt-thumb{border-radius:6px}
@@ -68496,15 +68604,37 @@ var SECRET_CSS = `
 .bt-secret-danger svg{width:13px;height:13px}
 .bt-secret-add .bt-input{height:34px}
 .bt-secret-ref-input{font-family:var(--bt-mono);font-size:13px}
-.bt-secret-account-ctrl{display:flex;align-items:center;gap:8px}
-.bt-secret-account-input{width:200px;height:32px;font-size:13px}
-.bt-secret-provider{display:flex;flex-direction:column;gap:10px;padding:12px 0;border-top:.5px solid var(--bt-line)}
-.bt-secret-provider-head{display:flex;align-items:center;gap:8px}
-.bt-secret-provider-config{display:flex;flex-direction:column;gap:8px}
-.bt-secret-provider-field{display:flex;flex-direction:column;gap:4px}
-.bt-secret-provider-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.bt-secret-provider-session{display:flex;flex-direction:column;gap:8px}
+.bt-secret-provider{display:flex;flex-direction:column}
+.bt-secret-provider-title{display:inline-flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.bt-secret-prefix{flex:none;font-family:var(--bt-mono);font-size:11px;line-height:16px;font-weight:500;padding:1px 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink)}
+.bt-secret-provider-inline-ctrl{flex:0 1 65%;min-width:0;justify-content:flex-end;flex-wrap:wrap}
+.bt-secret-provider-input{width:min(240px,100%);height:32px;font-size:13px;background:var(--bt-main)}
+.bt-secret-provider-field-ctrl{flex:0 1 65%;min-width:0;justify-content:flex-end}
+.bt-secret-provider-field-ctrl .bt-secret-provider-input{width:min(300px,100%)}
+.bt-secret-provider-actions{flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.bt-secret-provider-body{display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-hover) 32%,transparent)}
+.bt-secret-provider-subrow{min-height:42px;padding:9px 16px 9px 24px}
+.bt-secret-provider-body>.bt-secret-provider-subrow+.bt-secret-provider-subrow{border-top:.5px solid var(--bt-line)}
+.bt-secret-field-name{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-secret-provider-unlock-ctrl{flex:0 1 65%;min-width:0;justify-content:flex-end}
+.bt-secret-unlock-field{display:flex;align-items:center;flex:0 1 226px;width:min(226px,100%);min-height:32px;height:32px;padding:0 11px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);box-sizing:border-box;transition:border-color .14s ease}
+.bt-secret-unlock-field:focus-within{border-color:var(--bt-accent)}
+.bt-secret-unlock-field .bt-secret-input{font-size:13px;line-height:18px}
+.bt-secret-provider-feedback{display:flex;align-items:center;gap:6px;padding:10px 16px 2px 24px;margin-top:0;font-size:12px;line-height:16px}
+.bt-secret-provider-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:6px 16px 12px 24px}
+.bt-secret-foot-ok{margin-top:0}
+.bt-secret-inline-ok{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
+.bt-secret-inline-ok svg{width:13px;height:13px;color:var(--bt-green)}
+.bt-secret-notice-row{min-height:38px;padding:8px 16px}
+.bt-secret-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap;padding:0 4px}
+.bt-secret-state[data-tone=warn]{color:var(--bt-warn)}
+.bt-secret-state[data-tone=error]{color:var(--bt-danger)}
+.bt-secret-state-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
+.bt-secret-state[data-tone=ready] .bt-secret-state-dot{background:var(--bt-green)}
+.bt-secret-state[data-tone=warn] .bt-secret-state-dot{background:var(--bt-warn)}
+.bt-secret-state[data-tone=error] .bt-secret-state-dot{background:var(--bt-danger)}
 .bt-secret-tag-warn{color:var(--bt-warn);background:color-mix(in srgb,var(--bt-warn) 14%,transparent)}
+@container (max-width:520px){.bt-secret-provider-inline,.bt-secret-provider-subrow{flex-direction:column;align-items:stretch;gap:8px}.bt-secret-provider-inline-ctrl,.bt-secret-provider-field-ctrl,.bt-secret-provider-unlock-ctrl{flex:none;width:100%;max-width:100%;justify-content:flex-start}.bt-secret-provider-input,.bt-secret-provider-field-ctrl .bt-secret-provider-input,.bt-secret-unlock-field{flex:1 1 160px;width:100%;max-width:100%}}
 @media (max-width:640px){.bt-secret .bt-secret-seg-compact button{min-height:34px;line-height:34px}.bt-secret-foot .bt-q-btn,.bt-secret-foot .bt-q-submit{min-height:36px;height:auto}}
 @media (prefers-reduced-motion:reduce){.bt-secret-glide{transition:none}.bt-secret-check,.bt-secret-done,.bt-secret-ok,.bt-secret-edit{animation:none}}
 `;
@@ -102790,7 +102920,7 @@ var SEARCH_ENTRIES = [
   { id: "capabilities", label: "Capabilities", group: "Tools", page: "capabilities", icon: "capabilities", isPage: true, keywords: "shared mcp skill pack 能力 技能 技能包" },
   { id: "secrets", label: "Secrets", group: "Tools", page: "secrets", icon: "secrets", isPage: true, keywords: "encrypt passphrase password keys vault secret provider 密钥 加密 口令 密钥管理 密钥源" },
   { id: "secret-encrypt", label: "Encryption at rest", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-encrypt", keywords: "encrypt passphrase lock unlock vault password 静态加密 密钥加密 口令 密码保护" },
-  { id: "secret-providers", label: "Shell & external providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "external secret provider secret source vault cli env shell config status unlock lock 外部密钥源 外部密钥提供方 密钥源 配置 状态 解锁 锁定 环境变量" },
+  { id: "secret-providers", label: "External providers", group: "Tools", section: "Secrets", page: "secrets", icon: "secrets", settingId: "secret-providers", keywords: "external secret provider secret source vault cli env shell config status unlock lock 外部密钥源 外部密钥提供方 密钥源 配置 状态 解锁 锁定 环境变量" },
   // Plugins & Usage
   { id: "plugins", label: "Plugins", group: "Plugins", page: "plugins", icon: "plugins", isPage: true, keywords: "plugin extension browser ego playwright mcp registry catalog diagnostics shell bash agent loop 插件 扩展 浏览器 市场 仓库 诊断 命令执行 运行" },
   { id: "usage", label: "Usage", group: "Usage", page: "usage", icon: "usage", isPage: true, keywords: "tokens cost stats chart spend 用量 统计 消耗 费用" },

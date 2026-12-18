@@ -210,7 +210,7 @@ export function createOnePasswordDriver({
     referencePrefix: 'op://',
     referenceHint: 'op://vault/item/field',
     configFields: [
-      { key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com', hint: 'Optional 1Password account identifier.' },
+      { key: 'account', label: 'Account', type: 'text', placeholder: 'my.1password.com' },
     ],
     isReference: isOnePasswordReference,
     validateConfig: validateOnePasswordConfig,
