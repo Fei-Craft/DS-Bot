@@ -4,6 +4,7 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
 import {
   chatOfSession,
+  clearDraftIfContentMatches,
   clearDraftIfMatches,
   keepDraft,
   keepDraftFiles,
@@ -522,36 +523,50 @@ export function clearDraftQuotes() {
   draftQuotesByChat.clear()
 }
 
-registerDraftConfirmReconciler((chatKey, confirmedIds) => {
+registerDraftConfirmReconciler((chatKey, confirmedIds, { recoveredIds } = {}) => {
   const live = liveDraftsByChat.get(chatKey)
   const pendingDraft = draftSends.get(chatKey)
   const scopeId = pendingDraft?.draftScopeId ?? live?.scopeId?.() ?? chatKey
   let matchedDraft = null
   let reqId = ''
+  let matchedRecovered = false
   if (pendingDraft) {
     const candidateId = typeof pendingDraft.request?.requestId === 'string' ? pendingDraft.request.requestId.trim() : ''
-    if (candidateId !== '' && confirmedIds.has(candidateId) && pendingDraft.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
+    const isUnknownPhase = pendingDraft.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+    const isRecoveredNotDelivered = recoveredIds?.has(candidateId) === true
+      && (pendingDraft.request?.phase === undefined || pendingDraft.request?.phase === DELIVERY_PHASE.NOT_DELIVERED)
+    if (candidateId !== '' && confirmedIds.has(candidateId) && (isUnknownPhase || isRecoveredNotDelivered)) {
       matchedDraft = pendingDraft
       reqId = candidateId
+      matchedRecovered = !isUnknownPhase
       draftSends.delete(chatKey)
     }
   }
   if (!matchedDraft && scopeId) {
     const stored = readDraftPendingSend(scopeId)
-    if (stored && stored.pendingSend.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN && confirmedIds.has(stored.pendingSend.requestId)) {
-      reqId = stored.pendingSend.requestId
-      matchedDraft = {
-        chatKey,
-        draftScopeId: scopeId,
-        part: stored.part,
-        rawText: stored.text,
-        textEdited: false,
-        quotes: stored.quotes,
-        files: [],
-        items: [],
-        request: { requestId: reqId, phase: DELIVERY_PHASE.DELIVERED_UNKNOWN },
-        mode: stored.pendingSend.mode,
-        draftRev: stored.rev ?? null,
+    if (stored && confirmedIds.has(stored.pendingSend.requestId)) {
+      const isUnknownPhase = stored.pendingSend.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      const isRecoveredNotDelivered = recoveredIds?.has(stored.pendingSend.requestId) === true
+        && stored.pendingSend.phase === DELIVERY_PHASE.NOT_DELIVERED
+      if (isUnknownPhase || isRecoveredNotDelivered) {
+        reqId = stored.pendingSend.requestId
+        matchedRecovered = !isUnknownPhase
+        matchedDraft = {
+          chatKey,
+          draftScopeId: scopeId,
+          part: stored.part,
+          rawText: stored.text,
+          textEdited: false,
+          quotes: stored.quotes,
+          files: [],
+          items: [],
+          request: {
+            requestId: reqId,
+            phase: isUnknownPhase ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED,
+          },
+          mode: stored.pendingSend.mode,
+          draftRev: stored.rev ?? null,
+        }
       }
     }
   }
@@ -559,16 +574,18 @@ registerDraftConfirmReconciler((chatKey, confirmedIds) => {
   // Conditionally clear shared browser storage ONLY if the live storage slot still holds
   // this exact unconfirmed draft (`requestId`, `part`, `text`, `quotes`), so a stale receipt
   // in one window can never erase a newer draft saved by another window.
+  const clearOpts = {
+    chatId: scopeId,
+    part: matchedDraft.part,
+    text: matchedDraft.rawText,
+    quotes: matchedDraft.quotes ?? [],
+    requestId: reqId,
+    expectedRev: matchedDraft.draftRev ?? null,
+    expectedEditId: matchedDraft.localEditId ?? null,
+  }
   const clearedStorage = scopeId
-    ? clearDraftIfMatches({
-        chatId: scopeId,
-        part: matchedDraft.part,
-        text: matchedDraft.rawText,
-        quotes: matchedDraft.quotes ?? [],
-        requestId: reqId,
-        expectedRev: matchedDraft.draftRev ?? null,
-        expectedEditId: matchedDraft.localEditId ?? null,
-      })
+    ? (clearDraftIfMatches(clearOpts)
+        || (matchedRecovered && pendingDraft ? clearDraftIfContentMatches(clearOpts) : false))
     : false
   if (clearedStorage) {
     draftQuotesByChat.delete(chatKey)
@@ -1557,11 +1574,13 @@ export const Composer = memo(function Composer({
         && currentItems.length === prevSnap.itemsCount
       if (snapMatches) {
         if (scopeId) {
-          const pendingMeta = prevSnap.canKeepIdentity
-            && (entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN)
+          const entryPhase = entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+            ? DELIVERY_PHASE.DELIVERED_UNKNOWN
+            : (entry.code === 'bot/error' ? DELIVERY_PHASE.NOT_DELIVERED : null)
+          const pendingMeta = prevSnap.canKeepIdentity && entryPhase !== null && entry.request?.requestId
             ? {
                 requestId: entry.request.requestId,
-                phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+                phase: entryPhase,
                 ...(entry.mode ? { mode: entry.mode } : {}),
                 ...(incomingItems.length > 0 ? { attachmentCount: incomingItems.length } : {}),
               }
@@ -1622,10 +1641,13 @@ export const Composer = memo(function Composer({
     const restoredQuotes = hasStructuredQuotes ? hydrateDraftQuotes(entry.quotes) : []
     const nextQuotes = restoredQuotes.length > 0 ? [...(quotesRef.current ?? []), ...restoredQuotes] : (quotesRef.current ?? [])
     const canKeepIdentity = Boolean(entry.request) && missingAtt === 0 && composerWasEmpty
-    const pendingMeta = canKeepIdentity && (entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN)
+    const restoreEntryPhase = entry.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || entry.request?.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      ? DELIVERY_PHASE.DELIVERED_UNKNOWN
+      : (entry.code === 'bot/error' ? DELIVERY_PHASE.NOT_DELIVERED : null)
+    const pendingMeta = canKeepIdentity && restoreEntryPhase !== null && entry.request?.requestId
       ? {
           requestId: entry.request.requestId,
-          phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+          phase: restoreEntryPhase,
           ...(entry.mode ? { mode: entry.mode } : {}),
           ...(incomingItems.length > 0 ? { attachmentCount: incomingItems.length } : {}),
         }
@@ -2265,6 +2287,7 @@ export const Composer = memo(function Composer({
     const previous = draftSends.get(originChatKey)
     let request
     let mode
+    let isFreshRequest = false
     if (sameSendDraft(previous, originChatKey, value, files)) {
       request = previous.request
       mode = previous.mode
@@ -2288,10 +2311,12 @@ export const Composer = memo(function Composer({
       } else {
         request = { requestId: newSendRequestId() }
         mode = options?.mode
+        isFreshRequest = true
       }
     } else {
       request = { requestId: newSendRequestId() }
       mode = options?.mode
+      isFreshRequest = true
     }
     const requestId = request.requestId
     const preSubmitDraftRev = originDraftId ? readDraftRev(originDraftId) : null
@@ -2359,6 +2384,7 @@ export const Composer = memo(function Composer({
     try {
       const sendOptions = {
         request,
+        ...(isFreshRequest ? { fresh: true } : {}),
         ...(mode ? { mode } : {}),
         pendingUploads: uploadPromisesRef.current,
         limits: attachmentLimitsOf(rosterRef.current),
@@ -2410,10 +2436,10 @@ export const Composer = memo(function Composer({
         }
         return { ...item }
       })
-      const pendingSendMeta = phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+      const pendingSendMeta = (phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || errCode === 'bot/error')
         ? {
             requestId: effectiveRequestId,
-            phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+            phase,
             ...(mode ? { mode } : {}),
             ...(files.length > 0 ? { attachmentCount: files.length } : {}),
           }
@@ -2816,12 +2842,25 @@ export const Composer = memo(function Composer({
     && running
     && userQueuedIds.length > 0
     && typeof actions?.steerSessionQueue === 'function'
+  const canSendQueuedEmpty = !disabled
+    && !isRoomChat
+    && !isSubagent
+    && text === ''
+    && quotes.length === 0
+    && attachments.length === 0
+    && !running
+    && userQueuedIds.length > 0
+    && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function')
   const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
   const effectivePlaceholder = canSteerQueuedEmpty
     ? (enterToSend
       ? t('Press Enter to steer queued messages')
       : t('Press {shortcut} to steer queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
-    : placeholder
+    : canSendQueuedEmpty
+      ? (enterToSend
+        ? t('Press Enter to send queued messages')
+        : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
+      : placeholder
 
   const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },
     h('textarea', {
@@ -2909,12 +2948,22 @@ export const Composer = memo(function Composer({
         const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
         const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
         if (submitMode !== null && !isComposing(event)) {
-          // On an empty composer while running with queued user messages, Enter steers them now.
-          if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && running && userQueuedIds.length > 0 && typeof actions?.steerSessionQueue === 'function') {
+          // On an empty composer with queued user messages, Enter steers (while running) or sends (while idle, non-room/non-subagent).
+          const canTriggerQueued = running
+            ? typeof actions?.steerSessionQueue === 'function'
+            : (!isRoomChat && !isSubagent && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function'))
+          if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && userQueuedIds.length > 0 && canTriggerQueued) {
             event.preventDefault()
             if (event.repeat || steeringRef.current || Date.now() - lastSubmitAtRef.current < SUBMIT_STEER_GUARD_MS) return
             steeringRef.current = true
-            void Promise.resolve(actions.steerSessionQueue(sessionId, userQueuedIds))
+            const req = running
+              ? actions.steerSessionQueue(sessionId, userQueuedIds)
+              : (typeof actions?.sendSessionQueue === 'function'
+                ? actions.sendSessionQueue(sessionId, userQueuedIds)
+                : (async () => {
+                  for (const id of userQueuedIds) await actions.updateSessionQueue(sessionId, id, { kind: 'send' })
+                })())
+            void Promise.resolve(req)
               .catch(err => actions?.reportError?.(err, 'queue'))
               .finally(() => { steeringRef.current = false })
             return
@@ -3177,6 +3226,7 @@ export const ComposerArea = memo(function ComposerArea({
     !subagentReadOnly ? dock('queue', h(MemoDesktopQueueDock, {
       sessionId: composerSessionId,
       running,
+      canSendIdle: !isRoom && !viewingSubagent,
       readOnly,
       useSessionQueues,
       pendingQueue,

@@ -83,12 +83,11 @@ test('a CLI Bot row shows its agent mark right after the name, then its role', (
   assert.match(root.props['aria-label'], /^Coder, Reviewer/)
 })
 
-test('a Bot that runs on no CLI gets neither an agent mark nor a role tag', () => {
+test('a Bot that runs on no CLI gets no agent mark and still shows its role tag', () => {
   const root = botRow({ id: 'writer', name: 'Writer', createdAt: 1, role: 'Research' })
   assert.deepEqual(badgesOf(root), [])
-  assert.deepEqual(roleTagsOf(root), [])
-  // Its accessible name and DOM stay what they were before CLI Bots carried a role.
-  assert.equal(root.props['aria-label'], 'Writer')
+  assert.deepEqual(roleTagsOf(root).map(textOf), ['Research'])
+  assert.equal(root.props['aria-label'], 'Writer, Research')
 })
 
 test('a Bot without a role shows no empty role tag', () => {
@@ -121,13 +120,13 @@ test('a Main Bot that runs on no CLI keeps its tile as it was', () => {
   assert.deepEqual(roleTagsOf(root), [])
   assert.deepEqual(walk(root, node => classes(node).includes('bt-chip')).map(textOf), ['Research'])
   // Exactly the template it had before: one span, the name as its only text child, no extra
-  // wrapper and no modifier, and an accessible name without the role.
+  // wrapper and no modifier; the accessible name carries the role every Bot row now shows.
   const [tileName] = walk(root, node => classes(node).includes('bt-tile-name'))
   assert.equal(tileName.props.className, 'bt-tile-name')
   assert.deepEqual(tileName.props.children, ['Writer'])
   assert.deepEqual(walk(root, node => classes(node).includes('bt-row-title')), [])
   const [tile] = walk(root, node => classes(node).includes('bt-tile'))
-  assert.equal(tile.props['aria-label'], 'Writer, Main Bot')
+  assert.equal(tile.props['aria-label'], 'Writer, Research, Main Bot')
   assert.doesNotMatch(SHELL_CSS, /\.bt-tile-name\{[^}]*display:flex/)
   assert.match(SHELL_CSS, /\.bt-tile-name-cli\{[^}]*display:flex/)
 })
@@ -139,8 +138,10 @@ test('a short role tag does not need a wider minimum than its text', () => {
   assert.match(SHELL_CSS, /\.bt-row-name \.bt-row-role\{[^}]*min-width:0;min-width:calc-size\(max-content,min\(size,40px\)\)/)
 })
 
-test('a long role is capped, keeps its full text on hover, and gives way before the name', () => {
-  const role = 'A very long responsibility label that would not fit'
+// Checks the rendered root text and the stylesheet rules, not a computed layout.
+test('a long role keeps its full text on hover and the stylesheet caps it before the name', () => {
+  // 24 chars, the longest role the host stores (ROLE_MAX).
+  const role = 'Quarterly audit reviewer'
   const root = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-claude-code', role })
   const [tag] = roleTagsOf(root)
   assert.equal(tag.props.title, role)

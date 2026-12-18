@@ -29,6 +29,35 @@ const DEFAULT_CANCEL_ACK_TIMEOUT_MS = 3_000
 // On Windows, CreateProcessW caps total command-line length at 32K chars (and .cmd shims at 8K);
 // pass long appended system prompts via `--append-system-prompt-file` to stay well below OS limits.
 const DEFAULT_SYSTEM_FILE_THRESHOLD = process.platform === 'win32' ? 4_000 : 64_000
+const DEFAULT_FORCE_KILL_AFTER_MS = 5_000
+const POST_KILL_CLOSE_MS = 250
+
+function closeClaudeChild(child) {
+  if (child === undefined || child === null) return undefined
+  if (child.exitCode != null || child.signalCode != null) return undefined
+  terminateChild(child)
+  if (child.exitCode != null || child.signalCode != null) return undefined
+  if (typeof child.once !== 'function' || !Number.isSafeInteger(child.pid) || child.pid <= 0) return undefined
+  return new Promise((resolve) => {
+    let settled = false
+    let timer
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.off?.('exit', finish)
+      child.off?.('close', finish)
+      child.off?.('error', finish)
+      resolve()
+    }
+    child.once('exit', finish)
+    child.once('close', finish)
+    child.once('error', finish)
+    timer = setTimeout(finish, DEFAULT_FORCE_KILL_AFTER_MS + POST_KILL_CLOSE_MS)
+    timer.unref?.()
+    if (child.exitCode != null || child.signalCode != null) finish()
+  })
+}
 
 export class ClaudeEngine {
   constructor(route, engine, {
@@ -56,17 +85,26 @@ export class ClaudeEngine {
     this.noDisallowedTools = false
     this.forkSupported = undefined
     this.sessions = new Map()
+    this.closingChildren = new Set()
+  }
+
+  trackClosing(promise) {
+    if (promise === undefined || promise === null) return undefined
+    const tracked = Promise.resolve(promise).catch(() => {})
+    this.closingChildren.add(tracked)
+    tracked.finally(() => { this.closingChildren.delete(tracked) })
+    return tracked
   }
 
   // A live process holds its own event queue; the adapter drains it.
-  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs }) {
+  open(dshSessionId, { cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env }) {
     let session = this.sessions.get(dshSessionId)
     if (session !== undefined && session.dead) session = undefined
     if (session === undefined) {
       session = new ClaudeSession(this, dshSessionId)
       this.sessions.set(dshSessionId, session)
     }
-    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs })
+    return session.start({ cwd, resumeId, forkSession, system, mode, mcp, model, extraDirs, env })
   }
 
   prompt(session, blocks, options) {
@@ -109,15 +147,23 @@ export class ClaudeEngine {
     session.cancel()
   }
 
+  hasPendingCancel(session) {
+    return session !== undefined && (session.pendingCancel !== undefined || (session.cancelledPrompts ?? 0) > 0)
+  }
+
   compact(session) {
     return session.compact()
   }
 
   // The adapter stopped reading this session. A process takes its model and tool
   // server when it starts, so it leaves too; a later open resumes the CLI session.
-  forget(dshSessionId) {
-    this.sessions.get(dshSessionId)?.kill()
+  forget(dshSessionId, { expectedSession } = {}) {
+    const current = this.sessions.get(dshSessionId)
+    if (expectedSession !== undefined && current !== expectedSession) {
+      return expectedSession.kill?.()
+    }
     this.sessions.delete(dshSessionId)
+    return current?.kill()
   }
 
   async listModels() {
@@ -127,6 +173,11 @@ export class ClaudeEngine {
   async close() {
     for (const session of this.sessions.values()) session.kill()
     this.sessions.clear()
+    while (this.closingChildren.size > 0) {
+      const batch = [...this.closingChildren]
+      await Promise.allSettled(batch)
+      if (batch.every(entry => this.closingChildren.has(entry))) break
+    }
   }
 }
 
@@ -179,7 +230,7 @@ class ClaudeSession {
     }
   }
 
-  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs }) {
+  async start({ cwd, resumeId, forkSession = false, system, mode, mcp, model, extraDirs, env }) {
     if (this.child !== undefined) return this
     let bin = findEngineExecutableForLaunch(this.engine.engine, this.engine.findExecutable)
     if (bin instanceof Promise) {
@@ -275,7 +326,8 @@ class ClaudeSession {
     this.cwd = resumeId === undefined ? cwd : undefined
     let child
     try {
-      const specEnv = cleanEnv(this.engine.engine.env ?? this.engine.env ?? {})
+      const baseEnv = this.engine.engine.env ?? this.engine.env ?? {}
+      const specEnv = cleanEnv(env !== undefined && env !== null ? { ...baseEnv, ...env } : baseEnv)
       child = this.child = spawnAgent(bin, args, {
         // Team tools ride a loopback HTTP MCP server. Bun-backed claude.exe
         // routes even 127.0.0.1 through HTTP_PROXY/HTTPS_PROXY unless loopback
@@ -869,6 +921,7 @@ class ClaudeSession {
     this.resetTurnState()
     this.pendingPermissions.clear()
     this.running = false
+    let closing
     if (retireChild) {
       this.retired = true
       this.dead = true
@@ -876,9 +929,10 @@ class ClaudeSession {
       for (const resolve of this.idWaiters.splice(0)) resolve(this.cliSessionId)
       const child = this.child
       this.child = undefined
-      terminateChild(child)
+      closing = this.engine.trackClosing(closeClaudeChild(child))
     }
     this.emit({ type: 'done', reason: 'stop', usage })
+    return closing
   }
 
   // The CLI reports its session id with `system/init`, which arrives after
@@ -942,14 +996,15 @@ class ClaudeSession {
     signal?.throwIfAborted()
   }
 
-  async prompt(blocks, { signal, onDispatch } = {}) {
+  async prompt(blocks, { signal, onBeforeSend, onDispatch } = {}) {
     await this.waitForCancel(signal)
-    if (this.dead) {
+    if (this.dead || this.retired) {
       throw Object.assign(
         new Error(`${this.engine.engine.name} exited`),
         { code: 'LOCAL_AGENT_EXIT', ...(this.deadDuringCancel ? { cancelRecovery: true } : {}) },
       )
     }
+    signal?.throwIfAborted()
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
     } else {
@@ -963,8 +1018,9 @@ class ClaudeSession {
     this.pendingPrompts += 1
     this.settledTurn = false
     this.running = true
+    onBeforeSend?.()
     this.write({ type: 'user', message: { role: 'user', content: claudeContent(blocks) } })
-    if (!this.dead) onDispatch?.()
+    if (!this.dead && !signal?.aborted) onDispatch?.()
   }
 
   steer(input) {
@@ -1010,7 +1066,7 @@ class ClaudeSession {
     this.cleanupSystemFile()
     const child = this.child
     this.child = undefined
-    terminateChild(child)
+    return this.engine.trackClosing(closeClaudeChild(child))
   }
 }
 
