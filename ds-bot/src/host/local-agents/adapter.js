@@ -951,6 +951,38 @@ export class LocalAgentAdapter extends LlmAdapter {
     const requestedRoute = options[FAILOVER_REQUESTED] ?? route
     const verifyPair = async (closeExisting = true) => {
       const targetSpec = this.specOf(route)
+      if (requestedRoute !== undefined && requestedRoute !== route) {
+        const reqSpec = this.specOf(requestedRoute)
+        if (reqSpec === undefined || reqSpec.enabled === false) {
+          if (closeExisting) {
+            const cur = this.live.get(sessionId)
+            if (cur !== undefined) await this.closeLive(cur)
+          }
+          throw new LlmError(
+            reqSpec === undefined
+              ? `Unknown local agent ${requestedRoute}`
+              : `${reqSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+            'LOCAL_AGENT_MISSING',
+          )
+        }
+        // If failover sibling B was removed, disabled, or opted out of failover — or
+        // bound route A opted out of failover — never hard-fail while another sibling C
+        // may be healthy: disqualify B and let stream() re-route from A's latest policy.
+        if (targetSpec === undefined || targetSpec.enabled === false || targetSpec.autoFailover === false || reqSpec.autoFailover === false) {
+          if (closeExisting) {
+            const cur = this.live.get(sessionId)
+            if (cur !== undefined) await this.closeLive(cur)
+          }
+          const disqualified = targetSpec === undefined || targetSpec.enabled === false || targetSpec.autoFailover === false
+            ? route
+            : undefined
+          throw Object.assign(new Error('local agent failover policy changed'), {
+            code: 'LOCAL_AGENT_REROUTE',
+            disqualifiedRoute: disqualified,
+          })
+        }
+        return targetSpec
+      }
       if (targetSpec === undefined) {
         if (closeExisting) {
           const cur = this.live.get(sessionId)
@@ -964,26 +996,6 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (cur !== undefined) await this.closeLive(cur)
         }
         throw new LlmError(`${targetSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
-      }
-      if (requestedRoute !== undefined && requestedRoute !== route) {
-        const reqSpec = this.specOf(requestedRoute)
-        if (reqSpec?.enabled === false) {
-          if (closeExisting) {
-            const cur = this.live.get(sessionId)
-            if (cur !== undefined) await this.closeLive(cur)
-          }
-          throw new LlmError(`${reqSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
-        }
-        if (reqSpec?.autoFailover === false || targetSpec.autoFailover === false) {
-          if (closeExisting) {
-            const cur = this.live.get(sessionId)
-            if (cur !== undefined) await this.closeLive(cur)
-          }
-          throw Object.assign(new Error('local agent failover policy changed'), {
-            code: 'LOCAL_AGENT_REROUTE',
-            disqualifiedRoute: targetSpec.autoFailover === false ? route : undefined,
-          })
-        }
       }
       return targetSpec
     }
@@ -1547,43 +1559,53 @@ export class LocalAgentAdapter extends LlmAdapter {
     const route = sourceLive?.route ?? sourceRecord?.route
     const sourceCliId = sourceLive?.cliSessionId ?? sourceRecord?.cliSessionId
     if (!route || !sourceCliId) return undefined
-    const spec = this.specOf(route)
-    if (spec === undefined || spec.enabled === false) return undefined
-    const boundRoute = this.deps.boundRouteFor?.(fromId)
-    if (boundRoute !== undefined) {
-      const boundSpec = this.specOf(boundRoute)
-      if (boundSpec?.enabled === false) return undefined
-      if (route !== boundRoute && (boundSpec?.autoFailover === false || spec.autoFailover === false)) return undefined
-      if (boundRoute !== route && this.hasRouteGate(boundRoute)) await this.gateOfRoute(boundRoute)
+    const verifyForkReady = () => {
+      const liveNow = this.live.get(fromId)
+      const recordNow = this.deps.record(fromId)
+      const routeNow = liveNow?.route ?? recordNow?.route
+      const cliIdNow = liveNow?.cliSessionId ?? recordNow?.cliSessionId
+      if (routeNow !== route || cliIdNow !== sourceCliId) return null
+      const specNow = this.specOf(routeNow)
+      if (specNow === undefined || specNow.enabled === false) return null
+      const boundRouteNow = this.deps.boundRouteFor?.(fromId)
+      if (boundRouteNow !== undefined) {
+        const boundSpecNow = this.specOf(boundRouteNow)
+        if (boundSpecNow?.enabled === false) return null
+        if (routeNow !== boundRouteNow && (boundSpecNow?.autoFailover === false || specNow.autoFailover === false)) return null
+      }
+      return { liveNow, recordNow, specNow, boundRouteNow }
     }
-    // Forking continues the parent's thread chain under the route's account;
-    // during an identity switch that chain belongs to the old account, so the
-    // fork waits exactly like a new session would.
-    await this.gateOfRoute(route)
-    // Everything read above predates the gate. An identity change that landed
-    // while waiting closed the live session and dropped the persisted record:
-    // the source must be re-read afterwards, and a fork whose parent thread no
-    // longer exists (or no longer carries the same CLI session id) falls back
-    // to a fresh session instead of resuming the OLD account's thread under
-    // the new one.
-    const liveNow = this.live.get(fromId)
-    const recordNow = this.deps.record(fromId)
-    const routeNow = liveNow?.route ?? recordNow?.route
-    const cliIdNow = liveNow?.cliSessionId ?? recordNow?.cliSessionId
-    if (routeNow !== route || cliIdNow !== sourceCliId) return undefined
-    const specNow = this.specOf(route)
-    if (specNow === undefined || specNow.enabled === false) return undefined
-    const boundRouteNow = this.deps.boundRouteFor?.(fromId)
-    if (boundRouteNow !== undefined) {
-      const boundSpecNow = this.specOf(boundRouteNow)
-      if (boundSpecNow?.enabled === false) return undefined
-      if (routeNow !== boundRouteNow && (boundSpecNow?.autoFailover === false || specNow.autoFailover === false)) return undefined
+    const waitForkStable = async () => {
+      for (;;) {
+        const state = verifyForkReady()
+        if (state === null) return null
+        const gates = []
+        if (this.hasRouteGate(route)) gates.push(this.gateOfRoute(route))
+        if (state.boundRouteNow !== undefined && state.boundRouteNow !== route && this.hasRouteGate(state.boundRouteNow)) {
+          gates.push(this.gateOfRoute(state.boundRouteNow))
+        }
+        if (gates.length === 0) return state
+        await Promise.all(gates)
+      }
     }
+    let stable = await waitForkStable()
+    if (stable === null) return undefined
+    let { liveNow, recordNow, specNow } = stable
     if (this.isForkUnsupported(route) || liveNow?.engine?.forkSupported === false) {
       this.forkUnsupportedRoutes.add(route)
       return undefined
     }
-    const resolvedCwd = cwd ?? liveNow?.cwd ?? recordNow?.cwd ?? await this.deps.cwdFor(toId)
+    const syncCwd = cwd ?? liveNow?.cwd ?? recordNow?.cwd
+    const resolvedCwd = syncCwd ?? await this.deps.cwdFor(toId)
+    if (syncCwd === undefined) {
+      stable = await waitForkStable()
+      if (stable === null) return undefined
+      ;({ liveNow, recordNow, specNow } = stable)
+      if (this.isForkUnsupported(route) || liveNow?.engine?.forkSupported === false) {
+        this.forkUnsupportedRoutes.add(route)
+        return undefined
+      }
+    }
     const resolvedModel = model ?? liveNow?.model ?? recordNow?.model
     if (specNow.kind === 'codex') {
       // Prefer the live parent session's existing Codex app-server so we neither spawn
@@ -1919,31 +1941,52 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // ---------------------------------------------------------------------------
+  async waitAnyGate(routes, signal) {
+    signal?.throwIfAborted()
+    const waiters = routes.filter(r => this.hasRouteGate(r)).map(r => this.gateOfRoute(r))
+    if (waiters.length === 0) return
+    if (signal === undefined) {
+      await Promise.race(waiters)
+      return
+    }
+    let onAbort
+    const abortPromise = new Promise((_, reject) => {
+      onAbort = () => reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      await Promise.race([...waiters, abortPromise])
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
   async resolveQuotaRouteWaiting(requestedRoute, { sessionId, exclude = new Set(), warmRoute, signal } = {}) {
     if (typeof this.deps.resolveQuotaRoute !== 'function') return undefined
-    let resolution
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    for (;;) {
+      signal?.throwIfAborted()
       if (requestedRoute !== undefined && !exclude.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
-        await this.gateOfRoute(requestedRoute)
-        signal?.throwIfAborted()
+        await this.waitAnyGate([requestedRoute], signal)
+        continue
       }
       const requestedSpec = requestedRoute === undefined ? undefined : this.specOf(requestedRoute)
       if (requestedSpec?.enabled === false) {
         throw new LlmError(`${requestedSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
       }
-      resolution = this.deps.resolveQuotaRoute(requestedRoute, {
+      const resolution = this.deps.resolveQuotaRoute(requestedRoute, {
         sessionId,
         exclude,
         ...(warmRoute !== undefined ? { warmRoute } : {}),
       })
       if (resolution?.route == null && Array.isArray(resolution?.gatedRoutes) && resolution.gatedRoutes.length > 0) {
-        await Promise.all(resolution.gatedRoutes.map(gated => this.gateOfRoute(gated)))
-        signal?.throwIfAborted()
-        continue
+        const active = resolution.gatedRoutes.filter(gated => this.hasRouteGate(gated))
+        if (active.length > 0) {
+          await this.waitAnyGate(active, signal)
+          continue
+        }
       }
       return resolution
     }
-    return resolution
   }
 
   async *stream(options) {
@@ -4050,11 +4093,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     const boundRoute = named ?? this.deps.boundRouteFor?.(sid)
     const record = named !== undefined ? { route: named, model: namedModel } : this.live.get(sid) ?? this.deps.record(sessionId)
     const requestedRoute = named !== undefined ? named : (boundRoute ?? record?.route)
+    const model = named !== undefined ? namedModel : (record?.model ?? this.deps.boundModelFor?.(sid))
     const warmRoute = named === undefined && boundRoute !== undefined && record?.route !== undefined && record.route !== boundRoute
       ? record.route
       : undefined
     if (requestedRoute !== undefined && !tried.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
-      await this.gateOfRoute(requestedRoute)
+      await this.waitAnyGate([requestedRoute], signal)
       signal?.throwIfAborted()
     }
     const requestedSpec = requestedRoute === undefined ? undefined : this.specOf(requestedRoute)
@@ -4075,38 +4119,42 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (resolution?.route == null && resolution?.allExhausted === true) {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, tried), 'LOCAL_AGENT_QUOTA')
     }
-    let spec = route === undefined ? undefined : this.specOf(route)
-    if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
-    if (spec.enabled === false) {
-      throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
-    }
-    // An identity change in progress bars even an auxiliary one-shot: it would
-    // spawn a CLI against the account being replaced. Waiting is safe here —
-    // unlike askModels, a side-ask never runs inside the invalidation chain.
-    if (boundRoute !== undefined && boundRoute !== route && this.hasRouteGate(boundRoute)) {
-      await this.gateOfRoute(boundRoute)
+    // Wait until both the selected route and the bound route are simultaneously
+    // ungated, then re-verify the bound route first so a disabled/opted-out sibling B
+    // reroutes cleanly to healthy sibling C instead of hard-failing.
+    for (;;) {
+      const gates = []
+      if (route !== undefined && this.hasRouteGate(route)) gates.push(route)
+      const bCheck = named ?? this.deps.boundRouteFor?.(sid)
+      if (bCheck !== undefined && bCheck !== route && this.hasRouteGate(bCheck)) gates.push(bCheck)
+      if (gates.length === 0) break
+      await this.waitAnyGate(gates, signal)
       signal?.throwIfAborted()
     }
-    if (route !== undefined) await this.gateOfRoute(route)
-    signal?.throwIfAborted()
-    spec = route === undefined ? undefined : this.specOf(route)
-    if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
-    if (spec.enabled === false) {
-      throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
-    }
     const boundRouteAfter = named ?? this.deps.boundRouteFor?.(sid)
-    if (boundRouteAfter !== undefined) {
+    const spec = route === undefined ? undefined : this.specOf(route)
+    if (boundRouteAfter !== undefined && route !== boundRouteAfter) {
       const boundSpecAfter = this.specOf(boundRouteAfter)
-      if (boundSpecAfter?.enabled === false) {
-        throw new LlmError(`${boundSpecAfter.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+      if (boundSpecAfter === undefined || boundSpecAfter.enabled === false) {
+        throw new LlmError(
+          boundSpecAfter === undefined
+            ? `Unknown local agent ${boundRouteAfter}`
+            : `${boundSpecAfter.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+          'LOCAL_AGENT_MISSING',
+        )
       }
-      if (route !== boundRouteAfter && (boundSpecAfter?.autoFailover === false || spec.autoFailover === false)) {
+      if (spec === undefined || spec.enabled === false || spec.autoFailover === false || boundSpecAfter.autoFailover === false) {
         const nextTried = new Set(tried)
-        if (spec.autoFailover === false) nextTried.add(route)
+        if (spec === undefined || spec.enabled === false || spec.autoFailover === false) nextTried.add(route)
         return await this.ask(sessionId, {
           system, prompt, signal, route: named, model: namedModel, kind, retryCliFlags,
           [FAILOVER_TRIED]: nextTried,
         })
+      }
+    } else {
+      if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
+      if (spec.enabled === false) {
+        throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
       }
     }
     // Same generation contract as the streaming path: an auxiliary ask that ends
@@ -4127,14 +4175,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       effectiveSignal.throwIfAborted()
       probeDir = this.deps.probeCwd()
       session = await engine.open(sideId, {
-        cwd: probeDir, mcp: undefined, mode: cliMode(spec.kind, 'read-only'), preset: 'read-only', model: record.model, ephemeral: true,
+        cwd: probeDir, mcp: undefined, mode: cliMode(spec.kind, 'read-only'), preset: 'read-only', model, ephemeral: true,
         instructions: spec.kind === 'codex' ? system : undefined,
         system: spec.kind === 'claude' ? system : undefined,
       }).catch(error => { throw toLlmError(error, { spec, route }) })
       effectiveSignal.throwIfAborted()
       const side = { state: 'running', pending: new Map(), spec, route }
       // A decision needs no long thinking: the least the model offers, when it lists any.
-      const efforts = (this.modelCache.get(route) ?? []).find(model => model.id === record.model)?.reasoning?.efforts ?? []
+      const efforts = (this.modelCache.get(route) ?? []).find(entry => entry.id === model)?.reasoning?.efforts ?? []
       const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id
       // An ACP prompt resolves only when its turn ends, and its events wait in the
       // queue; a prompt the CLI refuses ends the request at once.
@@ -4142,7 +4190,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         .then(() => new Promise(() => {}), error => ({ type: 'error', error }))
       const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
       this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
-      return this.meter({ sessionId, route, model: record.model }, result, kind).text
+      return this.meter({ sessionId, route, model }, result, kind).text
     } catch (error) {
       const llmError = toLlmError(error, { spec, route })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {

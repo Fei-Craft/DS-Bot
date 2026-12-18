@@ -377,14 +377,18 @@ export class QuotaFailoverPool {
     const requestedEntry = poolEntries.find(entry => entry.route === requestedRoute)
 
     if (healthy.length === 0) {
-      const gatedHealthy = poolEntries.filter(entry => !entry.excluded && entry.gated && entry.signedIn !== false && entry.cooldown === null)
+      // Any non-excluded candidate currently under a route gate may become usable
+      // when its gate releases (e.g. an in-progress login finishing or a config save
+      // completing). Signal those gated routes so callers wait for the first gate
+      // to release and re-resolve instead of falsely reporting LOCAL_AGENT_QUOTA.
+      const gatedPending = poolEntries.filter(entry => !entry.excluded && entry.gated)
       const signedInPool = poolEntries.filter(entry => entry.signedIn !== false).map(entry => entry.route)
-      if (gatedHealthy.length > 0) {
+      if (gatedPending.length > 0) {
         return {
           route: null,
           switched: false,
           allExhausted: false,
-          gatedRoutes: gatedHealthy.map(entry => entry.route),
+          gatedRoutes: gatedPending.map(entry => entry.route),
           poolSize: unique.length,
           signedInPool,
           earliestResetAt: null,

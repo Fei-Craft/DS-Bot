@@ -577,6 +577,12 @@ export function install(rt, {
       const provider = ref === undefined ? undefined : splitRef(ref)?.provider
       return provider !== undefined && isLocalAgentRoute(provider) ? provider : undefined
     },
+    boundModelFor: (sessionId) => {
+      const bot = rt.botOf?.(rt.selfOf?.(sessionId))
+      const ref = bot?.model ?? bot?.appliedModel
+      const parts = ref === undefined ? undefined : splitRef(ref)
+      return parts !== undefined && isLocalAgentRoute(parts.provider) ? parts.model : undefined
+    },
     usedModels: route => usedRefs().map(ref => splitRef(ref)).filter(used => used?.provider === route).map(used => used.model),
     record: sessionId => store().sessions[sessionId],
     saveRecord: (sessionId, record) => {
@@ -1049,6 +1055,9 @@ export function install(rt, {
           }
           detectedVersion = version.version
         }
+        if (adapter.hasRouteGate(route) || !isRouteEnabled(route) || (routeConfigGen.get(route) ?? 0) !== gen) {
+          return unsupportedQuota('unavailable')
+        }
         const probed = await quota.probe(entry.path, {
           signal,
           env: target.spec.env ?? {},
@@ -1216,20 +1225,34 @@ export function install(rt, {
           ensureProfileDir(dir, { managed })
           const addedRoute = profileRoute(clean.baseRoute, clean.id)
           pendingProfileAdds.add(addedRoute)
-          let pushed = false
+          let committed = false
           try {
             if (!found.has(clean.baseRoute)) await scan()
             await Promise.all([probeVersions(), probeProfileSignIn(clean, { force: true })])
-            // Keep clean hidden from every read/execution path via pendingProfileAdds
-            // until rt.save() succeeds, so a failed save can never expose an uncommitted profile.
-            store().profiles.push(clean)
-            pushed = true
-            await rt.save()
-          } catch (error) {
-            if (pushed) {
-              const at = store().profiles.indexOf(clean)
-              if (at !== -1) store().profiles.splice(at, 1)
+            // Transactional save: stage -> snapshot -> revert happens synchronously
+            // inside store.js before any disk I/O, and commit() publishes clean ONLY
+            // after the atomic rename succeeds (failing closed if the write lock was lost).
+            await rt.save({
+              required: true,
+              stage: () => {
+                store().profiles.push(clean)
+                return () => {
+                  const at = store().profiles.indexOf(clean)
+                  if (at !== -1) store().profiles.splice(at, 1)
+                }
+              },
+              commit: () => {
+                store().profiles.push(clean)
+                committed = true
+              },
+            })
+            if (!committed) {
+              if (!store().profiles.includes(clean)) store().profiles.push(clean)
+              committed = true
             }
+          } catch (error) {
+            const at = store().profiles.indexOf(clean)
+            if (at !== -1) store().profiles.splice(at, 1)
             clearProfileProbe(addedRoute)
             manager.clearIdentityCache(addedRoute)
             if (createdManagedDir) {
@@ -1329,7 +1352,7 @@ export function install(rt, {
             }
             if (enabledChanged) applyRoutes()
             await rt.catalog?.({ fresh: true })
-            await rt.save()
+            await rt.save({ required: true })
             if (enabledChanged && enabledNow) unblockAfterRelease = true
           } catch (error) {
             entry.name = snapshot.name
@@ -1355,9 +1378,13 @@ export function install(rt, {
           }
           if (unblockAfterRelease) {
             const signedInNow = profileProbes.get(route)?.signedIn
-            const hasUsableCandidate = signedInNow !== false
-              || sameEngineCandidates(route).some(candidate => signInStateOf(candidate) !== false)
-            if (hasUsableCandidate) {
+            const runnable = quotaFailover.selectRoute(route, {
+              candidates: sameEngineCandidates(route),
+              hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+              signInState: signInStateOf,
+              peekQuota: candidate => quotaProbes.peek(candidate),
+            })
+            if (runnable?.route != null) {
               unblockSameEngineBots(route, {
                 includeQuota: signedInNow !== false,
                 includeDisabled: true,
@@ -1402,7 +1429,7 @@ export function install(rt, {
             clearRouteSessions(route)
             applyRoutes()
             await rt.catalog?.({ fresh: true })
-            await rt.save()
+            await rt.save({ required: true })
           } catch (error) {
             if (removedIndex !== -1 && !store().profiles.includes(entry)) {
               store().profiles.splice(Math.min(removedIndex, store().profiles.length), 0, entry)
@@ -1451,7 +1478,7 @@ export function install(rt, {
             }
           }
           try {
-            await rt.save()
+            await rt.save({ required: true })
           } catch (error) {
             let restoreCursor = 0
             for (let i = 0; i < list.length; i += 1) {
@@ -1503,7 +1530,7 @@ export function install(rt, {
             }
             applyRoutes()
             await rt.catalog?.({ fresh: true })
-            await rt.save()
+            await rt.save({ required: true })
             if (enabledChanged && enabledNow) unblockAfterRelease = true
           } catch (error) {
             if (prevHad) globalsMap()[route] = prevEntry
@@ -1515,9 +1542,13 @@ export function install(rt, {
           }
           if (unblockAfterRelease) {
             const signedInNow = found.get(route)?.signedIn
-            const hasUsableCandidate = signedInNow !== false
-              || sameEngineCandidates(route).some(candidate => signInStateOf(candidate) !== false)
-            if (hasUsableCandidate) {
+            const runnable = quotaFailover.selectRoute(route, {
+              candidates: sameEngineCandidates(route),
+              hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+              signInState: signInStateOf,
+              peekQuota: candidate => quotaProbes.peek(candidate),
+            })
+            if (runnable?.route != null) {
               unblockSameEngineBots(route, {
                 includeQuota: signedInNow !== false,
                 includeDisabled: true,
