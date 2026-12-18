@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createCipheriv } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import weixin from '../src/host/im/platforms/weixin.js'
@@ -180,6 +180,125 @@ test('send goes through sendmessage with the stored context_token, chunked at th
   assert.equal(new Set(parts.map(part => part.ids[0])).size, sends.length, 'each chunk keeps its own id')
   for (const part of parts) assert.ok(part.ids[0].startsWith('ds-bot-'))
   assert.equal(ids.length, sends.length)
+})
+
+test('sendFile uploads AES-encrypted bytes and sends a file card for either ticket format', async (t) => {
+  const fake = await fakeIlink()
+  fake.replies.holdUpdates = true
+  const uploads = []
+  const config = env(fake, { contextTokens: { u1: 'tok-u1' } })
+  config.fetch = async (url, init) => {
+    const path = new URL(url).pathname
+    if (path !== '/cdn/upload' && path !== '/signed-upload') return globalThis.fetch(url, init)
+    uploads.push({ url: String(url), init })
+    return new Response(null, { headers: { 'x-encrypted-param': 'download-ticket' } })
+  }
+  const handle = weixin.connect(FIELDS, config, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const chat = { key: 'u1', kind: 'direct' }
+  const file = { name: '报告.pdf', data: Buffer.from('%PDF-placeholder') }
+  assert.equal(file.data.length, 16)
+  const fullUrl = `${fake.base}signed-upload?encrypted_query_param=a%20b&filekey=server-key&taskid=9`
+  const fallback = 'fallback/+&?'
+  for (const ticket of [{ upload_full_url: fullUrl }, { upload_full_url: fullUrl, upload_param: fallback }, { upload_param: fallback }]) {
+    fake.replies['/ilink/bot/getuploadurl'] = ticket
+    const { messageId } = await handle.sendFile(chat, file)
+    const { params } = fake.calls.findLast(call => call.path === '/ilink/bot/getuploadurl')
+    assert.match(params.filekey, /^[0-9a-f]{32}$/)
+    assert.match(params.aeskey, /^[0-9a-f]{32}$/)
+    assert.equal(params.media_type, 3)
+    assert.equal(params.to_user_id, chat.key)
+    assert.equal(params.rawsize, file.data.length)
+    assert.equal(params.rawfilemd5, createHash('md5').update(file.data).digest('hex'))
+    assert.equal(params.filesize, 32)
+    assert.equal(params.no_need_thumb, true)
+    const { url, init } = uploads.at(-1)
+    if (ticket.upload_full_url) {
+      assert.equal(url, fullUrl)
+    } else {
+      const parsed = new URL(url)
+      assert.equal(parsed.pathname, '/cdn/upload')
+      assert.equal(parsed.searchParams.get('encrypted_query_param'), fallback)
+      assert.equal(parsed.searchParams.get('filekey'), params.filekey)
+    }
+    assert.equal(init.method, 'POST')
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.headers['content-type'], 'application/octet-stream')
+    assert.equal(init.body.length, params.filesize)
+    const decipher = createDecipheriv('aes-128-ecb', Buffer.from(params.aeskey, 'hex'), null)
+    assert.deepEqual(Buffer.concat([decipher.update(init.body), decipher.final()]), file.data)
+    const { msg } = fake.calls.findLast(call => call.path === '/ilink/bot/sendmessage').params
+    assert.deepEqual(msg, {
+      from_user_id: '', to_user_id: chat.key, client_id: messageId,
+      message_type: 2, message_state: 2, context_token: 'tok-u1',
+      item_list: [{
+        type: 4,
+        file_item: {
+          media: {
+            encrypt_query_param: 'download-ticket',
+            aes_key: Buffer.from(params.aeskey).toString('base64'),
+            encrypt_type: 1,
+          },
+          file_name: file.name,
+          len: String(file.data.length),
+        },
+      }],
+    })
+  }
+  assert.equal(uploads.length, 3)
+
+  await handle.sendImage(chat, { data: file.data })
+  const imageTicket = fake.calls.findLast(call => call.path === '/ilink/bot/getuploadurl').params
+  const image = fake.calls.findLast(call => call.path === '/ilink/bot/sendmessage').params.msg.item_list[0]
+  assert.equal(imageTicket.media_type, 1)
+  assert.deepEqual(image, {
+    type: 2,
+    image_item: {
+      media: {
+        encrypt_query_param: 'download-ticket',
+        aes_key: Buffer.from(imageTicket.aeskey).toString('base64'),
+        encrypt_type: 1,
+      },
+      mid_size: 32,
+    },
+  })
+})
+
+test('sendFile stops on missing context, a failed ticket, or missing CDN header', async (t) => {
+  const fake = await fakeIlink()
+  fake.replies.holdUpdates = true
+  const config = env(fake, { contextTokens: { u1: 'tok-u1' } })
+  let uploads = 0
+  config.fetch = async (url, init) => {
+    if (new URL(url).pathname !== '/cdn/upload') return globalThis.fetch(url, init)
+    uploads += 1
+    return new Response(null)
+  }
+  const handle = weixin.connect(FIELDS, config, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const file = { name: 'report.pdf', data: Buffer.from('payload') }
+  const chat = { key: 'u1', kind: 'direct' }
+  const ticketPath = '/ilink/bot/getuploadurl'
+
+  await assert.rejects(handle.sendFile({ key: 'u2', kind: 'direct' }, file), {
+    message: /missing context token/,
+    permanent: true,
+  })
+  assert.equal(fake.calls.some(call => call.path === ticketPath), false)
+
+  for (const [ticket, message] of [
+    [{ errcode: -2, errmsg: 'window closed' }, /WeChat refused the file upload \(window closed\)/],
+    [{ ret: 0, detail: 'no address' }, /no upload address/],
+  ]) {
+    fake.replies[ticketPath] = ticket
+    await assert.rejects(handle.sendFile(chat, file), { message, permanent: true, rawAnswer: ticket })
+  }
+  assert.equal(uploads, 0)
+
+  fake.replies[ticketPath] = { upload_param: 'upload-ticket' }
+  await assert.rejects(handle.sendFile(chat, file), { message: /no download parameter/, permanent: true })
+  assert.equal(uploads, 1)
+  assert.equal(fake.calls.some(call => call.path === '/ilink/bot/sendmessage'), false)
 })
 
 test('a quoted reply carries the ids in protocol order and the text the platform kept', async (t) => {

@@ -1,3 +1,4 @@
+import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
@@ -434,12 +435,30 @@ function filesFromClipboard(clipboardData) {
   return extractDroppedFiles(clipboardData)
 }
 
-// What the Bot views' voice/quote/paste helpers ask of a composer:
-// where the caret is, text insertion at caret, and focusing the textarea.
-function useInput(field, textRef, setText, setCaret, onEdit, insertQuote) {
+// What the Bot views' voice/quote/paste/deep-view helpers ask of a composer:
+// where the caret is, replacing or inserting text, persisting draft, and focusing the textarea.
+function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persistDraft) {
   return useMemo(() => ({
     insertQuote,
     captureInsertion: () => (field.current ? { start: field.current.selectionStart, end: field.current.selectionEnd } : null),
+    setDraft: (value) => {
+      const nextText = String(value ?? '')
+      const nextCaret = nextText.length
+      onEdit?.()
+      textRef.current = nextText
+      setText(nextText)
+      setCaret?.(nextCaret)
+      const restore = () => {
+        const node = field.current
+        if (!node) return
+        node.focus?.()
+        node.setSelectionRange?.(nextCaret, nextCaret)
+      }
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
+      else restore()
+      return true
+    },
+    persistDraft: () => persistDraft?.(),
     insertText: (value, at) => {
       const current = textRef.current ?? ''
       const start = Math.max(0, Math.min(at?.start ?? current.length, current.length))
@@ -460,7 +479,7 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote) {
       else restore()
       return true
     },
-  }), [field, textRef, setText, setCaret, onEdit, insertQuote])
+  }), [field, textRef, setText, setCaret, onEdit, insertQuote, persistDraft])
 }
 
 const draftQuotesByChat = new Map()
@@ -787,7 +806,25 @@ export const Composer = memo(function Composer({
     else focusComposer()
     return true
   }, [persistCurrentQuotes])
-  const inputActions = useInput(field, textRef, setText, setCaret, noteTextEdit, insertQuote)
+  const persistCurrentDraft = useCallback(() => {
+    const scopeId = draftScopeIdRef.current
+    if (!scopeId || hydratedChatRef.current !== scopeId) return
+    writeDraft({
+      chatId: scopeId,
+      part: sessionIdRef.current,
+      text: textRef.current ?? '',
+      quotes: quotesRef.current ?? [],
+      files: (attachmentsRef.current ?? []).map(item => ({
+        kind: item.isImage ? 'image' : 'file',
+        file: item.file,
+        ...(item.pastedText ? { pastedText: item.pastedText } : {}),
+      })),
+    })
+  }, [])
+  const inputActions = useInput(field, textRef, setText, setCaret, noteTextEdit, insertQuote, persistCurrentDraft)
+  useEffect(() => { setDeepViewInputActions(inputActions); return () => setDeepViewInputActions(undefined) }, [inputActions])
+  useEffect(() => { setDeepViewDraftSnapshot(text, 'plain') }, [text, chatKey])
+  useEffect(() => () => setDeepViewDraftSnapshot('', 'plain'), [])
   useEffect(() => {
     if (!insertQuoteRef) return undefined
     insertQuoteRef.current = insertQuote
@@ -2779,12 +2816,25 @@ export const Composer = memo(function Composer({
     && running
     && userQueuedIds.length > 0
     && typeof actions?.steerSessionQueue === 'function'
+  const canSendQueuedEmpty = !disabled
+    && !isRoomChat
+    && !isSubagent
+    && text === ''
+    && quotes.length === 0
+    && attachments.length === 0
+    && !running
+    && userQueuedIds.length > 0
+    && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function')
   const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
   const effectivePlaceholder = canSteerQueuedEmpty
     ? (enterToSend
       ? t('Press Enter to steer queued messages')
       : t('Press {shortcut} to steer queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
-    : placeholder
+    : canSendQueuedEmpty
+      ? (enterToSend
+        ? t('Press Enter to send queued messages')
+        : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
+      : placeholder
 
   const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },
     h('textarea', {
@@ -2872,12 +2922,22 @@ export const Composer = memo(function Composer({
         const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
         const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
         if (submitMode !== null && !isComposing(event)) {
-          // On an empty composer while running with queued user messages, Enter steers them now.
-          if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && running && userQueuedIds.length > 0 && typeof actions?.steerSessionQueue === 'function') {
+          // On an empty composer with queued user messages, Enter steers (while running) or sends (while idle, non-room/non-subagent).
+          const canTriggerQueued = running
+            ? typeof actions?.steerSessionQueue === 'function'
+            : (!isRoomChat && !isSubagent && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function'))
+          if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && userQueuedIds.length > 0 && canTriggerQueued) {
             event.preventDefault()
             if (event.repeat || steeringRef.current || Date.now() - lastSubmitAtRef.current < SUBMIT_STEER_GUARD_MS) return
             steeringRef.current = true
-            void Promise.resolve(actions.steerSessionQueue(sessionId, userQueuedIds))
+            const req = running
+              ? actions.steerSessionQueue(sessionId, userQueuedIds)
+              : (typeof actions?.sendSessionQueue === 'function'
+                ? actions.sendSessionQueue(sessionId, userQueuedIds)
+                : (async () => {
+                  for (const id of userQueuedIds) await actions.updateSessionQueue(sessionId, id, { kind: 'send' })
+                })())
+            void Promise.resolve(req)
               .catch(err => actions?.reportError?.(err, 'queue'))
               .finally(() => { steeringRef.current = false })
             return
@@ -3140,6 +3200,7 @@ export const ComposerArea = memo(function ComposerArea({
     !subagentReadOnly ? dock('queue', h(MemoDesktopQueueDock, {
       sessionId: composerSessionId,
       running,
+      canSendIdle: !isRoom && !viewingSubagent,
       readOnly,
       useSessionQueues,
       pendingQueue,
