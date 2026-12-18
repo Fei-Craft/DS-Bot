@@ -1978,6 +1978,7 @@ export const FR = {
   "The local agent is not available": "L’agent local n’est pas disponible",
   "The local agent needs a sign-in": "L’agent local nécessite une connexion",
   "The local agent is out of quota": "L’agent local n’a plus de quota",
+  "The current local agent account stopped mid-reply; the next turn will use a backup account": "Le compte actuel de l’agent local s’est interrompu en cours de réponse ; le prochain tour utilisera un compte de secours",
   "The local agent is busy right now": "L’agent local est occupé pour le moment",
   "The local agent closed unexpectedly": "L’agent local s’est fermé de manière inattendue",
   "The local agent failed": "L’agent local a échoué",

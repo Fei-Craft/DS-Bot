@@ -3319,6 +3319,13 @@ export class LocalAgentAdapter extends LlmAdapter {
               reason: failoverReason,
               armedForNextTurn: true,
             })
+            // This turn already streamed partial output so it cannot be replayed,
+            // but a healthy backup account is armed for the next turn. Emit a
+            // non-blocking code so the scheduler does not block the Bot or fail
+            // its other queued background works.
+            const armedError = new LlmError(llmError.message, 'LOCAL_AGENT_FAILOVER_ARMED')
+            armedError.causeCode = llmError.code
+            throw armedError
           }
         }
       }
@@ -5700,10 +5707,24 @@ function repairCode(code, inputBlocked) {
   if (inputBlocked && isLocalAgentInputBlockCode(code)) return INPUT_CONTENT_BLOCKED
   switch (typeof code === 'string' ? code.toLowerCase().replace(/-/g, '_') : undefined) {
     case 'auth_failed':
+    case 'auth_error':
+    case 'auth_required':
     case 'unauthorized':
     case 'unauthenticated':
     case 'authentication_failed':
+    case 'authentication_error':
+    case 'invalid_api_key':
+    case 'invalid_token':
+    case 'invalid_auth':
+    case 'invalid_credentials':
+    case 'token_expired':
+    case 'expired_token':
+    case 'credentials_expired':
+    case 'session_expired':
+    case 'login_required':
     case 'not_logged_in':
+    case 'not_signed_in':
+    case 'http_401':
       return 'LOCAL_AGENT_SIGNIN'
     case 'rate_limit':
     case 'rate_limit_exceeded':

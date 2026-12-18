@@ -43,7 +43,7 @@ const NON_RETRYABLE_ALWAYS_CODES = new Set([
   'ABORTED', 'CLIENT_UPGRADE_REQUIRED', 'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT',
   'UNSUPPORTED_OPTION', 'UNSUPPORTED_REASONING_EFFORT', 'INVALID_CONFIG',
   'NO_CREDENTIAL_STORE', 'INVALID_REPLAY_STATE', 'IMAGE_OFFLOAD_REQUIRED',
-  'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA',
+  'LOCAL_AGENT_MISSING', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_FAILOVER_ARMED',
   'LOCAL_AGENT_EXIT', 'LOCAL_AGENT_ERROR', 'LOCAL_AGENT_SESSION_LOST',
   'TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT',
 ])
@@ -708,10 +708,11 @@ export function install(rt) {
   ctx.on?.('agent/request-error', async (payload, next) => {
     const { agent, turn, step, signal, failure } = payload
     const code = failureCode(failure)
-    // LOCAL_AGENT_QUOTA only surfaces after LocalAgentAdapter has exhausted every
-    // healthy same-engine sibling account (or after partial output already streamed);
-    // never let a DSH retry policy spin on an exhausted pool.
-    if (!signal?.aborted && (code === INPUT_CONTENT_BLOCKED || code === 'UNSUPPORTED_REASONING_EFFORT' || code === 'LOCAL_AGENT_QUOTA') && rt.isBotSession(agent.id)) return undefined
+    // LOCAL_AGENT_QUOTA / LOCAL_AGENT_FAILOVER_ARMED only surface after
+    // LocalAgentAdapter has exhausted every healthy same-engine sibling account
+    // (or after partial output already streamed); never let a DSH retry policy
+    // spin on an exhausted pool or silently replay a partial turn.
+    if (!signal?.aborted && (code === INPUT_CONTENT_BLOCKED || code === 'UNSUPPORTED_REASONING_EFFORT' || code === 'LOCAL_AGENT_QUOTA' || code === 'LOCAL_AGENT_FAILOVER_ARMED') && rt.isBotSession(agent.id)) return undefined
     const policy = payload.retryPolicy ?? retryPolicyOf(ctx, payload.provider)
     const hadOutputBeforeNext = stepProducedOutput(agent, turn, step)
     const silentMs = code === 'TIMEOUT' ? attemptSilenceMs(agent, turn, step) : 0

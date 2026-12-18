@@ -2006,6 +2006,7 @@ export const KO = {
   'The local agent is not available': '로컬 에이전트를 사용할 수 없습니다',
   'The local agent needs a sign-in': '로컬 에이전트 로그인이 필요합니다',
   'The local agent is out of quota': '로컬 에이전트 할당량이 부족합니다',
+  'The current local agent account stopped mid-reply; the next turn will use a backup account': '현재 로컬 에이전트 계정이 응답 도중 중단되었습니다. 다음 턴에는 백업 계정을 사용합니다',
   'The local agent is busy right now': '로컬 에이전트가 현재 사용 중입니다',
   'The local agent closed unexpectedly': '로컬 에이전트가 예기치 않게 종료되었습니다',
   'The local agent failed': '로컬 에이전트 오류가 발생했습니다',

@@ -2006,6 +2006,7 @@ export const ES = {
   'The local agent is not available': 'El agente local no está disponible',
   'The local agent needs a sign-in': 'El agente local requiere iniciar sesión',
   'The local agent is out of quota': 'El agente local se quedó sin cuota',
+  'The current local agent account stopped mid-reply; the next turn will use a backup account': 'La cuenta actual del agente local se detuvo a mitad de la respuesta; el siguiente turno usará una cuenta de respaldo',
   'The local agent is busy right now': 'El agente local está ocupado ahora mismo',
   'The local agent closed unexpectedly': 'El agente local se cerró inesperadamente',
   'The local agent failed': 'Falló el agente local',

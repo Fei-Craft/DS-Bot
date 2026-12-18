@@ -2074,6 +2074,7 @@ export const ZH = {
   'The local agent is not available': '本地 Agent 不可用',
   'The local agent needs a sign-in': '本地 Agent 需要登录',
   'The local agent is out of quota': '本地 Agent 额度已用尽',
+  'The current local agent account stopped mid-reply; the next turn will use a backup account': '当前本地 Agent 账号回复中途中断，下一轮将自动切换到备用账号',
   'The local agent is busy right now': '本地 Agent 正忙',
   'The local agent closed unexpectedly': '本地 Agent 意外退出',
   'The local agent failed': '本地 Agent 出错',

@@ -2472,6 +2472,7 @@ export function install(rt, {
       let committed = false
       await rt.save({
         required: true,
+        requireDurable: true,
         ...(allowWhileStopping ? { allowWhileStopping: true } : {}),
         ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
         stage: () => {

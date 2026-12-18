@@ -6482,7 +6482,7 @@ test('runtime LOCAL_AGENT_SIGNIN invalidates stale sign-in cache and fails over 
     })) {
       if (chunk.type === 'text-delta') partials.push(chunk.text)
     }
-  }, err => err?.code === 'LOCAL_AGENT_SIGNIN')
+  }, err => err?.code === 'LOCAL_AGENT_FAILOVER_ARMED' && err?.causeCode === 'LOCAL_AGENT_SIGNIN')
   assert.deepEqual(partials, ['partial '])
   assert.deepEqual(openedRoutes.map(x => x.route), ['local-codex-cli'], 'must not replay on backup after partial output')
   // Next turn proactively uses backup because primary was invalidated.
@@ -7901,4 +7901,268 @@ test('dispose retries transient failed cleanup for shutdown-terminated login wit
     assert.equal(res.settled, true, 'successful shutdown retry must clear prior cleanupFailed accounting')
     assert.equal(res.remaining, 0)
   }
+})
+
+test('partial-output auth failure with healthy backup emits non-blocking LOCAL_AGENT_FAILOVER_ARMED instead of blocking Bot queued works (R45 P1)', async (t) => {
+  const { BLOCKING_CODES } = await import('../src/host/turns.js')
+  assert.equal(BLOCKING_CODES.has('LOCAL_AGENT_FAILOVER_ARMED'), false, 'LOCAL_AGENT_FAILOVER_ARMED must not block Bot or fail queued works')
+
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r45-partial-auth-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { LocalAgentAdapter } = await import('../src/host/local-agents/adapter.js')
+  const { QuotaFailoverPool } = await import('../src/host/local-agents/failover.js')
+  const pool = new QuotaFailoverPool()
+  const profiles = [{ id: 'b', baseRoute: 'local-codex-cli', name: 'Backup B' }]
+  const routes = ['local-codex-cli', 'local-codex-cli@b']
+  const signInState = new Map([['local-codex-cli', true], ['local-codex-cli@b', true]])
+  const records = new Map()
+  const armedEvents = []
+  let backupPrompts = 0
+  const makeFakeEngine = route => ({
+    open: async () => ({
+      id: `eng-${route}`,
+      events: [],
+      waiters: [],
+      push(ev) {
+        if (this.waiters.length > 0) this.waiters.shift()(ev)
+        else this.events.push(ev)
+      },
+      next() {
+        return this.events.length > 0
+          ? Promise.resolve(this.events.shift())
+          : new Promise(resolve => { this.waiters.push(resolve) })
+      },
+    }),
+    prompt: async (session) => {
+      if (route === 'local-codex-cli') {
+        session.push({ type: 'text', text: 'partial from A ' })
+        await new Promise(r => setTimeout(r, 5))
+        session.push({ type: 'error', error: { message: 'token expired' } })
+        return
+      }
+      backupPrompts += 1
+      session.push({ type: 'text', text: 'reply from B' })
+      session.push({ type: 'done' })
+    },
+    close: async () => {},
+  })
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {}, noteLocalAgentEvent() {} },
+    profiles: () => profiles,
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/codex',
+    spawnEngine: (_kind, route) => makeFakeEngine(route),
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: r => signInState.get(r),
+    }),
+    onSignInRequired: (route) => { signInState.set(route, false) },
+    onQuotaExhausted: (route, { error } = {}) => { pool.markExhausted(route, { error }) },
+    onQuotaHealthy: route => pool.markHealthy(route),
+    onQuotaFailover: info => armedEvents.push(info),
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => home,
+    toolsFor: () => [],
+  })
+  t.after(async () => { await adapter.dispose() })
+
+  const partial = []
+  await assert.rejects(async () => {
+    for await (const chunk of adapter.stream({
+      sessionId: 's-r45-p1',
+      provider: 'local-codex-cli',
+      model: 'default',
+      messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })) {
+      partial.push(chunk)
+    }
+  }, err => err.code === 'LOCAL_AGENT_FAILOVER_ARMED' && err.causeCode === 'LOCAL_AGENT_SIGNIN')
+  assert.equal(partial.some(c => c.type === 'text-delta' && c.text === 'partial from A '), true)
+  assert.equal(backupPrompts, 0, 'partial turn must not be replayed mid-stream')
+  assert.equal(armedEvents.some(e => e.armedForNextTurn === true && e.toRoute === 'local-codex-cli@b'), true)
+
+  // Next queued turn runs cleanly on backup B without being blocked.
+  const out = []
+  for await (const chunk of adapter.stream({
+    sessionId: 's-r45-p1',
+    provider: 'local-codex-cli',
+    model: 'default',
+    messages: [
+      { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }] },
+      { id: 'u2', role: 'user', content: [{ type: 'text', text: 'next queued work' }] },
+    ],
+  })) {
+    if (chunk.type === 'text-delta') out.push(chunk.text)
+  }
+  assert.equal(out.join(''), 'reply from B')
+  assert.equal(backupPrompts, 1)
+})
+
+test('structured authentication_error classifies as LOCAL_AGENT_SIGNIN and triggers failover without misclassifying content policy blocks (R45 P2-1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r45-struct-auth-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { LocalAgentAdapter } = await import('../src/host/local-agents/adapter.js')
+  const { QuotaFailoverPool } = await import('../src/host/local-agents/failover.js')
+  const pool = new QuotaFailoverPool()
+  const profiles = [{ id: 'b', baseRoute: 'local-codex-cli', name: 'Backup B' }]
+  const routes = ['local-codex-cli', 'local-codex-cli@b']
+  const signInState = new Map([['local-codex-cli', true], ['local-codex-cli@b', true]])
+  const records = new Map()
+  let mode = 'auth'
+
+  const makeFakeEngine = route => ({
+    open: async () => ({
+      id: `eng-${route}`,
+      events: [],
+      waiters: [],
+      push(ev) {
+        if (this.waiters.length > 0) this.waiters.shift()(ev)
+        else this.events.push(ev)
+      },
+      next() {
+        return this.events.length > 0
+          ? Promise.resolve(this.events.shift())
+          : new Promise(resolve => { this.waiters.push(resolve) })
+      },
+    }),
+    prompt: async (session) => {
+      if (route === 'local-codex-cli' && mode === 'auth') {
+        session.push({
+          type: 'error',
+          error: {
+            data: { error: { code: 'authentication_error', message: 'Invalid API key', status: 401 } },
+            message: 'Invalid API key',
+            status: 401,
+          },
+        })
+        return
+      }
+      if (route === 'local-codex-cli@b' && mode === 'policy') {
+        session.push({
+          type: 'error',
+          error: {
+            code: 'content_policy_violation',
+            message: 'Request blocked by content safety policy',
+            status: 400,
+          },
+        })
+        return
+      }
+      session.push({ type: 'text', text: `ok-from-${route}` })
+      session.push({ type: 'done' })
+    },
+    close: async () => {},
+  })
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {}, noteLocalAgentEvent() {} },
+    profiles: () => profiles,
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/codex',
+    spawnEngine: (_kind, route) => makeFakeEngine(route),
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: r => signInState.get(r),
+    }),
+    onSignInRequired: (route) => { signInState.set(route, false) },
+    onQuotaExhausted: (route, { error } = {}) => { pool.markExhausted(route, { error }) },
+    onQuotaHealthy: route => pool.markHealthy(route),
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => home,
+    toolsFor: () => [],
+  })
+  t.after(async () => { await adapter.dispose() })
+
+  const out = []
+  for await (const chunk of adapter.stream({
+    sessionId: 's-r45-auth',
+    provider: 'local-codex-cli',
+    model: 'default',
+    messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+  })) {
+    if (chunk.type === 'text-delta') out.push(chunk.text)
+  }
+  assert.equal(out.join(''), 'ok-from-local-codex-cli@b', 'structured authentication_error must classify as LOCAL_AGENT_SIGNIN and fail over to B')
+  assert.equal(signInState.get('local-codex-cli'), false)
+
+  // Content policy refusal stays INPUT_CONTENT_BLOCKED and does not flip sign-in state.
+  mode = 'policy'
+  await assert.rejects(async () => {
+    for await (const ev of adapter.stream({
+      sessionId: 's-r45-policy',
+      provider: 'local-codex-cli@b',
+      model: 'default',
+      messages: [{ id: 'm2', role: 'user', content: [{ type: 'text', text: 'blocked' }] }],
+    })) {
+      void ev
+    }
+  }, err => err.code === 'INPUT_CONTENT_BLOCKED')
+  assert.equal(signInState.get('local-codex-cli@b'), true)
+})
+
+test('session invalidation save requires directory durability and parks route on EDURABILITY without rolling back published state (R45 P2-2)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r45-durable-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  const fakeBin = join(home, 'codex-r45-ok.sh')
+  writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n')
+  chmodSync(fakeBin, 0o755)
+
+  const seenRequireDurable = []
+  let failDurability = true
+  const host = makeHost(t, {
+    executables: { codex: fakeBin },
+    probeSignIn: async () => true,
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  host.rt.state.localAgents.sessions['s-r45-dur'] = { route: 'local-codex-cli', cliSessionId: 'old-dur-cli' }
+
+  const origSave = host.rt.save
+  host.rt.save = async (opts) => {
+    seenRequireDurable.push(opts?.requireDurable === true)
+    const res = await origSave(opts)
+    // Mirror real store.js: applyCommit() commits the published atomic rename BEFORE
+    // syncDirRequired() throws EDURABILITY with published: true.
+    opts?.commit?.()
+    if (failDurability && opts?.requireDurable === true) {
+      throw Object.assign(new Error('dir fsync failed'), { code: 'EDURABILITY', published: true, durable: false })
+    }
+    return res
+  }
+
+  await host.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  for (let i = 0; i < 200; i += 1) {
+    const st = await host.rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+    if (st.state === 'failed' || st.state === 'complete') break
+    await new Promise(r => setTimeout(r, 25))
+  }
+  const st = await host.rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+  assert.equal(seenRequireDurable[0], true, 'invalidation save must pass requireDurable: true')
+  assert.equal(st.state, 'failed', 'EDURABILITY during cleanup must never allow login to report complete')
+  assert.equal(host.rt.state.localAgents.sessions['s-r45-dur'], undefined, 'published state must not be rolled back on EDURABILITY')
+  assert.equal(host.getAdapter().hasRouteGate('local-codex-cli'), true, 'route gate must stay parked until durability is proven on retry')
+
+  // Retry succeeds once directory fsync recovers -> gate releases cleanly.
+  failDurability = false
+  await host.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  for (let i = 0; i < 200; i += 1) {
+    const st2 = await host.rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+    if (st2.state === 'complete' || st2.state === 'failed') break
+    await new Promise(r => setTimeout(r, 25))
+  }
+  const st2 = await host.rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+  assert.equal(st2.state, 'complete')
+  assert.equal(host.getAdapter().hasRouteGate('local-codex-cli'), false, 'parked gate must release once durable retry succeeds')
 })

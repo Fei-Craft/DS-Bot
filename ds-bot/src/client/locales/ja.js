@@ -1978,6 +1978,7 @@ export const JA = {
   "The local agent is not available": "ローカルエージェントが利用できません",
   "The local agent needs a sign-in": "ローカルエージェントにサインインが必要です",
   "The local agent is out of quota": "ローカルエージェントの利用枠が不足しています",
+  "The current local agent account stopped mid-reply; the next turn will use a backup account": "現在のローカルエージェントアカウントが応答途中で停止しました。次のターンはバックアップアカウントに切り替えます",
   "The local agent is busy right now": "ローカルエージェントは現在混み合っています",
   "The local agent closed unexpectedly": "ローカルエージェントが予期せず終了しました",
   "The local agent failed": "ローカルエージェントでエラーが発生しました",
