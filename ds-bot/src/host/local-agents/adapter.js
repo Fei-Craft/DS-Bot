@@ -617,7 +617,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       for (const [sessionKey, queue] of this.maintainingSessions) {
         for (const item of queue) {
           const itemRoute = item.route ?? this.live.get(sessionKey)?.route ?? this.deps.record(sessionKey)?.route
-          if (itemRoute === route) item.cancel(cancelError)
+          const itemBound = item.boundRoute ?? this.deps.boundRouteFor?.(sessionKey)
+          if (itemRoute === route || itemBound === route) item.cancel(cancelError)
         }
       }
     }
@@ -3898,8 +3899,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         throwIfCancelled()
 
         let live = this.live.get(key)
-        const latestRecord = this.deps.record(key)
-        const effectiveCliSessionId = nonEmptyString(live?.cliSessionId)
+        let latestRecord = this.deps.record(key)
+        let effectiveCliSessionId = nonEmptyString(live?.cliSessionId)
           ? live.cliSessionId
           : nonEmptyString(latestRecord?.cliSessionId)
             ? latestRecord.cliSessionId
@@ -3918,11 +3919,13 @@ export class LocalAgentAdapter extends LlmAdapter {
 
         const route = live?.route ?? latestRecord?.route
         entry.route = route
+        entry.boundRoute = this.deps.boundRouteFor?.(key)
         const verifyMaintainRouteSync = () => {
           if (route === undefined) {
             throw new LlmError('this conversation has no session of its local agent yet', 'LOCAL_AGENT_ERROR')
           }
           const boundRoute = this.deps.boundRouteFor?.(key)
+          entry.boundRoute = boundRoute
           const specNow = this.specOf(route)
           if (boundRoute !== undefined && boundRoute !== route) {
             const boundSpec = this.specOf(boundRoute)
@@ -3960,6 +3963,40 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (this.isRouteParked(route)) throw this.parkedRouteError(route)
           return { specNow, boundRoute }
         }
+        const assertMaintainCanDispatchSync = () => {
+          throwIfCancelled()
+          const { specNow, boundRoute } = verifyMaintainRouteSync()
+          if (this.hasRouteGate(route)) {
+            throw new LlmError(`${specNow.name} is temporarily gated for an account update`, 'LOCAL_AGENT_EXIT')
+          }
+          if (boundRoute !== undefined && boundRoute !== route && this.hasRouteGate(boundRoute)) {
+            throw new LlmError(`${specNow.name} is unavailable while its bound account updates`, 'LOCAL_AGENT_EXIT')
+          }
+          return specNow
+        }
+        const refreshSessionTarget = () => {
+          const liveNow = this.live.get(key)
+          if (live !== undefined && (live.dead || liveNow !== live)) live = liveNow
+          latestRecord = this.deps.record(key)
+          const freshCliId = nonEmptyString(live?.cliSessionId)
+            ? live.cliSessionId
+            : nonEmptyString(latestRecord?.cliSessionId)
+              ? latestRecord.cliSessionId
+              : undefined
+          if (latestRecord !== undefined && latestRecord.route !== undefined && latestRecord.route !== route) {
+            throw new LlmError('the local agent session changed during maintenance', 'LOCAL_AGENT_EXIT')
+          }
+          if (live !== undefined && live.route !== route) {
+            throw new LlmError('the local agent session changed during maintenance', 'LOCAL_AGENT_EXIT')
+          }
+          if (live === undefined && (latestRecord === undefined || latestRecord.route !== route || !nonEmptyString(latestRecord.cliSessionId))) {
+            throw new LlmError('this conversation has no session of its local agent yet', 'LOCAL_AGENT_ERROR')
+          }
+          if (live === undefined && freshCliId === undefined) {
+            throw new LlmError('this conversation has no session of its local agent yet', 'LOCAL_AGENT_ERROR')
+          }
+          effectiveCliSessionId = freshCliId
+        }
         const waitMaintainRouteReady = async () => {
           for (;;) {
             throwIfCancelled()
@@ -3971,6 +4008,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               await this.waitAnyGate(gates, effectiveSignal)
               continue
             }
+            refreshSessionTarget()
             return specNow
           }
         }
@@ -4013,6 +4051,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               await this.closeLive(live, { idle: true }).catch(() => {})
             }
             spec = await waitMaintainRouteReady()
+            maintenanceRecord = buildMaintenanceRecord(targetCwd)
             return await this.maintainIsolatedAcp(key, {
               route,
               spec,
@@ -4023,6 +4062,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               signal: effectiveSignal,
               work,
               entry,
+              verifyBeforeWork: assertMaintainCanDispatchSync,
             })
           }
         }
@@ -4031,6 +4071,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live === undefined || live.engineSession === undefined || live.engineSession.dead === true) {
           live ??= await this.liveFor({ sessionId: key, provider: route, model: latestRecord?.model, signal: effectiveSignal }, undefined, { skipMaintainBarrier: true })
           throwIfCancelled()
+          refreshSessionTarget()
           if (!nonEmptyString(live.cliSessionId) && effectiveCliSessionId !== undefined) {
             live.cliSessionId = effectiveCliSessionId
           }
@@ -4046,6 +4087,8 @@ export class LocalAgentAdapter extends LlmAdapter {
             throwIfCancelled()
             if ((expectedPeer !== undefined || expectedRetainedEntry !== undefined)
               && (error?.code === 'LOCAL_AGENT_PEER_MISMATCH' || error?.code === 'LOCAL_AGENT_EXIT' || expectedPeer?.closeError !== undefined)) {
+              spec = await waitMaintainRouteReady()
+              maintenanceRecord = buildMaintenanceRecord(targetCwd)
               return await this.maintainIsolatedAcp(key, {
                 route,
                 spec,
@@ -4056,6 +4099,7 @@ export class LocalAgentAdapter extends LlmAdapter {
                 signal: effectiveSignal,
                 work,
                 entry,
+                verifyBeforeWork: assertMaintainCanDispatchSync,
               })
             }
             throw error
@@ -4076,7 +4120,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.events.length = 0
         let retry = false
         try {
-          throwIfCancelled()
+          assertMaintainCanDispatchSync()
           const result = await work(live, effectiveSignal)
           throwIfCancelled()
           return result
@@ -4118,7 +4162,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // session in a short-lived isolated worker closed in `finally`, so it never
   // loads `mcpServers: []` into a warm shared peer whose unload may be unsupported
   // or fail.
-  async maintainIsolatedAcp(sessionId, { route, spec, model, cwd, record, sharedEngine, signal, work, entry }) {
+  async maintainIsolatedAcp(sessionId, { route, spec, model, cwd, record, sharedEngine, signal, work, entry, verifyBeforeWork }) {
     if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
     if (entry.cancelError !== undefined) throw entry.cancelError
     signal?.throwIfAborted()
@@ -4156,6 +4200,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       effectiveSignal.throwIfAborted()
       await this.openFor(live, sessionId, { signal: effectiveSignal })
       effectiveSignal.throwIfAborted()
+      verifyBeforeWork?.()
       live.events.length = 0
       const result = await work(live, effectiveSignal)
       if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')

@@ -3558,3 +3558,126 @@ test('enabling autoFailover and disabled-route binding guard work cleanly (R19 P
   assert.equal(host.rt.isLocalAgentAvailable('local-codex-cli'), true, 'existing Bot route stays registered for repair')
   assert.equal(host.rt.isLocalAgentEnabled('local-codex-cli'), false, 'disabled route reports isLocalAgentEnabled=false for new bindings')
 })
+
+test('maintain() re-reads cleared session record after config-dir gate instead of backfilling stale cliSessionId (R20 P1-1)', async (t) => {
+  let pauseSave = false
+  let saveEntered
+  let releaseSave
+  const saveReady = new Promise(r => { saveEntered = r })
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Cod', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+    onSave: async () => {
+      if (pauseSave) {
+        pauseSave = false
+        saveEntered()
+        await new Promise(r => { releaseSave = r })
+      }
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const work = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  host.rt.state.bots.b1.model = `${work.route}/default`
+  host.rt.state.localAgents.sessions['s-maint-dir'] = {
+    route: work.route,
+    cliSessionId: 'stale-old-cli-id',
+    cwd: host.home,
+    model: 'default',
+  }
+  const adapter = host.getAdapter()
+  let resumedId = null
+  adapter.deps.spawnEngine = () => ({
+    open: async (_sid, opts = {}) => {
+      resumedId = opts.resumeId ?? null
+      return { dead: false, next: () => new Promise(() => {}) }
+    },
+    close: async () => {},
+  })
+
+  pauseSave = true
+  const updateP = host.rt.localAgentsEndpoint('local-agent-profile-update', {
+    route: work.route,
+    configDir: join(host.home, 'new-profile-dir'),
+  })
+  await saveReady
+
+  // Maintain starts while configDir update holds route gate and before sessions are cleared.
+  let workCalled = false
+  const maintP = adapter.maintain('s-maint-dir', undefined, async () => { workCalled = true })
+  await new Promise(r => setTimeout(r, 20))
+  releaseSave()
+  await updateP
+
+  await assert.rejects(maintP, err => err?.code === 'LOCAL_AGENT_ERROR')
+  assert.equal(resumedId, null, 'maintain() must never pass deleted old cliSessionId as resumeId')
+  assert.equal(workCalled, false, 'maintain callback must not run after config-dir cleared session record')
+})
+
+test('maintain() on failover sibling B aborts before work() if bound A is disabled during B openFor() (R20 P1-2)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Cod', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+  host.rt.state.localAgents.sessions['s-maint-bound'] = {
+    route: b.route,
+    cliSessionId: 'cli-b-1',
+    cwd: host.home,
+    model: 'default',
+  }
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'standard'
+  let openEntered
+  let releaseOpen
+  const openReady = new Promise(r => { openEntered = r })
+  adapter.deps.spawnEngine = () => ({
+    open: async () => {
+      openEntered()
+      await new Promise(r => { releaseOpen = r })
+      return { dead: false, next: () => new Promise(() => {}) }
+    },
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  let workCalled = false
+  const maintP = adapter.maintain('s-maint-bound', undefined, async () => { workCalled = true })
+  await openReady
+  const disableP = host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  releaseOpen()
+  await disableP
+
+  await assert.rejects(maintP, err => err?.code === 'LOCAL_AGENT_EXIT' || err?.code === 'LOCAL_AGENT_MISSING')
+  assert.equal(workCalled, false, 'disabling bound A during B openFor() must prevent maintain work() on B')
+})
+
+test('invalidateRouteIdentity fails closed on read-only host instead of skipping save and reporting success (R20 P1-3)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async () => false,
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  host.rt.state.localAgents.sessions['s-ro-clean'] = {
+    route: 'local-codex-cli',
+    cliSessionId: 'cli-ro-1',
+    cwd: host.home,
+    model: 'default',
+  }
+  host.rt.readOnly = () => 'another host holds the write lock'
+  await assert.rejects(
+    host.rt.localAgentsEndpoint('local-agent-logout', { route: 'local-codex-cli' }),
+    /cleanup could not be saved/i,
+  )
+  assert.ok(host.rt.state.localAgents.sessions['s-ro-clean'], 'read-only logout failure must not silently drop unpersisted sessions')
+})

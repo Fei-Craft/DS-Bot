@@ -93439,11 +93439,17 @@ function ProfileForm({ initial, duplicateFrom = null, presetBaseRoute = "", dete
   const isEdit = Boolean(initial);
   const seedBase = initial?.baseRoute ?? duplicateFrom?.baseRoute ?? (presetBaseRoute || detected[0]?.route || "");
   const seedName = initial?.name ?? (duplicateFrom?.title ? `${duplicateFrom.title} copy`.slice(0, 32) : "");
+  const initialDraftRef = (0, import_react87.useRef)({
+    name: seedName,
+    configDir: (initial?.customConfigDir ?? "").trim(),
+    envJson: JSON.stringify(initial?.env ?? {}),
+    autoFailover: (initial?.autoFailover ?? duplicateFrom?.autoFailover) !== false
+  });
   const [baseRoute, setBaseRoute] = (0, import_react87.useState)(seedBase);
   const [name, setName] = (0, import_react87.useState)(seedName);
   const [configDir, setConfigDir] = (0, import_react87.useState)(initial?.customConfigDir ?? "");
   const [envRows, setEnvRows] = (0, import_react87.useState)(() => envObjectToRows(initial?.env ?? duplicateFrom?.env));
-  const [autoFailover, setAutoFailover] = (0, import_react87.useState)((initial?.autoFailover ?? duplicateFrom?.autoFailover) !== false);
+  const [autoFailover, setAutoFailover] = (0, import_react87.useState)(initialDraftRef.current.autoFailover);
   const [saving, setSaving] = (0, import_react87.useState)(false);
   const [error, setError] = (0, import_react87.useState)("");
   const savingRef = (0, import_react87.useRef)(false);
@@ -93461,16 +93467,18 @@ function ProfileForm({ initial, duplicateFrom = null, presetBaseRoute = "", dete
     savingRef.current = true;
     setSaving(true);
     setError("");
+    const trimmedDir = configDir.trim();
+    const orig = initialDraftRef.current;
     const payload = isEdit ? {
       route: initial.route,
-      name,
-      configDir: configDir.trim() === "" ? null : configDir.trim(),
-      env: parsedEnv.env,
-      autoFailover
+      ...name !== orig.name ? { name } : {},
+      ...trimmedDir !== orig.configDir ? { configDir: trimmedDir === "" ? null : trimmedDir } : {},
+      ...JSON.stringify(parsedEnv.env) !== orig.envJson ? { env: parsedEnv.env } : {},
+      ...autoFailover !== orig.autoFailover ? { autoFailover } : {}
     } : {
       baseRoute: selectedBaseRoute,
       name,
-      ...configDir.trim() === "" ? {} : { configDir: configDir.trim() },
+      ...trimmedDir === "" ? {} : { configDir: trimmedDir },
       ...Object.keys(parsedEnv.env).length > 0 ? { env: parsedEnv.env } : {},
       ...autoFailover ? {} : { autoFailover: false }
     };
@@ -93566,8 +93574,12 @@ function ProfileForm({ initial, duplicateFrom = null, presetBaseRoute = "", dete
   );
 }
 function GlobalAccountForm({ account, submit, close }) {
+  const initialDraftRef = (0, import_react87.useRef)({
+    alias: (account.alias ?? "").trim(),
+    autoFailover: account.autoFailover !== false
+  });
   const [alias, setAlias] = (0, import_react87.useState)(account.alias ?? "");
-  const [autoFailover, setAutoFailover] = (0, import_react87.useState)(account.autoFailover !== false);
+  const [autoFailover, setAutoFailover] = (0, import_react87.useState)(initialDraftRef.current.autoFailover);
   const [copied, setCopied] = (0, import_react87.useState)(false);
   const [saving, setSaving] = (0, import_react87.useState)(false);
   const [error, setError] = (0, import_react87.useState)("");
@@ -93588,10 +93600,12 @@ function GlobalAccountForm({ account, submit, close }) {
     savingRef.current = true;
     setSaving(true);
     setError("");
+    const trimmedAlias = alias.trim();
+    const orig = initialDraftRef.current;
     submit({
       route: account.route,
-      name: alias.trim(),
-      autoFailover
+      ...trimmedAlias !== orig.alias ? { name: trimmedAlias } : {},
+      ...autoFailover !== orig.autoFailover ? { autoFailover } : {}
     }).then(() => close()).catch((failure) => {
       savingRef.current = false;
       setSaving(false);

@@ -1940,3 +1940,88 @@ test('LocalAgentMenuList and CliList live-tick cooldown countdown and clear badg
   cardHarness.unmount()
   void t
 })
+
+test('editing account name only submits modified fields without overwriting untouched autoFailover (R20 P2-2)', async (t) => {
+  const prevWindow = globalThis.window
+  const prevDoc = globalThis.document
+  globalThis.window = { innerWidth: 1280, innerHeight: 800, addEventListener: () => {}, removeEventListener: () => {} }
+  globalThis.document = { body: {}, addEventListener: () => {}, removeEventListener: () => {} }
+  t.after(() => { globalThis.window = prevWindow; globalThis.document = prevDoc })
+  const { harness, LocalAgentsPage } = await loadPage()
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-update') return { route: payload.route, name: payload.name ?? 'Work' }
+    if (endpoint === 'local-agent-global-update') return { route: payload.route, alias: payload.name ?? null }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open Edit on the named profile via its inline Edit button.
+  buttonByText(tree, 'Edit').props.onClick({ stopPropagation: () => {} })
+  tree = render()
+  const form = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  const nameInput = find(form, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  nameInput.props.onChange({ target: { value: 'Work Renamed' } })
+  tree = render()
+  buttonByText(find(tree, node => String(node.props?.className ?? '').includes('bt-la-form')), 'Save').props.onClick()
+  await flush(16)
+
+  const profileCall = calls.find(c => c.endpoint === 'local-agent-profile-update')
+  assert.ok(profileCall)
+  assert.deepEqual(profileCall.payload, { route: 'local-codex-cli@work', name: 'Work Renamed' }, 'profile rename must not resubmit unmodified autoFailover/configDir/env')
+
+  // Open Edit on the global account (first More menu) and change display name only.
+  tree = render()
+  const moreBtns2 = findAll(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'More actions')
+  assert.ok(moreBtns2.length >= 1)
+  if (moreBtns2[0].props?.ref) {
+    moreBtns2[0].props.ref.current = { getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 100, right: 120, width: 20, height: 20 }) }
+  }
+  moreBtns2[0].props.onClick({ stopPropagation: () => {} })
+  tree = render()
+  tree = render()
+  const editMenuItem = find(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && textOf(node).includes('Edit'))
+  assert.ok(editMenuItem, 'global account More menu exposes Edit item')
+  editMenuItem.props.onClick({ stopPropagation: () => {} })
+  tree = render()
+  const globalForm = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  const aliasInput = find(globalForm, node => node.type === 'input')
+  aliasInput.props.onChange({ target: { value: 'Primary' } })
+  tree = render()
+  buttonByText(find(tree, node => String(node.props?.className ?? '').includes('bt-la-form')), 'Save').props.onClick()
+  await flush(8)
+
+  const globalCall = calls.find(c => c.endpoint === 'local-agent-global-update')
+  assert.ok(globalCall)
+  assert.deepEqual(globalCall.payload, { route: 'local-codex-cli', name: 'Primary' }, 'global rename must not resubmit unmodified autoFailover')
+  harness.unmount()
+})

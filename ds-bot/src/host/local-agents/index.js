@@ -1906,12 +1906,17 @@ export function install(rt, {
   // already established, so the view flips immediately instead of waiting on a
   // probe TTL or re-asking a probe that cannot tell.
   async function invalidateRouteIdentity(route, outcome) {
+    const leaseState = captureWriteLease()
+    const readOnlyReason = rt.readOnly?.()
+    if (readOnlyReason !== undefined) {
+      throw new Error(`This host cannot save account cleanup: ${readOnlyReason}`)
+    }
     // Order matters: closing first lets an in-flight turn's rollback rewrite
-    // its persisted record, and the session clear afterwards removes the final
-    // version of it. Clearing first would leave that rollback-written record —
-    // carrying the old account's cliSessionId — behind (Hiro P1-3).
+    // its persisted record, and the transactional session clear afterwards
+    // removes the final version of it. Clearing first would leave that
+    // rollback-written record — carrying the old account's cliSessionId —
+    // behind (Hiro P1-3).
     await adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
-    clearRouteSessions(route)
     manager.clearIdentityCache(route)
     quotaProbes.invalidate(route, { dropLastGood: true })
     quotaFailover.clear(route)
@@ -1941,12 +1946,41 @@ export function install(rt, {
         }
       }
     }
+    assertWriteLease(leaseState)
+    // The invalidation is not done until the dropped sessions are durably on
+    // disk under the captured write lease. Read-only / lock-lost / adopted
+    // hosts must reject so the route gate stays parked until cleanup persists.
+    let committed = false
+    await rt.save({
+      required: true,
+      ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
+      stage: () => {
+        assertWriteLease(leaseState)
+        const sessions = store().sessions
+        const removed = []
+        for (const [sid, rec] of Object.entries(sessions)) {
+          if (rec?.route === route) {
+            removed.push([sid, rec])
+            delete sessions[sid]
+          }
+        }
+        return () => {
+          for (const [sid, rec] of removed) {
+            if (!Object.hasOwn(sessions, sid)) sessions[sid] = rec
+          }
+        }
+      },
+      commit: () => {
+        assertWriteLease(leaseState)
+        clearRouteSessions(route)
+        committed = true
+      },
+    })
+    if (!committed) {
+      assertWriteLease(leaseState)
+      clearRouteSessions(route)
+    }
     await rt.catalog?.({ fresh: true }).catch(() => {})
-    // The invalidation is not done until the dropped sessions are on disk. The
-    // save's failure propagates to the login/logout that raised it: it must
-    // never publish `complete` or release the route gate while the in-memory
-    // teardown could still be rolled back by a crash (Hiro round-2 P1-2).
-    if (rt.readOnly?.() === undefined) await rt.save()
     if (outcome?.signedIn === true) unblockSameEngineBots(route, { includeQuota: false, includeSignIn: true, includeDisabled: true })
   }
 
