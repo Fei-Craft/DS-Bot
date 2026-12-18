@@ -1695,3 +1695,85 @@ test('quota-probe exhaustion does not overwrite an active runtime cooldown or hi
   assert.equal(resetBtns.length, 1, 'Reset button stays available while runtime cooldown is active')
   harness.unmount()
 })
+
+test('expired cooldown and non-exhausted mixed-window quota probe clear stale quota-probe badge (R15 P2-1)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const now = Date.now()
+  const futureMs = now + 10 * 60_000
+  const expiredMs = now - 5_000
+  let resolveQuota
+  installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true,
+          supportsProfiles: true, supportsQuota: true,
+          cooldown: { coolingDown: true, cooldownUntil: expiredMs, remainingMs: 0, remainingLabel: 'now', source: 'quota-probe' },
+        }],
+        profiles: [{
+          id: 'mixed', baseRoute: 'local-codex-cli', route: 'local-codex-cli@mixed', name: 'Mixed',
+          displayName: 'Codex CLI (Mixed)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          supportsQuota: true, configDir: '/tmp/mixed',
+          cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 10 * 60_000, remainingLabel: '10m', source: 'quota-probe' },
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          {
+            route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true,
+            loginState: 'signed-in',
+            cooldown: { coolingDown: true, cooldownUntil: expiredMs, remainingMs: 0, remainingLabel: 'now', source: 'quota-probe' },
+            capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          },
+          {
+            route: 'local-codex-cli@mixed', baseRoute: 'local-codex-cli', profileId: 'mixed', isGlobal: false, label: 'Mixed',
+            enabled: true, autoFailover: true, loginState: 'signed-in',
+            cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 10 * 60_000, remainingLabel: '10m', source: 'quota-probe' },
+            capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          },
+        ],
+        generatedAt: now,
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      if (payload?.route === 'local-codex-cli@mixed') {
+        return await new Promise(resolve => { resolveQuota = resolve })
+      }
+      return { status: 'unsupported', unsupportedReason: 'unavailable' }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Expired cooldown on Default is already dropped; only Mixed shows its probe cooldown chip.
+  assert.equal(findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd')).length, 1)
+
+  // Fresh probe on Mixed has one depleted window (0) and one healthy window (0.5) -> no longer passively exhausted!
+  resolveQuota({
+    status: 'ok',
+    fetchedAt: now + 1000,
+    groups: [{
+      label: null,
+      windows: [
+        { window: '5h', remainingFraction: 0, resetAt: futureMs },
+        { window: 'weekly', remainingFraction: 0.5, resetAt: futureMs },
+      ],
+    }],
+  })
+  await flush(10)
+  tree = render()
+
+  assert.equal(findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd')).length, 0, 'mixed-window probe clears stale quota-probe badge')
+  harness.unmount()
+})

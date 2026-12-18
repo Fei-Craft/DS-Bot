@@ -608,7 +608,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // or env changes, or when a profile is removed) so subsequent turns spawn fresh.
   // Any session with an in-flight turn or waiting reader fails explicitly so an
   // interrupted reply is never reported as completed and unread markers roll back.
-  async closeRoute(route, reason = 'the local agent configuration changed', { code = 'LOCAL_AGENT_EXIT' } = {}) {
+  async closeRoute(route, reason = 'the local agent configuration changed', { code = 'LOCAL_AGENT_EXIT', configInvalidation = true } = {}) {
     const cancelError = new LlmError(reason, code)
     const cancelRouteMaintains = () => {
       for (const [sessionKey, queue] of this.maintainingSessions) {
@@ -627,6 +627,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.dropWindows(route)
       const matching = [...this.live.values()].filter(live => live.route === route)
       for (const live of matching) {
+        if (configInvalidation) live.configInvalidated = true
         this.carriedSessionState.delete(String(live.sessionId))
         const active = !live.started || live.state !== 'idle' || live.waiters.length > 0 || live.pending.size > 0 || live.queue.length > 0 || live.activeStreams > 0
         const error = active
@@ -2256,6 +2257,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           || effectiveSpecNow.enabled === false
           || effectiveSpecNow.autoFailover === false
           || requestedSpecNow.autoFailover === false
+          || live.configInvalidated === true
           || (!ignoreDead && (live.dead || live.closeFailure !== undefined))
           || this.hasRouteGate(effectiveRoute)
           || this.hasRouteGate(requestedRoute)) {
@@ -2280,7 +2282,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             : `${effectiveSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
         }
       }
-      if ((!ignoreDead && (live.dead || live.closeFailure !== undefined)) || this.hasRouteGate(effectiveRoute)) {
+      if (live.configInvalidated === true || (!ignoreDead && (live.dead || live.closeFailure !== undefined)) || this.hasRouteGate(effectiveRoute)) {
         return { action: 'reroute', closeLive: false, nextTried: new Set(triedRoutes) }
       }
       return { action: 'ok' }

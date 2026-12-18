@@ -2675,3 +2675,104 @@ test('cancelLogin() aborts a beginLogin() waiting behind config gate so CLI neve
   assert.equal(beginRes.state, 'cancelled')
   assert.equal(spawned, false, 'cancelled pending beginLogin must never spawn CLI after gate release')
 })
+
+test('cancelLogin() aborts a beginLogin() still awaiting initial scan() before resolveRoute finishes (R15 P1-1)', async (t) => {
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  let releaseScan
+  const scanPromise = new Promise(r => { releaseScan = r })
+  let spawned = false
+  const manager = new AccountManager({
+    scan: () => scanPromise,
+    specForRoute: () => ({
+      id: 'codex-cli',
+      baseRoute: 'local-codex-cli',
+      name: 'Codex CLI',
+      enabled: true,
+      env: {},
+    }),
+    executableForBase: () => '/fake/bin/codex',
+  })
+  manager.spawnLogin = () => { spawned = true }
+  t.after(async () => { await manager.dispose() })
+
+  const beginP = manager.beginLogin('local-codex-cli')
+  await new Promise(r => setTimeout(r, 15))
+
+  const cancelled = await manager.cancelLogin('local-codex-cli')
+  assert.equal(cancelled.state, 'cancelled')
+
+  releaseScan()
+  const beginRes = await beginP
+  assert.equal(beginRes.state, 'cancelled')
+  assert.equal(spawned, false, 'beginLogin cancelled during initial scan() must never spawn CLI')
+})
+
+test('stream() reroutes cleanly when failover sibling B finishes config update during post-open image prep (R15 P1-2)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Beta' })
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+  adapter.ensureMcp = async () => ({ url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} })
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  let promptCount = 0
+  adapter.deps.spawnEngine = () => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      return {
+        threadId: 't-cfg',
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess) => {
+      promptCount += 1
+      sess.push({ type: 'text', text: 'reopened-after-config' })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async (sess) => { sess.dead = true; return true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  let paused = false
+  let releaseImg
+  let imgEntered
+  const imgReady = new Promise(r => { imgEntered = r })
+  adapter.resolveImageBlock = async () => {
+    if (!paused) {
+      paused = true
+      imgEntered()
+      await new Promise(r => { releaseImg = r })
+    }
+    return { type: 'text', text: '[image]' }
+  }
+
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-img-config-update-b',
+    messages: [{ role: 'user', content: [{ type: 'image', attachment: 'att-1' }, { type: 'text', text: 'describe' }] }],
+  }))
+  await imgReady
+
+  // Update B's env (closes old live & releases gate cleanly while B remains enabled!).
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, env: { UPDATED: '1' } })
+  releaseImg()
+
+  const chunks = await streamP
+  assert.equal(promptCount, 1, 'unsent turn must reroute cleanly after completed config update instead of throwing LOCAL_AGENT_EXIT')
+  assert.ok(chunks.some(ch => ch.type === 'text-delta' && ch.text === 'reopened-after-config'))
+})

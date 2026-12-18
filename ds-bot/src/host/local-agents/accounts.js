@@ -698,7 +698,12 @@ export class AccountManager {
   }
 
   async beginLogin(route) {
-    const { route: clean } = await this.resolveRoute(route)
+    if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+    if (typeof route !== 'string' || route.trim() === '') throw Object.assign(new Error('A local agent route is required'), { code: 'bot/invalid' })
+    const clean = route.trim()
+    // Register the cancellable begin token synchronously BEFORE any await
+    // (including initial CLI scan in resolveRoute) so a user cancel while
+    // scan() or config gate is pending always prevents CLI spawn.
     let set = this.pendingBegins.get(clean)
     if (set === undefined) {
       set = new Set()
@@ -707,6 +712,13 @@ export class AccountManager {
     const token = { cancelled: false, wake: undefined }
     set.add(token)
     try {
+      await Promise.race([
+        this.resolveRoute(clean),
+        new Promise((resolve) => { token.wake = resolve }),
+      ])
+      token.wake = undefined
+      if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+      if (token.cancelled) return { route: clean, state: 'cancelled' }
       for (;;) {
         while (this.deps.hasConfigGate?.(clean)) {
           if (token.cancelled) return { route: clean, state: 'cancelled' }
@@ -1401,7 +1413,11 @@ export class AccountManager {
   // threads while the logout runs, and the gate releases only after the
   // session cleanup has persisted (Hiro P1-3).
   async logout(route) {
-    const { route: clean } = await this.resolveRoute(route)
+    if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+    if (typeof route !== 'string' || route.trim() === '') throw Object.assign(new Error('A local agent route is required'), { code: 'bot/invalid' })
+    const cleanInput = route.trim()
+    this.cancelPendingBegins(cleanInput)
+    const { route: clean } = await this.resolveRoute(cleanInput)
     this.cancelPendingBegins(clean)
     for (;;) {
       while (this.deps.hasConfigGate?.(clean)) {

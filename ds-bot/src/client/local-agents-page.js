@@ -12,7 +12,13 @@ import { t } from './i18n.js'
 import { QuotaHoverRow, invalidateClientQuotas, useAutoQuotas } from './quota-strip.js'
 import { SearchInput, SelectMenu, Switch } from './ui/controls.js'
 
-const reconcileCooldownWithQuota = (cooldown, quotaView) => {
+const reconcileCooldownWithQuota = (rawCooldown, quotaView, nowMs = Date.now()) => {
+  // Always discard an already-expired cooldown first so stale chips clear at reset time.
+  const cooldown = rawCooldown?.coolingDown === true
+    && typeof rawCooldown.cooldownUntil === 'number'
+    && rawCooldown.cooldownUntil <= nowMs
+    ? null
+    : rawCooldown
   if (quotaView?.status !== 'ok' || quotaView.stale === true) return cooldown
   const windows = []
   for (const group of quotaView.groups ?? []) {
@@ -24,42 +30,42 @@ const reconcileCooldownWithQuota = (cooldown, quotaView) => {
     }
   }
   if (windows.length === 0) return cooldown
-  if (windows.every(win => win.remainingFraction > 0)) {
+  const allDepleted = windows.every(win => win.remainingFraction <= 0)
+  const allHealthy = windows.every(win => win.remainingFraction > 0)
+  if (!allDepleted) {
     if (cooldown?.coolingDown === true) {
+      if (cooldown.source === 'quota-probe') return null
       const sinceMs = typeof cooldown.exhaustedAt === 'number' ? cooldown.exhaustedAt : 0
-      if (cooldown.source === 'quota-probe' || (typeof quotaView.fetchedAt === 'number' && quotaView.fetchedAt > sinceMs)) {
+      if (allHealthy && typeof quotaView.fetchedAt === 'number' && quotaView.fetchedAt > sinceMs) {
         return null
       }
     }
     return cooldown
   }
-  const nowMs = Date.now()
-  if (windows.every(win => win.remainingFraction <= 0)) {
-    // Mirror host QuotaFailoverPool.cooldownOf(): an unexpired runtime cooldown
-    // stays authoritative (keeping Reset available) until it expires or is cleared.
-    if (cooldown?.coolingDown === true
-      && cooldown.source !== 'quota-probe'
-      && (typeof cooldown.cooldownUntil !== 'number' || cooldown.cooldownUntil > nowMs)) {
-      return cooldown
-    }
-    let earliestReset = null
-    for (const win of windows) {
-      if (typeof win.resetAt === 'number' && win.resetAt > nowMs) {
-        if (earliestReset === null || win.resetAt < earliestReset) earliestReset = win.resetAt
-      }
-    }
-    if (earliestReset !== null) {
-      return {
-        coolingDown: true,
-        exhaustedAt: quotaView.fetchedAt ?? nowMs,
-        cooldownUntil: earliestReset,
-        remainingMs: earliestReset - nowMs,
-        resetsAtKnown: true,
-        source: 'quota-probe',
-      }
+  // Mirror host QuotaFailoverPool.cooldownOf(): an unexpired runtime cooldown
+  // stays authoritative (keeping Reset available) until it expires or is cleared.
+  if (cooldown?.coolingDown === true
+    && cooldown.source !== 'quota-probe'
+    && (typeof cooldown.cooldownUntil !== 'number' || cooldown.cooldownUntil > nowMs)) {
+    return cooldown
+  }
+  let earliestReset = null
+  for (const win of windows) {
+    if (typeof win.resetAt === 'number' && win.resetAt > nowMs) {
+      if (earliestReset === null || win.resetAt < earliestReset) earliestReset = win.resetAt
     }
   }
-  return cooldown
+  if (earliestReset !== null) {
+    return {
+      coolingDown: true,
+      exhaustedAt: quotaView.fetchedAt ?? nowMs,
+      cooldownUntil: earliestReset,
+      remainingMs: earliestReset - nowMs,
+      resetsAtKnown: true,
+      source: 'quota-probe',
+    }
+  }
+  return cooldown?.source === 'quota-probe' ? null : cooldown
 }
 
 const envObjectToRows = (env) => {
@@ -548,6 +554,27 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   }, [groups])
 
   const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas)
+  const [cooldownNow, setCooldownNow] = useState(() => Date.now())
+  const currentNow = Math.max(cooldownNow, Date.now())
+  const nextCooldownExpiry = useMemo(() => {
+    let earliest = null
+    for (const group of groups) {
+      for (const account of group.accounts) {
+        const eff = reconcileCooldownWithQuota(account.cooldown, quotas[account.route] ?? null, currentNow)
+        if (eff?.coolingDown === true && typeof eff.cooldownUntil === 'number' && eff.cooldownUntil > currentNow) {
+          if (earliest === null || eff.cooldownUntil < earliest) earliest = eff.cooldownUntil
+        }
+      }
+    }
+    return earliest
+  }, [groups, quotas, currentNow])
+
+  useEffect(() => {
+    if (nextCooldownExpiry === null) return undefined
+    const delay = Math.min(Math.max(50, nextCooldownExpiry - Date.now() + 50), 2_147_483_647)
+    const timer = setTimeout(() => setCooldownNow(Date.now()), delay)
+    return () => clearTimeout(timer)
+  }, [nextCooldownExpiry])
 
   const refresh = () => {
     if (readOnly) return Promise.resolve(null)
@@ -682,7 +709,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       ? group.agent.supportsQuota === true
       : account.available !== false && profile?.supportsQuota === true) && account.signedIn !== false
     const liveQuota = supportsQuota ? (quotas[account.route] ?? null) : null
-    const effectiveCooldown = reconcileCooldownWithQuota(account.cooldown, liveQuota)
+    const effectiveCooldown = reconcileCooldownWithQuota(account.cooldown, liveQuota, currentNow)
     const effectiveAccount = effectiveCooldown === account.cooldown
       ? account
       : { ...account, cooldown: effectiveCooldown }
