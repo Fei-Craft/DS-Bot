@@ -23,7 +23,7 @@ async function load() {
 async function loadPage() {
   const code = await loadClientBundle(`
     export { LocalAgentsPage } from './src/client/local-agents-page.js'
-    export { LocalAgentMenuList, CliList } from './src/client/agent-cards.js'
+    export { LocalAgentMenuList, CliList, useLocalAgents, mergeLocalAgents } from './src/client/agent-cards.js'
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -2048,5 +2048,42 @@ test('LocalAgentMenuList labels a disabled current account as Disabled and disab
   assert.ok(modelBtns.every(btn => btn.props.disabled === true), 'every model option under disabled account must be disabled')
   for (const btn of modelBtns) btn.props.onClick?.()
   assert.deepEqual(picked, [], 'disabled account models must not invoke onPick')
+  harness.unmount()
+})
+
+test('useLocalAgents marks uninstalled disabled default accounts from view.disabledRoutes so other Bots cannot pick them (R25 P2-3)', async (t) => {
+  const { harness, useLocalAgents, mergeLocalAgents } = await loadPage()
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [],
+        profiles: [],
+        custom: [],
+        disabledRoutes: ['local-codex-cli'],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') return { accounts: [], generatedAt: Date.now() }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  let latest
+  function Probe() {
+    latest = useLocalAgents(true)
+    return null
+  }
+  harness.render(harness.React.createElement(Probe))
+  await flush(8)
+  harness.render(harness.React.createElement(Probe))
+  assert.equal(latest.disabledRoutes.has('local-codex-cli'), true, 'disabledRoutes includes uninstalled disabled default account')
+
+  const rosterModels = [
+    { ref: 'local-codex-cli/default', id: 'default', name: 'CLI default', provider: 'local-codex-cli', providerName: 'Codex CLI' },
+  ]
+  const forOtherBot = mergeLocalAgents(latest.agents, rosterModels, 'deepseek', latest.disabledRoutes)
+  assert.equal(forOtherBot.some(a => a.route === 'local-codex-cli'), false, 'disabled uninstalled default account must not reappear in another Bot menu')
+
+  const forBoundBot = mergeLocalAgents(latest.agents, rosterModels, 'local-codex-cli', latest.disabledRoutes)
+  assert.equal(forBoundBot.length, 1)
+  assert.equal(forBoundBot[0].enabled, false, 'bound Bot still sees its disabled account flagged enabled:false')
   harness.unmount()
 })

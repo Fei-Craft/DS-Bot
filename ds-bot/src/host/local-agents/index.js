@@ -438,10 +438,35 @@ export function install(rt, {
       ...visibleProfiles().map(profile => probeProfileSignIn(profile, { force })),
     ])
   }
+  const disabledRoutes = () => {
+    const disabled = new Set()
+    const globals = globalsMap()
+    for (const route of Object.keys(ENGINES)) {
+      if (globals[route]?.enabled === false) disabled.add(route)
+    }
+    for (const profile of visibleProfiles()) {
+      if (ENGINES[profile?.baseRoute] !== undefined && isValidProfileId(profile?.id) && profile.enabled === false) {
+        disabled.add(profileRoute(profile.baseRoute, profile.id))
+      }
+    }
+    for (const ref of usedRefs()) {
+      const provider = splitRef(ref)?.provider
+      if (provider !== undefined && isLocalAgentRoute(provider) && !isRouteEnabled(provider)) {
+        disabled.add(provider)
+      }
+    }
+    return [...disabled]
+  }
   // A signed-out CLI or a slow one never holds back the list for long: each check is bounded.
   async function freshList({ forceSignIn = false, forceVersion = forceSignIn } = {}) {
     await Promise.all([probeVersions({ force: forceVersion }), probeSignIns({ force: forceSignIn })])
-    return { available: supported(), detected: detected(), profiles: profilesView(), custom: customView() }
+    return {
+      available: supported(),
+      detected: detected(),
+      profiles: profilesView(),
+      custom: customView(),
+      disabledRoutes: disabledRoutes(),
+    }
   }
 
   let configLock = Promise.resolve()
@@ -532,9 +557,10 @@ export function install(rt, {
     const lifted = Object.values(state.bots ?? {}).filter((bot) => {
       const blocked = bot?.blocked
       if (blocked == null) return false
-      if (includeQuota && blocked.code === 'LOCAL_AGENT_QUOTA' && baseRouteOf(blocked.provider) === baseRoute) {
+      const canRunBlockedProvider = () => {
+        if (!isRouteEnabled(blocked.provider)) return false
         if (blocked.provider !== route
-          && !(isRouteEnabled(blocked.provider) && isRouteFailoverEnabled(blocked.provider) && isRouteFailoverEnabled(route))) {
+          && !(isRouteFailoverEnabled(blocked.provider) && isRouteFailoverEnabled(route))) {
           return false
         }
         const selected = quotaFailover.selectRoute(blocked.provider, {
@@ -546,8 +572,13 @@ export function install(rt, {
         })
         return selected?.route != null && isRouteRunnable(selected.route)
       }
+      if (includeQuota && blocked.code === 'LOCAL_AGENT_QUOTA' && baseRouteOf(blocked.provider) === baseRoute) {
+        return canRunBlockedProvider()
+      }
       if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
-      if (includeDisabled && blocked.code === 'LOCAL_AGENT_MISSING' && blocked.provider === route) return true
+      if (includeDisabled && blocked.code === 'LOCAL_AGENT_MISSING' && baseRouteOf(blocked.provider) === baseRoute) {
+        return canRunBlockedProvider()
+      }
       return false
     })
     if (lifted.length === 0) return
@@ -575,7 +606,7 @@ export function install(rt, {
       }
     }
     if (view !== null && quotaFailover.observeQuota(route, view)) {
-      unblockSameEngineBots(route)
+      unblockSameEngineBots(route, { includeQuota: true, includeDisabled: true })
     }
   }
   const spawnEngine = (kind, route, spec) => spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate })
@@ -666,9 +697,10 @@ export function install(rt, {
     isGroupSession: sessionId => rt.isGroupSession?.(sessionId) === true,
     boundRouteFor: (sessionId) => {
       const bot = rt.botOf?.(rt.selfOf?.(sessionId))
-      const ref = bot?.model ?? bot?.appliedModel
+      if (bot === undefined) return undefined
+      const ref = bot.model ?? bot.appliedModel
       const provider = ref === undefined ? undefined : splitRef(ref)?.provider
-      return provider !== undefined && isLocalAgentRoute(provider) ? provider : undefined
+      return provider !== undefined && isLocalAgentRoute(provider) ? provider : null
     },
     boundModelFor: (sessionId) => {
       const bot = rt.botOf?.(rt.selfOf?.(sessionId))
@@ -804,12 +836,44 @@ export function install(rt, {
     } else registration.replace(routes)
     registeredRoutes = new Set(routes)
   }
+  const snapshotRouteSignatures = () => {
+    const signatures = new Map()
+    const globals = globalsMap()
+    for (const route of Object.keys(ENGINES)) {
+      signatures.set(route, JSON.stringify({
+        kind: 'global',
+        enabled: globals[route]?.enabled !== false,
+      }))
+    }
+    for (const profile of visibleProfiles()) {
+      if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) continue
+      const route = profileRoute(profile.baseRoute, profile.id)
+      const spec = engineSpecOf(route, [], [profile], { home: rt.home, globals })
+      const envEntries = Object.entries(profile.env ?? {}).sort(([a], [b]) => a.localeCompare(b))
+      signatures.set(route, JSON.stringify({
+        kind: 'profile',
+        enabled: profile.enabled !== false,
+        profileDir: spec?.profileDir ?? null,
+        env: envEntries,
+      }))
+    }
+    return signatures
+  }
+  let adoptedRouteSignatures = snapshotRouteSignatures()
+  const syncAdoptedRouteSignatures = () => {
+    adoptedRouteSignatures = snapshotRouteSignatures()
+  }
   // Custom agents hold a route whether or not their command resolves yet; a
   // missing one fails at prompt time with a typed error.
   try { applyRoutes() } catch (error) { rt.warn?.('ds-bot: initial local agent registration failed: %s', error) }
   const initialScan = scan().catch(error => rt.warn?.('ds-bot: initial local agent scan failed: %s', error))
   // Custom agents arrive with the state load; their routes register then too.
-  void rt.load?.().then(() => { if (!disposed) applyRoutes() }).catch(() => {})
+  void rt.load?.().then(() => {
+    if (!disposed) {
+      syncAdoptedRouteSignatures()
+      applyRoutes()
+    }
+  }).catch(() => {})
   const prevSecretsChanged = rt.secretsChanged
   rt.secretsChanged = () => {
     prevSecretsChanged?.()
@@ -819,13 +883,16 @@ export function install(rt, {
     adoptionEpoch += 1
     adapter.dropWindows()
     rt.contextRuntime?.clearWindowCache?.()
-    const routesToReset = new Set([...profileProbes.keys(), ...found.keys()])
-    for (const profile of visibleProfiles()) {
-      if (ENGINES[profile?.baseRoute] !== undefined && isValidProfileId(profile?.id)) {
-        routesToReset.add(profileRoute(profile.baseRoute, profile.id))
+    const prevSignatures = adoptedRouteSignatures
+    const nextSignatures = snapshotRouteSignatures()
+    adoptedRouteSignatures = nextSignatures
+    const changedRoutes = new Set()
+    for (const route of new Set([...prevSignatures.keys(), ...nextSignatures.keys(), ...profileProbes.keys()])) {
+      if (prevSignatures.get(route) !== nextSignatures.get(route) || (profileProbes.has(route) && !nextSignatures.has(route))) {
+        changedRoutes.add(route)
       }
     }
-    for (const route of routesToReset) {
+    for (const route of changedRoutes) {
       bumpRouteConfigGen(route)
       if (profileProbes.has(route)) clearProfileProbe(route)
       const baseEntry = found.get(route)
@@ -1200,7 +1267,7 @@ export function install(rt, {
     if ((routeConfigGen.get(route) ?? 0) !== gen || adapter.hasRouteGate(route)) {
       return unsupportedQuota('unavailable')
     }
-    if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
+    if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route, { includeQuota: true, includeDisabled: true })
     return view
   }
 
@@ -1397,9 +1464,12 @@ export function install(rt, {
           } finally {
             pendingProfileAdds.delete(addedRoute)
           }
+          syncAdoptedRouteSignatures()
           applyRoutes()
           await rt.catalog?.({ fresh: true }).catch(() => {})
-          if (clean.enabled !== false && profileProbes.get(addedRoute)?.signedIn !== false) unblockSameEngineBots(addedRoute)
+          if (clean.enabled !== false && profileProbes.get(addedRoute)?.signedIn !== false) {
+            unblockSameEngineBots(addedRoute, { includeQuota: true, includeDisabled: true })
+          }
           return profileViewOf(clean)
         })
       case 'local-agent-profile-update':
@@ -1569,6 +1639,7 @@ export function install(rt, {
               adapter.dropWindows(route)
               rt.contextRuntime?.clearWindowCache?.()
             }
+            syncAdoptedRouteSignatures()
             if (enabledChanged) applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})
             if ((enabledChanged && enabledNow) || (autoFailoverEnabled && enabledNow)) unblockAfterRelease = true
@@ -1689,6 +1760,7 @@ export function install(rt, {
             clearProfileProbe(route)
             manager.clearIdentityCache(route)
             quotaProbes.invalidate(route, { dropLastGood: true })
+            syncAdoptedRouteSignatures()
             applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})
           } finally {
@@ -1816,6 +1888,7 @@ export function install(rt, {
               await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_MISSING' })
               quotaProbes.invalidate(route)
             }
+            syncAdoptedRouteSignatures()
             applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})
             if ((enabledChanged && enabledNow) || (autoFailoverEnabled && enabledNow)) unblockAfterRelease = true
@@ -1904,7 +1977,7 @@ export function install(rt, {
         quotaFailover.clear(route)
         const remainingCooldown = quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) })
         const cleared = remainingCooldown?.coolingDown !== true
-        if (cleared) unblockSameEngineBots(route)
+        if (cleared) unblockSameEngineBots(route, { includeQuota: true, includeDisabled: true })
         return { route, ok: cleared, cooldown: remainingCooldown }
       }
       case 'local-agent-login-begin':

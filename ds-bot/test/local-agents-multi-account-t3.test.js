@@ -4399,3 +4399,263 @@ test('maintain() rejects cross-engine Bot rebind before work() and forkSession()
   assert.equal(forked, undefined, 'gated bound route during ensure() must decline native fork')
   assert.equal(forkRpcCalls, 0, 'beforeFork must prevent thread/fork RPC after bound route gates')
 })
+
+test('renaming an account alias while Codex prompt waits before beforeSend waits for the transient gate and delivers cleanly (R25 P1-1)', async (t) => {
+  let holdSave = false
+  let releaseSave
+  let saveEntered
+  const saveReady = new Promise(r => { saveEntered = r })
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    onSave: async () => {
+      if (holdSave) {
+        saveEntered()
+        await new Promise(r => { releaseSave = r })
+      }
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'standard'
+
+  let promptAttempt = 0
+  let sentPrompts = []
+  let promptPaused
+  let releasePromptPause
+  const promptPausedReady = new Promise(r => { promptPaused = r })
+  let pushEvent
+  adapter.deps.spawnEngine = () => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      pushEvent = (ev) => {
+        if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+        else queue.push(ev)
+      }
+      return {
+        dead: false,
+        threadId: 'thr-r25-alias',
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (_session, blocks, opts = {}) => {
+      promptAttempt += 1
+      if (promptAttempt === 1) {
+        promptPaused()
+        await new Promise(r => { releasePromptPause = r })
+      }
+      opts.beforeSend?.()
+      opts.onDispatch?.()
+      sentPrompts.push(blocks.map(b => b.text).join('\n'))
+      queueMicrotask(() => {
+        pushEvent({ type: 'text', text: 'Alias safe reply' })
+        pushEvent({ type: 'done' })
+      })
+      return `turn-${promptAttempt}`
+    },
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  // Prime warm session with an earlier handed message + staged pendingContext.
+  const warmLive = await adapter.liveFor({ sessionId: 's-r25-alias', provider: 'local-codex-cli', model: 'default' })
+  warmLive.handed = 'm-0'
+  warmLive.handedBefore = undefined
+  warmLive.handedRolledBack = false
+  warmLive.turnConfirmed = true
+  warmLive.pendingContext.push({ id: 'ctx-1', text: 'staged note' })
+
+  const chunks = []
+  const streamP = (async () => {
+    for await (const chunk of adapter.stream({
+      sessionId: 's-r25-alias',
+      provider: 'local-codex-cli',
+      model: 'default',
+      messages: [
+        { id: 'm-0', role: 'user', content: [{ type: 'text', text: 'earlier message' }] },
+        { id: 'm-1', role: 'user', content: [{ type: 'text', text: 'hello during rename' }] },
+      ],
+    })) {
+      if (chunk.type === 'text-delta') chunks.push(chunk.text)
+    }
+  })()
+
+  await promptPausedReady
+  holdSave = true
+  const renameP = host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', name: 'Renamed' })
+  await saveReady
+  // Release prompt pause while the transient alias-rename gate is held.
+  releasePromptPause()
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(sentPrompts.length, 0, 'must not send while transient gate is held')
+
+  // Complete alias rename -> gate releases -> stream retries and delivers cleanly.
+  holdSave = false
+  releaseSave()
+  await renameP
+  await streamP
+
+  assert.equal(chunks.join(''), 'Alias safe reply')
+  assert.equal(sentPrompts.length, 1, 'prompt delivered exactly once after transient gate released')
+  assert.match(sentPrompts[0], /staged note/, 'flushed context preserved across pre-send transient gate retry')
+  assert.match(sentPrompts[0], /hello during rename/)
+  assert.equal(sentPrompts[0].includes('earlier message'), false, 'prior handed message must not be re-delivered on pre-send gate retry')
+})
+
+test('implicit ask(), forkSession(), and maintain() refuse stale local CLI after Bot switches to a built-in model API (R25 P1-2)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Bot', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  host.rt.state.localAgents.sessions['s-r25-api'] = {
+    route: 'local-codex-cli',
+    cliSessionId: 'cli-old-codex',
+    cwd: host.home,
+    model: 'default',
+  }
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'standard'
+
+  let openEntered
+  let releaseOpen
+  const openReady = new Promise(r => { openEntered = r })
+  let promptCalls = 0
+  adapter.deps.spawnEngine = () => ({
+    open: async () => {
+      openEntered()
+      await new Promise(r => { releaseOpen = r })
+      return { dead: false, next: () => new Promise(() => {}) }
+    },
+    prompt: async (_session, _blocks, opts = {}) => {
+      opts.beforeSend?.()
+      promptCalls += 1
+      return 'turn-1'
+    },
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  const askP = adapter.ask('s-r25-api', { system: 'sys', prompt: 'check' })
+  await openReady
+  // Bot switches from Codex to a built-in non-local model API while ask() is opening.
+  host.rt.state.bots.b1.model = 'deepseek/deepseek-chat'
+  releaseOpen()
+
+  await assert.rejects(askP, err => err?.code === 'LOCAL_AGENT_MISSING')
+  assert.equal(promptCalls, 0, 'switching Bot to a built-in model API must prevent ask() from falling back to stale record.route')
+
+  // Subsequent forkSession() and maintain() also refuse the stale local CLI record.
+  assert.equal(await adapter.forkSession('s-r25-api', 's-r25-api-dst', { cwd: host.home }), undefined)
+  await assert.rejects(
+    adapter.maintain('s-r25-api', undefined, async () => 'should-not-run'),
+    err => err?.code === 'LOCAL_AGENT_MISSING',
+  )
+})
+
+test('re-enabling a cooling sole account then clearing cooldown lifts LOCAL_AGENT_MISSING block (R25 P2-1)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Bot', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+
+  // 1. Sole account hits runtime quota cooldown.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: new Error('rate limit reached; try again in 30 minutes') })
+  // 2. Disable -> Bot records LOCAL_AGENT_MISSING.
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  host.rt.state.bots.b1.blocked = { code: 'LOCAL_AGENT_MISSING', provider: 'local-codex-cli' }
+  // 3. Re-enable while still cooling -> Bot stays blocked until runnable.
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: true })
+  assert.equal(host.rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_MISSING')
+  // 4. Clearing cooldown makes sole account runnable -> lifts LOCAL_AGENT_MISSING block.
+  const cleared = await host.rt.localAgentsEndpoint('local-agent-cooldown-clear', { route: 'local-codex-cli' })
+  assert.equal(cleared.ok, true)
+  assert.equal(host.rt.state.bots.b1.blocked, undefined, 'clearing cooldown after re-enabling must unblock LOCAL_AGENT_MISSING')
+})
+
+test('unrelated team state adoption preserves active runtime quota cooldowns (R25 P2-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r25-adopt-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let onAdoptedCb
+  const ctx = new Context()
+  let adapter
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => { if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() } },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: new Error('rate limit reached; try again in 1 hour') })
+  const before = (await rt.localAgentsEndpoint('local-agents', {})).detected.find(d => d.route === 'local-codex-cli')
+  assert.equal(before?.cooldown?.coolingDown, true)
+
+  // Unrelated adoption (room added, localAgents unchanged) must keep active cooldown intact.
+  rt.state.rooms.r2 = { id: 'r2', name: 'Unrelated Room' }
+  onAdoptedCb()
+  const afterUnrelated = (await rt.localAgentsEndpoint('local-agents', {})).detected.find(d => d.route === 'local-codex-cli')
+  assert.equal(afterUnrelated?.cooldown?.coolingDown, true, 'unrelated state adoption must not wipe active runtime cooldowns')
+})
+
+test('local-agents reports disabledRoutes even when a disabled default CLI is uninstalled (R25 P2-3)', async (t) => {
+  const executables = { codex: '/fake/bin/codex' }
+  const host = makeHost(t, {
+    executables,
+    state: {
+      bots: { b1: { id: 'b1', name: 'Bot A', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+
+  // Uninstall Codex CLI and force rescan.
+  delete executables.codex
+  const list = await host.rt.localAgentsEndpoint('local-agent-refresh', {})
+  assert.equal(list.detected.some(d => d.route === 'local-codex-cli'), false, 'uninstalled CLI leaves detected[]')
+  assert.ok(Array.isArray(list.disabledRoutes) && list.disabledRoutes.includes('local-codex-cli'), 'disabledRoutes still reports disabled default route when uninstalled')
+})

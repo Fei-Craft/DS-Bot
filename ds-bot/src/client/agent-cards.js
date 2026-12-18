@@ -61,7 +61,11 @@ export function useLocalAgents(wanted) {
     }
   }
   const agents = []
-  const disabledRoutes = new Set()
+  const disabledRoutes = new Set(
+    Array.isArray(view?.disabledRoutes)
+      ? view.disabledRoutes.filter(route => typeof route === 'string' && route !== '')
+      : [],
+  )
   if (view !== null) {
     const allProfiles = view.profiles ?? []
     for (const profile of allProfiles) {

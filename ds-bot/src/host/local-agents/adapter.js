@@ -197,6 +197,10 @@ const QUOTA_REPORTED = Symbol('quota reported')
 // Marks MCP startup errors caused specifically by the owning live session/route closing,
 // distinguishing them from unrelated OS bind/listen errors (e.g. EADDRINUSE).
 const MCP_ROUTE_CLOSED = Symbol('mcp route closed')
+// Marks pre-send checks blocked solely by a transient (non-parked) account update gate
+// before any bytes reached the CLI, so stream()/drain() can wait for the gate and retry.
+const PRE_SEND_GATE_RETRY = Symbol('pre-send gate retry')
+const PRE_SEND_GATE_ROUTES = Symbol('pre-send gate routes')
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
@@ -1701,6 +1705,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const specNow = this.specOf(routeNow)
       if (specNow === undefined || specNow.enabled === false) return null
       const boundRouteNow = this.deps.boundRouteFor?.(fromId)
+      if (boundRouteNow === null) return null
       if (boundRouteNow !== undefined) {
         const boundSpecNow = this.specOf(boundRouteNow)
         if (boundSpecNow === undefined || boundSpecNow.enabled === false) return null
@@ -1871,13 +1876,17 @@ export class LocalAgentAdapter extends LlmAdapter {
         return
       }
     }
-    if (live.turnConfirmed === false && Object.hasOwn(live, 'handedBefore') && live.handedRolledBack !== true) {
-      live.handedRolledBack = true
-      live.handed = live.handedBefore
-      if (Object.hasOwn(live, 'promptHashBefore')) live.promptHash = live.promptHashBefore
-      restoreContext()
-      live.contextDirty = false
-      this.deps.saveRecord(sessionId, this.recordOf(live))
+    if (live.turnConfirmed === false && live.handedRolledBack !== true) {
+      if (Object.hasOwn(live, 'handedBefore')) {
+        live.handedRolledBack = true
+        live.handed = live.handedBefore
+        if (Object.hasOwn(live, 'promptHashBefore')) live.promptHash = live.promptHashBefore
+        restoreContext()
+        live.contextDirty = false
+        this.deps.saveRecord(sessionId, this.recordOf(live))
+      } else {
+        restoreContext()
+      }
     }
   }
 
@@ -2758,10 +2767,19 @@ export class LocalAgentAdapter extends LlmAdapter {
           || effSpec.autoFailover === false
           || reqSpec.autoFailover === false
           || targetLive.configInvalidated === true
-          || specConfigChanged(targetLive.spec, effSpec)
-          || this.hasRouteGate(effRoute)
-          || this.hasRouteGate(requestedRoute)) {
+          || specConfigChanged(targetLive.spec, effSpec)) {
           throw new LlmError(`${effSpec?.name ?? effRoute} is unavailable for failover`, 'LOCAL_AGENT_EXIT')
+        }
+        if (this.hasRouteGate(effRoute) || this.hasRouteGate(requestedRoute)) {
+          if (this.isRouteParked(requestedRoute)) throw this.parkedRouteError(requestedRoute)
+          if (this.isRouteParked(effRoute)) {
+            throw new LlmError(`${effSpec.name} is unavailable for failover`, 'LOCAL_AGENT_EXIT')
+          }
+          const gated = [effRoute, requestedRoute].filter(route => this.hasRouteGate(route))
+          throw Object.assign(
+            new LlmError(`${effSpec.name} is temporarily gated for an account update`, 'LOCAL_AGENT_EXIT'),
+            { [PRE_SEND_GATE_RETRY]: true, [PRE_SEND_GATE_ROUTES]: gated },
+          )
         }
         return
       }
@@ -2773,8 +2791,15 @@ export class LocalAgentAdapter extends LlmAdapter {
           'LOCAL_AGENT_MISSING',
         )
       }
-      if (targetLive.configInvalidated === true || specConfigChanged(targetLive.spec, effSpec) || this.hasRouteGate(effRoute)) {
-        throw new LlmError(`${effSpec.name} is temporarily gated for an account update`, 'LOCAL_AGENT_EXIT')
+      if (targetLive.configInvalidated === true || specConfigChanged(targetLive.spec, effSpec)) {
+        throw new LlmError(`${effSpec.name} configuration changed before its prompt was sent`, 'LOCAL_AGENT_EXIT')
+      }
+      if (this.hasRouteGate(effRoute)) {
+        if (this.isRouteParked(effRoute)) throw this.parkedRouteError(effRoute)
+        throw Object.assign(
+          new LlmError(`${effSpec.name} is temporarily gated for an account update`, 'LOCAL_AGENT_EXIT'),
+          { [PRE_SEND_GATE_RETRY]: true, [PRE_SEND_GATE_ROUTES]: [effRoute] },
+        )
       }
     }
     live.beforeSend = () => verifyCanSendOn(live)
@@ -2861,6 +2886,34 @@ export class LocalAgentAdapter extends LlmAdapter {
       // The caller sees the failure now: a start that died before accepting its
       // prompt must not count as delivered, in case the host retries or restarts next.
       this.rollbackUnread(live, sessionId)
+      if (
+        error?.[PRE_SEND_GATE_RETRY] === true
+        && live.state === 'idle'
+        && !yieldedFromDrain
+        && !live.turnConfirmed
+        && !live.dispatched
+        && live.pending.size === 0
+        && !options.signal?.aborted
+      ) {
+        live.sendBlocked = false
+        const carried = Array.isArray(flushedContext) && flushedContext.length > 0
+          ? flushedContext
+          : (Array.isArray(live.flushedContext) && live.flushedContext.length > 0 ? live.flushedContext : undefined)
+        live.flushedContext = undefined
+        if (Array.isArray(carried) && carried.length > 0 && Array.isArray(live.pendingContext) && live.pendingContext.length > 0) {
+          const carriedSet = new Set(carried)
+          const carriedIds = new Set(carried.map(entry => entry?.id).filter(Boolean))
+          live.pendingContext = live.pendingContext.filter(entry => !carriedSet.has(entry) && (entry?.id === undefined || !carriedIds.has(entry.id)))
+        }
+        const gateRoutes = Array.isArray(error[PRE_SEND_GATE_ROUTES]) && error[PRE_SEND_GATE_ROUTES].length > 0
+          ? error[PRE_SEND_GATE_ROUTES]
+          : [effectiveRoute]
+        releaseClaim()
+        await this.waitAnyGate(gateRoutes, options.signal)
+        options.signal?.throwIfAborted()
+        yield* this.stream(rerouteOptions(new Set(triedRoutes), carried))
+        return
+      }
       if (
         (live.spec.kind === 'acp' || error?.cancelRecovery === true)
         && hadWarmEngineSession
@@ -3094,6 +3147,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       try {
         live.turnConfirmed = false
         live.dispatched = false
+        delete live.handedBefore
+        delete live.promptHashBefore
         return Promise.resolve(live.engine.steer?.(live.engineSession, steerInput, { signal, beforeSend: checkBeforeSend }))
           .then(() => {
             live.dispatched = true
@@ -3138,9 +3193,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.stopped = false
     }
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+    const prevState = live.state
     live.state = 'running'
     live.turnConfirmed = false
     live.dispatched = false
+    delete live.handedBefore
+    delete live.promptHashBefore
     live.startPromptSeq = live.engineSession?.promptSeq ?? 0
     if (!preserveReadOnlyRetry) {
       live.autoRefused = []
@@ -3180,9 +3238,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
           }
         })
-        .catch(error => { if (!signal?.aborted) live.push({ type: 'error', error }) })
+        .catch((error) => {
+          if (error?.[PRE_SEND_GATE_RETRY] === true) live.state = prevState
+          if (!signal?.aborted) live.push({ type: 'error', error })
+        })
       return live.spec.kind === 'acp' ? Promise.resolve() : started
     } catch (error) {
+      if (error?.[PRE_SEND_GATE_RETRY] === true) live.state = prevState
       live.push({ type: 'error', error })
       return Promise.resolve()
     }
@@ -3827,7 +3889,22 @@ export class LocalAgentAdapter extends LlmAdapter {
           // advancing the delivered cursor.
           const next = live.queue[0]
           if (next !== undefined) {
-            live.beforeSend?.()
+            for (;;) {
+              try {
+                live.beforeSend?.()
+                break
+              } catch (gateErr) {
+                if (gateErr?.[PRE_SEND_GATE_RETRY] !== true || options.signal?.aborted) throw gateErr
+                const gateRoutes = Array.isArray(gateErr[PRE_SEND_GATE_ROUTES]) && gateErr[PRE_SEND_GATE_ROUTES].length > 0
+                  ? gateErr[PRE_SEND_GATE_ROUTES]
+                  : [live.route]
+                await this.waitAnyGate(gateRoutes, options.signal)
+                options.signal?.throwIfAborted()
+                if (live.dead) {
+                  throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'), live)
+                }
+              }
+            }
             live.queue.shift()
             await this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext)
             if (next.delivery !== undefined && live.sendBlocked !== true) {
@@ -3841,12 +3918,16 @@ export class LocalAgentAdapter extends LlmAdapter {
           return
         }
         case 'error': {
-          live.state = 'idle'
+          if (event.error?.[PRE_SEND_GATE_RETRY] !== true) live.state = 'idle'
           live.autoRefused = []
           live.textAfterAutoRefusal = false
           live.readOnlyContinued = false
           const llmError = toLlmError(event.error, live)
           if (event.error?.cancelRecovery === true) llmError.cancelRecovery = true
+          if (event.error?.[PRE_SEND_GATE_RETRY] === true) {
+            llmError[PRE_SEND_GATE_RETRY] = true
+            llmError[PRE_SEND_GATE_ROUTES] = event.error[PRE_SEND_GATE_ROUTES]
+          }
           if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
             llmError[QUOTA_REPORTED] = true
             this.deps.onQuotaExhausted?.(live.route, { error: llmError })
@@ -4001,6 +4082,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
           const boundRoute = this.deps.boundRouteFor?.(key)
           entry.boundRoute = boundRoute
+          if (boundRoute === null) {
+            throw new LlmError('this Bot no longer uses a local agent', 'LOCAL_AGENT_MISSING')
+          }
           const specNow = this.specOf(route)
           if (boundRoute !== undefined && boundRoute !== route) {
             const boundSpec = this.specOf(boundRoute)
@@ -4641,7 +4725,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
     const sid = String(sessionId)
     const tried = triedRoutes ?? new Set()
-    const boundRoute = named ?? this.deps.boundRouteFor?.(sid)
+    const rawBoundRoute = named !== undefined ? named : this.deps.boundRouteFor?.(sid)
+    if (named === undefined && rawBoundRoute === null) {
+      throw new LlmError('this Bot no longer uses a local agent', 'LOCAL_AGENT_MISSING')
+    }
+    const boundRoute = rawBoundRoute
     const record = named !== undefined ? { route: named, model: namedModel } : this.live.get(sid) ?? this.deps.record(sessionId)
     const requestedRoute = named !== undefined ? named : (boundRoute ?? record?.route)
     const boundModel = named === undefined ? this.deps.boundModelFor?.(sid) : undefined
@@ -4705,7 +4793,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (reboundChanged()) {
         return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
       }
-      const bCheck = named ?? this.deps.boundRouteFor?.(sid)
+      const bCheck = named !== undefined ? named : this.deps.boundRouteFor?.(sid)
+      if (bCheck === null) {
+        throw new LlmError('this Bot no longer uses a local agent', 'LOCAL_AGENT_MISSING')
+      }
       if (bCheck !== undefined && this.isRouteParked(bCheck)) {
         throw this.parkedRouteError(bCheck)
       }
@@ -4727,14 +4818,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       await this.waitAnyGate(gates, signal)
       signal?.throwIfAborted()
     }
-    const boundRouteAfter = named ?? this.deps.boundRouteFor?.(sid)
+    const boundRouteAfter = named !== undefined ? named : this.deps.boundRouteFor?.(sid)
     if (named === undefined && boundRouteAfter !== boundRoute) {
       // Bot binding changed while waiting on a route gate: discard stale route/model/tried
       // state and re-resolve cleanly from the new binding.
       return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
     }
     const spec = route === undefined ? undefined : this.specOf(route)
-    if (boundRouteAfter !== undefined && route !== boundRouteAfter) {
+    if (boundRouteAfter != null && route !== boundRouteAfter) {
       const boundSpecAfter = this.specOf(boundRouteAfter)
       if (boundSpecAfter === undefined || boundSpecAfter.enabled === false) {
         throw new LlmError(
@@ -4805,11 +4896,11 @@ export class LocalAgentAdapter extends LlmAdapter {
           reboundRetry = true
           throw askPreSendAbort
         }
-        const boundNow = named ?? this.deps.boundRouteFor?.(sid)
+        const boundNow = named !== undefined ? named : this.deps.boundRouteFor?.(sid)
         const specNow = this.specOf(route)
         const configChangedNow = specConfigChanged(spec, specNow)
         const invalidatedNow = request.controller.signal.aborted && signal?.aborted !== true
-        if (boundNow !== undefined && route !== boundNow) {
+        if (boundNow != null && route !== boundNow) {
           const boundSpecNow = this.specOf(boundNow)
           if (boundSpecNow === undefined || boundSpecNow.enabled === false) {
             policyError = new LlmError(
