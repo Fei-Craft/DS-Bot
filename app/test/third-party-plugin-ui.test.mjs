@@ -915,12 +915,23 @@ test('DSH shared settings remain after their first plugin leaves; bundles stay s
   assert.ok(anchor?.startsWith('dsh-row-') && !anchor.includes(':'))
   assert.ok(html.includes('data-dsh-settings-anchor="' + anchor + '"'))
   assert.equal((html.match(/Safe auto config/g) || []).length, 1, 'a forged descriptor must not mount a live view')
+  function OwnerBundles({ name }) {
+    const dsh = mod.useDshSettingsBridge(registry, { runtime })
+    const bundles = dsh.extensionSettings({ name }).filter(entry => entry.kind === 'bundle')
+    return h('div', { 'data-bundle-packages': bundles.map(entry => entry.packageName).join(',') })
+  }
+  // The first package also registers a bundle seat keyed to the second package; that
+  // seat must never be attributed to the first package either.
+  const ownerHtml = render(h(OwnerBundles, { name: a }))
+  assert.equal(ownerHtml.match(/data-bundle-packages="([^"]*)"/)?.[1], a, 'a package owns only the bundle seat keyed to itself')
   const before = registry.getSettingsVersion()
   removeA()
   assert.ok(registry.getSettingsVersion() > before)
   html = render(h(Page))
   assert.doesNotMatch(html, /Auto title/)
   assert.match(html, /Safe auto config/)
+  assert.equal(registry.list('settings.section').length, 1, 'the shared settings page outlives the plugin that first retained it')
+  assert.match(html, /<p>Safe auto<\/p>/, 'the remaining plugin row still renders inside the shared page')
   assert.doesNotMatch(render(h(Page, { readOnly: true })), /Safe auto/)
   removeB()
   assert.equal(registry.list('settings.section').length, 0)
