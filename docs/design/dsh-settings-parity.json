@@ -3,7 +3,7 @@
   "slots": {
     "plugins.item::agent-loop::dsh-client-ui-settings-agent-loop": {
       "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "location": "Settings -> Plugins and MCP -> Advanced -> Engine diagnostics",
       "anchors": [
         {
           "file": "app/ui/src/engine-settings/schema.js",
@@ -17,7 +17,7 @@
     },
     "plugins.item::shell::dsh-client-ui-settings-shell": {
       "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "location": "Settings -> Plugins and MCP -> Advanced -> Engine diagnostics",
       "anchors": [
         {
           "file": "app/ui/src/engine-settings/schema.js",
@@ -31,7 +31,7 @@
     },
     "plugins.item::subagent::dsh-client-ui-settings-subagent": {
       "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics (Classic Agent mode)",
+      "location": "Settings -> Plugins and MCP -> Advanced -> Engine diagnostics (Classic Agent mode)",
       "anchors": [
         {
           "file": "app/ui/src/engine-settings/schema.js",
@@ -221,7 +221,7 @@
     },
     "settings.plugins.tab::all::dsh-client-ui-settings-plugin-inventory": {
       "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "location": "Settings -> Plugins and MCP -> Advanced -> Engine diagnostics",
       "anchors": [
         {
           "file": "app/ui/src/engine-settings/inventory.js",
@@ -495,7 +495,7 @@
     },
     "dsh-agent-default-model::provider": {
       "status": "implemented",
-      "location": "Settings -> General -> Basics -> Default model",
+      "location": "Settings -> Models -> Defaults and uses -> Default model",
       "anchors": [
         {
           "file": "ds-bot/src/client/settings.js",
@@ -506,11 +506,11 @@
           "pattern": "export function ProvidersPage"
         }
       ],
-      "note": "Owned by Settings -> General -> Default model and Settings -> Models; intentionally not duplicated under Engine plugins."
+      "note": "Owned by Settings -> Models -> Defaults and uses -> Default model; intentionally not duplicated under Engine plugins."
     },
     "dsh-agent-default-model::model": {
       "status": "implemented",
-      "location": "Settings -> General -> Basics -> Default model",
+      "location": "Settings -> Models -> Defaults and uses -> Default model",
       "anchors": [
         {
           "file": "ds-bot/src/client/settings.js",
@@ -521,7 +521,7 @@
           "pattern": "export function ProvidersPage"
         }
       ],
-      "note": "Owned by Settings -> General -> Default model and Settings -> Models; intentionally not duplicated under Engine plugins."
+      "note": "Owned by Settings -> Models -> Defaults and uses -> Default model; intentionally not duplicated under Engine plugins."
     },
     "dsh-agent-default-model::reasoningEffort": {
       "status": "implemented",
@@ -872,7 +872,7 @@
     },
     "ia.plugins-engine-diagnostics": {
       "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "location": "Settings -> Plugins and MCP -> Advanced -> Engine diagnostics",
       "anchors": [
         {
           "file": "ds-bot/src/client/plugins-page.js",
@@ -894,7 +894,7 @@
     },
     "ia.no-duplicate-default-model": {
       "status": "implemented",
-      "location": "Settings -> General -> Basics -> Default model",
+      "location": "Settings -> Models -> Defaults and uses -> Default model",
       "anchors": [
         {
           "file": "app/ui/src/engine-settings/schema.js",
@@ -916,7 +916,7 @@
     },
     "engine-settings.reset-all": {
       "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "location": "Settings -> Plugins and MCP -> Advanced -> Engine diagnostics",
       "anchor": {
         "file": "app/ui/src/engine-settings/form.js",
         "pattern": "dsb-engine-reset-all"
@@ -932,7 +932,7 @@
     },
     "plugin-inventory.endpoint": {
       "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "location": "Settings -> Plugins and MCP -> Advanced -> Engine diagnostics",
       "anchor": {
         "file": "ds-bot/src/host/engine-settings.js",
         "pattern": "case 'plugins-inventory':"
@@ -940,7 +940,7 @@
     },
     "plugin-inventory.session-and-global-scopes": {
       "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "location": "Settings -> Plugins and MCP -> Advanced -> Engine diagnostics",
       "anchor": {
         "file": "app/ui/src/engine-settings/inventory.js",
         "pattern": "data-plugin-scope"
@@ -948,7 +948,7 @@
     },
     "plugin-inventory.cross-preset-search": {
       "status": "implemented",
-      "location": "Settings -> Plugins -> Advanced -> Engine diagnostics",
+      "location": "Settings -> Plugins and MCP -> Advanced -> Engine diagnostics",
       "anchor": {
         "file": "app/ui/src/engine-settings/inventory.js",
         "pattern": "data-jump-preset"
