@@ -816,7 +816,15 @@ export function install(rt) {
     || event?.verifiedDeliveryKey === deliveryKey
   )
 
-  const deliveryAckThroughSeq = active => active?.consumesInbox === false ? undefined : active?.throughSeq
+  const deliveryAckThroughSeq = active => (active?.consumesInbox === false || Number.isInteger(active?.exactSeq))
+    ? undefined
+    : active?.throughSeq
+  const ackExactDeliveryIfNeeded = (coordDb, active, turn) => {
+    if (!Number.isInteger(active?.exactSeq)) return
+    try {
+      coordDb.ackInboxSeq(active.workId, active.exactSeq, Number.isInteger(turn) ? { turn } : undefined)
+    } catch {}
+  }
   const preStepContinuationKey = (sessionId, source) => [
     sessionId,
     source?.coordWorkId ?? '',
@@ -1308,6 +1316,152 @@ export function install(rt) {
     return srcEx !== undefined && noteEx !== undefined && srcEx === noteEx
   }
 
+  // Incremental per-session cursor cache for `collectAlreadyPresentNoteIdentities`:
+  // avoids O(N) synchronous event-log scans on every `agent/pre-step`, `dispatchNote`,
+  // and `appendStoredNotesToAgent` call on long sessions. Automatically resets on new
+  // session objects (part rollover/reload), event truncation/reset, `snapshotEvents`
+  // replacement, or explicit session release/archive.
+  const sessionNoteEventCache = new WeakMap()
+  const sessionNoteCacheById = new Map()
+  const invalidateSessionNoteEventCache = (sessionOrId) => {
+    if (typeof sessionOrId === 'string' && sessionOrId !== '') {
+      const ref = sessionNoteCacheById.get(sessionOrId)
+      sessionNoteCacheById.delete(sessionOrId)
+      const cachedSession = ref?.deref()
+      if (cachedSession !== undefined) sessionNoteEventCache.delete(cachedSession)
+    } else if (sessionOrId !== null && typeof sessionOrId === 'object') {
+      sessionNoteEventCache.delete(sessionOrId)
+    }
+  }
+  const offNoteCacheReleased = rt.onSessionReleased?.((sessionId) => {
+    invalidateSessionNoteEventCache(sessionId)
+  })
+  const offNoteCacheArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
+    invalidateSessionNoteEventCache(sessionId)
+  })
+
+  const scanSessionNoteEvents = (session) => {
+    if (!session || typeof session !== 'object') return undefined
+    const canUseSeqCursor = Number.isInteger(session.seq) && session.seq >= 0
+      && typeof session.eventAt === 'function'
+      && (typeof session.snapshotEvents !== 'function' || !Object.hasOwn(session, 'snapshotEvents'))
+    let length
+    let getAt
+    let snapshotFn
+    if (canUseSeqCursor) {
+      length = session.seq
+      getAt = index => session.eventAt(index)
+      snapshotFn = null
+    } else if (typeof session.snapshotEvents === 'function') {
+      snapshotFn = session.snapshotEvents
+      const events = snapshotFn.call(session)
+      if (!Array.isArray(events)) return undefined
+      length = events.length
+      getAt = index => events[index]
+    } else {
+      return undefined
+    }
+    let cache = sessionNoteEventCache.get(session)
+    let valid = cache !== undefined
+      && cache.snapshotFn === snapshotFn
+      && length >= cache.cursor
+    if (valid && cache.cursor > 0) {
+      const prevLast = getAt(cache.cursor - 1)
+      valid = getAt(0) === cache.firstEvent
+        && prevLast === cache.lastEvent
+        && prevLast?.seq === cache.lastSeq
+    }
+    if (!valid) {
+      cache = {
+        snapshotFn,
+        cursor: 0,
+        firstEvent: undefined,
+        lastEvent: undefined,
+        lastSeq: undefined,
+        queues: { 'next-step': [], 'next-turn': [], note: [] },
+        currentTurn: undefined,
+        claimedInCurrentTurn: [],
+        committed: { keys: new Set(), weakExchangeIds: new Set(), seqKeys: new Set() },
+        legacyCommittedByKey: new Map(),
+      }
+      sessionNoteEventCache.set(session, cache)
+      if (typeof session.id === 'string' && session.id !== '') {
+        if (sessionNoteCacheById.size >= 512) {
+          for (const [sid, ref] of sessionNoteCacheById) {
+            if (ref.deref() === undefined) sessionNoteCacheById.delete(sid)
+          }
+        }
+        sessionNoteCacheById.set(session.id, new WeakRef(session))
+      }
+    }
+    for (let i = cache.cursor; i < length; i += 1) {
+      const ev = getAt(i)
+      if (!ev || typeof ev !== 'object') continue
+      if (ev.type === 'session/end-seed' && ev.data?.inherited === true) {
+        cache.queues.note.length = 0
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'turn/start') {
+        cache.currentTurn = ev.data?.turn
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'turn/end') {
+        cache.currentTurn = undefined
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'user/message') {
+        const src = ev.data?.source
+        if (!isNoteMessageSource(src)) continue
+        const sk = noteSeqKey(src.coordWorkId, src.coordNoteSeq)
+        if (sk !== undefined) cache.committed.seqKeys.add(sk)
+        if (src.coordSyntheticKey !== true && typeof src.idempotencyKey === 'string' && src.idempotencyKey !== '') {
+          if (src.coordExplicitKey !== true && isLegacySyntheticSourceKey(src)) {
+            let list = cache.legacyCommittedByKey.get(src.idempotencyKey)
+            if (list === undefined) cache.legacyCommittedByKey.set(src.idempotencyKey, list = [])
+            list.push(src)
+          } else {
+            cache.committed.keys.add(src.idempotencyKey)
+          }
+        } else if (sk === undefined && typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+          cache.committed.weakExchangeIds.add(src.exchangeId)
+        }
+        continue
+      }
+      if (ev.type === 'agent/inbox/spliced' || ev.type === 'agent/inbox/note-spliced') {
+        const targetName = ev.type === 'agent/inbox/note-spliced' ? 'note' : ev.data?.target
+        const queue = cache.queues[targetName]
+        const inserted = Array.isArray(ev.data?.inserted) ? ev.data.inserted : []
+        let removed = []
+        if (queue !== undefined) {
+          const start = Number.isInteger(ev.data?.start) && ev.data.start >= 0 ? ev.data.start : 0
+          const removedCount = Number.isInteger(ev.data?.removedCount) && ev.data.removedCount >= 0 ? ev.data.removedCount : 0
+          removed = queue.splice(start, removedCount, ...inserted)
+        }
+        if (cache.currentTurn !== undefined && ev.data?.outcome !== 'canceled' && ev.data?.outcome !== 'cancelled') {
+          for (const msg of removed) {
+            if (targetName === 'note' || isNoteMessageSource(msg?.source)) cache.claimedInCurrentTurn.push(msg)
+          }
+        }
+      }
+    }
+    if (length !== cache.cursor) {
+      cache.cursor = length
+      if (length > 0) {
+        if (cache.firstEvent === undefined) cache.firstEvent = getAt(0)
+        cache.lastEvent = getAt(length - 1)
+        cache.lastSeq = cache.lastEvent?.seq
+      } else {
+        cache.firstEvent = undefined
+        cache.lastEvent = undefined
+        cache.lastSeq = undefined
+      }
+    }
+    return cache
+  }
+
   const collectAlreadyPresentNoteIdentities = (agent, extraMessages = [], { sessionId, includePendingPreStep = false, neededKeys } = {}) => {
     const keys = new Set()
     const weakExchangeIds = new Set()
@@ -1367,57 +1521,29 @@ export function install(rt) {
       }
     }
 
-    const events = typeof agent?.session?.snapshotEvents === 'function' ? agent.session.snapshotEvents() : undefined
-    if (Array.isArray(events) && events.length > 0) {
-      const queues = { 'next-step': [], 'next-turn': [], note: [] }
-      let currentTurn
-      const claimedInCurrentTurn = []
-      for (const ev of events) {
-        if (!ev || typeof ev !== 'object') continue
-        if (ev.type === 'session/end-seed' && ev.data?.inherited === true) {
-          queues.note.length = 0
-          claimedInCurrentTurn.length = 0
-          continue
-        }
-        if (ev.type === 'turn/start') {
-          currentTurn = ev.data?.turn
-          claimedInCurrentTurn.length = 0
-          continue
-        }
-        if (ev.type === 'turn/end') {
-          currentTurn = undefined
-          claimedInCurrentTurn.length = 0
-          continue
-        }
-        if (ev.type === 'user/message') {
-          if (isNoteMessageSource(ev.data?.source)) addSource(ev.data.source, { committed: true })
-          continue
-        }
-        if (ev.type === 'agent/inbox/spliced' || ev.type === 'agent/inbox/note-spliced') {
-          const targetName = ev.type === 'agent/inbox/note-spliced' ? 'note' : ev.data?.target
-          const queue = queues[targetName]
-          const inserted = Array.isArray(ev.data?.inserted) ? ev.data.inserted : []
-          let removed = []
-          if (queue !== undefined) {
-            const start = Number.isInteger(ev.data?.start) && ev.data.start >= 0 ? ev.data.start : 0
-            const removedCount = Number.isInteger(ev.data?.removedCount) && ev.data.removedCount >= 0 ? ev.data.removedCount : 0
-            removed = queue.splice(start, removedCount, ...inserted)
+    const scanned = scanSessionNoteEvents(agent?.session)
+    if (scanned !== undefined) {
+      if (scanned.legacyCommittedByKey.size > 0) {
+        if (neededKeys !== undefined) {
+          for (const key of neededKeys) {
+            const sources = scanned.legacyCommittedByKey.get(key)
+            if (sources === undefined) continue
+            for (const src of sources) addSource(src, { committed: true })
           }
-          if (currentTurn !== undefined && ev.data?.outcome !== 'canceled' && ev.data?.outcome !== 'cancelled') {
-            for (const msg of removed) {
-              if (targetName === 'note' || isNoteMessageSource(msg?.source)) claimedInCurrentTurn.push(msg)
-            }
+        } else {
+          for (const sources of scanned.legacyCommittedByKey.values()) {
+            for (const src of sources) addSource(src, { committed: true })
           }
         }
       }
-      for (const msg of queues.note) addSource(msg?.source)
-      for (const queue of [queues['next-step'], queues['next-turn']]) {
+      for (const msg of scanned.queues.note) addSource(msg?.source)
+      for (const queue of [scanned.queues['next-step'], scanned.queues['next-turn']]) {
         for (const msg of queue) {
           if (isNoteMessageSource(msg?.source)) addSource(msg.source)
         }
       }
       if (agent?.status === 'running') {
-        for (const msg of claimedInCurrentTurn) addSource(msg?.source)
+        for (const msg of scanned.claimedInCurrentTurn) addSource(msg?.source)
       }
     }
 
@@ -1428,6 +1554,7 @@ export function install(rt) {
       committedKeys,
       committedWeakExchangeIds,
       committedSeqKeys,
+      cachedCommitted: scanned?.committed,
     }
   }
 
@@ -1443,20 +1570,21 @@ export function install(rt) {
     return false
   }
 
+  const matchesCachedCommitted = (already, workId, note, key, exchangeId) => (
+    already.cachedCommitted !== undefined && matchesNoteIdentitySets(
+      already.cachedCommitted.keys, already.cachedCommitted.weakExchangeIds, already.cachedCommitted.seqKeys,
+      workId, note, key, exchangeId,
+    )
+  )
+
   const isNoteAlreadyPresent = (already, workId, note, key, exchangeId) => (
     matchesNoteIdentitySets(already.keys, already.weakExchangeIds, already.seqKeys, workId, note, key, exchangeId)
+    || matchesCachedCommitted(already, workId, note, key, exchangeId)
   )
 
   const isNoteCommitted = (already, workId, note, key, exchangeId) => (
-    matchesNoteIdentitySets(
-      already.committedKeys,
-      already.committedWeakExchangeIds,
-      already.committedSeqKeys,
-      workId,
-      note,
-      key,
-      exchangeId,
-    )
+    matchesNoteIdentitySets(already.committedKeys, already.committedWeakExchangeIds, already.committedSeqKeys, workId, note, key, exchangeId)
+    || matchesCachedCommitted(already, workId, note, key, exchangeId)
   )
 
   const buildCommittedNoteIndex = (events, { legacyKeyCache, neededKeys } = {}) => {
@@ -2724,6 +2852,43 @@ export function install(rt) {
     return { status: 'not_found', consumed: false, toolCalls: 0, interruptedTools: [] }
   }
 
+  // A card receipt re-delivered through the coordination queue (a secret card
+  // answer waking a suspended work) carries the call it answers. It must reach
+  // the Bot as a message of its own: folding it into a mixed batch would both
+  // drop its call identity behind the batch's metadata and bury unrelated
+  // content inside the tool result the suspended call receives.
+  // Only card-receipt roles count (the same roles whose receipts the local-agent
+  // bridge folds into a suspended card call): a delegated request also names
+  // its coordination call in `payload.callId`, and that is not a card call.
+  const CARD_RECEIPT_ROLES = new Set(['secret', 'connector', 'mail', 'answer'])
+  const isCardReceiptInboxMessage = msg => CARD_RECEIPT_ROLES.has(msg?.payload?.role)
+    && ((typeof msg.payload.callId === 'string' && msg.payload.callId !== '')
+      || (typeof msg.payload.rootCallId === 'string' && msg.payload.rootCallId !== ''))
+
+  // Split the unread set into delivery parts in input order: card receipts
+  // ride as singletons, everything else batches as before.
+  function partitionInboxParts(unreadMessages) {
+    const parts = []
+    let batch = []
+    const flushBatch = () => {
+      if (batch.length > 0) parts.push({ messages: batch.splice(0), receipt: false })
+    }
+    for (const msg of unreadMessages) {
+      if (isCardReceiptInboxMessage(msg)) {
+        flushBatch()
+        parts.push({ messages: [msg], receipt: true })
+      } else {
+        batch.push(msg)
+      }
+    }
+    flushBatch()
+    // A resumed work can re-dispatch with its input already committed (the
+    // transient-retry path rewinds no unread rows): the turn still needs its
+    // '(continue work)' nudge, exactly as the unpartitioned batch sent one.
+    if (parts.length === 0) parts.push({ messages: [], receipt: false })
+    return parts
+  }
+
   function formatInboxBatch(work, unreadMessages) {
     const parts = []
     for (const msg of unreadMessages) {
@@ -3011,6 +3176,7 @@ export function install(rt) {
     let yielded
     const ackThroughSeq = deliveryAckThroughSeq(active)
     coordDb.transaction(() => {
+      if (hadUserMessage === true) ackExactDeliveryIfNeeded(coordDb, active)
       yielded = coordDb.yieldWork({
         workId: work.workId,
         ...auth,
@@ -4761,7 +4927,13 @@ export function install(rt) {
               const activeDelivery = current.meta?.activeDelivery && typeof current.meta.activeDelivery === 'object'
                 ? current.meta.activeDelivery
                 : undefined
+              const resolvedExactSeq = activeDelivery?.idempotencyKey === deliveryKey
+                && Number.isInteger(activeDelivery.exactSeq)
+                && activeDelivery.exactSeq > 0
+                ? activeDelivery.exactSeq
+                : null
               const consumesBatch = hasKeyedRows
+                || resolvedExactSeq !== null
                 || (activeDelivery?.idempotencyKey === deliveryKey
                   ? activeDelivery.consumesInbox === true
                   : (typeof deliveryKey === 'string' && deliveryKey.startsWith('coord:') && !deliveryKey.startsWith('coord-direct:')))
@@ -4769,7 +4941,9 @@ export function install(rt) {
               const hasUnreadOutsideBatch = unreadInbox.some(row => (
                 hasKeyedRows
                   ? row.dshIdempotencyKey !== deliveryKey
-                  : (!consumesBatch || row.seq > batchBound)
+                  : (resolvedExactSeq !== null
+                      ? row.seq !== resolvedExactSeq
+                      : (!consumesBatch || row.seq > batchBound))
               ))
               const willSettleDone = effectiveStatus.yielded !== true && !openReqWaits && !revisionChanged && !hasUnreadOutsideBatch
               if (willSettleDone) {
@@ -4841,7 +5015,23 @@ export function install(rt) {
       }
 
       if (status?.consumed === true || status?.status === 'completed') {
-        markWorkDeliveredPairs(latest, latest.lastDeliveredSeq ?? latest.claimedInboxSeq ?? 0, querySid)
+        const activeDelivery = latest.meta?.activeDelivery && typeof latest.meta.activeDelivery === 'object'
+          && typeof latest.activeDeliveryKey === 'string' && latest.activeDeliveryKey !== ''
+          && latest.meta.activeDelivery.idempotencyKey === latest.activeDeliveryKey
+          ? latest.meta.activeDelivery
+          : undefined
+        const activeExactSeq = Number.isInteger(activeDelivery?.exactSeq) && activeDelivery.exactSeq > 0
+          ? activeDelivery.exactSeq
+          : null
+        markWorkDeliveredPairs(
+          latest,
+          activeExactSeq !== null ? 0 : (latest.lastDeliveredSeq ?? latest.claimedInboxSeq ?? 0),
+          querySid,
+          {
+            ...(activeDelivery?.consumesInbox !== undefined ? { consumesInbox: activeDelivery.consumesInbox === true } : {}),
+            ...(activeExactSeq !== null ? { exactSeq: activeExactSeq } : {}),
+          },
+        )
       }
       releaseAllWorkClaims(workId, currentSids)
 
@@ -5046,7 +5236,7 @@ export function install(rt) {
 
   // Reconciles durable pair-ledger `delivered` marks for inbox rows already committed to a
   // DSH Session (`turn/user-message`, `adoptActiveDelivery`, or post-crash D2 recovery).
-  const markWorkDeliveredPairs = (workOrId, throughSeq, sessionId, { consumesInbox } = {}) => {
+  const markWorkDeliveredPairs = (workOrId, throughSeq, sessionId, { consumesInbox, exactSeq } = {}) => {
     if (typeof rt.markPairExchangeDelivered !== 'function') return
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.isClosed?.() || isStopped(coordDb)) return
@@ -5056,7 +5246,26 @@ export function install(rt) {
     const activeDelivery = work.meta?.activeDelivery && typeof work.meta.activeDelivery === 'object'
       ? work.meta.activeDelivery
       : undefined
-    if (activeDelivery?.idempotencyKey === work.activeDeliveryKey && activeDelivery.consumesInbox === false) return
+    const matchesActiveDelivery = typeof work.activeDeliveryKey === 'string'
+      && work.activeDeliveryKey !== ''
+      && activeDelivery?.idempotencyKey === work.activeDeliveryKey
+    if (matchesActiveDelivery && activeDelivery.consumesInbox === false) return
+    const resolvedExactSeq = Number.isInteger(exactSeq) && exactSeq > 0
+      ? exactSeq
+      : (exactSeq === undefined
+          && matchesActiveDelivery
+          && Number.isInteger(activeDelivery.exactSeq)
+          && activeDelivery.exactSeq > 0
+          ? activeDelivery.exactSeq
+          : null)
+    if (resolvedExactSeq !== null) {
+      try {
+        const rows = coordDb.listInbox(work.workId, { unreadOnly: false, includeNotes: false, limit: 500 })
+          .filter(row => row.seq === resolvedExactSeq)
+        markBatchPairExchangesDelivered(work, rows, sessionId ?? work.sessionId)
+      } catch { /* best-effort */ }
+      return
+    }
     const bound = Number.isInteger(throughSeq) && throughSeq > 0
       ? throughSeq
       : Math.max(work.lastDeliveredSeq ?? 0, work.claimedInboxSeq ?? 0)
@@ -5096,8 +5305,28 @@ export function install(rt) {
       })
       return 'yielded'
     }
+    // Card receipts re-delivered through coordination must run as their own
+    // single-message turn ahead of mixed plain batches: DSH ReactLoopInbox
+    // claims only one next-turn message per turn, so dispatching a card
+    // receipt first with an exact-seq ack ensures it immediately answers a
+    // suspended bridged call while leaving earlier/later plain rows unread
+    // for the next turn.
+    const inboxParts = partitionInboxParts(unreadMessages)
+    const isPartialDelivery = inboxParts.length > 1
+    const selectedPart = isPartialDelivery
+      ? (inboxParts.find(part => part.receipt) ?? inboxParts[0])
+      : inboxParts[0]
+    const partMessages = selectedPart.messages
+    const exactSeq = isPartialDelivery && partMessages.length === 1 && Number.isInteger(partMessages[0]?.seq)
+      ? partMessages[0].seq
+      : null
+
+    // When delivering a single partitioned receipt ahead of mixed unread rows,
+    // read explicit session targeting strictly from `partMessages` so an
+    // unselected plain message's older `payload.sessionId` never misroutes it.
     const explicitSessionId = work.kind === 'foreground'
-      ? unreadMessages.find(m => typeof m.payload?.sessionId === 'string' && m.payload.sessionId !== '')?.payload?.sessionId
+      ? (partMessages.find(m => typeof m.payload?.sessionId === 'string' && m.payload.sessionId !== '')?.payload?.sessionId
+        ?? (isPartialDelivery ? undefined : unreadMessages.find(m => typeof m.payload?.sessionId === 'string' && m.payload.sessionId !== '')?.payload?.sessionId))
       : undefined
     const sessionId = explicitSessionId ?? rt.resolveLogicalSession?.(work.logicalAddress) ?? work.sessionId
     if (!sessionId) {
@@ -5144,11 +5373,13 @@ export function install(rt) {
       coordDb.rebindSession(work.workId, sessionId)
     }
 
-    const throughSeq = claimedInboxSeq
+    const throughSeq = exactSeq !== null ? 0 : claimedInboxSeq
+    const effectiveClaimedInboxSeq = exactSeq !== null ? (work.lastConsumedSeq ?? 0) : claimedInboxSeq
     const { deliveryKey } = coordDb.beginDeliveryAttempt({
       workId: work.workId,
       claimToken,
       throughSeq,
+      ...(exactSeq !== null ? { exactSeq } : {}),
       sessionId,
     })
 
@@ -5156,9 +5387,10 @@ export function install(rt) {
       workId: work.workId,
       claimToken,
       claimedRevision,
-      claimedInboxSeq,
+      claimedInboxSeq: effectiveClaimedInboxSeq,
       deliveryKey,
       throughSeq,
+      exactSeq,
       logicalAddress: work.logicalAddress,
     }
     activeClaims.set(sessionId, claimRecord)
@@ -5207,64 +5439,76 @@ export function install(rt) {
         }
       }
 
-      const body = formatInboxBatch(work, unreadMessages)
-      const lastMsg = unreadMessages.at(-1)
-      const msgPayload = lastMsg?.payload ?? {}
-      const extraSource = msgPayload.source && typeof msgPayload.source === 'object' ? msgPayload.source : {}
-      const images = unreadMessages.flatMap(m => (Array.isArray(m.payload?.images) ? m.payload.images : []))
-      const files = unreadMessages.flatMap(m => [
-        ...(Array.isArray(m.payload?.files) ? m.payload.files : []),
-        ...(Array.isArray(m.payload?.workMeta?.files) && !Array.isArray(m.payload?.files) ? m.payload.workMeta.files : []),
-      ])
-      const resolvedRole = msgPayload.role
-        ?? msgPayload.callMeta?.role
-        ?? msgPayload.workMeta?.role
-        ?? (lastMsg?.kind === 'ask' ? 'ask_back' : lastMsg?.kind === 'answer' ? 'answer' : lastMsg?.kind === 'result' ? 'reply' : 'request')
-      const resolvedRoomId = msgPayload.roomId ?? msgPayload.workMeta?.roomId ?? work.roomId
-      const resolvedImOrigin = msgPayload.imOrigin ?? msgPayload.workMeta?.imOrigin ?? work.imOrigin
-      const resolvedWorkRef = msgPayload.workRef ?? msgPayload.source?.workRef ?? work.workRef
-      const resolvedReplyTo = msgPayload.replyTo ?? msgPayload.source?.replyTo
-      const resolvedSenderName = msgPayload.senderName ?? msgPayload.source?.senderName ?? rt.botOf?.(lastMsg?.senderBotId)?.name
-      const resolvedLength = typeof msgPayload.length === 'number'
-        ? msgPayload.length
-        : (typeof msgPayload.workMeta?.length === 'number' ? msgPayload.workMeta.length : undefined)
-      const resolvedDisplayLength = typeof msgPayload.displayLength === 'number'
-        ? msgPayload.displayLength
-        : (typeof msgPayload.workMeta?.displayLength === 'number' ? msgPayload.workMeta.displayLength : undefined)
-      const resolvedWorkField = work.kind !== 'foreground'
-        ? work.workId
-        : (typeof msgPayload.work === 'string' && !msgPayload.work.startsWith('fg:') ? msgPayload.work : undefined)
-      const exchangeId = msgPayload.exchangeId ?? deliveryKey
-      const message = createUserMessage({
-        content: [
-          { type: 'text', text: body || '(continue work)' },
-          ...images.map(attachment => ({ type: 'image', attachment })),
-          ...files.map(attachment => ({ type: 'file', attachment })),
-        ],
-        source: {
-          ...extraSource,
-          kind: SOURCE_KIND,
-          form: 'relay',
-          role: resolvedRole,
-          exchangeId,
-          transferId: msgPayload.transferId ?? extraSource.transferId ?? deliveryKey,
-          idempotencyKey: deliveryKey,
-          coordWorkId: work.workId,
-          coordThroughSeq: throughSeq,
-          coordRevision: claimedRevision,
-          coordClaimToken: claimToken,
-          coordDeliveryKey: deliveryKey,
-          ...(resolvedWorkField ? { work: resolvedWorkField } : {}),
-          ...(resolvedRoomId ? { roomId: resolvedRoomId } : {}),
-          ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
-          ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
-          ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}),
-          ...(resolvedImOrigin ? { imOrigin: resolvedImOrigin } : {}),
-          ...(resolvedLength !== undefined ? { length: resolvedLength } : {}),
-          ...(resolvedDisplayLength !== undefined ? { displayLength: resolvedDisplayLength } : {}),
-          ...(lastMsg?.senderBotId ? { senderSessionId: lastMsg.senderBotId } : {}),
-        },
-      })
+      // Collect attachments strictly from the part being delivered so plain-message
+      // images/files never leak onto a secret card receipt (which would disqualify
+      // the receipt from card-answer folding).
+      const buildPartMessage = (part) => {
+        const msgs = part.messages
+        const body = formatInboxBatch(work, msgs)
+        const partImages = msgs.flatMap(m => (Array.isArray(m.payload?.images) ? m.payload.images : []))
+        const partFiles = msgs.flatMap(m => [
+          ...(Array.isArray(m.payload?.files) ? m.payload.files : []),
+          ...(Array.isArray(m.payload?.workMeta?.files) && !Array.isArray(m.payload?.files) ? m.payload.workMeta.files : []),
+        ])
+        const lastMsg = msgs.at(-1)
+        const msgPayload = lastMsg?.payload ?? {}
+        const extraSource = msgPayload.source && typeof msgPayload.source === 'object' ? msgPayload.source : {}
+        const resolvedRole = msgPayload.role
+          ?? msgPayload.callMeta?.role
+          ?? msgPayload.workMeta?.role
+          ?? (lastMsg?.kind === 'ask' ? 'ask_back' : lastMsg?.kind === 'answer' ? 'answer' : lastMsg?.kind === 'result' ? 'reply' : 'request')
+        const resolvedRoomId = msgPayload.roomId ?? msgPayload.workMeta?.roomId ?? work.roomId
+        const resolvedImOrigin = msgPayload.imOrigin ?? msgPayload.workMeta?.imOrigin ?? work.imOrigin
+        const resolvedWorkRef = msgPayload.workRef ?? msgPayload.source?.workRef ?? work.workRef
+        const resolvedReplyTo = msgPayload.replyTo ?? msgPayload.source?.replyTo
+        const resolvedSenderName = msgPayload.senderName ?? msgPayload.source?.senderName ?? rt.botOf?.(lastMsg?.senderBotId)?.name
+        const resolvedLength = typeof msgPayload.length === 'number'
+          ? msgPayload.length
+          : (typeof msgPayload.workMeta?.length === 'number' ? msgPayload.workMeta.length : undefined)
+        const resolvedDisplayLength = typeof msgPayload.displayLength === 'number'
+          ? msgPayload.displayLength
+          : (typeof msgPayload.workMeta?.displayLength === 'number' ? msgPayload.workMeta.displayLength : undefined)
+        const resolvedWorkField = work.kind !== 'foreground'
+          ? work.workId
+          : (typeof msgPayload.work === 'string' && !msgPayload.work.startsWith('fg:') ? msgPayload.work : undefined)
+        const exchangeId = msgPayload.exchangeId ?? deliveryKey
+        const resolvedCallId = typeof msgPayload.callId === 'string' && msgPayload.callId !== '' ? msgPayload.callId : undefined
+        const resolvedRootCallId = typeof msgPayload.rootCallId === 'string' && msgPayload.rootCallId !== '' ? msgPayload.rootCallId : undefined
+        return createUserMessage({
+          content: [
+            { type: 'text', text: body || '(continue work)' },
+            ...partImages.map(attachment => ({ type: 'image', attachment })),
+            ...partFiles.map(attachment => ({ type: 'file', attachment })),
+          ],
+          source: {
+            ...extraSource,
+            kind: SOURCE_KIND,
+            form: 'relay',
+            role: resolvedRole,
+            exchangeId,
+            transferId: msgPayload.transferId ?? extraSource.transferId ?? deliveryKey,
+            idempotencyKey: deliveryKey,
+            coordWorkId: work.workId,
+            ...(exactSeq !== null ? { coordExactSeq: exactSeq } : { coordThroughSeq: throughSeq }),
+            coordRevision: claimedRevision,
+            coordClaimToken: claimToken,
+            coordDeliveryKey: deliveryKey,
+            ...(resolvedCallId !== undefined ? { callId: resolvedCallId } : {}),
+            ...(resolvedRootCallId !== undefined ? { rootCallId: resolvedRootCallId } : {}),
+            ...(resolvedWorkField ? { work: resolvedWorkField } : {}),
+            ...(resolvedRoomId ? { roomId: resolvedRoomId } : {}),
+            ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
+            ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
+            ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}),
+            ...(resolvedImOrigin ? { imOrigin: resolvedImOrigin } : {}),
+            ...(resolvedLength !== undefined ? { length: resolvedLength } : {}),
+            ...(resolvedDisplayLength !== undefined ? { displayLength: resolvedDisplayLength } : {}),
+            ...(lastMsg?.senderBotId ? { senderSessionId: lastMsg.senderBotId } : {}),
+          },
+        })
+      }
+      const partMessage = buildPartMessage(selectedPart)
+      const useSteer = (partMessages.at(-1)?.payload ?? {}).steer === true && cliCap?.supportsSteer !== false
 
       const latestBeforeSend = coordDb.getWork(work.workId)
       const stillOwnsClaim = latestBeforeSend?.status === 'running'
@@ -5292,12 +5536,11 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
-      const useSteer = msgPayload.steer === true && cliCap?.supportsSteer !== false
       sendAttempted = true
       if (useSteer && typeof agent.steer === 'function') {
-        agent.steer(message, { idempotencyKey: deliveryKey })
+        agent.steer(partMessage, { idempotencyKey: deliveryKey })
       } else {
-        agent.followup(message, { idempotencyKey: deliveryKey })
+        agent.followup(partMessage, { idempotencyKey: deliveryKey })
       }
       enqueued = true
       await boundedDispatchStage(
@@ -5310,7 +5553,7 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
-      markBatchPairExchangesDelivered(work, unreadMessages, sessionId)
+      markBatchPairExchangesDelivered(work, partMessages, sessionId)
       return 'dispatched'
     } catch (error) {
       if (enqueued) {
@@ -5320,7 +5563,7 @@ export function install(rt) {
         }
         // Message was already enqueued into DSH live inbox before flush threw:
         // keep activeClaims & coordDb delivery intact (never drop or double-deliver).
-        markBatchPairExchangesDelivered(work, unreadMessages, sessionId)
+        markBatchPairExchangesDelivered(work, partMessages, sessionId)
         if (error && typeof error === 'object') error.delivered = true
         rt.warn?.('ds-bot: post-enqueue flush for work %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
         onError?.(work.workId, error)
@@ -5399,7 +5642,7 @@ export function install(rt) {
       if (status.status === 'running' || status.status === 'queued') {
         activeClaims.set(sessionId, claimRecord)
         activeWorkClaims.set(work.workId, sessionId)
-        markBatchPairExchangesDelivered(work, unreadMessages, sessionId)
+        markBatchPairExchangesDelivered(work, partMessages, sessionId)
         if (error && typeof error === 'object') {
           error.delivered = true
           error.adoptedLive = true
@@ -5581,6 +5824,7 @@ export function install(rt) {
         // Single-row exact direct-message ack (e.g. `deliverToTask` follow-up):
         // NEVER marks earlier unread `result`/`answer`/`note` messages read.
         try { coordDb.ackInboxSeq(src.coordWorkId, src.coordExactSeq, { turn: event.turn }) } catch {}
+        markWorkDeliveredPairs(src.coordWorkId, 0, sessionId, { exactSeq: src.coordExactSeq })
       }
       if (src?.coordWorkId && Number.isInteger(src.coordThroughSeq)) {
         const ackWork = coordDb.getWork(src.coordWorkId)
@@ -5809,19 +6053,25 @@ export function install(rt) {
           // `activeClaims` was hydrated. `info` naming this exact work is proof on its own:
           // it is the message that opened the turn, and the work may have been requeued in
           // the meantime (clearing its durable key) by a sweep that falsely found no delivery.
+          const infoExactSeq = Number.isInteger(event.info?.coordExactSeq) && !Number.isInteger(event.info?.coordThroughSeq)
+            ? event.info.coordExactSeq
+            : null
           const resolvedClaimedRevision = matchesRequeuedClaim && Number.isInteger(requeuedClaim?.claimedRevision)
             ? requeuedClaim.claimedRevision
             : (dbWork.claimedRevision ?? dbWork.revision)
-          const resolvedClaimedInboxSeq = matchesRequeuedClaim && Number.isInteger(requeuedClaim?.claimedInboxSeq)
-            ? requeuedClaim.claimedInboxSeq
-            : (dbWork.claimedInboxSeq ?? dbWork.lastDeliveredSeq ?? 0)
+          const resolvedClaimedInboxSeq = infoExactSeq !== null
+            ? (dbWork.lastConsumedSeq ?? 0)
+            : (matchesRequeuedClaim && Number.isInteger(requeuedClaim?.claimedInboxSeq)
+                ? requeuedClaim.claimedInboxSeq
+                : (dbWork.claimedInboxSeq ?? dbWork.lastDeliveredSeq ?? 0))
           active = {
             workId: dbWork.workId,
             claimToken: dbWork.claimToken,
             claimedRevision: resolvedClaimedRevision,
             claimedInboxSeq: resolvedClaimedInboxSeq,
             deliveryKey: dbWork.activeDeliveryKey,
-            throughSeq: event.verifiedThroughSeq ?? event.info?.coordThroughSeq ?? resolvedClaimedInboxSeq,
+            throughSeq: infoExactSeq !== null ? 0 : (event.verifiedThroughSeq ?? event.info?.coordThroughSeq ?? resolvedClaimedInboxSeq),
+            exactSeq: infoExactSeq,
             logicalAddress: dbWork.logicalAddress,
             forceSettle: true,
             forceSettleStatus: dbWork.status,
@@ -5943,6 +6193,7 @@ export function install(rt) {
             })
           }
         } else if (activeAuth) {
+          if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
           coordDb.yieldWork({
             workId: active.workId,
             ...activeAuth,
@@ -5966,6 +6217,7 @@ export function install(rt) {
             // blindly re-enter or fall through to conflict-requeuing failure settlement, even
             // after earlier zero-tool retries: always pause for explicit verification instead.
             if (activeAuth) {
+              if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
               const yielded = coordDb.yieldWork({
                 workId: active.workId,
                 ...activeAuth,
@@ -5991,6 +6243,7 @@ export function install(rt) {
             const hasDurableWake = openWaits.some(wait => wait.required === true || wait.kind === 'approval' || wait.kind === 'subagent')
             if (hasDurableWake) {
               if (activeAuth) {
+                if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
                 const yielded = coordDb.yieldWork({
                   workId: active.workId,
                   ...activeAuth,
@@ -6095,6 +6348,7 @@ export function install(rt) {
         const hasActiveSubagents = rt.hasSubagents?.(sessionId) === true
         if (openReqWaits.length > 0 || hasRunningJobs || hasPendingApproval || hasActiveSubagents) {
           if (activeAuth) {
+            ackExactDeliveryIfNeeded(coordDb, active, event.turn)
             coordDb.yieldWork({
               workId: active.workId,
               ...activeAuth,
@@ -6148,6 +6402,7 @@ export function install(rt) {
               if (active.forceSettle ? !forceSettleSnapshotValid() : !activeClaimOwnsWork(rt.coordDb, active)) {
                 return { settled: false }
               }
+              ackExactDeliveryIfNeeded(rt.coordDb, active, event.turn)
               const settled = rt.coordDb.settleWork({
                 workId: active.workId,
                 outcome: 'done',
@@ -6241,19 +6496,20 @@ export function install(rt) {
       ? work.meta.activeDirectContinuation
       : undefined
     const nonConsumingDelivery = activeDelivery?.consumesInbox === false
+    const exactSeq = nonConsumingDelivery ? null : (Number.isInteger(activeDelivery?.exactSeq) ? activeDelivery.exactSeq : null)
     return {
       workId: work.workId,
       claimToken: work.claimToken,
       claimedRevision: work.claimedRevision ?? work.revision,
-      claimedInboxSeq: work.claimedInboxSeq ?? work.lastDeliveredSeq ?? 0,
+      claimedInboxSeq: exactSeq !== null ? (work.lastConsumedSeq ?? 0) : (work.claimedInboxSeq ?? work.lastDeliveredSeq ?? 0),
       deliveryKey: work.activeDeliveryKey,
       ...(typeof activeContinuation?.continuationToken === 'string' && activeContinuation.continuationToken !== ''
         ? { continuationToken: activeContinuation.continuationToken }
         : {}),
-      throughSeq: nonConsumingDelivery
+      throughSeq: nonConsumingDelivery || exactSeq !== null
         ? 0
         : (Number.isInteger(activeDelivery?.throughSeq) ? activeDelivery.throughSeq : (work.lastDeliveredSeq ?? work.claimedInboxSeq ?? 0)),
-      exactSeq: nonConsumingDelivery ? null : (Number.isInteger(activeDelivery?.exactSeq) ? activeDelivery.exactSeq : null),
+      exactSeq,
       ...(activeDelivery?.consumesInbox !== undefined ? { consumesInbox: activeDelivery.consumesInbox === true } : {}),
       logicalAddress: work.logicalAddress,
     }
@@ -6340,7 +6596,7 @@ export function install(rt) {
     seedAdoptedLiveTurnEvidence(sessionId, work.activeDeliveryKey, deliveryStatus, work.activeTurn)
 
     if (deliveryStatus?.status !== 'queued') {
-      markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+      markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
       return { adopted: true, woken: false }
     }
 
@@ -6372,7 +6628,7 @@ export function install(rt) {
           releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false, reconciled: { action: 'stale_snapshot' } }
         }
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         return { adopted: true, woken: false }
       }
 
@@ -6410,7 +6666,7 @@ export function install(rt) {
           releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false }
         }
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         return { adopted: true, woken: true }
       }
 
@@ -6456,7 +6712,7 @@ export function install(rt) {
         return { adopted: false, woken: false, reconciled }
       }
       if (rechecked?.consumed === true || rechecked?.status === 'running' || rechecked?.status === 'completed') {
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
       }
       if (reconciled.action === 'adopt_live') {
         const occupying = pruneStaleActiveClaim(sessionId)
@@ -6487,7 +6743,7 @@ export function install(rt) {
         // The parked input has already been re-admitted to the live Agent. A flush
         // timeout is a durability signal, not a wake failure: the running turn keeps
         // the exact claim it needs for settlement instead of being paused blind.
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         rt.warn?.('ds-bot: post-wake flush for adopted delivery %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
         return { adopted: true, woken: true, flushError: error }
       }
@@ -6740,6 +6996,9 @@ export function install(rt) {
   ctx.effect?.(() => () => {
     disposed = true
     offAdopted?.()
+    offNoteCacheReleased?.()
+    offNoteCacheArchived?.()
+    sessionNoteCacheById.clear()
     clearRetryTimer()
     clearReconcileTimer()
     idleWatchers.clear()
@@ -6912,6 +7171,8 @@ export function install(rt) {
   // zero-wake notes survive part switches and missing-session recovery (#2004).
   const moveSilentNotes = async (fromSessionId, toSessionId) => {
     if (typeof fromSessionId !== 'string' || fromSessionId === '' || typeof toSessionId !== 'string' || toSessionId === '' || fromSessionId === toSessionId) return
+    invalidateSessionNoteEventCache(fromSessionId)
+    invalidateSessionNoteEventCache(toSessionId)
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     try {
@@ -6925,6 +7186,7 @@ export function install(rt) {
   }
 
   function retireForegroundNotes(botId, freshId) {
+    invalidateSessionNoteEventCache(freshId)
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     const work = coordDb.getForegroundWork(botId)

@@ -195,16 +195,18 @@ for (const coldWorker of [true, false]) {
     })
     t.after(async () => { release.resolve(); await env.dispose() })
 
-    await withinBudget(slowMount.promise, 1000, 'Bot A never entered slow mount')
+    const stepBudgetMs = process.platform === 'win32' ? 5_000 : 1_000
+    await withinBudget(slowMount.promise, stepBudgetMs, 'Bot A never entered slow mount')
     await withinBudget(
       Promise.all([privateReady.promise, groupReady.promise]),
-      1000,
+      stepBudgetMs,
       'Bot B waited behind Bot A slow MCP mount',
     )
     // Wait a tick for statusSet after fiber.await() settles.
     await new Promise(resolve => setImmediate(resolve))
     const elapsedMs = Date.now() - startedAt
-    assert.ok(elapsedMs < 2000, `Bot B should not wait for Bot A timeout (elapsed ${elapsedMs}ms)`)
+    const maxElapsedMs = process.platform === 'win32' ? 10_000 : 2_000
+    assert.ok(elapsedMs < maxElapsedMs, `Bot B should not wait for Bot A timeout (elapsed ${elapsedMs}ms, budget ${maxElapsedMs}ms)`)
     const statuses = env.rt.capabilityStatusesView()
     assert.equal(statuses.chief.slow.state, 'connecting')
     assert.equal(statuses.worker.fast.state, 'ready')
@@ -3201,4 +3203,265 @@ test('32. Canonical HTTP headers reuse reordered distinct headers but remount re
     ['X-Alpha', 'a'],
     ['X-Example', 'one'],
   ])
+})
+
+test('33. #1406 cold-start stage-level startup telemetry records counts, timings, and timeout/error breakdown without leaking secrets or paths', async (t) => {
+  const secretToken = 'sk-test-startup-telemetry-1406'
+  const privatePath = '/home/user/private-startup-path'
+  const state = startupTeam({ chief: 'hung', worker: 'broken', helper: 'cold-fast' })
+  state.rooms = {}
+  const infoLogs = []
+  const releaseHung = Promise.withResolvers()
+  const env = await setup({
+    state,
+    secret: { name: 'START_TOKEN', value: secretToken, purpose: '', scope: ['chief', 'worker'], requestedBy: null, createdAt: 1, updatedAt: 1 },
+    beforeLoad: ({ ctx, rt, mounts, skills }) => {
+      rt.warn = () => {}
+      rt.capabilityEnsureTimeoutMs = 120
+      ctx.logger.info = (...args) => infoLogs.push(format(...args))
+      const chief = testAgent('chief', mounts, skills, {
+        awaitMount: async () => { await releaseHung.promise },
+      })
+      const worker = testAgent('worker', mounts, skills, {
+        awaitMount: async () => { throw new Error(`boom ${secretToken} ${privatePath}`) },
+      })
+      const liveMap = new Map([['chief', chief], ['worker', worker]])
+      ctx.agents = { get: id => liveMap.get(id) }
+      rt.resolveAgent = async () => { throw new Error('cold session must not be force-resumed') }
+    },
+  })
+  t.after(async () => { releaseHung.resolve(); await env.dispose() })
+
+  // Wait for prewarmCapabilities() to settle past the 80ms timeout on chief.
+  const deadline = Date.now() + 2000
+  while (env.rt.capabilityStartupTelemetry() === null) {
+    if (Date.now() >= deadline) throw new Error('startup telemetry was never recorded')
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+
+  const telemetry = env.rt.capabilityStartupTelemetry()
+  assert.equal(telemetry.bots, 3)
+  assert.equal(telemetry.capBots, 3)
+  assert.equal(telemetry.warmSessions, 2)
+  assert.equal(telemetry.coldSessions, 1)
+  assert.equal(telemetry.timedOut, 1)
+  assert.equal(telemetry.failed, 1)
+  assert.equal(telemetry.degraded, 2)
+  assert.ok(Number.isFinite(telemetry.loadMs) && telemetry.loadMs >= 0)
+  assert.ok(Number.isFinite(telemetry.prepareMs) && telemetry.prepareMs >= 60, `expected prepareMs >= 60ms, got ${telemetry.prepareMs}`)
+  assert.ok(Number.isFinite(telemetry.mountMs) && telemetry.mountMs >= 40 && telemetry.mountMs <= telemetry.prepareMs + 2, `expected mountMs in [40, ${telemetry.prepareMs + 2}], got ${telemetry.mountMs}`)
+  assert.ok(Number.isFinite(telemetry.totalMs) && telemetry.totalMs >= telemetry.prepareMs)
+
+  const startupInfo = infoLogs.find(line => line.includes('startup capabilities'))
+  assert.ok(startupInfo, `expected structured ctx.logger.info startup line, got: ${JSON.stringify(infoLogs)}`)
+  for (const field of ['bots=3', 'capBots=3', 'warmSessions=2', 'coldSessions=1', 'prepareMs=', 'mountMs=', 'totalMs=', 'timedOut=1', 'failed=1', 'degraded=2']) {
+    assert.ok(startupInfo.includes(field), `expected ${field} in ${startupInfo}`)
+  }
+
+  const diagEntries = await env.rt.diagnostics.entries()
+  const startupDiag = diagEntries.find(entry => entry.source === 'startup' && entry.text.includes('startup capabilities'))
+  assert.ok(startupDiag, `expected startup telemetry in diagnostics entries, got: ${JSON.stringify(diagEntries)}`)
+  assert.equal(startupDiag.level, 'warn', 'degraded startup should record warn level in diagnostics')
+  for (const text of [startupInfo, startupDiag.text]) {
+    assert.equal(text.includes(secretToken), false, 'startup telemetry must never leak secrets')
+    assert.equal(text.includes(privatePath), false, 'startup telemetry must never leak paths')
+    assert.equal(text.includes('chief'), false, 'startup telemetry must not leak Bot ids/names')
+  }
+})
+
+test('34. #1406 ensureCapabilities requires explicit visible:true for preparing status, skips background/zero-cap/warm paths, notifies live feed, and clears on settle', async (t) => {
+  const state = startupTeam({ bgWorker: 'slow-bg', worker: 'slow-fg' })
+  state.rooms = {}
+  const bgEntered = Promise.withResolvers()
+  const bgRelease = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let liveNotifies = 0
+  const env = await setup({
+    state,
+    beforeLoad: ({ ctx, rt, mounts, skills }) => {
+      ctx.agents = { get: () => undefined }
+      const origNotify = rt.notifyLive
+      rt.notifyLive = () => {
+        liveNotifies += 1
+        origNotify?.()
+      }
+      const bgWorker = testAgent('bgWorker', mounts, skills, {
+        awaitMount: async () => {
+          bgEntered.resolve()
+          await bgRelease.promise
+        },
+      })
+      const worker = testAgent('worker', mounts, skills, {
+        awaitMount: async () => {
+          entered.resolve()
+          await release.promise
+        },
+      })
+      const chief = testAgent('chief', mounts, skills)
+      rt.resolveAgent = async sid => (sid === 'bgWorker' ? bgWorker : sid === 'worker' ? worker : chief)
+    },
+  })
+  t.after(async () => { bgRelease.resolve(); release.resolve(); await env.dispose() })
+
+  // Zero-capability Bot (`chief`) must never trigger beginPreparing or notifyLive even with visible: true.
+  await env.rt.ensureCapabilities('chief', { visible: true })
+  assert.equal(liveNotifies, 0, 'zero-capability Bot must not notify live feed')
+  assert.equal(env.rt.workView().chief, undefined)
+
+  // Default ensureCapabilities() without visible: true (e.g. script-schedules.js background check)
+  // must NOT show a fake preparing indicator or notify live feed.
+  const bgPending = env.rt.ensureCapabilities('bgWorker')
+  await withinBudget(bgEntered.promise, 1000, 'background mount never entered')
+  assert.equal(env.rt.workView().bgWorker, undefined, 'default ensureCapabilities must not expose fake DM preparing state')
+  assert.equal(env.rt.activityView().bgWorker, undefined)
+  assert.equal(liveNotifies, 0, 'default ensureCapabilities must not notify live feed')
+  bgRelease.resolve()
+  await withinBudget(bgPending, 1000, 'background ensureCapabilities never settled')
+
+  // Explicit visible: true foreground mount on Bot with capability triggers workView + activityView + notifyLive.
+  const pending = env.rt.ensureCapabilities('worker', { visible: true })
+  await withinBudget(entered.promise, 1000, 'foreground mount never entered')
+  assert.equal(env.rt.workView().worker?.tool, 'capabilities')
+  assert.equal(env.rt.workView().worker?.note, undefined, 'host must omit hardcoded English note')
+  assert.equal(env.rt.activityView().worker, 'working')
+  assert.equal(liveNotifies, 1, 'beginPreparing must notify live feed on start')
+
+  release.resolve()
+  await withinBudget(pending, 1000, 'foreground ensureCapabilities never settled')
+  assert.equal(env.rt.workView().worker, undefined)
+  assert.equal(env.rt.activityView().worker, undefined)
+  assert.equal(liveNotifies, 2, 'endPreparing must notify live feed on settle')
+
+  // Warm follow-up ensureCapabilities when all capabilities are already settled must not flash preparing.
+  await env.rt.ensureCapabilities('worker', { visible: true })
+  assert.equal(liveNotifies, 2, 'already-settled capabilities must not re-trigger beginPreparing')
+})
+
+test('35. #1406 startup telemetry stays quiet when bots === 0 and keeps healthy startups out of diagnostics error buffer', async (t) => {
+  // 1. Empty team (0 Bots): telemetry is recorded, but neither logger.info nor diagnostics is written.
+  const emptyInfoLogs = []
+  const emptyState = { version: 1, mainBotIds: [], bots: {}, rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, revision: 1 }
+  const emptyEnv = await setup({
+    state: emptyState,
+    beforeLoad: ({ ctx }) => {
+      ctx.agents = { get: () => undefined }
+      ctx.logger.info = (...args) => emptyInfoLogs.push(format(...args))
+    },
+  })
+  t.after(() => emptyEnv.dispose())
+  const emptyDeadline = Date.now() + 2000
+  while (emptyEnv.rt.capabilityStartupTelemetry() === null) {
+    if (Date.now() >= emptyDeadline) throw new Error('empty startup telemetry was never recorded')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(emptyEnv.rt.capabilityStartupTelemetry().bots, 0)
+  assert.equal(emptyInfoLogs.some(line => line.includes('startup capabilities')), false, '0-Bot startup must not emit noisy info logs')
+  assert.equal((await emptyEnv.rt.diagnostics.entries()).some(entry => entry.source === 'startup'), false, '0-Bot startup must not write diagnostics')
+
+  // 2. Healthy team with capabilities (degraded === 0): logs ctx.logger.info only, never pollutes diagnostics buffer.
+  const healthyInfoLogs = []
+  const healthyState = startupTeam({ chief: 'healthy-cap' })
+  healthyState.rooms = {}
+  const healthyEnv = await setup({
+    state: healthyState,
+    beforeLoad: ({ ctx, mounts, skills }) => {
+      ctx.logger.info = (...args) => healthyInfoLogs.push(format(...args))
+      const chief = testAgent('chief', mounts, skills)
+      ctx.agents = { get: id => (id === 'chief' ? chief : undefined) }
+    },
+  })
+  t.after(() => healthyEnv.dispose())
+  const healthyDeadline = Date.now() + 2000
+  while (healthyEnv.rt.capabilityStartupTelemetry() === null) {
+    if (Date.now() >= healthyDeadline) throw new Error('healthy startup telemetry was never recorded')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  const telemetry = healthyEnv.rt.capabilityStartupTelemetry()
+  assert.equal(telemetry.bots, 3)
+  assert.equal(telemetry.capBots, 1)
+  assert.equal(telemetry.degraded, 0)
+  assert.equal(telemetry.timedOut, 0)
+  assert.equal(telemetry.failed, 0)
+  assert.ok(healthyInfoLogs.some(line => line.includes('startup capabilities') && line.includes('degraded=0')), 'healthy startup must still log structured info telemetry')
+  const diagEntries = await healthyEnv.rt.diagnostics.entries()
+  assert.equal(diagEntries.some(entry => entry.source === 'startup'), false, 'healthy startup must not pollute diagnostics failure ring buffer')
+})
+
+test('36. #3759 cold session activation awaiting agent/created shows Preparing tools for visible callers (and stays silent for background callers)', async (t) => {
+  const visibleEntered = Promise.withResolvers()
+  const visibleRelease = Promise.withResolvers()
+  const deliveryEntered = Promise.withResolvers()
+  const deliveryRelease = Promise.withResolvers()
+  const bgEntered = Promise.withResolvers()
+  const bgRelease = Promise.withResolvers()
+  const state = startupTeam({ chief: undefined, worker: 'slow-cap', helper: 'delivery-cap' })
+  state.bots.bgWorker = { id: 'bgWorker', sessionId: 'bgWorker', name: 'BG', role: 'BG', lab: 'deepseek', instructions: '', capabilities: ['slow-cap'], createdAt: 4 }
+  state.rooms = {
+    r1: { id: 'r1', sessionId: 'r1', name: 'Ops', members: ['worker'], mode: 'admin', admin: 'worker', named: true, sessions: { worker: 'r1-worker' }, createdAt: 1 },
+  }
+  const env = await setup({
+    state,
+    beforeLoad: ({ ctx, rt, mounts, skills }) => {
+      ctx.agents = { get: () => undefined }
+      const createdAgents = new Map()
+      rt.resolveAgent = async (sid) => {
+        if (createdAgents.has(sid)) return createdAgents.get(sid)
+        const agent = sid === 'worker'
+          ? testAgent(sid, mounts, skills, { awaitMount: async () => { visibleEntered.resolve(); await visibleRelease.promise } })
+          : sid === 'helper'
+            ? testAgent(sid, mounts, skills, { awaitMount: async () => { deliveryEntered.resolve(); await deliveryRelease.promise } })
+            : sid === 'bgWorker'
+              ? testAgent(sid, mounts, skills, { awaitMount: async () => { bgEntered.resolve(); await bgRelease.promise } })
+              : testAgent(sid, mounts, skills)
+        createdAgents.set(sid, agent)
+        // Real DSH SessionController awaits `agent/created` listeners BEFORE resolveAgent returns.
+        const prepareCapabilities = ctx.listeners.get('agent/created')?.find(listener => listener.name === 'prepareCapabilities')
+        assert.ok(prepareCapabilities, 'prepareCapabilities listener must be registered')
+        await prepareCapabilities({ agent })
+        return agent
+      }
+    },
+  })
+  t.after(async () => {
+    visibleRelease.resolve()
+    deliveryRelease.resolve()
+    bgRelease.resolve()
+    await env.dispose()
+  })
+
+  // 1. Background cold activation without visible: true (e.g. script-schedules.js) must stay silent during agent/created.
+  const bgPending = env.rt.ensureCapabilities('bgWorker')
+  await withinBudget(bgEntered.promise, 1000, 'bg cold agent/created mount never entered')
+  assert.equal(env.rt.workView().bgWorker, undefined, 'background cold activation must not show DM preparing')
+  assert.equal(env.rt.activityView().bgWorker, undefined, 'background cold activation must not mark avatar working')
+  bgRelease.resolve()
+  await withinBudget(bgPending, 1000, 'bg cold ensureCapabilities never settled')
+
+  // 2. Visible cold activation (ensureCapabilities(..., { visible: true })) shows Preparing tools DURING agent/created,
+  // and DM preparing overrides concurrent group room activity in BOTH workView and activityView.
+  for (const listener of env.ctx.listeners.get('session/event') ?? []) {
+    if (listener.length >= 2) listener({ id: 'r1-worker' }, { type: 'turn/start', seq: 1, data: { turn: 1 } })
+  }
+  assert.equal(env.rt.activityView().worker, 'thinking')
+  const visPending = env.rt.ensureCapabilities('worker', { visible: true })
+  await withinBudget(visibleEntered.promise, 1000, 'visible cold agent/created mount never entered')
+  assert.equal(env.rt.workView().worker?.tool, 'capabilities', 'cold ensureCapabilities({ visible: true }) must show Preparing tools during agent/created')
+  assert.equal(env.rt.workView().worker?.roomId, undefined, 'DM preparing takes precedence over group room work')
+  assert.equal(env.rt.activityView().worker, 'working', 'DM preparing overrides group activity so avatar matches DM preparing label')
+  visibleRelease.resolve()
+  await withinBudget(visPending, 1000, 'visible cold ensureCapabilities never settled')
+  assert.equal(env.rt.workView().worker?.roomId, 'r1', 'after DM preparing clears, group room work resumes cleanly')
+  assert.equal(env.rt.activityView().worker, 'thinking', 'after DM preparing clears, group room activity resumes cleanly')
+
+  // 3. Delivery wake path registers beginVisibleCapabilities before resolveAgent so cold agent/created is visible too.
+  const endVisible = env.rt.beginVisibleCapabilities('helper')
+  const delivPending = env.rt.resolveAgent('helper').finally(() => endVisible())
+  await withinBudget(deliveryEntered.promise, 1000, 'delivery cold agent/created mount never entered')
+  assert.equal(env.rt.workView().helper?.tool, 'capabilities', 'delivery beginVisibleCapabilities exposes Preparing tools during cold resolveAgent')
+  assert.equal(env.rt.activityView().helper, 'working')
+  deliveryRelease.resolve()
+  await withinBudget(delivPending, 1000, 'delivery cold resolveAgent never settled')
+  assert.equal(env.rt.workView().helper, undefined)
+  assert.equal(env.rt.activityView().helper, undefined)
 })

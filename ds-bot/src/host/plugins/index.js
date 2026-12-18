@@ -19,7 +19,7 @@ import {
   validateMcpConfig,
   validateRegistryUrl,
 } from './catalog.js'
-import { CONTENT_HASH_LIMITS, hashPluginTree, isOversizedHashError, localPluginDirOf } from './content-hash.js'
+import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, localPluginDirOf } from './content-hash.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
 import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
@@ -421,14 +421,14 @@ export function install(rt) {
   async function contentHashForPackage(packageName, spec, { allowOversized = false } = {}) {
     const installedDir = await installedBundleDirOf(packageName)
     const dir = installedDir ?? localPluginDirOf(spec)
-    if (!dir) return { contentHash: null, hashError: null, oversized: false }
+    if (!dir) return { contentHash: null, hashError: null, oversized: false, dir: null }
     try {
       const limits = allowOversized ? { maxFiles: Infinity, maxBytes: Infinity } : contentHashLimits
-      const { hash, files, bytes } = await hashPluginTree(dir, limits)
+      const { hash, files, bytes } = await hashPluginTreeWithRetry(dir, limits)
       const oversized = files > contentHashLimits.maxFiles || bytes > contentHashLimits.maxBytes
-      return { contentHash: hash, hashError: null, oversized }
+      return { contentHash: hash, hashError: null, oversized, dir }
     } catch (error) {
-      return { contentHash: null, hashError: error, oversized: false }
+      return { contentHash: null, hashError: error, oversized: false, dir }
     }
   }
 
@@ -903,7 +903,7 @@ export function install(rt) {
         ? (resolveDshBundleForEntry({ kind: 'dsh', install: { packageName: descriptor.packageName } }) ?? cachedBundles.get(descriptor.packageName) ?? bundle ?? null)
         : null
       const spec = backing?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized } = await contentHashForPackage(descriptor.packageName ?? null, spec, { allowOversized })
+      const { contentHash, hashError, oversized, dir } = await contentHashForPackage(descriptor.packageName ?? null, spec, { allowOversized })
       return {
         kind: 'provider',
         execution: tier.execution,
@@ -917,6 +917,11 @@ export function install(rt) {
         replaces: descriptor.replaces ?? [],
         packageName: descriptor.packageName ?? null,
         nativeId: descriptor.id,
+        // A bundle that ships inside the desktop app has no install of its own, so its
+        // unverifiable copy must not tell the user to remove and reinstall the plugin.
+        // Activation can reach this branch without a `bundle` (native provider shortcut),
+        // hence the resolved directory as the second signal.
+        shippedWithApp: backing?.availability === 'installation' || isAsarPath(dir),
       }
     }
     if (activationKind === 'dsh') {
@@ -930,7 +935,7 @@ export function install(rt) {
       // activation boundary (never per view render) and stays inside its caps unless
       // the user has explicitly opted into hashing an oversized tree via approval.
       const spec = bundle?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized } = await contentHashForPackage(packageName, spec, { allowOversized })
+      const { contentHash, hashError, oversized, dir } = await contentHashForPackage(packageName, spec, { allowOversized })
       return {
         kind: 'dsh',
         execution: tier.execution,
@@ -944,6 +949,7 @@ export function install(rt) {
         replaces: entry?.replaces ?? [],
         packageName,
         nativeId: findNativeForPackage(packageName)?.id ?? null,
+        shippedWithApp: bundle?.availability === 'installation' || isAsarPath(dir),
       }
     }
     if (activationKind === 'mcp' && entry) {
@@ -1126,10 +1132,15 @@ export function install(rt) {
 
 // One phrasing for the unverifiable state everywhere it surfaces, so the UI, the
 // disable log, and the consent refusal never drift apart — including how to recover.
-function unverifiableMessage(hashError, { action = 'run' } = {}) {
+// A bundle that ships inside the desktop app has no install of its own to remove or
+// reinstall, so its only real recovery is restarting (then updating) the app.
+function unverifiableMessage(hashError, { action = 'run', shippedWithApp = false } = {}) {
   const detail = hashError?.message ?? String(hashError ?? 'unknown error')
   const verb = action === 'approve' ? 'be approved' : 'run'
-  return `Plugin files cannot be verified (${detail}). It cannot ${verb} until its directory is safe to read. Remove and reinstall the plugin if the problem persists.`
+  const recovery = shippedWithApp
+    ? 'Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app.'
+    : 'Remove and reinstall the plugin if the problem persists.'
+  return `Plugin files cannot be verified (${detail}). It cannot ${verb} until its directory is safe to read. ${recovery}`
 }
 
 function oversizedConsentMessage(hashError) {
@@ -1165,7 +1176,7 @@ function oversizedConsentMessage(hashError) {
       return {
         blocked: {
           status: 'unverifiable',
-          error: unverifiableMessage(inputs.hashError),
+          error: unverifiableMessage(inputs.hashError, { shippedWithApp: inputs.shippedWithApp === true }),
         },
         inputs,
       }
@@ -1947,6 +1958,13 @@ function oversizedConsentMessage(hashError) {
       }
       if (evaluations.length === 0) continue
       const unverifiableError = evaluations.map(e => e.inputs.hashError).find(err => err && !isOversizedHashError(err)) ?? null
+      // The copy that explains an unverifiable bundle must read the SAME signal the
+      // slot and consent gates read (`inputs.shippedWithApp`), not re-derive it from
+      // the bundle here: a bundle that lives inside `app.asar` is shipped with the app
+      // even when its availability is not 'installation'.
+      const unverifiableInputs = unverifiableError
+        ? (evaluations.find(e => e.inputs.hashError === unverifiableError)?.inputs ?? null)
+        : null
       const oversizedError = unverifiableError
         ? null
         : (evaluations.map(e => e.inputs.hashError).find(err => isOversizedHashError(err)) ?? null)
@@ -1970,7 +1988,7 @@ function oversizedConsentMessage(hashError) {
       if (invalid) {
         const status = unverifiable ? 'unverifiable' : killHit ? 'killed' : 'consent-required'
         const error = unverifiable
-          ? unverifiableMessage(unverifiableError)
+          ? unverifiableMessage(unverifiableError, { shippedWithApp: unverifiableInputs?.shippedWithApp === true })
           : killHit
             ? (killHit.reason ? `Plugin disabled by the kill list: ${killHit.reason}` : 'Plugin disabled by the kill list.')
             : oversizedUnconsented
@@ -3709,7 +3727,7 @@ function oversizedConsentMessage(hashError) {
       // Consent can never be recorded for escaping symlinks or unreadable trees:
       // approving would bind a fingerprint over an unsafe or unreadable directory.
       throw Object.assign(
-        new Error(unverifiableMessage(inputs.hashError, { action: 'approve' })),
+        new Error(unverifiableMessage(inputs.hashError, { action: 'approve', shippedWithApp: inputs.shippedWithApp === true })),
         { code: 'bot/refused' },
       )
     }

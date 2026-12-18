@@ -2139,5 +2139,100 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     return providersView()
   }
 
-  Object.assign(rt, { keyRefs, missingKeys, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, testProvider, removeProvider })
+  // Whether one route's positive thinking levels can go out in a shape an adaptive-only
+  // endpoint accepts — assuring it when they cannot yet. Only an endpoint whose own
+  // refusal demanded adaptive thinking ever triggers this (#4057): the recovery steps
+  // the cleared `off` selection up to the first positive level, and on an adaptive-only
+  // endpoint that level fails identically in the budget wire shape pi-ai sends without
+  // `forceAdaptiveThinking`. The return answers "may the recovery step up":
+  // - `true` when adaptive compat does not apply to this route (no pi-ai settings
+  //   plane — a non-pi-ai adapter whose wire is its own — or a catalog model whose
+  //   compat the installed catalog owns), when the flag already stands, or when the
+  //   write landed;
+  // - `false` only when the route IS a hand-declared pi-ai anthropic-messages route
+  //   whose model lacks the switch and nothing could be written — the one case where
+  //   stepping up provably re-asks the exact shape the endpoint just refused. The
+  //   recovery then keeps the cleared selection, whose omission the endpoint's own
+  //   refusal named as acceptable.
+  //
+  // The write is one user-layer setting, never a route-wide default: pi-ai resolves a
+  // model's compat field by field (model entry, then route block, then the installed
+  // catalog), so every OTHER model on the route keeps its own wire shape. DSH merges
+  // settings layers wholesale for arrays, so a `models` list is rewritten whole — the
+  // effective array with the one flag added — because writing a bare index path would
+  // shadow every sibling entry the user layer does not restate. `modelOverrides` merge
+  // key by key, so there the leaf write is the correct one. A catalog model served
+  // unchanged (no `models` list, no override) keeps pi-ai's own catalog compat, which
+  // catalog maintenance owns: nothing is written.
+  async function enableAdaptiveCompat(provider, model) {
+    const found = seams()
+    if (found === undefined) return true
+    const { settings } = found
+    const map = sections(settings)
+    const section = map.get(PI_AI)
+    if (section === undefined) return true
+    const user = isRecord(section.user?.providers?.[provider]) ? section.user.providers[provider] : {}
+    const base = isRecord(section.base?.providers?.[provider]) ? section.base.providers[provider] : {}
+    if (Object.keys(user).length === 0 && Object.keys(base).length === 0) return true
+    // The route's wire protocol decides whether the switch exists at all: pi-ai refuses
+    // a compat key its protocol does not offer, and adaptive thinking is an
+    // anthropic-messages concept — on any other protocol the positive level goes out
+    // in the route's native shape, which this switch could never affect.
+    const routeApi = typeof (user.api ?? base.api) === 'string' ? (user.api ?? base.api) : catalogProtocol(provider)
+    if (routeApi !== 'anthropic-messages') return true
+    const routeFlag = { ...(isRecord(base.compat) ? base.compat : {}), ...(isRecord(user.compat) ? user.compat : {}) }.forceAdaptiveThinking
+    const write = async (ops) => {
+      try {
+        await settings.mutate(PI_AI, ops, section.revision)
+      } catch (error) {
+        if (error?.code === 'SETTINGS_CONFLICT' || error?.code === 'settings/conflict') throw stale()
+        throw error
+      }
+      rt.dropCatalog()
+      rt.contextRuntime?.clearWindowCache?.()
+      return true
+    }
+    const compatOf = entry => (isRecord(entry?.compat) ? entry.compat : {})
+    // Layers merge arrays wholesale, so the effective list is the user's when the key
+    // exists there at all — an empty user list deliberately clears a base one — and
+    // the base's otherwise, mirroring how DSH's own mergeLayers resolves the two.
+    const list = Array.isArray(user.models) ? user.models : (Array.isArray(base.models) ? base.models : [])
+    if (list.length > 0) {
+      const index = list.findIndex(entry => isRecord(entry) && entry.id === model)
+      const target = index >= 0 && isRecord(list[index]) ? list[index] : undefined
+      // The served model missing from the route's own declaration can only be a
+      // catalog-resolved entry; the installed catalog owns its compat and nothing is
+      // writable here, so the step-up proceeds on the catalog's word.
+      if (target === undefined) return true
+      // Model entries carry no api field of their own: pi-ai resolves the model's
+      // protocol from the route's `api` or its catalog entry, both of which `routeApi`
+      // already reflects.
+      if ((compatOf(target).forceAdaptiveThinking ?? routeFlag) === true) return true
+      // An explicit false on the entry is someone's deployment choice, but the
+      // endpoint's own refusal just proved it wrong on the wire; the correction goes
+      // into the user layer and the durable refusal record deliberately ignores compat
+      // blocks, so this write never invalidates the evidence that caused it.
+      const next = list.map((entry, at) => (at !== index || !isRecord(entry) ? entry : {
+        ...entry,
+        compat: { ...compatOf(entry), forceAdaptiveThinking: true },
+      }))
+      return await write([{ op: 'set', path: ['providers', provider, 'models'], value: next }])
+    }
+    const overridesUser = isRecord(user.modelOverrides) ? user.modelOverrides : {}
+    const overridesBase = isRecord(base.modelOverrides) ? base.modelOverrides : {}
+    const overrideUser = isRecord(overridesUser[model]) ? overridesUser[model] : undefined
+    const overrideBase = isRecord(overridesBase[model]) ? overridesBase[model] : undefined
+    if (overrideUser !== undefined || overrideBase !== undefined) {
+      const flag = { ...(overrideBase !== undefined ? compatOf(overrideBase) : {}), ...(overrideUser !== undefined ? compatOf(overrideUser) : {}) }.forceAdaptiveThinking
+      if ((flag ?? routeFlag) === true) return true
+      return await write([{ op: 'set', path: ['providers', provider, 'modelOverrides', model, 'compat', 'forceAdaptiveThinking'], value: true }])
+    }
+    // A catalog model served unchanged: pi-ai's catalog entry owns its compat, and the
+    // route-level block still wins over it when set — so an adaptive route default
+    // already drives this model adaptive-shaped without any write, and otherwise the
+    // step-up proceeds on the catalog's word.
+    return true
+  }
+
+  Object.assign(rt, { keyRefs, missingKeys, providersView, providerDetail, saveProvider, saveProviderModels, setProviderKey, clearProviderKey, addProvider, discoverModels, testProvider, removeProvider, enableAdaptiveCompat })
 }

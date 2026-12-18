@@ -1059,6 +1059,11 @@ export function install(rt) {
       if (effortId === null) delete bot.effort
       else bot.effort = effortId
       modelChanged = true
+      // A thinking level the user just picked by hand owns the route again: the durable
+      // refusal record that suppressed `off` for it retires, and the level — even the
+      // very `off` it once refused — earns one fresh attempt. A later genuine refusal
+      // re-records itself on the next failure (#4057).
+      if (effortRef !== undefined) rt.noteUserEffortEdit?.(effortRef)
     }
     if (browserGrants !== undefined) {
       if (browserGrants === null) delete bot.browserGrants
