@@ -81,7 +81,9 @@ export const AGENT_SESSION_TITLE_MAX = 80
 // each Bot session's own scope. `read_browser` only exists in the Desktop
 // profile, and `read_document` only while DeepSeek OCR is on, so the list
 // served to one session can be shorter.
+export const WORKER_TOOLS = ['worker_start', 'worker_send', 'worker_list', 'worker_stop', 'worker_inspect', 'worker_report']
 export const TEAM_TOOLS = [
+  ...WORKER_TOOLS,
   'list_bots', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'list_bot_models',
   'create_group', 'update_group', 'delete_group', 'group_todo', 'post_to_group', 'group_schedule_create', 'schedule_script', 'ask_user', 'show_view', 'prepare_ds_bot_issue',
   'request_secret', 'list_secrets', VAULT_SHELL_TOOL, 'group_relay', 'read_own_chat',
@@ -266,4 +268,3 @@ export const safeSendConfirmErrorCode = (errorOrCode) => {
 // this idle grace period and resume transparently from disk on next use.
 export const SESSION_IDLE_UNLOAD_MS = 5 * 60_000
 export const SESSION_IDLE_SWEEP_MS = 60_000
-

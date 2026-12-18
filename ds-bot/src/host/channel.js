@@ -571,10 +571,12 @@ export function install(rt) {
     bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
+      const workers = rt.publicWorkersOf?.(bot.id)
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
+        ...(workers?.length ? { workers } : {}),
         ...(kickoff ? { waiting: true } : {}),
         // `engine` is the Bot's local-agent route, present only on abots.
         ...(rt.localAgentBadge?.(bot.model ?? bot.appliedModel) !== undefined ? { engine: rt.localAgentBadge(bot.model ?? bot.appliedModel) } : {}),
@@ -789,6 +791,28 @@ export function install(rt) {
   }
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
+  registerChannelRoutes('worker-sessions', {
+    'worker-inspect': {
+      readOnly: true,
+      handler: async ({ body }) => {
+        await rt.load()
+        return rt.inspectWorker(body.botId, body.workerId)
+      },
+    },
+    'worker-send': {
+      handler: async ({ body }) => {
+        await rt.load()
+        const key = body.requestId && JSON.stringify(['user', body.botId, body.workerId, body.requestId])
+        return rt.sendWorker(body.botId, body.workerId, body.message, key, body.revision)
+      },
+    },
+    'worker-stop': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return rt.stopWorker(body.botId, body.workerId)
+      },
+    },
+  })
   registerChannelRoutes('sidebar', {
     'pin-order': {
       handler: async ({ body }) => {
@@ -1284,7 +1308,7 @@ export function install(rt) {
           return ok(rt.groupRelayReplies(body.sessionId, body.preview))
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, agentPreset: body.agentPreset, workMode: body.workMode, workerModel: body.workerModel, section: body.section, sectionId: body.sectionId })
           return ok(bot)
         }
         case 'update-bot':

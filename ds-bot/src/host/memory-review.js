@@ -1136,7 +1136,7 @@ export function installReview(rt, memory) {
     // whole round and all its members are idle.
     ctx.on('agent/status', ({ agent, status }) => {
       const id = agent?.id
-      if (id === undefined || (!rt.isBotSession(id) && !turnOwners.has(id))) return
+      if (id === undefined || rt.workerOwners?.has(id) || (!rt.isBotSession(id) && !turnOwners.has(id))) return
       if (status !== 'idle') {
         activeSessions.add(id)
         if (!turnOwners.has(id)) turnOwners.set(id, reviewOf(id))

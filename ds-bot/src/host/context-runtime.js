@@ -654,7 +654,7 @@ export function install(rt) {
     const sid = sessionIdOf(target)
     if (sid !== undefined) {
       const bot = rt.botOf?.(rt.selfOf?.(sid))
-      const ref = bot?.model ?? bot?.appliedModel
+      const ref = rt.workerOwners?.get(sid)?.model ?? bot?.model ?? bot?.appliedModel
       const parsed = splitRef(ref)
       if (parsed?.provider) return parsed.provider
     }
@@ -677,7 +677,7 @@ export function install(rt) {
       const sid = sessionIdOf(target)
       if (sid !== undefined && rt.isLocalAgentSession?.(sid) === true) {
         const bot = rt.botOf?.(rt.selfOf?.(sid))
-        const ref = rt.localAgentOf?.(bot) ?? bot?.model ?? bot?.appliedModel
+        const ref = rt.workerOwners?.get(sid)?.model ?? rt.localAgentOf?.(bot) ?? bot?.model ?? bot?.appliedModel
         const parsed = splitRef(ref)
         const spec = parsed?.provider ? engineOf(parsed.provider, state?.localAgents?.custom) : undefined
         const base = capabilitiesForKind(spec?.kind ?? 'acp')
@@ -691,6 +691,8 @@ export function install(rt) {
 
   async function resolveRoute(target, explicitRoute) {
     if (explicitRoute?.provider && explicitRoute?.model) return explicitRoute
+    const worker = rt.workerOwners?.get(sessionIdOf(target))
+    if (worker) return splitRef(worker.model)
     if (target !== null && typeof target === 'object') {
       const fromSession = routeFromSession(target.session ?? target)
       if (fromSession?.provider && fromSession?.model) return fromSession

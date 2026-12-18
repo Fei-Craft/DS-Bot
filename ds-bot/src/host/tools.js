@@ -2251,6 +2251,9 @@ export function install(rt) {
   const hiddenTeamToolsFor = (id) => {
     const hidden = new Set()
     if (!rt.isBotSession(id)) return hidden
+    if (rt.workerToolAllowed) {
+      for (const def of rt.teamTools) if (!rt.workerToolAllowed(id, def.name)) hidden.add(def.name)
+    }
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
     if (!rt.canScheduleInGroup?.(id)) hidden.add('group_schedule_create')
@@ -2453,9 +2456,10 @@ export function install(rt) {
               || (!protectedTools.has(name) && pluginPrefixes.some(prefix => name.startsWith(prefix)))))
             addIncrementalDenials(agent, toDeny, (held.pluginLifts ??= []), denied)
           }
-          if (isTaskGlobalMasked(id) && !maskingTaskGlobals.has(agent)) {
+          const router = rt.isRouterPrimarySession?.(id)
+          if ((router || isTaskGlobalMasked(id)) && !maskingTaskGlobals.has(agent)) {
             const denied = (held.taskGlobalDenied ??= new Set())
-            const toDeny = fresh.filter(name => !denied.has(name) && TASK_HIDDEN_GLOBAL_TOOLS.includes(name))
+            const toDeny = fresh.filter(name => !denied.has(name) && (router ? !rt.workerToolAllowed(id, name) : TASK_HIDDEN_GLOBAL_TOOLS.includes(name)))
             addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
           }
         } catch (error) {
@@ -2638,7 +2642,7 @@ export function install(rt) {
       const wanted = owns || relayOnly
       let held = scoped.get(id)
       const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
-      const localBot = rt.isLocalAgentRef?.(self?.model ?? self?.appliedModel) === true
+      const localBot = rt.isLocalAgentRef?.(rt.workerOwners?.get(id)?.model ?? self?.model ?? self?.appliedModel) === true
       if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly || (held.tools === true && held.local !== localBot))) {
         unscope(id)
         held = undefined
@@ -2654,7 +2658,7 @@ export function install(rt) {
       const connectorOffPrefixes = botId ? (rt.connectorOffFor?.(botId) ?? []) : []
       const connectorDenied = name => connectorOffPrefixes.some(prefix => prefix && name.startsWith(prefix))
       const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id)
-      const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id)
+      const scopeKey = relayOnly ? 'relay' : `${scopeKeyOf(id)}:${rt.isRouterPrimarySession?.(id) === true}`
       if (held?.tools === true) {
         if (!relayOnly && held.scopeKey !== scopeKey) {
           held.scopeKey = scopeKey
@@ -3087,7 +3091,8 @@ export function install(rt) {
     if (maskingTaskGlobals.has(agent)) return false
     if (typeof agent.ctx?.tools?.restrict !== 'function') return false
     const isTask = isTaskGlobalMasked(agent.session?.id)
-    if (!isTask) {
+    const router = rt.isRouterPrimarySession?.(agent.session?.id)
+    if (!isTask && !router) {
       if ((held.taskGlobalLifts?.length ?? 0) === 0 && (held.taskGlobalDenied?.size ?? 0) === 0) return false
       maskingTaskGlobals.add(agent)
       try {
@@ -3117,7 +3122,11 @@ export function install(rt) {
         for (const name of held.taskGlobalDenied) served.add(name)
       }
       const deny = new Set()
-      for (const name of TASK_HIDDEN_GLOBAL_TOOLS) {
+      // The host also assembles inherited tools from its registry, independently
+      // of the prompt schemas. Mask them at the Agent scope, not only in prose.
+      const candidates = router ? served ?? [] : TASK_HIDDEN_GLOBAL_TOOLS
+      for (const name of candidates) {
+        if (router && rt.workerToolAllowed(agent.session.id, name)) continue
         if ((served === undefined || served.has(name)) && !held.added?.has(name)) deny.add(name)
       }
       const before = held.taskGlobalDenied ?? new Set()
@@ -3521,12 +3530,13 @@ export function install(rt) {
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
     const scopedTools = scoped.get(id)?.added
     const hasBridgedTool = name => bridged?.has(name) && !hidden.has(name) && scopedTools?.has(name) === true
-    const dropTool = tool => hidden.has(tool?.name) || isConnectorDeniedTool(rt.selfOf(id), tool?.name)
+    const dropTool = tool => hidden.has(tool?.name) || rt.workerToolAllowed?.(id, tool?.name) === false || isConnectorDeniedTool(rt.selfOf(id), tool?.name)
     const dropSection = (section) => {
       const name = section?.name
       if (HIDDEN_SECTIONS.has(name)) return true
       if (typeof name === 'string' && name.startsWith('tool:')) {
         const toolName = name.slice(5)
+        if (rt.workerToolAllowed?.(id, toolName) === false) return true
         return hidden.has(toolName) || (bridged !== undefined && !bridged.has(toolName))
       }
       // Plugins can contribute tool instructions outside the tool: namespace.

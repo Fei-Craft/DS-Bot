@@ -1397,6 +1397,10 @@ export function install(rt) {
     return entry.roomId === undefined && entry.botId === target.botId
   }
   const approvalOrigin = (entry) => {
+    if (entry.workerId) {
+      const worker = rt.workerOwners?.get(entry.sessionId)
+      return worker?.id === entry.workerId ? originFromSaved(worker.imOrigin) : undefined
+    }
     if (isArchivedOrSwitchingApproval(entry)) return archivedApprovalOrigin(entry)
     const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
     const ownerSid = entry.ownerSessionId ?? raw?.ownerSessionId ?? entry.sessionId
@@ -1633,6 +1637,11 @@ export function install(rt) {
     })
   }
   const sendText = (conn, chat, body, buttons, after) => enqueueAfterStage(conn, chat.key, { chat, text: body, buttons, after })
+  rt.sendWorkerToIm = (saved, body) => {
+    const origin = originFromSaved(saved)
+    if (!origin || stopped) return
+    sendText(origin.conn, origin.chat, body)
+  }
   const sendTo = (conn, chatKey, chat, body, buttons, after) => enqueueAfterStage(conn, chatKey, { chat, text: body, buttons, after })
   const originStillValid = (connId, chatKey, runner, senderId, binding) => {
     const liveConn = fresh(connId)

@@ -90,6 +90,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   const effectiveModeFor = id => {
     if (!rt.isBotSession(id)) return 'off'
+    if (rt.isRouterPrimarySession?.(id) || rt.workerOwners?.has(id)) return 'off'
     const self = rt.selfOf?.(id)
     const bot = self === undefined ? undefined : rt.botOf?.(self)
     if (bot !== undefined && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true) return 'off'

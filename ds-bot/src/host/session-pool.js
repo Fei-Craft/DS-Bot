@@ -1318,6 +1318,7 @@ export function install(rt) {
     && (owned.has(sessionId)
       || rt.isBotSession?.(sessionId) === true
       || rt.taskOwners?.has(sessionId) === true
+      || rt.workerOwners?.has(sessionId) === true
       || rt.pastOwners?.has(sessionId) === true
       || rt.roomOf?.(sessionId) !== undefined
       || rt.agentOf?.(sessionId) !== undefined)

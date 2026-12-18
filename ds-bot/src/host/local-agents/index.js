@@ -692,6 +692,8 @@ export function install(rt, {
     return ref !== undefined && isLocalAgentRef(ref) ? ref : undefined
   }
   const isLocalAgentSession = (sessionId) => {
+    const worker = rt.workerOwners?.get(sessionId)
+    if (worker) return isLocalAgentRef(worker.model)
     const bot = rt.botOf(rt.selfOf(sessionId))
     return bot !== undefined && localAgentOf(bot) !== undefined
   }
@@ -704,7 +706,8 @@ export function install(rt, {
     const bot = typeof botOrId === 'string'
       ? (rt.botOf?.(botOrId) ?? rt.botOf?.(rt.selfOf?.(botOrId)))
       : botOrId
-    const ref = localAgentOf(bot)
+    const worker = typeof botOrId === 'string' ? rt.workerOwners?.get(botOrId) : undefined
+    const ref = localAgentOf(worker ?? bot)
     if (ref === undefined) {
       return {
         isLocalAgent: false,

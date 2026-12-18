@@ -2375,6 +2375,7 @@ export function install(rt) {
     && message?.source?.failed !== true
     && (epoch === 0 ? true : (message.source?.epoch ?? 0) >= epoch)
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+    if (rt.workerOwners?.has(agent.id)) return next()
     const decision = await next()
     if (decision.kind === 'reject' || signal?.aborted || !Array.isArray(decision.messages)) return decision
     await rt.load()

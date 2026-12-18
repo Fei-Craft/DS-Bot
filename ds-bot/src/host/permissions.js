@@ -89,7 +89,8 @@ export function install(rt) {
     // The Bot's own chat may have background parts opened while it was busy: a stricter
     // preset must reach those live Sessions too, or the user would think it applied.
     // Group tasks follow their group's permission below (inheriting bot.permission if unset).
-    const own = () => [rt.chatOf(bot.id), ...activeTasksOf(bot).filter(task => task.roomId === undefined).map(task => task.sessionId)]
+    const own = () => [rt.chatOf(bot.id), ...activeTasksOf(bot).filter(task => task.roomId === undefined).map(task => task.sessionId),
+      ...[...rt.workerOwners?.values() ?? []].filter(w => w.botId === bot.id && ['starting', 'running', 'stopping'].includes(w.status)).map(w => w.sessionId)]
       .filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
     const groupSessions = () => [
       ...rt.groupSessionsOf(bot.id),
@@ -382,7 +383,7 @@ export function install(rt) {
     const past = rt.pastOwners?.get(id)
     const switching = rt.state?.switching?.[id]
     const roomId = group?.roomId ?? task?.roomId ?? past?.roomId ?? switching?.roomId
-    const botId = group?.botId ?? task?.botId ?? rt.chatOwners?.get(id) ?? past?.botId ?? switching?.botId
+    const botId = group?.botId ?? task?.botId ?? rt.workerOwners?.get(id)?.botId ?? rt.chatOwners?.get(id) ?? past?.botId ?? switching?.botId
     const room = roomId === undefined ? undefined : rt.roomOf?.(roomId)
     const bot = botId === undefined ? undefined : rt.botOf?.(botId)
     if (room !== undefined || bot !== undefined) return { room, bot }

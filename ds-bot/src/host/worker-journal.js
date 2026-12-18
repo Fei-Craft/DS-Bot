@@ -1,0 +1,105 @@
+// The foreground is never a parent wait. A Worker has a durable brief, an execution
+// lease, and a return address, but no row in the legacy task scheduler.
+import { randomUUID } from 'node:crypto'
+
+export const WORKER_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS worker_sessions (
+    id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, session_id TEXT UNIQUE,
+    status TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE, body TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS workers_by_bot ON worker_sessions(bot_id);
+  CREATE TABLE IF NOT EXISTS worker_actions (
+    request_id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES worker_sessions(id) ON DELETE CASCADE
+  );`
+
+export const activeWorker = w => ['queued', 'starting', 'running', 'stopping'].includes(w?.status)
+
+export function workerJournal(db, transaction) {
+  // A read-only window can precede the first writer that installs the additive tables.
+  const available = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_sessions'").get()
+  const read = row => row && JSON.parse(row.body)
+  const get = id => available ? read(db.prepare('SELECT body FROM worker_sessions WHERE id=?').get(id)) : undefined
+  const list = botId => !available ? [] : (botId === undefined
+    ? db.prepare('SELECT body FROM worker_sessions ORDER BY rowid DESC').all()
+    : db.prepare('SELECT body FROM worker_sessions WHERE bot_id=? ORDER BY rowid DESC').all(botId)).map(read)
+  const byRequest = key => key && read(db.prepare(`SELECT body FROM worker_actions a
+    JOIN worker_sessions w ON w.id=a.worker_id WHERE a.request_id=?`).get(key))
+
+  function put(w) {
+    w.updatedAt = Date.now()
+    db.prepare(`INSERT INTO worker_sessions (id,bot_id,session_id,status,run_id,body)
+      VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      session_id=excluded.session_id, status=excluded.status, run_id=excluded.run_id, body=excluded.body`)
+      .run(w.id, w.botId, w.sessionId ?? null, w.status, w.runId, JSON.stringify(w))
+    return w
+  }
+  function once(key, action) {
+    return transaction(() => {
+      const existing = byRequest(key)
+      if (existing) return { worker: existing, created: false }
+      const worker = action()
+      if (key) db.prepare('INSERT INTO worker_actions VALUES (?,?)').run(key, worker.id)
+      return { worker, created: true }
+    })
+  }
+  function accept(brief, key) {
+    return once(key, () => put({
+      ...brief, id: `ws_${randomUUID()}`, runId: randomUUID(), status: 'queued',
+      createdAt: Date.now(), revision: 1, runCount: 1,
+    }))
+  }
+  function advance(w) {
+    const { edits, report, finishedAt, ...current } = w
+    return put({ ...current, status: 'queued', runId: randomUUID(), runCount: w.runCount + 1, input: edits })
+  }
+  function amend(worker, message, key, imOrigin) {
+    return once(key, () => {
+      const w = get(worker.id)
+      if (!w || w.runId !== worker.runId || w.status === 'stopping') throw new Error('Worker changed; check its status first')
+      // Mixing two channels must not export material from a private edit.
+      if (JSON.stringify(w.imOrigin) !== JSON.stringify(imOrigin)) delete w.imOrigin
+      w.revision++
+      ;(w.edits ??= []).push(message)
+      if (!activeWorker(w)) return advance(w)
+      if (w.status === 'queued') {
+        w.input = [...w.input, ...w.edits]
+        delete w.edits
+      }
+      return put(w)
+    })
+  }
+  function change(worker, expected, patch) {
+    return transaction(() => {
+      const w = get(worker.id)
+      if (!w || w.botId !== worker.botId || w.runId !== worker.runId || !expected.includes(w.status)) return undefined
+      return put({ ...w, ...patch })
+    })
+  }
+  function settle(worker, report, publish) {
+    return transaction(() => {
+      const w = get(worker.id)
+      if (!activeWorker(w) || w.botId !== worker.botId || w.runId !== worker.runId || w.sessionId !== worker.sessionId) return undefined
+      if (w.status === 'stopping' && !['stopped', 'needs_verification'].includes(report.status)) return undefined
+      // Never launch another execution on an uncertain previous side effect.
+      if (w.edits?.length && ['completed', 'partial', 'needs_input'].includes(report.status)) return advance(w)
+      w.status = report.status
+      w.report = report
+      delete w.candidate
+      delete w.attachments
+      w.finishedAt = Date.now()
+      delete w.input
+      if (w.status === 'stopped') delete w.edits
+      put(w)
+      // The note and the user-visible result must either both commit or both roll back.
+      publish(w)
+      return w
+    })
+  }
+  function forget(id) {
+    transaction(() => {
+      db.prepare('DELETE FROM worker_actions WHERE worker_id=?').run(id)
+      db.prepare('DELETE FROM worker_sessions WHERE id=?').run(id)
+    })
+  }
+  return { get, list, accept, amend, change, settle, forget }
+}

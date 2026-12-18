@@ -1716,13 +1716,14 @@ export function install(rt) {
   }
   // The Bot a Session speaks for: its own chat, one of its group Sessions, or an
   // earlier segment of either.
-  const selfOf = id => chatOwners.get(id) ?? groupOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
+  const selfOf = id => chatOwners.get(id) ?? groupOwners.get(id)?.botId ?? rt.workerOwners?.get(id)?.botId ?? pastOwners.get(id)?.botId
   // A Session where the Bot speaks now, as opposed to an archived segment.
-  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id)
+  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id) || rt.workerOwners?.has(id) === true
   // Any Session owned by the team (current or archived): Bot chats, active or settled tasks,
   // hidden group member Sessions, group room Sessions, and earlier segments/parts of any of them.
   const isTeamSession = id => typeof id === 'string' && id !== '' && (
     chatOwners.has(id)
+    || rt.workerOwners?.has(id) === true
     || taskOwners.has(id)
     || groupOwners.has(id)
     || roomOwners.has(id)

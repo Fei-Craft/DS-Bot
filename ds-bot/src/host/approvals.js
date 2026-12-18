@@ -182,10 +182,12 @@ export function install(rt) {
     const liveTask = entry.taskId === undefined ? rt.taskOwners?.get(taskSessionId) : undefined
     const liveEntry = liveTask === undefined ? undefined : rt.taskBySession?.(taskSessionId)?.task
     const liveTitle = entry.taskTitle ?? liveEntry?.title
+    const worker = rt.workerOwners?.get(taskSessionId)
     const liveRoomId = entry.roomId === undefined ? (liveTask?.roomId ?? liveEntry?.roomId) : undefined
     return {
       ...entry,
       ...(ownerSessionId !== undefined && ownerSessionId !== entry.sessionId ? { ownerSessionId } : {}),
+      ...(worker ? { ownerSessionId: rt.chatOf(worker.botId), workerId: worker.id, workerTitle: worker.title } : {}),
       ...(liveRoomId !== undefined ? { roomId: liveRoomId } : {}),
       ...(liveTask ? { taskId: liveTask.taskId, ...(liveTitle ? { taskTitle: liveTitle } : {}) } : {}),
       answerable: answer !== undefined,
@@ -205,6 +207,7 @@ export function install(rt) {
 
   // Resolve the active coordination-db work that owns this approval request.
   const coordWorkOf = (owner) => {
+    if (owner.workerId) return undefined
     const db = writableCoordDb()
     if (!db) return undefined
     try {
@@ -427,6 +430,11 @@ export function install(rt) {
   }
 
   const ownerAt = (sessionId, id, seen) => {
+    const worker = rt.workerOwners?.get(id)
+    if (worker) return {
+      sessionId, ownerSessionId: id, lineageSessionIds: [...seen], botId: worker.botId,
+      workerId: worker.id, workerRun: worker.runId, archived: worker.status !== 'running',
+    }
     const group = rt.groupOwners.get(id)
     const taskOwner = rt.taskOwners?.get(id)
     const liveBotId = group?.botId ?? taskOwner?.botId ?? rt.chatOwners.get(id)
@@ -481,6 +489,7 @@ export function install(rt) {
       return false
     }
     if (typeof rt.botOf === 'function' && rt.botOf(owner.botId) === undefined) return false
+    if (owner.workerId !== undefined) return current.workerId === owner.workerId && current.workerRun === owner.workerRun
     if (owner.taskId !== undefined) {
       const liveTask = rt.taskOwners?.get(sid)
       if (!liveTask || liveTask.taskId !== owner.taskId || liveTask.botId !== owner.botId) return false
@@ -627,6 +636,7 @@ export function install(rt) {
       ...(callId !== undefined ? { callId } : {}),
       ...(callTurn !== undefined ? { callTurn } : {}),
       ...(owner.botId !== undefined ? { botId: owner.botId } : {}),
+      ...(owner.workerId ? { workerId: owner.workerId, workerRun: owner.workerRun } : {}),
       ...(owner.roomId ? { roomId: owner.roomId } : {}),
       ...(owner.taskId ? { taskId: owner.taskId, ...(owner.taskTitle ? { taskTitle: owner.taskTitle } : {}) } : {}),
       ...(owner.archived === true ? { archived: true } : {}),
@@ -936,6 +946,12 @@ export function install(rt) {
     }
     const entry = pending.get(key)
     if (entry?.answer) {
+      if (entry.workerId) {
+        const worker = rt.workerOwners?.get(entry.ownerSessionId)
+        if (worker?.id !== entry.workerId || worker.runId !== entry.workerRun || worker.status !== 'running') {
+          throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+        }
+      }
       if (choice === 'always') {
         if (!entry.alwaysAllow || typeof entry.prepareAlways !== 'function') {
           throw Object.assign(new Error('Always allow is not available for this request'), { code: 'bot/refused' })

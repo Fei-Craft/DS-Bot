@@ -137,6 +137,25 @@ function decide(body) {
   const last = messages.at(-1)
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
+  // Exercise the real Router and Worker scopes, including the negative tool boundary.
+  const workerDemo = /^worker-demo (fast|slow|question|error|approve|cli)\s*$/m.exec(userText)
+  if (workerDemo && tools.has('worker_start')) {
+    if (['worker_report', 'bash', 'pwsh', 'write', 'run_code'].some(name => tools.has(name))) return [text('Router scope leaked')]
+    return [tool('worker_start', { title: `Check ${workerDemo[1]}`, goal: workerDemo[1] === 'cli' ? 'show-mode' : `worker-fixture ${workerDemo[1]}` })]
+  }
+  const workerFixture = /^worker-fixture (fast|slow|question|error|approve)\s*$/m.exec(userText)?.[1]
+  if (tools.has('worker_report') && workerFixture) {
+    if (tools.has('worker_start')) return [text('Worker scope leaked')]
+    if (workerFixture === 'error') return 'auth'
+    if (workerFixture === 'approve' && (tools.has('bash') || tools.has('pwsh'))) {
+      return [tool(tools.has('bash') ? 'bash' : 'pwsh', { command: 'echo worker', description: 'Worker check', justification: 'Worker check', sandbox_permissions: 'danger-full-access' })]
+    }
+    const question = workerFixture === 'question'
+    return Object.assign([tool('worker_report', {
+      status: question ? 'needs_input' : 'completed', summary: question ? 'Which file?' : '3 distinct IDs.',
+      ...(question ? {} : { verification: 'Compared the input rows.' }),
+    })], { delay: workerFixture === 'slow' ? 15000 : 100 })
+  }
   if (last?.role === 'user' && userText === '代码模式烟测') {
     return tools.has('run_code')
       ? [tool('run_code', { code: 'console.log((await tools.bash({command: "printf CODE_MODE_OK", description: "Code-mode smoke"})).stdout.text)', description: 'Code-mode smoke' })]
@@ -213,6 +232,8 @@ function decide(body) {
     const resultText = typeof result.content === 'string' ? result.content : textOf(result.content)
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
+    if (used?.name === 'worker_start') return [text(result.is_error ? `Dispatch failed: ${resultText}` : 'Worker accepted.')]
+    if (used?.name === 'worker_report') return [text(result.is_error ? `Report failed: ${resultText}` : 'Worker finished.')]
     if (used?.name === 'run_code') return [text(`Code-mode ${result.is_error ? 'failed' : 'ok'}: ${resultText}`)]
     // "长任务 N [K]": N steps in one turn, each adding about K thousand characters (default 4).
     const openerAt = messages.findLastIndex(m => m.role === 'user' && !isResults(m) && /^长任务\s*\d+/.test(commandText(m.content)))
