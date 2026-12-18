@@ -42,6 +42,7 @@ import { registry } from '../../../ds-bot/src/client/themes.js'
 import { openFeed } from './api.js'
 import { consumeInitialStatePrefetch } from './boot-prefetch.js'
 import { createClassicAdapter } from './classic-adapter.js'
+import { readListView, saveListView } from './classic-list-model.js'
 import { uploadAttachment as uploadAttachmentHttp } from './upload.js'
 import { createDesktopAccountBridge, publishDesktopAccountState, subscribeDesktopAccountState } from './deepseek-account.js'
 import { pruneFailedSends } from './failed-send-bar.js'
@@ -74,7 +75,7 @@ function useSelect(source, selector) {
 const setChanged = (source, value) => { if (!deepEqual(source.getSnapshot(), value)) source.set(value) }
 
 export function createTeam({ onPluginsChange } = {}) {
-  const store = createTeamStore({ extraUi: { rightPanel: null }, initialViewport: 1280 })
+  const store = createTeamStore({ extraUi: { rightPanel: null, classicListView: readListView() }, initialViewport: 1280 })
   const {
     roster,
     ui,
@@ -797,6 +798,11 @@ export function createTeam({ onPluginsChange } = {}) {
     },
     extra: {
       ...classic.extraActions,
+      setClassicListView: patch => {
+        const view = { ...ui.getSnapshot().classicListView, ...patch }
+        ui.set(state => ({ ...state, classicListView: view }))
+        saveListView(view)
+      },
       uploadAttachment: (file, opts) => uploadAttachmentHttp(file, opts),
       refreshLocale: () => pull().catch(() => {}),
       openShortcuts: () => ui.set(state => ({ ...state, shortcuts: true, menu: null, palette: null, groupSearch: null })),

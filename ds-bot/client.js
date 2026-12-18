@@ -49,6 +49,18 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "No grouping": "不分组",
+      "Month updated": "更新月份",
+      "Last updated": "最近更新",
+      "Last prompt": "最近提问",
+      "Manual order": "手动排序",
+      "No working folder": "未设置工作文件夹",
+      "List options": "列表选项",
+      "Group by": "分组方式",
+      "Sort by": "排序方式",
+      "Archived only": "仅归档",
+      "Move up": "上移",
+      "Move down": "下移",
       "Image too large for {provider}. Send a smaller image or switch models.": "图片超出 {provider} 限制。请发送更小的图片或切换模型。",
       "Sign in to DeepSeek to use cloud speech recognition": "请登录 DeepSeek 账号以使用云端语音识别",
       "Session is busy. Try again shortly.": "当前会话正在运行中，请稍后再试。",
@@ -4146,6 +4158,20 @@ var init_zh_tw = __esm({
     CHAR_MAP = /* @__PURE__ */ new Map();
     for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i]);
     DICT_OVERRIDES = {
+      "No grouping": "不分組",
+      "Month updated": "更新月份",
+      "Last updated": "最近更新",
+      "Last prompt": "最近提問",
+      "Manual order": "手動排序",
+      "No working folder": "未設定工作目錄",
+      "List options": "列表選項",
+      "Group by": "分組方式",
+      "Sort by": "排序方式",
+      "Archived only": "僅封存",
+      "Move up": "上移",
+      "Move down": "下移",
+      "Status": "狀態",
+      "Unknown": "未知",
       // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
       Revoke: "撤銷",
       "Preview after": "預覽門檻",
@@ -4196,6 +4222,18 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "No grouping": "グループ化なし",
+      "Month updated": "更新月",
+      "Last updated": "最終更新",
+      "Last prompt": "最後のプロンプト",
+      "Manual order": "手動順",
+      "No working folder": "作業フォルダ未設定",
+      "List options": "一覧のオプション",
+      "Group by": "グループ化",
+      "Sort by": "並べ替え",
+      "Archived only": "アーカイブ済みのみ",
+      "Move up": "上へ移動",
+      "Move down": "下へ移動",
       "Image too large for {provider}. Send a smaller image or switch models.": "画像が {provider} の上限を超えています。小さい画像を送信するかモデルを切り替えてください。",
       "Sign in to DeepSeek to use cloud speech recognition": "クラウド音声認識を使うには DeepSeek にサインインしてください",
       "Session is busy. Try again shortly.": "セッションが処理中です。しばらくしてから再試行してください。",
@@ -8780,6 +8818,18 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "No grouping": "그룹 없음",
+      "Month updated": "업데이트 월",
+      "Last updated": "최근 업데이트",
+      "Last prompt": "최근 프롬프트",
+      "Manual order": "수동 순서",
+      "No working folder": "작업 폴더 없음",
+      "List options": "목록 옵션",
+      "Group by": "그룹 기준",
+      "Sort by": "정렬 기준",
+      "Archived only": "보관한 항목만",
+      "Move up": "위로 이동",
+      "Move down": "아래로 이동",
       "Image too large for {provider}. Send a smaller image or switch models.": "이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.",
       "Sign in to DeepSeek to use cloud speech recognition": "클라우드 음성 인식을 사용하려면 DeepSeek에 로그인하세요",
       "Session is busy. Try again shortly.": "세션이 사용 중입니다. 잠시 후 다시 시도하세요.",
@@ -13409,6 +13459,18 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "No grouping": "Sin agrupar",
+      "Month updated": "Mes de actualización",
+      "Last updated": "Última actualización",
+      "Last prompt": "Último mensaje del usuario",
+      "Manual order": "Orden manual",
+      "No working folder": "Sin carpeta de trabajo",
+      "List options": "Opciones de lista",
+      "Group by": "Agrupar por",
+      "Sort by": "Ordenar por",
+      "Archived only": "Solo archivadas",
+      "Move up": "Subir",
+      "Move down": "Bajar",
       "Image too large for {provider}. Send a smaller image or switch models.": "La imagen es demasiado grande para {provider}. Envía una más pequeña o cambia de modelo.",
       "Sign in to DeepSeek to use cloud speech recognition": "Inicia sesión en DeepSeek para usar el reconocimiento de voz en la nube",
       "Session is busy. Try again shortly.": "La sesión está ocupada. Inténtalo de nuevo en un momento.",
@@ -18038,6 +18100,18 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "No grouping": "Sans regroupement",
+      "Month updated": "Mois de mise à jour",
+      "Last updated": "Dernière mise à jour",
+      "Last prompt": "Dernier message utilisateur",
+      "Manual order": "Ordre manuel",
+      "No working folder": "Sans dossier de travail",
+      "List options": "Options de la liste",
+      "Group by": "Grouper par",
+      "Sort by": "Trier par",
+      "Archived only": "Archivées uniquement",
+      "Move up": "Monter",
+      "Move down": "Descendre",
       "Image too large for {provider}. Send a smaller image or switch models.": "Image trop volumineuse pour {provider}. Envoyez une image plus petite ou changez de modèle.",
       "Sign in to DeepSeek to use cloud speech recognition": "Connectez-vous à DeepSeek pour utiliser la reconnaissance vocale cloud",
       "Session is busy. Try again shortly.": "La session est occupée. Réessayez dans un instant.",
@@ -22622,6 +22696,18 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "No grouping": "Keine Gruppierung",
+      "Month updated": "Aktualisierungsmonat",
+      "Last updated": "Zuletzt aktualisiert",
+      "Last prompt": "Letzte Eingabe",
+      "Manual order": "Manuelle Reihenfolge",
+      "No working folder": "Kein Arbeitsordner",
+      "List options": "Listenoptionen",
+      "Group by": "Gruppieren nach",
+      "Sort by": "Sortieren nach",
+      "Archived only": "Nur archivierte",
+      "Move up": "Nach oben",
+      "Move down": "Nach unten",
       "Image too large for {provider}. Send a smaller image or switch models.": "Bild ist zu groß für {provider}. Sende ein kleineres Bild oder wechsle das Modell.",
       "Sign in to DeepSeek to use cloud speech recognition": "Melde dich bei DeepSeek an, um die Cloud-Spracherkennung zu nutzen",
       "Session is busy. Try again shortly.": "Die Sitzung ist beschäftigt. Versuche es gleich noch einmal.",
@@ -85337,16 +85423,6 @@ function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, secti
     }
   }
   return targets;
-}
-function visibleClassicSessions(roster, sessionsById = {}) {
-  const agent = (roster?.agents ?? [])[0];
-  if (!agent) return [];
-  return (agent.sessions ?? []).map((sid, order) => ({
-    id: sid,
-    agentId: agent.id,
-    order,
-    updatedAt: activityTime(sessionsById?.[sid]?.updatedAt)
-  })).sort((a, b2) => b2.updatedAt - a.updatedAt || b2.order - a.order);
 }
 
 // src/client/quota-strip.js

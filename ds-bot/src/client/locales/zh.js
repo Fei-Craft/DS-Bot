@@ -1,6 +1,18 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
 
 export const ZH = {
+  'No grouping': '不分组',
+  'Month updated': '更新月份',
+  'Last updated': '最近更新',
+  'Last prompt': '最近提问',
+  'Manual order': '手动排序',
+  'No working folder': '未设置工作文件夹',
+  'List options': '列表选项',
+  'Group by': '分组方式',
+  'Sort by': '排序方式',
+  'Archived only': '仅归档',
+  'Move up': '上移',
+  'Move down': '下移',
   'Image too large for {provider}. Send a smaller image or switch models.': '图片超出 {provider} 限制。请发送更小的图片或切换模型。',
   'Sign in to DeepSeek to use cloud speech recognition': '请登录 DeepSeek 账号以使用云端语音识别',
   'Session is busy. Try again shortly.': '当前会话正在运行中，请稍后再试。',

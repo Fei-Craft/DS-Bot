@@ -80,8 +80,10 @@ export function createClassicAdapter({
             title: item.title || prev.title || '',
             displayTitle: item.title || prev.displayTitle || '',
             updatedAt: mergeActivityTime(prev.updatedAt, item.updatedAt),
+            lastPromptAt: mergeActivityTime(prev.lastPromptAt, item.lastPromptAt),
             running: item.running === true,
             blank: item.blank === true,
+            ...(item.cwd ? { cwd: item.cwd } : {}),
             ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
           }
         }
@@ -370,6 +372,7 @@ export function createClassicAdapter({
     const actions = getActions()
     const snap = roster.getSnapshot()
     if (snap.readOnly) return undefined
+    if (ui.getSnapshot().classicListView?.archived) actions.setClassicListView({ archived: false })
     const agent = (snap.agents ?? [])[0]
     return agent ? actions.newAgentSession(agent.id, options) : actions.addAgent(options)
   }

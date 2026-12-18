@@ -1,6 +1,18 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  'No grouping': 'Sans regroupement',
+  'Month updated': 'Mois de mise à jour',
+  'Last updated': 'Dernière mise à jour',
+  'Last prompt': 'Dernier message utilisateur',
+  'Manual order': 'Ordre manuel',
+  'No working folder': 'Sans dossier de travail',
+  'List options': 'Options de la liste',
+  'Group by': 'Grouper par',
+  'Sort by': 'Trier par',
+  'Archived only': 'Archivées uniquement',
+  'Move up': 'Monter',
+  'Move down': 'Descendre',
   'Image too large for {provider}. Send a smaller image or switch models.': 'Image trop volumineuse pour {provider}. Envoyez une image plus petite ou changez de modèle.',
   'Sign in to DeepSeek to use cloud speech recognition': 'Connectez-vous à DeepSeek pour utiliser la reconnaissance vocale cloud',
   'Session is busy. Try again shortly.': 'La session est occupée. Réessayez dans un instant.',
