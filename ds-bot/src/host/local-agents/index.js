@@ -1098,6 +1098,7 @@ export function install(rt, {
         adapter.dropWindows(route)
         rt.contextRuntime?.clearWindowCache?.()
         applyRoutes()
+        await adapter.closeRoute(route, 'the local agent was removed', { code: 'LOCAL_AGENT_MISSING' })
         await rt.save()
         return customView()
       }

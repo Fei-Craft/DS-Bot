@@ -1582,7 +1582,8 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   hasStaleSecrets(live) {
     if (live.secretsStale === true) return true
-    const currentSpec = this.specOf(live.route) ?? live.spec
+    const currentSpec = this.specOf(live.route)
+    if (currentSpec === undefined) return true
     if (!supportsSecretEnv(live.spec) && !supportsSecretEnv(currentSpec)) return false
     if (supportsSecretEnv(live.spec) !== supportsSecretEnv(currentSpec)) return true
     const next = supportsSecretEnv(currentSpec) ? (this.deps.secretEnvForSession?.(live.sessionId) ?? {}) : {}
@@ -2838,6 +2839,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (this.closingRoutes.has(live.route)) {
         throw live.closeFailure?.error ?? new LlmError(`${live.spec.name} stopped: the local agent configuration changed.`, 'LOCAL_AGENT_EXIT')
       }
+      if (this.specOf(live.route) === undefined) {
+        throw live.closeFailure?.error ?? new LlmError(`${live.spec.name} is no longer configured.`, 'LOCAL_AGENT_MISSING')
+      }
       if (live.dead) {
         throw live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT')
       }
@@ -3533,6 +3537,10 @@ export class LocalAgentAdapter extends LlmAdapter {
   async compact(sessionId, signal) {
     return this.maintain(sessionId, signal, async (live, effectiveSignal) => {
       effectiveSignal?.throwIfAborted()
+      if (this.hasStaleSecrets(live)) {
+        live.secretsStale = true
+        return 'unsupported'
+      }
       live.state = 'running'
       // Devin says "Context compacted" after the compaction ends, when no prompt runs.
       live.mute = true

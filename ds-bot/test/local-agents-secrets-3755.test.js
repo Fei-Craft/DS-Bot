@@ -3181,4 +3181,26 @@ test('R6 P2: sendInput checks hasStaleSecrets live before steering and preserves
   assert.equal(steered, 0, 'sendInput must not steer a process whose secrets are already stale')
   assert.equal(live.secretsStale, true)
   assert.equal(live.queue.length, 1)
+
+  // Removed custom route is immediately treated as stale by hasStaleSecrets and blocked by compact().
+  let custom = [{ id: 'rem', name: 'Rem', command: 'echo', args: [], supportsSecretEnv: true }]
+  const remAdapter = makeAdapter({
+    secretEnvForSession: () => ({ DSH_SECRET_ENV_PROBE: 'v1' }),
+  })
+  remAdapter.deps.customAgents = () => custom
+  t.after(() => remAdapter.dispose())
+  const remRoute = 'local-acp-rem'
+  const remLive = remAdapter.createLive({
+    sessionId: 's-rem',
+    route: remRoute,
+    spec: remAdapter.specOf(remRoute),
+    engine: { compact: () => true, close: async () => {}, closeSession: async () => {}, forget: () => {} },
+    secrets: { DSH_SECRET_ENV_PROBE: 'v1' },
+    record: undefined,
+    effectivePreset: 'workspace-write',
+    model: 'default',
+  })
+  assert.equal(remAdapter.hasStaleSecrets(remLive), false)
+  custom = []
+  assert.equal(remAdapter.hasStaleSecrets(remLive), true, 'removed custom route is treated as stale')
 })
