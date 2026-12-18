@@ -22,10 +22,14 @@ export const PROVIDERS = new Set([
   'qwen', 'qwen-cn', 'qwen-token-plan', 'qwen-token-plan-cn', 'qwen-token-plan-individual', 'qwen-token-plan-individual-cn',
   'volcengine-cn', 'volcengine-coding-cn', 'byteplus', 'byteplus-coding',
   'siliconflow', 'siliconflow-cn', 'opencode', 'opencode-go', 'ant-ling',
-  'azure', 'bedrock', 'vertex', 'local-agent', 'custom',
+  'azure', 'bedrock', 'vertex',
+  'baseten', 'cerebras', 'cloudflare-ai-gateway', 'cloudflare-workers-ai', 'fireworks',
+  'github-copilot', 'huggingface', 'meta', 'nvidia', 'radius', 'together', 'typesafe',
+  'vercel-ai-gateway',
+  'local-agent', 'custom',
 ])
-export const MAX_MODEL_USAGE_UNITS = 1_000_000
-export const MAX_MODEL_USAGE_CALLS = 100_000
+export const MAX_MODEL_USAGE_UNITS = 10_000_000
+export const MAX_MODEL_USAGE_CALLS = 500_000
 export const LOCAL_AGENTS = new Set([
   'claude-code', 'codex', 'gemini', 'antigravity', 'opencode', 'cursor', 'devin', 'qoder', 'custom',
 ])
