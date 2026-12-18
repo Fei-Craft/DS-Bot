@@ -57,6 +57,7 @@ export function createRequestStore({
   getLifecycleEpoch,
   isHostWritable,
   getKnownSecrets,
+  onReload,
 }) {
   const requests = new Map()
   const persistedWebhookIds = new Map()
@@ -249,6 +250,7 @@ export function createRequestStore({
         }
       }
       if (currentLeaseKey() !== key) return
+      const wasLoaded = loadedLeaseKey !== null
       requests.clear()
       for (const [id, rec] of nextRequests) requests.set(id, rec)
       persistedWebhookIds.clear()
@@ -256,6 +258,7 @@ export function createRequestStore({
       receivedCount = nextReceivedCount
       pruneRequests()
       loadedLeaseKey = key
+      if (wasLoaded) onReload?.()
     })().finally(() => {
       if (loadingLeaseKey === key) loadingLeaseKey = null
     })

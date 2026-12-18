@@ -204,14 +204,17 @@ export function createDeliveryManager({
   }
 
   function scheduleRetryTimer(record, delayMs) {
-    if (deliveryTimers.has(record.id)) return
+    const requestId = record.id
+    if (deliveryTimers.has(requestId)) return
     const timer = setTimeout(() => {
-      deliveryTimers.delete(record.id)
-      delete record.nextDeliveryAt
-      void attemptAsyncDelivery(record)
+      deliveryTimers.delete(requestId)
+      const current = store.requests.get(requestId)
+      if (!current) return
+      delete current.nextDeliveryAt
+      void attemptAsyncDelivery(current)
     }, Math.max(0, delayMs))
     timer.unref?.()
-    deliveryTimers.set(record.id, timer)
+    deliveryTimers.set(requestId, timer)
   }
 
   async function attemptAsyncDelivery(record) {

@@ -297,15 +297,14 @@ export function createGrokBotTools({
 
         const { target: targetSelector, message, extraContext, idempotencyKey, wait, waitSec } = validateSendArgs(rawArgs)
 
-        store.pruneRequests()
         const initialTarget = resolveTarget(targetSelector)
         const fingerprint = fingerprintRequest({ targetId: initialTarget.id, message, extraContext })
         const idemSlotKey = idempotencyKey !== '' ? `${bot.id}\0${idempotencyKey}` : ''
 
-        // Synchronous check + reservation BEFORE any further `await` so concurrent
-        // sends with the same idempotency_key can never race past deduplication.
-        // Check `inFlightIdempotency` FIRST so followers wait for the leader's
-        // durable `persistNow()` instead of observing an uncommitted placeholder.
+        // Synchronous in-flight check + reservation BEFORE any `await` so
+        // concurrent `Promise.all` calls with the same idempotency_key coalesce
+        // cleanly, while persisted-store lookups run inside the store transaction
+        // queue below so uncommitted callback mutations are never observed.
         if (idemSlotKey !== '') {
           const inFlight = inFlightIdempotency.get(idemSlotKey)
           if (inFlight) {
@@ -316,19 +315,12 @@ export function createGrokBotTools({
             if (leaderRecord) {
               return formatDedupedResult({ existing: leaderRecord, idempotencyKey, target: initialTarget, wait, waitSec, exec })
             }
-            // Leader failed before persisting a record; re-check store or fall through to error.
-            const retryRec = store.findByIdempotencyKey(bot.id, idempotencyKey)
+            // Leader failed before persisting a record; re-check committed store or fall through to error.
+            const retryRec = await store.serializeForRequest(idemSlotKey, () => store.findByIdempotencyKey(bot.id, idempotencyKey))
             if (retryRec) {
               return formatDedupedResult({ existing: retryRec, idempotencyKey, target: initialTarget, wait, waitSec, exec })
             }
             throw new Error(`Concurrent request with idempotency_key "${idempotencyKey}" failed before dispatch.`)
-          }
-          const existing = store.findByIdempotencyKey(bot.id, idempotencyKey)
-          if (existing) {
-            if (existing.requestFingerprint && existing.requestFingerprint !== fingerprint) {
-              throw new Error(`Idempotency key "${idempotencyKey}" was already used with different request parameters.`)
-            }
-            return formatDedupedResult({ existing, idempotencyKey, target: initialTarget, wait, waitSec, exec })
           }
         }
 
@@ -347,6 +339,18 @@ export function createGrokBotTools({
         }
 
         try {
+          const existingCommitted = await store.serializeForRequest(idemSlotKey || '*', () => {
+            store.pruneRequests()
+            return idemSlotKey !== '' ? store.findByIdempotencyKey(bot.id, idempotencyKey) : undefined
+          })
+          if (existingCommitted) {
+            if (existingCommitted.requestFingerprint && existingCommitted.requestFingerprint !== fingerprint) {
+              settleLeader(null)
+              throw new Error(`Idempotency key "${idempotencyKey}" was already used with different request parameters.`)
+            }
+            settleLeader(existingCommitted)
+            return formatDedupedResult({ existing: existingCommitted, idempotencyKey, target: initialTarget, wait, waitSec, exec })
+          }
           if (store.activeRequestCount() >= MAX_PENDING_REQUESTS) {
             settleLeader(null)
             return `Too many active Grok Bot requests (${MAX_PENDING_REQUESTS}). Wait for callbacks or cancel stale requests with grok_bot_cancel.`
@@ -603,6 +607,15 @@ export function createGrokBotTools({
                   }
                   return { settled: true, text: 'Grok Bot is turned off for you. Callback content was not returned.' }
                 }
+                // Only return the callback body synchronously when this call owns
+                // synchronous delivery (`shouldWait`); otherwise async delivery is
+                // already delivering the reply and returning the body here would duplicate it.
+                if (!shouldWait) {
+                  return {
+                    settled: true,
+                    text: `Grok Bot request ${requestId} already settled (${record.status}); its callback reply is handled via async delivery (or inspect with grok_bot_status).`,
+                  }
+                }
                 const callId = typeof exec?.callId === 'string' && exec.callId !== ''
                   ? exec.callId
                   : (typeof exec?.toolCallId === 'string' && exec.toolCallId !== '' ? exec.toolCallId : '')
@@ -733,30 +746,33 @@ export function createGrokBotTools({
         if (!bot) return 'Only Bots on the team can use Grok Bot tools.'
         if (!isEnabled()) return 'Grok Bot is not connected.'
         if (host.offFor('grok-bot').includes(bot.id)) return 'Grok Bot is turned off for you. The user can turn it on in your Bot details.'
-        store.pruneRequests()
-
         const reqId = validateOptionalString(rawArgs?.request_id, 'request_id', 128)
-        if (reqId !== '') {
-          const rec = store.requests.get(reqId)
-          if (!rec || rec.botId !== bot.id) return `No Grok Bot request found with id "${reqId}".`
-          return formatStatus(rec)
-        }
-        const recent = [...store.requests.values()].filter(r => r.botId === bot.id).slice(-10).reverse()
-        if (recent.length === 0) return 'No Grok Bot requests have been sent yet.'
-        // List mode exposes only trusted metadata (never raw unisolated remote reply/error text);
-        // call grok_bot_status(request_id) to inspect isolated external content.
-        return [
-          `Recent Grok Bot requests (${recent.length}) — call grok_bot_status(request_id) to read reply or error content:`,
-          ...recent.map(r => {
-            const safeRun = sanitizeRunUuid(r.runUuid, { redact })
-            const flags = [
-              safeRun ? `run: ${safeRun}` : '',
-              r.reply ? 'has_reply' : '',
-              r.error ? 'has_error' : '',
-            ].filter(Boolean).join(', ')
-            return `- ${r.id} · ${r.targetName} · ${r.status}${flags ? ` (${flags})` : ''}`
-          }),
-        ].join('\n')
+        // Read inside the store transaction queue so `grok_bot_status` never
+        // observes an uncommitted callback mutation whose persistNow later rolls back.
+        return store.serializeForRequest(reqId || '*', () => {
+          store.pruneRequests()
+          if (reqId !== '') {
+            const rec = store.requests.get(reqId)
+            if (!rec || rec.botId !== bot.id) return `No Grok Bot request found with id "${reqId}".`
+            return formatStatus(rec)
+          }
+          const recent = [...store.requests.values()].filter(r => r.botId === bot.id).slice(-10).reverse()
+          if (recent.length === 0) return 'No Grok Bot requests have been sent yet.'
+          // List mode exposes only trusted metadata (never raw unisolated remote reply/error text);
+          // call grok_bot_status(request_id) to inspect isolated external content.
+          return [
+            `Recent Grok Bot requests (${recent.length}) — call grok_bot_status(request_id) to read reply or error content:`,
+            ...recent.map(r => {
+              const safeRun = sanitizeRunUuid(r.runUuid, { redact })
+              const flags = [
+                safeRun ? `run: ${safeRun}` : '',
+                r.reply ? 'has_reply' : '',
+                r.error ? 'has_error' : '',
+              ].filter(Boolean).join(', ')
+              return `- ${r.id} · ${r.targetName} · ${r.status}${flags ? ` (${flags})` : ''}`
+            }),
+          ].join('\n')
+        })
       },
     }),
 

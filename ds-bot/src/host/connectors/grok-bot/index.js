@@ -223,6 +223,7 @@ export function install(rt, host) {
     }
   }
 
+  let delivery
   const store = createRequestStore({
     rt,
     host,
@@ -232,9 +233,10 @@ export function install(rt, host) {
     getLifecycleEpoch: () => lifecycleEpoch,
     isHostWritable,
     getKnownSecrets,
+    onReload: () => delivery?.clearAllTimers?.(),
   })
 
-  const delivery = createDeliveryManager({
+  delivery = createDeliveryManager({
     rt,
     host,
     store,
@@ -1077,8 +1079,10 @@ export function install(rt, host) {
         const next = current.filter(item => item.id !== targetId)
         if (next.length < current.length) {
           const ver = targetSecretVersion(removed)
-          deletedTargetSecrets = [targetSecretName(targetId, ver)]
-          if (ver > 1) deletedTargetSecrets.push(targetSecretName(targetId, 1))
+          deletedTargetSecrets = []
+          for (let v = 1; v <= ver; v += 1) {
+            deletedTargetSecrets.push(targetSecretName(targetId, v))
+          }
           patch.targets = next
           if (next.length === 0) {
             patch.enabled = false
@@ -1162,8 +1166,9 @@ export function install(rt, host) {
       }
       for (const target of currentTargets) {
         const ver = targetSecretVersion(target)
-        await host.secrets?.deleteSecret?.(targetSecretName(target.id, ver))
-        if (ver > 1) await host.secrets?.deleteSecret?.(targetSecretName(target.id, 1))
+        for (let v = 1; v <= ver; v += 1) {
+          await host.secrets?.deleteSecret?.(targetSecretName(target.id, v))
+        }
       }
       await host.secrets?.deleteSecret?.(CALLBACK_SECRET_NAME)
 
