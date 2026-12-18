@@ -40,6 +40,7 @@ const { outputFiles } = await build({
         const scrollRef = useRef(null)
         const [currentKey, setCurrentKey] = useState('bots')
         const [flips, setFlips] = useState([])
+        const [detent, setDetent] = useState(null)
         const openSettings = (key) => setCurrentKey(key)
         const step = (dir) => {
           const index = PAGES.findIndex(([key]) => key === currentKey)
@@ -54,6 +55,7 @@ const { outputFiles } = await build({
           window.__probe = () => ({
             page: currentKey,
             flips: [...flips],
+            detent: detent ? { ...detent } : null,
             scrollTop: scrollRef.current ? scrollRef.current.scrollTop : -1,
             scrollHeight: scrollRef.current ? scrollRef.current.scrollHeight : -1,
             clientHeight: scrollRef.current ? scrollRef.current.clientHeight : -1,
@@ -62,18 +64,35 @@ const { outputFiles } = await build({
         return h('div', { className: 'bt-ui-dialog bt-settings', style: { width: '760px', height: '480px', display: 'flex' } },
           h('main', { className: 'bt-settings-main', style: { width: '100%' } },
             h('div', { className: 'bt-settings-head' }, h('h2', null, 'Team')),
-            h('div', { className: 'bt-settings-anchors-wrap' },
+            h('div', { className: 'bt-settings-anchors-wrap', 'data-detent-dir': detent ? (detent.dir > 0 ? 'next' : 'prev') : undefined },
               h('div', { className: 'bt-settings-anchors', role: 'tablist' },
-                PAGES.map(([key, label]) => h('button', {
-                  key,
-                  id: 'bt-anchor-' + key,
-                  type: 'button',
-                  role: 'tab',
-                  className: 'bt-anchor',
-                  'aria-selected': currentKey === key,
-                  onClick: () => openSettings(key),
-                }, label)))),
-            h(PagedScrollStage, { scrollRef, pages: PAGES, currentKey, scrollKey: currentKey, enabled: true, onStep: step },
+                PAGES.map(([key, label]) => {
+                  const isTarget = detent?.targetKey === key
+                  const progress = isTarget ? Math.max(0, Math.min(1, detent.progress ?? 0)) : 0
+                  return h('button', {
+                    key,
+                    id: 'bt-anchor-' + key,
+                    type: 'button',
+                    role: 'tab',
+                    className: 'bt-anchor',
+                    'aria-selected': currentKey === key,
+                    'data-detent-target': isTarget ? (detent.dir > 0 ? 'next' : 'prev') : undefined,
+                    'data-detent-ready': isTarget && detent.ready ? '' : undefined,
+                    style: isTarget ? { '--bt-detent-p': progress.toFixed(3) } : undefined,
+                    onClick: () => openSettings(key),
+                  }, label)
+                }))),
+            h(PagedScrollStage, {
+              scrollRef,
+              pages: PAGES,
+              currentKey,
+              scrollKey: currentKey,
+              enabled: true,
+              groupLabel: 'Team',
+              onStep: step,
+              onSelect: openSettings,
+              onDetentChange: setDetent,
+            },
               h('div', {
                 key: currentKey,
                 ref: scrollRef,
@@ -204,31 +223,39 @@ test('the inertia tail at the boundary is absorbed: a fast flick to the bottom d
   } finally { await page.close() }
 })
 
-test('pushing past the bottom detent after settling charges the cue and flips to the next page', async (t) => {
+test('pushing past the bottom detent after settling charges the cue, top tab, and page rail, then flips', async (t) => {
   const page = await openFixture(t)
   if (!page) return
   try {
     await scrollPanelToBottom(page)
     // Let the gesture fully settle past gestureGapMs + edgeSettleMs.
-    await page.waitForTimeout(420)
+    await page.waitForTimeout(320)
     // The flick's momentum was absorbed by the latch; the first push after the pause
     // is the deliberate restart and charges the detent immediately.
-    await push(page, 90)
+    await push(page, 55)
     await page.waitForTimeout(60)
     assert.equal(await detent(page).count(), 1, 'the detent cue appears while charging')
     assert.equal(await detent(page).getAttribute('data-edge'), 'bottom')
     const label = await detent(page).locator('.bt-paged-detent-target').innerText()
     assert.equal(label, 'Group chats', 'the cue names the next sub-page')
+    // Top sub-tab bar and right page rail stay in sync with the detent state.
+    assert.equal(await page.locator('#bt-anchor-groups').getAttribute('data-detent-target'), 'next', 'target top tab reflects incoming flip')
+    assert.equal(await page.locator('.bt-paged-rail').getAttribute('data-charging'), 'next', 'right page rail enters charging state')
+    assert.equal(await page.locator('.bt-paged-rail-gap[data-charging="next"]').count(), 1, 'gap between current and next segment charges')
+    assert.equal(await page.locator('.bt-paged-rail-item[data-page="groups"]').getAttribute('data-detent-target'), 'next')
+    assert.equal(await page.locator('.bt-settings-stage').getAttribute('data-detent-dir'), 'next', 'stage carries subtle edge damping direction')
     // Keep pushing: progress grows, then the threshold flips the page.
-    await push(page, 90)
+    await push(page, 55)
     await page.waitForTimeout(60)
     const first = await probe(page)
     assert.equal(first.page, 'bots', 'still charging below the threshold')
-    await push(page, 90)
+    await push(page, 55)
     await page.waitForFunction(() => window.__probe().page === 'groups', null, { timeout: 2000 })
     const flipped = await probe(page)
     assert.equal(flipped.page, 'groups')
     assert.deepEqual(flipped.flips, ['bots>groups'])
+    assert.equal(await page.locator('#bt-anchor-groups').getAttribute('data-detent-target'), null, 'detent highlight clears after flip')
+    assert.equal(await page.locator('.bt-paged-rail-item[data-page="groups"]').getAttribute('data-active'), '', 'rail highlights the newly active page')
     // The new page opens cleanly at its top.
     assert.ok(flipped.scrollTop <= 1, `new page starts at top (scrollTop=${flipped.scrollTop})`)
     assert.equal((await flipped.scrollHeight) <= (await flipped.clientHeight) + 1, true, 'groups is the short page')
@@ -325,16 +352,18 @@ test('reversing direction while charging cancels the flip', async (t) => {
   if (!page) return
   try {
     await scrollPanelToBottom(page)
-    await page.waitForTimeout(420)
-    await push(page, 90)
-    await page.waitForTimeout(170)
-    await push(page, 90)
+    await page.waitForTimeout(320)
+    await push(page, 60)
+    await page.waitForTimeout(140)
+    await push(page, 60)
     await page.waitForTimeout(60)
     assert.equal(await detent(page).count(), 1, 'charging shows the cue')
+    assert.equal(await page.locator('#bt-anchor-groups').getAttribute('data-detent-target'), 'next')
     await push(page, -120)
-    await page.waitForTimeout(120)
+    await page.waitForTimeout(140)
     assert.equal(await detent(page).count(), 0, 'the reverse cancels and hides the cue')
-    await push(page, 90, { times: 2, gapMs: 40 })
+    assert.equal(await page.locator('#bt-anchor-groups').getAttribute('data-detent-target'), null, 'reversing clears the top tab highlight')
+    await push(page, 60, { times: 2, gapMs: 40 })
     await page.waitForTimeout(200)
     assert.equal((await probe(page)).page, 'bots', 'a cancelled charge never completes the flip later')
   } finally { await page.close() }
@@ -378,10 +407,16 @@ test('wheel input over an in-flow overlay menu never charges the detent', async 
   } finally { await page.close() }
 })
 
-test('tab clicks still switch pages directly with no detent involvement', async (t) => {
+test('tab clicks and right page rail clicks switch pages directly with no detent involvement', async (t) => {
   const page = await openFixture(t)
   if (!page) return
   try {
+    assert.equal(await page.locator('.bt-paged-rail-item').count(), 3, 'rail renders one segment per sub-page')
+    assert.equal(await page.locator('.bt-paged-rail-item[data-active]').getAttribute('data-page'), 'bots')
+    await page.locator('.bt-paged-rail-item[data-page="groups"]').click()
+    await page.waitForFunction(() => window.__probe().page === 'groups')
+    assert.equal(await page.locator('.bt-paged-rail-item[data-active]').getAttribute('data-page'), 'groups')
+    assert.deepEqual((await probe(page)).flips, [], 'rail clicks switch directly without scroll flips')
     await page.locator('#bt-anchor-schedules').click()
     await page.waitForFunction(() => window.__probe().page === 'schedules')
     assert.equal(await page.locator('[role="tabpanel"]').count(), 1)

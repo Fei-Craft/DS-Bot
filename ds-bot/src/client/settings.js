@@ -761,12 +761,19 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
   const domainPages = !section && depth === 0 && activeGroup.pages.length > 1 ? activeGroup.pages : null
   const partKeys = domainPages ? domainPages.map(([key]) => key) : []
   const activePart = domainPages ? shown : null
+  const [pagedDetent, setPagedDetent] = useState(null)
+  const activeDetent = domainPages && pagedDetent && partKeys.includes(pagedDetent.targetKey) ? pagedDetent : null
   const anchors = useGlide(activePart ?? '', { axis: 'x', selector: '[aria-selected="true"]', syncKey: layoutSyncKey })
   useScrollFade(anchors.box, { axis: 'x', active: Boolean(domainPages), syncKey: partKeys.join(',') })
-  // Phone width: the sub-tab row scrolls sideways, so the current one stays in view.
+  // Phone width: the sub-tab row scrolls sideways, so the current one (and any detent target) stays in view.
   useEffect(() => {
     anchors.box.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [activePart])
+  const detentTargetKey = activeDetent?.targetKey ?? null
+  useEffect(() => {
+    if (!detentTargetKey) return
+    anchors.box.current?.querySelector?.(`#bt-anchor-${detentTargetKey}`)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [detentTargetKey])
 
   // A page enters from the right when it is one level in, from the left when it comes
   // back out, slides sideways across clicked sub-tabs, and glides vertically on
@@ -1077,7 +1084,10 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
         currentKey: shown,
         scrollKey: pageKey,
         enabled: !leaving && !palette && !tour,
+        groupLabel: t(activeGroup.label),
         onStep: stepPart,
+        onSelect: goPart,
+        onDetentChange: setPagedDetent,
       },
       h('div', {
         key: pageKey,
@@ -1184,7 +1194,10 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
               className: 'bt-soft bt-soft-sm bt-with-icon bt-tour-trigger',
               onClick: () => startTour(guideKey),
             }, h(CompassIcon), t('Guide')) : null)),
-        domainPages ? h('div', { className: 'bt-settings-anchors-wrap' },
+        domainPages ? h('div', {
+          className: 'bt-settings-anchors-wrap',
+          'data-detent-dir': activeDetent ? (activeDetent.dir > 0 ? 'next' : 'prev') : undefined,
+        },
           h('div', {
             ref: anchors.box,
             role: 'tablist',
@@ -1193,17 +1206,24 @@ export function SettingsDialog({ page, id, roster, actions: hostActions, useUpda
             onKeyDown: onAnchorKeyDown,
           },
             h('span', { ref: anchors.thumb, className: 'bt-thumb', 'aria-hidden': true }),
-            domainPages.map(([key, partLabel]) => h('button', {
-              key,
-              id: `bt-anchor-${key}`,
-              type: 'button',
-              role: 'tab',
-              tabIndex: activePart === key ? 0 : -1,
-              className: 'bt-anchor',
-              'aria-selected': activePart === key,
-              'aria-controls': activePart === key ? `bt-tabpanel-${key}` : undefined,
-              onClick: () => goPart(key),
-            }, t(partLabel), beta(key))))) : null,
+            domainPages.map(([key, partLabel]) => {
+              const isDetentTarget = activeDetent?.targetKey === key
+              const detentProgress = isDetentTarget ? Math.max(0, Math.min(1, activeDetent.progress ?? 0)) : 0
+              return h('button', {
+                key,
+                id: `bt-anchor-${key}`,
+                type: 'button',
+                role: 'tab',
+                tabIndex: activePart === key ? 0 : -1,
+                className: 'bt-anchor',
+                'aria-selected': activePart === key,
+                'aria-controls': activePart === key ? `bt-tabpanel-${key}` : undefined,
+                'data-detent-target': isDetentTarget ? (activeDetent.dir > 0 ? 'next' : 'prev') : undefined,
+                'data-detent-ready': isDetentTarget && activeDetent.ready ? '' : undefined,
+                style: isDetentTarget ? { '--bt-detent-p': detentProgress.toFixed(3) } : undefined,
+                onClick: () => goPart(key),
+              }, t(partLabel), beta(key))
+            }))) : null,
         body(),
         usageOpened ? h('div', { key: 'usage', className: 'bt-settings-scroll bt-settings-usage', 'data-off': shown === 'usage' ? undefined : '', 'aria-hidden': shown === 'usage' ? undefined : true, inert: shown !== 'usage' },
           shown === 'usage' ? errorLine : null,

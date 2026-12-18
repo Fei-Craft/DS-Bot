@@ -10,24 +10,24 @@ import { useLinger } from './motion.js'
 
 export const PAGED_SCROLL_DEFAULTS = Object.freeze({
   edgeEpsilon: 2,
-  gestureGapMs: 140,
-  edgeSettleMs: 160,
-  chargeThreshold: 200,
-  maxEventCharge: 105,
+  gestureGapMs: 110,
+  edgeSettleMs: 100,
+  chargeThreshold: 135,
+  maxEventCharge: 85,
   minChargeEvents: 2,
-  decayIdleMs: 260,
-  cooldownMs: 460,
-  maxCooldownMs: 950,
-  scrollPreventMs: 320,
-  readyRatio: 0.82,
+  decayIdleMs: 300,
+  cooldownMs: 360,
+  maxCooldownMs: 780,
+  scrollPreventMs: 280,
+  readyRatio: 0.78,
   discreteNotchMinGapMs: 45,
   discreteNotchMinDelta: 48,
-  discreteUnlockMs: 80,
-  surgeMinElapsedMs: 220,
-  surgeDeltaIncrease: 16,
-  surgeMultiplier: 1.45,
-  surgeMinAbsolute: 24,
-  reverseCancelFloor: 20,
+  discreteUnlockMs: 60,
+  surgeMinElapsedMs: 150,
+  surgeDeltaIncrease: 14,
+  surgeMultiplier: 1.4,
+  surgeMinAbsolute: 22,
+  reverseCancelFloor: 16,
 })
 
 const IDLE_DETENT = Object.freeze({ active: false, dir: 0, progress: 0, ready: false })
@@ -465,9 +465,91 @@ export function PagedScrollDetent({ detent }) {
     h('span', { className: 'bt-paged-detent-fill' })))
 }
 
-export function PagedScrollStage({ scrollRef, pages, currentKey, scrollKey, enabled = true, onStep, children }) {
+export function PagedScrollRail({ pages, currentKey, detent, groupLabel = '', onSelect }) {
+  if (!Array.isArray(pages) || pages.length < 2) return null
+  const currentIndex = pages.findIndex(([key]) => key === currentKey)
+  const targetKey = detent?.targetKey ?? null
+  const progress = detent ? Math.max(0, Math.min(1, detent.progress ?? 0)) : 0
+  const ready = Boolean(detent?.ready)
+  const dir = detent?.dir ?? 0
+
+  const items = []
+  pages.forEach(([key, label], index) => {
+    const active = key === currentKey
+    const isTarget = targetKey === key
+    const text = t(label)
+    items.push(h('button', {
+      key: `seg-${key}`,
+      type: 'button',
+      className: 'bt-paged-rail-item',
+      'data-page': key,
+      'data-active': active ? '' : undefined,
+      'data-detent-target': isTarget ? (dir > 0 ? 'next' : 'prev') : undefined,
+      'data-detent-ready': isTarget && ready ? '' : undefined,
+      'aria-label': text,
+      'aria-current': active ? 'step' : undefined,
+      onClick: () => onSelect?.(key),
+    },
+    h('span', { className: 'bt-paged-rail-bar', 'aria-hidden': true }),
+    h('span', { className: 'bt-paged-rail-tip', 'aria-hidden': true }, text)))
+
+    if (index < pages.length - 1) {
+      const gapCharging = (dir > 0 && index === currentIndex) || (dir < 0 && index === currentIndex - 1)
+      items.push(h('span', {
+        key: `gap-${key}`,
+        className: 'bt-paged-rail-gap',
+        'data-charging': gapCharging ? (dir > 0 ? 'next' : 'prev') : undefined,
+        'data-ready': gapCharging && ready ? '' : undefined,
+        'aria-hidden': true,
+      },
+      h('span', { className: 'bt-paged-rail-gap-fill' })))
+    }
+  })
+
+  return h('nav', {
+    className: 'bt-paged-rail',
+    'aria-label': groupLabel || t('Settings pages'),
+    'data-charging': detent ? (dir > 0 ? 'next' : 'prev') : undefined,
+    'data-ready': ready ? '' : undefined,
+    style: detent ? { '--bt-detent-p': progress.toFixed(3) } : undefined,
+  }, items)
+}
+
+export function PagedScrollStage({
+  scrollRef,
+  pages,
+  currentKey,
+  scrollKey,
+  enabled = true,
+  groupLabel = '',
+  onStep,
+  onSelect,
+  onDetentChange,
+  children,
+}) {
   const { detent } = useSettingsPagedScroll({ scrollRef, pages, currentKey, scrollKey, enabled, onStep })
-  return h('div', { className: 'bt-settings-stage', 'data-paged-scroll': '' },
-    children,
-    h(PagedScrollDetent, { detent }))
+  const onDetentChangeRef = useRef(onDetentChange)
+  onDetentChangeRef.current = onDetentChange
+
+  useEffect(() => {
+    onDetentChangeRef.current?.(detent)
+  }, [detent])
+
+  useEffect(() => () => {
+    onDetentChangeRef.current?.(null)
+  }, [])
+
+  const hasRail = Array.isArray(pages) && pages.length > 1
+  const progress = detent ? Math.max(0, Math.min(1, detent.progress ?? 0)) : 0
+  return h('div', {
+    className: 'bt-settings-stage',
+    'data-paged-scroll': '',
+    'data-has-rail': hasRail ? '' : undefined,
+    'data-detent-dir': detent ? (detent.dir > 0 ? 'next' : 'prev') : undefined,
+    'data-detent-ready': detent?.ready ? '' : undefined,
+    style: detent ? { '--bt-detent-p': progress.toFixed(3) } : undefined,
+  },
+  children,
+  hasRail ? h(PagedScrollRail, { pages, currentKey, detent, groupLabel, onSelect }) : null,
+  h(PagedScrollDetent, { detent }))
 }
