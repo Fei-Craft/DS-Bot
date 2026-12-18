@@ -11,6 +11,7 @@ import { elapsedLabel } from '../../../ds-bot/src/client/text.js'
 import { DeepViewCode, DeepViewRow, clipLongText } from '../../../ds-bot/src/client/ui/deep-view.js'
 import { clipAnsiSpans, hasAnsiSequence, parseAnsiSpans, renderAnsiSpans } from './ansi.js'
 import { CardErrorBoundary } from './error-boundary.js'
+import { McpToolWait, isMcpToolCall, phaseOf } from './mcp-tool-wait.js'
 import { SlotOutlet, TOOL_VIEW_SLOT, slots as defaultSlots } from './slots.js'
 
 export { clipLongText }
@@ -143,12 +144,6 @@ export function GenericToolCard({ callId, toolName, phase, block, useDisclosure 
   resultText !== '' ? h(CodeSection, { label: isError ? t('Error') : t('Result'), text: resultText, error: isError }) : null)
 }
 
-function phaseOf(block, fallback) {
-  if (block?.kind === 'tool-result') return 'result'
-  if (block?.phase === 'preparing' || block?.phase === 'start' || block?.phase === 'result') return block.phase
-  return fallback ?? 'start'
-}
-
 function ToolCardFallbackView({ render }) {
   return render()
 }
@@ -204,7 +199,7 @@ export function AutoReviewDeniedCard({ callId, toolName, phase, block, useDisclo
 
 function ToolCallBranch({
   block, turn, cwd, openFile, loadImage, registry, fallback,
-  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
+  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent, useWork,
 }) {
   const callId = block?.callId ?? ''
   const toolName = block?.name || block?.call?.name || ''
@@ -283,10 +278,12 @@ function ToolCallBranch({
     'data-bt-anchor-key': callId ? `call:${callId}` : undefined,
     'data-bt-call-id': callId || undefined,
   }
-  if (subCalls.length === 0) return h('div', anchor, card, inlineApprovalNode)
+  const notice = isMcpToolCall(block) ? h(McpToolWait, { block, sessionId, useWork }) : null
+  if (subCalls.length === 0) return h('div', anchor, card, inlineApprovalNode, notice)
   return h('div', anchor,
     card,
     inlineApprovalNode,
+    notice,
     h('div', { className: 'dsb-tool-children' },
       subCalls.map((child, index) => h(ToolCallBranch, {
         key: child?.callId ? `call:${child.callId}` : `sub:${index}`,
@@ -306,6 +303,7 @@ function ToolCallBranch({
         hooks,
         subagentCatalog,
         onOpenSubagent,
+        useWork,
       }))))
 }
 
@@ -315,12 +313,12 @@ function ToolCallBranch({
  */
 export function ToolCallCard({
   entry, block, turn, cwd, openFile, loadImage, registry = defaultSlots, fallback,
-  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
+  sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent, useWork,
 }) {
   const target = block ?? entry?.block
   if (!target) return null
   return h(ToolCallBranch, {
     block: target, turn: turn ?? entry?.turn, cwd, openFile, loadImage, registry, fallback,
-    sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent,
+    sessionId, botId, roster, actions, feed, readOnly, hooks, subagentCatalog, onOpenSubagent, useWork,
   })
 }

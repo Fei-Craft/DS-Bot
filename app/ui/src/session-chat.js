@@ -22,7 +22,7 @@ import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
+import { callTree, clockLabel, elapsedLabel, messageClock, normalizeFileLinks, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
@@ -58,6 +58,7 @@ function useUiLanguage() {
 }
 import { buildImageUrl, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes, previewImageCache } from './image-cache.js'
 import { GenericToolCard, ToolCallCard } from './tool-card.js'
+import { McpToolWait, isInterruptedMcpCall, isMcpToolCall } from './mcp-tool-wait.js'
 
 export { computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes }
 
@@ -1466,23 +1467,8 @@ const AssistantRow = memo(function AssistantRow({
         : null) : null)
 })
 
-// Returns true if the tool call tree (root or any nested PTC sub-call) contains a
-// Bot-level tool rendered by DS Bot's `ToolCell`.
-function hasBotToolInTree(block) {
-  if (!block || typeof isBotTool !== 'function') return false
-  const seen = new Set()
-  const stack = [block]
-  while (stack.length > 0) {
-    const cur = stack.pop()
-    if (!cur || seen.has(cur)) continue
-    seen.add(cur)
-    const name = cur.name || cur.call?.name || ''
-    if (name !== '' && isBotTool(name)) return true
-    if (Array.isArray(cur.subCalls)) {
-      for (const child of cur.subCalls) stack.push(child)
-    }
-  }
-  return false
+function hasVisibleToolInTree(block) {
+  return Boolean(block && callTree(block).some(call => isBotTool(toolName(call)) || isInterruptedMcpCall(call)))
 }
 
 // A tool row, memoized like the message rows: the fallback closures exist only when the
@@ -1497,9 +1483,8 @@ const SessionToolRow = memo(function SessionToolRow({
     () => ({ useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer }),
     [useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer],
   )
-  // Bot DM mode delegates the full call tree (including PTC sub-calls) to DS Bot's
-  // `ToolCell`, matching plugin mode: only Bot-level cards/events draw while non-Bot
-  // and MCP tools stay quiet in the transcript and report running phrases via live notes.
+  // Bot mode keeps regular tools in the activity line. A long MCP wait or an
+  // unconfirmed interruption also needs a notice in the transcript.
   if (!classic) {
     const callId = row.block?.callId || row.callId || ''
     return h('div', {
@@ -1522,7 +1507,7 @@ const SessionToolRow = memo(function SessionToolRow({
       useBrowserPages,
       useComputer,
       actions,
-    }))
+    }), callTree(row.block).filter(isMcpToolCall).map(block => h(McpToolWait, { key: block.callId, block, sessionId, useWork })))
   }
 
   const renderToolFallback = (ownerProps) => {
@@ -1569,6 +1554,7 @@ const SessionToolRow = memo(function SessionToolRow({
     hooks: toolHooks,
     subagentCatalog,
     onOpenSubagent,
+    useWork,
     registry,
     fallback: renderToolFallback,
   })
@@ -1687,11 +1673,10 @@ function renderTranscriptRows({
     if (row.kind === 'compaction' && !classic) return []
     if (row.kind === 'context' && !classic) return []
 
-    // Bot DM mode hides settled non-Bot/MCP tools completely and keeps running ones silent
-    // (mounted only so `ToolCell` can report live activity phrases via `useLiveNote`).
+    // Ordinary tool calls do not introduce a timestamp or a row after they settle.
     let silentTool = false
     if (row.kind === 'tool' && !classic) {
-      if (!hasBotToolInTree(row.block)) {
+      if (!hasVisibleToolInTree(row.block)) {
         if (row.block?.kind === 'tool-result') return []
         silentTool = true
       }
@@ -1861,7 +1846,7 @@ function scanRowMeta(rows, end, classic, showThinking) {
     if (row.kind === 'part-start') { prevTime = undefined; prevWasUser = false; continue }
     if ((row.kind === 'compaction' || row.kind === 'context') && !classic) continue
     let silent = false
-    if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) {
+    if (row.kind === 'tool' && !classic && !hasVisibleToolInTree(row.block)) {
       if (row.block?.kind === 'tool-result') continue
       silent = true
     }
@@ -1886,7 +1871,7 @@ const VIRTUAL_ROW_GAP_PX = 6
 function estimateCommittedRowHeight(row, { classic, showThinking }) {
   if (!row) return 0
   if ((row.kind === 'compaction' || row.kind === 'context') && !classic) return 0
-  if (row.kind === 'tool' && !classic && !hasBotToolInTree(row.block)) {
+  if (row.kind === 'tool' && !classic && !hasVisibleToolInTree(row.block)) {
     return row.block?.kind === 'tool-result' ? 0 : 8
   }
   switch (row.kind) {
@@ -1978,7 +1963,7 @@ export function computeAnchorDrift(anchor, scroller) {
 function isVisibleSessionRow(row, { classic, showThinking }) {
   if (!row || row.kind === 'part-start' || row.kind === 'turn-tail') return false
   if (!classic && (row.kind === 'compaction' || row.kind === 'context')) return false
-  if (!classic && row.kind === 'tool' && !hasBotToolInTree(row.block)) return false
+  if (!classic && row.kind === 'tool' && !hasVisibleToolInTree(row.block)) return false
   if (row.kind === 'assistant') {
     return row.texts.length > 0
       || (row.images?.length ?? 0) > 0

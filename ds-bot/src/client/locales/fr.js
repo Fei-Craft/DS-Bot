@@ -2860,6 +2860,8 @@ export const FR = {
   "Your own themes stay.": "Vos thèmes à vous sont conservés.",
   // Own frontend conversation (app/ui)
   "Tool call": "Appel d'outil",
+  "The outcome is unknown. Check the external service before retrying any write.": "Le résultat est inconnu. Vérifiez le service externe avant de réessayer une opération d’écriture.",
+  "Still waiting for a result. Check the external service before retrying any write.": "Le résultat est toujours en attente. Vérifiez le service externe avant de réessayer une opération d’écriture.",
   "Result": "Résultat",
   "Conversation compacted": "Conversation compactée",
   "{count} earlier messages compacted": "{count} messages précédents compactés",
