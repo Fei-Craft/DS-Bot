@@ -72,7 +72,7 @@ export function viewReply(record, action, values, sourceKind = REPLY_KIND) {
   const given = { id: record.id, action, values: checked }
   return {
     text: JSON.stringify({ kind: 'answer_to_pending_view', tool: 'show_view', callId, views: [shown], answers: [given] }),
-    source: { kind: sourceKind, callId, outcome: 'answered' },
+    source: { kind: sourceKind, callId, ...(typeof record?.rootCallId === 'string' && record.rootCallId !== '' ? { rootCallId: record.rootCallId } : {}), outcome: 'answered' },
   }
 }
 

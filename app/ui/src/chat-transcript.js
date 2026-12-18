@@ -12,7 +12,7 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
-import { isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
+import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { UserMessageText } from './user-text.js'
@@ -730,6 +730,7 @@ export const Transcript = memo(function Transcript({
   const viewedUpdatedAt = useSessions(list => list.byId[viewedSessionId]?.updatedAt)
   const messageJump = hooks.useUi?.(state => state?.messageJump?.sessionId === sessionId ? state.messageJump : null)
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
+  const hasCorruptRecord = hooks.useRoster(r => Boolean(activeSessionId && r?.corruptSessions?.[activeSessionId]))
   const feedDisconnected = hooks.useConnection ? hooks.useConnection(state => state.status !== 'connected') : false
 
   const earlierTopRef = useRef(null)
@@ -884,6 +885,7 @@ export const Transcript = memo(function Transcript({
   const dmDisplaySessionId = dmChat.displaySessionId ?? viewedSessionId
   const dmWritingHidden = !isRoom
     && dmChat.log.writing !== null
+    && !hasUserInputTurn(dmChat.log, dmChat.log.writing.turn)
     && (
       (roster?.exchangeTurns && dmDisplaySessionId ? isHiddenTurn(roster, dmDisplaySessionId, dmChat.log.writing.turn) : false)
       || isBareHandoffTurn(dmChat.log, dmChat.log.writing.turn)
@@ -1437,7 +1439,12 @@ export const Transcript = memo(function Transcript({
           }, t('Load earlier'))
           : null)
 
-  const sessionNotice = !isRoom && (dmChat.terminalError || dmChat.failed)
+  const hasRecoveryCard = !isRoom
+    && !viewingSubagent
+    && viewedSessionId === activeSessionId
+    && dmChat.terminalError?.code === 'bot/session-corrupt'
+    && hasCorruptRecord
+  const sessionNotice = !isRoom && !hasRecoveryCard && (dmChat.terminalError || dmChat.failed)
     ? h('div', { className: 'dsb-session-error', role: 'alert' },
       h('span', null, dmChat.terminalError?.code === 'bot/stream-overflow'
         ? t('Live updates paused: message too large')

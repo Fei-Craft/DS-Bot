@@ -5971,7 +5971,11 @@ export function install(rt) {
     if (caps?.idempotency && typeof agent.send === 'function') {
       agent.send(msg, target, true, { idempotencyKey: key })
     } else {
-      if (typeof agent.inbox?.remove !== 'function' || !agent.inbox.remove(parked.id)) return false
+      if (typeof agent.inbox?.remove !== 'function') return false
+      const removed = typeof rt.removeInboxMessageForMove === 'function'
+        ? rt.removeInboxMessageForMove(agent, parked)
+        : agent.inbox.remove(parked.id)
+      if (!removed) return false
       if (target === 'next-step' && typeof agent.steer === 'function') agent.steer(msg)
       else agent.followup(msg)
     }
@@ -6367,7 +6371,10 @@ export function install(rt) {
       const room = rt.roomOf(work.roomId)
       const member = rt.botOf(work.botId)
       if (room === undefined || member === undefined) {
-        handle.stopWork(work.workId, { reason: 'Group or member no longer exists' })
+        // #3975-R4: a missing MEMBER means the bot is off the roster — its zombie report rows
+        // must never be re-anchored onto a dead entry's foreground. A missing room alone keeps
+        // live members receivable, so no deletion marker is passed in that case.
+        handle.stopWork(work.workId, { reason: 'Group or member no longer exists', ...(member === undefined && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}) })
         continue
       }
       if (isCallWork(work)) {
@@ -7776,9 +7783,16 @@ export function install(rt) {
         }
         if (turns.size === 0 && !round.slots.some(slot => slot.status === 'waiting') && !hasDrainableInbox()) break
       }
-      round.closed = true
-      await Promise.allSettled([...turns])
     } finally {
+      // The loop is the only thing that can start a turn: a round that leaves it, by break or
+      // by throwing, can never wake anyone again and must read as closed (#3778).
+      round.closed = true
+      // Turns this round armed may still be running, so every way out waits for them. An error
+      // mid-round used to skip this wait and retire the round under turns that were still
+      // speaking: their invites, lines and deliveries settled against a round already gone,
+      // and a new round could open beside them. `nudge` and the abort listener stay until the
+      // turns are done, because a finishing turn still calls `nudge`.
+      await Promise.allSettled([...turns])
       signal.removeEventListener('abort', onAbort)
       delete round.nudge
     }
@@ -8175,18 +8189,16 @@ export function install(rt) {
     const gen = roomStopGen.get(room.id) ?? 0
     const stamped = posts.map(post => (post && typeof post === 'object' && !Number.isInteger(post.stopGen) ? { ...post, stopGen: gen } : post))
     laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...stamped])
-    const open = [...rt.roomProgress.values()].find(other => other.roomId === room.id
-      && other.closed !== true && other.abort?.signal.aborted !== true)
-    if (open !== undefined || typeof rt.resolveAgent !== 'function') return
+    // Wait for any round still in `roomProgress` (including a closed/aborted round draining
+    // its in-flight turns) or currently finalizing; its `runRoundFrom` finally block will
+    // drain `laterPosts` once it fully retires.
+    if (runningRound(room.id) !== undefined || finalizing.has(room.id) || typeof rt.resolveAgent !== 'function') return
     // Resolve the agent before taking the queue: a post that lands while the lookup runs
     // would otherwise see an empty queue and open a second round of its own.
     const resolved = await rt.resolveAgent(rt.sessionOfRoom(room)).catch(() => undefined)
     if (resolved === undefined) return
     const later = laterPosts.get(room.id) ?? []
-    if (later.length === 0 || finalizing.has(room.id)) return
-    const claimed = [...rt.roomProgress.values()].some(other => other.roomId === room.id
-      && other.closed !== true && other.abort?.signal.aborted !== true)
-    if (claimed) return
+    if (later.length === 0 || finalizing.has(room.id) || runningRound(room.id) !== undefined) return
     if (hasBlockingPendingLedgerHead(room, posts)) {
       schedulePendingRoomLedgerRetry(room.id)
       return
@@ -8675,7 +8687,11 @@ export function install(rt) {
         // imagesForGroup or the initial `rt.save()`) reject before `runRound`'s try/finally.
         sweepDequeuedPosts(holder)
         holder.settle(undefined)
-        if (rt.roomProgress.get(key) === holder) {
+        // `key` belongs to this run alone: the holder, or the round it settled into. A round
+        // whose own retirement threw must not stay discoverable — `runningRound` does not
+        // filter closed rounds, so a leftover entry keeps the room parked (#3778).
+        const leftover = rt.roomProgress.get(key)
+        if (leftover !== undefined && (leftover === holder || leftover === holder.round)) {
           rt.roomProgress.delete(key)
           rt.publishFeed?.('live', {})
         }
@@ -9176,71 +9192,79 @@ export function install(rt) {
     if (posts.some(post => post.resumed || post.stopped || post.done)) await rt.save()
 
     rt.roomProgress.set(key, round)
+    holder.round = round
     holder.settle(round)
+    // The round's retirement and the release of `finalizing` must both happen on every path,
+    // so the whole round runs inside this try/finally (#3778).
     try {
-      await runRound(room, round, signal, agent)
-    } catch (error) {
-      rt.warn('ds-bot: group round in %s stopped: %s', room.name, error)
-    } finally {
-      // Invites this round never consumed (a member left, its Session failed, or the round
-      // ended before the slot spoke) are no execution at all: their entries retire with the
-      // round instead of blocking later admissions forever.
-      dropRoundInvites(round)
-      for (const slot of round.slots) {
-        if (signal.aborted || !inviteAwaitsTurn(slot) || !externalInviteByExchange(slot.exchangeId)) {
-          finishExternalInvites(room.id, slot, 'stopped')
-        }
-      }
-      // Nothing this round dequeued may outlive it in the scan lane: posts the pipeline
-      // dropped before admitting are simply gone (a re-delivery re-enters through
-      // `laterPosts` / the queues, which are scanned on their own).
-      sweepDequeuedPosts(holder)
-      // If a waiting result-wake slot never started before the round closed naturally, carry
-      // its post into the next round so the caller wake is never lost on a close race (#2695).
-      const carriedSynthesisWorks = new Set()
-      if (!signal.aborted && !stoppedFinishing.has(room.id) && !disposed && rt.roomOf(room.id) === room) {
-        const undeliveredResults = []
-        for (const slot of round.slots) {
-          if (slot.status !== 'waiting') continue
-          if (!Array.isArray(slot.pendingResultPosts) || slot.pendingResultPosts.length === 0) continue
-          for (const pending of slot.pendingResultPosts) {
-            const rwId = pending.parentWorkId ?? pending.batch ?? pending.route?.callId ?? pending.route?.batch
-            if (pending.resumeWorkId === undefined && rwId !== undefined && hasDeliveredResultWake(rwId)) continue
-            if (pending.resumeWorkId !== undefined) carriedSynthesisWorks.add(pending.resumeWorkId)
-            undeliveredResults.push(pending)
+      try {
+        await runRound(room, round, signal, agent)
+      } catch (error) {
+        rt.warn('ds-bot: group round in %s stopped: %s', room.name, error)
+      } finally {
+        try {
+          // Invites this round never consumed (a member left, its Session failed, or the round
+          // ended before the slot spoke) are no execution at all: their entries retire with the
+          // round instead of blocking later admissions forever.
+          dropRoundInvites(round)
+          for (const slot of round.slots) {
+            if (signal.aborted || !inviteAwaitsTurn(slot) || !externalInviteByExchange(slot.exchangeId)) {
+              finishExternalInvites(room.id, slot, 'stopped')
+            }
           }
-          slot.pendingResultPosts = []
+          // Nothing this round dequeued may outlive it in the scan lane: posts the pipeline
+          // dropped before admitting are simply gone (a re-delivery re-enters through
+          // `laterPosts` / the queues, which are scanned on their own).
+          sweepDequeuedPosts(holder)
+          // If a waiting result-wake slot never started before the round closed naturally, carry
+          // its post into the next round so the caller wake is never lost on a close race (#2695).
+          const carriedSynthesisWorks = new Set()
+          if (!signal.aborted && !stoppedFinishing.has(room.id) && !disposed && rt.roomOf(room.id) === room) {
+            const undeliveredResults = []
+            for (const slot of round.slots) {
+              if (slot.status !== 'waiting') continue
+              if (!Array.isArray(slot.pendingResultPosts) || slot.pendingResultPosts.length === 0) continue
+              for (const pending of slot.pendingResultPosts) {
+                const rwId = pending.parentWorkId ?? pending.batch ?? pending.route?.callId ?? pending.route?.batch
+                if (pending.resumeWorkId === undefined && rwId !== undefined && hasDeliveredResultWake(rwId)) continue
+                if (pending.resumeWorkId !== undefined) carriedSynthesisWorks.add(pending.resumeWorkId)
+                undeliveredResults.push(pending)
+              }
+              slot.pendingResultPosts = []
+            }
+            if (undeliveredResults.length > 0) {
+              laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...undeliveredResults])
+            }
+          }
+          // Release any un-delivered synthesis wake generation that was NOT carried into `laterPosts`
+          // (e.g. aborted round or pre-delivery slot failure), so a later rescan is never suppressed (#2695).
+          for (const slot of round.slots) {
+            if (slot.resumedUpstream !== true || slot.deliveredResultWake === true) continue
+            if (slot.workId === undefined || carriedSynthesisWorks.has(slot.workId)) continue
+            if (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) {
+              releaseSynthesisWake(slot.workId, slot.throughSeq)
+            }
+          }
+        } finally {
+          // Retire whatever the steps above did: `runningRound` does not filter closed rounds,
+          // so an entry left behind keeps the room parked until the host restarts (#3778).
+          finalizing.add(room.id)
+          rt.roomProgress.delete(key)
         }
-        if (undeliveredResults.length > 0) {
-          laterPosts.set(room.id, [...(laterPosts.get(room.id) ?? []), ...undeliveredResults])
-        }
+        round.to = room.seq
+        const roundUserIdentities = round.userIdentities instanceof Set ? [...round.userIdentities] : []
+        rt.ledger.append(bookOf(room.id), {
+          event: 'round',
+          from: round.from,
+          to: round.to,
+          ...(typeof holder?.anchor === 'string' && holder.anchor !== '' ? { anchor: holder.anchor } : {}),
+          userIdentities: roundUserIdentities,
+          passed: round.passed,
+          failed: round.failed,
+          ...(signal.aborted ? { stopped: true } : {}),
+          time: Date.now(),
+        })
       }
-      // Release any un-delivered synthesis wake generation that was NOT carried into `laterPosts`
-      // (e.g. aborted round or pre-delivery slot failure), so a later rescan is never suppressed (#2695).
-      for (const slot of round.slots) {
-        if (slot.resumedUpstream !== true || slot.deliveredResultWake === true) continue
-        if (slot.workId === undefined || carriedSynthesisWorks.has(slot.workId)) continue
-        if (Number.isInteger(slot.throughSeq) && slot.throughSeq > 0) {
-          releaseSynthesisWake(slot.workId, slot.throughSeq)
-        }
-      }
-      finalizing.add(room.id)
-      rt.roomProgress.delete(key)
-      round.to = room.seq
-      const roundUserIdentities = round.userIdentities instanceof Set ? [...round.userIdentities] : []
-      rt.ledger.append(bookOf(room.id), {
-        event: 'round',
-        from: round.from,
-        to: round.to,
-        ...(typeof holder?.anchor === 'string' && holder.anchor !== '' ? { anchor: holder.anchor } : {}),
-        userIdentities: roundUserIdentities,
-        passed: round.passed,
-        failed: round.failed,
-        ...(signal.aborted ? { stopped: true } : {}),
-        time: Date.now(),
-      })
-    }
-    try {
       if (signal.aborted) {
         for (const turn of round.started) {
           dropLateTurnDelivery(turn.exchangeId)
@@ -10728,6 +10752,9 @@ export function install(rt) {
         })
       }
       if (goalParkSave !== undefined) await goalParkSave
+      if (wake) {
+        void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
+      }
       return true
     }
     if (!isTakenOver()) clearPresented(room.id, botId)
@@ -10842,6 +10869,9 @@ export function install(rt) {
       })
     }
     if (goalParkSave !== undefined) await goalParkSave
+    if (wake) {
+      void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
+    }
     return true
   }
   rt.stopMemberWork = stopMemberWork
