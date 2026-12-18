@@ -148,10 +148,25 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openGroupSearch: (roomId) => { if (roomId) ui.set(state => ({ ...state, ...clearShortcutsPatch(state), groupSearch: { roomId, token: Date.now() }, palette: null, newChat: null, menu: null })) },
     closeGroupSearch: (token) => { ui.set(state => (state.groupSearch && (token === undefined || state.groupSearch.token === token) ? { ...state, groupSearch: null } : state)) },
     openGroupActivity: (roomId, botId, since, switching) => {
-      if (!roster.getSnapshot().roomsById[roomId]?.members.includes(botId)) return
-      ui.set(state => ({ ...state, groupActivity: { roomId, botId, since, switching } }))
+      const snap = roster.getSnapshot()
+      const room = snap.roomsById[roomId]
+      if (!room?.members.includes(botId)) return
+      const panelId = room.sessionId ?? room.id
+      ui.set(state => ({
+        ...state,
+        inbox: false,
+        details: panelId,
+        view: 'activity',
+        groupActivity: { roomId, botId, since, switching },
+        renaming: false,
+        tab: null,
+        panelYield: yieldTo(state, 'activity'),
+      }))
     },
-    closeGroupActivity: () => ui.set(state => (state.groupActivity ? { ...state, groupActivity: null } : state)),
+    closeGroupActivity: () => ui.set((state) => {
+      if (!state.groupActivity && state.view !== 'activity') return state
+      return { ...state, groupActivity: null, ...(state.view === 'activity' ? { view: 'details' } : {}) }
+    }),
     openExchange: (a, b) => { if (a && b) ui.set(state => ({ ...state, exchange: [a, b] })) },
     openVoice: (id) => { if (id) ui.set(state => ({ ...state, voice: id, menu: null })) },
     closeVoice: () => { ui.set(state => (state.voice ? { ...state, voice: null } : state)) },
@@ -179,19 +194,20 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         const hasSubject = snap.byId[id] !== undefined || snap.roomsById?.[id] !== undefined
         const hasWorkspace = (state.rightPanel?.tabs?.length ?? 0) > 0
         if (!hasSubject) {
-          if (hasWorkspace) return { ...state, details: id, view: 'workspace', task: null, renaming: false, tab: null, side: null }
-          if (state.rightPanel !== undefined) return { ...state, details: null, view: 'details', task: null, renaming: false, tab: null, side: null }
+          if (hasWorkspace) return { ...state, details: id, view: 'workspace', task: null, groupActivity: null, renaming: false, tab: null, side: null }
+          if (state.rightPanel !== undefined) return { ...state, details: null, view: 'details', task: null, groupActivity: null, renaming: false, tab: null, side: null }
         }
         if (subjectOf(snap, state.details) === subjectOf(snap, id)) return { ...state, details: id }
         const view = state.view === 'workspace'
           ? (state.rightPanel !== undefined && !hasWorkspace ? 'details' : 'workspace')
           : state.view === 'browser' && snap.byId[id] === undefined ? 'details'
             : state.view === 'side' && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some(chat => chat?.id === state.side) ? 'details'
-              : state.view === 'task' ? 'details'
-                : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
-                  : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
-                    : state.view
-        return { ...state, details: id, view, task: null, renaming: false, tab: null }
+              : state.view === 'activity' ? 'details'
+                : state.view === 'task' ? 'details'
+                  : isFileApp(state.view) && !(state.fileTabs?.[subjectOf(snap, id)] ?? []).some(tab => tab.key === state.fileTab) ? 'details'
+                    : !hasSubject && getSideApp(state.view)?.teamOnly === true ? 'details'
+                      : state.view
+        return { ...state, details: id, view, task: null, groupActivity: null, renaming: false, tab: null }
       })
     },
     showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details') })) },
@@ -302,8 +318,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       return after(call('side-close', { chatId }))
     },
     closePanel: () => {
-      ui.set(state => (state.details || state.rightPanel
-        ? { ...state, details: null, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), view: 'details', renaming: false, tab: null, side: null, task: null, fileTab: null }
+      ui.set(state => (state.details || state.rightPanel || state.groupActivity
+        ? { ...state, details: null, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), view: 'details', renaming: false, tab: null, side: null, task: null, groupActivity: null, fileTab: null }
         : state))
     },
     quote: (sessionId, text) => ui.set(state => ({ ...state, quote: { sessionId, text, token: Date.now() } })),
@@ -1573,10 +1589,6 @@ export function assembleTeamActions({
     },
     closeOverlay: () => {
       browserCtrl.cancelPendingOpen?.()
-      if (ui.getSnapshot().groupActivity) {
-        actions.closeGroupActivity()
-        return
-      }
       const hadDialog = Boolean(ui.getSnapshot().newChat || ui.getSnapshot().exchange)
       baseActions.closeOverlay()
       if (!hadDialog) host.afterCloseOverlay?.()

@@ -16,6 +16,7 @@ const registry = new Map([
   builtin('details', 0, 320, 320, 520),
   builtin('browser', 1, 360, 520, null),
   builtin('side', 2, 320, 320, 520),
+  builtin('activity', 2.5, 340, 380, 560),
   builtin('workspace', 3, 360, 440, null),
   builtin('canvas', 4, 400, 520, null, { title: 'Canvas', files: true, extensions: ['.html', '.htm'] }),
   builtin('reader', 5, 360, 520, 720, { title: 'Reader', files: true, extensions: ['.md', '.markdown', '.mdx'] }),

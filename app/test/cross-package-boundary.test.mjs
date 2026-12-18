@@ -67,7 +67,6 @@ const ALLOWED_CROSS_PACKAGE_TARGETS = [
   'ds-bot/src/client/frame-layout.js',
   'ds-bot/src/client/goal-model.js',
   'ds-bot/src/client/goal.js',
-  'ds-bot/src/client/group-activity.js',
   'ds-bot/src/client/group-search.js',
   'ds-bot/src/client/group-settings.js',
   'ds-bot/src/client/handoff-card.js',
