@@ -347,7 +347,7 @@ async function defaultExtractArchive(archivePath, destDir, { platform = process.
   })
 }
 
-async function replaceDirectorySafe(srcDir, destDir) {
+async function replaceDirectorySafe(srcDir, destDir, { assertWritable } = {}) {
   const backup = `${destDir}.old-${process.pid}-${randomUUID()}`
   let backedUp = false
   try {
@@ -357,6 +357,9 @@ async function replaceDirectorySafe(srcDir, destDir) {
     if (error?.code !== 'ENOENT') throw error
   }
   try {
+    // Re-verify write lease right before the final atomic publish rename;
+    // if lease was lost after backing up the old dir, catch restores backup.
+    assertWritable?.()
     await rename(srcDir, destDir)
   } catch (error) {
     if (backedUp) {
@@ -488,7 +491,7 @@ export async function installDoubaoCli({
 
     // Re-verify host write lease right before committing into `<bot-home>/connectors/`.
     assertWritable?.()
-    await replaceDirectorySafe(bundleDir, currentDir)
+    await replaceDirectorySafe(bundleDir, currentDir, { assertWritable })
 
     const detectedVersion = typeof verified === 'string'
       ? verified.trim()
@@ -541,31 +544,35 @@ export function parseDoubaoQrLine(rawText) {
   return found
 }
 
-function matchAllowedRoot(filePath, allowedDirs) {
-  let realFile
-  try {
-    realFile = realpathSync(filePath)
-  } catch {
-    return null
-  }
+// Matches the UN-RESOLVED input path directly against each allowed root (both
+// as given and realpath-resolved, e.g. /var/folders vs /private/var/folders on
+// macOS) without calling realpath on the target file, so parent symlinks inside
+// the allowed root stay visible to `assertNoSymlinkComponents`.
+function matchAllowedRootRaw(resolvedFile, allowedDirs) {
+  const candidates = []
+  const seen = new Set()
   for (const dir of allowedDirs) {
-    let realRoot
+    const abs = resolve(dir)
+    if (!seen.has(abs)) { seen.add(abs); candidates.push(abs) }
     try {
-      realRoot = realpathSync(dir)
-    } catch {
-      continue
-    }
-    const rel = relative(realRoot, realFile)
+      const real = realpathSync(abs)
+      if (!seen.has(real)) { seen.add(real); candidates.push(real) }
+    } catch { /* ignore nonexistent allowed root */ }
+  }
+  // Prefer the longest matching root so more specific roots win.
+  candidates.sort((a, b) => b.length - a.length)
+  for (const root of candidates) {
+    const rel = relative(root, resolvedFile)
     if (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)) {
-      return { realRoot, rel, canonicalPath: join(realRoot, rel) }
+      return { root, rel }
     }
   }
   return null
 }
 
-async function assertNoSymlinkComponents(realRoot, rel) {
+async function assertNoSymlinkComponents(root, rel) {
   const parts = rel.split(/[/\\]/).filter(Boolean)
-  let current = realRoot
+  let current = root
   for (const part of parts) {
     current = join(current, part)
     const info = await lstat(current)
@@ -597,27 +604,30 @@ export async function readQrImageAsDataUrl(filePath, {
     throw new Error('Doubao CLI QR image must be a PNG file.')
   }
   const resolved = resolve(trimmed)
+  const matched = matchAllowedRootRaw(resolved, allowedDirs)
+  if (!matched) {
+    throw new Error('Doubao CLI QR image must reside inside the system temporary directory.')
+  }
+  // Walk EVERY component of the un-resolved path below the allowed root before
+  // opening so any parent or leaf symlink is rejected, and capture pre-open identity.
+  await assertNoSymlinkComponents(matched.root, matched.rel)
   const leafInfo = await lstat(resolved)
   if (!leafInfo.isFile() || leafInfo.isSymbolicLink()) {
     throw new Error('Doubao CLI QR image path is not a regular file.')
   }
-  const matched = matchAllowedRoot(resolved, allowedDirs)
-  if (!matched) {
-    throw new Error('Doubao CLI QR image must reside inside the system temporary directory.')
-  }
-  // Verify every component below the resolved allowed root is free of symlinks
-  // before opening, then re-verify after open against the handle's (dev, ino).
-  await assertNoSymlinkComponents(matched.realRoot, matched.rel)
 
   const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
-  const fh = await open(matched.canonicalPath, openFlags)
+  const fh = await open(resolved, openFlags)
   try {
     const st = await fh.stat()
     if (!st.isFile() || st.size === 0 || st.size > maxBytes) {
       throw new Error('Doubao CLI QR image size is out of bounds.')
     }
-    await assertNoSymlinkComponents(matched.realRoot, matched.rel)
-    const postInfo = await lstat(matched.canonicalPath)
+    if (st.dev !== leafInfo.dev || st.ino !== leafInfo.ino) {
+      throw new Error('Doubao CLI QR image changed while being opened.')
+    }
+    await assertNoSymlinkComponents(matched.root, matched.rel)
+    const postInfo = await lstat(resolved)
     if (!postInfo.isFile() || postInfo.isSymbolicLink() || postInfo.dev !== st.dev || postInfo.ino !== st.ino) {
       throw new Error('Doubao CLI QR image changed while being opened.')
     }

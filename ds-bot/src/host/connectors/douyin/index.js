@@ -398,7 +398,7 @@ export function install(rt, host) {
       if (host.offFor('douyin').includes(bot.id)) {
         throw new Error('Douyin is turned off for this Bot. The user can turn it on in Bot settings.')
       }
-      if (!lastProbe?.installed || !lastProbe.executable || !lastProbe.signedIn) {
+      if (!lastProbe?.installed || !lastProbe.executable || !lastProbe.signedIn || lastProbe.command !== commandOf()) {
         throw new Error(lastProbe?.error || 'Doubao CLI is not ready. Try again in Settings → Connectors → Douyin.')
       }
       const result = await track(runFn({
@@ -906,19 +906,16 @@ export function install(rt, host) {
     const priorExecutable = lastProbe?.executable ?? null
     const priorCommand = commandOf()
 
-    // Durably persist disabled state under the exact write lease FIRST before
-    // tearing down in-memory probe/lifecycle state: if the host lost its lock,
-    // commitDouyinState rejects cleanly without leaving stale partial state or
-    // running CLI logout.
-    if (state.connectors?.douyin !== undefined) {
-      await commitDouyinState((current) => {
-        if (current === undefined) return undefined
-        const kept = {}
-        if (typeof current.command === 'string' && current.command.trim() !== '') kept.command = current.command.trim()
-        if (Array.isArray(current.offFor) && current.offFor.length > 0) kept.offFor = [...current.offFor]
-        return Object.keys(kept).length > 0 ? { ...kept, enabled: false } : undefined
-      }, { lease, context: 'douyin-disconnect' })
-    }
+    // Always enqueue the disable transaction on the store's save queue — even
+    // if `state.connectors.douyin` is currently undefined — so a concurrent
+    // queued first-connect write can never commit `enabled: true` after us.
+    await commitDouyinState((current) => {
+      if (current === undefined) return undefined
+      const kept = {}
+      if (typeof current.command === 'string' && current.command.trim() !== '') kept.command = current.command.trim()
+      if (Array.isArray(current.offFor) && current.offFor.length > 0) kept.offFor = [...current.offFor]
+      return Object.keys(kept).length > 0 ? { ...kept, enabled: false } : undefined
+    }, { lease, context: 'douyin-disconnect' })
 
     lifecycleEpoch += 1
     probeEpoch += 1
@@ -939,6 +936,9 @@ export function install(rt, host) {
         targetExe = discovered?.executable ?? null
       }
       if (targetExe) {
+        // Re-verify write lease immediately before invoking CLI logout in case
+        // lease ownership changed while probing for the executable.
+        assertWriteLease(lease, 'douyin-logout')
         const res = await track(logoutFn({ executable: targetExe, signal: disposeController.signal }))
         if (res && res.ok === false) {
           const detail = String(res.stderr ?? res.error ?? '').trim() || `exit code ${res.code ?? 'unknown'}`
@@ -960,8 +960,17 @@ export function install(rt, host) {
   async function set(body = {}) {
     const lease = captureWriteLease('douyin-set')
     const patch = validateSettings(body)
-    const commandChanged = Object.hasOwn(patch, 'command') && patch.command !== commandOf()
-    await savePatch(patch, { lease, context: 'douyin-set' })
+    let commandChanged = false
+    await commitDouyinState((current) => {
+      const prevCmd = typeof current?.command === 'string' && current.command.trim() !== '' ? current.command.trim() : undefined
+      const next = { ...current, ...patch }
+      for (const [k, v] of Object.entries(next)) {
+        if (v === undefined) delete next[k]
+      }
+      const nextCmd = typeof next.command === 'string' && next.command.trim() !== '' ? next.command.trim() : undefined
+      commandChanged = Object.hasOwn(patch, 'command') && nextCmd !== prevCmd
+      return next
+    }, { lease, context: 'douyin-set' })
     if (commandChanged) {
       lifecycleEpoch += 1
       probeEpoch += 1

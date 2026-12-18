@@ -482,7 +482,8 @@ test('douyin installer: extractFileFromTarGz and installDoubaoCli verify SHA-256
       /disallowed symlink/,
     )
 
-    // Losing write lease before commit must abort before replacing current/.
+    // Losing write lease right before the final publish rename in replaceDirectorySafe
+    // must abort AND restore the backed-up current/ directory intact.
     let checks = 0
     await assert.rejects(
       () => installDoubaoCli({
@@ -492,7 +493,7 @@ test('douyin installer: extractFileFromTarGz and installDoubaoCli verify SHA-256
         fetchImpl,
         assertWritable: () => {
           checks += 1
-          if (checks >= 3) throw new Error('Lost write lease')
+          if (checks >= 4) throw new Error('Lost write lease during swap')
         },
         extractArchiveFn: async (_archive, destDir) => {
           const root = join(destDir, 'doubao-cli-2.40.2-darwin-arm64')
@@ -501,8 +502,9 @@ test('douyin installer: extractFileFromTarGz and installDoubaoCli verify SHA-256
         },
         probeVersionFn: async () => ({ ok: true, version: '2.40.2' }),
       }),
-      /Lost write lease/,
+      /Lost write lease during swap/,
     )
+    assert.equal(existsSync(join(installDir, 'current', 'doubao')), true, 'previous current/ restored on failed swap')
   } finally {
     rmSync(installDir, { recursive: true, force: true })
   }
@@ -524,13 +526,21 @@ test('douyin installer: parseDoubaoQrLine, readQrImageAsDataUrl, and startDoubao
     writeFileSync(badMagic, 'not a png')
     symlinkSync(qr1, sym)
 
+    const realSub = join(tmpDir, 'real-sub')
+    mkdirSync(realSub, { recursive: true })
+    const innerQr = join(realSub, 'inner.png')
+    writeFileSync(innerQr, PNG_HEADER)
+    const linkParent = join(tmpDir, 'link-sub')
+    symlinkSync(realSub, linkParent)
+
     const dataUrl = await readQrImageAsDataUrl(qr1)
     assert.ok(dataUrl.startsWith('data:image/png;base64,'))
+    await assert.rejects(() => readQrImageAsDataUrl(join(linkParent, 'inner.png')), /symlink component/)
     await assert.rejects(() => readQrImageAsDataUrl(qr1, { allowedDirs: ['/nonexistent-allowed-dir'] }), /temporary directory/)
     await assert.rejects(() => readQrImageAsDataUrl('relative.png'), /absolute/)
     await assert.rejects(() => readQrImageAsDataUrl(join(tmpDir, 'qr.jpg')), /PNG/)
     await assert.rejects(() => readQrImageAsDataUrl(badMagic), /valid PNG/)
-    await assert.rejects(() => readQrImageAsDataUrl(sym), /regular file/)
+    await assert.rejects(() => readQrImageAsDataUrl(sym), /symlink|regular file/)
 
     const updates = []
     const fakeChild = Object.assign(new EventEmitter(), {
