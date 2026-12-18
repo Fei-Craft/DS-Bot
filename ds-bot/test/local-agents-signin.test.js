@@ -526,7 +526,8 @@ test('Local Agents detects Qoder CN sign-in without using its credential for glo
   const rt = { ctx, state: { bots: {} } }
   // Most probes resolve the real CLI file on disk; the backslash Windows path
   // regression below overrides the lookup for one iteration because such a path
-  // cannot exist on POSIX.
+  // cannot exist on POSIX. Restrict the fallback to the Qoder fixture commands
+  // so refreshing does not probe unrelated real CLIs installed on the host.
   let pathOverride
   installLocalAgents(rt, {
     platform: 'win32',
@@ -534,7 +535,7 @@ test('Local Agents detects Qoder CN sign-in without using its credential for glo
     probeVersion: async () => ({ version: '1.0.0' }),
     findExecutable: (name) => {
       if (pathOverride !== undefined) return name === pathOverride ? pathOverride : undefined
-      return findExecutable(name)
+      return ENGINES[route].commands.includes(name) ? findExecutable(name) : undefined
     },
   })
   const refresh = async () => (await rt.localAgentsEndpoint('local-agent-refresh', {})).detected.find(entry => entry.route === route)
@@ -651,12 +652,17 @@ test('Qoder sign-in lookup keeps POSIX paths case-sensitive end to end (#4139 R2
     await ctx.dispose()
     await owner.fiber.dispose()
     ENGINES[route] = qoder
-    rmSync(home, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
   })
 
+  let activeCli
   const selectCli = (name) => {
-    const cli = join(home, name)
-    writeFileSync(cli, '')
+    // Use a synthetic POSIX path for command discovery so running this test on
+    // Windows (where `join(home, name)` uses backslashes) still exercises the
+    // `platform: 'linux'` posix.basename() pipeline; credential files under
+    // `home` continue using native paths.
+    const cli = `/fixture/${name}`
+    activeCli = cli
     ENGINES[route] = { ...qoder, commands: [cli] }
   }
   selectCli('qoderclicn')
@@ -665,6 +671,8 @@ test('Qoder sign-in lookup keeps POSIX paths case-sensitive end to end (#4139 R2
     platform: 'linux',
     probeSignIn: (path, check, opts) => probeSignIn(path, check, { ...opts, home, platform: 'linux' }),
     probeVersion: async () => ({ version: '1.0.0' }),
+    // Simulate POSIX executable discovery even on Windows where PATHEXT skips extensionless files.
+    findExecutable: name => (name === activeCli ? activeCli : undefined),
   })
   const refresh = async () => (await rt.localAgentsEndpoint('local-agent-refresh', {})).detected.find(entry => entry.route === route)
 
