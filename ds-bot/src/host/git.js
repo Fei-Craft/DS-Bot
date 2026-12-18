@@ -194,7 +194,7 @@ const headOf = async (root) => {
 }
 
 const lines = text => text.split('\n').filter(line => line !== '')
-const names = text => lines(text).map(line => line.trim())
+const names = text => lines(text).map(line => line.trim()).sort()
 
 const parseStatus = (text) => {
   const entries = []
@@ -224,6 +224,8 @@ const parseRemotes = (text) => lines(text).map((line) => {
 // `--decorate=full` prints whole ref names, so a local branch is never confused with a
 // remote-tracking ref that happens to share its short name.
 const parseRefs = (decoration) => {
+  // git prints decorations in an order that differs between platforms and versions, so
+  // each list is sorted: the panel and its tests can then rely on the answer.
   const refs = { head: false, branches: [], remotes: [], tags: [] }
   for (const entry of decoration.split(', ')) {
     if (entry === '') continue
@@ -238,6 +240,9 @@ const parseRefs = (decoration) => {
     else if (name.startsWith('refs/remotes/')) refs.remotes.push(name.slice('refs/remotes/'.length))
     else if (name.startsWith('tag: ')) refs.tags.push(name.slice('tag: '.length).replace(/^refs\/tags\//, ''))
   }
+  refs.branches.sort()
+  refs.remotes.sort()
+  refs.tags.sort()
   return refs
 }
 

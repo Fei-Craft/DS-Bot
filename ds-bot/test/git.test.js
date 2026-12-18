@@ -105,7 +105,7 @@ test('git-log walks every ref in topological order and parses each decoration', 
   assert.deepEqual(log.commits.map(entry => entry.subject), ['third commit', 'second commit', 'first commit'])
 
   const [third, second, first] = log.commits
-  assert.deepEqual(third.refs, { head: true, branches: ['main', 'feature/x'], remotes: ['origin/main'], tags: ['v1.0'] })
+  assert.deepEqual(third.refs, { head: true, branches: ['feature/x', 'main'], remotes: ['origin/main'], tags: ['v1.0'] })
   assert.deepEqual(third.parents, [second.sha])
   assert.deepEqual(second.parents, [first.sha])
   assert.deepEqual(first.parents, [])
