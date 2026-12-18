@@ -181,7 +181,7 @@ test('gate: a privacy-gated request never enters the grant chain', async t => {
   const { rt, ask, waitManual } = setupV2(t, { reply: highAllow() })
   const result = ask({ command: 'npm run build', args: ESCALATED('npm run build'), privacy: true })
   const entry = await waitManual()
-  assert.equal(entry.review.reasonCode, 'authorization-insufficient', 'the privacy flag does not change the grading')
+  assert.equal(entry.review.reasonCode, 'protected-evidence', 'a privacy request never reaches the review model')
   assert.equal(entry.secondReview, undefined,
     'privacy gates stay with the user by design — folder grants and external agents never enter either')
   assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'x' }).ok, false)
