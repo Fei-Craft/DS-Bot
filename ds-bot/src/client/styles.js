@@ -137,12 +137,18 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-rail .bt-agent-ava{width:44px;height:44px}
 /* Icon rows breathe the way the open column's rows do: 8px of gap puts ~20px
    between avatar edges, the open list's 19px (8px padding + 3px gap + 8px). */
+/* No scrollbar on the rail: its gutter pushed every avatar off the axis the
+   buttons above and below sit on. */
 .bt-rail .bt-list{align-self:stretch;align-items:center;gap:8px;scrollbar-width:none}
 .bt-rail .bt-list::-webkit-scrollbar{display:none}
 /* The rail's list spans the whole column: the badges and dots that sit on a row's
    edge need room beside the 56px rows, or the list scrolls sideways. */
 .bt-leftcol[data-left=rail]{padding:calc(var(--bt-lc-clear) + 8px) 0 8px}
 .bt-leftcol-foot-rail{flex-direction:column;gap:8px}
+/* One quiet style for every rail button: the avatars are the rail's subject. */
+.bt-rail-top>.bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account){border:0;background:transparent;color:var(--bt-ink-2)}
+.bt-rail-top>.bt-round:hover,.bt-leftcol-foot-rail>.bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-leftcol-foot-rail .bt-you{background:transparent;box-shadow:none}
 /* A drag that crosses the rail's snap line rides the spring to its target: the
    content is pinned at the target size so only the column's edge moves. */
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}

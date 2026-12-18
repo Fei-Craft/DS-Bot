@@ -264,7 +264,7 @@ async function bootWithoutBot(t, { approval, preset, spec, catalogDefault, args 
 }
 
 test('the local-agent bridge calls scoped DSH present in the originating Session', async (t) => {
-  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsb-present-')))
+  const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-present-')))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   writeFileSync(join(cwd, 'report.md'), '# Report')
   const { ctx, agent } = await bootWithoutBot(t, { cwd })
