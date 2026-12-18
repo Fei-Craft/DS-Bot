@@ -1314,6 +1314,8 @@ export const ES = {
   "Couldn't delegate to {name}": 'No se pudo delegar a {name}',
   'Paused delegation to': 'Delegación pausada para',
   'Delegated to': 'Delegado a',
+  '{count} activity updates': '{count} actualizaciones de actividad',
+  'Repeated {count} times': 'Repetido {count} veces',
   "Couldn't leave a note for {name}": 'No se pudo dejar nota a {name}',
   'Left a note for': 'Nota dejada para',
   "Couldn't cancel work": 'No se pudo cancelar la tarea',

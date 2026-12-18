@@ -179,6 +179,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['speech.js', lazyTarget('speech-lazy.js')],
   ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
+  ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
 ])
 const UI_LAZY_ALIASES = new Map([

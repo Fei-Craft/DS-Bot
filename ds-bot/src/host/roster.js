@@ -65,7 +65,7 @@ export function install(rt) {
   // Atomically stops all active coordination-db works/calls/waits for a deleted Bot,
   // deleted group, or removed group member, notifies/wakes upstream callers, and aborts
   // any live DSH execution BEFORE sessions are archived.
-  async function stopCoordWorks({ botId, botIds, roomId, reason, by } = {}) {
+  async function stopCoordWorks({ botId, botIds, roomId, reason, by, deletingBotId } = {}) {
     const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!db || db.readonly || db.isClosed?.()) return { stoppedWorkIds: [], wokenWorkIds: [] }
     const targetBots = botIds !== undefined ? new Set(botIds) : (botId !== undefined ? new Set([botId]) : undefined)
@@ -122,6 +122,7 @@ export function install(rt) {
             by,
             cascadeChildren: true,
             captureExecution: true,
+            ...(deletingBotId !== undefined ? { deletingBotId } : {}),
             summary: summaryText,
             resultMeta: {
               role: 'reply',
@@ -2102,7 +2103,11 @@ export function install(rt) {
       for (const entry of [...botDeleteHooks]) await entry.hook(id)
       // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
       // BEFORE releasing turns, dropping state, or archiving Sessions.
-      await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot' })
+      // #3975-R3/P1-1: pass the deleted Bot's id down the whole cascade so the zombie
+      // re-anchor in `settleWork` skips exactly THIS Bot's works (its foreground would
+      // belong to a dead roster entry) while cascade-stopped children of other, living
+      // bots still re-anchor their reports normally.
+      await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id })
       rt.forgetBotTasks?.(bot)
       rt.forgetBotPermissions?.(id)
       // Before the Bot and its group Sessions leave the state, which the archive reads.

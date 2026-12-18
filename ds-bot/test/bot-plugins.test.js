@@ -1355,7 +1355,14 @@ test('browser slot reports controlsPane, windowMode, and activeName accurately a
       return { application: 'applied' }
     },
   }
-  const { rt, call, stop } = startRuntime({ config: { pluginFetch: fakeCatalogFetch() }, services: { pluginManager: fakePm } })
+  const { rt, call, stop } = startRuntime({
+    config: {
+      pluginFetch: fakeCatalogFetch(),
+      browserPaneEnv: { DS_BOT_APP: '1' },
+      browserPaneIpc: { send() {} },
+    },
+    services: { pluginManager: fakePm },
+  })
   t.after(stop)
   await rt.load()
   await call('plugins-list', {})
@@ -1522,6 +1529,10 @@ test('legacy saved dsh:dsh-ego-browser snapshot loads cleanly offline and can sw
         knownPrefixes: {},
         consent: {},
       },
+    },
+    config: {
+      browserPaneEnv: { DS_BOT_APP: '1' },
+      browserPaneIpc: { send() {} },
     },
     services: { pluginManager: fakePm },
   })

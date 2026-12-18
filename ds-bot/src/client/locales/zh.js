@@ -1379,6 +1379,8 @@ export const ZH = {
   "Couldn't delegate to {name}": '没能派活给 {name}',
   'Paused delegation to': '已暂停派活给',
   'Delegated to': '已派活给',
+  '{count} activity updates': '{count} 条动态',
+  'Repeated {count} times': '连续出现 {count} 次',
   "Couldn't leave a note for {name}": '没能给 {name} 留言',
   'Left a note for': '已静默留言给',
   "Couldn't cancel work": '没能取消任务',

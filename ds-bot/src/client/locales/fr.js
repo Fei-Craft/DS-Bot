@@ -1307,6 +1307,8 @@ export const FR = {
   "Couldn't delegate to {name}": "Impossible de déléguer à {name}",
   "Paused delegation to": "Délégation en pause vers",
   "Delegated to": "Délégué à",
+  "{count} activity updates": "{count} mises à jour d’activité",
+  "Repeated {count} times": "Répété {count} fois",
   "Couldn't leave a note for {name}": "Impossible de laisser une note à {name}",
   "Left a note for": "Note laissée pour",
   "Couldn't cancel work": "Impossible d’annuler la tâche",

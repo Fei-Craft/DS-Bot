@@ -1307,6 +1307,8 @@ export const JA = {
   "Couldn't delegate to {name}": "{name} に依頼できませんでした",
   "Paused delegation to": "依頼を一時停止：",
   "Delegated to": "依頼先：",
+  "{count} activity updates": "{count}件のアクティビティ",
+  "Repeated {count} times": "{count}回連続で発生",
   "Couldn't leave a note for {name}": "{name} にメモを残せませんでした",
   "Left a note for": "メモを残しました：",
   "Couldn't cancel work": "タスクをキャンセルできませんでした",

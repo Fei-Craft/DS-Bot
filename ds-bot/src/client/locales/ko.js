@@ -1314,6 +1314,8 @@ export const KO = {
   "Couldn't delegate to {name}": '{name}에게 위임하지 못했습니다',
   'Paused delegation to': '위임 일시 중지됨:',
   'Delegated to': '작업 위임함:',
+  '{count} activity updates': '활동 업데이트 {count}개',
+  'Repeated {count} times': '{count}회 연속 발생',
   "Couldn't leave a note for {name}": '{name}에게 메모를 남기지 못했습니다',
   'Left a note for': '메모 남김:',
   "Couldn't cancel work": '작업을 취소하지 못했습니다',

@@ -12,7 +12,7 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
-import { isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
+import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { UserMessageText } from './user-text.js'
@@ -884,6 +884,7 @@ export const Transcript = memo(function Transcript({
   const dmDisplaySessionId = dmChat.displaySessionId ?? viewedSessionId
   const dmWritingHidden = !isRoom
     && dmChat.log.writing !== null
+    && !hasUserInputTurn(dmChat.log, dmChat.log.writing.turn)
     && (
       (roster?.exchangeTurns && dmDisplaySessionId ? isHiddenTurn(roster, dmDisplaySessionId, dmChat.log.writing.turn) : false)
       || isBareHandoffTurn(dmChat.log, dmChat.log.writing.turn)

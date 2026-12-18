@@ -6367,7 +6367,10 @@ export function install(rt) {
       const room = rt.roomOf(work.roomId)
       const member = rt.botOf(work.botId)
       if (room === undefined || member === undefined) {
-        handle.stopWork(work.workId, { reason: 'Group or member no longer exists' })
+        // #3975-R4: a missing MEMBER means the bot is off the roster — its zombie report rows
+        // must never be re-anchored onto a dead entry's foreground. A missing room alone keeps
+        // live members receivable, so no deletion marker is passed in that case.
+        handle.stopWork(work.workId, { reason: 'Group or member no longer exists', ...(member === undefined && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}) })
         continue
       }
       if (isCallWork(work)) {
