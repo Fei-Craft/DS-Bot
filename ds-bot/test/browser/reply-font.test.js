@@ -172,3 +172,104 @@ test('plugin CSS bridges body- and container-scoped --dsh-* tokens onto --bt-* w
     await browser.close()
   }
 })
+
+test('long quoted user bubbles never overflow .bt-uhost or truncate short quotes under DSH CSS', async (t) => {
+  const userMsgSource = readFileSync(new URL('../../src/client/user-message.js', import.meta.url), 'utf8')
+  const userMsgLiteral = userMsgSource.match(/export const USER_MESSAGE_CSS = (`(?:[^`\\]|\\.)*`)/)?.[1]
+  assert.ok(userMsgLiteral && !userMsgLiteral.includes('${'), 'USER_MESSAGE_CSS template literal found')
+  const userMessageCss = runInNewContext(userMsgLiteral)
+  const bubbleCls = frontendCss.match(/\.(_bubble_[\w]+_\d+)\{[^}]*--dsw-specific-bubble/)?.[1]
+  const quoteCls = frontendCss.match(/\.(_quote_[\w]+_\d+)\{[^}]*min\(80%,\s*300px\)/)?.[1]
+  const sourceCls = frontendCss.match(/\.(_source_[\w]+_\d+)\{[^}]*text-overflow:ellipsis/)?.[1]
+  const markerCls = frontendCss.match(/\.(_marker_[\w]+_\d+)\{[^}]*pointer-events:none/)?.[1]
+  assert.ok(bubbleCls && quoteCls && sourceCls && markerCls, 'DSH user bubble and quote classes found')
+
+  let browser
+  try {
+    browser = await launchBrowser()
+  } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chromium or Chrome is required for the quoted user bubble layout check')
+      return
+    }
+    throw error
+  }
+  try {
+    const tab = await browser.newPage({ viewport: { width: 1024, height: 768 } })
+    const sheet = [
+      tokensCss,
+      frontendCss,
+      themeCss(allThemes().deepseek),
+      SHELL_CSS,
+      DSH_SHELL_CSS,
+      CONVERSATION_CSS,
+      DSH_CONVERSATION_CSS,
+      userMessageCss,
+    ].join('\n')
+    const longQuote = '这是一段很长的引用文本用于复现长文本引用在折叠和展开状态下的布局溢出问题。'.repeat(25)
+    const quoteMarkup = (text) => `<div class="dsh_userStack"><div class="${bubbleCls}" data-message-bubble=""><span class="${quoteCls}" data-quote-preview=""><span class="${markerCls}">“</span><span class="${sourceCls}" data-quote-preview-text="">${text}</span></span></div></div>`
+    await tab.setContent(`<!doctype html><html><head><style>${sheet}</style><style>
+      body{margin:0;padding:24px;--bt-msg-w:0.8}
+      .col{width:748px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+      .col.narrow{width:300px}
+      .dsh_userStack{display:flex;flex-direction:column;align-items:flex-end;gap:8px;min-width:0;max-width:min(calc(var(--dsh-chat-content-width,748px) * 0.702),82%)}
+    </style></head>
+    <body data-ds-dark-theme="">
+      <div class="col">
+        <div id="folded-long" class="bt-umsg"><div class="bt-ustack"><div class="bt-uhost" data-folded=""><div class="bt-fold-body">${quoteMarkup(longQuote)}</div><span class="bt-fold"><button type="button" class="bt-more">显示全部 · 25,000 字</button></span></div></div></div>
+        <div id="unfolded-long" class="bt-umsg"><div class="bt-ustack"><div class="bt-uhost">${quoteMarkup(longQuote)}</div></div></div>
+        <div id="short-quote" class="bt-umsg"><div class="bt-ustack"><div class="bt-uhost">${quoteMarkup('简短引用')}</div></div></div>
+      </div>
+      <div class="col narrow">
+        <div id="narrow-folded" class="bt-umsg"><div class="bt-ustack"><div class="bt-uhost" data-folded=""><div class="bt-fold-body">${quoteMarkup(longQuote)}</div><span class="bt-fold"><button type="button" class="bt-more">显示全部 · 25,000 字</button></span></div></div></div>
+      </div>
+    </body></html>`)
+
+    const geom = await tab.evaluate(() => {
+      const box = (el) => {
+        const r = el.getBoundingClientRect()
+        return { x: r.x, right: r.right, width: r.width, height: r.height }
+      }
+      const inspect = (id) => {
+        const root = document.getElementById(id)
+        const ustack = root.querySelector('.bt-ustack')
+        const foldBody = root.querySelector('.bt-fold-body')
+        const bubble = root.querySelector('[data-message-bubble]')
+        const quote = root.querySelector('[data-quote-preview]')
+        const source = root.querySelector('[data-quote-preview-text]')
+        return {
+          umsg: box(root),
+          ustack: box(ustack),
+          foldBody: foldBody ? box(foldBody) : null,
+          bubble: box(bubble),
+          quote: box(quote),
+          sourceOverflow: source.scrollWidth > source.clientWidth,
+          maskImage: foldBody ? getComputedStyle(foldBody).maskImage : null,
+        }
+      }
+      return {
+        foldedLong: inspect('folded-long'),
+        unfoldedLong: inspect('unfolded-long'),
+        shortQuote: inspect('short-quote'),
+        narrowFolded: inspect('narrow-folded'),
+      }
+    })
+
+    for (const [name, g] of Object.entries(geom)) {
+      assert.ok(g.bubble.x >= g.umsg.x - 1, `${name}: bubble must not overflow left of message row (${g.bubble.x} < ${g.umsg.x})`)
+      assert.ok(g.bubble.right <= g.umsg.right + 1, `${name}: bubble must not overflow right of message row`)
+      assert.ok(g.bubble.width <= g.ustack.width + 1, `${name}: bubble (${g.bubble.width}) must stay within .bt-ustack (${g.ustack.width})`)
+      assert.ok(g.quote.x >= g.bubble.x && g.quote.right <= g.bubble.right + 1, `${name}: quote must stay visible inside bubble`)
+      if (g.foldBody) {
+        assert.ok(g.foldBody.width <= g.ustack.width + 1, `${name}: .bt-fold-body (${g.foldBody.width}) must not overflow .bt-ustack (${g.ustack.width})`)
+        assert.match(g.maskImage ?? '', /min\(40px,\s*35%\)/, `${name}: short folded mask clamps fade to 35%`)
+      }
+    }
+    assert.ok(geom.foldedLong.bubble.width <= 340, `folded long quote bubble stays tightly sized around 300px quote (got ${geom.foldedLong.bubble.width})`)
+    assert.ok(geom.unfoldedLong.bubble.width <= 340, `unfolded long quote bubble stays tightly sized around 300px quote (got ${geom.unfoldedLong.bubble.width})`)
+    assert.equal(geom.shortQuote.sourceOverflow, false, 'short standalone quote must not be truncated to 80%')
+    assert.ok(geom.narrowFolded.bubble.width <= geom.narrowFolded.umsg.width * 0.8 + 2, 'narrow column folded quote fits within --bt-msg-w')
+  } finally {
+    await browser.close()
+  }
+})

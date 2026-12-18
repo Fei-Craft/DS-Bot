@@ -11,6 +11,8 @@ export const FOLD_HUGE = { chars: 20_000, lines: Infinity }
 const ALWAYS = { chars: -1, lines: 0 }
 const PREVIEW_LINES = 10
 const PREVIEW_CHARS = 600
+const QUOTE_COMPACT_LINES = 3
+const QUOTE_COMPACT_CHARS = 180
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
 const UI_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*dsh-ui(?:[ \t]|$)/i
 // A closing fence is bare: a marker line carrying an info string (` ```js `) inside
@@ -93,28 +95,183 @@ function blockCode(body, fenceLine, open) {
   return code.join('\n')
 }
 
+// Splits `body` into ordered blockquote (`> ...`, outside fenced code blocks) and
+// non-quote segments with exact UTF-16 offsets, scoring each nonblank quote block by
+// its compact rendered footprint (1-line chip in DSH, 3-line clamp in desktop app).
+function compactQuoteSegments(body) {
+  const lines = []
+  let pos = 0
+  let open = null
+  while (pos <= body.length) {
+    const nl = body.indexOf('\n', pos)
+    const end = nl === -1 ? body.length : nl
+    const raw = body.slice(pos, end)
+    const lineNoCr = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    let isFence = false
+    if (open !== null) {
+      if (closes(lineNoCr, open)) { open = null; isFence = true }
+    } else {
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lineNoCr)
+      if (m && (m[1][0] === '~' || !m[2].includes('`'))) { open = m[1]; isFence = true }
+    }
+    const qMatch = open !== null || isFence ? null : /^>[ \t]?/.exec(lineNoCr)
+    lines.push({
+      start: pos,
+      end,
+      isQuote: qMatch !== null,
+      quoteContent: qMatch !== null ? lineNoCr.slice(qMatch[0].length) : '',
+      rawLen: end - pos,
+    })
+    if (nl === -1) break
+    pos = nl + 1
+  }
+
+  const segments = []
+  let i = 0
+  while (i < lines.length) {
+    if (lines[i].isQuote) {
+      const startIdx = i
+      let hasText = false
+      let rawChars = 0
+      while (i < lines.length && lines[i].isQuote) {
+        if (lines[i].quoteContent.trim() !== '') hasText = true
+        rawChars += lines[i].quoteContent.length + (i > startIdx ? 1 : 0)
+        i += 1
+      }
+      if (hasText) {
+        segments.push({
+          kind: 'quote',
+          start: lines[startIdx].start,
+          end: lines[i - 1].end,
+          lines: Math.min(i - startIdx, QUOTE_COMPACT_LINES),
+          chars: Math.min(rawChars, QUOTE_COMPACT_CHARS),
+        })
+        continue
+      }
+      i = startIdx
+    }
+    const startIdx = i
+    while (i < lines.length) {
+      if (lines[i].isQuote) {
+        let j = i
+        let hasText = false
+        while (j < lines.length && lines[j].isQuote) {
+          if (lines[j].quoteContent.trim() !== '') hasText = true
+          j += 1
+        }
+        if (hasText) break
+        i = j
+        continue
+      }
+      i += 1
+    }
+    const segLines = lines.slice(startIdx, i)
+    segments.push({
+      kind: 'body',
+      start: segLines[0].start,
+      end: segLines.at(-1).end,
+      lineItems: segLines,
+      lines: segLines.length,
+      chars: segLines.at(-1).end - segLines[0].start,
+    })
+  }
+  return segments
+}
+
+// Quote-aware preview: returns `null` when compact quotes keep the message within `limit`,
+// a prefix `head` keeping intact quote blocks when folding is still needed, or `undefined`
+// to fall back to the raw cut.
+function compactQuotePreview(body, limit, leadingChars = 0, leadingLines = 0) {
+  const segments = compactQuoteSegments(body)
+  if (!segments.some(seg => seg.kind === 'quote')) return undefined
+  let totalLines = leadingLines
+  let totalChars = leadingChars
+  for (const seg of segments) {
+    totalLines += seg.lines
+    totalChars += seg.chars
+  }
+  if (totalChars <= limit.chars && totalLines <= limit.lines) return null
+
+  let linesLeft = PREVIEW_LINES
+  let charsLeft = PREVIEW_CHARS
+  let cutEnd = 0
+  let hasContent = false
+  for (const seg of segments) {
+    if (linesLeft <= 0 || charsLeft <= 0) break
+    if (seg.kind === 'quote') {
+      if (hasContent && (seg.lines > linesLeft || seg.chars > charsLeft)) break
+      cutEnd = seg.end
+      linesLeft -= seg.lines
+      charsLeft -= seg.chars
+      hasContent = true
+      continue
+    }
+    let tookLineInSeg = false
+    for (const ln of seg.lineItems) {
+      if (linesLeft <= 0) break
+      const isBlank = ln.rawLen === 0 || body.slice(ln.start, ln.end).trim() === ''
+      if (isBlank) {
+        if (!hasContent) continue
+        cutEnd = ln.end
+        linesLeft -= 1
+        continue
+      }
+      const need = ln.rawLen + (tookLineInSeg ? 1 : 0)
+      if (need <= charsLeft) {
+        cutEnd = ln.end
+        charsLeft -= need
+        linesLeft -= 1
+        hasContent = true
+        tookLineInSeg = true
+      } else {
+        if (!tookLineInSeg && charsLeft > 0) {
+          cutEnd = cutAt(body, ln.start + charsLeft).length
+          hasContent = true
+        }
+        charsLeft = 0
+        break
+      }
+    }
+  }
+  const head = body.slice(0, cutEnd).replace(/[ \t\r\n]+$/, '')
+  if (head === '' || (leadingChars === 0 && head.length >= body.trimEnd().length)) return undefined
+  return head
+}
+
 // The preview `head` plus `code`, the whole block its cut fence opens (null when
 // the cut does not sit inside a fence).
-export function foldView(text, limit = FOLD_AT, markdown = true) {
+export function foldView(text, limit = FOLD_AT, markdown = true, compactQuotes = false) {
   if (text.length <= limit.chars && !moreLines(text, limit.lines)) return null
   // Blank lines first: the preview starts at the first visible character. An
   // all-blank message has nothing to preview, so it does not fold at all.
   const body = text.replace(/^(\s*\n)+/, '')
   if (body.trim() === '') return null
-  let head = body.split('\n', PREVIEW_LINES).join('\n')
-  if (head.length > PREVIEW_CHARS) {
-    const cut = head.lastIndexOf('\n', PREVIEW_CHARS)
-    head = cutAt(head, cut > 0 ? cut : PREVIEW_CHARS)
-  }
-  if (head.trim() === '') head = cutAt(body, PREVIEW_CHARS)
   const start = text.length - body.length
+  let head
+  let usedCompactQuotes = false
+  if (compactQuotes && limit !== ALWAYS && text.length <= FOLD_HUGE.chars && /^>/m.test(body)) {
+    let leadingLines = 0
+    for (let at = text.indexOf('\n'); at !== -1 && at < start; at = text.indexOf('\n', at + 1)) leadingLines += 1
+    const quoted = compactQuotePreview(body, limit, start, leadingLines)
+    if (quoted === null) return null
+    if (typeof quoted === 'string') { head = quoted; usedCompactQuotes = true }
+  }
+  if (head === undefined) {
+    head = body.split('\n', PREVIEW_LINES).join('\n')
+    if (head.length > PREVIEW_CHARS) {
+      const cut = head.lastIndexOf('\n', PREVIEW_CHARS)
+      head = cutAt(head, cut > 0 ? cut : PREVIEW_CHARS)
+    }
+    if (head.trim() === '') head = cutAt(body, PREVIEW_CHARS)
+  }
   if (!markdown) return { head, start }
   let opened = openedFence(head.split('\n'))
   if (opened !== null && head.split('\n').slice(opened.line + 1).join('').trim() === '') {
     // The cut kept only the fence marker (a card opening like ```dsh-ui on
     // its own line): an empty fence renders nothing, so pull the start of
     // the fenced text in as the preview instead.
-    head = cutAt(body, PREVIEW_CHARS)
+    const pullEnd = usedCompactQuotes ? Math.min(body.length, head.length + PREVIEW_CHARS) : PREVIEW_CHARS
+    head = cutAt(body, pullEnd)
     opened = openedFence(head.split('\n'))
   }
   if (opened === null) return { head, start }
@@ -145,7 +302,7 @@ export { visibleCharCount } from '../shared/text-count.js'
 // `displayLength` (visible character count without Markdown markup), and `load()`,
 // which reads it whole ({ text, whole }). `live`: still streaming, never folded.
 // `markdown`: false for plain text.
-export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown = true, mentionRefs } = {}) {
+export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown = true, mentionRefs, compactQuotes = false } = {}) {
   const [open, setOpen] = useState(false)
   const [read, setRead] = useState()
   const cut = whole !== undefined && whole.length > text.length
@@ -153,7 +310,10 @@ export function useFold(text, { limit = FOLD_AT, whole, live = false, markdown =
     ? FOLD_HUGE
     : limit
   // A message kept only in part folds whatever the length of its start.
-  const view = useMemo(() => (live ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown)), [text, live, effectiveLimit, markdown, cut])
+  const view = useMemo(
+    () => (live ? null : foldView(text, cut ? ALWAYS : effectiveLimit, markdown, compactQuotes)),
+    [text, live, effectiveLimit, markdown, cut, compactQuotes],
+  )
   // Legacy records without `displayLength` fall back to raw `whole.length`, while
   // locally unfolded prefixes always count visible characters.
   const visibleCount = useMemo(() => {

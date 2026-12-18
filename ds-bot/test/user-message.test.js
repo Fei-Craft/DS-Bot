@@ -213,6 +213,41 @@ test('DS Bot draws the user rows only while no plugin marks where a message came
   off()
   assert.equal(drawn, 0)
   assert.equal(slots.listeners.get(current.USER_SOURCE_SLOT).size, 0)
+  assert.equal(slots.listeners.get(current.USER_TEXT_NODE_SLOT).size, 0)
+})
+
+test('HostContent avoids folding long quoted messages while DSH quote rendering is registered', () => {
+  const slots = registry()
+  const off = current.installUserBubble(slots, () => () => {})
+  const longQuote = Array.from({ length: 35 }, (_, i) => `> 引用第 ${i + 1} 行：${'较长的引用内容用于测试长文本引用。'.repeat(4)}`).join('\n')
+  const withReply = `${longQuote}\n\n我建议保留`
+  try {
+    // Without DSH's quote node entry, the long quote still folds as plain text.
+    fresh()
+    const withoutQuote = hostProps([{ type: 'text', text: withReply }])
+    const foldedTree = render(current, withoutQuote.props)
+    assert.equal(find(foldedTree, node => node.props?.['data-folded'] === true).length, 1)
+
+    // Once DSH's message-quotes plugin registers the `quote` node, HostContent passes the full
+    // message through so DSH's compact QuotePreview renders cleanly alongside the user's reply.
+    slots.add(current.USER_TEXT_NODE_SLOT, { options: { key: 'quote' }, component: () => null })
+    fresh()
+    const withQuote = hostProps([{ type: 'text', text: withReply }])
+    const openTree = render(current, withQuote.props)
+    assert.equal(find(openTree, node => node.props?.['data-folded'] === true).length, 0)
+    assert.equal(withQuote.drawn.at(-1).input.content.text, withReply)
+
+    // Repeat disposal of an older install does not clobber a newer active install.
+    const off2 = current.installUserBubble(slots, () => () => {})
+    off()
+    off()
+    fresh()
+    const stillOpen = hostProps([{ type: 'text', text: withReply }])
+    assert.equal(find(render(current, stillOpen.props), node => node.props?.['data-folded'] === true).length, 0)
+    off2()
+  } finally {
+    off()
+  }
 })
 
 test('a source mark already there when DS Bot installs keeps DSH\'s own rows', () => {
