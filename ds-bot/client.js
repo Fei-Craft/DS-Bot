@@ -113319,7 +113319,13 @@ var OFFLINE_REPAIR_PACKAGES = Object.freeze([
 ]);
 var CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i;
 var CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
-var GENERIC_ERROR_CODES = /* @__PURE__ */ new Set(["gateway/internal", "INTERNAL_ERROR", "UNKNOWN", "ERR_INTERNAL"]);
+var MESSAGE_MATCHABLE_ERROR_CODES = /* @__PURE__ */ new Set([
+  "gateway/internal",
+  "INTERNAL_ERROR",
+  "UNKNOWN",
+  "ERR_INTERNAL",
+  "SESSION_QUERY_CORRUPT_SESSION"
+]);
 function isExplicitCorruptSessionError(error) {
   if (error === void 0 || error === null || typeof error !== "object") return false;
   if (error.name === "SessionPersistenceCorruptionError" || error.name === "SessionFormatError") return true;
@@ -113329,7 +113335,7 @@ function isCorruptSessionError(error) {
   if (error === void 0 || error === null) return false;
   if (isExplicitCorruptSessionError(error)) return true;
   if (typeof error === "object" && error.code !== void 0 && error.code !== null && error.code !== "") {
-    if (!GENERIC_ERROR_CODES.has(String(error.code))) return false;
+    if (!MESSAGE_MATCHABLE_ERROR_CODES.has(String(error.code))) return false;
   }
   const message = String(error?.message ?? error);
   return CORRUPT_MESSAGE_RE.test(message);

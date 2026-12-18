@@ -22,7 +22,13 @@ export const OFFLINE_REPAIR_PACKAGES = Object.freeze([
 
 const CORRUPT_MESSAGE_RE = /\b(?:stored|session)\s+log\s+is\s+corrupt\b|\b(?:stored\s+)?session(?:\s+"[^"]+"|\s+log(?:\s+[^.\n]{0,60})?)?\s+is\s+corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i
 const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u
-const GENERIC_ERROR_CODES = new Set(['gateway/internal', 'INTERNAL_ERROR', 'UNKNOWN', 'ERR_INTERNAL'])
+const MESSAGE_MATCHABLE_ERROR_CODES = new Set([
+  'gateway/internal',
+  'INTERNAL_ERROR',
+  'UNKNOWN',
+  'ERR_INTERNAL',
+  'SESSION_QUERY_CORRUPT_SESSION',
+])
 
 /**
  * True only when the error explicitly identifies DSH session persistence or format
@@ -45,7 +51,7 @@ export function isCorruptSessionError(error) {
   if (error === undefined || error === null) return false
   if (isExplicitCorruptSessionError(error)) return true
   if (typeof error === 'object' && error.code !== undefined && error.code !== null && error.code !== '') {
-    if (!GENERIC_ERROR_CODES.has(String(error.code))) return false
+    if (!MESSAGE_MATCHABLE_ERROR_CODES.has(String(error.code))) return false
   }
   const message = String(error?.message ?? error)
   return CORRUPT_MESSAGE_RE.test(message)

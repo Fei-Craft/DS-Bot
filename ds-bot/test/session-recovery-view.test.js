@@ -673,6 +673,8 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   assert.equal(isCorruptSessionError(Object.assign(new Error('token cache is corrupt'), { code: 'EACCES' })), false)
   assert.equal(isCorruptSessionError(Object.assign(new Error('plugin state is corrupt'), { code: 'bot/custom' })), false)
   assert.equal(isCorruptSessionError({ code: 'gateway/internal', message: 'stored log is corrupt: SessionFormatError: bad frame' }), true)
+  assert.equal(isCorruptSessionError({ code: 'SESSION_QUERY_CORRUPT_SESSION', message: 'stored session "s1" is corrupt: SessionFormatError: bad frame' }), true)
+  assert.equal(isCorruptSessionError({ code: 'SESSION_QUERY_CORRUPT_SESSION' }), false)
 
   const home = mkdtempSync(join(tmpdir(), 'dsb-4148-recover-guard-'))
   let ctx
