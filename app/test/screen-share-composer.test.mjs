@@ -329,7 +329,7 @@ test('the six screen-share dedupe rules are guarded in the send path', () => {
   assert.match(src, /await onSend\(entry\.text, entry\.items, retryOptions\)/)
   // bot/stale auto re-upload reuses the same staged items (no new capture exists on that path).
   assert.match(chatSrc, /firstError\?\.code === 'bot\/stale' && staged\?\.hadPreStaged/)
-  assert.match(chatSrc, /await dispatchSend\(firstError\.code === 'bot\/stale'\)/)
+  assert.match(chatSrc, /await dispatchSend\(firstError\.code === 'bot\/stale',/)
   // Queue / steer go through the same submit() and later sends reuse the submitted items.
   assert.match(src, /void submit\(\{ mode: running \? submitMode : undefined \}\)/)
   assert.match(src, /void submit\(\{ mode: running \? runningEnter : undefined \}\)/)
