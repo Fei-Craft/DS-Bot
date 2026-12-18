@@ -54,7 +54,19 @@ function isHiddenEngineBundle(plugin, { ownWindow = false } = {}) {
   if (plugin.sourceId === 'installed' && !plugin.installed && !plugin.error && !plugin.enabled) return true
   const pkg = String(plugin.packageName ?? (String(plugin.id ?? '').startsWith('dsh:') ? String(plugin.id).slice(4) : '')).trim()
   if (!pkg) return false
-  return isBlockedEngineBundle(pkg, { desktop: ownWindow, enabled: Boolean(plugin.enabled || plugin.active || plugin.error) })
+  const needsConsent = Boolean(
+    plugin.installed
+    && plugin.consentRequired
+    && !plugin.killed
+    && plugin.status !== 'killed'
+    && plugin.status !== 'unverifiable'
+    && plugin.status !== 'invalid-manifest',
+  )
+  return isBlockedEngineBundle(pkg, {
+    desktop: ownWindow,
+    enabled: Boolean(plugin.enabled || plugin.active || plugin.error),
+    consentRequired: needsConsent,
+  })
 }
 
 function safeExternalUrl(raw) {
@@ -252,7 +264,7 @@ function PluginAction({ plugin, managerAvailable, busyId, readOnly, onActivateSl
   // security failure: neither is a toggleable preference, so there is no control — the
   // name-row badge already says why, and a dead switch would promise control that the
   // gate has deliberately withdrawn.
-  if (plugin.killed || plugin.status === 'unverifiable') return null
+  if (plugin.killed || plugin.status === 'killed' || plugin.status === 'unverifiable' || plugin.status === 'invalid-manifest') return null
   // Changed code, capabilities, execution tier, entry, or placement invalidates the
   // stored approval; an explicit Approve is the only path that re-consents, bound
   // server-side to the plugin exactly as it is now.
@@ -335,11 +347,20 @@ function PluginTile({ plugin, managerAvailable, busyId, readOnly, onOpen, onActi
   const isActive = Boolean(plugin.slot ? (plugin.active && plugin.desired !== false) : (plugin.installed && plugin.enabled))
   const externalBrowser = isExternalBrowserPlugin(plugin)
   const fresh = useJustActivated(isActive)
-  const subtitle = plugin.error
-    ? hostText(plugin.error)
-    : plugin.status === 'restart-required'
-      ? t('Restart required')
-      : desc
+  const statusTag = (plugin.killed || plugin.status === 'killed')
+    ? { tone: 'error', label: t('Stopped') }
+    : plugin.consentRequired
+      ? { tone: 'warn', label: t('Approval needed') }
+      : plugin.status === 'unverifiable'
+        ? { tone: 'error', label: t('Unverifiable') }
+        : null
+  const subtitle = statusTag
+    ? desc
+    : plugin.error
+      ? hostText(plugin.error)
+      : plugin.status === 'restart-required'
+        ? t('Restart required')
+        : desc
   const tone = plugin.status === 'error' || plugin.killed || plugin.status === 'unverifiable' || (plugin.error && !plugin.consentRequired)
     ? 'error'
     : plugin.status === 'restart-required' || plugin.consentRequired ? 'warn' : undefined
@@ -360,14 +381,16 @@ function PluginTile({ plugin, managerAvailable, busyId, readOnly, onOpen, onActi
   h('span', { className: 'bt-plg-text' },
     h('span', { className: 'bt-plg-name' },
       h('span', { className: 'bt-plg-label' }, name),
-      externalBrowser && !plugin.killed && !plugin.consentRequired && plugin.status !== 'unverifiable'
+      externalBrowser && !statusTag
         ? h('span', { className: 'bt-tag' }, t('External window')) : null,
-      plugin.custom && !plugin.killed && !plugin.consentRequired && plugin.status !== 'unverifiable'
-        ? h('span', { className: 'bt-tag' }, t('Added')) : null,
-      plugin.killed ? h('span', { className: 'bt-tag', 'data-tone': 'error' }, t('Stopped')) : null,
-      plugin.consentRequired ? h('span', { className: 'bt-tag', 'data-tone': 'warn' }, t('Approval needed')) : null,
-      plugin.status === 'unverifiable' ? h('span', { className: 'bt-tag', 'data-tone': 'error' }, t('Unverifiable')) : null),
-    subtitle ? h('span', { className: 'bt-plg-sub' }, subtitle) : null)),
+      plugin.custom && !statusTag
+        ? h('span', { className: 'bt-tag' }, t('Added')) : null),
+    statusTag
+      ? h('span', { className: 'bt-plg-sub-row' },
+        h('span', { className: 'bt-tag', 'data-tone': statusTag.tone }, statusTag.label),
+        subtitle ? h('span', { className: 'bt-plg-sub-sep', 'aria-hidden': true }, '·') : null,
+        subtitle ? h('span', { className: 'bt-plg-sub' }, subtitle) : null)
+      : (subtitle ? h('span', { className: 'bt-plg-sub' }, subtitle) : null))),
   h(PluginAction, { plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent }))
 }
 
@@ -394,6 +417,7 @@ function PluginDetailView({ plugin, bots, managerAvailable, busyId, readOnly, on
     || plugin.mcp?.url
     || plugin.mcp?.command
     || plugin.toolPrefixes?.length
+    || plugin.execution
     || homepageUrl
     || repoUrl
     || (plugin.updatable && plugin.installed)
@@ -401,6 +425,9 @@ function PluginDetailView({ plugin, bots, managerAvailable, busyId, readOnly, on
   )
 
   const isActive = Boolean(plugin.slot ? (plugin.active && plugin.desired !== false) : (plugin.installed && plugin.enabled))
+  const consentReason = plugin.error
+    ? hostText(plugin.error)
+    : t('This plugin changed since it was approved — its capabilities, execution tier, executable entry, content, or placement. It stays stopped until you approve the plugin exactly as it is now.')
 
   return h(Subview, { title: name, onBack },
     h('div', { className: 'bt-set-card bt-plg-detail-hero' },
@@ -409,21 +436,15 @@ function PluginDetailView({ plugin, bots, managerAvailable, busyId, readOnly, on
         h('div', { className: 'bt-plg-detail-title' },
           h('span', { className: 'bt-plg-detail-name' }, name),
           metaParts ? h('span', { className: 'bt-plg-detail-meta' }, metaParts) : null),
-        plugin.consentRequired
-          ? null
-          : h(PluginAction, { plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })),
+        h(PluginAction, { plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })),
+      plugin.consentRequired
+        ? h('div', { className: 'bt-plg-detail-consent', role: 'alert' },
+          h('div', { className: 'bt-plg-detail-consent-head' },
+            h('span', { className: 'bt-plg-status-dot', 'data-tone': 'warn', 'aria-hidden': true }),
+            h('span', { className: 'bt-plg-detail-consent-title' }, t('Approval needed'))),
+          h('span', { className: 'bt-plg-detail-consent-text' }, consentReason))
+        : null,
       plugin.error && !plugin.consentRequired ? h('div', { className: 'bt-plg-detail-err', role: 'alert' }, hostText(plugin.error)) : null),
-    plugin.consentRequired ? h('div', { className: 'bt-plg-banner', 'data-tone': 'warn', role: 'alert' },
-      h('span', null, plugin.error
-        ? hostText(plugin.error)
-        : t('This plugin changed since it was approved — its capabilities, execution tier, executable entry, content, or placement. It stays stopped until you approve the plugin exactly as it is now.')),
-      h('div', { className: 'bt-plg-banner-actions' },
-        h('button', {
-          type: 'button',
-          className: 'bt-send bt-soft-sm',
-          disabled,
-          onClick: () => onConsent(plugin.id),
-        }, busyId === plugin.id ? t('Approving…') : t('Approve')))) : null,
     desc ? h('p', { className: 'bt-plg-about' }, desc) : null,
     plugin.unpinnedSpec ? h('p', { className: 'bt-plg-note' },
       t('Runs the latest published version at start time; approval does not pin exact bytes.')) : null,
@@ -792,7 +813,7 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
   const handleUpdate = (id) => { void exec(id, actions.pluginsUpdate(id)).catch(() => {}) }
   const handleRemove = (id) => {
     void exec(id, actions.pluginsRemove(id)).then(() => {
-      if (aliveRef.current && subview?.plugin === id) setSubview(null)
+      if (aliveRef.current) setSubview(cur => (cur?.plugin === id ? null : cur))
     }, () => {})
   }
   const handleBotToggle = (id, botId, enabled) => { void exec(id, actions.pluginsBotToggle(id, botId, enabled)).catch(() => {}) }
@@ -810,13 +831,21 @@ export function PluginsPage({ roster, actions, Section, Row, initialFilter = nul
     () => (view?.plugins ?? []).filter(p => !isHiddenEngineBundle(p, { ownWindow })),
     [view, ownWindow],
   )
+  // Keep detail subview coherent with the visible catalog across consent approval,
+  // cross-window sync, manual refresh, removal, or kill-list revocation so a hidden
+  // plugin never leaves a stale subview that snaps back open on a later re-drift.
+  useEffect(() => {
+    if (view && subview?.plugin && !plugins.some(p => p.id === subview.plugin)) {
+      setSubview(null)
+    }
+  }, [view, subview, plugins])
   const bots = roster?.bots ?? []
   const browserSlot = view?.slots?.browser
   const activeBrowserPlugin = plugins.find(p => p.id === browserSlot?.active)
   const hasPendingRestart = Boolean(
     browserSlot?.status === 'restart-required'
     || roster?.plugins?.pendingRestart
-    || plugins.some(p => p.status === 'restart-required'),
+    || (view?.plugins ?? []).some(p => p.status === 'restart-required'),
   )
   const catalogErrors = (view?.catalog?.errors ?? []).filter(e => e.sourceId !== 'official' || !view?.catalog?.offline)
 
