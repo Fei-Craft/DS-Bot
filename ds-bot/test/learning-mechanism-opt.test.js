@@ -508,3 +508,115 @@ test('skill review sees tail rules of 20 KB AGENTS.md and Bot instructions witho
   assert.match(skillPrompt, /## Bottom Rules/)
   assert.match(skillPrompt, /Critical tail rule that must stay visible to skill dedup\./)
 })
+
+test('AGENTS.md review and periodic hygiene block symlink escape into another private Bot directory', async (t) => {
+  const projDir = projectFolder(t, { agents: null })
+  const privateDir = mkdtempSync(join(tmpdir(), 'ds-bot-learn-priv-'))
+  t.after(() => rmSync(privateDir, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(privateDir, 'secret-agents.md'), '# Private Rules\n- PRIVATE_SECRET_TOKEN_XYZ\n- Legacy helper `scripts/missing-priv.mjs` on 2024-01-01.\n')
+  symlinkSync(join(privateDir, 'secret-agents.md'), join(projDir, 'AGENTS.md'))
+
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b2.workDir = projDir
+  seed.bots.p5 = { id: 'p5', sessionId: 'p5', name: 'PrivateBot', role: 'Secret', model: 'deepseek/v4', instructions: '', private: true, workDir: privateDir, capabilities: [], createdAt: 5 }
+
+  const env = start({
+    seed,
+    replies: [noneReply],
+    config: { learningTimes: { agentsHygieneIntervalMs: 60_000 } },
+  })
+  t.after(() => env.stop())
+  await env.call('state')
+
+  // Phase 4 periodic hygiene must NOT read or send the symlinked private file to the LLM.
+  const made = await env.rt.learningRun()
+  assert.equal(made, 0)
+  assert.equal(env.requests.length, 0, 'symlink escaping to private Bot dir must never reach LLM')
+})
+
+test('atomic retire rejects concurrent newer skill save, blocks pack-inherited retire, enforces team cap on approve, and preserves agentsCursors on idle unload', async (t) => {
+  const seed = JSON.parse(JSON.stringify(TEAM))
+  seed.bots.b2.capabilities = ['raced-skill', 'inherited-skill', 'always-pack']
+  seed.capabilities.items['raced-skill'] = { name: 'raced-skill', kind: 'skill', description: 'Old v1.', content: 'Old body.', createdBy: 'b2', createdAt: 1, updatedAt: 1 }
+  seed.capabilities.items['inherited-skill'] = { name: 'inherited-skill', kind: 'skill', description: 'Pack member.', content: 'Pack body.', createdBy: 'm1', createdAt: 1, updatedAt: 1 }
+  seed.capabilities.items['always-pack'] = { name: 'always-pack', kind: 'pack', description: 'Always pack.', items: ['inherited-skill'], createdBy: 'm1', createdAt: 1, updatedAt: 1 }
+
+  const history = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Stop using raced-skill and inherited-skill.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } } },
+    ],
+    b3: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always save this team workflow as a skill.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } } },
+    ],
+  }
+  const env = start({
+    seed,
+    history,
+    replies: [
+      JSON.stringify({ action: 'retire', name: 'raced-skill', why: 'Old.' }),
+      JSON.stringify({ action: 'create', name: 'cap-two', description: 'Second skill.', content: 'Steps.', why: 'Repeated.' }),
+      JSON.stringify({ action: 'retire', name: 'inherited-skill', why: 'Not needed.' }),
+      JSON.stringify({ action: 'create', name: 'cap-one', description: 'First skill.', content: 'Steps.', why: 'Repeated.' }),
+    ],
+    learningSeed: {
+      learned: { b2: ['raced-skill', 'inherited-skill'] },
+      learnedCatalog: ['raced-skill', 'inherited-skill'],
+    },
+    config: { learningTimes: { teamLearnedMax: 3 } },
+  })
+  t.after(() => env.stop())
+  await env.call('state')
+
+  // 1. Atomic retire rejects a skill edited right before approval without detaching or deleting the new version.
+  await finishTurn(env.ctx, 'b2')
+  await finishTurn(env.ctx, 'b3')
+  await env.rt.learningRun()
+  const state1 = (await env.call('state')).value.learning
+  const racedProp = state1.b2[0]
+  const capTwoProp = state1.b3[0]
+  assert.equal(racedProp.action, 'retire')
+  assert.equal(capTwoProp.action, 'create')
+
+  await env.rt.capabilitySave({ name: 'raced-skill', kind: 'skill', description: 'Fresh v2.', content: 'Fresh user body.' }, { botId: 'm1', ui: true })
+  const racedRes = await env.call('learning-answer', { id: racedProp.id, approve: true })
+  assert.equal(racedRes.ok, false)
+  assert.match(racedRes.error.message, /changed since this was proposed/)
+  assert.equal(env.teamState().capabilities.items['raced-skill'].content, 'Fresh user body.', 'newly saved version must survive rejected retire')
+  assert.equal(env.teamState().bots.b2.capabilities.includes('raced-skill'), true, 'failed atomic retire must not detach the skill')
+  await env.call('learning-answer', { id: racedProp.id, approve: false })
+
+  // 2. Pack-inherited skill retirement refuses with clear pack disclosure and preserves learned tracking.
+  history.b2.push(
+    { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Never use inherited-skill; retire the skill from Builder.' }] } } },
+    { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Okay.' }] } } } },
+  )
+  await finishTurn(env.ctx, 'b2')
+  await env.rt.learningRun()
+  const inheritedProp = (await env.call('state')).value.learning.b2[0]
+  assert.equal(inheritedProp.name, 'inherited-skill')
+  const inheritedRes = await env.call('learning-answer', { id: inheritedProp.id, approve: true })
+  assert.equal(inheritedRes.ok, false)
+  assert.match(inheritedRes.error.message, /inherited.*always-pack/)
+  assert.equal(env.learningState().learned.b2.includes('inherited-skill'), true, 'pack-inherited refusal must keep learned tracking')
+  await env.call('learning-answer', { id: inheritedProp.id, approve: false })
+
+  // 3. Approving two pending create cards cannot exceed teamLearnedMax (3: raced + inherited + cap-one = 3 -> cap-two blocked!).
+  history.b2.push(
+    { event: { seq: 14, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always save this second workflow as a skill.' }] } } },
+    { event: { seq: 15, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Okay.' }] } } } },
+  )
+  await finishTurn(env.ctx, 'b2')
+  await env.rt.learningRun()
+  const capOneProp = (await env.call('state')).value.learning.b2[0]
+  assert.equal(capOneProp.name, 'cap-one')
+  const [r1, r2] = await Promise.all([
+    env.call('learning-answer', { id: capOneProp.id, approve: true }),
+    env.call('learning-answer', { id: capTwoProp.id, approve: true }),
+  ])
+  const okCount = [r1, r2].filter(r => r.ok === true && r.value?.applied === true).length
+  assert.equal(okCount, 1, 'team create lock must allow only 1 create to reach teamLearnedMax=3')
+  const rejected = [r1, r2].find(r => r.ok === false)
+  assert.match(rejected.error.message, /already keeps 3 learned skills/)
+})

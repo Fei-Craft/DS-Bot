@@ -6,7 +6,7 @@
 // declined changes are remembered so the same idea does not come back.
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, readFileSync } from 'node:fs'
-import { access, mkdir, readFile, unlink } from 'node:fs/promises'
+import { access, mkdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { looksLikeKey, looksSecret, writtenIn } from './memory.js'
@@ -14,7 +14,7 @@ import { splitRef } from './text.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { canBotEditCapability, validateCapabilityName } from './capabilities.js'
 import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
-import { clipAgentsMarkdown, readAgentsContext } from './agents-context.js'
+import { clipAgentsMarkdown, readAgentsContext, readAgentsFileStatus } from './agents-context.js'
 import { fenceQuotedText } from '../shared/quoted-text-fence.js'
 
 export const LEARNING = {
@@ -54,7 +54,7 @@ const SIGNAL_CORRECTION_EN = /\b(?:that'?s\s+wrong|you\s+missed|not\s+what\s+i\s
 const SIGNAL_CORRECTION_ZH = /(?:不对|错了|搞错了|不是这样|不是让你|怎么又|我说过|重来|别这样|太乱了|不要自作主张|擅自)/
 const TRIVIAL_ACK_RE = /^(?:ok(?:ay)?|yes|no|sure|done|lgtm|continue|go\s+ahead|ship\s+it|looks?\s+good|thanks?|thx|好的?|行|继续|可以|收到|嗯|没问题|通过|合吧|直接合)[.!?。！？\s]*$/i
 const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
-const TASK_EPHEMERAL_RE = /\b(?:PR|pull\s+request|issue)\s*#\d+\b|(?:^|[\s(（【[])#\d{4,5}\b(?![0-9a-fA-F])|\b20\d{2}-\d{2}-\d{2}\b|\bv\d+\.\d+\.\d+\b|\b(?:version|release)\s+v?\d+\.\d+\b/iu
+const TASK_EPHEMERAL_RE = /\b(?:PR|pull\s+request|issue|task|ticket|bug|see|fix(?:es|ed)?|close[sd]?|ref)\s*#\d+\b|(?:^|[\s(（【[])#\d{4,5}\b(?![0-9a-fA-F])|\b20\d{2}-\d{2}-\d{2}\b|\bv\d+\.\d+\.\d+\b|\b(?:version|release)\s+v?\d+\.\d+\b/iu
 const hasTaskEphemeral = text => TASK_EPHEMERAL_RE.test(String(text ?? '').replace(/`[^`\n]*`/g, ' '))
 
 export function hasLearningSignal(records) {
@@ -803,15 +803,8 @@ export function install(rt) {
   const exists = async path => {
     try { await access(path); return true } catch { return false }
   }
-  async function agentsFile(folder) {
-    const path = join(folder, 'AGENTS.md')
-    try {
-      const content = await readFile(path, 'utf8')
-      return content.length <= settings.agentsFileMax ? content : undefined
-    } catch (error) {
-      if (error?.code === 'ENOENT') return undefined
-      throw error
-    }
+  async function agentsFileStatus(folder, botId) {
+    return readAgentsFileStatus(folder, { maxReadBytes: settings.agentsFileMax, maxFileBytes: settings.agentsFileMax, rt, botId })
   }
 
   async function agentsPreview(folder, botId) {
@@ -974,7 +967,9 @@ export function install(rt) {
             for (const entry of read) {
               const folder = resolvedFolders.get(entry.sessionId)
               if (folder === undefined) continue
-              const prevCursor = store.agentsCursors[entry.sessionId]
+              const aCur = store.agentsCursors[entry.sessionId]
+              const sCur = store.cursors[entry.sessionId]
+              const prevCursor = aCur === undefined ? sCur : (sCur === undefined ? aCur : Math.max(aCur, sCur))
               const freshWork = prevCursor === undefined
                 ? (entry.work ?? [])
                 : (entry.work ?? []).filter(item => item.seq === undefined || item.seq > prevCursor)
@@ -1020,13 +1015,18 @@ export function install(rt) {
           try {
             const reviewRecords = [...group.records]
             const reviewedOrders = reviewRecords.map(item => item.order)
-            const current = await agentsFile(folder)
+            const fileState = await agentsFileStatus(folder, bot.id)
             if (stopped) return made
             if (!active()) break
-            if (current === undefined && await exists(join(folder, 'AGENTS.md'))) {
+            if (fileState.status === 'oversized') {
               blockedByApproval = true
               continue
             }
+            if (fileState.status === 'blocked') {
+              delete store.agentsPending[folder]
+              continue
+            }
+            const current = fileState.status === 'ok' ? fileState.text : undefined
             const selected = []
             let used = 0
             let userUsed = 0
@@ -1162,13 +1162,14 @@ export function install(rt) {
             continue
           }
           try {
-            const current = await agentsFile(folder)
+            const fileState = await agentsFileStatus(folder, bot.id)
             if (stopped) return made
             if (!active()) break
-            if (current === undefined || current.trim() === '') {
+            if (fileState.status !== 'ok' || fileState.text.trim() === '') {
               markHygieneChecked(store, bot.workDir, folder, now)
               continue
             }
+            const current = fileState.text
             const hygiene = await scanAgentsHygiene(folder, current, {
               nowMs: now,
               trimThreshold: settings.agentsTrimThreshold,
@@ -1282,7 +1283,6 @@ export function install(rt) {
   rt.onSessionReleased?.((id) => {
     started.delete(id)
     noted.delete(id)
-    forgetSessionCursors(id)
   })
 
   // The user's answer to a card. Serialized per proposal id so double-clicks or
@@ -1339,12 +1339,16 @@ export function install(rt) {
     try {
       const folder = await rt.real(proposal.folder)
       await rt.workFolder(folder)
+      if (typeof rt.isPrivatePathBlocked === 'function' && await rt.isPrivatePathBlocked(folder, proposal.botId)) {
+        throw new Error('AGENTS.md changed since this was proposed')
+      }
       if (join(folder, 'AGENTS.md') !== path) throw new Error('AGENTS.md changed since this was proposed')
       const readCurrent = async () => {
-        try { return await readFile(path, 'utf8') } catch (error) {
-          if (error?.code !== 'ENOENT') throw error
-          return undefined
-        }
+        const limit = Math.max(settings.agentsFileMax, 1_048_576)
+        const res = await readAgentsFileStatus(folder, { maxReadBytes: limit, maxFileBytes: limit, rt, botId: proposal.botId })
+        if (res.status === 'missing') return undefined
+        if (res.status !== 'ok') throw new Error('AGENTS.md changed since this was proposed')
+        return res.text
       }
       const checkCurrent = current => {
         const existsNow = current !== undefined
@@ -1368,58 +1372,68 @@ export function install(rt) {
   }
 
   const skillsApplying = new Map()
+  let teamCreateQueue = Promise.resolve()
   async function applySkill(proposal) {
-    const key = proposal.name
-    const previous = skillsApplying.get(key) ?? Promise.resolve()
-    let release
-    const lock = new Promise(resolve => { release = resolve })
-    const queued = previous.catch(() => {}).then(() => lock)
-    skillsApplying.set(key, queued)
-    await previous.catch(() => {})
-    try {
-      const bot = rt.botOf(proposal.botId)
-      if (bot === undefined) throw new Error('The Bot that learned this skill is gone')
-      const current = skillsOf()[proposal.name]
-      const store = data()
-      if (proposal.action === 'create') {
-        if (proposal.saved) {
-          if (current === undefined || current.description !== proposal.description || current.content !== proposal.content) {
-            throw new Error(`${proposal.name} changed since this was proposed`)
+    const runPerSkill = async () => {
+      const key = proposal.name
+      const previous = skillsApplying.get(key) ?? Promise.resolve()
+      let release
+      const lock = new Promise(resolve => { release = resolve })
+      const queued = previous.catch(() => {}).then(() => lock)
+      skillsApplying.set(key, queued)
+      await previous.catch(() => {})
+      try {
+        const bot = rt.botOf(proposal.botId)
+        if (bot === undefined) throw new Error('The Bot that learned this skill is gone')
+        const current = skillsOf()[proposal.name]
+        const store = data()
+        if (proposal.action === 'create') {
+          if (proposal.saved) {
+            if (current === undefined || current.description !== proposal.description || current.content !== proposal.content) {
+              throw new Error(`${proposal.name} changed since this was proposed`)
+            }
+            store.learned[bot.id] = [...new Set([...(store.learned[bot.id] ?? []), current.name])]
+            store.learnedCatalog = [...new Set([...(store.learnedCatalog ?? []), current.name])]
+            await persist()
+          } else {
+            if (current !== undefined) throw new Error(`A skill named ${proposal.name} exists now`)
+            if (settings.teamLearnedMax > 0 && teamLearnedCountOf(skillsOf()) >= settings.teamLearnedMax) {
+              throw new Error(`The team already keeps ${settings.teamLearnedMax} learned skills; retire or remove one before approving another`)
+            }
+            const item = await rt.capabilitySave({ name: proposal.name, kind: 'skill', description: proposal.description, content: proposal.content }, { botId: bot.id, ui: false })
+            proposal.saved = true
+            store.learned[bot.id] = [...new Set([...(store.learned[bot.id] ?? []), item.name])]
+            store.learnedCatalog = [...new Set([...(store.learnedCatalog ?? []), item.name])]
+            await persist()
           }
-          store.learned[bot.id] = [...new Set([...(store.learned[bot.id] ?? []), current.name])]
-          store.learnedCatalog = [...new Set([...(store.learnedCatalog ?? []), current.name])]
-          await persist()
-        } else {
-          if (current !== undefined) throw new Error(`A skill named ${proposal.name} exists now`)
+        } else if (proposal.action === 'update') {
+          if (current === undefined || hashOf(`${current.description}\n${current.content}`) !== proposal.base) throw new Error(`${proposal.name} changed since this was proposed`)
           const item = await rt.capabilitySave({ name: proposal.name, kind: 'skill', description: proposal.description, content: proposal.content }, { botId: bot.id, ui: false })
-          proposal.saved = true
           store.learned[bot.id] = [...new Set([...(store.learned[bot.id] ?? []), item.name])]
           store.learnedCatalog = [...new Set([...(store.learnedCatalog ?? []), item.name])]
           await persist()
+        } else if (proposal.action === 'retire') {
+          // Verify version hash, check pack inheritance, detach, and delete orphan
+          // skills atomically inside capabilities' serialized mutation queue.
+          const outcome = await rt.capabilityRetire(proposal.name, { botId: bot.id, expectedHash: proposal.base })
+          if (outcome.status === 'deleted') {
+            await removeLearned(proposal.name)
+          } else {
+            store.learned[bot.id] = (store.learned[bot.id] ?? []).filter(entry => entry !== proposal.name)
+            await persist()
+          }
+          return
         }
-      } else if (proposal.action === 'update') {
-        if (current === undefined || hashOf(`${current.description}\n${current.content}`) !== proposal.base) throw new Error(`${proposal.name} changed since this was proposed`)
-        const item = await rt.capabilitySave({ name: proposal.name, kind: 'skill', description: proposal.description, content: proposal.content }, { botId: bot.id, ui: false })
-        store.learned[bot.id] = [...new Set([...(store.learned[bot.id] ?? []), item.name])]
-        store.learnedCatalog = [...new Set([...(store.learnedCatalog ?? []), item.name])]
-        await persist()
-      } else if (proposal.action === 'retire') {
-        if (current === undefined || hashOf(`${current.description}\n${current.content}`) !== proposal.base) throw new Error(`${proposal.name} changed since this was proposed`)
-        if ((bot.capabilities ?? []).includes(proposal.name) || (bot.packs ?? []).includes(proposal.name)) {
-          await rt.capabilityEndpoint('bot-capability', { botId: bot.id, name: proposal.name, attached: false })
-        }
-        store.learned[bot.id] = (store.learned[bot.id] ?? []).filter(entry => entry !== proposal.name)
-        await persist()
-        // Atomically delete inside capabilities' mutation lock only if no other Bot
-        // or Pack references this skill and this Bot is allowed to delete it.
-        await rt.capabilityDelete(proposal.name, { botId: bot.id, ui: false, onlyIfUnused: true })
-        return
+        if (!(bot.capabilities ?? []).includes(proposal.name)) await rt.capabilityEndpoint('bot-capability', { botId: bot.id, name: proposal.name, attached: true })
+      } finally {
+        release()
+        if (skillsApplying.get(key) === queued) skillsApplying.delete(key)
       }
-      if (!(bot.capabilities ?? []).includes(proposal.name)) await rt.capabilityEndpoint('bot-capability', { botId: bot.id, name: proposal.name, attached: true })
-    } finally {
-      release()
-      if (skillsApplying.get(key) === queued) skillsApplying.delete(key)
     }
+    if (proposal.action !== 'create') return runPerSkill()
+    const run = teamCreateQueue.catch(() => {}).then(() => runPerSkill())
+    teamCreateQueue = run.catch(() => {})
+    return run
   }
 
   async function learningEndpoint(endpoint, body) {
