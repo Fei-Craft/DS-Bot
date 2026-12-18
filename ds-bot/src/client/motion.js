@@ -18,8 +18,9 @@ export const viewBottom = () => (window.visualViewport ? window.visualViewport.h
 export function useViewport(enabled = true) {
   const [tick, setTick] = useState(0)
   useEffect(() => {
+    if (!enabled || typeof window === 'undefined') return undefined
     const viewport = window.visualViewport
-    if (!enabled || !viewport) return undefined
+    if (!viewport) return undefined
     const bump = () => setTick(value => value + 1)
     viewport.addEventListener('resize', bump)
     viewport.addEventListener('scroll', bump)

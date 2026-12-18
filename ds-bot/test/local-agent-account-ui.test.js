@@ -920,7 +920,7 @@ test('opening LoginPanel disables Sign out, Edit and Remove on the same row', as
   harness.unmount()
 })
 
-test('Local agents page renders flat peer account rows with a single header Add account button, untouched Custom agents, and one unified hover card', async (t) => {
+test('Local agents page groups multi-account CLIs with per-CLI Add account, Default/named rows, hover detail cards, and untouched Custom agents', async (t) => {
   const { harness, LocalAgentsPage } = await loadPage()
   installControllableFetch(t, async (endpoint) => {
     if (endpoint === 'local-agents') {
@@ -953,15 +953,14 @@ test('Local agents page renders flat peer account rows with a single header Add 
   assert.match(pageText, /Detected agents/)
   assert.match(pageText, /Custom agents/)
   assert.match(pageText, /Codex CLI/)
+  assert.match(pageText, /Default/)
   assert.match(pageText, /Work laptop/)
-  assert.equal(pageText.includes('Global'), false, 'the nested Global row name is gone')
-  assert.equal(find(tree, node => String(node.props?.className ?? '').includes('bt-la-account')), undefined, 'no indented nested account row')
+  const groupCard = find(tree, node => String(node.props?.className ?? '').includes('bt-la-group'))
+  assert.ok(groupCard, 'multi-account CLI renders inside a grouped card')
   const addAccountBtns = findAll(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Add account')
-  assert.equal(addAccountBtns.length, 1, 'a single Add account button sits in the section header rather than repeating on every row')
+  assert.equal(addAccountBtns.length, 2, 'header Add account and per-CLI group Add account both render')
   const names = findAll(tree, node => node.props?.className === 'bt-la-name').map(textOf)
-  assert.deepEqual(names, ['Codex CLI', 'Work laptop'])
-  const logos = findAll(tree, node => node.type === 'img' && String(node.props?.className ?? '').includes('bt-la-logo'))
-  assert.equal(logos.length, 2, 'each account is a full peer row with its own logo')
+  assert.deepEqual(names, ['Default', 'Work laptop'])
   assert.equal(pageText.includes('C:\\codex.cmd'), false, 'binary path is hidden by default for a clean layout')
   assert.equal(pageText.includes('work-dir'), false, 'config folder is hidden by default for a clean layout')
 
@@ -983,5 +982,165 @@ test('Local agents page renders flat peer account rows with a single header Add 
   buttonByText(tree, 'Add agent').props.onClick()
   tree = render()
   assert.match(textOf(tree), /Command/, 'Add agent directly opens the Custom agents command form')
+  harness.unmount()
+})
+
+test('LocalAgentsPage supports Save & sign in, env vars, enable/disable switch, cooldown reset, and single-account refresh', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = []
+  let globalEnabled = true
+  let cooldown = { coolingDown: true, remainingLabel: '12m', remainingMs: 720_000 }
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli',
+          name: 'Codex CLI',
+          alias: 'Primary',
+          displayName: 'Codex CLI (Primary)',
+          version: '0.80.0',
+          path: '/usr/local/bin/codex',
+          signIn: 'codex login',
+          signedIn: true,
+          enabled: globalEnabled,
+          autoFailover: true,
+          supportsProfiles: true,
+          cooldown,
+        }],
+        profiles: [...profiles],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          {
+            route: 'local-codex-cli',
+            baseRoute: 'local-codex-cli',
+            isGlobal: true,
+            alias: 'Primary',
+            enabled: globalEnabled,
+            autoFailover: true,
+            accountLabel: 'main@example.invalid',
+            plan: 'Pro',
+            loginState: 'signed-in',
+            cooldown,
+            capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          },
+          ...profiles.map(p => ({
+            route: p.route,
+            baseRoute: p.baseRoute,
+            profileId: p.id,
+            isGlobal: false,
+            label: p.name,
+            enabled: p.enabled !== false,
+            autoFailover: p.autoFailover !== false,
+            env: p.env ?? {},
+            loginState: 'signed-out',
+            capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-add') {
+      const created = {
+        id: 'work',
+        baseRoute: payload.baseRoute,
+        route: `${payload.baseRoute}@work`,
+        name: payload.name,
+        displayName: `Codex CLI (${payload.name})`,
+        env: payload.env ?? {},
+        enabled: true,
+        autoFailover: payload.autoFailover !== false,
+        available: true,
+        signedIn: false,
+        configDir: '/tmp/codex-work',
+      }
+      profiles.push(created)
+      return created
+    }
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234', expiresAt: Date.now() + 60_000, acceptsCode: false, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    if (endpoint === 'local-agent-cooldown-clear') {
+      cooldown = null
+      return { route: payload.route, ok: true, cooldown: null }
+    }
+    if (endpoint === 'local-agent-account-refresh') {
+      return { route: payload.route, loginState: 'signed-in' }
+    }
+    if (endpoint === 'local-agent-global-update') {
+      if (typeof payload.enabled === 'boolean') globalEnabled = payload.enabled
+      return { route: payload.route, enabled: globalEnabled }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Cooldown badge and Reset button appear for cooling accounts.
+  assert.match(textOf(tree), /Primary/)
+  assert.match(textOf(tree), /Cooldown 12m/)
+  buttonByText(tree, 'Reset').props.onClick({ stopPropagation: () => {} })
+  await flush(12)
+  tree = render()
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-cooldown-clear').length, 1)
+  assert.equal(textOf(tree).includes('Cooldown 12m'), false)
+
+  // Single-account refresh calls local-agent-account-refresh without full scan.
+  const refreshAccountBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Refresh account')
+  assert.ok(refreshAccountBtn)
+  refreshAccountBtn.props.onClick({ stopPropagation: () => {} })
+  await flush(8)
+  tree = render()
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-account-refresh').length, 1)
+
+  // Toggle global enabled switch calls local-agent-global-update.
+  const toggleSwitch = find(tree, node => node.type === 'button' && node.props?.role === 'switch')
+  assert.ok(toggleSwitch)
+  toggleSwitch.props.onClick()
+  await flush(8)
+  tree = render()
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-global-update' && c.payload.enabled === false).length, 1)
+  assert.match(textOf(tree), /Disabled/)
+
+  // Per-CLI group Add account opens form with env vars + Save & sign in, and auto-opens LoginPanel.
+  const groupCard = find(tree, node => String(node.props?.className ?? '').includes('bt-la-group'))
+  buttonByText(groupCard, 'Add account').props.onClick()
+  tree = render()
+  const form = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  assert.ok(form, 'per-CLI form opens inline inside the group')
+  const nameInput = find(form, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  nameInput.props.onChange({ target: { value: 'Team B' } })
+  buttonByText(form, 'Add variable').props.onClick()
+  tree = render()
+  const updatedForm = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  find(updatedForm, node => node.type === 'input' && node.props?.['aria-label'] === 'Variable name').props.onChange({ target: { value: 'HTTP_PROXY' } })
+  find(updatedForm, node => node.type === 'input' && node.props?.['aria-label'] === 'Variable value').props.onChange({ target: { value: 'http://127.0.0.1:8080' } })
+  tree = render()
+  const readyForm = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  buttonByText(readyForm, 'Save & sign in').props.onClick()
+  await flush(12)
+  tree = render()
+  await flush(8)
+  tree = render()
+  await flush(8)
+  tree = render()
+
+  const addCall = calls.find(c => c.endpoint === 'local-agent-profile-add')
+  assert.ok(addCall)
+  assert.equal(addCall.payload.baseRoute, 'local-codex-cli')
+  assert.equal(addCall.payload.name, 'Team B')
+  assert.deepEqual(addCall.payload.env, { HTTP_PROXY: 'http://127.0.0.1:8080' })
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-begin' && c.payload.route === 'local-codex-cli@work').length, 1, 'Save & sign in immediately starts guided login for the new account')
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'login panel opens automatically under the new account')
   harness.unmount()
 })

@@ -4,7 +4,9 @@
 // no token or raw callback ever reaches this page.
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { AgentLogo, shortVersion } from './agent-cards.js'
-import { TrashIcon } from './icons.js'
+import { ChevronDownIcon, ChevronUpIcon, CopyIcon, DotsIcon, DuplicateIcon, PencilIcon, RefreshIcon, ResetIcon, TrashIcon } from './icons.js'
+import { Switch } from './ui/controls.js'
+import { PopoverMenu, useAnchoredMenu } from './ui/popover.js'
 import { call } from './api.js'
 import { t } from './i18n.js'
 
@@ -51,6 +53,38 @@ const richOf = (accountsView) => {
 
 const hasLogin = rich => Array.isArray(rich?.capabilities?.loginFlows) && rich.capabilities.loginFlows.length > 0
 
+export function tightestQuotaSummary(quota) {
+  if (quota?.status !== 'ok' || !Array.isArray(quota.groups)) return null
+  let best = null
+  for (const group of quota.groups) {
+    for (const win of group?.windows ?? []) {
+      if (win?.disabled === true) continue
+      if (typeof win?.remainingFraction !== 'number' || !Number.isFinite(win.remainingFraction)) continue
+      if (best === null || win.remainingFraction < best.remainingFraction) {
+        best = {
+          window: win.window ?? '',
+          label: win.label ?? null,
+          remainingFraction: win.remainingFraction,
+          pct: Math.round(win.remainingFraction * 100),
+          tone: win.remainingFraction === 0 ? 'danger' : win.remainingFraction <= 0.2 ? 'warn' : 'ok',
+          stale: quota.stale === true,
+        }
+      }
+    }
+  }
+  return best
+}
+
+function shortWindowLabel(summary) {
+  if (!summary) return ''
+  if (summary.label === 'Monthly spend') return t('Monthly spend')
+  if (summary.label) return summary.label
+  if (summary.window === '5h') return t('5h')
+  if (summary.window === 'weekly') return t('Weekly')
+  if (summary.window === 'monthly') return t('Monthly')
+  return summary.window
+}
+
 // The legacy `local-agents` view says what is installed and which profiles exist; the
 // `local-agent-accounts` view adds sign-in state, plan, folders and use counts. Without the
 // rich view the page still shows the legacy rows with the copy-command sign-in.
@@ -61,22 +95,45 @@ export function accountGroups(view, accountsView) {
   const seen = new Set()
   const named = (profile, agentName) => {
     const extra = rich.get(profile.route)
+    const enabled = profile.enabled !== undefined ? profile.enabled !== false : extra?.enabled !== false
+    const autoFailover = profile.autoFailover !== undefined ? profile.autoFailover !== false : extra?.autoFailover !== false
     return {
       route: profile.route,
+      baseRoute: profile.baseRoute,
       isGlobal: false,
       title: profile.name,
+      alias: null,
       name: agentName,
       version: profile.version,
+      path: profile.path ?? null,
       configDir: extra?.configDir ?? profile.configDir ?? null,
-      label: extra?.accountLabel ?? null,
-      plan: extra?.plan ?? null,
+      customConfigDir: extra?.customConfigDir ?? profile.customConfigDir ?? null,
+      defaultConfigDir: extra?.defaultConfigDir ?? profile.defaultConfigDir ?? null,
+      env: extra?.env ?? profile.env ?? {},
+      label: extra?.accountLabel ?? profile.accountLabel ?? null,
+      plan: extra?.plan ?? profile.plan ?? null,
       signIn: profile.signIn,
       signedIn: signedInOf(extra?.loginState ?? profile.signedIn),
       available: profile.available !== false,
+      enabled,
+      autoFailover,
+      cooldown: profile.cooldown !== undefined ? profile.cooldown : (extra?.cooldown ?? null),
       canLogin: hasLogin(extra),
       canLogout: extra?.capabilities?.logout === true,
       refs: extra?.refs ?? null,
       profile,
+    }
+  }
+  const summarizeGroup = (group) => {
+    const enabledAccounts = group.accounts.filter(a => a.enabled !== false)
+    const signedInCount = enabledAccounts.filter(a => a.signedIn === true).length
+    const failoverPoolCount = enabledAccounts.filter(a => a.autoFailover !== false && a.signedIn === true).length
+    return {
+      ...group,
+      multiAccount: group.canAdd || group.accounts.length > 1,
+      enabledCount: enabledAccounts.length,
+      signedInCount,
+      failoverReady: failoverPoolCount >= 2,
     }
   }
   for (const agent of view?.detected ?? []) {
@@ -85,44 +142,58 @@ export function accountGroups(view, accountsView) {
     // The rich view says whether this CLI can take named accounts right now (a Grok that is too
     // old cannot); the legacy flag decides only when the host sent no rich view.
     const allowsNamed = extra?.capabilities?.namedAccounts
-    groups.push({
+    const alias = agent.alias !== undefined ? agent.alias : (extra?.alias ?? null)
+    const enabled = agent.enabled !== undefined ? agent.enabled !== false : extra?.enabled !== false
+    const autoFailover = agent.autoFailover !== undefined ? agent.autoFailover !== false : extra?.autoFailover !== false
+    const canAdd = typeof allowsNamed === 'boolean' ? allowsNamed : agent.supportsProfiles === true
+    groups.push(summarizeGroup({
       agent,
       installed: true,
-      canAdd: typeof allowsNamed === 'boolean' ? allowsNamed : agent.supportsProfiles === true,
+      canAdd,
+      canLogin: hasLogin(extra),
       accounts: [
         {
           route: agent.route,
+          baseRoute: agent.route,
           isGlobal: true,
-          title: agent.name,
+          title: alias || agent.name,
+          alias,
           name: agent.name,
           version: agent.version,
           path: agent.path,
-          configDir: extra?.configDir ?? null,
-          label: extra?.accountLabel ?? null,
-          plan: extra?.plan ?? null,
+          configDir: extra?.configDir ?? agent.defaultConfigDir ?? null,
+          customConfigDir: null,
+          defaultConfigDir: extra?.defaultConfigDir ?? agent.defaultConfigDir ?? null,
+          env: {},
+          label: extra?.accountLabel ?? agent.accountLabel ?? null,
+          plan: extra?.plan ?? agent.plan ?? null,
           signIn: agent.signIn,
           signInCheckable: agent.signInCheckable,
           signedIn: signedInOf(extra?.loginState ?? agent.signedIn),
           available: true,
+          enabled,
+          autoFailover,
+          cooldown: agent.cooldown !== undefined ? agent.cooldown : (extra?.cooldown ?? null),
           canLogin: hasLogin(extra),
           canLogout: extra?.capabilities?.logout === true,
           refs: extra?.refs ?? null,
         },
         ...profiles.filter(profile => profile.baseRoute === agent.route).map(profile => named(profile, agent.name)),
       ],
-    })
+    }))
   }
   // A profile whose CLI is no longer installed still has to stay editable and removable.
   for (const profile of profiles) {
     if (seen.has(profile.baseRoute)) continue
     seen.add(profile.baseRoute)
     const name = String(profile.displayName ?? profile.name).replace(/\s*\([^)]*\)\s*$/u, '')
-    groups.push({
+    groups.push(summarizeGroup({
       agent: { route: profile.baseRoute, name, supportsProfiles: false },
       installed: false,
       canAdd: false,
+      canLogin: false,
       accounts: profiles.filter(item => item.baseRoute === profile.baseRoute).map(item => named(item, name)),
-    })
+    }))
   }
   return groups
 }
@@ -392,6 +463,14 @@ const usesOf = (refs) => {
     .join(' · ')
 }
 
+const compactUsesOf = (refs) => {
+  if (refs === null || refs === undefined) return ''
+  const parts = []
+  if (Number(refs.bots) > 0) parts.push(`${t('Bots')} ${refs.bots}`)
+  if (Number(refs.rooms) > 0) parts.push(`${t('Group chats')} ${refs.rooms}`)
+  return parts.join(' · ')
+}
+
 export function uniquePaths(list) {
   const seen = new Set()
   const out = []
@@ -405,55 +484,183 @@ export function uniquePaths(list) {
   return out
 }
 
+function AccountMoreMenuTrigger({ items, disabled }) {
+  const menu = useAnchoredMenu(188, 'right')
+  return h('span', { className: 'bt-la-more-wrap' },
+    h('button', {
+      ref: menu.button,
+      type: 'button',
+      className: 'bt-icon-btn bt-la-more-btn',
+      disabled,
+      'aria-label': t('More actions'),
+      'aria-haspopup': 'menu',
+      'aria-expanded': menu.isOpen,
+      onClick: (event) => {
+        event.stopPropagation()
+        if (menu.isOpen) menu.close()
+        else menu.open()
+      },
+    }, h(DotsIcon)),
+    h(PopoverMenu, {
+      menuRef: menu.menu,
+      place: menu.shownPlace,
+      leaving: menu.leaving,
+      label: t('Account actions'),
+    }, items.map(item => h('button', {
+      key: item.key,
+      type: 'button',
+      role: 'menuitem',
+      onClick: (event) => {
+        event.stopPropagation()
+        menu.close()
+        item.action()
+      },
+    }, h(item.icon), h('span', { className: 'bt-menu-label' }, item.label)))))
+}
+
+function AccountMoreMenu({ account, disabled, onEditGlobal, onDuplicate, onMoveUp, onMoveDown, onClearCooldown, onCopyPath }) {
+  const items = []
+  if (onEditGlobal) items.push({ key: 'edit', label: t('Edit'), icon: PencilIcon, action: onEditGlobal })
+  if (onDuplicate) items.push({ key: 'dup', label: t('Duplicate'), icon: DuplicateIcon, action: onDuplicate })
+  if (onMoveUp) items.push({ key: 'up', label: t('Move up'), icon: ChevronUpIcon, action: onMoveUp })
+  if (onMoveDown) items.push({ key: 'down', label: t('Move down'), icon: ChevronDownIcon, action: onMoveDown })
+  if (onClearCooldown && account.cooldown?.coolingDown === true) {
+    items.push({ key: 'reset-cd', label: t('Reset cooldown'), icon: ResetIcon, action: onClearCooldown })
+  }
+  if (onCopyPath && account.configDir) {
+    items.push({ key: 'copy-path', label: t('Copy config folder'), icon: CopyIcon, action: onCopyPath })
+  }
+  if (items.length === 0) return null
+  return h(AccountMoreMenuTrigger, { items, disabled })
+}
+
 // One account's row: who it is, whether it is signed in, and what can be done with it.
 // A CLI with no guided sign-in keeps the copy-command button.
-export function AccountRow({ account, readOnly = false, quotaAction = null, addAction = null, armedRemove = false, armedLogout = false, onEdit, onRemove, onLogout, onBlurRemove, onChanged, onLoginOpenChange }) {
+export function AccountRow({
+  account,
+  grouped = false,
+  readOnly = false,
+  quota = null,
+  refreshing = false,
+  autoOpenLogin = false,
+  onAutoLoginConsumed,
+  quotaAction = null,
+  addAction = null,
+  armedRemove = false,
+  armedLogout = false,
+  onEdit,
+  onRemove,
+  onLogout,
+  onToggleEnabled,
+  onRefreshAccount,
+  onClearCooldown,
+  onDuplicate,
+  onMoveUp,
+  onMoveDown,
+  onBlurRemove,
+  onChanged,
+  onLoginOpenChange,
+}) {
   const [open, setOpen] = useState(false)
+  const [copiedPath, setCopiedPath] = useState(false)
   // Focus goes back to the Sign in button when the panel closes.
   const signButton = useRef(null)
   const wasOpen = useRef(false)
   const onLoginOpenRef = useRef(onLoginOpenChange)
   onLoginOpenRef.current = onLoginOpenChange
+  const named = account.profile !== undefined
+  const present = account.available !== false
+  const enabled = account.enabled !== false
+  const guided = present && account.canLogin === true
   const effectiveOpen = open && !readOnly
+
+  useEffect(() => {
+    if (autoOpenLogin && guided && !readOnly && !open) {
+      setOpen(true)
+      onAutoLoginConsumed?.()
+    }
+  }, [autoOpenLogin, guided, readOnly, open])
+
   useEffect(() => {
     if (wasOpen.current && !effectiveOpen && !readOnly) signButton.current?.focus()
     if (wasOpen.current !== effectiveOpen) onLoginOpenRef.current?.(effectiveOpen)
     wasOpen.current = effectiveOpen
   }, [effectiveOpen, readOnly])
   useEffect(() => () => { if (wasOpen.current) onLoginOpenRef.current?.(false) }, [])
+
   const { copy, message } = useCopySignIn(account.signIn)
-  const version = shortVersion(account.version)
-  const named = account.profile !== undefined
-  const present = account.available !== false
-  const guided = present && account.canLogin === true
+  const copyConfigDir = account.configDir ? () => {
+    try {
+      void Promise.resolve(navigator.clipboard?.writeText(account.configDir)).then(() => {
+        setCopiedPath(true)
+        setTimeout(() => setCopiedPath(false), 1800)
+      }, () => {})
+    } catch {}
+  } : null
+
+  const version = grouped ? '' : shortVersion(account.version)
   const canCopy = present && !guided && Boolean(account.signIn) && account.signedIn !== true
   // A CLI with no sign-in check cannot answer, so say unknown instead of leaving the
   // row looking signed out (#2648). A check that answered null still means signed out.
   const status = !present ? t('Not installed')
-    : account.signedIn === true ? t('Signed in')
-      : account.signedIn === false ? t('Not signed in')
-        : account.signedIn === 'pending' ? t('Signing in…')
-          : account.signInCheckable === false ? t('Sign-in unknown') : null
+    : !enabled ? t('Disabled')
+      : account.signedIn === true ? t('Signed in')
+        : account.signedIn === false ? t('Not signed in')
+          : account.signedIn === 'pending' ? t('Signing in…')
+            : account.signInCheckable === false ? t('Sign-in unknown') : null
   const signLabel = account.signedIn === true ? t('Sign in again') : t('Sign in')
   const uses = usesOf(account.refs)
-  const cliTag = named && account.name && account.title !== account.name ? account.name : null
-  const person = [cliTag, account.label, account.plan].filter(Boolean).join(' · ')
+  const compactUses = compactUsesOf(account.refs)
+  const envCount = account.env && typeof account.env === 'object' ? Object.keys(account.env).length : 0
+  const cliTag = !grouped && named && account.name && account.title !== account.name ? account.name : null
+  const failoverNote = account.autoFailover === false ? t('Failover off') : null
+  const envNote = envCount > 0 ? t('{count} env', { count: envCount }) : null
+  const person = [cliTag, account.label, account.plan, compactUses, envNote, failoverNote].filter(Boolean).join(' · ')
   const busy = readOnly || open
-  const row = h('div', { key: 'row', className: 'bt-set-row bt-la-row' },
-    h(AgentLogo, { route: account.route, name: account.name, size: 32, className: 'bt-cli-logo bt-la-logo' }),
+  const displayTitle = grouped && account.isGlobal
+    ? (account.alias || t('Default'))
+    : account.title
+  const showDefaultBadge = grouped && account.isGlobal && Boolean(account.alias)
+  const cooldown = account.cooldown?.coolingDown === true ? account.cooldown : null
+  const quotaSummary = enabled ? tightestQuotaSummary(quota ?? account.quota) : null
+  const rowClasses = ['bt-set-row', 'bt-la-row', grouped ? 'bt-la-grouped-row' : '', !enabled ? 'bt-la-row-disabled' : ''].filter(Boolean).join(' ')
+
+  const row = h('div', { key: 'row', className: rowClasses, 'data-disabled': !enabled ? 'true' : undefined },
+    !grouped ? h(AgentLogo, { route: account.route, name: account.name, size: 32, className: 'bt-cli-logo bt-la-logo' }) : null,
     h('div', { className: 'bt-set-copy bt-la-copy' },
       h('span', { className: 'bt-la-head' },
-        h('span', { className: 'bt-la-name' }, account.title),
-        version ? h('span', { className: 'bt-la-ver', title: version }, version) : null),
+        h('span', { className: 'bt-la-name' }, displayTitle),
+        showDefaultBadge ? h('span', { className: 'bt-la-tag' }, t('Default')) : null,
+        version ? h('span', { className: 'bt-la-ver', title: version }, version) : null,
+        quotaSummary !== null
+          ? h('span', {
+            className: 'bt-la-chip',
+            'data-tone': quotaSummary.tone,
+            title: t('Remaining quota'),
+          }, `${shortWindowLabel(quotaSummary)} ${quotaSummary.pct}%`.trim())
+          : null,
+        cooldown !== null
+          ? h('span', { className: 'bt-la-chip bt-la-chip-cd', 'data-tone': 'warn' },
+            t('Cooldown {time}', { time: cooldown.remainingLabel ?? '' }).trim(),
+            onClearCooldown && !readOnly
+              ? h('button', {
+                type: 'button',
+                className: 'bt-la-chip-act',
+                disabled: busy,
+                onClick: (event) => { event.stopPropagation(); onClearCooldown() },
+              }, t('Reset'))
+              : null)
+          : null),
       person !== '' ? h('span', { className: 'bt-la-sub' }, person) : null,
+      copiedPath ? h('span', { className: 'bt-note bt-la-note', role: 'status' }, t('Config folder copied')) : null,
       armedRemove && uses !== '' ? h('span', { className: 'bt-note bt-la-note bt-danger', role: 'alert' }, t('Still used by {uses}. They will need another account.', { uses })) : null,
       armedLogout && account.profile === undefined ? h('span', { className: 'bt-note bt-la-note bt-danger', role: 'alert' }, t('This also signs {agent} out in your terminal.', { agent: account.name })) : null,
       message),
-    status !== null || guided || canCopy || named || quotaAction !== null || addAction !== null ? h('div', { className: 'bt-set-control bt-la-actions' },
-      status !== null ? h('span', { className: 'bt-la-state', 'data-state': String(present ? account.signedIn : false) },
+    status !== null || guided || canCopy || named || onEdit || onToggleEnabled || onRefreshAccount || quotaAction !== null || addAction !== null ? h('div', { className: 'bt-set-control bt-la-actions' },
+      status !== null ? h('span', { className: 'bt-la-state', 'data-state': String(present && enabled ? account.signedIn : false) },
         h('i', { className: 'bt-cli-dot', 'aria-hidden': true }), status) : null,
-      guided ? h('button', { ref: signButton, type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => { if (!busy) setOpen(true) } }, signLabel) : null,
-      canCopy ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', title: t('Copies the sign-in command'), onClick: copy }, t('Sign in')) : null,
+      guided && enabled ? h('button', { ref: signButton, type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => { if (!busy) setOpen(true) } }, signLabel) : null,
+      canCopy && enabled ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', title: t('Copies the sign-in command'), onClick: copy }, t('Sign in')) : null,
       guided && account.canLogout && account.signedIn === true ? h('button', {
         type: 'button',
         className: armedLogout ? 'bt-soft bt-soft-sm bt-danger bt-la-armed' : 'bt-soft bt-soft-sm',
@@ -463,7 +670,16 @@ export function AccountRow({ account, readOnly = false, quotaAction = null, addA
       }, armedLogout ? t('Sign out?') : t('Sign out')) : null,
       addAction,
       quotaAction,
-      named ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onEdit }, t('Edit')) : null,
+      onRefreshAccount && present && enabled ? h('button', {
+        type: 'button',
+        className: 'bt-icon-btn bt-la-refresh-btn',
+        disabled: busy || refreshing,
+        'data-spinning': refreshing ? 'true' : undefined,
+        title: t('Refresh account'),
+        'aria-label': t('Refresh account'),
+        onClick: (event) => { event.stopPropagation(); onRefreshAccount() },
+      }, h(RefreshIcon)) : null,
+      named && onEdit ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onEdit }, t('Edit')) : null,
       named ? h('button', {
         type: 'button',
         disabled: busy,
@@ -471,7 +687,23 @@ export function AccountRow({ account, readOnly = false, quotaAction = null, addA
         'aria-label': armedRemove ? t('Click again to remove') : t('Remove'),
         onClick: onRemove,
         onBlur: onBlurRemove,
-      }, armedRemove ? t('Remove?') : h(TrashIcon)) : null) : null)
+      }, armedRemove ? t('Remove?') : h(TrashIcon)) : null,
+      h(AccountMoreMenu, {
+        account,
+        disabled: busy,
+        onEditGlobal: !named ? onEdit : undefined,
+        onDuplicate,
+        onMoveUp,
+        onMoveDown,
+        onClearCooldown,
+        onCopyPath: copyConfigDir,
+      }),
+      onToggleEnabled && present ? h(Switch, {
+        on: enabled,
+        label: enabled ? t('Disable account') : t('Enable account'),
+        disabled: busy,
+        onChange: next => onToggleEnabled(next),
+      }) : null) : null)
   if (!open || readOnly) return row
   const close = () => setOpen(false)
   return [

@@ -307,7 +307,10 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   specOf(route) {
-    return engineOf(route, this.deps.customAgents?.() ?? [], this.deps.profiles?.() ?? [], { home: this.deps.home ?? this.deps.rt?.home })
+    return engineOf(route, this.deps.customAgents?.() ?? [], this.deps.profiles?.() ?? [], {
+      home: this.deps.home ?? this.deps.rt?.home,
+      globals: this.deps.globals?.(),
+    })
   }
 
   providerInfo(route) {

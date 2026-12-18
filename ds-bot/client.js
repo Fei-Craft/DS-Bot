@@ -702,6 +702,33 @@ var init_zh = __esm({
       "Use a DeepSeek account instead": "改用账号登录",
       "Use the DeepSeek account": "改用 DeepSeek 账号",
       "Sign in again": "重新登录",
+      "Cooldown {time}": "冷却中 {time}",
+      "Move up": "上移",
+      "Move down": "下移",
+      "Reset cooldown": "解除冷却",
+      "Copy config folder": "复制配置目录",
+      "More actions": "更多操作",
+      "Account actions": "账号操作",
+      "Failover off": "已关闭自动切换",
+      "{count} env": "{count} 项环境变量",
+      "Remaining quota": "剩余额度",
+      "Config folder copied": "已复制配置目录",
+      "Refresh account": "刷新账号",
+      "Disable account": "停用账号",
+      "Enable account": "启用账号",
+      "Environment variable name is required": "请输入环境变量名",
+      "Duplicate environment variable: {key}": "环境变量重复：{key}",
+      "Environment variables": "环境变量",
+      "Add variable": "添加变量",
+      "Variable name": "变量名",
+      "Variable value": "变量值",
+      "Remove variable": "删除变量",
+      "Auto-failover on quota limit": "额度耗尽时自动切换账号",
+      "Save & sign in": "保存并登录",
+      "Auto-failover": "自动切换",
+      "Filter accounts…": "筛选账号…",
+      "Filter accounts": "筛选账号",
+      "No matching accounts.": "没有匹配的账号。",
       "Pick another model": "换个模型",
       "Top up ↗": "去充值 ↗",
       Retry: "重试",
@@ -4982,6 +5009,33 @@ var init_ja = __esm({
       "Use a DeepSeek account instead": "代わりに DeepSeek アカウントを使用",
       "Use the DeepSeek account": "DeepSeek アカウントを使用",
       "Sign in again": "再サインイン",
+      "Cooldown {time}": "クールダウン {time}",
+      "Move up": "上へ移動",
+      "Move down": "下へ移動",
+      "Reset cooldown": "クールダウンを解除",
+      "Copy config folder": "設定フォルダをコピー",
+      "More actions": "その他の操作",
+      "Account actions": "アカウント操作",
+      "Failover off": "自動切替オフ",
+      "{count} env": "環境変数 {count} 件",
+      "Remaining quota": "残りクォータ",
+      "Config folder copied": "設定フォルダをコピーしました",
+      "Refresh account": "アカウントを更新",
+      "Disable account": "アカウントを無効化",
+      "Enable account": "アカウントを有効化",
+      "Environment variable name is required": "環境変数名を入力してください",
+      "Duplicate environment variable: {key}": "環境変数が重複しています：{key}",
+      "Environment variables": "環境変数",
+      "Add variable": "変数を追加",
+      "Variable name": "変数名",
+      "Variable value": "値",
+      "Remove variable": "変数を削除",
+      "Auto-failover on quota limit": "クォータ上限時に自動で別アカウントへ切替",
+      "Save & sign in": "保存してサインイン",
+      "Auto-failover": "自動切替",
+      "Filter accounts…": "アカウントを絞り込む…",
+      "Filter accounts": "アカウントを絞り込む",
+      "No matching accounts.": "一致するアカウントがありません。",
       "Pick another model": "別のモデルを選択",
       "Top up ↗": "チャージする ↗",
       "Retry": "再試行",
@@ -9572,6 +9626,33 @@ var init_ko = __esm({
       "Use a DeepSeek account instead": "DeepSeek 계정으로 전환",
       "Use the DeepSeek account": "DeepSeek 계정 사용",
       "Sign in again": "다시 로그인",
+      "Cooldown {time}": "대기 중 {time}",
+      "Move up": "위로 이동",
+      "Move down": "아래로 이동",
+      "Reset cooldown": "대기 해제",
+      "Copy config folder": "설정 폴더 복사",
+      "More actions": "더 보기",
+      "Account actions": "계정 작업",
+      "Failover off": "자동 전환 꺼짐",
+      "{count} env": "환경 변수 {count}개",
+      "Remaining quota": "남은 할당량",
+      "Config folder copied": "설정 폴더를 복사했습니다",
+      "Refresh account": "계정 새로고침",
+      "Disable account": "계정 비활성화",
+      "Enable account": "계정 활성화",
+      "Environment variable name is required": "환경 변수 이름을 입력하세요",
+      "Duplicate environment variable: {key}": "중복된 환경 변수: {key}",
+      "Environment variables": "환경 변수",
+      "Add variable": "변수 추가",
+      "Variable name": "변수 이름",
+      "Variable value": "변수 값",
+      "Remove variable": "변수 제거",
+      "Auto-failover on quota limit": "할당량 소진 시 자동 전환",
+      "Save & sign in": "저장 후 로그인",
+      "Auto-failover": "자동 전환",
+      "Filter accounts…": "계정 필터링…",
+      "Filter accounts": "계정 필터링",
+      "No matching accounts.": "일치하는 계정이 없습니다.",
       "Pick another model": "다른 모델 선택",
       "Top up ↗": "충전하기 ↗",
       Retry: "재시도",
@@ -14201,6 +14282,33 @@ var init_es = __esm({
       "Use a DeepSeek account instead": "Usar una cuenta de DeepSeek en su lugar",
       "Use the DeepSeek account": "Usar la cuenta de DeepSeek",
       "Sign in again": "Volver a iniciar sesión",
+      "Cooldown {time}": "En espera {time}",
+      "Move up": "Subir",
+      "Move down": "Bajar",
+      "Reset cooldown": "Restablecer espera",
+      "Copy config folder": "Copiar carpeta de configuración",
+      "More actions": "Más acciones",
+      "Account actions": "Acciones de cuenta",
+      "Failover off": "Cambio automático desactivado",
+      "{count} env": "{count} var. de entorno",
+      "Remaining quota": "Cuota restante",
+      "Config folder copied": "Carpeta de configuración copiada",
+      "Refresh account": "Actualizar cuenta",
+      "Disable account": "Desactivar cuenta",
+      "Enable account": "Activar cuenta",
+      "Environment variable name is required": "Se requiere el nombre de la variable de entorno",
+      "Duplicate environment variable: {key}": "Variable de entorno duplicada: {key}",
+      "Environment variables": "Variables de entorno",
+      "Add variable": "Añadir variable",
+      "Variable name": "Nombre de variable",
+      "Variable value": "Valor de variable",
+      "Remove variable": "Eliminar variable",
+      "Auto-failover on quota limit": "Cambio automático al agotar la cuota",
+      "Save & sign in": "Guardar e iniciar sesión",
+      "Auto-failover": "Cambio automático",
+      "Filter accounts…": "Filtrar cuentas…",
+      "Filter accounts": "Filtrar cuentas",
+      "No matching accounts.": "No hay cuentas coincidentes.",
       "Pick another model": "Elegir otro modelo",
       "Top up ↗": "Recargar ↗",
       Retry: "Reintentar",
@@ -18824,6 +18932,33 @@ var init_fr = __esm({
       "Use a DeepSeek account instead": "Utiliser plutôt un compte DeepSeek",
       "Use the DeepSeek account": "Utiliser le compte DeepSeek",
       "Sign in again": "Se reconnecter",
+      "Cooldown {time}": "Pause {time}",
+      "Move up": "Monter",
+      "Move down": "Descendre",
+      "Reset cooldown": "Réinitialiser la pause",
+      "Copy config folder": "Copier le dossier de configuration",
+      "More actions": "Plus d’actions",
+      "Account actions": "Actions du compte",
+      "Failover off": "Basculement désactivé",
+      "{count} env": "{count} var. env.",
+      "Remaining quota": "Quota restant",
+      "Config folder copied": "Dossier de configuration copié",
+      "Refresh account": "Actualiser le compte",
+      "Disable account": "Désactiver le compte",
+      "Enable account": "Activer le compte",
+      "Environment variable name is required": "Le nom de la variable d’environnement est requis",
+      "Duplicate environment variable: {key}": "Variable d’environnement en double : {key}",
+      "Environment variables": "Variables d’environnement",
+      "Add variable": "Ajouter une variable",
+      "Variable name": "Nom de la variable",
+      "Variable value": "Valeur de la variable",
+      "Remove variable": "Supprimer la variable",
+      "Auto-failover on quota limit": "Basculement automatique si le quota est atteint",
+      "Save & sign in": "Enregistrer et se connecter",
+      "Auto-failover": "Basculement auto",
+      "Filter accounts…": "Filtrer les comptes…",
+      "Filter accounts": "Filtrer les comptes",
+      "No matching accounts.": "Aucun compte correspondant.",
       "Pick another model": "Choisir un autre modèle",
       "Top up ↗": "Recharger ↗",
       "Retry": "Réessayer",
@@ -23414,6 +23549,33 @@ var init_de = __esm({
       "Use a DeepSeek account instead": "Stattdessen ein DeepSeek-Konto verwenden",
       "Use the DeepSeek account": "DeepSeek-Konto verwenden",
       "Sign in again": "Erneut anmelden",
+      "Cooldown {time}": "Abkühlung {time}",
+      "Move up": "Nach oben",
+      "Move down": "Nach unten",
+      "Reset cooldown": "Abkühlung zurücksetzen",
+      "Copy config folder": "Konfigurationsordner kopieren",
+      "More actions": "Weitere Aktionen",
+      "Account actions": "Kontoaktionen",
+      "Failover off": "Failover aus",
+      "{count} env": "{count} Umg.-Var.",
+      "Remaining quota": "Verbleibendes Kontingent",
+      "Config folder copied": "Konfigurationsordner kopiert",
+      "Refresh account": "Konto aktualisieren",
+      "Disable account": "Konto deaktivieren",
+      "Enable account": "Konto aktivieren",
+      "Environment variable name is required": "Name der Umgebungsvariable ist erforderlich",
+      "Duplicate environment variable: {key}": "Doppelte Umgebungsvariable: {key}",
+      "Environment variables": "Umgebungsvariablen",
+      "Add variable": "Variable hinzufügen",
+      "Variable name": "Variablenname",
+      "Variable value": "Variablenwert",
+      "Remove variable": "Variable entfernen",
+      "Auto-failover on quota limit": "Automatisches Failover bei Kontingentlimit",
+      "Save & sign in": "Speichern & anmelden",
+      "Auto-failover": "Auto-Failover",
+      "Filter accounts…": "Konten filtern…",
+      "Filter accounts": "Konten filtern",
+      "No matching accounts.": "Keine passenden Konten.",
       "Pick another model": "Anderes Modell wählen",
       "Top up ↗": "Aufladen ↗",
       Retry: "Erneut versuchen",
@@ -42614,8 +42776,9 @@ var viewBottom = () => window.visualViewport ? window.visualViewport.height + wi
 function useViewport(enabled = true) {
   const [tick, setTick] = (0, import_react2.useState)(0);
   (0, import_react2.useEffect)(() => {
+    if (!enabled || typeof window === "undefined") return void 0;
     const viewport = window.visualViewport;
-    if (!enabled || !viewport) return void 0;
+    if (!viewport) return void 0;
     const bump = () => setTick((value) => value + 1);
     viewport.addEventListener("resize", bump);
     viewport.addEventListener("scroll", bump);
@@ -44345,7 +44508,7 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-la-ver{flex:0 1 auto;min-width:0;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
 .bt-la-path{font-size:12px;line-height:16px;font-family:var(--bt-mono);color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-la-note{margin-top:2px}
-.bt-la-actions{flex:0 1 auto;margin-left:auto;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.bt-la-actions{flex:0 1 auto;margin-left:auto;justify-content:flex-end;gap:6px;flex-wrap:wrap}
 .bt-la-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
 .bt-la-state[data-state=true] .bt-cli-dot{background:var(--bt-green)}
 .bt-la-item{display:flex;flex-direction:column}
@@ -44399,8 +44562,8 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-la-q-skel::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,var(--bt-active),transparent);transform:translateX(-100%);animation:bt-la-skel 1.2s ease-in-out infinite}
 @keyframes bt-la-spin{to{transform:rotate(360deg)}}
 @keyframes bt-la-skel{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
-[data-bt-effects=off] .bt-la-q-refresh[data-spinning] svg,[data-bt-effects=off] .bt-la-q-skel::after,[data-bt-effects=off] .bt-us-card-btn[data-spinning] svg{animation:none!important}
-@media (prefers-reduced-motion:reduce){.bt-la-q-refresh[data-spinning] svg,.bt-la-q-skel::after,.bt-us-card-btn[data-spinning] svg{animation:none}}
+[data-bt-effects=off] .bt-la-q-refresh[data-spinning] svg,[data-bt-effects=off] .bt-la-refresh-btn[data-spinning] svg,[data-bt-effects=off] .bt-la-q-skel::after,[data-bt-effects=off] .bt-us-card-btn[data-spinning] svg{animation:none!important}
+@media (prefers-reduced-motion:reduce){.bt-la-q-refresh[data-spinning] svg,.bt-la-refresh-btn[data-spinning] svg,.bt-la-q-skel::after,.bt-us-card-btn[data-spinning] svg{animation:none}}
 @media(max-width:600px){.bt-la-quota{padding:0 16px 12px}.bt-la-q-meters{grid-template-columns:1fr}}
 .bt-set-form{display:flex;flex-direction:column;gap:12px;padding:14px 16px}
 .bt-set-form-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -44420,7 +44583,44 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-la-login-paste{display:flex;align-items:center;gap:8px}
 .bt-la-login-paste>.bt-input{flex:1;min-width:0}
 .bt-set-form-foot{justify-content:flex-end}
-@media(max-width:600px){.bt-set-form-row{grid-template-columns:1fr}}
+.bt-la-search{margin-bottom:2px}
+.bt-la-groups{display:flex;flex-direction:column;gap:12px}
+.bt-la-group{overflow:hidden}
+.bt-la-group-head{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
+.bt-la-group-logo{flex:none;width:24px;height:24px;border-radius:6px}
+.bt-la-group-title{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 8px;flex:1;min-width:0}
+.bt-la-group-name{font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-la-group-meta{font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-la-group-body>.bt-la-item+.bt-la-item,.bt-la-group-body>.bt-la-item+.bt-la-form,.bt-la-group-body>.bt-la-form+.bt-la-item,.bt-la-group-body>.bt-la-row+.bt-la-row{border-top:.5px solid var(--bt-line)}
+.bt-la-grouped-row{padding:11px 16px}
+.bt-la-row-disabled .bt-la-copy,.bt-la-row-disabled .bt-la-logo{opacity:.58}
+.bt-la-head{flex-wrap:wrap;align-items:center;gap:6px}
+.bt-la-tag{flex:none;padding:0 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:18px;font-weight:500;white-space:nowrap}
+.bt-la-chip{flex:none;display:inline-flex;align-items:center;gap:4px;padding:0 6px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:18px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-la-chip[data-tone=ok]{color:var(--bt-ink-2)}
+.bt-la-chip[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
+.bt-la-chip[data-tone=danger]{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
+.bt-la-chip-cd{gap:6px}
+.bt-la-chip-act{border:0;padding:0 4px;margin-right:-2px;height:16px;border-radius:4px;background:color-mix(in srgb,var(--bt-warn) 18%,transparent);color:inherit;font:inherit;font-size:11px;line-height:16px;font-weight:500;cursor:pointer;transition:background-color .12s ease}
+.bt-la-chip-act:hover{background:color-mix(in srgb,var(--bt-warn) 28%,transparent)}
+.bt-la-chip-act:disabled{opacity:.5;cursor:default}
+.bt-la-refresh-btn[data-spinning] svg{animation:bt-la-spin .8s linear infinite}
+.bt-la-more-wrap{display:inline-flex;align-items:center}
+.bt-la-more-btn,.bt-la-refresh-btn{color:var(--bt-ink-2)}
+.bt-la-more-btn svg,.bt-la-refresh-btn svg{width:15px;height:15px}
+.bt-la-form{background:color-mix(in srgb,var(--bt-hover) 38%,transparent)}
+.bt-la-env-block{display:flex;flex-direction:column;gap:8px}
+.bt-la-env-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-la-env-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
+.bt-la-env-list{display:flex;flex-direction:column;gap:6px}
+.bt-la-env-row{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-la-env-key{flex:0 1 38%;min-width:110px;height:32px;background:var(--bt-main)}
+.bt-la-env-val{flex:1 1 62%;min-width:120px;height:32px;background:var(--bt-main)}
+.bt-la-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:28px}
+.bt-la-toggle-label{font-size:13px;line-height:18px;color:var(--bt-ink)}
+.bt-la-readonly-path{display:flex;align-items:center;gap:8px;min-height:36px;padding:0 6px 0 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-main)}
+.bt-la-readonly-path>.bt-la-path{flex:1;min-width:0}
+@media(max-width:600px){.bt-set-form-row{grid-template-columns:1fr}.bt-la-env-row{flex-wrap:wrap}.bt-la-env-key,.bt-la-env-val{flex:1 1 100%}}
 
 /* Settings → Phone. */
 .bt-phone{display:flex;flex-direction:column;gap:20px}
@@ -67911,21 +68111,46 @@ function useLocalAgents(wanted) {
       genRef.current += 1;
     };
   }, [wanted]);
-  const profiles = (view?.profiles ?? []).filter((profile) => profile.available !== false).map((profile) => ({
+  const mapProfile = (profile) => ({
     route: profile.route,
     baseRoute: profile.baseRoute,
     profileId: profile.id,
+    isProfile: true,
     name: profile.displayName ?? profile.name,
     version: profile.version,
     signIn: profile.signIn,
     signedIn: profile.signedIn,
-    configDir: profile.configDir
-  }));
-  const agents = view === null ? [] : [
-    ...view.detected,
-    ...profiles,
-    ...view.custom.filter((agent) => agent.available !== false).map((agent) => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null }))
-  ];
+    configDir: profile.configDir,
+    accountLabel: profile.accountLabel ?? null,
+    plan: profile.plan ?? null,
+    cooldown: profile.cooldown ?? null
+  });
+  const agents = [];
+  if (view !== null) {
+    const enabledProfiles = (view.profiles ?? []).filter((profile) => profile.available !== false && profile.enabled !== false);
+    const placedProfiles = /* @__PURE__ */ new Set();
+    for (const agent of view.detected ?? []) {
+      if (agent.enabled !== false) {
+        agents.push({
+          ...agent,
+          name: agent.displayName ?? agent.name
+        });
+      }
+      for (const profile of enabledProfiles) {
+        if (profile.baseRoute !== agent.route) continue;
+        placedProfiles.add(profile.route);
+        agents.push(mapProfile(profile));
+      }
+    }
+    for (const profile of enabledProfiles) {
+      if (!placedProfiles.has(profile.route)) agents.push(mapProfile(profile));
+    }
+    for (const agent of view.custom ?? []) {
+      if (agent.available !== false) {
+        agents.push({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null });
+      }
+    }
+  }
   return { agents, known: view !== null, scanning, refresh: () => load("local-agent-refresh") };
 }
 var shortVersion = (version2) => {
@@ -67945,18 +68170,29 @@ function AgentLogo({ route, name = "", size = 28, className = "bt-cli-logo" }) {
 }
 var SIGNED_IN = { true: "Signed in", false: "Not signed in", null: "Sign-in unknown" };
 function cliMeta(agent) {
+  if (agent.cooldown?.coolingDown === true) {
+    const cd = t("Cooldown {time}", { time: agent.cooldown.remainingLabel ?? "" }).trim();
+    const extra = [cd, agent.accountLabel].filter(Boolean).join(" · ");
+    return (0, import_react42.createElement)(
+      "span",
+      { className: "bt-cli-meta", "data-state": "cooldown" },
+      (0, import_react42.createElement)("i", { className: "bt-cli-dot", "aria-hidden": true }),
+      extra
+    );
+  }
   if (agent.signedIn === true || agent.signedIn === false || agent.signIn) {
+    const extra = [t(SIGNED_IN[agent.signedIn]), agent.accountLabel, agent.plan].filter(Boolean).join(" · ");
     return (0, import_react42.createElement)(
       "span",
       { className: "bt-cli-meta", "data-state": String(agent.signedIn) },
       (0, import_react42.createElement)("i", { className: "bt-cli-dot", "aria-hidden": true }),
-      t(SIGNED_IN[agent.signedIn])
+      extra
     );
   }
   const detail = shortVersion(agent.version) || [agent.command, ...agent.args ?? []].filter(Boolean).join(" ");
   return detail ? (0, import_react42.createElement)("span", { className: "bt-cli-meta" }, detail) : null;
 }
-function CliCard({ agent, selected, onPick }) {
+function CliCard({ agent, selected, onPick, actions }) {
   const [copied, setCopied] = (0, import_react42.useState)(false);
   const copySignIn = () => {
     void navigator.clipboard?.writeText(agent.signIn)?.catch(() => {
@@ -67964,9 +68200,10 @@ function CliCard({ agent, selected, onPick }) {
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
+  const canOpenSettings = agent.signedIn === false && !agent.signIn && Boolean(actions?.openSettings);
   return (0, import_react42.createElement)(
     "div",
-    { className: "bt-cli", "data-selected": selected ? "" : void 0 },
+    { className: agent.isProfile ? "bt-cli bt-cli-profile" : "bt-cli", "data-selected": selected ? "" : void 0 },
     (0, import_react42.createElement)(
       "button",
       { type: "button", className: "bt-cli-pick", "aria-pressed": selected, onClick: onPick },
@@ -67979,7 +68216,7 @@ function CliCard({ agent, selected, onPick }) {
       ),
       selected ? (0, import_react42.createElement)("span", { className: "bt-cli-check", "aria-hidden": true }, (0, import_react42.createElement)(CheckIcon)) : null
     ),
-    agent.signedIn === false && agent.signIn ? (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-cli-login", title: t("Copies the sign-in command"), onClick: copySignIn }, copied ? t("Copied") : t("Sign in")) : null
+    agent.signedIn === false && agent.signIn ? (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-cli-login", title: t("Copies the sign-in command"), onClick: copySignIn }, copied ? t("Copied") : t("Sign in")) : canOpenSettings ? (0, import_react42.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-cli-login", onClick: () => actions.openSettings("local-agents") }, t("Sign in")) : null
   );
 }
 function CliList({ agents, known, scanning, refresh, selected, onPick, actions }) {
@@ -68001,7 +68238,8 @@ function CliList({ agents, known, scanning, refresh, selected, onPick, actions }
     key: agent.route,
     agent,
     selected: selected === agent.route,
-    onPick: () => onPick(agent)
+    onPick: () => onPick(agent),
+    actions
   })));
 }
 function localAgentModelsFor(rosterModels, agent) {
@@ -68044,7 +68282,7 @@ function filterLocalAgents(agents, rosterModels, query) {
       result.push({ agent, models: models2 });
       continue;
     }
-    const agentHay = `${agent.name ?? ""} ${agent.route ?? ""}`.toLowerCase();
+    const agentHay = `${agent.name ?? ""} ${agent.route ?? ""} ${agent.accountLabel ?? ""} ${agent.plan ?? ""}`.toLowerCase();
     if (tokens.every((token) => agentHay.includes(token))) {
       result.push({ agent, models: models2 });
       continue;
@@ -68129,17 +68367,20 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
   return groups.map(({ agent, models: models2 }) => {
     const open = openOf(agent.route);
     const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : "";
+    const cooldownLabel = agent.cooldown?.coolingDown === true ? t("Cooldown {time}", { time: agent.cooldown.remainingLabel ?? "" }).trim() : "";
+    const menuSub = cooldownLabel || agent.accountLabel || "";
     return (0, import_react42.createElement)(
       import_react42.Fragment,
       { key: `cli:${agent.route}` },
       (0, import_react42.createElement)(
         "div",
-        { className: "bt-cli-group-row" },
+        { className: agent.isProfile ? "bt-cli-group-row bt-cli-group-profile" : "bt-cli-group-row" },
         filtering ? (0, import_react42.createElement)(
           "div",
           { className: "bt-model-group bt-cli-group-head", role: "presentation" },
           (0, import_react42.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: "bt-cli-menu-logo" }),
           (0, import_react42.createElement)("span", { className: "bt-menu-label" }, agent.name),
+          menuSub ? (0, import_react42.createElement)("span", { className: cooldownLabel ? "bt-cli-menu-sub bt-cli-menu-warn" : "bt-cli-menu-sub", title: menuSub }, menuSub) : null,
           statusLabel ? (0, import_react42.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
         ) : (0, import_react42.createElement)(
           "button",
@@ -68154,9 +68395,18 @@ function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, cu
           (0, import_react42.createElement)(MenuCaret),
           (0, import_react42.createElement)(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: "bt-cli-menu-logo" }),
           (0, import_react42.createElement)("span", { className: "bt-menu-label" }, agent.name),
+          menuSub ? (0, import_react42.createElement)("span", { className: cooldownLabel ? "bt-cli-menu-sub bt-cli-menu-warn" : "bt-cli-menu-sub", title: menuSub }, menuSub) : null,
           statusLabel ? (0, import_react42.createElement)("span", { className: "bt-cli-menu-dot", "data-state": String(agent.signedIn), title: statusLabel, "aria-label": statusLabel }) : null
         ),
-        agent.signedIn === false && agent.signIn ? (0, import_react42.createElement)(CliGroupSignIn, { command: agent.signIn }) : null
+        agent.signedIn === false && agent.signIn ? (0, import_react42.createElement)(CliGroupSignIn, { command: agent.signIn }) : agent.signedIn === false && actions?.openSettings ? (0, import_react42.createElement)("button", {
+          type: "button",
+          className: "bt-mini bt-cli-menu-login",
+          onClick: (event) => {
+            event.stopPropagation();
+            onClose?.();
+            actions.openSettings("local-agents");
+          }
+        }, t("Sign in")) : null
       ),
       open ? (0, import_react42.createElement)(
         import_react42.Fragment,
@@ -68256,6 +68506,11 @@ var AGENT_CARDS_CSS = `
 .bt-cli-meta{display:inline-flex;align-items:center;gap:5px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-cli-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-cli-meta[data-state=true] .bt-cli-dot{background:var(--bt-green)}
+.bt-cli-meta[data-state=cooldown] .bt-cli-dot{background:var(--bt-warn)}
+.bt-cli-profile{margin-left:16px}
+.bt-cli-menu-sub{flex:0 1 auto;min-width:0;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-weight:400}
+.bt-cli-menu-warn{color:var(--bt-warn)}
+.bt-cli-group-profile>.bt-cli-group-toggle,.bt-cli-group-profile>.bt-cli-group-head{padding-left:18px}
 .bt-cli-check{flex:none;display:inline-flex;width:16px;height:16px;color:var(--bt-accent)}
 .bt-cli-login{flex:none;margin-right:2px}
 .bt-cli-none{display:flex;flex-direction:column;align-items:center;gap:10px;padding:20px 12px;border:1px dashed var(--bt-line-2);border-radius:12px;background:var(--bt-card)}
@@ -92246,6 +92501,36 @@ var richOf = (accountsView) => {
   return byRoute;
 };
 var hasLogin = (rich) => Array.isArray(rich?.capabilities?.loginFlows) && rich.capabilities.loginFlows.length > 0;
+function tightestQuotaSummary(quota) {
+  if (quota?.status !== "ok" || !Array.isArray(quota.groups)) return null;
+  let best = null;
+  for (const group of quota.groups) {
+    for (const win of group?.windows ?? []) {
+      if (win?.disabled === true) continue;
+      if (typeof win?.remainingFraction !== "number" || !Number.isFinite(win.remainingFraction)) continue;
+      if (best === null || win.remainingFraction < best.remainingFraction) {
+        best = {
+          window: win.window ?? "",
+          label: win.label ?? null,
+          remainingFraction: win.remainingFraction,
+          pct: Math.round(win.remainingFraction * 100),
+          tone: win.remainingFraction === 0 ? "danger" : win.remainingFraction <= 0.2 ? "warn" : "ok",
+          stale: quota.stale === true
+        };
+      }
+    }
+  }
+  return best;
+}
+function shortWindowLabel(summary) {
+  if (!summary) return "";
+  if (summary.label === "Monthly spend") return t("Monthly spend");
+  if (summary.label) return summary.label;
+  if (summary.window === "5h") return t("5h");
+  if (summary.window === "weekly") return t("Weekly");
+  if (summary.window === "monthly") return t("Monthly");
+  return summary.window;
+}
 function accountGroups(view, accountsView) {
   const rich = richOf(accountsView);
   const profiles = view?.profiles ?? [];
@@ -92253,65 +92538,102 @@ function accountGroups(view, accountsView) {
   const seen = /* @__PURE__ */ new Set();
   const named = (profile, agentName) => {
     const extra = rich.get(profile.route);
+    const enabled = profile.enabled !== void 0 ? profile.enabled !== false : extra?.enabled !== false;
+    const autoFailover = profile.autoFailover !== void 0 ? profile.autoFailover !== false : extra?.autoFailover !== false;
     return {
       route: profile.route,
+      baseRoute: profile.baseRoute,
       isGlobal: false,
       title: profile.name,
+      alias: null,
       name: agentName,
       version: profile.version,
+      path: profile.path ?? null,
       configDir: extra?.configDir ?? profile.configDir ?? null,
-      label: extra?.accountLabel ?? null,
-      plan: extra?.plan ?? null,
+      customConfigDir: extra?.customConfigDir ?? profile.customConfigDir ?? null,
+      defaultConfigDir: extra?.defaultConfigDir ?? profile.defaultConfigDir ?? null,
+      env: extra?.env ?? profile.env ?? {},
+      label: extra?.accountLabel ?? profile.accountLabel ?? null,
+      plan: extra?.plan ?? profile.plan ?? null,
       signIn: profile.signIn,
       signedIn: signedInOf(extra?.loginState ?? profile.signedIn),
       available: profile.available !== false,
+      enabled,
+      autoFailover,
+      cooldown: profile.cooldown !== void 0 ? profile.cooldown : extra?.cooldown ?? null,
       canLogin: hasLogin(extra),
       canLogout: extra?.capabilities?.logout === true,
       refs: extra?.refs ?? null,
       profile
     };
   };
+  const summarizeGroup = (group) => {
+    const enabledAccounts = group.accounts.filter((a) => a.enabled !== false);
+    const signedInCount = enabledAccounts.filter((a) => a.signedIn === true).length;
+    const failoverPoolCount = enabledAccounts.filter((a) => a.autoFailover !== false && a.signedIn === true).length;
+    return {
+      ...group,
+      multiAccount: group.canAdd || group.accounts.length > 1,
+      enabledCount: enabledAccounts.length,
+      signedInCount,
+      failoverReady: failoverPoolCount >= 2
+    };
+  };
   for (const agent of view?.detected ?? []) {
     seen.add(agent.route);
     const extra = rich.get(agent.route);
     const allowsNamed = extra?.capabilities?.namedAccounts;
-    groups.push({
+    const alias = agent.alias !== void 0 ? agent.alias : extra?.alias ?? null;
+    const enabled = agent.enabled !== void 0 ? agent.enabled !== false : extra?.enabled !== false;
+    const autoFailover = agent.autoFailover !== void 0 ? agent.autoFailover !== false : extra?.autoFailover !== false;
+    const canAdd = typeof allowsNamed === "boolean" ? allowsNamed : agent.supportsProfiles === true;
+    groups.push(summarizeGroup({
       agent,
       installed: true,
-      canAdd: typeof allowsNamed === "boolean" ? allowsNamed : agent.supportsProfiles === true,
+      canAdd,
+      canLogin: hasLogin(extra),
       accounts: [
         {
           route: agent.route,
+          baseRoute: agent.route,
           isGlobal: true,
-          title: agent.name,
+          title: alias || agent.name,
+          alias,
           name: agent.name,
           version: agent.version,
           path: agent.path,
-          configDir: extra?.configDir ?? null,
-          label: extra?.accountLabel ?? null,
-          plan: extra?.plan ?? null,
+          configDir: extra?.configDir ?? agent.defaultConfigDir ?? null,
+          customConfigDir: null,
+          defaultConfigDir: extra?.defaultConfigDir ?? agent.defaultConfigDir ?? null,
+          env: {},
+          label: extra?.accountLabel ?? agent.accountLabel ?? null,
+          plan: extra?.plan ?? agent.plan ?? null,
           signIn: agent.signIn,
           signInCheckable: agent.signInCheckable,
           signedIn: signedInOf(extra?.loginState ?? agent.signedIn),
           available: true,
+          enabled,
+          autoFailover,
+          cooldown: agent.cooldown !== void 0 ? agent.cooldown : extra?.cooldown ?? null,
           canLogin: hasLogin(extra),
           canLogout: extra?.capabilities?.logout === true,
           refs: extra?.refs ?? null
         },
         ...profiles.filter((profile) => profile.baseRoute === agent.route).map((profile) => named(profile, agent.name))
       ]
-    });
+    }));
   }
   for (const profile of profiles) {
     if (seen.has(profile.baseRoute)) continue;
     seen.add(profile.baseRoute);
     const name = String(profile.displayName ?? profile.name).replace(/\s*\([^)]*\)\s*$/u, "");
-    groups.push({
+    groups.push(summarizeGroup({
       agent: { route: profile.baseRoute, name, supportsProfiles: false },
       installed: false,
       canAdd: false,
+      canLogin: false,
       accounts: profiles.filter((item) => item.baseRoute === profile.baseRoute).map((item) => named(item, name))
-    });
+    }));
   }
   return groups;
 }
@@ -92596,6 +92918,13 @@ var usesOf = (refs) => {
   if (refs === null || refs === void 0) return "";
   return [["Bots", refs.bots], ["Group chats", refs.rooms], ["Classic sessions", refs.classic], ["Archived sessions", refs.archived]].filter(([, count]) => Number(count) > 0).map(([label, count]) => `${t(label)} ${count}`).join(" · ");
 };
+var compactUsesOf = (refs) => {
+  if (refs === null || refs === void 0) return "";
+  const parts = [];
+  if (Number(refs.bots) > 0) parts.push(`${t("Bots")} ${refs.bots}`);
+  if (Number(refs.rooms) > 0) parts.push(`${t("Group chats")} ${refs.rooms}`);
+  return parts.join(" · ");
+};
 function uniquePaths(list) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
@@ -92608,13 +92937,99 @@ function uniquePaths(list) {
   }
   return out;
 }
-function AccountRow({ account, readOnly = false, quotaAction = null, addAction = null, armedRemove = false, armedLogout = false, onEdit, onRemove, onLogout, onBlurRemove, onChanged, onLoginOpenChange }) {
+function AccountMoreMenuTrigger({ items, disabled }) {
+  const menu = useAnchoredMenu(188, "right");
+  return (0, import_react86.createElement)(
+    "span",
+    { className: "bt-la-more-wrap" },
+    (0, import_react86.createElement)("button", {
+      ref: menu.button,
+      type: "button",
+      className: "bt-icon-btn bt-la-more-btn",
+      disabled,
+      "aria-label": t("More actions"),
+      "aria-haspopup": "menu",
+      "aria-expanded": menu.isOpen,
+      onClick: (event) => {
+        event.stopPropagation();
+        if (menu.isOpen) menu.close();
+        else menu.open();
+      }
+    }, (0, import_react86.createElement)(DotsIcon)),
+    (0, import_react86.createElement)(PopoverMenu, {
+      menuRef: menu.menu,
+      place: menu.shownPlace,
+      leaving: menu.leaving,
+      label: t("Account actions")
+    }, items.map((item) => (0, import_react86.createElement)("button", {
+      key: item.key,
+      type: "button",
+      role: "menuitem",
+      onClick: (event) => {
+        event.stopPropagation();
+        menu.close();
+        item.action();
+      }
+    }, (0, import_react86.createElement)(item.icon), (0, import_react86.createElement)("span", { className: "bt-menu-label" }, item.label))))
+  );
+}
+function AccountMoreMenu({ account, disabled, onEditGlobal, onDuplicate, onMoveUp, onMoveDown, onClearCooldown, onCopyPath }) {
+  const items = [];
+  if (onEditGlobal) items.push({ key: "edit", label: t("Edit"), icon: PencilIcon, action: onEditGlobal });
+  if (onDuplicate) items.push({ key: "dup", label: t("Duplicate"), icon: DuplicateIcon, action: onDuplicate });
+  if (onMoveUp) items.push({ key: "up", label: t("Move up"), icon: ChevronUpIcon, action: onMoveUp });
+  if (onMoveDown) items.push({ key: "down", label: t("Move down"), icon: ChevronDownIcon, action: onMoveDown });
+  if (onClearCooldown && account.cooldown?.coolingDown === true) {
+    items.push({ key: "reset-cd", label: t("Reset cooldown"), icon: ResetIcon, action: onClearCooldown });
+  }
+  if (onCopyPath && account.configDir) {
+    items.push({ key: "copy-path", label: t("Copy config folder"), icon: CopyIcon, action: onCopyPath });
+  }
+  if (items.length === 0) return null;
+  return (0, import_react86.createElement)(AccountMoreMenuTrigger, { items, disabled });
+}
+function AccountRow({
+  account,
+  grouped: grouped3 = false,
+  readOnly = false,
+  quota = null,
+  refreshing = false,
+  autoOpenLogin = false,
+  onAutoLoginConsumed,
+  quotaAction = null,
+  addAction = null,
+  armedRemove = false,
+  armedLogout = false,
+  onEdit,
+  onRemove,
+  onLogout,
+  onToggleEnabled,
+  onRefreshAccount,
+  onClearCooldown,
+  onDuplicate,
+  onMoveUp,
+  onMoveDown,
+  onBlurRemove,
+  onChanged,
+  onLoginOpenChange
+}) {
   const [open, setOpen] = (0, import_react86.useState)(false);
+  const [copiedPath, setCopiedPath] = (0, import_react86.useState)(false);
   const signButton = (0, import_react86.useRef)(null);
   const wasOpen = (0, import_react86.useRef)(false);
   const onLoginOpenRef = (0, import_react86.useRef)(onLoginOpenChange);
   onLoginOpenRef.current = onLoginOpenChange;
+  const named = account.profile !== void 0;
+  const present = account.available !== false;
+  const enabled = account.enabled !== false;
+  const guided = present && account.canLogin === true;
   const effectiveOpen = open && !readOnly;
+  (0, import_react86.useEffect)(() => {
+    if (autoOpenLogin && guided && !readOnly && !open) {
+      setOpen(true);
+      onAutoLoginConsumed?.();
+    }
+  }, [autoOpenLogin, guided, readOnly, open]);
   (0, import_react86.useEffect)(() => {
     if (wasOpen.current && !effectiveOpen && !readOnly) signButton.current?.focus();
     if (wasOpen.current !== effectiveOpen) onLoginOpenRef.current?.(effectiveOpen);
@@ -92624,48 +93039,85 @@ function AccountRow({ account, readOnly = false, quotaAction = null, addAction =
     if (wasOpen.current) onLoginOpenRef.current?.(false);
   }, []);
   const { copy: copy2, message } = useCopySignIn(account.signIn);
-  const version2 = shortVersion(account.version);
-  const named = account.profile !== void 0;
-  const present = account.available !== false;
-  const guided = present && account.canLogin === true;
+  const copyConfigDir = account.configDir ? () => {
+    try {
+      void Promise.resolve(navigator.clipboard?.writeText(account.configDir)).then(() => {
+        setCopiedPath(true);
+        setTimeout(() => setCopiedPath(false), 1800);
+      }, () => {
+      });
+    } catch {
+    }
+  } : null;
+  const version2 = grouped3 ? "" : shortVersion(account.version);
   const canCopy = present && !guided && Boolean(account.signIn) && account.signedIn !== true;
-  const status = !present ? t("Not installed") : account.signedIn === true ? t("Signed in") : account.signedIn === false ? t("Not signed in") : account.signedIn === "pending" ? t("Signing in…") : account.signInCheckable === false ? t("Sign-in unknown") : null;
+  const status = !present ? t("Not installed") : !enabled ? t("Disabled") : account.signedIn === true ? t("Signed in") : account.signedIn === false ? t("Not signed in") : account.signedIn === "pending" ? t("Signing in…") : account.signInCheckable === false ? t("Sign-in unknown") : null;
   const signLabel = account.signedIn === true ? t("Sign in again") : t("Sign in");
   const uses = usesOf(account.refs);
-  const cliTag = named && account.name && account.title !== account.name ? account.name : null;
-  const person = [cliTag, account.label, account.plan].filter(Boolean).join(" · ");
+  const compactUses = compactUsesOf(account.refs);
+  const envCount = account.env && typeof account.env === "object" ? Object.keys(account.env).length : 0;
+  const cliTag = !grouped3 && named && account.name && account.title !== account.name ? account.name : null;
+  const failoverNote = account.autoFailover === false ? t("Failover off") : null;
+  const envNote = envCount > 0 ? t("{count} env", { count: envCount }) : null;
+  const person = [cliTag, account.label, account.plan, compactUses, envNote, failoverNote].filter(Boolean).join(" · ");
   const busy = readOnly || open;
+  const displayTitle = grouped3 && account.isGlobal ? account.alias || t("Default") : account.title;
+  const showDefaultBadge = grouped3 && account.isGlobal && Boolean(account.alias);
+  const cooldown = account.cooldown?.coolingDown === true ? account.cooldown : null;
+  const quotaSummary = enabled ? tightestQuotaSummary(quota ?? account.quota) : null;
+  const rowClasses = ["bt-set-row", "bt-la-row", grouped3 ? "bt-la-grouped-row" : "", !enabled ? "bt-la-row-disabled" : ""].filter(Boolean).join(" ");
   const row = (0, import_react86.createElement)(
     "div",
-    { key: "row", className: "bt-set-row bt-la-row" },
-    (0, import_react86.createElement)(AgentLogo, { route: account.route, name: account.name, size: 32, className: "bt-cli-logo bt-la-logo" }),
+    { key: "row", className: rowClasses, "data-disabled": !enabled ? "true" : void 0 },
+    !grouped3 ? (0, import_react86.createElement)(AgentLogo, { route: account.route, name: account.name, size: 32, className: "bt-cli-logo bt-la-logo" }) : null,
     (0, import_react86.createElement)(
       "div",
       { className: "bt-set-copy bt-la-copy" },
       (0, import_react86.createElement)(
         "span",
         { className: "bt-la-head" },
-        (0, import_react86.createElement)("span", { className: "bt-la-name" }, account.title),
-        version2 ? (0, import_react86.createElement)("span", { className: "bt-la-ver", title: version2 }, version2) : null
+        (0, import_react86.createElement)("span", { className: "bt-la-name" }, displayTitle),
+        showDefaultBadge ? (0, import_react86.createElement)("span", { className: "bt-la-tag" }, t("Default")) : null,
+        version2 ? (0, import_react86.createElement)("span", { className: "bt-la-ver", title: version2 }, version2) : null,
+        quotaSummary !== null ? (0, import_react86.createElement)("span", {
+          className: "bt-la-chip",
+          "data-tone": quotaSummary.tone,
+          title: t("Remaining quota")
+        }, `${shortWindowLabel(quotaSummary)} ${quotaSummary.pct}%`.trim()) : null,
+        cooldown !== null ? (0, import_react86.createElement)(
+          "span",
+          { className: "bt-la-chip bt-la-chip-cd", "data-tone": "warn" },
+          t("Cooldown {time}", { time: cooldown.remainingLabel ?? "" }).trim(),
+          onClearCooldown && !readOnly ? (0, import_react86.createElement)("button", {
+            type: "button",
+            className: "bt-la-chip-act",
+            disabled: busy,
+            onClick: (event) => {
+              event.stopPropagation();
+              onClearCooldown();
+            }
+          }, t("Reset")) : null
+        ) : null
       ),
       person !== "" ? (0, import_react86.createElement)("span", { className: "bt-la-sub" }, person) : null,
+      copiedPath ? (0, import_react86.createElement)("span", { className: "bt-note bt-la-note", role: "status" }, t("Config folder copied")) : null,
       armedRemove && uses !== "" ? (0, import_react86.createElement)("span", { className: "bt-note bt-la-note bt-danger", role: "alert" }, t("Still used by {uses}. They will need another account.", { uses })) : null,
       armedLogout && account.profile === void 0 ? (0, import_react86.createElement)("span", { className: "bt-note bt-la-note bt-danger", role: "alert" }, t("This also signs {agent} out in your terminal.", { agent: account.name })) : null,
       message
     ),
-    status !== null || guided || canCopy || named || quotaAction !== null || addAction !== null ? (0, import_react86.createElement)(
+    status !== null || guided || canCopy || named || onEdit || onToggleEnabled || onRefreshAccount || quotaAction !== null || addAction !== null ? (0, import_react86.createElement)(
       "div",
       { className: "bt-set-control bt-la-actions" },
       status !== null ? (0, import_react86.createElement)(
         "span",
-        { className: "bt-la-state", "data-state": String(present ? account.signedIn : false) },
+        { className: "bt-la-state", "data-state": String(present && enabled ? account.signedIn : false) },
         (0, import_react86.createElement)("i", { className: "bt-cli-dot", "aria-hidden": true }),
         status
       ) : null,
-      guided ? (0, import_react86.createElement)("button", { ref: signButton, type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => {
+      guided && enabled ? (0, import_react86.createElement)("button", { ref: signButton, type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => {
         if (!busy) setOpen(true);
       } }, signLabel) : null,
-      canCopy ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", title: t("Copies the sign-in command"), onClick: copy2 }, t("Sign in")) : null,
+      canCopy && enabled ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", title: t("Copies the sign-in command"), onClick: copy2 }, t("Sign in")) : null,
       guided && account.canLogout && account.signedIn === true ? (0, import_react86.createElement)("button", {
         type: "button",
         className: armedLogout ? "bt-soft bt-soft-sm bt-danger bt-la-armed" : "bt-soft bt-soft-sm",
@@ -92675,7 +93127,19 @@ function AccountRow({ account, readOnly = false, quotaAction = null, addAction =
       }, armedLogout ? t("Sign out?") : t("Sign out")) : null,
       addAction,
       quotaAction,
-      named ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onEdit }, t("Edit")) : null,
+      onRefreshAccount && present && enabled ? (0, import_react86.createElement)("button", {
+        type: "button",
+        className: "bt-icon-btn bt-la-refresh-btn",
+        disabled: busy || refreshing,
+        "data-spinning": refreshing ? "true" : void 0,
+        title: t("Refresh account"),
+        "aria-label": t("Refresh account"),
+        onClick: (event) => {
+          event.stopPropagation();
+          onRefreshAccount();
+        }
+      }, (0, import_react86.createElement)(RefreshIcon)) : null,
+      named && onEdit ? (0, import_react86.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onEdit }, t("Edit")) : null,
       named ? (0, import_react86.createElement)("button", {
         type: "button",
         disabled: busy,
@@ -92683,7 +93147,23 @@ function AccountRow({ account, readOnly = false, quotaAction = null, addAction =
         "aria-label": armedRemove ? t("Click again to remove") : t("Remove"),
         onClick: onRemove,
         onBlur: onBlurRemove
-      }, armedRemove ? t("Remove?") : (0, import_react86.createElement)(TrashIcon)) : null
+      }, armedRemove ? t("Remove?") : (0, import_react86.createElement)(TrashIcon)) : null,
+      (0, import_react86.createElement)(AccountMoreMenu, {
+        account,
+        disabled: busy,
+        onEditGlobal: !named ? onEdit : void 0,
+        onDuplicate,
+        onMoveUp,
+        onMoveDown,
+        onClearCooldown,
+        onCopyPath: copyConfigDir
+      }),
+      onToggleEnabled && present ? (0, import_react86.createElement)(Switch, {
+        on: enabled,
+        label: enabled ? t("Disable account") : t("Enable account"),
+        disabled: busy,
+        onChange: (next) => onToggleEnabled(next)
+      }) : null
     ) : null
   );
   if (!open || readOnly) return row;
@@ -92700,6 +93180,28 @@ function AccountRow({ account, readOnly = false, quotaAction = null, addAction =
 // src/client/local-agents-page.js
 var import_react87 = require("react");
 init_i18n();
+var envObjectToRows = (env) => {
+  if (!env || typeof env !== "object") return [];
+  return Object.entries(env).map(([key, value], index) => ({
+    id: `env-${index}-${key}`,
+    key: String(key),
+    value: String(value ?? "")
+  }));
+};
+function parseEnvRows(rows2) {
+  const out = {};
+  const seen = /* @__PURE__ */ new Set();
+  for (const row of rows2) {
+    const key = String(row.key ?? "").trim();
+    const value = String(row.value ?? "");
+    if (key === "" && value.trim() === "") continue;
+    if (key === "") return { error: t("Environment variable name is required") };
+    if (seen.has(key)) return { error: t("Duplicate environment variable: {key}", { key }) };
+    seen.add(key);
+    out[key] = value;
+  }
+  return { env: out };
+}
 function AgentForm({ initial, submit, close }) {
   const [name, setName] = (0, import_react87.useState)(initial?.name ?? "");
   const [command, setCommand] = (0, import_react87.useState)(initial?.command ?? "");
@@ -92728,23 +93230,106 @@ function AgentForm({ initial, submit, close }) {
     )
   );
 }
-function ProfileForm({ initial, detected, submit, close }) {
-  const [baseRoute, setBaseRoute] = (0, import_react87.useState)(initial?.baseRoute ?? detected[0]?.route ?? "");
-  const [name, setName] = (0, import_react87.useState)(initial?.name ?? "");
+function EnvVarsEditor({ rows: rows2, disabled, onChange }) {
+  const nextIdRef = (0, import_react87.useRef)(0);
+  const addRow2 = () => {
+    onChange((prev) => [...prev, { id: `new-${++nextIdRef.current}`, key: "", value: "" }]);
+  };
+  const updateRow = (id, patch) => {
+    onChange((prev) => prev.map((row) => row.id === id ? { ...row, ...patch } : row));
+  };
+  const removeRow = (id) => {
+    onChange((prev) => prev.filter((row) => row.id !== id));
+  };
+  return (0, import_react87.createElement)(
+    "div",
+    { className: "bt-la-env-block" },
+    (0, import_react87.createElement)(
+      "div",
+      { className: "bt-la-env-head" },
+      (0, import_react87.createElement)("span", { className: "bt-la-env-label" }, t("Environment variables")),
+      (0, import_react87.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-soft-sm bt-with-icon",
+        disabled,
+        onClick: addRow2
+      }, (0, import_react87.createElement)(PlusIcon), t("Add variable"))
+    ),
+    rows2.length > 0 ? (0, import_react87.createElement)(
+      "div",
+      { className: "bt-la-env-list" },
+      rows2.map((row) => (0, import_react87.createElement)(
+        "div",
+        { key: row.id, className: "bt-la-env-row" },
+        (0, import_react87.createElement)("input", {
+          className: "bt-input bt-la-code-input bt-la-env-key",
+          value: row.key,
+          disabled,
+          placeholder: "KEY",
+          "aria-label": t("Variable name"),
+          spellCheck: false,
+          onChange: (event) => updateRow(row.id, { key: event.target.value })
+        }),
+        (0, import_react87.createElement)("input", {
+          className: "bt-input bt-la-code-input bt-la-env-val",
+          value: row.value,
+          disabled,
+          placeholder: t("Value"),
+          "aria-label": t("Variable value"),
+          spellCheck: false,
+          onChange: (event) => updateRow(row.id, { value: event.target.value })
+        }),
+        (0, import_react87.createElement)("button", {
+          type: "button",
+          className: "bt-icon-btn bt-danger",
+          disabled,
+          "aria-label": t("Remove variable"),
+          onClick: () => removeRow(row.id)
+        }, (0, import_react87.createElement)(TrashIcon))
+      ))
+    ) : null
+  );
+}
+function ProfileForm({ initial, duplicateFrom = null, presetBaseRoute = "", detected, canLoginByRoute = null, submit, close }) {
+  const isEdit = Boolean(initial);
+  const seedBase = initial?.baseRoute ?? duplicateFrom?.baseRoute ?? (presetBaseRoute || detected[0]?.route || "");
+  const seedName = initial?.name ?? (duplicateFrom?.title ? `${duplicateFrom.title} copy`.slice(0, 32) : "");
+  const [baseRoute, setBaseRoute] = (0, import_react87.useState)(seedBase);
+  const [name, setName] = (0, import_react87.useState)(seedName);
   const [configDir, setConfigDir] = (0, import_react87.useState)(initial?.customConfigDir ?? "");
+  const [envRows, setEnvRows] = (0, import_react87.useState)(() => envObjectToRows(initial?.env ?? duplicateFrom?.env));
+  const [autoFailover, setAutoFailover] = (0, import_react87.useState)((initial?.autoFailover ?? duplicateFrom?.autoFailover) !== false);
   const [saving, setSaving] = (0, import_react87.useState)(false);
   const [error, setError] = (0, import_react87.useState)("");
   const savingRef = (0, import_react87.useRef)(false);
-  const isEdit = Boolean(initial);
   const selectedBaseRoute = isEdit ? initial.baseRoute : detected.some((item) => item.route === baseRoute) ? baseRoute : detected[0]?.route ?? "";
   const canSave = !saving && (isEdit || selectedBaseRoute !== "");
-  const save = () => {
+  const canSignInAfter = !isEdit && canLoginByRoute?.get(selectedBaseRoute) === true;
+  const folderPlaceholder = initial?.defaultConfigDir || t("Default folder");
+  const save = ({ signInAfter = false } = {}) => {
     if (savingRef.current || !canSave) return;
+    const parsedEnv = parseEnvRows(envRows);
+    if (parsedEnv.error) {
+      setError(parsedEnv.error);
+      return;
+    }
     savingRef.current = true;
     setSaving(true);
     setError("");
-    const payload = isEdit ? { route: initial.route, name, configDir: configDir.trim() === "" ? null : configDir.trim() } : { baseRoute: selectedBaseRoute, name, ...configDir.trim() === "" ? {} : { configDir: configDir.trim() } };
-    submit(payload).then(() => close()).catch((failure) => {
+    const payload = isEdit ? {
+      route: initial.route,
+      name,
+      configDir: configDir.trim() === "" ? null : configDir.trim(),
+      env: parsedEnv.env,
+      autoFailover
+    } : {
+      baseRoute: selectedBaseRoute,
+      name,
+      ...configDir.trim() === "" ? {} : { configDir: configDir.trim() },
+      ...Object.keys(parsedEnv.env).length > 0 ? { env: parsedEnv.env } : {},
+      ...autoFailover ? {} : { autoFailover: false }
+    };
+    submit(payload, { signInAfter }).then(() => close()).catch((failure) => {
       savingRef.current = false;
       setSaving(false);
       setError(failure?.message ?? String(failure));
@@ -92752,15 +93337,19 @@ function ProfileForm({ initial, detected, submit, close }) {
   };
   return (0, import_react87.createElement)(
     "div",
-    { className: "bt-set-form" },
+    { className: "bt-set-form bt-la-form" },
     (0, import_react87.createElement)(
       "div",
       { className: "bt-set-form-row" },
-      isEdit ? (0, import_react87.createElement)(
+      isEdit || presetBaseRoute !== "" ? (0, import_react87.createElement)(
         "label",
         { className: "bt-set-field" },
         (0, import_react87.createElement)("span", null, t("Agent")),
-        (0, import_react87.createElement)("input", { className: "bt-input", value: detected.find((item) => item.route === initial.baseRoute)?.name ?? initial.baseRoute, disabled: true })
+        (0, import_react87.createElement)("input", {
+          className: "bt-input",
+          value: detected.find((item) => item.route === selectedBaseRoute)?.name ?? selectedBaseRoute,
+          disabled: true
+        })
       ) : (0, import_react87.createElement)(
         "div",
         { className: "bt-set-field" },
@@ -92777,21 +93366,150 @@ function ProfileForm({ initial, detected, submit, close }) {
         "label",
         { className: "bt-set-field" },
         (0, import_react87.createElement)("span", null, t("Account name")),
-        (0, import_react87.createElement)("input", { className: "bt-input", value: name, autoFocus: true, disabled: saving, placeholder: "Work", maxLength: 32, onChange: (event) => setName(event.target.value) })
+        (0, import_react87.createElement)("input", {
+          className: "bt-input",
+          value: name,
+          autoFocus: true,
+          disabled: saving,
+          placeholder: "Work",
+          maxLength: 32,
+          onChange: (event) => setName(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === "Enter" && !event.nativeEvent?.isComposing) {
+              event.preventDefault();
+              save({ signInAfter: canSignInAfter });
+            }
+          }
+        })
       )
     ),
     (0, import_react87.createElement)(
       "label",
       { className: "bt-set-field" },
       (0, import_react87.createElement)("span", null, t("Config folder")),
-      (0, import_react87.createElement)("input", { className: "bt-input bt-la-code-input", value: configDir, disabled: saving, placeholder: t("Default folder"), spellCheck: false, onChange: (event) => setConfigDir(event.target.value) })
+      (0, import_react87.createElement)("input", {
+        className: "bt-input bt-la-code-input",
+        value: configDir,
+        disabled: saving,
+        placeholder: folderPlaceholder,
+        spellCheck: false,
+        onChange: (event) => setConfigDir(event.target.value)
+      })
+    ),
+    (0, import_react87.createElement)(EnvVarsEditor, { rows: envRows, disabled: saving, onChange: setEnvRows }),
+    (0, import_react87.createElement)(
+      "div",
+      { className: "bt-la-toggle-row" },
+      (0, import_react87.createElement)("span", { className: "bt-la-toggle-label" }, t("Auto-failover on quota limit")),
+      (0, import_react87.createElement)(Switch, {
+        on: autoFailover,
+        label: t("Auto-failover on quota limit"),
+        disabled: saving,
+        onChange: setAutoFailover
+      })
     ),
     error ? (0, import_react87.createElement)("div", { className: "bt-error", role: "alert" }, error) : null,
     (0, import_react87.createElement)(
       "div",
       { className: "bt-set-actions bt-set-form-foot" },
       (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: close }, t("Cancel")),
-      (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: !canSave, onClick: save }, saving ? t("Saving…") : t("Save"))
+      canSignInAfter ? [
+        (0, import_react87.createElement)("button", { key: "save", type: "button", className: "bt-soft bt-soft-sm", disabled: !canSave, onClick: () => save({ signInAfter: false }) }, saving ? t("Saving…") : t("Save")),
+        (0, import_react87.createElement)("button", { key: "save-login", type: "button", className: "bt-send bt-soft-sm", disabled: !canSave, onClick: () => save({ signInAfter: true }) }, saving ? t("Saving…") : t("Save & sign in"))
+      ] : (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: !canSave, onClick: () => save({ signInAfter: false }) }, saving ? t("Saving…") : t("Save"))
+    )
+  );
+}
+function GlobalAccountForm({ account, submit, close }) {
+  const [alias, setAlias] = (0, import_react87.useState)(account.alias ?? "");
+  const [autoFailover, setAutoFailover] = (0, import_react87.useState)(account.autoFailover !== false);
+  const [copied, setCopied] = (0, import_react87.useState)(false);
+  const [saving, setSaving] = (0, import_react87.useState)(false);
+  const [error, setError] = (0, import_react87.useState)("");
+  const savingRef = (0, import_react87.useRef)(false);
+  const copyDir = () => {
+    if (!account.configDir) return;
+    try {
+      void Promise.resolve(navigator.clipboard?.writeText(account.configDir)).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+      }, () => {
+      });
+    } catch {
+    }
+  };
+  const save = () => {
+    if (savingRef.current || saving) return;
+    savingRef.current = true;
+    setSaving(true);
+    setError("");
+    submit({
+      route: account.route,
+      name: alias.trim(),
+      autoFailover
+    }).then(() => close()).catch((failure) => {
+      savingRef.current = false;
+      setSaving(false);
+      setError(failure?.message ?? String(failure));
+    });
+  };
+  return (0, import_react87.createElement)(
+    "div",
+    { className: "bt-set-form bt-la-form" },
+    (0, import_react87.createElement)(
+      "label",
+      { className: "bt-set-field" },
+      (0, import_react87.createElement)("span", null, t("Display name")),
+      (0, import_react87.createElement)("input", {
+        className: "bt-input",
+        value: alias,
+        autoFocus: true,
+        disabled: saving,
+        placeholder: account.name,
+        maxLength: 32,
+        onChange: (event) => setAlias(event.target.value),
+        onKeyDown: (event) => {
+          if (event.key === "Enter" && !event.nativeEvent?.isComposing) {
+            event.preventDefault();
+            save();
+          }
+        }
+      })
+    ),
+    account.configDir ? (0, import_react87.createElement)(
+      "div",
+      { className: "bt-set-field" },
+      (0, import_react87.createElement)("span", null, t("Config folder")),
+      (0, import_react87.createElement)(
+        "div",
+        { className: "bt-la-readonly-path" },
+        (0, import_react87.createElement)("code", { className: "bt-la-path", title: account.configDir }, account.configDir),
+        (0, import_react87.createElement)("button", {
+          type: "button",
+          className: "bt-icon-btn",
+          title: copied ? t("Copied") : t("Copy config folder"),
+          "aria-label": copied ? t("Copied") : t("Copy config folder"),
+          onClick: copyDir
+        }, (0, import_react87.createElement)(CopyIcon))
+      )
+    ) : null,
+    (0, import_react87.createElement)(
+      "div",
+      { className: "bt-la-toggle-row" },
+      (0, import_react87.createElement)("span", { className: "bt-la-toggle-label" }, t("Auto-failover on quota limit")),
+      (0, import_react87.createElement)(Switch, {
+        on: autoFailover,
+        label: t("Auto-failover on quota limit"),
+        disabled: saving,
+        onChange: setAutoFailover
+      })
+    ),
+    error ? (0, import_react87.createElement)("div", { className: "bt-error", role: "alert" }, error) : null,
+    (0, import_react87.createElement)(
+      "div",
+      { className: "bt-set-actions bt-set-form-foot" },
+      (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: close }, t("Cancel")),
+      (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: saving, onClick: save }, saving ? t("Saving…") : t("Save"))
     )
   );
 }
@@ -92845,14 +93563,28 @@ function quotaEligibleRoutesOf(viewData) {
   for (const agent of viewData.detected ?? []) {
     if (!agent?.route) continue;
     detectedByRoute.set(agent.route, agent);
-    if (agent.supportsQuota === true && agent.signedIn !== false) routes.push(agent.route);
+    if (agent.enabled !== false && agent.supportsQuota === true && agent.signedIn !== false) routes.push(agent.route);
   }
   for (const profile of viewData.profiles ?? []) {
-    if (!profile?.route || profile.supportsQuota !== true || profile.signedIn === false) continue;
+    if (!profile?.route || profile.enabled === false || profile.supportsQuota !== true || profile.signedIn === false) continue;
     if (profile.baseRoute && !detectedByRoute.has(profile.baseRoute)) continue;
     routes.push(profile.route);
   }
   return routes;
+}
+function matchesAccountQuery(group, account, tokens) {
+  if (tokens.length === 0) return true;
+  const hay = [
+    group.agent?.name,
+    group.agent?.route,
+    account.title,
+    account.alias,
+    account.label,
+    account.plan,
+    account.route,
+    account.configDir
+  ].filter(Boolean).join(" ").toLowerCase();
+  return tokens.every((token) => hay.includes(token));
 }
 function LocalAgentsPage({ run: run2, readOnly = false }) {
   const [view, setView] = (0, import_react87.useState)(null);
@@ -92860,6 +93592,9 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   const [armedRemove, setArmedRemove] = (0, import_react87.useState)(null);
   const [failed, setFailed] = (0, import_react87.useState)(false);
   const [loginOpenRoutes, setLoginOpenRoutes] = (0, import_react87.useState)(() => /* @__PURE__ */ new Set());
+  const [refreshingRoutes, setRefreshingRoutes] = (0, import_react87.useState)(() => /* @__PURE__ */ new Set());
+  const [autoLoginRoute, setAutoLoginRoute] = (0, import_react87.useState)(null);
+  const [query, setQuery] = (0, import_react87.useState)("");
   const [accounts, setAccounts] = (0, import_react87.useState)(null);
   const [accountsError, setAccountsError] = (0, import_react87.useState)(false);
   const accountsSeq = (0, import_react87.useRef)(0);
@@ -92913,11 +93648,39 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     () => groups.filter((group) => group.installed && group.canAdd).map((group) => group.agent),
     [groups]
   );
+  const canLoginByRoute = (0, import_react87.useMemo)(() => {
+    const map = /* @__PURE__ */ new Map();
+    for (const group of groups) {
+      if (group.canLogin) map.set(group.agent.route, true);
+    }
+    return map;
+  }, [groups]);
+  const totalAccounts = (0, import_react87.useMemo)(
+    () => groups.reduce((sum, group) => sum + group.accounts.length, 0),
+    [groups]
+  );
+  const hasNamedProfiles = (0, import_react87.useMemo)(
+    () => groups.some((group) => group.accounts.length > 1),
+    [groups]
+  );
+  const showSearch = totalAccounts >= 5 || hasNamedProfiles || query.trim() !== "";
+  const queryTokens = (0, import_react87.useMemo)(
+    () => query.trim().toLowerCase().split(/\s+/).filter(Boolean),
+    [query]
+  );
+  const visibleGroups = (0, import_react87.useMemo)(() => {
+    if (queryTokens.length === 0) return groups;
+    return groups.map((group) => ({
+      ...group,
+      accounts: group.accounts.filter((account) => matchesAccountQuery(group, account, queryTokens))
+    })).filter((group) => group.accounts.length > 0);
+  }, [groups, queryTokens]);
   const { quotaRoutes, initialQuotas } = (0, import_react87.useMemo)(() => {
     const routes = [];
     const initial = {};
     for (const group of groups) {
       for (const account of group.accounts) {
+        if (account.enabled === false) continue;
         const profile = account.profile;
         const supportsQuota = account.isGlobal ? group.agent.supportsQuota === true : account.available !== false && profile?.supportsQuota === true;
         if (!supportsQuota || account.signedIn === false) continue;
@@ -92951,6 +93714,57 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       return next;
     });
   };
+  const refreshSingleAccount = (account) => {
+    if (readOnly || refreshingRoutes.has(account.route)) return;
+    setRefreshingRoutes((prev) => {
+      const next = new Set(prev);
+      next.add(account.route);
+      return next;
+    });
+    void run2(call("local-agent-account-refresh", { route: account.route })).then((ok) => {
+      if (ok) return reloadAfterAccountChange(account.route, { refetch: true });
+      return null;
+    }).finally(() => {
+      setRefreshingRoutes((prev) => {
+        if (!prev.has(account.route)) return prev;
+        const next = new Set(prev);
+        next.delete(account.route);
+        return next;
+      });
+    });
+  };
+  const toggleAccountEnabled = (account, nextEnabled) => {
+    if (readOnly) return;
+    const endpoint = account.isGlobal ? "local-agent-global-update" : "local-agent-profile-update";
+    void run2(call(endpoint, { route: account.route, enabled: nextEnabled })).then((ok) => {
+      if (ok) void reloadAfterAccountChange(account.route, { refetch: nextEnabled });
+    });
+  };
+  const clearCooldown = (account) => {
+    if (readOnly) return;
+    void run2(call("local-agent-cooldown-clear", { route: account.route })).then((ok) => {
+      if (ok) void reloadAfterAccountChange(account.route, { refetch: true });
+    });
+  };
+  const moveProfile = (group, profileId, delta) => {
+    if (readOnly) return;
+    const ids = group.accounts.filter((item) => !item.isGlobal && item.profile).map((item) => item.profile.id);
+    const index = ids.indexOf(profileId);
+    const target = index + delta;
+    if (index === -1 || target < 0 || target >= ids.length) return;
+    const nextIds = [...ids];
+    const [moved] = nextIds.splice(index, 1);
+    nextIds.splice(target, 0, moved);
+    void run2(call("local-agent-profile-reorder", { baseRoute: group.agent.route, ids: nextIds })).then((ok) => {
+      if (ok) void load("local-agents");
+    });
+  };
+  const handleProfileAdd = (payload, { signInAfter = false } = {}) => call("local-agent-profile-add", payload).then((created) => {
+    if (signInAfter && typeof created?.route === "string" && created.route !== "") {
+      setAutoLoginRoute(created.route);
+    }
+    return load("local-agents");
+  });
   if (view === null) {
     return (0, import_react87.createElement)(
       "section",
@@ -92985,41 +93799,65 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   const disarm = (key) => {
     if (armedRemove === key) setArmedRemove(null);
   };
-  const renderAccountRow = (group, account) => {
+  const renderAccountRow = (group, account, { grouped: grouped3 = false, namedIndex = -1, namedCount = 0 } = {}) => {
     const profile = account.profile;
     const key = profile === void 0 ? null : `profile:${account.route}`;
+    const globalEditKey = profile === void 0 ? `global:${account.route}` : null;
     if (key !== null && editing === key && !readOnly) {
       return (0, import_react87.createElement)(ProfileForm, {
         key,
         initial: profile,
         detected: [group.agent],
+        canLoginByRoute,
         close: () => setEditing(null),
         submit: (payload) => call("local-agent-profile-update", payload).then(() => reloadAfterAccountChange(account.route))
       });
     }
+    if (globalEditKey !== null && editing === globalEditKey && !readOnly) {
+      return (0, import_react87.createElement)(GlobalAccountForm, {
+        key: globalEditKey,
+        account,
+        close: () => setEditing(null),
+        submit: (payload) => call("local-agent-global-update", payload).then(() => reloadAfterAccountChange(account.route))
+      });
+    }
     const logoutKey = `logout:${account.route}`;
+    const supportsQuota = account.enabled !== false && (account.isGlobal ? group.agent.supportsQuota === true : account.available !== false && profile?.supportsQuota === true) && account.signedIn !== false;
+    const liveQuota = supportsQuota ? quotas[account.route] ?? null : null;
     const row = (0, import_react87.createElement)(AccountRow, {
       key: account.route,
       account,
+      grouped: grouped3,
       readOnly,
+      quota: liveQuota,
+      refreshing: refreshingRoutes.has(account.route),
+      autoOpenLogin: autoLoginRoute === account.route,
+      onAutoLoginConsumed: () => setAutoLoginRoute((prev) => prev === account.route ? null : prev),
       armedRemove: key !== null && armedRemove === key,
       armedLogout: armedRemove === logoutKey,
-      onEdit: () => {
-        if (!readOnly) {
-          setArmedRemove(null);
-          setEditing(key);
-        }
-      },
-      onRemove: () => {
+      onEdit: !readOnly ? () => {
+        setArmedRemove(null);
+        setEditing(key ?? globalEditKey);
+      } : void 0,
+      onRemove: key !== null ? () => {
         if (confirmed(key)) void run2(call("local-agent-profile-remove", { route: account.route })).then((ok) => {
           if (ok) void reloadAfterAccountChange(account.route, { refetch: false });
         });
-      },
+      } : void 0,
       onLogout: () => {
         if (confirmed(logoutKey)) void run2(call("local-agent-logout", { route: account.route })).then((ok) => {
           if (ok) void reloadAfterAccountChange(account.route, { refetch: false });
         });
       },
+      onToggleEnabled: !readOnly ? ((next) => toggleAccountEnabled(account, next)) : void 0,
+      onRefreshAccount: !readOnly && accounts !== null ? (() => refreshSingleAccount(account)) : void 0,
+      onClearCooldown: !readOnly && account.cooldown?.coolingDown === true ? (() => clearCooldown(account)) : void 0,
+      onDuplicate: !readOnly && profile !== void 0 && group.canAdd ? (() => {
+        setArmedRemove(null);
+        setEditing(`profile:dup:${account.route}`);
+      }) : void 0,
+      onMoveUp: !readOnly && profile !== void 0 && namedIndex > 0 ? (() => moveProfile(group, profile.id, -1)) : void 0,
+      onMoveDown: !readOnly && profile !== void 0 && namedIndex >= 0 && namedIndex < namedCount - 1 ? (() => moveProfile(group, profile.id, 1)) : void 0,
       onBlurRemove: () => {
         disarm(key);
         disarm(logoutKey);
@@ -93036,7 +93874,6 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
         return next;
       })
     });
-    const supportsQuota = (account.isGlobal ? group.agent.supportsQuota === true : account.available !== false && profile?.supportsQuota === true) && account.signedIn !== false;
     const paths = uniquePaths([account.path, account.configDir]);
     if (!supportsQuota && paths.length === 0) return row;
     return (0, import_react87.createElement)(QuotaHoverRow, {
@@ -93044,13 +93881,101 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       route: account.route,
       supportsQuota,
       initialQuota: account.isGlobal ? group.agent.quota ?? null : profile?.quota ?? null,
-      quota: supportsQuota ? quotas[account.route] ?? null : null,
+      quota: liveQuota,
       loading: supportsQuota ? loadingByRoute[account.route] === true : false,
       onRefresh: supportsQuota ? () => refreshOne(account.route) : void 0,
       paths,
       disabled: loginOpenRoutes.has(account.route)
     }, row);
   };
+  const renderGroupCard = (group) => {
+    const version2 = shortVersion(group.agent.version);
+    const addKey = `profile:new:${group.agent.route}`;
+    const namedAccounts = group.accounts.filter((item) => !item.isGlobal && item.profile);
+    const dupMatch = typeof editing === "string" && editing.startsWith("profile:dup:") ? group.accounts.find((item) => `profile:dup:${item.route}` === editing) : null;
+    const summaryParts = [
+      group.accounts.length > 1 ? t("{count} accounts", { count: group.accounts.length }) : null,
+      group.failoverReady ? t("Auto-failover") : null
+    ].filter(Boolean).join(" · ");
+    return (0, import_react87.createElement)(
+      "div",
+      { key: `group:${group.agent.route}`, className: "bt-set-card bt-la-group" },
+      (0, import_react87.createElement)(
+        "div",
+        { className: "bt-la-group-head" },
+        (0, import_react87.createElement)(AgentLogo, { route: group.agent.route, name: group.agent.name, size: 24, className: "bt-cli-logo bt-la-group-logo" }),
+        (0, import_react87.createElement)(
+          "div",
+          { className: "bt-la-group-title" },
+          (0, import_react87.createElement)("span", { className: "bt-la-group-name" }, group.agent.name),
+          version2 ? (0, import_react87.createElement)("span", { className: "bt-la-ver", title: version2 }, version2) : null,
+          summaryParts ? (0, import_react87.createElement)("span", { className: "bt-la-group-meta" }, summaryParts) : null
+        ),
+        group.canAdd && editing !== addKey && !dupMatch ? (0, import_react87.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-with-icon",
+          disabled: readOnly,
+          "aria-label": t("Add account"),
+          onClick: () => {
+            if (!readOnly) {
+              setArmedRemove(null);
+              setEditing(addKey);
+            }
+          }
+        }, (0, import_react87.createElement)(PlusIcon), t("Add account")) : null
+      ),
+      (0, import_react87.createElement)(
+        "div",
+        { className: "bt-la-group-body" },
+        group.accounts.map((account) => {
+          const namedIndex = !account.isGlobal && account.profile ? namedAccounts.findIndex((item) => item.route === account.route) : -1;
+          return renderAccountRow(group, account, { grouped: true, namedIndex, namedCount: namedAccounts.length });
+        }),
+        editing === addKey && !readOnly && group.canAdd ? (0, import_react87.createElement)(ProfileForm, {
+          key: addKey,
+          presetBaseRoute: group.agent.route,
+          detected: addableAgents,
+          canLoginByRoute,
+          close: () => setEditing(null),
+          submit: handleProfileAdd
+        }) : null,
+        dupMatch && !readOnly && group.canAdd ? (0, import_react87.createElement)(ProfileForm, {
+          key: `dup:${dupMatch.route}`,
+          duplicateFrom: dupMatch,
+          presetBaseRoute: group.agent.route,
+          detected: addableAgents,
+          canLoginByRoute,
+          close: () => setEditing(null),
+          submit: handleProfileAdd
+        }) : null
+      )
+    );
+  };
+  const orderedBlocks = [];
+  let simpleRun = [];
+  const flushSimpleRun = () => {
+    if (simpleRun.length === 0) return;
+    const batch = simpleRun;
+    simpleRun = [];
+    orderedBlocks.push((0, import_react87.createElement)(
+      "div",
+      { key: `simple:${batch[0].agent.route}`, className: "bt-set-card" },
+      batch.map((group) => (0, import_react87.createElement)(
+        import_react87.Fragment,
+        { key: group.agent.route },
+        group.accounts.map((account) => renderAccountRow(group, account, { grouped: false }))
+      ))
+    ));
+  };
+  for (const group of visibleGroups) {
+    if (group.multiAccount) {
+      flushSimpleRun();
+      orderedBlocks.push(renderGroupCard(group));
+    } else {
+      simpleRun.push(group);
+    }
+  }
+  flushSimpleRun();
   return [
     (0, import_react87.createElement)(
       "section",
@@ -93077,24 +94002,45 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: refresh }, t("Refresh"))
         )
       ),
-      (0, import_react87.createElement)(
+      showSearch ? (0, import_react87.createElement)(SearchInput, {
+        value: query,
+        onChange: setQuery,
+        placeholder: t("Filter accounts…"),
+        label: t("Filter accounts"),
+        className: "bt-la-search"
+      }) : null,
+      accountsError ? (0, import_react87.createElement)(
         "div",
         { className: "bt-set-card" },
-        accountsError ? (0, import_react87.createElement)(
+        (0, import_react87.createElement)(
           "div",
           { className: "bt-set-row" },
           (0, import_react87.createElement)("span", { className: "bt-set-hint bt-danger", role: "alert" }, t("Could not load account details.")),
           (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => void loadAccounts() }, t("Try again"))
-        ) : null,
-        groups.length === 0 && editing !== "profile:new" ? (0, import_react87.createElement)("div", { className: "bt-set-row" }, (0, import_react87.createElement)("span", { className: "bt-set-hint" }, t("No agent CLIs found"))) : null,
-        groups.map((group) => group.accounts.map((account) => renderAccountRow(group, account))),
-        editing === "profile:new" && !readOnly && addableAgents.length > 0 ? (0, import_react87.createElement)(ProfileForm, {
+        )
+      ) : null,
+      editing === "profile:new" && !readOnly && addableAgents.length > 0 ? (0, import_react87.createElement)(
+        "div",
+        { className: "bt-set-card" },
+        (0, import_react87.createElement)(ProfileForm, {
           key: "profile:new",
           detected: addableAgents,
+          canLoginByRoute,
           close: () => setEditing(null),
-          submit: (payload) => call("local-agent-profile-add", payload).then(() => load("local-agents"))
-        }) : null
-      )
+          submit: handleProfileAdd
+        })
+      ) : null,
+      groups.length === 0 && editing !== "profile:new" ? (0, import_react87.createElement)(
+        "div",
+        { className: "bt-set-card" },
+        (0, import_react87.createElement)("div", { className: "bt-set-row" }, (0, import_react87.createElement)("span", { className: "bt-set-hint" }, t("No agent CLIs found")))
+      ) : null,
+      groups.length > 0 && visibleGroups.length === 0 ? (0, import_react87.createElement)(
+        "div",
+        { className: "bt-set-card" },
+        (0, import_react87.createElement)("div", { className: "bt-set-row" }, (0, import_react87.createElement)("span", { className: "bt-set-hint" }, t("No matching accounts.")))
+      ) : null,
+      orderedBlocks.length > 0 ? (0, import_react87.createElement)("div", { className: "bt-la-groups" }, orderedBlocks) : null
     ),
     (0, import_react87.createElement)(
       "section",

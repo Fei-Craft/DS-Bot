@@ -29,23 +29,46 @@ export function useLocalAgents(wanted) {
     if (wanted) void load('local-agents')
     return () => { genRef.current += 1 }
   }, [wanted])
-  const profiles = (view?.profiles ?? [])
-    .filter(profile => profile.available !== false)
-    .map(profile => ({
-      route: profile.route,
-      baseRoute: profile.baseRoute,
-      profileId: profile.id,
-      name: profile.displayName ?? profile.name,
-      version: profile.version,
-      signIn: profile.signIn,
-      signedIn: profile.signedIn,
-      configDir: profile.configDir,
-    }))
-  const agents = view === null ? [] : [
-    ...view.detected,
-    ...profiles,
-    ...view.custom.filter(agent => agent.available !== false).map(agent => ({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null })),
-  ]
+  const mapProfile = profile => ({
+    route: profile.route,
+    baseRoute: profile.baseRoute,
+    profileId: profile.id,
+    isProfile: true,
+    name: profile.displayName ?? profile.name,
+    version: profile.version,
+    signIn: profile.signIn,
+    signedIn: profile.signedIn,
+    configDir: profile.configDir,
+    accountLabel: profile.accountLabel ?? null,
+    plan: profile.plan ?? null,
+    cooldown: profile.cooldown ?? null,
+  })
+  const agents = []
+  if (view !== null) {
+    const enabledProfiles = (view.profiles ?? []).filter(profile => profile.available !== false && profile.enabled !== false)
+    const placedProfiles = new Set()
+    for (const agent of view.detected ?? []) {
+      if (agent.enabled !== false) {
+        agents.push({
+          ...agent,
+          name: agent.displayName ?? agent.name,
+        })
+      }
+      for (const profile of enabledProfiles) {
+        if (profile.baseRoute !== agent.route) continue
+        placedProfiles.add(profile.route)
+        agents.push(mapProfile(profile))
+      }
+    }
+    for (const profile of enabledProfiles) {
+      if (!placedProfiles.has(profile.route)) agents.push(mapProfile(profile))
+    }
+    for (const agent of view.custom ?? []) {
+      if (agent.available !== false) {
+        agents.push({ route: agent.route, name: agent.name, command: agent.command, args: agent.args, signedIn: null })
+      }
+    }
+  }
   return { agents, known: view !== null, scanning, refresh: () => load('local-agent-refresh') }
 }
 
@@ -72,22 +95,30 @@ export function AgentLogo({ route, name = '', size = 28, className = 'bt-cli-log
 const SIGNED_IN = { true: 'Signed in', false: 'Not signed in', null: 'Sign-in unknown' }
 
 function cliMeta(agent) {
+  if (agent.cooldown?.coolingDown === true) {
+    const cd = t('Cooldown {time}', { time: agent.cooldown.remainingLabel ?? '' }).trim()
+    const extra = [cd, agent.accountLabel].filter(Boolean).join(' · ')
+    return h('span', { className: 'bt-cli-meta', 'data-state': 'cooldown' },
+      h('i', { className: 'bt-cli-dot', 'aria-hidden': true }), extra)
+  }
   if (agent.signedIn === true || agent.signedIn === false || agent.signIn) {
+    const extra = [t(SIGNED_IN[agent.signedIn]), agent.accountLabel, agent.plan].filter(Boolean).join(' · ')
     return h('span', { className: 'bt-cli-meta', 'data-state': String(agent.signedIn) },
-      h('i', { className: 'bt-cli-dot', 'aria-hidden': true }), t(SIGNED_IN[agent.signedIn]))
+      h('i', { className: 'bt-cli-dot', 'aria-hidden': true }), extra)
   }
   const detail = shortVersion(agent.version) || [agent.command, ...(agent.args ?? [])].filter(Boolean).join(' ')
   return detail ? h('span', { className: 'bt-cli-meta' }, detail) : null
 }
 
-function CliCard({ agent, selected, onPick }) {
+function CliCard({ agent, selected, onPick, actions }) {
   const [copied, setCopied] = useState(false)
   const copySignIn = () => {
     void navigator.clipboard?.writeText(agent.signIn)?.catch(() => {})
     setCopied(true)
     setTimeout(() => setCopied(false), 1600)
   }
-  return h('div', { className: 'bt-cli', 'data-selected': selected ? '' : undefined },
+  const canOpenSettings = agent.signedIn === false && !agent.signIn && Boolean(actions?.openSettings)
+  return h('div', { className: agent.isProfile ? 'bt-cli bt-cli-profile' : 'bt-cli', 'data-selected': selected ? '' : undefined },
     h('button', { type: 'button', className: 'bt-cli-pick', 'aria-pressed': selected, onClick: onPick },
       h(AgentLogo, { route: agent.route, name: agent.name, size: 28 }),
       h('span', { className: 'bt-cli-copy' },
@@ -96,7 +127,9 @@ function CliCard({ agent, selected, onPick }) {
       selected ? h('span', { className: 'bt-cli-check', 'aria-hidden': true }, h(CheckIcon)) : null),
     agent.signedIn === false && agent.signIn
       ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-cli-login', title: t('Copies the sign-in command'), onClick: copySignIn }, copied ? t('Copied') : t('Sign in'))
-      : null)
+      : canOpenSettings
+        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-cli-login', onClick: () => actions.openSettings('local-agents') }, t('Sign in'))
+        : null)
 }
 
 // The cards, or what to do when this machine has none.
@@ -110,7 +143,7 @@ export function CliList({ agents, known, scanning, refresh, selected, onPick, ac
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings?.('local-agents') }, t('Local agents'))))
   }
   return h('div', { className: 'bt-cli-list' }, agents.map(agent => h(CliCard, {
-    key: agent.route, agent, selected: selected === agent.route, onPick: () => onPick(agent),
+    key: agent.route, agent, selected: selected === agent.route, onPick: () => onPick(agent), actions,
   })))
 }
 
@@ -162,7 +195,7 @@ export function filterLocalAgents(agents, rosterModels, query) {
       result.push({ agent, models })
       continue
     }
-    const agentHay = `${agent.name ?? ''} ${agent.route ?? ''}`.toLowerCase()
+    const agentHay = `${agent.name ?? ''} ${agent.route ?? ''} ${agent.accountLabel ?? ''} ${agent.plan ?? ''}`.toLowerCase()
     if (tokens.every(token => agentHay.includes(token))) {
       result.push({ agent, models })
       continue
@@ -242,12 +275,17 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
   return groups.map(({ agent, models }) => {
     const open = openOf(agent.route)
     const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : ''
+    const cooldownLabel = agent.cooldown?.coolingDown === true
+      ? t('Cooldown {time}', { time: agent.cooldown.remainingLabel ?? '' }).trim()
+      : ''
+    const menuSub = cooldownLabel || agent.accountLabel || ''
     return h(Fragment, { key: `cli:${agent.route}` },
-      h('div', { className: 'bt-cli-group-row' },
+      h('div', { className: agent.isProfile ? 'bt-cli-group-row bt-cli-group-profile' : 'bt-cli-group-row' },
         filtering
           ? h('div', { className: 'bt-model-group bt-cli-group-head', role: 'presentation' },
               h(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: 'bt-cli-menu-logo' }),
               h('span', { className: 'bt-menu-label' }, agent.name),
+              menuSub ? h('span', { className: cooldownLabel ? 'bt-cli-menu-sub bt-cli-menu-warn' : 'bt-cli-menu-sub', title: menuSub }, menuSub) : null,
               statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null)
           : h('button', {
               type: 'button', role: 'menuitem',
@@ -258,8 +296,16 @@ export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterMod
             h(MenuCaret),
             h(AgentLogo, { route: agent.route, name: agent.name, size: 16, className: 'bt-cli-menu-logo' }),
             h('span', { className: 'bt-menu-label' }, agent.name),
+            menuSub ? h('span', { className: cooldownLabel ? 'bt-cli-menu-sub bt-cli-menu-warn' : 'bt-cli-menu-sub', title: menuSub }, menuSub) : null,
             statusLabel ? h('span', { className: 'bt-cli-menu-dot', 'data-state': String(agent.signedIn), title: statusLabel, 'aria-label': statusLabel }) : null),
-        agent.signedIn === false && agent.signIn ? h(CliGroupSignIn, { command: agent.signIn }) : null),
+        agent.signedIn === false && agent.signIn
+          ? h(CliGroupSignIn, { command: agent.signIn })
+          : agent.signedIn === false && actions?.openSettings
+            ? h('button', {
+              type: 'button', className: 'bt-mini bt-cli-menu-login',
+              onClick: (event) => { event.stopPropagation(); onClose?.(); actions.openSettings('local-agents') },
+            }, t('Sign in'))
+            : null),
       open ? h(Fragment, null,
         models.map(model => h('button', {
           key: model.ref, type: 'button', role: 'menuitemradio',
@@ -331,6 +377,11 @@ export const AGENT_CARDS_CSS = `
 .bt-cli-meta{display:inline-flex;align-items:center;gap:5px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-cli-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-cli-meta[data-state=true] .bt-cli-dot{background:var(--bt-green)}
+.bt-cli-meta[data-state=cooldown] .bt-cli-dot{background:var(--bt-warn)}
+.bt-cli-profile{margin-left:16px}
+.bt-cli-menu-sub{flex:0 1 auto;min-width:0;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-weight:400}
+.bt-cli-menu-warn{color:var(--bt-warn)}
+.bt-cli-group-profile>.bt-cli-group-toggle,.bt-cli-group-profile>.bt-cli-group-head{padding-left:18px}
 .bt-cli-check{flex:none;display:inline-flex;width:16px;height:16px;color:var(--bt-accent)}
 .bt-cli-login{flex:none;margin-right:2px}
 .bt-cli-none{display:flex;flex-direction:column;align-items:center;gap:10px;padding:20px 12px;border:1px dashed var(--bt-line-2);border-radius:12px;background:var(--bt-card)}
