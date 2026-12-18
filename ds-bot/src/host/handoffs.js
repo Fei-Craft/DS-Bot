@@ -2116,7 +2116,10 @@ export function install(rt) {
     }
     const doing = (entry) => {
       const what = rt.doingOf?.(entry) ?? {}
-      if (what.tool) return `: running ${what.tool}${what.target ? ` on ${what.target}` : ''}`
+      if (what.tool) {
+        const age = Number.isFinite(what.toolSince) ? ` (${minutes(what.toolSince)})` : ''
+        return `: running ${what.tool}${what.target ? ` on ${what.target}` : ''}${age}`
+      }
       return what.said ? `: "${what.said.slice(0, 100)}"` : ''
     }
     const lines = []

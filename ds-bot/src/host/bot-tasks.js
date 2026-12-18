@@ -1330,14 +1330,32 @@ export function install(rt) {
       }
     }
     const src = message?.source
-    if (src?.kind === SOURCE_KIND && src.role === 'post') {
-      if (!rt.isMovingInboxMessage?.(message.id)) {
-        rt.roomRelayDiscarded?.(src, agent?.id ?? agent?.session?.id)
+    if (src?.kind === SOURCE_KIND && !rt.isMovingInboxMessage?.(message?.id) && !rt.isEffortReplayDiscard?.(message?.id)) {
+      if (typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+        rt.forgetDelivery?.(src.exchangeId)
       }
-      return
-    }
-    if (src?.kind === SOURCE_KIND && src.role === 'room' && typeof src.exchangeId === 'string' && src.exchangeId !== '' && !rt.isMovingInboxMessage?.(message.id)) {
-      rt.finishLateRoomExchange?.(src.exchangeId)
+      if (src.role === 'post') {
+        rt.roomRelayDiscarded?.(src, discardSid)
+        return
+      }
+      if (src.role === 'room' && typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+        // Never claimed by a turn. A waiter for this session is the live round's
+        // handle: resolving it lets that round close the call. With no waiter, the
+        // queued room_call is still `running` in coordDb and blocks room-report
+        // until it is settled here. A waiter owned by another session is left alone.
+        const waiter = discardSid !== undefined ? rt.roomWaiters?.get?.(src.exchangeId) : undefined
+        if (waiter?.sessionId === discardSid) {
+          rt.roomWaiters.delete(src.exchangeId)
+          waiter.resolve(null)
+        } else if (waiter === undefined) {
+          rt.finishLateRoomExchange?.(src.exchangeId)
+          if (discardSid !== undefined) rt.settleUnadmittedRoomCall?.(discardSid, src)
+        }
+      }
+      const groupOwner = discardSid !== undefined ? rt.groupOwners?.get(discardSid) : undefined
+      if (groupOwner !== undefined) {
+        void rt.settleRoomReports?.(groupOwner.roomId).catch(error => rt.warn('ds-bot: settling reports after discarded delivery failed: %s', error))
+      }
     }
   })
 
