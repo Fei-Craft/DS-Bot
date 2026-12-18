@@ -1082,6 +1082,7 @@ export function install(rt, {
           await adapter.closeRoute(
             route,
             secretEnvChanged ? 'the local agent secret environment setting changed' : 'the local agent launch configuration changed',
+            { preservePendingCalls: true },
           )
         }
         await rt.save()

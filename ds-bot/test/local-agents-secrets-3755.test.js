@@ -2780,3 +2780,267 @@ test('R3 P2-2: ACP cold-start engine.open() failure closes and clears newly crea
     assert.equal(adapter.live.get('s1')?.mcp, attachedMcp)
   }
 })
+
+test('R4 Auto-Review P1: re-entrant secretsChanged() synchronously revokes session B while session A teardown is still awaiting exit', async (t) => {
+  withHostProbeEnv(t)
+  const gateDir = mkdtempSync(join(tmpdir(), 'dsb-3755-r4-p1-'))
+  t.after(() => rmSync(gateDir, { recursive: true, force: true }))
+  const recordPath = join(gateDir, 'acp.jsonl')
+
+  let grantA = true
+  let grantB = true
+  const records = {}
+  const adapter = makeAdapter({
+    records,
+    acpArgs: ['--record', recordPath, '--agy-modes'],
+    secretEnvForSession: (sessionId) => {
+      if (sessionId === 'sA' && grantA) return { DSH_SECRET_ENV_PROBE: 'scoped-test-value' }
+      if (sessionId === 'sB' && grantB) return { DSH_SECRET_ENV_PROBE: 'scoped-test-value' }
+      return {}
+    },
+  })
+  t.after(() => adapter.dispose())
+
+  // Warm two independent secret sessions sA (idle) and sB (idle).
+  const pA = JSON.parse((await collect(adapter.stream(options('sA', [user('a1', 'show-shell-env')], { provider: 'local-antigravity' })))).text)
+  const pB = JSON.parse((await collect(adapter.stream(options('sB', [user('b1', 'show-shell-env')], { provider: 'local-antigravity' })))).text)
+  assert.equal(pA.granted, true)
+  assert.equal(pB.granted, true)
+
+  const liveA = adapter.live.get('sA')
+  const liveB = adapter.live.get('sB')
+
+  // Block sA's closeLive so the first secretsChanged() stays inside syncingSecrets=true.
+  let releaseCloseA
+  let closeAEntered
+  const closeAStarted = new Promise((resolve) => { closeAEntered = resolve })
+  const origForgetA = liveA.engine.forget.bind(liveA.engine)
+  let blockAOnce = true
+  liveA.engine.forget = (sessionId, opts) => {
+    const inner = origForgetA(sessionId, opts)
+    if (blockAOnce && sessionId === 'sA') {
+      blockAOnce = false
+      closeAEntered()
+      return new Promise((resolve) => {
+        releaseCloseA = async () => {
+          await Promise.resolve(inner)
+          resolve()
+        }
+      })
+    }
+    return inner
+  }
+
+  // Trigger first secretsChanged() for sA only; it blocks awaiting sA's exit.
+  grantA = false
+  const firstSync = adapter.secretsChanged()
+  await closeAStarted
+  assert.equal(adapter.syncingSecrets, true, 'first secretsChanged() is in flight awaiting sA teardown')
+
+  // Start sB's Turn 2 and pause it in pre-wire RPC (before beforeDispatch(true) / session/prompt).
+  let releaseBPreWire
+  let bPreWireEntered
+  const bAtPreWire = new Promise((resolve) => { bPreWireEntered = resolve })
+  const origPromptB = liveB.engine.prompt.bind(liveB.engine)
+  let wirePromptsOnOldB = 0
+  liveB.engine.prompt = async (session, blocks, promptOpts) => {
+    if (session === liveB.engineSession) {
+      bPreWireEntered()
+      await new Promise((resolve) => { releaseBPreWire = resolve })
+      promptOpts.beforeDispatch?.(true)
+      wirePromptsOnOldB += 1
+      return origPromptB(session, blocks, promptOpts)
+    }
+    return origPromptB(session, blocks, promptOpts)
+  }
+
+  const bTurn2Promise = collect(adapter.stream(options('sB', [user('b1', 'show-shell-env'), user('b2', 'show-shell-env')], { provider: 'local-antigravity' })))
+  await bAtPreWire
+
+  // While sA is STILL closing, revoke sB's secret and call secretsChanged() re-entrantly (without awaiting).
+  grantB = false
+  const secondSync = adapter.secretsChanged()
+  assert.equal(liveB.secretsStale, true, 're-entrant secretsChanged() synchronously marks sB secretsStale before sA finishes closing')
+
+  // Release sB's pre-wire RPC BEFORE sA finishes closing -> must NOT send session/prompt to old sB worker!
+  releaseBPreWire()
+  await delay(30)
+  assert.equal(wirePromptsOnOldB, 0, 'old sB worker never received session/prompt after re-entrant revocation')
+
+  // Finish sA's close and verify sB transparently retried on a fresh worker without the revoked secret.
+  releaseCloseA()
+  await Promise.all([firstSync, secondSync])
+  const bTurn2 = await bTurn2Promise
+  assert.equal(bTurn2.finish?.kind, 'stop')
+  const parsedB2 = JSON.parse(bTurn2.text)
+  assert.notEqual(parsedB2.pid, pB.pid, 'sB Turn 2 ran on a replacement process')
+  assert.equal(parsedB2.granted, false, 'sB Turn 2 ran without the revoked secret')
+  assert.equal(wirePromptsOnOldB, 0, 'old sB worker never dispatched Turn 2')
+})
+
+test('R4 Devin P1: local-agent-update preserves open approval call IDs so settling the card continues on the replacement process', async (t) => {
+  withHostProbeEnv(t)
+  const recDir = mkdtempSync(join(tmpdir(), 'dsb-3755-r4-devin-'))
+  t.after(() => rmSync(recDir, { recursive: true, force: true }))
+  const recordPath = join(recDir, 'acp.jsonl')
+  const home = mkdtempSync(join(tmpdir(), 'dsb-3755-r4-devin-home-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', lab: 'deepseek', instructions: '', createdAt: 1 },
+      b1: { id: 'b1', sessionId: 's1', name: 'Worker 1', role: 'Dev', lab: 'deepseek', instructions: '', createdAt: 2 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  const adapters = new Map()
+  const ctx = fakeContext()
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [...adapters.keys()].map(id => ({ id })),
+      listModels: async () => [],
+      resolveModelInfo: async () => ({}),
+      registerAdapter: (routes, adapter) => {
+        for (const r of routes) adapters.set(r, adapter)
+        return Object.assign(() => { for (const r of routes) adapters.delete(r) }, {
+          replace(next) {
+            adapters.clear()
+            for (const r of next) adapters.set(r, adapter)
+          },
+        })
+      },
+    },
+  })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true })
+  })
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+  await rt.secretEndpoint('secret-set', { name: 'ENV_PROBE', value: 'scoped-test-value', scope: ['b1'], purpose: 'API' })
+
+  const added = await rt.localAgentsEndpoint('local-agent-add', {
+    name: 'Editable ACP',
+    command: process.execPath,
+    args: [FIXTURES.acp, '--record', recordPath],
+    supportsSecretEnv: true,
+  })
+  const route = added.route
+  rt.state.bots.b1.model = `${route}/default`
+  const adapter = adapters.get(route)
+  assert.ok(adapter)
+
+  // Step 1: Turn 1 requests approval and leaves an open approval card (suspended live).
+  const firstMsg = user('m1', 'ask-permission')
+  const ask = await collect(adapter.stream(options('s1', [firstMsg], { provider: route })))
+  const call = ask.calls.find(entry => entry.name === 'approve_agent_action')
+  assert.ok(call, 'custom ACP emitted approval card')
+  const oldLive = adapter.live.get('s1')
+  assert.equal(oldLive.state, 'suspended')
+  const oldChild = oldLive.engine.workerOf(oldLive.engineSession).child
+  const oldPid = oldChild.pid
+
+  // Step 2: While the approval card is open, edit launch args via local-agent-update.
+  await rt.localAgentsEndpoint('local-agent-update', {
+    id: added.id,
+    args: [FIXTURES.acp, '--record', recordPath, '--no-compact'],
+  })
+  assert.equal(adapter.live.has('s1'), false, 'old live closed on local-agent-update')
+  assert.ok(oldChild.exitCode !== null || oldChild.signalCode !== null, 'old process exited on local-agent-update')
+  assert.equal(adapter.carriedSessionState.get('s1')?.orphanedPending?.has(call.id), true, 'pending approval call ID preserved as orphanedPending')
+
+  // Step 3: User clicks Allow -> tool-only continuation MUST dispatch to the NEW replacement process.
+  const approvalMsg = toolResult('t1', call.id, JSON.stringify({ decision: 'allow' }), false)
+  const promptsBefore = readFileSync(recordPath, 'utf8')
+    .trim().split('\n').filter(Boolean).map(JSON.parse)
+    .filter(entry => entry.method === 'session/prompt').length
+
+  const settled = await collect(adapter.stream(options('s1', [firstMsg, approvalMsg], { provider: route })))
+  assert.equal(settled.finish?.kind, 'stop', 'approval continuation completed cleanly')
+  assert.ok(settled.text.trim().length > 0, 'replacement process returned continuation output instead of silently dropping the tool result')
+
+  const promptsAfter = readFileSync(recordPath, 'utf8')
+    .trim().split('\n').filter(Boolean).map(JSON.parse)
+    .filter(entry => entry.method === 'session/prompt')
+  assert.ok(promptsAfter.length > promptsBefore, 'replacement process actually received a continuation prompt')
+
+  // Confirm replacement process has a new PID and respects revoked supportsSecretEnv.
+  const check = await collect(adapter.stream(options('s1', [firstMsg, approvalMsg, user('m2', 'show-shell-env')], { provider: route })))
+  const parsed = JSON.parse(check.text)
+  assert.notEqual(parsed.pid, oldPid, 'continuation ran on replacement process, never the old one')
+  assert.equal(parsed.granted, false, 'replacement process dropped secret env after args change')
+})
+
+test('R4 Auto-Review P2-1 & P2-2: openLiveSession coalesces concurrent cold opens on the same live and toLlmError preserves secretsStaleRetry', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+
+  let openCount = 0
+  let pumpStarts = 0
+  let releaseOpen
+  let openEntered
+  const openGate = new Promise((resolve) => { openEntered = resolve })
+  const fakeEngine = {
+    open: async () => {
+      openCount += 1
+      openEntered()
+      await new Promise((resolve) => { releaseOpen = resolve })
+      return {
+        threadId: 'thread-single',
+        resumed: false,
+        next: () => new Promise(() => {}),
+      }
+    },
+    close: async () => {},
+    closeSession: async () => {},
+    forget: () => {},
+  }
+  const origStartPump = adapter.startEventPump.bind(adapter)
+  adapter.startEventPump = (live) => {
+    pumpStarts += 1
+    return origStartPump(live)
+  }
+
+  const live = adapter.createLive({
+    sessionId: 's-concurrent',
+    route: 'local-codex-cli',
+    spec: ENGINES['local-codex-cli'],
+    engine: fakeEngine,
+    record: undefined,
+    effectivePreset: 'workspace-write',
+    model: 'default',
+  })
+
+  const p1 = adapter.openLiveSession(live, 's-concurrent', { model: 'default' })
+  await openGate
+  const p2 = adapter.openLiveSession(live, 's-concurrent', { model: 'default' })
+  releaseOpen()
+  await Promise.all([p1, p2])
+
+  assert.equal(openCount, 1, 'concurrent openLiveSession calls invoke engine.open() exactly once')
+  assert.equal(pumpStarts, 1, 'concurrent openLiveSession calls start exactly one event pump')
+  assert.equal(live.openingSession, undefined, 'openingSession cleared after completion')
+
+  // P2-2: plain Error carrying secretsStaleRetry retains the flag through drain's error conversion.
+  const stalePlain = Object.assign(new Error('secret access changed before prompt dispatch'), { secretsStaleRetry: true })
+  const liveErr = adapter.createLive({
+    sessionId: 's-err',
+    route: 'local-antigravity',
+    spec: ENGINES['local-antigravity'],
+    engine: fakeEngine,
+    record: undefined,
+    effectivePreset: 'workspace-write',
+    model: 'default',
+  })
+  liveErr.push({ type: 'error', error: stalePlain })
+  await assert.rejects(
+    adapter.collect(liveErr, () => adapter.take(liveErr)),
+    err => err?.secretsStaleRetry === true,
+    'toLlmError preserves secretsStaleRetry without manual caller copying',
+  )
+})
