@@ -1022,7 +1022,8 @@ test('Grok Bot tile opens webhook target setup and supports edit, Bearer auth, a
   assert.deepEqual(structuredClone(connectCalls.at(-1)), { id: 'grok-bot', body: { action: 'test-target', targetId: 'researcher' } })
   assert.ok(flatten(concrete).join(' ').includes('run-abc1'))
 
-  // Render ready state with public https:// callback + requireSignature=true
+  // Render ready state with public https:// callback + requireSignature=true:
+  // Advanced stays collapsed by default until toggled open, and no underlined links appear.
   const grokBotReady = {
     ...grokBotUnreachable,
     grokBot: {
@@ -1041,8 +1042,12 @@ test('Grok Bot tile opens webhook target setup and supports edit, Bearer auth, a
   props = { connector: grokBotReady, actions }
   slots.length = 0
   render(ConnectorRow)
+  assert.equal(collect(n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-connector-link')).length, 0, 'Grok Bot panel uses clean controls without underlined links')
   assert.ok(flatten(concrete).join(' ').includes('https://cb.example.com/v1/grok-bot/callback'))
-  click('Copy callback secret')
+  assert.ok(!flatten(concrete).join(' ').includes('Copy secret'), 'Advanced stays folded by default even when requireSignature is enabled')
+  click('Advanced')
+  await flush()
+  click('Copy secret')
   await flush()
   assert.deepEqual(structuredClone(connectCalls.at(-1)), { id: 'grok-bot', body: { action: 'reveal-callback-secret' } })
   fill('Public callback URL', 'https://cb2.example.com')
@@ -1067,7 +1072,9 @@ test('Grok Bot tile opens webhook target setup and supports edit, Bearer auth, a
     const renderedText = flatten(concrete).join(' ')
     assert.ok(renderedText.includes('Secret rotated, but clipboard copy failed'))
     assert.ok(!renderedText.includes('Rotated and copied'))
-    click('Copy')
+    const copyBtn = collect(n => n.type === 'button' && n.props?.['aria-label'] === 'Copy')[0]
+    assert.ok(copyBtn, 'Copy icon button')
+    copyBtn.props.onClick()
     await flush()
     assert.ok(flatten(concrete).join(' ').includes('Could not copy to clipboard'))
   } finally {

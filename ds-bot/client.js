@@ -68,15 +68,16 @@ var init_zh = __esm({
       "New signing secret (optional)": "新签名密钥（可选）",
       "More options": "更多选项",
       "Hide options": "收起选项",
-      "Add Grok Bot": "添加 Grok Bot",
+      "Targets": "目标",
       "Bidirectional callback": "双向回调",
       "Local receiver": "本地接收地址",
       "Requires a public https:// URL": "需要公网 https:// 回调地址",
+      "Public URL": "公网地址",
       "Public callback URL": "公网回调地址",
-      "Public callback URL (https://…)": "公网回调地址（https://…）",
       "Callback port": "回调端口",
       "Require HMAC signature": "要求 HMAC 签名",
-      "Copy callback secret": "复制回调密钥",
+      "Callback secret": "回调密钥",
+      "Copy secret": "复制密钥",
       "Rotate secret": "轮换密钥",
       "Copy routine prompt": "复制例程指令模板",
       "Sends a test webhook request": "发送测试 Webhook 请求",
@@ -4246,15 +4247,16 @@ var init_ja = __esm({
       "New signing secret (optional)": "新しい署名シークレット（任意）",
       "More options": "その他のオプション",
       "Hide options": "オプションを隠す",
-      "Add Grok Bot": "Grok Bot を追加",
+      "Targets": "ターゲット",
       "Bidirectional callback": "双方向コールバック",
       "Local receiver": "ローカル受信先",
       "Requires a public https:// URL": "公開 https:// URL が必要です",
+      "Public URL": "公開 URL",
       "Public callback URL": "公開コールバック URL",
-      "Public callback URL (https://…)": "公開コールバック URL（https://…）",
       "Callback port": "コールバックポート",
       "Require HMAC signature": "HMAC 署名を必須にする",
-      "Copy callback secret": "コールバックシークレットをコピー",
+      "Callback secret": "コールバックシークレット",
+      "Copy secret": "シークレットをコピー",
       "Rotate secret": "シークレットを更新",
       "Copy routine prompt": "ルーチン用プロンプトをコピー",
       "Sends a test webhook request": "テスト用 Webhook リクエストを送信します",
@@ -8861,15 +8863,16 @@ var init_ko = __esm({
       "New signing secret (optional)": "새 서명 시크릿 (선택 사항)",
       "More options": "추가 옵션",
       "Hide options": "옵션 숨기기",
-      "Add Grok Bot": "Grok Bot 추가",
+      "Targets": "대상",
       "Bidirectional callback": "양방향 콜백",
       "Local receiver": "로컬 수신 주소",
       "Requires a public https:// URL": "공개 https:// URL이 필요합니다",
+      "Public URL": "공개 URL",
       "Public callback URL": "공개 콜백 URL",
-      "Public callback URL (https://…)": "공개 콜백 URL (https://…)",
       "Callback port": "콜백 포트",
       "Require HMAC signature": "HMAC 서명 필수",
-      "Copy callback secret": "콜백 시크릿 복사",
+      "Callback secret": "콜백 시크릿",
+      "Copy secret": "시크릿 복사",
       "Rotate secret": "시크릿 교체",
       "Copy routine prompt": "루틴 프롬프트 복사",
       "Sends a test webhook request": "테스트 Webhook 요청을 전송합니다",
@@ -13521,15 +13524,16 @@ var init_es = __esm({
       "New signing secret (optional)": "Nuevo secreto de firma (opcional)",
       "More options": "Más opciones",
       "Hide options": "Ocultar opciones",
-      "Add Grok Bot": "Añadir Grok Bot",
+      "Targets": "Destinos",
       "Bidirectional callback": "Callback bidireccional",
       "Local receiver": "Receptor local",
       "Requires a public https:// URL": "Requiere una URL pública https://",
+      "Public URL": "URL pública",
       "Public callback URL": "URL pública de callback",
-      "Public callback URL (https://…)": "URL pública de callback (https://…)",
       "Callback port": "Puerto de callback",
       "Require HMAC signature": "Exigir firma HMAC",
-      "Copy callback secret": "Copiar secreto de callback",
+      "Callback secret": "Secreto de callback",
+      "Copy secret": "Copiar secreto",
       "Rotate secret": "Rotar secreto",
       "Copy routine prompt": "Copiar prompt de rutina",
       "Sends a test webhook request": "Envía una solicitud webhook de prueba",
@@ -18181,15 +18185,16 @@ var init_fr = __esm({
       "New signing secret (optional)": "Nouveau secret de signature (optionnel)",
       "More options": "Plus d’options",
       "Hide options": "Masquer les options",
-      "Add Grok Bot": "Ajouter un Grok Bot",
+      "Targets": "Cibles",
       "Bidirectional callback": "Callback bidirectionnel",
       "Local receiver": "Récepteur local",
       "Requires a public https:// URL": "Nécessite une URL publique https://",
+      "Public URL": "URL publique",
       "Public callback URL": "URL publique de callback",
-      "Public callback URL (https://…)": "URL publique de callback (https://…)",
       "Callback port": "Port de callback",
       "Require HMAC signature": "Exiger une signature HMAC",
-      "Copy callback secret": "Copier le secret de callback",
+      "Callback secret": "Secret de callback",
+      "Copy secret": "Copier le secret",
       "Rotate secret": "Renouveler le secret",
       "Copy routine prompt": "Copier le prompt de routine",
       "Sends a test webhook request": "Envoie une requête webhook de test",
@@ -22796,15 +22801,16 @@ var init_de = __esm({
       "New signing secret (optional)": "Neues Signatur-Secret (optional)",
       "More options": "Weitere Optionen",
       "Hide options": "Optionen ausblenden",
-      "Add Grok Bot": "Grok Bot hinzufügen",
+      "Targets": "Ziele",
       "Bidirectional callback": "Bidirektionaler Callback",
       "Local receiver": "Lokaler Empfänger",
       "Requires a public https:// URL": "Öffentliche https://-URL erforderlich",
+      "Public URL": "Öffentliche URL",
       "Public callback URL": "Öffentliche Callback-URL",
-      "Public callback URL (https://…)": "Öffentliche Callback-URL (https://…)",
       "Callback port": "Callback-Port",
       "Require HMAC signature": "HMAC-Signatur erforderlich",
-      "Copy callback secret": "Callback-Secret kopieren",
+      "Callback secret": "Callback-Secret",
+      "Copy secret": "Secret kopieren",
       "Rotate secret": "Secret erneuern",
       "Copy routine prompt": "Routine-Prompt kopieren",
       "Sends a test webhook request": "Sendet eine Test-Webhook-Anfrage",
@@ -74501,12 +74507,29 @@ var AmapMark = mark(
   path("M20.6 3.4L9.1 14.4l1.1 5.8 3.2-3.7 7.2-13.1Z", "#1565C0"),
   path("M20.6 3.4l-7.2 13.1 4.8 3.9 2.4-17Z", "#1E88E5")
 );
-var GrokBotMark = () => svg(
-  (0, import_react55.createElement)("rect", { x: 0.4, y: 0.4, width: 23.2, height: 23.2, rx: 5.8, fill: "#FFFFFF", stroke: "var(--bt-line-2)", strokeWidth: 0.8 }),
-  path("M0 8.5V6A6 6 0 0 1 6 0H18A6 6 0 0 1 24 6V16.6A13.6 13.6 0 0 0 0 8.5Z", "#0A0A0A"),
-  path("M9.15 12.67L11.35 15.79A1.66 1.66 0 0 0 14.06 13.88L11.86 10.76A1.66 1.66 0 0 0 9.15 12.67Z", "#0A0A0A"),
-  path("M15.16 8.84Q17.02 10.84 18.35 13.16A1.06 1.06 0 0 0 20.06 11.9Q18.84 9.48 16.88 7.58A1.06 1.06 0 0 0 15.16 8.84Z", "#0A0A0A")
-);
+var GrokBotMark = () => {
+  const clipId = (0, import_react55.useId)();
+  return svg(
+    (0, import_react55.createElement)(
+      "defs",
+      null,
+      (0, import_react55.createElement)(
+        "clipPath",
+        { id: clipId },
+        (0, import_react55.createElement)("rect", { x: 0, y: 0, width: 24, height: 24, rx: 5.5 })
+      )
+    ),
+    (0, import_react55.createElement)(
+      "g",
+      { clipPath: `url(#${clipId})` },
+      (0, import_react55.createElement)("rect", { width: 24, height: 24, fill: "#000000" }),
+      (0, import_react55.createElement)("circle", { cx: 10.18, cy: 17.95, r: 13.82, fill: "#FFFFFF" }),
+      (0, import_react55.createElement)("path", { d: "M10.45 11.74L12.77 15.04", stroke: "#000000", strokeWidth: 3.52, strokeLinecap: "round" }),
+      (0, import_react55.createElement)("path", { d: "M16.5 8.12Q18.32 10.18 19.66 12.62", stroke: "#000000", strokeWidth: 2.18, strokeLinecap: "round" })
+    ),
+    (0, import_react55.createElement)("rect", { x: 0.35, y: 0.35, width: 23.3, height: 23.3, rx: 5.15, fill: "none", stroke: "var(--bt-line)", strokeWidth: 0.7 })
+  );
+};
 var envelope = (fill2) => mark(
   path("M3.2 5.2h17.6c.7 0 1.3.4 1.6 1L12 13.4 1.6 6.2c.3-.6.9-1 1.6-1Z", fill2),
   path("M1.6 8.2l9.7 6.7a1.2 1.2 0 0 0 1.4 0l9.7-6.7v8.6a2 2 0 0 1-2 2H3.6a2 2 0 0 1-2-2V8.2Z", fill2)
@@ -75011,6 +75034,8 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const grok = connector.grokBot ?? {};
   const targets = grok.targets ?? [];
   const cb = grok.callback ?? {};
+  const pubInputId = (0, import_react56.useId)();
+  const portInputId = (0, import_react56.useId)();
   const [adding, setAdding] = (0, import_react56.useState)(targets.length === 0);
   const [editingId, setEditingId] = (0, import_react56.useState)(null);
   const [showMore, setShowMore] = (0, import_react56.useState)(false);
@@ -75021,7 +75046,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const [description, setDescription] = (0, import_react56.useState)("");
   const [publicBaseUrl, setPublicBaseUrl] = (0, import_react56.useState)(cb.publicBaseUrl ?? "");
   const [listenPort, setListenPort] = (0, import_react56.useState)(String(cb.listenPort ?? 17842));
-  const [showCbAdv, setShowCbAdv] = (0, import_react56.useState)(cb.requireSignature === true);
+  const [showCbAdv, setShowCbAdv] = (0, import_react56.useState)(false);
   const [testNote, setTestNote] = (0, import_react56.useState)(null);
   const [secretFeedback, setSecretFeedback] = (0, import_react56.useState)(null);
   const [urlCopyFailed, setUrlCopyFailed] = (0, import_react56.useState)(false);
@@ -75045,9 +75070,6 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   (0, import_react56.useEffect)(() => {
     if (cb.listenPort !== void 0) setListenPort(String(cb.listenPort));
   }, [cb.listenPort]);
-  (0, import_react56.useEffect)(() => {
-    if (cb.requireSignature === true) setShowCbAdv(true);
-  }, [cb.requireSignature]);
   const cbEnabled = cb.enabled === true;
   const cbUnreachable = cbEnabled && cb.mode === "unreachable";
   const publicUrl = !cbUnreachable ? cb.callbackUrl ?? "" : "";
@@ -75182,32 +75204,68 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
     { className: "bt-connector-form bt-grokbot-form" },
     targets.length > 0 ? (0, import_react56.createElement)(
       "div",
-      { className: "bt-grokbot-list" },
-      targets.map((target) => (0, import_react56.createElement)(
+      { className: "bt-grokbot-sec" },
+      (0, import_react56.createElement)(
         "div",
-        { key: target.id, className: "bt-mail-rule bt-grokbot-target" },
-        (0, import_react56.createElement)(
-          "span",
-          { className: "bt-connector-text" },
-          (0, import_react56.createElement)("span", { className: "bt-mail-rule-name" }, target.name),
-          (0, import_react56.createElement)("span", { className: "bt-connector-status" }, testNote?.id === target.id ? testNote.text : target.description || target.host || "")
-        ),
-        (0, import_react56.createElement)(
-          "span",
-          { className: "bt-grokbot-row-actions" },
-          (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", title: t("Sends a test webhook request"), disabled: busy || readOnly, onClick: () => testTarget(target) }, t("Test")),
-          (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => startEdit(target) }, t("Edit")),
-          (0, import_react56.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm",
-            disabled: busy || readOnly,
-            onClick: () => {
-              if (editingId === target.id) resetForm();
-              void run2(actions.connectorSet(connector.id, { removeTargetId: target.id }));
-            }
-          }, t("Remove"))
-        )
-      ))
+        { className: "bt-grokbot-sec-head" },
+        (0, import_react56.createElement)("span", { className: "bt-grokbot-sec-title" }, t("Targets")),
+        !readOnly && !formOpen ? (0, import_react56.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-with-icon",
+          disabled: busy,
+          onClick: startAdd
+        }, (0, import_react56.createElement)(PlusIcon), t("Add")) : null
+      ),
+      (0, import_react56.createElement)(
+        "div",
+        { className: "bt-grokbot-list" },
+        targets.map((target) => (0, import_react56.createElement)(
+          "div",
+          {
+            key: target.id,
+            className: "bt-grokbot-target",
+            "data-editing": editingId === target.id ? "" : void 0
+          },
+          (0, import_react56.createElement)(
+            "span",
+            { className: "bt-connector-text" },
+            (0, import_react56.createElement)("span", { className: "bt-grokbot-target-name" }, target.name),
+            (0, import_react56.createElement)(
+              "span",
+              { className: testNote?.id === target.id ? "bt-grokbot-target-sub bt-grokbot-test-ok" : "bt-grokbot-target-sub" },
+              testNote?.id === target.id ? testNote.text : target.description || target.host || ""
+            )
+          ),
+          (0, import_react56.createElement)(
+            "span",
+            { className: "bt-grokbot-row-actions" },
+            (0, import_react56.createElement)("button", {
+              type: "button",
+              className: "bt-grokbot-act",
+              title: t("Sends a test webhook request"),
+              disabled: busy || readOnly,
+              onClick: () => testTarget(target)
+            }, t("Test")),
+            (0, import_react56.createElement)("button", {
+              type: "button",
+              className: "bt-grokbot-act",
+              disabled: busy || readOnly,
+              onClick: () => startEdit(target)
+            }, t("Edit")),
+            (0, import_react56.createElement)("button", {
+              type: "button",
+              className: "bt-icon-btn bt-grokbot-del",
+              "aria-label": t("Remove"),
+              title: t("Remove"),
+              disabled: busy || readOnly,
+              onClick: () => {
+                if (editingId === target.id) resetForm();
+                void run2(actions.connectorSet(connector.id, { removeTargetId: target.id }));
+              }
+            }, (0, import_react56.createElement)(TrashIcon))
+          )
+        ))
+      )
     ) : null,
     formOpen ? (0, import_react56.createElement)(
       "div",
@@ -75263,18 +75321,14 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
         { className: "bt-connector-form-row bt-grokbot-foot" },
         (0, import_react56.createElement)("button", {
           type: "button",
-          className: "bt-connector-link",
+          className: "bt-grokbot-fold",
           "aria-expanded": showMore,
           disabled: busy,
           onClick: () => setShowMore((v) => !v)
-        }, showMore ? t("Hide options") : t("More options")),
+        }, showMore ? t("Hide options") : t("More options"), (0, import_react56.createElement)(ChevronDownIcon)),
         targets.length > 0 || isEditing ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: resetForm }, t("Cancel")) : null,
         (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !canSubmit, onClick: submitTarget }, busy ? t("Saving…") : isEditing ? t("Save") : targets.length > 0 ? t("Add") : t("Connect"))
       )
-    ) : !readOnly ? (0, import_react56.createElement)(
-      "div",
-      { className: "bt-connector-form-row" },
-      (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy, onClick: startAdd }, t("Add Grok Bot"))
     ) : null,
     targets.length > 0 ? (0, import_react56.createElement)(
       "div",
@@ -75285,109 +75339,134 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
         disabled: busy || readOnly,
         onChange: (checked) => void run2(actions.connectorSet(connector.id, { callback: { enabled: checked } }))
       }),
-      cbEnabled ? [
+      cbEnabled ? (0, import_react56.createElement)(
+        "div",
+        { className: "bt-grokbot-cb-body" },
         (0, import_react56.createElement)(
           "div",
-          { key: "net", className: "bt-grokbot-net" },
-          (0, import_react56.createElement)("input", {
-            className: "bt-input",
-            "aria-label": t("Public callback URL"),
-            placeholder: t("Public callback URL (https://…)"),
-            value: publicBaseUrl,
-            spellCheck: false,
-            autoComplete: "off",
-            disabled: busy || readOnly,
-            onChange: (e) => setPublicBaseUrl(e.target.value)
-          }),
-          urlDirty && !readOnly ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: saveCallback }, t("Save")) : null
-        ),
-        cbUnreachable ? (0, import_react56.createElement)("div", { key: "warn", className: "bt-grokbot-warn", role: "status" }, t("Requires a public https:// URL")) : null,
-        publicUrl ? (0, import_react56.createElement)(
-          "div",
-          { key: "uri", className: "bt-x-uri-row" },
-          (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, t("Callback URL")),
-          (0, import_react56.createElement)("code", { className: "bt-connector-uri bt-x-uri" }, publicUrl),
-          (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => copyUri(publicUrl) }, t("Copy")),
+          { className: "bt-grokbot-field" },
+          (0, import_react56.createElement)("label", { className: "bt-grokbot-label", htmlFor: pubInputId }, t("Public URL")),
           (0, import_react56.createElement)(
-            "span",
-            { className: "bt-connector-copied", role: urlCopyFailed ? "alert" : "status" },
-            urlCopyFailed ? (0, import_react56.createElement)("span", { className: "bt-grokbot-copy-err" }, t("Could not copy to clipboard")) : publicUrlCopies > 0 ? (0, import_react56.createElement)("span", { key: publicUrlCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
-          )
-        ) : null,
-        (0, import_react56.createElement)(
-          "div",
-          { key: "tools", className: "bt-connector-form-row bt-grokbot-foot" },
-          (0, import_react56.createElement)(
-            "span",
-            { className: "bt-x-links" },
-            !cbUnreachable && routinePrompt ? (0, import_react56.createElement)("button", {
-              type: "button",
-              className: "bt-connector-link",
-              onClick: () => {
-                setSecretFeedback(null);
-                void copyCode(routinePrompt).then((copied) => {
-                  if (!copied) setSecretFeedback({ ok: false, text: t("Could not copy to clipboard") });
-                });
-              }
-            }, t("Copy routine prompt")) : null,
+            "div",
+            { className: "bt-grokbot-net" },
+            (0, import_react56.createElement)("input", {
+              id: pubInputId,
+              className: "bt-input",
+              "aria-label": t("Public callback URL"),
+              placeholder: "https://…",
+              value: publicBaseUrl,
+              spellCheck: false,
+              autoComplete: "off",
+              disabled: busy || readOnly,
+              onChange: (e) => setPublicBaseUrl(e.target.value)
+            }),
+            urlDirty && !readOnly ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: saveCallback }, t("Save")) : null
+          ),
+          cbUnreachable ? (0, import_react56.createElement)("div", { className: "bt-grokbot-warn", role: "status" }, t("Requires a public https:// URL")) : publicUrl ? (0, import_react56.createElement)(
+            "div",
+            { className: "bt-grokbot-endpoint" },
+            (0, import_react56.createElement)("span", { className: "bt-grokbot-ep-label" }, t("Callback URL")),
+            (0, import_react56.createElement)("code", { className: "bt-grokbot-ep-code", title: publicUrl }, publicUrl),
             (0, import_react56.createElement)("button", {
               type: "button",
-              className: "bt-connector-link",
-              "aria-expanded": showCbAdv,
-              onClick: () => setShowCbAdv((v) => !v)
-            }, t("Advanced"))
-          ),
-          (0, import_react56.createElement)(
-            "span",
-            { className: "bt-connector-copied", role: secretFeedback?.ok === false ? "alert" : "status" },
-            secretFeedback ? secretFeedback.ok ? (0, import_react56.createElement)("span", { key: secretFeedback.text, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), secretFeedback.text) : (0, import_react56.createElement)("span", { key: secretFeedback.text, className: "bt-grokbot-copy-err" }, secretFeedback.text) : promptCopies > 0 ? (0, import_react56.createElement)("span", { key: promptCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
-          )
+              className: publicUrlCopies > 0 && !urlCopyFailed ? "bt-icon-btn bt-grokbot-copy-btn bt-grokbot-copied-ico" : "bt-icon-btn bt-grokbot-copy-btn",
+              "aria-label": t("Copy"),
+              title: publicUrlCopies > 0 && !urlCopyFailed ? t("Copied") : t("Copy"),
+              onClick: () => copyUri(publicUrl)
+            }, publicUrlCopies > 0 && !urlCopyFailed ? (0, import_react56.createElement)(CheckIcon) : (0, import_react56.createElement)(CopyIcon))
+          ) : null,
+          urlCopyFailed ? (0, import_react56.createElement)("div", { className: "bt-grokbot-copy-err", role: "alert" }, t("Could not copy to clipboard")) : null
+        ),
+        (0, import_react56.createElement)(
+          "div",
+          { className: "bt-grokbot-cb-bar" },
+          !cbUnreachable && routinePrompt ? (0, import_react56.createElement)("button", {
+            type: "button",
+            className: promptCopies > 0 ? "bt-soft bt-soft-sm bt-with-icon bt-grokbot-copied-btn" : "bt-soft bt-soft-sm bt-with-icon",
+            onClick: () => {
+              setSecretFeedback(null);
+              void copyCode(routinePrompt).then((copied) => {
+                if (!copied) setSecretFeedback({ ok: false, text: t("Could not copy to clipboard") });
+              });
+            }
+          }, promptCopies > 0 ? (0, import_react56.createElement)(CheckIcon) : (0, import_react56.createElement)(CopyIcon), promptCopies > 0 ? t("Copied") : t("Copy routine prompt")) : null,
+          (0, import_react56.createElement)("button", {
+            type: "button",
+            className: "bt-grokbot-fold bt-grokbot-adv-toggle",
+            "aria-expanded": showCbAdv,
+            onClick: () => setShowCbAdv((v) => !v)
+          }, t("Advanced"), (0, import_react56.createElement)(ChevronDownIcon))
         ),
         showCbAdv ? (0, import_react56.createElement)(
           "div",
-          { key: "adv", className: "bt-grokbot-adv" },
+          { className: "bt-grokbot-adv" },
           localUrl ? (0, import_react56.createElement)(
             "div",
-            { className: "bt-x-uri-row" },
-            (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, t("Local receiver")),
-            (0, import_react56.createElement)("code", { className: "bt-connector-uri bt-x-uri" }, localUrl),
-            (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => copyUri(localUrl) }, t("Copy")),
+            { className: "bt-grokbot-adv-row" },
+            (0, import_react56.createElement)("span", { className: "bt-grokbot-adv-label" }, t("Local receiver")),
             (0, import_react56.createElement)(
               "span",
-              { className: "bt-connector-copied", role: urlCopyFailed && !publicUrl ? "alert" : "status" },
-              urlCopyFailed && !publicUrl ? (0, import_react56.createElement)("span", { className: "bt-grokbot-copy-err" }, t("Could not copy to clipboard")) : localUrlCopies > 0 ? (0, import_react56.createElement)("span", { key: localUrlCopies, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), t("Copied")) : null
+              { className: "bt-grokbot-adv-val" },
+              (0, import_react56.createElement)("code", { className: "bt-grokbot-ep-code", title: localUrl }, localUrl),
+              (0, import_react56.createElement)("button", {
+                type: "button",
+                className: localUrlCopies > 0 && !urlCopyFailed ? "bt-icon-btn bt-grokbot-copy-btn bt-grokbot-copied-ico" : "bt-icon-btn bt-grokbot-copy-btn",
+                "aria-label": t("Copy"),
+                title: localUrlCopies > 0 && !urlCopyFailed ? t("Copied") : t("Copy"),
+                onClick: () => copyUri(localUrl)
+              }, localUrlCopies > 0 && !urlCopyFailed ? (0, import_react56.createElement)(CheckIcon) : (0, import_react56.createElement)(CopyIcon))
             )
           ) : null,
           (0, import_react56.createElement)(
             "div",
-            { className: "bt-grokbot-port-row" },
-            (0, import_react56.createElement)("span", { className: "bt-x-uri-label" }, t("Port")),
-            (0, import_react56.createElement)("input", {
-              className: "bt-input bt-grokbot-port",
-              "aria-label": t("Callback port"),
-              placeholder: "17842",
-              value: listenPort,
-              spellCheck: false,
-              autoComplete: "off",
-              disabled: busy || readOnly,
-              onChange: (e) => setListenPort(e.target.value)
-            }),
-            portDirty && !readOnly ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: saveCallback }, t("Save")) : null
+            { className: "bt-grokbot-adv-row" },
+            (0, import_react56.createElement)("label", { className: "bt-grokbot-adv-label", htmlFor: portInputId }, t("Port")),
+            (0, import_react56.createElement)(
+              "span",
+              { className: "bt-grokbot-adv-ctrl" },
+              (0, import_react56.createElement)("input", {
+                id: portInputId,
+                className: "bt-input bt-grokbot-port",
+                "aria-label": t("Callback port"),
+                placeholder: "17842",
+                value: listenPort,
+                spellCheck: false,
+                autoComplete: "off",
+                disabled: busy || readOnly,
+                onChange: (e) => setListenPort(e.target.value)
+              }),
+              portDirty && !readOnly ? (0, import_react56.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: saveCallback }, t("Save")) : null
+            )
           ),
-          (0, import_react56.createElement)(SwitchRow, {
-            label: t("Require HMAC signature"),
-            on: cb.requireSignature === true,
-            disabled: busy || readOnly,
-            onChange: (checked) => void run2(actions.connectorSet(connector.id, { callback: { requireSignature: checked } }))
-          }),
+          (0, import_react56.createElement)(
+            "div",
+            { className: "bt-grokbot-adv-row bt-grokbot-adv-switch" },
+            (0, import_react56.createElement)(SwitchRow, {
+              label: t("Require HMAC signature"),
+              on: cb.requireSignature === true,
+              disabled: busy || readOnly,
+              onChange: (checked) => void run2(actions.connectorSet(connector.id, { callback: { requireSignature: checked } }))
+            })
+          ),
           cb.requireSignature === true ? (0, import_react56.createElement)(
             "div",
-            { className: "bt-x-links" },
-            (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t("Copy callback secret")),
-            (0, import_react56.createElement)("button", { type: "button", className: "bt-connector-link", disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t("Rotate secret"))
+            { className: "bt-grokbot-adv-row" },
+            (0, import_react56.createElement)("span", { className: "bt-grokbot-adv-label" }, t("Callback secret")),
+            (0, import_react56.createElement)(
+              "span",
+              { className: "bt-grokbot-adv-ctrl" },
+              (0, import_react56.createElement)("button", { type: "button", className: "bt-grokbot-act", disabled: busy || readOnly, onClick: () => copyCallbackSecret(false) }, t("Copy secret")),
+              (0, import_react56.createElement)("button", { type: "button", className: "bt-grokbot-act", disabled: busy || readOnly, onClick: () => copyCallbackSecret(true) }, t("Rotate secret"))
+            )
+          ) : null,
+          secretFeedback ? (0, import_react56.createElement)(
+            "div",
+            { className: "bt-grokbot-adv-feedback", role: secretFeedback.ok ? "status" : "alert" },
+            secretFeedback.ok ? (0, import_react56.createElement)("span", { key: secretFeedback.text, className: "bt-connector-copied-text" }, (0, import_react56.createElement)(CheckIcon), secretFeedback.text) : (0, import_react56.createElement)("span", { key: secretFeedback.text, className: "bt-grokbot-copy-err" }, secretFeedback.text)
           ) : null
-        ) : null
-      ] : null
+        ) : null,
+        !showCbAdv && secretFeedback ? (0, import_react56.createElement)("div", { className: "bt-grokbot-copy-err", role: "alert" }, secretFeedback.text) : null
+      ) : null
     ) : null
   );
 }
@@ -76133,17 +76212,57 @@ var CONNECTOR_CSS = `
 .bt-x-hint{font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-x-links{display:inline-flex;align-items:center;gap:12px;min-width:0}
 .bt-x-foot{min-height:28px}
-.bt-grokbot-form{gap:10px}
-.bt-grokbot-form .bt-connector-link{display:inline-flex;align-items:center;min-height:28px}
-.bt-grokbot-list,.bt-grokbot-add,.bt-grokbot-cb,.bt-grokbot-adv{display:flex;flex-direction:column;gap:8px}
-.bt-grokbot-row-actions{flex:none;display:inline-flex;align-items:center;gap:10px}
-.bt-grokbot-cb{margin-top:2px;padding-top:10px;border-top:1px solid var(--bt-line)}
+.bt-grokbot-form{padding-left:0;padding-top:12px;border-top:.5px solid var(--bt-line);gap:14px}
+.bt-grokbot-sec{display:flex;flex-direction:column;gap:8px;min-width:0}
+.bt-grokbot-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px}
+.bt-grokbot-sec-title{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
+.bt-grokbot-list{display:flex;flex-direction:column;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-main);overflow:hidden}
+.bt-grokbot-target{display:flex;align-items:center;gap:12px;padding:10px 12px;min-height:50px;box-sizing:border-box;transition:background-color .12s ease}
+.bt-grokbot-target+.bt-grokbot-target{border-top:.5px solid var(--bt-line)}
+.bt-grokbot-target[data-editing]{background:var(--bt-hover)}
+.bt-grokbot-target-name{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-grokbot-target-sub{font-size:12px;line-height:16px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-grokbot-test-ok{color:var(--bt-green)}
+.bt-grokbot-row-actions{flex:none;display:inline-flex;align-items:center;gap:4px}
+.bt-grokbot-act{flex:none;display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-grokbot-act:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-grokbot-act:disabled{opacity:.45;cursor:default}
+.bt-grokbot-act:focus-visible,.bt-grokbot-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-grokbot-del{border-radius:6px;color:var(--bt-ink-3)}
+.bt-grokbot-del svg{width:14px;height:14px}
+.bt-grokbot-del:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 10%,transparent);color:var(--bt-danger)}
+.bt-grokbot-del:disabled{opacity:.45;cursor:default}
+.bt-grokbot-add{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-main)}
+.bt-grokbot-foot{min-height:28px;flex-wrap:wrap}
+.bt-grokbot-fold{flex:none;display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;margin-left:-8px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-grokbot-fold:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-grokbot-fold:disabled{opacity:.45;cursor:default}
+.bt-grokbot-fold svg{width:13px;height:13px;color:var(--bt-ink-3);transition:transform .16s ease,color .12s ease}
+.bt-grokbot-fold[aria-expanded=true] svg{transform:rotate(180deg);color:var(--bt-ink-2)}
+.bt-grokbot-cb{display:flex;flex-direction:column;gap:10px;padding-top:12px;border-top:.5px solid var(--bt-line)}
+.bt-grokbot-cb-body{display:flex;flex-direction:column;gap:10px;min-width:0}
+.bt-grokbot-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.bt-grokbot-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-grokbot-net{display:flex;align-items:center;gap:8px;min-width:0}
 .bt-grokbot-net .bt-input{flex:1;min-width:0}
-.bt-grokbot-port-row{display:flex;align-items:center;gap:8px;min-width:0}
-.bt-grokbot-port{width:96px;flex:none}
-.bt-grokbot-adv{padding:10px 12px;border-radius:10px;background:var(--bt-hover)}
-.bt-grokbot-foot{min-height:28px;flex-wrap:wrap}
+.bt-grokbot-endpoint{display:flex;align-items:center;gap:8px;height:32px;padding:0 4px 0 10px;border-radius:8px;background:var(--bt-hover);min-width:0}
+.bt-grokbot-ep-label{flex:none;font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-3);white-space:nowrap}
+.bt-grokbot-ep-code{flex:1;min-width:0;font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11.5px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all}
+.bt-grokbot-copy-btn{flex:none;width:28px;height:28px;border-radius:6px;color:var(--bt-ink-2)}
+.bt-grokbot-copy-btn svg{width:14px;height:14px}
+.bt-grokbot-copied-ico,.bt-grokbot-copied-btn svg{color:var(--bt-green)}
+.bt-grokbot-cb-bar{display:flex;align-items:center;gap:8px;min-height:28px;flex-wrap:wrap}
+.bt-grokbot-adv-toggle{margin-left:auto;margin-right:0}
+.bt-grokbot-adv{display:flex;flex-direction:column;border:1px solid var(--bt-line);border-radius:10px;background:var(--bt-main);overflow:hidden;animation:bt-veil-in .18s ease-out}
+.bt-grokbot-adv-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;min-height:42px;box-sizing:border-box;min-width:0}
+.bt-grokbot-adv-row+.bt-grokbot-adv-row{border-top:.5px solid var(--bt-line)}
+.bt-grokbot-adv-switch{display:block;padding:10px 12px}
+.bt-grokbot-adv-label{flex:none;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);white-space:nowrap}
+.bt-grokbot-adv-val{flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-end;gap:4px}
+.bt-grokbot-adv-val .bt-grokbot-ep-code{text-align:right}
+.bt-grokbot-adv-ctrl{flex:none;display:inline-flex;align-items:center;gap:6px}
+.bt-grokbot-port{width:88px;height:30px;flex:none;font-variant-numeric:tabular-nums}
+.bt-grokbot-adv-feedback{padding:0 12px 9px}
 .bt-grokbot-warn{font-size:12px;line-height:16px;color:var(--bt-warn)}
 .bt-grokbot-copy-err{font-size:12px;line-height:16px;color:var(--bt-danger)}
 .bt-mail-rule-wrap{position:relative;display:inline-flex;align-items:center}

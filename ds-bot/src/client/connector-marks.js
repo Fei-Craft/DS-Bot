@@ -5,7 +5,7 @@
 // marks are drawn here (the IM page reuses the Telegram, WeChat, Discord, QQ and
 // Slack ones): Slack, Canva, monday.com, Attio, Exa, DeepWiki,
 // Microsoft Learn, Amap and the envelope. See NOTICE.
-import { createElement as h } from 'react'
+import { createElement as h, useId } from 'react'
 
 const svg = (...kids) => h('svg', { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true }, ...kids)
 const path = (d, fill) => h('path', { d, fill })
@@ -143,13 +143,22 @@ const AmapMark = mark(
   path('M20.6 3.4L9.1 14.4l1.1 5.8 3.2-3.7 7.2-13.1Z', '#1565C0'),
   path('M20.6 3.4l-7.2 13.1 4.8 3.9 2.4-17Z', '#1E88E5'))
 
-// Grok Bot: official application icon (rounded square with white dome peeking
-// from bottom-left against black backdrop and two tilted eyes). See NOTICE.
-const GrokBotMark = () => svg(
-  h('rect', { x: 0.4, y: 0.4, width: 23.2, height: 23.2, rx: 5.8, fill: '#FFFFFF', stroke: 'var(--bt-line-2)', strokeWidth: 0.8 }),
-  path('M0 8.5V6A6 6 0 0 1 6 0H18A6 6 0 0 1 24 6V16.6A13.6 13.6 0 0 0 0 8.5Z', '#0A0A0A'),
-  path('M9.15 12.67L11.35 15.79A1.66 1.66 0 0 0 14.06 13.88L11.86 10.76A1.66 1.66 0 0 0 9.15 12.67Z', '#0A0A0A'),
-  path('M15.16 8.84Q17.02 10.84 18.35 13.16A1.06 1.06 0 0 0 20.06 11.9Q18.84 9.48 16.88 7.58A1.06 1.06 0 0 0 15.16 8.84Z', '#0A0A0A'))
+// Grok Bot: official application icon (rounded black square clipped around
+// the white dome peeking from bottom-left and two tilted capsule eyes).
+// See NOTICE.
+const GrokBotMark = () => {
+  const clipId = useId()
+  return svg(
+    h('defs', null,
+      h('clipPath', { id: clipId },
+        h('rect', { x: 0, y: 0, width: 24, height: 24, rx: 5.5 }))),
+    h('g', { clipPath: `url(#${clipId})` },
+      h('rect', { width: 24, height: 24, fill: '#000000' }),
+      h('circle', { cx: 10.18, cy: 17.95, r: 13.82, fill: '#FFFFFF' }),
+      h('path', { d: 'M10.45 11.74L12.77 15.04', stroke: '#000000', strokeWidth: 3.52, strokeLinecap: 'round' }),
+      h('path', { d: 'M16.5 8.12Q18.32 10.18 19.66 12.62', stroke: '#000000', strokeWidth: 2.18, strokeLinecap: 'round' })),
+    h('rect', { x: 0.35, y: 0.35, width: 23.3, height: 23.3, rx: 5.15, fill: 'none', stroke: 'var(--bt-line)', strokeWidth: 0.7 }))
+}
 
 // The mailbox and the mail providers with no separate symbol.
 const envelope = fill => mark(
