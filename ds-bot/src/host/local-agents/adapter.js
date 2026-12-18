@@ -952,55 +952,57 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
 
     const requestedRoute = options[FAILOVER_REQUESTED] ?? route
-    const verifyPair = async (closeExisting = true) => {
+    const verifyPairSync = () => {
       const targetSpec = this.specOf(route)
       if (requestedRoute !== undefined && requestedRoute !== route) {
         const reqSpec = this.specOf(requestedRoute)
         if (reqSpec === undefined || reqSpec.enabled === false) {
-          if (closeExisting) {
-            const cur = this.live.get(sessionId)
-            if (cur !== undefined) await this.closeLive(cur)
+          return {
+            ok: false,
+            error: new LlmError(
+              reqSpec === undefined
+                ? `Unknown local agent ${requestedRoute}`
+                : `${reqSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+              'LOCAL_AGENT_MISSING',
+            ),
           }
-          throw new LlmError(
-            reqSpec === undefined
-              ? `Unknown local agent ${requestedRoute}`
-              : `${reqSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
-            'LOCAL_AGENT_MISSING',
-          )
         }
         // If failover sibling B was removed, disabled, or opted out of failover — or
         // bound route A opted out of failover — never hard-fail while another sibling C
         // may be healthy: disqualify B and let stream() re-route from A's latest policy.
         if (targetSpec === undefined || targetSpec.enabled === false || targetSpec.autoFailover === false || reqSpec.autoFailover === false) {
-          if (closeExisting) {
-            const cur = this.live.get(sessionId)
-            if (cur !== undefined) await this.closeLive(cur)
-          }
           const disqualified = targetSpec === undefined || targetSpec.enabled === false || targetSpec.autoFailover === false
             ? route
             : undefined
-          throw Object.assign(new Error('local agent failover policy changed'), {
-            code: 'LOCAL_AGENT_REROUTE',
-            disqualifiedRoute: disqualified,
-          })
+          return {
+            ok: false,
+            error: Object.assign(new Error('local agent failover policy changed'), {
+              code: 'LOCAL_AGENT_REROUTE',
+              disqualifiedRoute: disqualified,
+            }),
+          }
         }
-        return targetSpec
+        return { ok: true, spec: targetSpec }
       }
       if (targetSpec === undefined) {
-        if (closeExisting) {
-          const cur = this.live.get(sessionId)
-          if (cur !== undefined) await this.closeLive(cur)
-        }
-        throw new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING')
+        return { ok: false, error: new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING') }
       }
       if (targetSpec.enabled === false) {
-        if (closeExisting) {
-          const cur = this.live.get(sessionId)
-          if (cur !== undefined) await this.closeLive(cur)
+        return {
+          ok: false,
+          error: new LlmError(`${targetSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING'),
         }
-        throw new LlmError(`${targetSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
       }
-      return targetSpec
+      return { ok: true, spec: targetSpec }
+    }
+    const verifyPair = async (closeExisting = true) => {
+      const check = verifyPairSync()
+      if (check.ok) return check.spec
+      if (closeExisting) {
+        const cur = this.live.get(sessionId)
+        if (cur !== undefined) await this.closeLive(cur)
+      }
+      throw check.error
     }
 
     for (;;) {
@@ -1033,7 +1035,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
         continue
       }
-      spec = await verifyPair(true)
+      const preExistingCheck = verifyPairSync()
+      if (!preExistingCheck.ok) {
+        await verifyPair(true)
+      }
+      spec = preExistingCheck.spec
       if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
       const resolveSecrets = () => (supportsSecretEnv(spec) ? this.deps.secretEnvForSession?.(sessionId) ?? {} : {})
       const existing = this.live.get(sessionId)
@@ -1121,8 +1127,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           isolateAcpForSecrets && other === sameRouteEngine ? { forceRelease: true } : undefined,
         ).catch(() => {})))
         options.signal?.throwIfAborted()
-        // Re-check after awaiting cross-route cleanup so concurrent cold callers
-        // reuse an already-published compatible live instead of clobbering it.
+        // Synchronously re-check live, gates, barriers, and route policy with zero
+        // awaits between this check and `this.live.set(sessionId, live)` so concurrent
+        // cold callers reuse the first published live instead of clobbering it.
         if (this.live.get(sessionId) !== undefined
           || this.closingRoutes.get(route) !== undefined
           || this.hasRouteGate(route)
@@ -1130,7 +1137,11 @@ export class LocalAgentAdapter extends LlmAdapter {
           || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
           continue
         }
-        spec = await verifyPair(true)
+        const postCleanupCheck = verifyPairSync()
+        if (!postCleanupCheck.ok) {
+          await verifyPair(true)
+        }
+        spec = postCleanupCheck.spec
         if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
       }
 
@@ -2548,6 +2559,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       } else if (promptBlocks.length > 0 || live.spec.kind === 'acp' || live.spec.kind === 'claude') {
         promptBlocks = mergeTextBlocks([{ type: 'text', text: updated }, ...promptBlocks])
         sentInstructions = true
+      }
+    }
+    if (!live.dead) {
+      const preSendVerdict = checkBeforeOpenSync()
+      if (preSendVerdict.action !== 'ok') {
+        const nextTried = await handlePreOpenCheck(preSendVerdict)
+        yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+        return
       }
     }
     if (live.dead) {
@@ -4042,9 +4061,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       live.engineSession = opened
       if (signal?.aborted) throw signal.reason ?? new Error('aborted')
+      const postOpenVerdict = typeof beforeOpen === 'function' ? beforeOpen() : undefined
       const latestPreset = this.deps.presetFor(sessionId)
       const latestReview = this.deps.reviewFor?.(sessionId) === true
-      if (latestPreset === effectivePreset && latestReview === effectiveReview) return live.engineSession
+      if ((postOpenVerdict === undefined || postOpenVerdict.action === 'ok')
+        && latestPreset === effectivePreset
+        && latestReview === effectiveReview) {
+        return live.engineSession
+      }
       const openedSession = live.engineSession
       live.engineSession = undefined
       const teardown = (async () => {
@@ -4062,6 +4086,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         await teardown
       } finally {
         if (live.openPromise === teardownWait) live.openPromise = undefined
+      }
+      if (postOpenVerdict !== undefined && postOpenVerdict.action !== 'ok') {
+        throw Object.assign(new Error('local agent pre-open check failed'), {
+          code: 'LOCAL_AGENT_PREOPEN',
+          verdict: postOpenVerdict,
+        })
       }
       if (attempt >= 2) {
         await this.closeLive(live, { idle: true }).catch(() => {})

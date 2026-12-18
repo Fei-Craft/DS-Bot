@@ -1432,12 +1432,13 @@ test('filtering by a non-matching query keeps an account row with an unsaved edi
   nameInput.props.onChange({ target: { value: 'Work Draft Name' } })
   tree = render()
 
-  // Filter by a non-matching query ("QA"), then clear the filter: draft must survive intact.
+  // Filter by a totally non-matching query: draft stays mounted AND empty state must NOT show alongside it.
   const search = find(tree, node => node.type === 'input' && node.props?.type === 'search')
-  search.props.onChange({ target: { value: 'QA' } })
+  search.props.onChange({ target: { value: 'zzz-no-match' } })
   tree = render()
   const pinnedInput = find(tree, node => node.type === 'input' && node.props?.placeholder === 'Work')
   assert.ok(pinnedInput, 'row being edited stays mounted while filtering')
   assert.equal(pinnedInput.props.value, 'Work Draft Name', 'unsaved edit draft is preserved while filtering')
+  assert.equal(textOf(tree).includes('No matching accounts.'), false, 'empty-state notice must not render while pinned edit form is visible')
   harness.unmount()
 })

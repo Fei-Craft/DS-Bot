@@ -465,15 +465,6 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     () => query.trim().toLowerCase().split(/\s+/).filter(Boolean),
     [query],
   )
-  const visibleGroups = useMemo(() => {
-    if (queryTokens.length === 0) return groups
-    return groups
-      .map(group => ({
-        ...group,
-        accounts: group.accounts.filter(account => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens)),
-      }))
-      .filter(group => group.accounts.length > 0)
-  }, [groups, queryTokens, loginOpenRoutes])
 
   // Prefetch quotas for every signed-in enabled quota-capable account as soon as
   // Settings → Models → Local agents loads.
@@ -823,7 +814,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
         ? h('div', { className: 'bt-set-card' },
           h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No agent CLIs found'))))
         : null,
-      groups.length > 0 && visibleGroups.length === 0
+      groups.length > 0 && orderedBlocks.length === 0 && editing !== 'profile:new'
         ? h('div', { className: 'bt-set-card' },
           h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No matching accounts.'))))
         : null,

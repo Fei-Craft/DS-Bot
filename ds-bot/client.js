@@ -93697,13 +93697,6 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     () => query.trim().toLowerCase().split(/\s+/).filter(Boolean),
     [query]
   );
-  const visibleGroups = (0, import_react87.useMemo)(() => {
-    if (queryTokens.length === 0) return groups;
-    return groups.map((group) => ({
-      ...group,
-      accounts: group.accounts.filter((account) => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens))
-    })).filter((group) => group.accounts.length > 0);
-  }, [groups, queryTokens, loginOpenRoutes]);
   const { quotaRoutes, initialQuotas } = (0, import_react87.useMemo)(() => {
     const routes = [];
     const initial = {};
@@ -94078,7 +94071,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
         { className: "bt-set-card" },
         (0, import_react87.createElement)("div", { className: "bt-set-row" }, (0, import_react87.createElement)("span", { className: "bt-set-hint" }, t("No agent CLIs found")))
       ) : null,
-      groups.length > 0 && visibleGroups.length === 0 ? (0, import_react87.createElement)(
+      groups.length > 0 && orderedBlocks.length === 0 && editing !== "profile:new" ? (0, import_react87.createElement)(
         "div",
         { className: "bt-set-card" },
         (0, import_react87.createElement)("div", { className: "bt-set-row" }, (0, import_react87.createElement)("span", { className: "bt-set-hint" }, t("No matching accounts.")))

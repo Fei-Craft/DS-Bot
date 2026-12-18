@@ -1484,56 +1484,84 @@ export function install(rt, {
           if (entry === undefined) throw new Error('Unknown profile')
           const route = profileRoute(entry.baseRoute, entry.id)
           const release = adapter.gateRoute(route)
-          const retiredWasPresent = store().retiredProfiles.includes(route)
-          const snapshot = {
-            sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
-          }
-          let healed = false
-          let removedIndex = -1
+          pendingConfigUpdates.add(route)
           try {
             await manager.cancelLogin(route)
             try {
-              healed = (await manager.healRoute(route)) === 'healed'
+              await manager.healRoute(route)
             } catch (error) {
               throw Object.assign(
                 new Error(`the profile cannot be removed until the earlier session cleanup is saved; retry the removal`),
                 { code: 'bot/invalid', cause: error },
               )
             }
-            removedIndex = store().profiles.findIndex(profile => profile?.baseRoute === entry.baseRoute && profile?.id === entry.id)
-            if (removedIndex === -1) throw new Error('Unknown profile')
-            store().profiles.splice(removedIndex, 1)
-            const retired = store().retiredProfiles
-            if (!retired.includes(route)) retired.push(route)
-            dropPersistedWindows(route)
+            const existsNow = store().profiles.some(profile => profile?.baseRoute === entry.baseRoute && profile?.id === entry.id)
+            if (!existsNow) throw new Error('Unknown profile')
+            bumpRouteConfigGen(route)
+            await adapter.closeRoute(route, 'the local agent profile was removed', { code: 'LOCAL_AGENT_MISSING' })
+            const applyRemoval = () => {
+              const idx = store().profiles.findIndex(profile => profile?.baseRoute === entry.baseRoute && profile?.id === entry.id)
+              if (idx !== -1) store().profiles.splice(idx, 1)
+              const retired = store().retiredProfiles
+              if (!retired.includes(route)) retired.push(route)
+              dropPersistedWindows(route)
+              clearRouteSessions(route)
+            }
+            let committed = false
+            await rt.save({
+              required: true,
+              stage: () => {
+                const list = store().profiles
+                const idx = list.findIndex(profile => profile?.baseRoute === entry.baseRoute && profile?.id === entry.id)
+                const removedEntry = idx !== -1 ? list.splice(idx, 1)[0] : undefined
+                const retired = store().retiredProfiles
+                const addedRetired = !retired.includes(route)
+                if (addedRetired) retired.push(route)
+                const windows = store().windows
+                const hadWindow = safeWindowKey(route) && Object.hasOwn(windows, route)
+                const prevWindow = hadWindow ? windows[route] : undefined
+                if (hadWindow) delete windows[route]
+                const sessions = store().sessions
+                const removedSessions = []
+                for (const [sid, rec] of Object.entries(sessions)) {
+                  if (rec?.route === route) {
+                    removedSessions.push([sid, rec])
+                    delete sessions[sid]
+                  }
+                }
+                return () => {
+                  if (removedEntry !== undefined && !list.includes(removedEntry)) {
+                    list.splice(Math.min(idx, list.length), 0, removedEntry)
+                  }
+                  if (addedRetired) {
+                    const at = retired.indexOf(route)
+                    if (at !== -1) retired.splice(at, 1)
+                  }
+                  if (hadWindow && !Object.hasOwn(windows, route)) {
+                    windows[route] = prevWindow
+                  }
+                  if (removedSessions.length > 0) {
+                    for (const [sid, rec] of removedSessions) {
+                      if (!Object.hasOwn(sessions, sid)) sessions[sid] = rec
+                    }
+                  }
+                }
+              },
+              commit: () => {
+                applyRemoval()
+                committed = true
+              },
+            })
+            if (!committed) applyRemoval()
             adapter.dropWindows(route)
             rt.contextRuntime?.clearWindowCache?.()
             clearProfileProbe(route)
             manager.clearIdentityCache(route)
-            await adapter.closeRoute(route, 'the local agent profile was removed', { code: 'LOCAL_AGENT_MISSING' })
-            clearRouteSessions(route)
+            quotaProbes.invalidate(route, { dropLastGood: true })
             applyRoutes()
-            await rt.catalog?.({ fresh: true })
-            await rt.save({ required: true })
-          } catch (error) {
-            if (removedIndex !== -1 && !store().profiles.includes(entry)) {
-              store().profiles.splice(Math.min(removedIndex, store().profiles.length), 0, entry)
-            }
-            if (!retiredWasPresent) {
-              const retired = store().retiredProfiles
-              const at = retired.indexOf(route)
-              if (at !== -1) retired.splice(at, 1)
-            }
-            if (!healed) {
-              const sessions = store().sessions
-              for (const sessionId of Object.keys(sessions)) {
-                if (sessions[sessionId]?.route === route) delete sessions[sessionId]
-              }
-              Object.assign(sessions, snapshot.sessions)
-            }
-            applyRoutes()
-            throw error
+            await rt.catalog?.({ fresh: true }).catch(() => {})
           } finally {
+            pendingConfigUpdates.delete(route)
             release()
           }
           return profilesView()

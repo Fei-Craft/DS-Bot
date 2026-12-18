@@ -1826,3 +1826,155 @@ test('real ensureMcp() propagates OS EADDRINUSE listen error even when route clo
     return true
   })
 })
+
+test('concurrent cold liveFor() calls pausing in cross-route cleanup share one live instead of clobbering (R10 P1-1)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex', claude: '/fake/bin/claude' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+
+  let cleanupCalls = 0
+  let bothInCleanup
+  const bothReady = new Promise(r => { bothInCleanup = r })
+  const waiters = []
+  adapter.engines.set('local-claude-code', {
+    async closeRetainedSession() {
+      cleanupCalls += 1
+      if (cleanupCalls === 2) bothInCleanup()
+      await new Promise(r => { waiters.push(r) })
+    },
+    async close() {},
+  })
+
+  const p1 = adapter.liveFor({ sessionId: 's-cold-race', provider: 'local-codex-cli', model: 'default' })
+  const p2 = adapter.liveFor({ sessionId: 's-cold-race', provider: 'local-codex-cli', model: 'default' })
+  await bothReady
+  for (const r of waiters) r()
+  const [live1, live2] = await Promise.all([p1, p2])
+  assert.equal(live1, live2, 'concurrent cold liveFor callers must receive the exact same live instance')
+  assert.equal(adapter.live.get('s-cold-race'), live1)
+})
+
+test('disabling primary A while failover sibling B is opening rejects without sending prompt to B (R10 P1-2)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const work = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+  adapter.ensureMcp = async () => ({ url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} })
+
+  // Put primary A into cooldown so stream() selects failover sibling B.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  let releaseOpenB
+  let openBEntered
+  const openBReady = new Promise(r => { openBEntered = r })
+  let promptCalledOnB = false
+  let closedSessionOnB = false
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async () => {
+      assert.equal(route, work.route)
+      openBEntered()
+      await new Promise(r => { releaseOpenB = r })
+      return { threadId: 'b-thread', dead: false, next: () => new Promise(() => {}) }
+    },
+    prompt: async () => { promptCalledOnB = true },
+    closeSession: async () => { closedSessionOnB = true; return true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-disable-mid-open',
+    messages: [{ role: 'user', content: 'hi' }],
+  }))
+  await openBReady
+
+  // Disable primary A while B's engine.open() is suspended (preset unchanged!).
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  releaseOpenB()
+
+  await assert.rejects(streamP, err => err?.code === 'LOCAL_AGENT_MISSING')
+  assert.equal(promptCalledOnB, false, 'failover sibling B must never receive prompt after primary A was disabled')
+  assert.equal(closedSessionOnB, true, 'unsent opened session on B must be torn down')
+})
+
+test('local-agent-profile-remove isolates uncommitted deletion via stage/commit and never leaks to concurrent saves (R10 P1-3)', async (t) => {
+  let midSaveSnapshot = null
+  let rejectRequiredSave = false
+  const home = mkdtempSync(join(tmpdir(), 'dsb-la-rm-tx-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  let adapter
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: { bots: {}, rooms: {}, agents: {} },
+    teamTools: [],
+    save: async (opts) => {
+      if (opts?.stage) {
+        const rev = opts.stage()
+        rev?.()
+        if (rejectRequiredSave) {
+          rejectRequiredSave = false
+          throw new Error('simulated remove save failure')
+        }
+        opts.commit?.()
+      } else {
+        midSaveSnapshot = structuredClone(rt.state.localAgents)
+      }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  rt.state.localAgents.sessions.sWork = { route: work.route, cliSessionId: 'cli-w1' }
+
+  // Trigger an ordinary team save while profile-remove awaits closeRoute(), then fail required save.
+  const origCloseRoute = adapter.closeRoute.bind(adapter)
+  adapter.closeRoute = async (...args) => {
+    await rt.save()
+    return await origCloseRoute(...args)
+  }
+  rejectRequiredSave = true
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-remove', { baseRoute: 'local-codex-cli', id: work.id }),
+    /simulated remove save failure/,
+  )
+  assert.equal(midSaveSnapshot.profiles.length, 1, 'ordinary save during remove must not capture uncommitted profile deletion')
+  assert.equal(midSaveSnapshot.sessions.sWork.route, work.route, 'ordinary save during remove must not capture uncommitted session deletion')
+  assert.equal(rt.state.localAgents.profiles.length, 1, 'failed remove preserves profile in memory')
+  assert.equal(rt.state.localAgents.retiredProfiles.includes(work.route), false, 'failed remove does not retire route')
+  assert.equal(rt.state.localAgents.sessions.sWork.route, work.route, 'failed remove preserves session record')
+})
