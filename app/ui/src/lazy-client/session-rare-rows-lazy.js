@@ -4,11 +4,12 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadRareRows = createChunkLoader(
   () => import('../session-rare-rows.js'),
-  /\/session-rare-rows(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'session-rare-rows',
 )
 
 const LazyCompactionRow = createRetryableLazy(loadRareRows, m => m.CompactionRow)
 const LazySessionEventRow = createRetryableLazy(loadRareRows, m => m.SessionEventRow)
+const LazySessionEventGroupRow = createRetryableLazy(loadRareRows, m => m.SessionEventGroupRow)
 const LazyTurnTriggerRow = createRetryableLazy(loadRareRows, m => m.TurnTriggerRow)
 const LazyContextInjectionRow = createRetryableLazy(loadRareRows, m => m.ContextInjectionRow)
 const LazyTurnStatusRow = createRetryableLazy(loadRareRows, m => m.TurnStatusRow)
@@ -16,12 +17,16 @@ const LazyModelRetryRow = createRetryableLazy(loadRareRows, m => m.ModelRetryRow
 const LazyTurnErrorRow = createRetryableLazy(loadRareRows, m => m.TurnErrorRow)
 const LazyDeliverablesRow = createRetryableLazy(loadRareRows, m => m.DeliverablesRow)
 const LazySessionChangesRow = createRetryableLazy(loadRareRows, m => m.SessionChangesRow)
+const LazyTurnProcessBar = createRetryableLazy(loadRareRows, m => m.TurnProcessBar)
 
 export function CompactionRow(props) {
   return h(Suspense, { fallback: null }, h(LazyCompactionRow, props))
 }
 export function SessionEventRow(props) {
   return h(Suspense, { fallback: null }, h(LazySessionEventRow, props))
+}
+export function SessionEventGroupRow(props) {
+  return h(Suspense, { fallback: null }, h(LazySessionEventGroupRow, props))
 }
 export function TurnTriggerRow(props) {
   return h(Suspense, { fallback: null }, h(LazyTurnTriggerRow, props))
@@ -43,4 +48,7 @@ export function DeliverablesRow(props) {
 }
 export function SessionChangesRow(props) {
   return h(Suspense, { fallback: null }, h(LazySessionChangesRow, props))
+}
+export function TurnProcessBar(props) {
+  return h(Suspense, { fallback: null }, h(LazyTurnProcessBar, props))
 }

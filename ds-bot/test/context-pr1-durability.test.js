@@ -949,16 +949,23 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
     defaultMaxTokens: 4_000,
     checkRatio: 0.7, // usable=46k, check=32.2k, hard=43.7k
     withPruner: true,
-    toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : path === 't2-first.log' ? turn2FirstOutput : turn2SecondOutput),
+    toolExecute: async ({ path }) => {
+      if (path === 't2-first.log') {
+        // Steer while this call is in flight so maybeCut leaves the turn open
+        // (`entry.calls` still holds it). The next step of the same turn claims
+        // the user message; that is the case protectedPruneCutoff must not treat
+        // as a new turn boundary. A steer after the call has ended would cut the
+        // in-flight model, which is the restored between-step idle behavior.
+        agent.steer(createUserMessage({ content: [{ type: 'text', text: 'also check t2-second.log' }], source: { kind: 'user' } }))
+        return turn2FirstOutput
+      }
+      return path === 'old.log' ? oldHugeOutput : turn2SecondOutput
+    },
     onTurn: (step) => {
       if (step === 1) return { toolCall: { id: 'tc-t1', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
       if (step === 2) return { text: 'Done turn 1', usage: { inputTokens: 20_000, outputTokens: 100 } }
       if (step === 3) return { toolCall: { id: 'tc-t2-a', name: 'inspect_file', args: { path: 't2-first.log' } }, usage: { inputTokens: 24_000, outputTokens: 100 } }
-      if (step === 4) {
-        // User steers mid-turn right before step 4 calls another tool!
-        agent.steer(createUserMessage({ content: [{ type: 'text', text: 'also check t2-second.log' }], source: { kind: 'user' } }))
-        return { toolCall: { id: 'tc-t2-b', name: 'inspect_file', args: { path: 't2-second.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
-      }
+      if (step === 4) return { toolCall: { id: 'tc-t2-b', name: 'inspect_file', args: { path: 't2-second.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
       return { text: 'BOTH_TURN2_LOGS_INTACT', usage: { inputTokens: 20_000, outputTokens: 100 } }
     },
   })
@@ -967,8 +974,15 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
   await runTurn('Inspect t2-first.log')
   assert.equal(rt.chatOf('m1'), 'm1')
   assert.equal(calls.filter(c => c.kind === 'steward').length, 0)
+  assert.equal(
+    agent.session.snapshotEvents().some(ev => ev.type === 'turn/end' && ev.data?.reason?.kind === 'aborted'),
+    false,
+    'steer during an in-flight tool must stay in the same turn',
+  )
 
   const lastTurnMsgs = calls.filter(c => c.kind === 'turn').at(-1)?.messages ?? []
+  const lastUsers = lastTurnMsgs.filter(m => m.role === 'user').map(m => (m.content ?? []).map(b => b.text ?? '').join(''))
+  assert.equal(lastUsers.some(text => text.includes('also check t2-second.log')), true, 'mid-turn steer must be claimed into the same turn')
   const toolTexts = lastTurnMsgs.filter(m => m.role === 'tool').map(m => (m.content ?? []).map(b => b.text ?? '').join(''))
   const oldTxt = toolTexts.find(s => s.includes('TURN1_OLD_LOG')) ?? ''
   const firstTxt = toolTexts.find(s => s.includes('T2_FIRST_HEAD')) ?? ''

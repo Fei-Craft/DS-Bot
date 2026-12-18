@@ -2816,12 +2816,25 @@ export const Composer = memo(function Composer({
     && running
     && userQueuedIds.length > 0
     && typeof actions?.steerSessionQueue === 'function'
+  const canSendQueuedEmpty = !disabled
+    && !isRoomChat
+    && !isSubagent
+    && text === ''
+    && quotes.length === 0
+    && attachments.length === 0
+    && !running
+    && userQueuedIds.length > 0
+    && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function')
   const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
   const effectivePlaceholder = canSteerQueuedEmpty
     ? (enterToSend
       ? t('Press Enter to steer queued messages')
       : t('Press {shortcut} to steer queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
-    : placeholder
+    : canSendQueuedEmpty
+      ? (enterToSend
+        ? t('Press Enter to send queued messages')
+        : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
+      : placeholder
 
   const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },
     h('textarea', {
@@ -2909,12 +2922,22 @@ export const Composer = memo(function Composer({
         const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
         const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
         if (submitMode !== null && !isComposing(event)) {
-          // On an empty composer while running with queued user messages, Enter steers them now.
-          if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && running && userQueuedIds.length > 0 && typeof actions?.steerSessionQueue === 'function') {
+          // On an empty composer with queued user messages, Enter steers (while running) or sends (while idle, non-room/non-subagent).
+          const canTriggerQueued = running
+            ? typeof actions?.steerSessionQueue === 'function'
+            : (!isRoomChat && !isSubagent && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function'))
+          if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && userQueuedIds.length > 0 && canTriggerQueued) {
             event.preventDefault()
             if (event.repeat || steeringRef.current || Date.now() - lastSubmitAtRef.current < SUBMIT_STEER_GUARD_MS) return
             steeringRef.current = true
-            void Promise.resolve(actions.steerSessionQueue(sessionId, userQueuedIds))
+            const req = running
+              ? actions.steerSessionQueue(sessionId, userQueuedIds)
+              : (typeof actions?.sendSessionQueue === 'function'
+                ? actions.sendSessionQueue(sessionId, userQueuedIds)
+                : (async () => {
+                  for (const id of userQueuedIds) await actions.updateSessionQueue(sessionId, id, { kind: 'send' })
+                })())
+            void Promise.resolve(req)
               .catch(err => actions?.reportError?.(err, 'queue'))
               .finally(() => { steeringRef.current = false })
             return
@@ -3177,6 +3200,7 @@ export const ComposerArea = memo(function ComposerArea({
     !subagentReadOnly ? dock('queue', h(MemoDesktopQueueDock, {
       sessionId: composerSessionId,
       running,
+      canSendIdle: !isRoom && !viewingSubagent,
       readOnly,
       useSessionQueues,
       pendingQueue,

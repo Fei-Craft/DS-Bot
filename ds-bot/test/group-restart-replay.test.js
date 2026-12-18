@@ -944,8 +944,14 @@ test('image-bearing recovery enforces FIFO prefix truncation, bidirectional isol
     )
     await delay(30)
     if (delivered.length < 2) {
-      const openedSecond = await rt.recoverPendingRoomLedgerDispatches(room.id)
-      assert.equal(openedSecond, 1, 'plainB should open its own round once imageA round finishes')
+      // Nudge recovery so the round opens without waiting out the retry backoff. No count is
+      // asserted on the return value: the finalization of the imageA round re-schedules the
+      // automatic pending-ledger retry (first fire ≈ 200ms later), and that pass may legitimately
+      // claim plainB first — a concurrent recovery then correctly reports 0 because the item is
+      // already in-flight, and the auto chain still completes the delivery. Slow CI workers widen
+      // the round-finalization window enough to hit that interleaving; the hard failure signal
+      // stays with the delivery and isolation assertions below.
+      await rt.recoverPendingRoomLedgerDispatches(room.id)
     }
     await waitFor(() => delivered.length >= 2, 3000, 'delivery of plainB in separate round')
     await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'plainB round completion')
@@ -1023,8 +1029,13 @@ test('image-bearing recovery enforces FIFO prefix truncation, bidirectional isol
 
     await delay(30)
     if (delivered.length < 2) {
-      const openedSecond = await rt.recoverPendingRoomLedgerDispatches(room.id)
-      assert.equal(openedSecond, 1, 'imageB should open in its own follow-up round')
+      // Same reasoning as Part A above: this is a best-effort nudge only. The automatic
+      // pending-ledger retry chain re-scheduled by the plainA round's finalization may claim
+      // imageB first, in which case a concurrent nudge correctly returns 0 (the seq is already
+      // in-flight) — asserting 1 here was a timing assumption that only holds when the test's
+      // nudge wins the race against the retry chain, which slow Windows CI workers do not
+      // guarantee. Delivery correctness and round isolation stay pinned by the assertions below.
+      await rt.recoverPendingRoomLedgerDispatches(room.id)
     }
     await waitFor(() => delivered.length >= 2, 3000, 'delivery of imageB')
     await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'imageB round finish')
