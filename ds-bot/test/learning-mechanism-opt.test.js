@@ -1042,4 +1042,63 @@ test('Git subdir resolves root AGENTS.md, cross-pass substantive steering and mu
   assert.equal(envBlocked.requests.length, 0)
   assert.equal(envBlocked.rt.learningDue(), false, 'privacy-blocked hygiene folder must back off instead of spinning every tick')
   assert.equal(existsSync(statePath), existedBefore, 'no-op hygiene pass must not rewrite state.json')
+
+  // 5. Tightening folder privacy DURING async learningMemoryLines read drops AGENTS.md and pending edits before dispatch,
+  // AND a transient LLM failure on the 3rd cumulative signal turn preserves signalCarry so retry still fires!
+  const raceFolder = projectFolder(t, { agents: '# Race Repo\n- RACE_PRIV_FILE_RULE\n' })
+  const realRace = realpathSync(raceFolder)
+  let raceLocked = false
+  const envRace = start({
+    seed: JSON.parse(JSON.stringify(TEAM)),
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect the database migration runner and verify schema versioning carefully.' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Checked.' }] } } } },
+      ],
+    },
+    replies: [
+      // Attempt 1: fails transiently on skill review (preserving signalCarry=2!)
+      new Error('transient 503'),
+      // Attempt 2: succeeds on retry!
+      noneReply,
+    ],
+    learningSeed: {
+      signalCarry: { b2: { count: 2, at: Date.now() } },
+      proposals: {
+        'race-card': {
+          id: 'race-card',
+          kind: 'agents',
+          botId: 'm1',
+          folder: realRace,
+          edits: [{ op: 'add', after: '- RACE_PRIV_FILE_RULE', text: '- RACE_PRIV_PENDING_EDIT', why: 'Pending.' }],
+          at: Date.now(),
+        },
+      },
+    },
+  })
+  t.after(() => envRace.stop())
+  envRace.rt.readSessionFolder = async sid => (sid === 'b2' ? raceFolder : undefined)
+  const origRacePriv = envRace.rt.isPrivatePathBlocked
+  envRace.rt.isPrivatePathBlocked = async (path, self, base) => {
+    if (raceLocked && self === 'b2' && String(path).startsWith(realRace)) return true
+    return origRacePriv ? origRacePriv(path, self, base) : false
+  }
+  // Flip folder to private DURING async learningMemoryLines read!
+  envRace.rt.learningMemoryLines = async () => {
+    raceLocked = true
+    return []
+  }
+  await envRace.call('state')
+  await finishTurn(envRace.ctx, 'b2')
+  // Attempt 1 fails with transient 503 -> signalCarry MUST stay at 2 so retry still passes the signal gate!
+  await envRace.rt.learningRun()
+  assert.equal(envRace.requests.length, 1, 'attempt 1 must run skill review with carried signal')
+  assert.equal(envRace.learningState().signalCarry?.b2?.count, 2, 'failed LLM attempt must preserve signalCarry for retry')
+  const attempt1Prompt = envRace.requests[0].messages[0].content[0].text
+  assert.doesNotMatch(attempt1Prompt, /RACE_PRIV_FILE_RULE/, 'privacy flip during learningMemoryLines must exclude AGENTS.md')
+  assert.doesNotMatch(attempt1Prompt, /RACE_PRIV_PENDING_EDIT/, 'privacy flip during learningMemoryLines must exclude pending AGENTS.md edits')
+  // Attempt 2 retries and succeeds -> clears signalCarry!
+  await envRace.rt.learningRun()
+  assert.equal(envRace.requests.length, 2, 'retry after transient failure must still pass signal gate via preserved signalCarry')
+  assert.equal(envRace.learningState().signalCarry?.b2, undefined, 'successful retry clears signalCarry')
 })

@@ -1043,12 +1043,13 @@ export function install(rt) {
       // Phase 1: Ingest pending Bot turns, apply zero-token signal gate, resolve
       // project folders, and queue project work for AGENTS.md BEFORE skill review.
       const skillCandidates = []
-      const finishPendingBot = (botId, read, notedAtStart) => {
+      const finishPendingBot = (botId, read, notedAtStart, { clearCarry = false } = {}) => {
         for (const entry of read) if (entry.through !== undefined) store.cursors[entry.sessionId] = entry.through
         const remaining = (store.pending[botId] ?? []).filter(sessionId =>
           !notedAtStart.has(sessionId) || noted.get(sessionId) !== notedAtStart.get(sessionId))
         if (remaining.length === 0) delete store.pending[botId]
         else store.pending[botId] = remaining
+        if (clearCarry) delete store.signalCarry[botId]
       }
       for (const [botId, pendingSessions] of Object.entries(store.pending)) {
         if (!active()) break
@@ -1085,7 +1086,6 @@ export function install(rt) {
             finishPendingBot(botId, read, notedAtStart)
             continue
           }
-          delete store.signalCarry[botId]
           const skipSkill = isLocalAgentBot(bot)
           // Best-effort project folder lookup shared by AGENTS.md queuing and skill
           // deduplication; a folder lookup failure must never block skill review.
@@ -1119,7 +1119,7 @@ export function install(rt) {
             }
           }
           if (skipSkill) {
-            finishPendingBot(botId, read, notedAtStart)
+            finishPendingBot(botId, read, notedAtStart, { clearCarry: true })
           } else {
             skillCandidates.push({ bot, botId, read, records, resolvedFolders, notedAtStart })
           }
@@ -1230,24 +1230,10 @@ export function install(rt) {
         // If Phase 2 already emitted an AGENTS.md proposal on this Bot, avoid double-proposing
         // a skill from the same turn; advance the cursor cleanly.
         if (waitingFor(botId).length > 0) {
-          finishPendingBot(botId, read, notedAtStart)
+          finishPendingBot(botId, read, notedAtStart, { clearCarry: true })
           continue
         }
         try {
-          let agentsMd
-          const authorizedFolders = new Set()
-          for (const folder of new Set(resolvedFolders.values())) {
-            if (!await canAccessProjectFolder(folder, bot.id)) continue
-            authorizedFolders.add(folder)
-            if (agentsMd === undefined) agentsMd = await agentsPreview(folder, bot.id)
-          }
-          if (stopped) return made
-          if (!active()) break
-          const pendingAgentsEdits = rt.groupVaultUnavailable?.() === true
-            ? []
-            : Object.values(store.proposals)
-                .filter(entry => entry.kind === 'agents' && authorizedFolders.has(entry.folder))
-                .flatMap(entry => entry.edits ?? [])
           const memoryLines = typeof rt.learningMemoryLines === 'function'
             ? await rt.learningMemoryLines(bot.id, settings.skillMemoryContextMax).catch(() => [])
             : []
@@ -1256,6 +1242,37 @@ export function install(rt) {
           const instructions = await ownRedactedInstructions(bot)
           if (stopped) return made
           if (!active()) break
+          // Gather project context LAST (after async memory/instruction reads) and re-verify
+          // folder privacy authorization right before dispatching to the model so tightening
+          // a folder to private during async reads can never leak its AGENTS.md or pending edits.
+          let agentsMd
+          let agentsMdFolder
+          const candidateFolders = []
+          for (const folder of new Set(resolvedFolders.values())) {
+            if (!await canAccessProjectFolder(folder, bot.id)) continue
+            candidateFolders.push(folder)
+            if (agentsMd === undefined) {
+              const preview = await agentsPreview(folder, bot.id)
+              if (preview !== undefined) {
+                agentsMd = preview
+                agentsMdFolder = folder
+              }
+            }
+          }
+          if (stopped) return made
+          if (!active()) break
+          const authorizedFolders = new Set()
+          for (const folder of candidateFolders) {
+            if (await canAccessProjectFolder(folder, bot.id)) authorizedFolders.add(folder)
+          }
+          if (stopped) return made
+          if (!active()) break
+          if (agentsMdFolder !== undefined && !authorizedFolders.has(agentsMdFolder)) agentsMd = undefined
+          const pendingAgentsEdits = rt.groupVaultUnavailable?.() === true
+            ? []
+            : Object.values(store.proposals)
+                .filter(entry => entry.kind === 'agents' && authorizedFolders.has(entry.folder))
+                .flatMap(entry => entry.edits ?? [])
           const proposal = await reviewSkill(bot, records, {
             agentsMd,
             pendingAgentsEdits,
@@ -1271,7 +1288,7 @@ export function install(rt) {
             rt.inboxChanged?.()
             made += 1
           }
-          finishPendingBot(botId, read, notedAtStart)
+          finishPendingBot(botId, read, notedAtStart, { clearCarry: true })
         } catch (error) {
           if (!active()) break
           failed += 1
