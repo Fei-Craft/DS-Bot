@@ -1963,7 +1963,8 @@ test('list_capabilities never mutates a real live DSH Agent Session while inspec
   // exactly the shape under which workingDirectory.ensure() would append working-directory/change.
   const agent = await root.agentLoop.create(SessionId('worker'), { provider: 'wd-test', model: 'test' })
   assert.equal(agent.session.header.cwd, undefined, 'the fixture Session starts without a project directory')
-  assert.equal(agent.session.snapshotEvents().filter(event => event?.type === 'working-directory/change').length, 0)
+  const directoryChanges = () => agent.session.snapshotEvents().filter(event => event?.type === 'working-directory/change' || event?.type === 'workspace-root/change')
+  assert.equal(directoryChanges().length, 0)
 
   // Bridge the real services into the fake runtime ctx so the inspection goes through
   // the direct ctx.skills registry path against the live Agent.
@@ -1994,15 +1995,14 @@ test('list_capabilities never mutates a real live DSH Agent Session while inspec
   const view = await list({ bot: 'Worker' }, 'chief')
   assert.match(view, /- workspace-probe — Probe skill from the host registry/, 'the read-only scan still lists the live session skills')
   assert.deepEqual(ensureCalls, [], 'a read-only peer inspection must never call workingDirectory.ensure()')
-  const wdChanges = agent.session.snapshotEvents().filter(event => event?.type === 'working-directory/change')
-  assert.equal(wdChanges.length, 0, 'no working-directory/change event may be appended to the inspected Session')
+  assert.equal(directoryChanges().length, 0, 'no directory-change event may be appended to the inspected Session')
   assert.equal(agent.session.snapshotEvents().length, eventsBefore, 'the inspected Session gains no events at all')
 
   // Negative control: the fixture really is the uninitialized shape — a real ensure()
   // would have appended exactly the event the read-only inspection must not append.
   await realWorkingDirectory.ensure(agent)
   assert.equal(
-    agent.session.snapshotEvents().filter(event => event?.type === 'working-directory/change').length,
+    directoryChanges().length,
     1,
     'control: ensure() mutates the uninitialized Session, proving the inspection would have regressed without the fix',
   )

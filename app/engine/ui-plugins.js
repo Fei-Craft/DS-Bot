@@ -57,7 +57,20 @@ const BUILTIN_DSH_SEED_PACKAGES = new Set([
   '@deepseek-ai/dsh-client-ui-primitives',
   '@deepseek-ai/dsh-client-ui-slots',
 ])
+// DSH 0.3 browser bundles live in `lib/` next to `client.js`, `client.*.js` chunks,
+// and `assets/` (KaTeX fonts). The file route serves that directory under the package name.
+const CLIENT_SEED_PACKAGES = [...BUILTIN_DSH_SEED_PACKAGES]
 const engineRequire = createRequire(import.meta.url)
+
+function clientSeedLibDir(name) {
+  try {
+    const root = dirname(fileURLToPath(import.meta.resolve(`${name}/package.json`)))
+    const lib = join(root, 'lib')
+    return existsSync(lib) ? lib : root
+  } catch {
+    return null
+  }
+}
 
 /**
  * Resolve the static `lib/` directory of a built-in DSH client runtime seed package
@@ -862,6 +875,13 @@ export async function discoverUiPlugins({
     }
   }
 
+  for (const name of CLIENT_SEED_PACKAGES) {
+    if (roots.has(name)) continue
+    const rootDir = clientSeedLibDir(name)
+    if (!rootDir) continue
+    roots.set(name, { rootDir, expectedHash: null, gated: false })
+  }
+
   return {
     uiPluginsDir: uiPluginsDir ? resolve(uiPluginsDir) : null,
     plugins,
@@ -1034,15 +1054,15 @@ export function createUiPluginsResource({ getSnapshot, authorizeRequest, grantCo
       return new Response(null, { status: 405, headers: { ...SECURITY_HEADERS, allow: 'GET, HEAD' } })
     }
 
+    // Never accept launch-token redirects on API endpoints; require an admitted owner request.
+    if (url.searchParams.has('token')) {
+      return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
+    }
     if (peer !== undefined) {
       if (peer.principal?.kind !== 'owner') {
         return new Response('forbidden', { status: 403, headers: SECURITY_HEADERS })
       }
     } else {
-      // Never accept launch-token redirects on API endpoints; require an admitted owner request.
-      if (url.searchParams.has('token')) {
-        return new Response('unauthorized', { status: 401, headers: SECURITY_HEADERS })
-      }
       const refusal = authorizeRequest(request, peer)
       if (refusal !== undefined) return refusal
     }
