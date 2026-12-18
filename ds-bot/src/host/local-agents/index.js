@@ -177,6 +177,7 @@ export function install(rt, {
   }
 
   const pendingProfileAdds = new Set()
+  const pendingConfigUpdates = new Set()
   const routeConfigGen = new Map()
   const bumpRouteConfigGen = (route) => {
     routeConfigGen.set(route, (routeConfigGen.get(route) ?? 0) + 1)
@@ -298,14 +299,29 @@ export function install(rt, {
   async function probeVersions({ force = false } = {}) {
     await Promise.all([...found.values()].map(entry => probeEntryVersion(entry, { force })))
   }
+  async function probeCandidateProfileSignIn(profile) {
+    if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) return null
+    const route = profileRoute(profile.baseRoute, profile.id)
+    const baseFound = found.get(profile.baseRoute)
+    if (baseFound === undefined || !supportsProfiles(profile.baseRoute)) return null
+    const spec = engineSpecOf(route, [], [profile], { home: rt.home })
+    const check = signedInFor(spec, baseFound.path, { platform })
+    if (check === undefined) return null
+    return await Promise.resolve()
+      .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, platform }))
+      .catch(() => null)
+  }
+
   async function probeProfileSignIn(profile, { force = false } = {}) {
     if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) return
     const route = profileRoute(profile.baseRoute, profile.id)
+    if (pendingConfigUpdates.has(route)) return
     const baseFound = found.get(profile.baseRoute)
     if (baseFound === undefined || !supportsProfiles(profile.baseRoute)) {
       clearProfileProbe(route)
       return
     }
+    const configGen = routeConfigGen.get(route) ?? 0
     const spec = engineSpecOf(route, [], [profile], { home: rt.home })
     let entry = profileProbes.get(route)
     if (entry === undefined) {
@@ -314,7 +330,9 @@ export function install(rt, {
     }
     const check = signedInFor(spec, baseFound.path, { platform })
     if (check === undefined) {
-      entry.signedIn = null
+      if ((routeConfigGen.get(route) ?? 0) === configGen && !pendingConfigUpdates.has(route)) {
+        entry.signedIn = null
+      }
       return
     }
     if (!force) {
@@ -332,6 +350,7 @@ export function install(rt, {
         .catch(() => null)
         .then((result) => {
           if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || profileProbes.get(route) !== entry) return
+          if ((routeConfigGen.get(route) ?? 0) !== configGen || pendingConfigUpdates.has(route)) return
           entry.signedIn = result
           entry.signedInAt = now()
         })
@@ -1238,7 +1257,12 @@ export function install(rt, {
           let committed = false
           try {
             if (!found.has(clean.baseRoute)) await scan()
-            await Promise.all([probeVersions(), probeProfileSignIn(clean, { force: true })])
+            const [, candidateSignedIn] = await Promise.all([probeVersions(), probeCandidateProfileSignIn(clean)])
+            const publishAddedProbe = () => {
+              bumpRouteConfigGen(addedRoute)
+              clearProfileProbe(addedRoute)
+              profileProbes.set(addedRoute, { signedIn: candidateSignedIn, signedInAt: now() })
+            }
             // Transactional save: stage -> snapshot -> revert happens synchronously
             // inside store.js before any disk I/O, and commit() publishes clean ONLY
             // after the atomic rename succeeds (failing closed if the write lock was lost).
@@ -1253,11 +1277,13 @@ export function install(rt, {
               },
               commit: () => {
                 store().profiles.push(clean)
+                publishAddedProbe()
                 committed = true
               },
             })
             if (!committed) {
               if (!store().profiles.includes(clean)) store().profiles.push(clean)
+              publishAddedProbe()
               committed = true
             }
           } catch (error) {
@@ -1340,6 +1366,8 @@ export function install(rt, {
             else delete target.autoFailover
           }
           let unblockAfterRelease = false
+          const blocksConcurrentProbe = configChanged || (enabledChanged && enabledNow)
+          if (blocksConcurrentProbe) pendingConfigUpdates.add(route)
           try {
             await manager.cancelLogin(route)
             try {
@@ -1353,7 +1381,8 @@ export function install(rt, {
             ensureProfileDir(newDir, { managed })
             const candidateEntry = { ...entry }
             applyNextEntry(candidateEntry)
-            let probedCandidate = false
+            let candidateSignedIn
+            let hasCandidateSignedIn = false
             if (configChanged) {
               bumpRouteConfigGen(route)
               quotaProbes.invalidate(route, { dropLastGood: true })
@@ -1361,11 +1390,9 @@ export function install(rt, {
               adapter.dropWindows(route)
               rt.contextRuntime?.clearWindowCache?.()
               await adapter.closeRoute(route, 'the local agent configuration changed', { code: 'LOCAL_AGENT_EXIT' })
-              clearProfileProbe(route)
-              manager.clearIdentityCache(route)
               if (enabledNow) {
-                probedCandidate = true
-                await probeProfileSignIn(candidateEntry, { force: true })
+                candidateSignedIn = await probeCandidateProfileSignIn(candidateEntry)
+                hasCandidateSignedIn = true
               }
             } else if (enabledChanged) {
               if (!enabledNow) {
@@ -1373,49 +1400,55 @@ export function install(rt, {
                 await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
                 quotaProbes.invalidate(route)
               } else {
-                probedCandidate = true
-                await probeProfileSignIn(candidateEntry, { force: true })
+                candidateSignedIn = await probeCandidateProfileSignIn(candidateEntry)
+                hasCandidateSignedIn = true
+              }
+            }
+            const publishCommittedProbe = () => {
+              if (!configChanged && !hasCandidateSignedIn) return
+              bumpRouteConfigGen(route)
+              clearProfileProbe(route)
+              if (configChanged) manager.clearIdentityCache(route)
+              if (hasCandidateSignedIn) {
+                profileProbes.set(route, { signedIn: candidateSignedIn, signedInAt: now() })
               }
             }
             let committed = false
-            try {
-              await rt.save({
-                required: true,
-                stage: () => {
-                  applyNextEntry(entry)
-                  const removedSessions = []
-                  if (dirChanged) {
+            await rt.save({
+              required: true,
+              stage: () => {
+                applyNextEntry(entry)
+                const removedSessions = []
+                if (dirChanged) {
+                  const sessions = store().sessions
+                  for (const [sid, rec] of Object.entries(sessions)) {
+                    if (rec?.route === route) {
+                      removedSessions.push([sid, rec])
+                      delete sessions[sid]
+                    }
+                  }
+                }
+                return () => {
+                  restoreEntry(entry)
+                  if (removedSessions.length > 0) {
                     const sessions = store().sessions
-                    for (const [sid, rec] of Object.entries(sessions)) {
-                      if (rec?.route === route) {
-                        removedSessions.push([sid, rec])
-                        delete sessions[sid]
-                      }
+                    for (const [sid, rec] of removedSessions) {
+                      if (!Object.hasOwn(sessions, sid)) sessions[sid] = rec
                     }
                   }
-                  return () => {
-                    restoreEntry(entry)
-                    if (removedSessions.length > 0) {
-                      const sessions = store().sessions
-                      for (const [sid, rec] of removedSessions) {
-                        if (!Object.hasOwn(sessions, sid)) sessions[sid] = rec
-                      }
-                    }
-                  }
-                },
-                commit: () => {
-                  applyNextEntry(entry)
-                  if (dirChanged) clearRouteSessions(route)
-                  committed = true
-                },
-              })
-              if (!committed) {
+                }
+              },
+              commit: () => {
                 applyNextEntry(entry)
                 if (dirChanged) clearRouteSessions(route)
-              }
-            } catch (saveError) {
-              if (probedCandidate) clearProfileProbe(route)
-              throw saveError
+                publishCommittedProbe()
+                committed = true
+              },
+            })
+            if (!committed) {
+              applyNextEntry(entry)
+              if (dirChanged) clearRouteSessions(route)
+              publishCommittedProbe()
             }
             if (enabledChanged) applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})
@@ -1425,6 +1458,7 @@ export function install(rt, {
             if (enabledChanged) applyRoutes()
             throw error
           } finally {
+            if (blocksConcurrentProbe) pendingConfigUpdates.delete(route)
             if (typeof release === 'function') release()
           }
           if (unblockAfterRelease) {

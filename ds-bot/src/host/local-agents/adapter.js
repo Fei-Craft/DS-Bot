@@ -183,6 +183,9 @@ const FAILOVER_ROUTE = Symbol('failover route')
 const FAILOVER_TRIED = Symbol('failover tried')
 const FAILOVER_REQUESTED = Symbol('failover requested')
 const QUOTA_REPORTED = Symbol('quota reported')
+// Marks MCP startup errors caused specifically by the owning live session/route closing,
+// distinguishing them from unrelated OS bind/listen errors (e.g. EADDRINUSE).
+const MCP_ROUTE_CLOSED = Symbol('mcp route closed')
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
@@ -1922,12 +1925,18 @@ export class LocalAgentAdapter extends LlmAdapter {
             servedToolSig: retained.mcp.lastServedToolSig ?? retained.servedToolSig,
           }) === true
           if (!kept) retained.mcp.close()
-          throw toLlmError(live.closeFailure?.error ?? new LlmError(`${liveName} session closed while claiming MCP.`, 'LOCAL_AGENT_EXIT'), live)
+          const closedErr = toLlmError(live.closeFailure?.error ?? new LlmError(`${liveName} session closed while claiming MCP.`, 'LOCAL_AGENT_EXIT'), live)
+          throw Object.assign(new LlmError(closedErr.message, closedErr.code, closedErr.status === undefined ? {} : { status: closedErr.status }), {
+            [MCP_ROUTE_CLOSED]: true,
+          })
         }
         return retained.mcp
       }
       if (!isLiveOwned()) {
-        throw toLlmError(live.closeFailure?.error ?? new LlmError(`${liveName} session closed before MCP started.`, 'LOCAL_AGENT_EXIT'), live)
+        const closedErr = toLlmError(live.closeFailure?.error ?? new LlmError(`${liveName} session closed before MCP started.`, 'LOCAL_AGENT_EXIT'), live)
+        throw Object.assign(new LlmError(closedErr.message, closedErr.code, closedErr.status === undefined ? {} : { status: closedErr.status }), {
+          [MCP_ROUTE_CLOSED]: true,
+        })
       }
       live.servedToolSig = toolSignature(live.tools?.())
       live.notifiedToolSig = undefined
@@ -1937,8 +1946,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         await mcp.listen()
       } catch (error) {
         mcp.close()
-        if (!isLiveOwned()) {
-          throw toLlmError(live.closeFailure?.error ?? new LlmError(`${liveName} session closed while starting MCP.`, 'LOCAL_AGENT_EXIT'), live)
+        // Only classify listen failure as a session-close error when LoopbackMcp.listen()
+        // explicitly failed due to close(); never mask unrelated bind/listen errors (e.g. EADDRINUSE).
+        if (!isLiveOwned() && error?.message === 'the session closed') {
+          const closedErr = toLlmError(live.closeFailure?.error ?? new LlmError(`${liveName} session closed while starting MCP.`, 'LOCAL_AGENT_EXIT'), live)
+          throw Object.assign(new LlmError(closedErr.message, closedErr.code, closedErr.status === undefined ? {} : { status: closedErr.status }), {
+            [MCP_ROUTE_CLOSED]: true,
+          })
         }
         throw error
       } finally {
@@ -1946,7 +1960,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       if (!isLiveOwned() || live.mcp !== undefined) {
         mcp.close()
-        throw toLlmError(live.closeFailure?.error ?? new LlmError(`${liveName} session closed while starting MCP.`, 'LOCAL_AGENT_EXIT'), live)
+        const closedErr = toLlmError(live.closeFailure?.error ?? new LlmError(`${liveName} session closed while starting MCP.`, 'LOCAL_AGENT_EXIT'), live)
+        throw Object.assign(new LlmError(closedErr.message, closedErr.code, closedErr.status === undefined ? {} : { status: closedErr.status }), {
+          [MCP_ROUTE_CLOSED]: true,
+        })
       }
       live.mcp = mcp
       return mcp
@@ -2274,9 +2291,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
     } catch (mcpError) {
       if (options.signal?.aborted) throw mcpError
-      // Only treat MCP failure as a route-invalidation reroute when the failure came
-      // from this live session/route closing; unrelated MCP bind errors must propagate.
-      if (live.dead || live.closeFailure !== undefined || mcpError?.code === 'LOCAL_AGENT_EXIT') {
+      // Only treat MCP failure as a route-invalidation reroute when ensureMcp()
+      // explicitly failed because this live session/route closed; unrelated MCP
+      // bind/listen errors (e.g. EADDRINUSE) must propagate untouched.
+      if (mcpError?.[MCP_ROUTE_CLOSED] === true) {
         const afterMcpErrVerdict = checkBeforeOpenSync()
         if (afterMcpErrVerdict.action !== 'ok') {
           const nextTried = await handlePreOpenCheck(afterMcpErrVerdict)
@@ -2355,7 +2373,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     let resumeDropped = false
     if (live.engineSession === undefined) {
       // Final synchronous gate, eligibility, and abort verification with zero awaits
-      // before openEngineSession() invokes engine.open().
+      // before openEngineSession() invokes engine.open() (and before every internal
+      // permission-change retry inside openEngineSession()).
       const preOpenVerdict = checkBeforeOpenSync()
       if (preOpenVerdict.action !== 'ok') {
         const nextTried = await handlePreOpenCheck(preOpenVerdict)
@@ -2363,35 +2382,45 @@ export class LocalAgentAdapter extends LlmAdapter {
         return
       }
       const isForkOpen = live.forkFrom === true && priorCliId !== undefined
-      await this.openEngineSession(live, sessionId, permissionArgs => ({
-        cwd,
-        extraDirs,
-        mcp,
-        resumeId: priorCliId,
-        forkSession: isForkOpen,
-        resumeOnly: switchOnResumeLost && priorCliId !== undefined && !isForkOpen,
-        ...permissionArgs,
-        model: options.model,
-        defaultEffort: live.defaultEffort,
-        effort: live.effort,
-        // Codex carries the team instructions as developer config on a new
-        // thread (including when thread/resume falls back to thread/start, where
-        // the callback refreshes memory before thread/start sends startup config;
-        // thread/resume itself ignores `instructions`); Claude gets them
-        // appended at spawn; ACP reads them in the first prompt below.
-        instructions: live.spec.kind === 'codex'
-          ? () => {
-              if (!freshCli) refreshMemory()
-              return instructions
-            }
-          : undefined,
-        system: live.spec.kind === 'claude' ? instructions : undefined,
-      }), {
-        signal: options.signal,
-        onOpenError: async (error) => {
-          if (live.spec.kind === 'codex' || error?.code === 'LOCAL_AGENT_SESSION_LOST') await this.closeLive(live)
-        },
-      })
+      try {
+        await this.openEngineSession(live, sessionId, permissionArgs => ({
+          cwd,
+          extraDirs,
+          mcp,
+          resumeId: priorCliId,
+          forkSession: isForkOpen,
+          resumeOnly: switchOnResumeLost && priorCliId !== undefined && !isForkOpen,
+          ...permissionArgs,
+          model: options.model,
+          defaultEffort: live.defaultEffort,
+          effort: live.effort,
+          // Codex carries the team instructions as developer config on a new
+          // thread (including when thread/resume falls back to thread/start, where
+          // the callback refreshes memory before thread/start sends startup config;
+          // thread/resume itself ignores `instructions`); Claude gets them
+          // appended at spawn; ACP reads them in the first prompt below.
+          instructions: live.spec.kind === 'codex'
+            ? () => {
+                if (!freshCli) refreshMemory()
+                return instructions
+              }
+            : undefined,
+          system: live.spec.kind === 'claude' ? instructions : undefined,
+        }), {
+          signal: options.signal,
+          beforeOpen: checkBeforeOpenSync,
+          onOpenError: async (error) => {
+            if (live.spec.kind === 'codex' || error?.code === 'LOCAL_AGENT_SESSION_LOST') await this.closeLive(live)
+          },
+        })
+      } catch (openErr) {
+        if (openErr?.code === 'LOCAL_AGENT_PREOPEN' && openErr.verdict !== undefined) {
+          const nextTried = await handlePreOpenCheck(openErr.verdict)
+          yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+          return
+        }
+        throw openErr
+      }
       live.extraDirsSig = extraDirsSig
       if (live.dead || live.engineSession === undefined) {
         throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
@@ -3916,10 +3945,19 @@ export class LocalAgentAdapter extends LlmAdapter {
   // Opens `live.engineSession` with the latest effective permissions and re-checks
   // both `live.dead` and preset/review after `engine.open()` returns so a mid-open
   // downgrade never launches or runs with stale policy.
-  async openEngineSession(live, sessionId, buildOpenArgs, { onOpenError, signal } = {}) {
+  async openEngineSession(live, sessionId, buildOpenArgs, { onOpenError, signal, beforeOpen } = {}) {
     const isSharedAcp = usesSharedAcpPeer(live)
     for (let attempt = 0; ; attempt += 1) {
       signal?.throwIfAborted()
+      if (typeof beforeOpen === 'function') {
+        const verdict = beforeOpen()
+        if (verdict !== undefined && verdict.action !== 'ok') {
+          throw Object.assign(new Error('local agent pre-open check failed'), {
+            code: 'LOCAL_AGENT_PREOPEN',
+            verdict,
+          })
+        }
+      }
       if (live.dead) {
         throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed before opening.`, 'LOCAL_AGENT_EXIT'), live)
       }
@@ -4314,6 +4352,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     let probeDir
     let retry = false
     let failoverNext
+    let reboundRetry = false
     try {
       effectiveSignal.throwIfAborted()
       probeDir = this.deps.probeCwd()
@@ -4343,12 +4382,25 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (!effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
           const nextTried = new Set([...tried, route])
-          const next = await this.resolveQuotaRouteWaiting(requestedRoute, {
-            sessionId: String(sessionId),
-            exclude: nextTried,
-            signal: effectiveSignal,
-          })
-          if (next?.route && !nextTried.has(next.route)) {
+          let next
+          let resolveError
+          try {
+            next = await this.resolveQuotaRouteWaiting(requestedRoute, {
+              sessionId: String(sessionId),
+              exclude: nextTried,
+              signal: effectiveSignal,
+            })
+          } catch (err) {
+            resolveError = err
+          }
+          if (!effectiveSignal.aborted && reboundChanged()) {
+            // Bot binding changed while waiting on quota failover: clean up this
+            // request in `finally` and re-resolve cleanly from the new binding
+            // instead of surfacing the stale engine's quota error.
+            reboundRetry = true
+          } else if (resolveError !== undefined) {
+            throw resolveError
+          } else if (next?.route && !nextTried.has(next.route)) {
             failoverNext = { route: next.route, tried: nextTried }
           } else if (nextTried.size > 1 && typeof this.deps.formatQuotaExhausted === 'function') {
             const enriched = this.deps.formatQuotaExhausted(requestedRoute, { triedRoutes: nextTried, error: llmError })
@@ -4358,7 +4410,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
         }
       }
-      if (failoverNext === undefined) {
+      if (!reboundRetry && failoverNext === undefined) {
         if (retryCliFlags > 0 && session?.cliFlagUnsupported === true) {
           retry = true
         } else {
@@ -4378,6 +4430,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         this.sideRequests.delete(request)
         request.done.resolve()
       }
+    }
+    if (reboundRetry) {
+      return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
     }
     if (failoverNext !== undefined) {
       if (reboundChanged()) {

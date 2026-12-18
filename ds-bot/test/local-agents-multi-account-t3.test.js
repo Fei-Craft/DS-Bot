@@ -7,6 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { install } from '../src/host/local-agents/index.js'
 import { defaultProfileDir, engineOf, validateGlobalConfig, validateProfile } from '../src/host/local-agents/engines.js'
 import { QuotaFailoverPool } from '../src/host/local-agents/failover.js'
+import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
 import { isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
 function makeHost(t, {
@@ -1594,4 +1595,234 @@ test('stream() propagates unrelated MCP errors even while gated, and stage() rol
   assert.equal(rt.state.localAgents.sessions.sDeleted, undefined, 'concurrently deleted session stays deleted')
   assert.equal(rt.state.localAgents.sessions.sRebound.route, 'local-claude-code', 'concurrently rebound session keeps new route')
   assert.equal(rt.state.localAgents.sessions.sKept.route, 'local-codex-cli@work', 'session still on route at stage() time is restored')
+})
+
+test('stream() internal permission-change reopen in openEngineSession respects newly acquired route gate (R9 P1-1)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+
+  let preset = 'read-only'
+  adapter.deps.presetFor = () => preset
+  adapter.ensureMcp = async () => ({ url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} })
+
+  let openCount = 0
+  let releaseFirstOpen
+  const firstOpenEntered = new Promise(resolve => {
+    adapter.deps.spawnEngine = (_kind, route) => ({
+      open: async () => {
+        openCount += 1
+        const queue = []
+        let waiter
+        const sess = {
+          threadId: `t-${openCount}`,
+          dead: false,
+          push(ev) {
+            if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+            else queue.push(ev)
+          },
+          next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+        }
+        if (openCount === 1) {
+          resolve()
+          await new Promise(r => { releaseFirstOpen = r })
+          return sess
+        }
+        assert.equal(adapter.hasRouteGate(route), false, 'second engine.open must not run while route gate is held')
+        return sess
+      },
+      prompt: async (sess) => {
+        sess.push({ type: 'text', text: 'after-gate' })
+        sess.push({ type: 'done' })
+      },
+      closeSession: async (sess) => { sess.dead = true; return true },
+      forget: () => {},
+      close: async () => {},
+      abortSession: () => {},
+    })
+  })
+
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamPromise = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-perm-gate',
+    messages: [{ role: 'user', content: 'hi' }],
+  }))
+  await firstOpenEntered
+
+  // Change permission preset and hold route gate before releasing first open().
+  preset = 'workspace'
+  const releaseGate = adapter.gateRoute('local-codex-cli')
+  releaseFirstOpen()
+  // Give microtasks/teardown a chance to reach the second attempt in openEngineSession.
+  await new Promise(r => setTimeout(r, 25))
+  assert.equal(openCount, 1, 'second engine.open must wait until route gate releases')
+
+  releaseGate()
+  const chunks = await streamPromise
+  assert.equal(openCount, 2, 'second engine.open runs once route gate releases')
+  assert.ok(chunks.some(c => c.type === 'text-delta' && c.text === 'after-gate'))
+})
+
+test('concurrent local-agent-refresh does not overwrite new profile dir signedIn state during profile-update (R9 P1-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-la-r9-probe-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const oldDir = join(home, 'old-dir')
+  const newDir = join(home, 'new-dir')
+
+  let releaseCandidateProbe
+  let candidateProbeStarted
+  const candidateProbeReady = new Promise(r => { candidateProbeStarted = r })
+  const host = makeHost(t, {
+    home,
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async (_path, _check, opts) => {
+      const dir = opts?.extraEnv?.CODEX_HOME
+      if (dir === newDir) {
+        candidateProbeStarted()
+        await new Promise(r => { releaseCandidateProbe = r })
+        return true
+      }
+      if (dir === oldDir) return false
+      return true
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  await host.rt.localAgentsEndpoint('local-agent-profile-add', {
+    baseRoute: 'local-codex-cli',
+    id: 'work',
+    name: 'Work',
+    configDir: oldDir,
+  })
+  const before = (await host.rt.localAgentsEndpoint('local-agents', {})).profiles.find(p => p.route === 'local-codex-cli@work')
+  assert.equal(before.signedIn, false, 'old dir starts signed out')
+
+  const updatePromise = host.rt.localAgentsEndpoint('local-agent-profile-update', {
+    route: 'local-codex-cli@work',
+    configDir: newDir,
+  })
+  await candidateProbeReady
+
+  // Trigger global refresh while candidate probe for newDir is suspended.
+  await host.rt.localAgentsEndpoint('local-agent-refresh', {})
+  releaseCandidateProbe()
+  const updated = await updatePromise
+  assert.equal(updated.signedIn, true, 'committed profile-update publishes newDir signedIn: true')
+
+  const listed = (await host.rt.localAgentsEndpoint('local-agents', {})).profiles.find(p => p.route === 'local-codex-cli@work')
+  assert.equal(listed.signedIn, true, 'subsequent list preserves committed signedIn: true')
+})
+
+test('implicit ask() retries on new engine when Bot rebinds during quota failover wait and sibling stays unusable (R9 P2-1)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex', claude: '/fake/bin/claude' },
+    state: {
+      bots: {
+        b1: { id: 'b1', name: 'Helper', model: 'local-codex-cli/gpt-5' },
+      },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  await host.rt.localAgentsEndpoint('local-agent-profile-add', {
+    baseRoute: 'local-codex-cli',
+    id: 'work',
+    name: 'Work',
+  })
+  const adapter = host.getAdapter()
+
+  const opens = []
+  const releaseWorkGate = adapter.gateRoute('local-codex-cli@work')
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async (_sid, opts) => {
+      opens.push({ route, model: opts.model })
+      const queue = []
+      let waiter
+      return {
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess) => {
+      if (route === 'local-codex-cli') {
+        sess.push({ type: 'error', error: new Error('rate limit exceeded: quota exhausted') })
+      } else {
+        sess.push({ type: 'text', text: 'claude-ok' })
+        sess.push({ type: 'done' })
+      }
+    },
+    closeSession: async (sess) => { sess.dead = true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  const askPromise = adapter.ask('s-rebind-quota', { system: 'sys', prompt: 'hi' })
+  // Wait until Codex A hits quota and enters resolveQuotaRouteWaiting on gated Work sibling.
+  await new Promise(r => setTimeout(r, 25))
+  assert.equal(opens.length, 1)
+  assert.equal(opens[0].route, 'local-codex-cli')
+
+  // Rebind Bot to Claude C, disable Work so Work stays unusable on unlock, then release Work gate.
+  host.rt.state.bots.b1.model = 'local-claude-code/sonnet'
+  host.rt.state.localAgents.profiles[0].enabled = false
+  releaseWorkGate()
+
+  const answer = await askPromise
+  assert.equal(answer, 'claude-ok')
+  assert.deepEqual(opens.map(o => `${o.route}:${o.model}`), ['local-codex-cli:gpt-5', 'local-claude-code:sonnet'])
+})
+
+test('real ensureMcp() propagates OS EADDRINUSE listen error even when route closes concurrently (R9 P2-2)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+
+  let rejectListen
+  let listenStarted
+  const listenReady = new Promise(r => { listenStarted = r })
+  const origListen = LoopbackMcp.prototype.listen
+  t.after(() => { LoopbackMcp.prototype.listen = origListen })
+  LoopbackMcp.prototype.listen = async function () {
+    listenStarted()
+    return await new Promise((_resolve, reject) => { rejectListen = reject })
+  }
+
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamPromise = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-mcp-eaddrinuse',
+    messages: [{ role: 'user', content: 'hi' }],
+  }))
+  await listenReady
+
+  // Close the route while LoopbackMcp.listen() is pending, then reject listen() with EADDRINUSE.
+  await adapter.closeRoute('local-codex-cli', 'account disabled', { code: 'LOCAL_AGENT_EXIT' })
+  const bindErr = Object.assign(new Error('listen EADDRINUSE: address already in use 127.0.0.1'), {
+    code: 'EADDRINUSE',
+    syscall: 'listen',
+  })
+  rejectListen(bindErr)
+
+  await assert.rejects(streamPromise, (err) => {
+    assert.equal(err.code, 'EADDRINUSE', 'unrelated EADDRINUSE listen error must not be masked as LOCAL_AGENT_MISSING/EXIT')
+    return true
+  })
 })
