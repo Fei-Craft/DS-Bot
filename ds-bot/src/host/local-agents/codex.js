@@ -486,7 +486,8 @@ export class CodexEngine {
   async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral, beforeFork } = {}) {
     if (this.forkSupported === false || typeof sourceThreadId !== 'string' || sourceThreadId === '') return undefined
     const peer = await this.ensure()
-    if (typeof beforeFork === 'function' && beforeFork() !== true) return undefined
+    if (typeof beforeFork === 'function' && (await beforeFork()) !== true) return undefined
+    if (this.peer !== peer) return undefined
     const params = {
       threadId: sourceThreadId,
       ...(cwd ? { cwd } : {}),

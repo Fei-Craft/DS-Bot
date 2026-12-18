@@ -67,9 +67,9 @@ const ACCOUNT_CHANNEL_ROUTES = Object.freeze({
 export function localAgentAccountRoutes(rt) {
   return Object.fromEntries(Object.entries(ACCOUNT_CHANNEL_ROUTES).map(([endpoint, options]) => [endpoint, {
     ...options,
-    handler: async ({ body }) => {
+    handler: async ({ body, remote }) => {
       await rt.load()
-      return await rt.localAgentsEndpoint(endpoint, body)
+      return await rt.localAgentsEndpoint(endpoint, body, { remote })
     },
   }]))
 }
@@ -1574,7 +1574,7 @@ export function install(rt, {
     return routes
   }
 
-  async function localAgentsEndpoint(endpoint, body) {
+  async function localAgentsEndpoint(endpoint, body, { remote = false } = {}) {
     switch (endpoint) {
       case 'local-agents': {
         await scan()
@@ -1588,7 +1588,9 @@ export function install(rt, {
         const list = await freshList({ forceSignIn: true, forceVersion: true })
         for (const agent of list.detected) {
           quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false })
-          if (agent.signedIn === true || agent.signedIn === false) quotaFailover.clearCooldown(agent.route)
+          // Runtime cooldown clearing (`local-agent-cooldown-clear`) is computer-only;
+          // a paired remote device refreshing CLI status must not wipe host cooldowns.
+          if (!remote && (agent.signedIn === true || agent.signedIn === false)) quotaFailover.clearCooldown(agent.route)
           agent.quota = quotaProbes.peek(agent.route)
           agent.cooldown = quotaFailover.statusOf(agent.route, { quotaView: agent.quota })
           if (agent.signedIn === true && agent.cooldown?.coolingDown !== true) {
@@ -1601,7 +1603,7 @@ export function install(rt, {
         }
         for (const profile of list.profiles) {
           quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false })
-          if (profile.signedIn === true || profile.signedIn === false) quotaFailover.clearCooldown(profile.route)
+          if (!remote && (profile.signedIn === true || profile.signedIn === false)) quotaFailover.clearCooldown(profile.route)
           profile.quota = quotaProbes.peek(profile.route)
           profile.cooldown = quotaFailover.statusOf(profile.route, { quotaView: profile.quota })
           if (profile.signedIn === true && profile.cooldown?.coolingDown !== true) {
@@ -1629,18 +1631,28 @@ export function install(rt, {
           const routes = Array.isArray(body?.routes)
             ? [...new Set(body.routes.filter(route => typeof route === 'string' && route !== ''))]
             : quotaEligibleRoutes()
-          return { quotas: Object.fromEntries(routes.map(route => [route, quotaProbes.peek(route)])) }
+          const quotas = {}
+          const configGens = {}
+          for (const route of routes) {
+            quotas[route] = quotaProbes.peek(route)
+            configGens[route] = routeConfigGen.get(route) ?? 0
+          }
+          return { quotas, configGens }
         }
         await scan()
         await Promise.all([probeVersions(), probeSignIns()])
         const routes = Array.isArray(body?.routes)
           ? [...new Set(body.routes.filter(route => typeof route === 'string' && route !== ''))]
           : quotaEligibleRoutes()
-        const entries = await Promise.all(routes.map(async route => [
-          route,
-          await readRouteQuota(route, { refresh: body?.refresh === true }),
-        ]))
-        return { quotas: Object.fromEntries(entries) }
+        const configGens = {}
+        const entries = await Promise.all(routes.map(async (route) => {
+          const genBefore = routeConfigGen.get(route) ?? 0
+          const view = await readRouteQuota(route, { refresh: body?.refresh === true })
+          const genAfter = routeConfigGen.get(route) ?? 0
+          if (genBefore === genAfter) configGens[route] = genAfter
+          return [route, view]
+        }))
+        return { quotas: Object.fromEntries(entries), configGens }
       }
       case 'local-agent-add': {
         const clean = validateCustom(body)

@@ -24,7 +24,7 @@ async function loadPage() {
   const code = await loadClientBundle(`
     export { LocalAgentsPage } from './src/client/local-agents-page.js'
     export { LocalAgentMenuList, CliList, localAgentsInvalidationKey, useLocalAgents, mergeLocalAgents } from './src/client/agent-cards.js'
-    export { UsageQuotasCard } from './src/client/quota-strip.js'
+    export { UsageQuotasCard, warmClientQuotas } from './src/client/quota-strip.js'
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -2584,4 +2584,134 @@ test('UsageQuotasCard reloads on invalidationKey and invalidates shared quota ca
   assert.match(textOf(tree), /new@work\.dev/, 'UsageQuotasCard must reflect updated account identity')
   assert.equal(textOf(tree).includes('12%'), false, 'stale quota from old account must not appear')
   harness.unmount()
+})
+
+test('UsageQuotasCard evicts pre-synced warmClientQuotas cache on first mount when configGen does not match (R48 P2-2)', async (t) => {
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  globalThis.window = { location: { origin: 'http://127.0.0.1:4100' } }
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
+  t.after(() => {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+  })
+
+  // Case 1: warmClientQuotas ran before configGen was known (un-versioned response), then another window swapped the account.
+  {
+    const { harness, UsageQuotasCard, warmClientQuotas } = await loadPage()
+    const calls = installControllableFetch(t, async (endpoint, payload) => {
+      if (endpoint === 'local-agent-quotas') {
+        return {
+          quotas: {
+            'local-codex-cli@work': { status: 'ok', fetchedAt: Date.now(), groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.12 }] }] },
+          },
+        }
+      }
+      if (endpoint === 'local-agents') {
+        return {
+          available: true,
+          detected: [{
+            route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+            signIn: 'codex login', signedIn: true, enabled: true, supportsProfiles: true, supportsQuota: true, configGen: 0,
+          }],
+          profiles: [{
+            id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+            displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true,
+            supportsQuota: true, configGen: 2, quota: null,
+          }],
+          custom: [],
+        }
+      }
+      if (endpoint === 'local-agent-accounts') {
+        return {
+          accounts: [
+            { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, loginState: 'signed-in', accountLabel: 'me@example.com' },
+            { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, loginState: 'signed-in', accountLabel: 'new@work.dev' },
+          ],
+          generatedAt: Date.now(),
+        }
+      }
+      if (endpoint === 'local-agent-quota') {
+        if (payload?.route === 'local-codex-cli@work') {
+          return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.91 }] }] }
+        }
+        return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.8 }] }] }
+      }
+      throw new Error(`unexpected endpoint ${endpoint}`)
+    })
+
+    warmClientQuotas()
+    await flush(8)
+
+    const render = () => harness.render(harness.React.createElement(UsageQuotasCard, { invalidationKey: '1' }))
+    let tree = render()
+    await flush(10)
+    tree = render()
+    await flush(10)
+    tree = render()
+    assert.equal(calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length, 1, 'UsageQuotasCard must refetch instead of reusing un-versioned warm cache')
+    assert.match(textOf(tree), /91%/, 'UsageQuotasCard must render fresh 91% quota after evicting un-versioned warm cache')
+    assert.equal(textOf(tree).includes('12%'), false, 'stale 12% warm cache must not linger')
+    harness.unmount()
+  }
+
+  // Case 2: warmClientQuotas returned configGens={ work: 1 }, then another window swapped to configGen=2 before first Usage mount.
+  {
+    const { harness, UsageQuotasCard, warmClientQuotas } = await loadPage()
+    const calls = installControllableFetch(t, async (endpoint, payload) => {
+      if (endpoint === 'local-agent-quotas') {
+        return {
+          quotas: {
+            'local-codex-cli@work': { status: 'ok', fetchedAt: Date.now(), groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.12 }] }] },
+          },
+          configGens: { 'local-codex-cli@work': 1 },
+        }
+      }
+      if (endpoint === 'local-agents') {
+        return {
+          available: true,
+          detected: [{
+            route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+            signIn: 'codex login', signedIn: true, enabled: true, supportsProfiles: true, supportsQuota: true, configGen: 0,
+          }],
+          profiles: [{
+            id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+            displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true,
+            supportsQuota: true, configGen: 2, quota: null,
+          }],
+          custom: [],
+        }
+      }
+      if (endpoint === 'local-agent-accounts') {
+        return {
+          accounts: [
+            { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, loginState: 'signed-in', accountLabel: 'me@example.com' },
+            { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, loginState: 'signed-in', accountLabel: 'new@work.dev' },
+          ],
+          generatedAt: Date.now(),
+        }
+      }
+      if (endpoint === 'local-agent-quota') {
+        if (payload?.route === 'local-codex-cli@work') {
+          return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.87 }] }] }
+        }
+        return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.8 }] }] }
+      }
+      throw new Error(`unexpected endpoint ${endpoint}`)
+    })
+
+    warmClientQuotas()
+    await flush(8)
+
+    const render = () => harness.render(harness.React.createElement(UsageQuotasCard, { invalidationKey: '1' }))
+    let tree = render()
+    await flush(10)
+    tree = render()
+    await flush(10)
+    tree = render()
+    assert.equal(calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length, 1, 'UsageQuotasCard must refetch when warm cache configGen (1) mismatches host configGen (2)')
+    assert.match(textOf(tree), /87%/, 'UsageQuotasCard must render fresh 87% quota')
+    assert.equal(textOf(tree).includes('12%'), false, 'stale 12% from configGen=1 must not appear')
+    harness.unmount()
+  }
 })

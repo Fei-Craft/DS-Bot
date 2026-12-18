@@ -1947,16 +1947,32 @@ export class LocalAgentAdapter extends LlmAdapter {
         mode,
         model: resolvedModel,
         review: this.deps.reviewFor?.(toId) === true,
-        beforeFork: () => {
-          const state = checkForkSync()
-          return state !== null && state.retry === undefined
+        beforeFork: async () => {
+          for (;;) {
+            const state = checkForkSync()
+            if (state === null) return false
+            if (state.retry !== undefined) {
+              await Promise.all(state.retry)
+              continue
+            }
+            return true
+          }
         },
       })
       if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
       if (!forked?.cliSessionId) return undefined
-      // Final synchronous verification before saving the forked record.
-      const afterFork = checkForkSync()
-      if (afterFork === null || afterFork.retry !== undefined) return undefined
+      // Final verification before saving the forked record: wait out transient
+      // config-save gates without re-sending the RPC, and decline parked or
+      // invalidated state.
+      for (;;) {
+        const afterFork = checkForkSync()
+        if (afterFork === null) return undefined
+        if (afterFork.retry !== undefined) {
+          await Promise.all(afterFork.retry)
+          continue
+        }
+        break
+      }
       this.deps.saveRecord(toId, {
         route,
         cliSessionId: forked.cliSessionId,

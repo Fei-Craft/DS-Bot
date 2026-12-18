@@ -48,7 +48,12 @@ export function syncClientQuotaConfigGens(entries) {
     if (typeof entry?.route !== 'string' || entry.route === '') continue
     if (typeof entry.configGen !== 'number') continue
     const prev = routeConfigGens.get(entry.route)
-    if (prev !== undefined && prev !== entry.configGen) changed.push(entry.route)
+    const cached = quotaCache.get(entry.route)
+    const inFlight = quotaInFlight.get(entry.route)
+    const stale = (prev !== undefined && prev !== entry.configGen)
+      || (cached !== undefined && cached.configGen !== entry.configGen)
+      || (inFlight !== undefined && inFlight.configGen !== entry.configGen)
+    if (stale) changed.push(entry.route)
     routeConfigGens.set(entry.route, entry.configGen)
   }
   if (changed.length > 0) invalidateClientQuotas(changed)
@@ -59,16 +64,19 @@ const notifyQuotaListeners = () => {
   for (const listener of [...quotaListeners]) listener()
 }
 
-function seedQuotaEntry(route, value) {
+function seedQuotaEntry(route, value, entryConfigGen = routeConfigGens.get(route)) {
   if (!route || value === null || value === undefined) return false
   const invalidatedAt = Math.max(globalInvalidatedAt, routeInvalidatedAt.get(route) ?? 0)
   if (invalidatedAt > 0 && (typeof value.fetchedAt !== 'number' || value.fetchedAt < invalidatedAt)) {
     return false
   }
-  const configGen = routeConfigGens.get(route)
-  const existing = quotaCache.get(route)?.result
-  if (existing === undefined || existing === null || ((value.fetchedAt ?? 0) > (existing.fetchedAt ?? 0))) {
-    quotaCache.set(route, { result: value, updatedAt: value.fetchedAt ?? Date.now(), configGen })
+  const existingEntry = quotaCache.get(route)
+  const existing = existingEntry?.result
+  const existingGenMismatch = existingEntry !== undefined
+    && entryConfigGen !== undefined
+    && existingEntry.configGen !== entryConfigGen
+  if (existingGenMismatch || existing === undefined || existing === null || ((value.fetchedAt ?? 0) > (existing.fetchedAt ?? 0))) {
+    quotaCache.set(route, { result: value, updatedAt: value.fetchedAt ?? Date.now(), configGen: entryConfigGen })
     return true
   }
   return false
@@ -92,17 +100,13 @@ function readSharedQuota(route, { refresh = false } = {}) {
     !refresh
     && cached !== undefined
     && (Date.now() - cached.updatedAt) < CLIENT_CACHE_TTL_MS
-    && (expectedConfigGen === undefined || cached.configGen === undefined || cached.configGen === expectedConfigGen)
+    && (expectedConfigGen === undefined || cached.configGen === expectedConfigGen)
   ) {
     return Promise.resolve(cached.result)
   }
   if (refresh) routeMinSeq.set(route, nextQuotaSeq++)
   const seq = nextQuotaSeq++
-  const configGenMatches = () => (
-    expectedConfigGen === undefined
-    || routeConfigGens.get(route) === undefined
-    || routeConfigGens.get(route) === expectedConfigGen
-  )
+  const configGenMatches = () => routeConfigGens.get(route) === expectedConfigGen
   const promise = call('local-agent-quota', { route, ...(refresh ? { refresh: true } : {}) })
     .then((result) => {
       if (seq >= minSeqFor(route) && configGenMatches()) {
@@ -162,11 +166,15 @@ export function warmClientQuotas() {
   void call('local-agent-quotas').then((response) => {
     const entries = response?.quotas
     if (!entries || typeof entries !== 'object') return
+    const responseGens = response?.configGens && typeof response.configGens === 'object' ? response.configGens : null
     let changed = false
     for (const [route, value] of Object.entries(entries)) {
       if (!route || value === null || value === undefined) continue
       if (seq < minSeqFor(route)) continue
-      if (seedQuotaEntry(route, value)) changed = true
+      const valueConfigGen = typeof responseGens?.[route] === 'number' ? responseGens[route] : undefined
+      const knownGen = routeConfigGens.get(route)
+      if (knownGen !== undefined && valueConfigGen !== knownGen) continue
+      if (seedQuotaEntry(route, value, valueConfigGen)) changed = true
     }
     if (changed) notifyQuotaListeners()
   }, (failure) => {

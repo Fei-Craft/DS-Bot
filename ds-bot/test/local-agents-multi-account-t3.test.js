@@ -4381,7 +4381,7 @@ test('maintain() rejects cross-engine Bot rebind before work() and forkSession()
     fork: async (_src, _to, opts = {}) => {
       forkEnsureEntered()
       await new Promise(r => { releaseForkEnsure = r })
-      if (typeof opts.beforeFork === 'function' && opts.beforeFork() !== true) return undefined
+      if (typeof opts.beforeFork === 'function' && (await opts.beforeFork()) !== true) return undefined
       forkRpcCalls += 1
       return { cliSessionId: 'should-not-fork' }
     },
@@ -4398,16 +4398,22 @@ test('maintain() rejects cross-engine Bot rebind before work() and forkSession()
   await assert.rejects(maintP, err => err?.code === 'LOCAL_AGENT_EXIT')
   assert.equal(workCalled, false, 'cross-engine rebind must prevent maintain work() on old engine')
 
-  // R24 P2-1: gating bound A during Codex fork ensure() stops fork before RPC.
+  // R24 P2-1: parked gate on bound A during Codex fork ensure() stops fork before RPC.
   host.rt.state.bots.b1.model = 'local-codex-cli/default'
   const forkP = adapter.forkSession('s-r24-maint', 's-r24-fork-dst', { cwd: host.home })
   await forkEnsureReady
   const releaseGate = adapter.gateRoute('local-codex-cli')
-  t.after(() => releaseGate())
+  const prevIsRouteParked = adapter.deps.isRouteParked
+  adapter.deps.isRouteParked = r => r === 'local-codex-cli' || prevIsRouteParked?.(r) === true
+  t.after(() => {
+    adapter.deps.isRouteParked = prevIsRouteParked
+    releaseGate()
+  })
+  adapter.notifyRouteParked('local-codex-cli')
   releaseForkEnsure()
   const forked = await forkP
-  assert.equal(forked, undefined, 'gated bound route during ensure() must decline native fork')
-  assert.equal(forkRpcCalls, 0, 'beforeFork must prevent thread/fork RPC after bound route gates')
+  assert.equal(forked, undefined, 'parked gate on bound route during ensure() must decline native fork')
+  assert.equal(forkRpcCalls, 0, 'beforeFork must prevent thread/fork RPC after bound route parks')
 })
 
 test('renaming an account alias while Codex prompt waits before beforeSend waits for the transient gate and delivers cleanly (R25 P1-1)', async (t) => {
@@ -8200,7 +8206,7 @@ test('rebinding Bot to same-CLI account C blocks maintain() and forkSession() fr
   const forkedEngine = {
     forkSupported: true,
     fork: async (_srcId, _toId, { beforeFork }) => {
-      if (beforeFork && !beforeFork()) return undefined
+      if (beforeFork && !(await beforeFork())) return undefined
       forkRpcCalls += 1
       return { cliSessionId: 'forked-from-B' }
     },
@@ -8477,7 +8483,7 @@ test('forkSession waits for transient gate on active failover backup B before ch
   adapter.deps.spawnEngine = () => ({
     forkSupported: true,
     fork: async (_src, _to, { beforeFork }) => {
-      if (beforeFork && !beforeFork()) return undefined
+      if (beforeFork && !(await beforeFork())) return undefined
       return { cliSessionId: 'cli-B-forked' }
     },
     close: async () => {},
@@ -8543,4 +8549,129 @@ test('Codex compact passes beforeSend guard through waitForInterrupt so gating r
 
   await assert.rejects(compactP, err => err?.code === 'LOCAL_AGENT_EXIT')
   assert.equal(compactRequests.length, 0, 'thread/compact/start must NEVER be sent while route gate is held')
+})
+
+test('CodexEngine.fork and forkSession wait out transient gates during ensure() and after thread/fork RPC without resending RPC (R48 P2-1)', async (t) => {
+  const { CodexEngine } = await import('../src/host/local-agents/codex.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  const sessionId = 's-r48-fork-src'
+  const bot = { id: 'bot-r48-fork', sessionId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => (sid === sessionId ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+  host.rt.state.localAgents.sessions[sessionId] = { route: 'local-codex-cli', cliSessionId: 'thr-r48-src', cwd: process.cwd(), model: 'default' }
+
+  // Phase 1: transient gate during CodexEngine.ensure() -> beforeFork awaits gate, then sends thread/fork once.
+  let ensureGate = Promise.withResolvers()
+  let rpcGate = Promise.withResolvers()
+  let rpcCalls = 0
+  let releaseMidRpcGate = null
+  const engine = new CodexEngine(ENGINES['local-codex-cli'], () => '/usr/bin/codex', {})
+  const fakePeer = {
+    request: async (method) => {
+      if (method === 'thread/fork') {
+        rpcCalls += 1
+        // Hold a second transient gate while RPC is in flight so afterFork sees a transient gate on return.
+        releaseMidRpcGate = adapter.gateRoute('local-codex-cli')
+        await rpcGate.promise
+        return { thread: { id: `thr-r48-forked-${rpcCalls}` } }
+      }
+      return {}
+    },
+  }
+  engine.ensure = async () => {
+    await ensureGate.promise
+    engine.peer = fakePeer
+    return fakePeer
+  }
+  adapter.deps.spawnEngine = () => engine
+
+  const forkP = adapter.forkSession(sessionId, 's-r48-fork-dst-1', { cwd: process.cwd() })
+  const releaseEnsureRouteGate = adapter.gateRoute('local-codex-cli')
+  ensureGate.resolve()
+  // While transient gate is held, thread/fork RPC must not fire yet.
+  await new Promise(r => setTimeout(r, 25))
+  assert.equal(rpcCalls, 0, 'thread/fork must wait for transient gate held during ensure()')
+  releaseEnsureRouteGate()
+  // Now RPC runs and acquires a transient gate before returning.
+  await new Promise(r => setTimeout(r, 25))
+  assert.equal(rpcCalls, 1, 'thread/fork must run once transient ensure() gate lifts')
+  rpcGate.resolve()
+  // Hold the post-RPC transient gate briefly, then release it -> record must save without a 2nd RPC.
+  await new Promise(r => setTimeout(r, 25))
+  assert.equal(host.rt.state.localAgents.sessions['s-r48-fork-dst-1'], undefined, 'record must wait for post-RPC transient gate before saving')
+  releaseMidRpcGate()
+  const forked = await forkP
+  assert.equal(forked?.cliSessionId, 'thr-r48-forked-1')
+  assert.equal(rpcCalls, 1, 'waiting on post-RPC transient gate must not re-send thread/fork RPC')
+  assert.equal(host.rt.state.localAgents.sessions['s-r48-fork-dst-1']?.cliSessionId, 'thr-r48-forked-1')
+
+  // Phase 2: if route becomes disabled before post-RPC transient gate lifts, afterFork declines without saving.
+  ensureGate = Promise.withResolvers()
+  rpcGate = Promise.withResolvers()
+  ensureGate.resolve()
+  const forkP2 = adapter.forkSession(sessionId, 's-r48-fork-dst-2', { cwd: process.cwd() })
+  await new Promise(r => setTimeout(r, 25))
+  assert.equal(rpcCalls, 2)
+  rpcGate.resolve()
+  await new Promise(r => setTimeout(r, 15))
+  host.rt.state.localAgents.globals['local-codex-cli'] = { enabled: false }
+  adapter.engineSpecs.set('local-codex-cli', { ...adapter.specOf('local-codex-cli'), enabled: false })
+  releaseMidRpcGate()
+  const forked2 = await forkP2
+  assert.equal(forked2, undefined, 'disabling route during post-RPC gate must decline saving forked record')
+  assert.equal(host.rt.state.localAgents.sessions['s-r48-fork-dst-2'], undefined)
+})
+
+test('remote local-agent-refresh does not clear runtime cooldowns or unblock quota-blocked bots while local refresh still does (R48 P2-3)', async (t) => {
+  const { install: installChannel } = await import('../src/host/channel.js')
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  const bot = {
+    id: 'bot-r48-remote',
+    sessionId: 's-r48-remote',
+    model: 'local-codex-cli/default',
+    blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli' },
+  }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.load = async () => {}
+  host.rt.refresh = async () => {}
+  host.rt.readOnly = () => undefined
+  host.rt.chatOf = id => (id === bot.id ? bot.sessionId : undefined)
+  host.rt.phoneServe = () => {}
+  host.rt.ctx.connection = { fetch: { register: () => () => {} } }
+  host.rt.state.groups ??= {}
+  host.rt.state.prefs ??= {}
+  installChannel(host.rt)
+
+  // Put local-codex-cli into runtime cooldown via quota exhaustion.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 2h.' } })
+  const before = await host.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(before.detected.find(d => d.route === 'local-codex-cli')?.cooldown?.coolingDown, true)
+
+  // Paired remote device calls local-agent-refresh through channelCall(..., remote=true).
+  const remoteRes = await host.rt.channelCall('local-agent-refresh', {}, undefined, true)
+  assert.equal(remoteRes.ok, true, JSON.stringify(remoteRes))
+  assert.equal(
+    remoteRes.value.detected.find(d => d.route === 'local-codex-cli')?.cooldown?.coolingDown,
+    true,
+    'remote local-agent-refresh must NOT clear runtime cooldowns',
+  )
+  assert.equal(bot.blocked?.code, 'LOCAL_AGENT_QUOTA', 'remote local-agent-refresh must NOT unblock quota-blocked bots')
+
+  // Local computer window calling local-agent-refresh still clears runtime cooldown and unblocks.
+  const localRes = await host.rt.channelCall('local-agent-refresh', {}, undefined, false)
+  assert.equal(localRes.ok, true)
+  assert.equal(
+    localRes.value.detected.find(d => d.route === 'local-codex-cli')?.cooldown?.coolingDown ?? false,
+    false,
+    'local local-agent-refresh must still clear runtime cooldowns',
+  )
+  assert.equal(bot.blocked, undefined, 'local local-agent-refresh must unblock quota-blocked bots')
 })
