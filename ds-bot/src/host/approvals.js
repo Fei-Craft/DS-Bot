@@ -3,7 +3,20 @@ import { isAbsolute, sep } from 'node:path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { cleanText } from './diagnostics.js'
 import { REFERENCE_KIND, REPLY_KIND, VAULT_SHELL_TOOL } from './constants.js'
-import { ReviewError, copyFor, reviewApproval, reviewContext, reviewError, reviewSessionIds, reverifyInspections, REVIEW_TIMEOUT_MS } from './approval-review.js'
+import {
+  MANDATORY_EVIDENCE_KINDS,
+  ReviewError,
+  copyFor,
+  isMandatoryApproval,
+  isMandatoryApprovalTool,
+  mandatoryManualReasonCode,
+  reviewApproval,
+  reviewContext,
+  reviewError,
+  reviewSessionIds,
+  reverifyInspections,
+  REVIEW_TIMEOUT_MS,
+} from './approval-review.js'
 import { isFileTool, resolveFileTargets } from './native-targets.js'
 import { ESCALATION } from './extra-folders.js'
 import { hostShutdownSignal } from './resume.js'
@@ -13,6 +26,34 @@ const TERMINAL_WORK_STATUSES = new Set(['done', 'failed', 'stopped'])
 const FILE_ESCALATION_TOOLS = new Set(['write', 'edit', 'apply_patch'])
 const sessionOf = agent => agent?.session?.id ?? agent?.id
 const keyOf = (agent, callId) => JSON.stringify([sessionOf(agent), callId])
+
+function isPrivacyCoordWaitMeta(meta) {
+  if (!meta || typeof meta !== 'object') return false
+  return meta.privacy === true
+    || meta.kind === 'privacy'
+    || meta.evidenceKind === 'privacy'
+    || meta.category === 'privacy'
+    || meta.evidence?.kind === 'privacy'
+}
+
+function isProtectedCoordWaitMeta(meta) {
+  if (!meta || typeof meta !== 'object') return true
+  if (meta.localHumanOnly === true || isPrivacyCoordWaitMeta(meta)) return true
+  if (
+    MANDATORY_EVIDENCE_KINDS.has(meta.evidenceKind)
+    || MANDATORY_EVIDENCE_KINDS.has(meta.kind)
+    || MANDATORY_EVIDENCE_KINDS.has(meta.category)
+    || MANDATORY_EVIDENCE_KINDS.has(meta.evidence?.kind)
+  ) {
+    return true
+  }
+  if (isMandatoryApprovalTool(meta.tool) || isMandatoryApprovalTool(meta.evidence?.tool)) return true
+  // Legacy pre-upgrade coordDb rows lack an explicit boolean `localHumanOnly` classification
+  // and store truncated reasons that cannot reliably distinguish third-party browser/folder
+  // tools; fail closed so unverified legacy rows are only answerable locally.
+  if (typeof meta.localHumanOnly !== 'boolean') return true
+  return false
+}
 
 function cleanDisplayReason(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
@@ -98,16 +139,20 @@ export function install(rt) {
   const pending = new Map()
   // Set while the plugin tears down: a shutdown leaves its approval waits open for the next start.
   let shuttingDown = false
-  // Bounded in-process record of privacy approval IDs so post-settlement lookups
-  // (e.g. scrubbing legacy IM `a:` cards on settle) stay fail-closed even without coordDb.
+  // Bounded in-process records of privacy and local-only approval IDs so post-settlement
+  // lookups (e.g. scrubbing legacy IM `a:` cards or rejecting late external callbacks)
+  // stay fail-closed even without coordDb.
   const recentPrivacyIds = new Set()
-  const rememberPrivacyId = (id) => {
-    if (recentPrivacyIds.size >= 256) {
-      const oldest = recentPrivacyIds.values().next().value
-      if (oldest !== undefined) recentPrivacyIds.delete(oldest)
+  const recentLocalOnlyIds = new Set()
+  const rememberBoundedId = (set, id) => {
+    if (set.size >= 256) {
+      const oldest = set.values().next().value
+      if (oldest !== undefined) set.delete(oldest)
     }
-    recentPrivacyIds.add(id)
+    set.add(id)
   }
+  const rememberPrivacyId = id => rememberBoundedId(recentPrivacyIds, id)
+  const rememberLocalOnlyId = id => rememberBoundedId(recentLocalOnlyIds, id)
   const executions = new Map()
   const actionScope = new AsyncLocalStorage()
   const approvalListeners = new Set()
@@ -120,7 +165,17 @@ export function install(rt) {
       try { listener(kind, data) } catch (error) { rt.warn('ds-bot: approval listener failed: %s', error) }
     }
   }
-  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, answering, coordWait: _coordWait, activityTurn: _activityTurn, privacy: _, ...entry }) => {
+  // Notify Code Mode (and any host wait observer) when a direct-local approval pauses or
+  // resumes without entering DSH's `approval/request` waterfall.
+  const notifyLocalApprovalWait = (action, id, context) => {
+    if (typeof ctx.emit !== 'function') return
+    try {
+      ctx.emit('ds-bot/local-approval-wait', { action, id, ...context })
+    } catch (error) {
+      rt.warn?.('ds-bot: local approval wait listener failed: %s', error)
+    }
+  }
+  const view = ({ answer, cancelReview, toManual, isAborted, ownerSessionId, lineageSessionIds, prepareAlways, answering, coordWait: _coordWait, activityTurn: _activityTurn, privacy: _, localHumanOnly: _localHumanOnly, evidenceKind: _evidenceKind, ...entry }) => {
     const taskSessionId = rt.taskOwners?.has(entry.sessionId) ? entry.sessionId : ownerSessionId ?? entry.sessionId
     const liveTask = entry.taskId === undefined ? rt.taskOwners?.get(taskSessionId) : undefined
     const liveEntry = liveTask === undefined ? undefined : rt.taskBySession?.(taskSessionId)?.task
@@ -186,6 +241,8 @@ export function install(rt) {
           ...(entry.roomId !== undefined ? { roomId: entry.roomId } : {}),
           ...(entry.taskId !== undefined ? { taskId: entry.taskId, ...(entry.taskTitle ? { taskTitle: entry.taskTitle } : {}) } : {}),
           ...(entry.privacy === true ? { privacy: true } : {}),
+          localHumanOnly: entry.localHumanOnly === true,
+          ...(entry.evidenceKind !== undefined ? { evidenceKind: entry.evidenceKind } : {}),
           at: entry.at,
         },
       })
@@ -241,7 +298,7 @@ export function install(rt) {
   // Queued user input is not a user/message until the pending tool yields.
   ctx.on('session/event', (session, event) => {
     const input = event.type === 'agent/inbox/spliced' && event.data?.inserted?.some(message => ['user', REFERENCE_KIND, REPLY_KIND].includes(message.source?.kind))
-    if (!input && event.type !== 'working-directory/change') return
+    if (!input && event.type !== 'working-directory/change' && event.type !== 'workspace-root/change') return
     for (const entry of pending.values()) {
       if (reviewSessionIds(rt, entry).includes(session.id)) entry.cancelReview()
     }
@@ -277,10 +334,52 @@ export function install(rt) {
     }
   })
 
+  // Only single-session local execution explicitly opting in via `allowFullAccess: true`
+  // (or `approve_agent_action` external-CLI local prompts) may auto-allow under Full access.
+  // Mandatory human-approval boundaries — privacy cross-Bot/team sharing, plugin_manager
+  // writes, ungranted browser writes, persistent folder grants, and schedule_script — can
+  // NEVER auto-allow under Full access, even if a caller passes an opt-in flag.
+  const canAutoAllowFullAccess = (request, evidence, options) => {
+    if (isMandatoryApproval(request, evidence)) return false
+    if (options?.allowFullAccess === true) return true
+    return evidence?.kind === 'external-agent' || request?.toolName === 'approve_agent_action'
+  }
+
+  // Register a DS Bot local pending approval card directly without invoking DSH's
+  // `approval.request()` waterfall (which auto-rejects under `danger-full-access`
+  // because DSH pairs the preset with `approval: 'never'`). Fails closed with
+  // `'unavailable'` when shutting down, read-only, or when DS Bot does not own the
+  // session (so no UI channel can render or answer the card).
+  const requestLocalApproval = (request, explicit) => {
+    if (request?.signal?.aborted) return Promise.resolve('cancelled')
+    if (shuttingDown || rt.readOnly?.() !== undefined || request?.agent?.session === undefined) {
+      return Promise.resolve('unavailable')
+    }
+    const owner = ownerNow(request.agent)
+    if (owner === followParent) {
+      return ownerOf(request.agent).then(resolved => (
+        resolved ? handleRequest(request, undefined, resolved, explicit, { directLocal: true }) : 'unavailable'
+      ))
+    }
+    if (!owner) return Promise.resolve('unavailable')
+    return Promise.resolve(handleRequest(request, undefined, owner, explicit, { directLocal: true }))
+  }
+
   // Async-local evidence belongs to one request, even when a script makes several
   // concurrent requests with the same outer call id. The host API stays unchanged.
-  const requestActionApproval = (request, evidence) => actionScope.run(evidence,
-    () => ctx.get('approval').request(request))
+  // Under Full access (`danger-full-access`), DSH pairs the preset with `approval: 'never'`
+  // (which auto-rejects every `approval.request()` before any answerer sees it):
+  // - Single-session local execution (explicit allowlist) proceeds without prompting.
+  // - Mandatory human-approval gates bypass DSH's auto-deny and register a direct DS Bot
+  //   local pending approval card so the user can still explicitly approve or reject.
+  const requestActionApproval = (request, evidence, options) => {
+    if (request?.signal?.aborted) return Promise.resolve('cancelled')
+    if (rt.isFullAccessSession?.(request?.agent)) {
+      if (canAutoAllowFullAccess(request, evidence, options)) return Promise.resolve('allowed-once')
+      return requestLocalApproval(request, evidence)
+    }
+    return actionScope.run(evidence, () => ctx.get('approval').request(request))
+  }
 
   const ownerAt = (sessionId, id, seen) => {
     const group = rt.groupOwners.get(id)
@@ -360,9 +459,10 @@ export function install(rt) {
     return handleRequest(request, next, owner, explicit)
   }, { prepend: true })
 
-  function handleRequest(request, next, owner, explicit) {
-    if (!owner) return next()
+  function handleRequest(request, next, owner, explicit, { directLocal = false } = {}) {
+    if (!owner) return directLocal ? 'unavailable' : next()
     if (request.signal?.aborted) return 'cancelled'
+    if (directLocal && (shuttingDown || rt.readOnly?.() !== undefined)) return 'unavailable'
     const captured = executions.get(keyOf(request.agent, request.callId))
     const execution = captured?.evidence.tool === request.toolName ? captured.evidence : undefined
     const nativeShell = ['bash', 'pwsh', VAULT_SHELL_TOOL].includes(request.toolName)
@@ -382,7 +482,10 @@ export function install(rt) {
     const sanitize = value => rt.redactGroupVault?.(owner.ownerSessionId, value) ?? value
     const displayReason = vaultShell ? undefined : cleanDisplayReason(sanitize(request.displayReason))
     const privacy = request.privacy === true || explicit?.kind === 'privacy'
+    const localHumanOnly = directLocal || privacy || isMandatoryApproval(request, evidence)
+    const evidenceKind = typeof evidence?.kind === 'string' && evidence.kind !== '' ? evidence.kind : undefined
     if (privacy) rememberPrivacyId(id)
+    if (localHumanOnly) rememberLocalOnlyId(id)
     const callId = typeof request.callId === 'string' && request.callId !== '' ? request.callId : undefined
     const activityTurn = owner.sessionId === owner.ownerSessionId ? rt.live?.get(owner.sessionId)?.turn : undefined
     const callTurn = typeof activityTurn === 'number' && Number.isInteger(activityTurn) ? activityTurn : undefined
@@ -397,13 +500,40 @@ export function install(rt) {
       tool: String(request.toolName ?? ''), reason: vaultShell ? 'Run a vault command with approval.' : sanitize(String(request.reason ?? '')).slice(0, 500),
       ...(displayReason ? { displayReason } : {}),
       ...(privacy ? { privacy: true } : {}),
+      ...(localHumanOnly ? { localHumanOnly: true } : {}),
+      ...(evidenceKind !== undefined ? { evidenceKind } : {}),
       detail: vaultShell ? {} : sanitize(rt.callDetail?.(owner.sessionId, request.callId, owner.ownerSessionId)) ?? {}, at: Date.now(),
     }
-    const automatic = enabled(owner)
+    const reviewMode = !directLocal && enabled(owner)
+    const automatic = reviewMode && !localHumanOnly
+    const forcedManualReason = reviewMode && localHumanOnly ? mandatoryManualReasonCode(request, evidence) : undefined
     if (automatic) entry.review = { status: 'reviewing' }
+    else if (forcedManualReason !== undefined) {
+      entry.review = { status: 'manual', reason: copyFor(forcedManualReason), reasonCode: forcedManualReason }
+    }
     return new Promise((resolve, reject) => {
       let manualStarted = false
       let timer
+      const localWaitContext = directLocal
+        ? {
+            sessionId: owner.sessionId,
+            ownerSessionId: owner.ownerSessionId,
+            sessionIds: [...new Set([owner.sessionId, owner.ownerSessionId, ...(owner.lineageSessionIds ?? [])].filter(Boolean))],
+            ...(callId !== undefined ? { callId } : {}),
+            ...(original !== undefined ? { signal: original } : {}),
+          }
+        : undefined
+      let localWaitPaused = false
+      const pauseLocalWait = () => {
+        if (!directLocal || localWaitPaused) return
+        localWaitPaused = true
+        notifyLocalApprovalWait('pause', id, localWaitContext)
+      }
+      const resumeLocalWait = () => {
+        if (!localWaitPaused) return
+        localWaitPaused = false
+        notifyLocalApprovalWait('resume', id, localWaitContext)
+      }
       // The terminal audit record for the automatic path. Decided in memory
       // exactly once, then persisted; the write cannot resurrect or rewrite
       // what a later cancellation or answer has already closed. Card and audit
@@ -427,6 +557,7 @@ export function install(rt) {
         reviewer.abort()
         linked.abort()
         if (request.signal === linked.signal) request.signal = original
+        resumeLocalWait()
         // A host shutdown is not an answer: leaving the wait open is what lets the next start
         // tell the Bot it was waiting for this approval, instead of cancelling it on the way out.
         // The signal can reach us before the teardown does, so its reason counts as well.
@@ -465,7 +596,7 @@ export function install(rt) {
           ? owner.ownerSessionId
           : rt.roomOf(owner.roomId)?.sessions?.[owner.botId] ?? owner.ownerSessionId
         rt.yieldRoomTurn?.(yieldSession)
-        if (owner.roomId !== undefined || owner.taskId !== undefined) return
+        if (directLocal || owner.roomId !== undefined || owner.taskId !== undefined) return
         request.signal = linked.signal
         Promise.resolve().then(next).then(outcome => {
           if (outcome !== 'unavailable' || owner.ownerSessionId !== owner.sessionId) complete(outcome)
@@ -490,13 +621,15 @@ export function install(rt) {
       entry.isAborted = () => original?.aborted === true
       pending.set(id, entry)
       original?.addEventListener('abort', abort, { once: true })
+      pauseLocalWait()
       emit('open', view(entry))
       // "Always allow" is offered only for direct (non-subagent) Bot/group file-tool sandbox
       // escalations (`extraDirs`), where DS Bot has a visible, revocable folder-grant store and
       // matching auto-allow escalation handler. Browser write prompts stay one-time (preauthorization
       // lives in Browser settings); shell commands, privacy gates, private Bots, local agents,
       // classic sessions, and subagent child sessions stay strictly one-time.
-      if (owner.botId !== undefined
+      if (!directLocal
+        && owner.botId !== undefined
         && owner.sessionId === owner.ownerSessionId
         && !privacy
         && !explicit
@@ -527,7 +660,7 @@ export function install(rt) {
         }).catch(() => {})
       }
       if (original?.aborted) { cancelEntry(); return }
-      if (!automatic) return manual('policy-manual')
+      if (!automatic) return manual(forcedManualReason ?? 'policy-manual')
       const timeout = new Promise((_, fail) => {
         const interrupted = () => fail(reviewError('superseded', 'Automatic review was withdrawn'))
         reviewer.signal.addEventListener('abort', interrupted, { once: true })
@@ -542,7 +675,7 @@ export function install(rt) {
         }, REVIEW_TIMEOUT_MS)
       })
       void Promise.race([reviewApproval(rt, {
-        request, owner, evidence, validateEvidence, signal: reviewer.signal,
+        request, owner, evidence, validateEvidence, signal: reviewer.signal, localHumanOnly,
         onModel: model => { if (pending.has(id)) { entry.review.model = model; changed(entry) } },
       }), timeout]).then(async decision => {
         if (!pending.has(id) || entry.answering) return
@@ -639,8 +772,17 @@ export function install(rt) {
       || entry.ownerSessionId === sessionId
       || entry.lineageSessionIds?.includes(sessionId),
   )
-  function answerApproval(id, choice) {
+  function answerApproval(id, choice, options) {
     const key = String(id ?? '')
+    const channel = options?.channel
+    if (channel !== undefined && channel !== 'local' && isLocalOnlyApproval(key)) {
+      throw Object.assign(
+        new Error(isPrivacyApproval(key)
+          ? 'Privacy approvals must be completed on your computer or phone'
+          : 'This approval must be completed on your computer or phone'),
+        { code: 'bot/refused' },
+      )
+    }
     const entry = pending.get(key)
     if (entry?.answer) {
       if (choice === 'always') {
@@ -703,6 +845,14 @@ export function install(rt) {
         const wait = db.listWaits({ kind: 'approval', status: 'open', targetId: `approval:${key}`, limit: 1 })[0]
         if (wait !== undefined) {
           const meta = wait.meta ?? {}
+          if (channel !== undefined && channel !== 'local' && isProtectedCoordWaitMeta(meta)) {
+            throw Object.assign(
+              new Error(isPrivacyCoordWaitMeta(meta)
+                ? 'Privacy approvals must be completed on your computer or phone'
+                : 'This approval must be completed on your computer or phone'),
+              { code: 'bot/refused' },
+            )
+          }
           const outcome = OUTCOMES[choice]
           const summary = `[Approval ${outcome}] ${meta.tool || 'tool'}${meta.reason ? `: ${meta.reason}` : ''}`
           const res = db.resolveWait({
@@ -730,7 +880,10 @@ export function install(rt) {
           emit('settled', { id: key, outcome, ...(meta.taskId ? { taskId: meta.taskId } : {}) })
           return
         }
-      } catch { /* fall through to stale */ }
+      } catch (error) {
+        if (error?.code === 'bot/refused') throw error
+        /* fall through to stale */
+      }
     }
     throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
   }
@@ -772,10 +925,24 @@ export function install(rt) {
       // Check all wait statuses (open, resolved, cancelled) so legacy IM `a:` cards
       // settled on desktop or before upgrade are still recognized and scrubbed.
       const wait = db.listWaits({ kind: 'approval', targetId: `approval:${key}`, limit: 1 })[0]
-      return wait?.meta?.privacy === true
+      return isPrivacyCoordWaitMeta(wait?.meta)
     } catch {
       return false
     }
   }
-  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval })
+  const isLocalOnlyApproval = (id) => {
+    const key = String(id ?? '')
+    if (key === '') return false
+    if (isPrivacyApproval(key)) return true
+    if (pending.get(key)?.localHumanOnly === true || recentLocalOnlyIds.has(key)) return true
+    const db = readableCoordDb()
+    if (!db) return false
+    try {
+      const wait = db.listWaits({ kind: 'approval', targetId: `approval:${key}`, limit: 1 })[0]
+      return wait !== undefined && isProtectedCoordWaitMeta(wait.meta)
+    } catch {
+      return false
+    }
+  }
+  Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval })
 }

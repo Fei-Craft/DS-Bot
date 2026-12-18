@@ -29,7 +29,7 @@ Bot 是长期身份。登录应该跟着 Bot 走，而不是跟着某一段对�
   - `script`：一次提交一段 JavaScript，帮手已经在作用域里。这是 Hermes `browser_exec` 和 ego heredoc 的形状。
   - `task`：一个目标进去，插件自己用 `refs` 的工具跑完，交回答案和步骤。
 - 截图作为图片块交给模型。后面的模型按多模态来用，不把 Flash 当成纯文本。
-- 在桌面应用中，Playwright 插件连接到主进程拥有的浏览器页；Bot 和用户看到同一组标签页。DSH Desktop 仍使用独立的 Chromium profile。Bot 的 profile 和下载目录按 Bot 隔离。
+- 在桌面应用中，Playwright 插件连接到主进程拥有的浏览器页；Bot 和用户看到同一组标签页。DSH Desktop 插件形态下没有桌面应用的侧栏 CDP 通道（需 `DS_BOT_APP=1` 与父子 IPC），因此内置 Playwright 交互后端（`refs`/`script`/`task`）启动独立 Chromium 窗口，按「外部窗口」（`controlsPane: false`、`windowMode: 'external'`）展示，并像其他外部浏览器插件一样隐藏 `read_browser`/`open_browser`；切回 `builtin:readonly` 时恢复侧栏只读工具。Bot 的 profile 和下载目录按 Bot 隔离。
 
 ## 不做什么
 
@@ -48,6 +48,7 @@ Bot 是长期身份。登录应该跟着 Bot 走，而不是跟着某一段对�
 
 ## 变更
 
+- 2026-12-14：统一侧栏托管能力判定（`DS_BOT_APP=1` 且具备父子 IPC）；DSH Desktop 插件形态下内置 Playwright 交互后端诚实上报 `controlsPane: false` / `windowMode: 'external'` 并隐藏 `read_browser`/`open_browser`，不再误报为「侧边栏浏览器」或触发误导性面板未打开报错（#3543）。
 - 2026-11-22：标记已过时的待合并状态，说明 profile 配置和重启要求，对照 dev 代码校正。
 
 - 2026-10-21：维护者定下全团队一个后端、每 Bot 一份 profile、cookie 不同步。三个插件和实测在同一分支，默认关闭。

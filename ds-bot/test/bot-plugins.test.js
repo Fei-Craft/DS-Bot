@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime, defineBotPlugin, defineBrowserProvider } from '../index.js'
 import {
@@ -50,6 +51,141 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
   }
   return { ctx, rt, call, stop, home }
 }
+
+test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {
+  const a = { name: 'saved-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }
+  const b = { ...a, name: 'dsh-ego-browser', enabled: false }
+  const toggles = []
+  let scans = 0
+  const pm = {
+    async listBundles() { scans += 1; return [{ ...a }, { ...b }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      const bundle = name === a.name ? a : b
+      bundle.enabled = enabled
+      ctx.emit('plugin-manager/changed')
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, ctx, call, stop } = startRuntime({ services: { pluginManager: pm } })
+  t.after(stop)
+  await rt.load()
+  assert.equal((await call('plugins-slot-set', { slot: 'browser', id: `dsh:${a.name}` })).ok, true)
+  ctx.emit('plugin-manager/changed')
+  assert.deepEqual((await call('plugins-surface', { mode: 'agent' })).value, { changed: true })
+  assert.deepEqual((await call('plugins-surface', { mode: 'agent' })).value, { changed: false })
+
+  assert.equal((await call('engine-plugins-toggle-bundle', { name: b.name, enabled: true })).ok, true)
+  const provider = (bundle) => ({
+    id: bundle.name,
+    name: bundle.name,
+    packageName: bundle.name,
+    mount() { return { dispose() {} } },
+  })
+  const unregisterA = rt.plugins.registerNative(defineBrowserProvider(provider(a)))
+  unregisterA()
+  const before = scans
+  await delay(300)
+  assert.equal(scans, before, 'classic mode ignores new and already queued manager notifications')
+  await rt.plugins.reconcileAll()
+  assert.equal(rt.state.plugins.slots.browser, `dsh:${a.name}`)
+  assert.equal(b.enabled, true)
+  assert.deepEqual(toggles, [[b.name, true]])
+
+  const beforeResume = scans
+  assert.deepEqual((await call('plugins-surface', { mode: 'bot' })).value, { changed: true })
+  assert.deepEqual((await call('plugins-surface', { mode: 'bot' })).value, { changed: false })
+  assert.equal(rt.plugins.getSlotActiveId('browser'), `dsh:${a.name}`)
+  assert.equal(b.enabled, false)
+  assert.deepEqual(toggles, [[b.name, true], [b.name, false]])
+  await delay(300)
+  assert.equal(scans - beforeResume, 2, 'one full scan and one refresh after disabling B')
+})
+
+test('Plugin surface changes are safe without a manager and reject invalid modes', async (t) => {
+  const { call, stop } = startRuntime()
+  t.after(stop)
+  assert.deepEqual((await call('plugins-surface', { mode: 'agent' })).value, { changed: true })
+  const invalid = await call('plugins-surface', { mode: 'classic' })
+  assert.equal(invalid.ok, false)
+  assert.equal(invalid.error.code, 'bot/invalid')
+  assert.deepEqual((await call('plugins-surface', { mode: 'bot' })).value, { changed: true })
+})
+
+test('A plugin manager listing error does not lose the saved slot on resume', async (t) => {
+  const pluginManager = { async listBundles() { throw new Error('manager unavailable') } }
+  const { rt, call, stop } = startRuntime({
+    state: { version: 1, plugins: { slots: { browser: 'provider:missing-browser' } } },
+    services: { pluginManager },
+  })
+  t.after(stop)
+  await rt.load()
+  assert.equal((await call('plugins-surface', { mode: 'agent' })).ok, true)
+  assert.equal((await call('plugins-surface', { mode: 'bot' })).ok, true)
+  assert.equal(rt.state.plugins.slots.browser, 'provider:missing-browser')
+})
+
+test('Classic suspension survives a cold start before the client reports its mode', async (t) => {
+  const bundle = { name: 'dsh-ego-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }
+  const toggles = []
+  const services = { pluginManager: {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  } }
+  const first = startRuntime({
+    state: { version: 1, plugins: { slots: { browser: 'builtin:refs' } } },
+    services,
+  })
+  t.after(first.stop)
+  bundle.enabled = false
+  assert.deepEqual((await first.call('plugins-surface', { mode: 'agent' })).value, { changed: true })
+  assert.equal((await first.call('engine-plugins-toggle-bundle', { name: bundle.name, enabled: true })).ok, true)
+  const saved = JSON.parse(readFileSync(join(first.home, 'state.json'), 'utf8'))
+
+  const restarted = startRuntime({ state: saved, services })
+  t.after(restarted.stop)
+  restarted.ctx.emit('plugin-manager/changed')
+  await restarted.rt.load()
+  await restarted.rt.plugins.reconcileAll()
+  assert.equal(bundle.enabled, true)
+  assert.deepEqual(toggles, [[bundle.name, true]])
+  assert.equal(restarted.rt.state.plugins.slots.browser, 'builtin:refs')
+  assert.deepEqual((await restarted.call('plugins-surface', { mode: 'bot' })).value, { changed: true })
+  assert.equal(bundle.enabled, false)
+  assert.equal(restarted.rt.plugins.getSlotActiveId('browser'), 'builtin:refs')
+})
+
+test('A matching native provider registered late during resume still mounts', async (t) => {
+  const a = { name: 'saved-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }
+  const b = { ...a, name: 'dsh-ego-browser', enabled: true }
+  let mounts = 0
+  const pluginManager = {
+    async listBundles() { return [{ ...a }, { ...b }] },
+    async setBundleEnabled(name, enabled) {
+      assert.equal(name, b.name)
+      b.enabled = enabled
+      rt.plugins.registerNative(defineBrowserProvider({
+        id: 'native-saved-browser',
+        name: 'Native Saved Browser',
+        packageName: a.name,
+        mount() { mounts += 1; return { dispose() {} } },
+      }))
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    state: { version: 1, plugins: { slots: { browser: `dsh:${a.name}` }, slotsSuspended: true } },
+    services: { pluginManager },
+  })
+  t.after(stop)
+  assert.deepEqual((await call('plugins-surface', { mode: 'bot' })).value, { changed: true })
+  assert.equal(mounts, 1)
+  assert.equal(rt.plugins.getActiveMount('slot:browser')?.kind, 'provider')
+})
 
 // --- Catalog, SSRF, splitArgs, MCP security ---
 
@@ -1219,7 +1355,14 @@ test('browser slot reports controlsPane, windowMode, and activeName accurately a
       return { application: 'applied' }
     },
   }
-  const { rt, call, stop } = startRuntime({ config: { pluginFetch: fakeCatalogFetch() }, services: { pluginManager: fakePm } })
+  const { rt, call, stop } = startRuntime({
+    config: {
+      pluginFetch: fakeCatalogFetch(),
+      browserPaneEnv: { DS_BOT_APP: '1' },
+      browserPaneIpc: { send() {} },
+    },
+    services: { pluginManager: fakePm },
+  })
   t.after(stop)
   await rt.load()
   await call('plugins-list', {})
@@ -1386,6 +1529,10 @@ test('legacy saved dsh:dsh-ego-browser snapshot loads cleanly offline and can sw
         knownPrefixes: {},
         consent: {},
       },
+    },
+    config: {
+      browserPaneEnv: { DS_BOT_APP: '1' },
+      browserPaneIpc: { send() {} },
     },
     services: { pluginManager: fakePm },
   })
@@ -2104,4 +2251,76 @@ test('bundle-backed native slot provider disables its DSH bundle on switch-away 
   await restarted.rt.reconcilePlugins()
   assert.equal(restarted.rt.plugins.getSlotActiveId('browser'), 'dsh:native-idle-pkg')
   assert.equal(restarted.rt.plugins.getActiveMount('slot:browser')?.kind, 'provider')
+})
+
+test('resolveSessionContext maps a group\'s own Session and its archived parts to the room', async (t) => {
+  let host
+  const { rt, stop } = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-a'],
+      bots: {
+        'bot-a': { id: 'bot-a', name: 'Alpha', role: 'Lead', sessionId: 'bot-a-chat', capabilities: [], packs: [] },
+        'bot-b': { id: 'bot-b', name: 'Beta', role: 'Helper', sessionId: 'bot-b-chat', capabilities: [], packs: [] },
+      },
+      rooms: {
+        'room-1': {
+          id: 'room-1',
+          name: 'Crew',
+          named: true,
+          members: ['bot-a', 'bot-b'],
+          sessionId: 'room-1-p2',
+          parts: [{ sessionId: 'room-1-old' }],
+          sessions: { 'bot-a': 'gs-a', 'bot-b': 'gs-b' },
+          segments: { 'bot-a': [{ sessionId: 'gs-a-old' }] },
+        },
+      },
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  rt.plugins.registerNative(defineBotPlugin({
+    id: 'ext:context-probe',
+    name: 'Context probe',
+    category: 'tools',
+    mount(pluginHost) {
+      host = pluginHost
+      return { dispose() {} }
+    },
+  }))
+  await rt.reconcilePlugins()
+  assert.ok(host, 'general native plugin should mount and expose its host')
+
+  const resolve = id => host.resolveSessionContext(id)
+  const roomCtx = resolve('room-1')
+  assert.deepEqual(
+    { sessionId: roomCtx.sessionId, botId: roomCtx.botId, roomId: roomCtx.roomId, roomName: roomCtx.roomName },
+    { sessionId: 'room-1', botId: null, roomId: 'room-1', roomName: 'Crew' },
+  )
+  const currentRoomCtx = resolve('room-1-p2')
+  assert.deepEqual(
+    { sessionId: currentRoomCtx.sessionId, botId: currentRoomCtx.botId, roomId: currentRoomCtx.roomId, roomName: currentRoomCtx.roomName },
+    { sessionId: 'room-1-p2', botId: null, roomId: 'room-1', roomName: 'Crew' },
+  )
+  const oldPartCtx = resolve('room-1-old')
+  assert.deepEqual(
+    { sessionId: oldPartCtx.sessionId, botId: oldPartCtx.botId, roomId: oldPartCtx.roomId, roomName: oldPartCtx.roomName },
+    { sessionId: 'room-1-old', botId: null, roomId: 'room-1', roomName: 'Crew' },
+  )
+  const memberCtx = resolve('gs-a')
+  assert.deepEqual(
+    { sessionId: memberCtx.sessionId, botId: memberCtx.botId, roomId: memberCtx.roomId, roomName: memberCtx.roomName },
+    { sessionId: 'gs-a', botId: 'bot-a', roomId: 'room-1', roomName: 'Crew' },
+  )
+  const oldSegmentCtx = resolve('gs-a-old')
+  assert.deepEqual(
+    { sessionId: oldSegmentCtx.sessionId, botId: oldSegmentCtx.botId, roomId: oldSegmentCtx.roomId, roomName: oldSegmentCtx.roomName },
+    { sessionId: 'gs-a-old', botId: 'bot-a', roomId: 'room-1', roomName: 'Crew' },
+  )
+  const chatCtx = resolve('bot-a-chat')
+  assert.deepEqual(
+    { sessionId: chatCtx.sessionId, botId: chatCtx.botId, roomId: chatCtx.roomId, roomName: chatCtx.roomName },
+    { sessionId: 'bot-a-chat', botId: 'bot-a', roomId: null, roomName: null },
+  )
+  assert.deepEqual(resolve('nope'), { sessionId: 'nope', botId: null, botName: null, roomId: null, roomName: null })
 })

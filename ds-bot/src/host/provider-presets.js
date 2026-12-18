@@ -36,21 +36,21 @@ const STEPFUN_MODELS = freezeModels([
 const MINIMAX_PLAN_MODELS = freezeModels([
   { id: 'MiniMax-M3.1-Flash', name: 'MiniMax M3.1 Flash', contextWindow: 1000000, maxTokens: 524288, input: ['text', 'image'], reasoningEfforts: EFFORTS_MINIMAX_M31, compatByApi: COMPAT_ANTHROPIC_ADAPTIVE },
   { id: 'MiniMax-M3', name: 'MiniMax M3', contextWindow: 1000000, maxTokens: 524288, input: ['text', 'image'], reasoningEfforts: EFFORTS_STANDARD },
-  { id: 'MiniMax-M2.7', name: 'MiniMax M2.7', contextWindow: 204800, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_STANDARD },
-  { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed', contextWindow: 204800, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_STANDARD },
+  { id: 'MiniMax-M2.7', name: 'MiniMax M2.7', contextWindow: 204800, input: ['text'], reasoningEfforts: EFFORTS_STANDARD },
+  { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed', contextWindow: 204800, input: ['text'], reasoningEfforts: EFFORTS_STANDARD },
 ])
 
 const ZAI_API_MODELS = freezeModels([
   { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 1000000, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
   { id: 'glm-5.3-flash', name: 'GLM-5.3 Flash', contextWindow: 1000000, maxTokens: 131072, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
   { id: 'glm-5.2', name: 'GLM-5.2', contextWindow: 1000000, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_GLM52 },
-  { id: 'glm-4.7', name: 'GLM-4.7', contextWindow: 204800, maxTokens: 131072, input: ['text'], reasoningEfforts: EFFORTS_TOGGLE, compatByApi: COMPAT_NO_EFFORT },
+  { id: 'glm-4.7', name: 'GLM-4.7', contextWindow: 204800, input: ['text'], reasoningEfforts: EFFORTS_TOGGLE, compatByApi: COMPAT_NO_EFFORT },
 ])
 
 const KIMI_CODE_MODELS = freezeModels([
-  { id: 'k3.1-pro', name: 'Kimi K3.1 Pro', contextWindow: 1048576, maxTokens: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
-  { id: 'k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed', contextWindow: 1048576, maxTokens: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
-  { id: 'k3', name: 'Kimi K3', contextWindow: 1048576, maxTokens: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
+  { id: 'k3.1-pro', name: 'Kimi K3.1 Pro', contextWindow: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
+  { id: 'k3.1-pro-highspeed', name: 'Kimi K3.1 Pro Highspeed', contextWindow: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
+  { id: 'k3', name: 'Kimi K3', contextWindow: 1048576, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
   { id: 'kimi-for-coding', name: 'Kimi For Coding', contextWindow: 1048576, maxTokens: 32768, input: ['text', 'image'], reasoningEfforts: EFFORTS_LOW_HIGH_MAX },
 ])
 

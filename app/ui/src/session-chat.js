@@ -12,7 +12,7 @@ import { primeEarlierPages } from '../../../ds-bot/src/client/earlier-cache.js'
 import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { JsonBlock } from './json-block.js'
 import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, CopyIcon, FileIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
@@ -22,7 +22,7 @@ import { ReplyGuide } from '../../../ds-bot/src/client/reading.js'
 import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
 import { messageAnchor, sessionEventMessageId } from '../../../ds-bot/src/client/message-jump.js'
 import { deepEqual } from '../../../ds-bot/src/client/sources.js'
-import { clockLabel, elapsedLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, messageClock, normalizeFileLinks, toolName } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
@@ -30,12 +30,12 @@ import { openSessionFollow } from './api.js'
 import { claimPrefetchedSessionFollow } from './boot-prefetch.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
 import { ClassicFeedbackActions, ClassicFeedbackDialog, useSessionFeedback } from './classic-feedback.js'
-import { ImageContextMenu, ImageLightbox, defaultImageFilename } from './image-lightbox.js'
+import { AssistantImages, UserImageThumb } from './delivered-image.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { getAppLocale } from './locale.js'
 import { MarkdownImageSession } from './markdown-image.js'
-import { CompactionRow, ContextInjectionRow, DeliverablesRow, ModelRetryRow, SessionChangesRow, SessionEventRow, TurnErrorRow, TurnStatusRow, TurnTriggerRow } from './session-rare-rows.js'
-import { buildSessionRowParts, extractTurnFacts, groupClassicTurnRows, resolvePendingInboxUsers } from './session-transcript.js'
+import { CompactionRow, ContextInjectionRow, DeliverablesRow, ModelRetryRow, SessionChangesRow, SessionEventGroupRow, SessionEventRow, TurnErrorRow, TurnProcessBar, TurnStatusRow, TurnTriggerRow } from './session-rare-rows.js'
+import { buildSessionRowParts, compactSessionRows, extractTurnFacts, groupClassicTurnRows, resolvePendingInboxUsers } from './session-transcript.js'
 import { CHAT_NODE_SLOT, SlotErrorBoundary, SlotOutlet, slots as defaultSlots, useSlotEntries } from './slots.js'
 import { UserMessageText, copyableUserText } from './user-text.js'
 
@@ -59,7 +59,7 @@ function useUiLanguage() {
 import { buildImageUrl, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes, previewImageCache } from './image-cache.js'
 import { GenericToolCard, ToolCallCard } from './tool-card.js'
 
-export { computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes }
+export { TurnProcessBar, computeImageCacheBudgetBytes, createImageCache, decodeBase64ToBytes }
 
 const PAGE_SIZE = 40
 const MAX_SESSION_LOG_CACHE = 6
@@ -815,6 +815,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           || data?.code === 'bot/invalid'
           || data?.code === 'bot/stale'
           || data?.code === 'bot/stream-overflow'
+          || data?.code === 'bot/session-corrupt'
         holdingRolloverRef.current = false
         setState(current => ({
           ...current,
@@ -971,138 +972,12 @@ function CopyTextButton({ text, className = 'bt-tool' }) {
   }, copied ? h(CheckIcon) : h(CopyIcon))
 }
 
-const IMG_RETRY_DELAYS = [400, 1200, 3000]
-
-function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
-  const name = attachment?.name || t('Image')
-  const direct = attachment?.previewUrl ?? null
-  const attachmentId = attachment?.attachmentId
-  const ancKey = Array.isArray(ancestors) && ancestors.length > 0 ? ancestors.map(a => a.sessionId).join('>') : ''
-  const cacheKey = `${sessionId}:${parent ?? ''}:${mode ?? ''}:${ancKey}:${attachmentId}:p`
-  const cached = !direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null
-  const [loaded, setLoaded] = useState(cached)
-  const [directFailed, setDirectFailed] = useState(false)
-  const [cycle, setCycle] = useState(0)
-  const [zoomed, setZoomed] = useState(false)
-  const [ctxMenu, setCtxMenu] = useState(null)
-  const src = direct ? (directFailed ? null : direct) : loaded
-
-  // A reused row (same domKey/key) must not keep a dead preview: a new cacheKey
-  // resets to its own cached URL, and failed loads or <img> decode errors share
-  // one bounded backoff budget — the host may still be inside its claim-to-commit window.
-  const retryCountRef = useRef(0)
-  const failedUrlRef = useRef(null)
-  const freshLoadRef = useRef(false)
-  const delayLoadRef = useRef(0)
-  useEffect(() => {
-    setLoaded(!direct && sessionId && attachmentId ? imageCache.peek(cacheKey) : null)
-    setDirectFailed(false)
-    setCycle(0)
-    retryCountRef.current = 0
-    failedUrlRef.current = null
-    freshLoadRef.current = false
-    delayLoadRef.current = 0
-  }, [cacheKey, direct, sessionId, attachmentId])
-
-  useEffect(() => {
-    if (direct || !sessionId || !attachmentId) return undefined
-    let alive = true
-    let timer
-    let release = () => {}
-    const bind = (url) => {
-      release()
-      release = imageCache.acquire(cacheKey, url)
-      setLoaded(url)
-    }
-    const fresh = freshLoadRef.current
-    freshLoadRef.current = false
-    const initialDelay = delayLoadRef.current
-    delayLoadRef.current = 0
-    if (!fresh) {
-      const hit = imageCache.get(cacheKey)
-      if (hit && hit !== failedUrlRef.current) {
-        bind(hit)
-        return () => { alive = false; release() }
-      }
-    }
-    const tryLoad = (useFresh) => {
-      void loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: true, fresh: useFresh }).then((url) => {
-        if (!alive) return
-        if (url && url !== failedUrlRef.current) { bind(url); return }
-        const n = retryCountRef.current
-        if (n < IMG_RETRY_DELAYS.length) {
-          retryCountRef.current = n + 1
-          timer = setTimeout(() => { if (alive) tryLoad(true) }, IMG_RETRY_DELAYS[n])
-        }
-      })
-    }
-    if (initialDelay > 0) {
-      timer = setTimeout(() => { if (alive) tryLoad(fresh) }, initialDelay)
-    } else {
-      tryLoad(fresh)
-    }
-    return () => { alive = false; clearTimeout(timer); release() }
-  }, [direct, sessionId, parent, mode, ancestors, attachmentId, cacheKey, cycle])
-
-  if (!src) {
-    const retryable = !direct && !!sessionId && !!attachmentId
-    return h(retryable ? 'button' : 'span', {
-      ...(retryable ? {
-        type: 'button',
-        onClick: () => {
-          retryCountRef.current = 0
-          failedUrlRef.current = null
-          freshLoadRef.current = true
-          delayLoadRef.current = 0
-          setCycle(c => c + 1)
-        },
-      } : {}),
-      className: 'bt-ufile', title: name,
-    },
-      h('span', { className: 'dsb-ufile-icon', 'aria-hidden': true }, h(ImageIcon)),
-      h('span', { className: 'bt-ufile-text' }, h('span', { className: 'bt-ufile-name' }, name)))
-  }
-  const loadFull = !direct && sessionId && attachmentId
-    ? () => loadAttachmentImage(sessionId, attachmentId, { parent, mode, ancestors, preview: false })
-    : undefined
-  const downloadName = defaultImageFilename(src, name, attachment?.name)
-  return h(Fragment, null,
-    h('button', {
-      type: 'button',
-      className: 'dsb-uimg-btn',
-      title: name,
-      'aria-label': name,
-      onClick: () => setZoomed(true),
-      onContextMenu: (event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        setCtxMenu({ x: event.clientX, y: event.clientY })
-      },
-    }, h('img', {
-      className: 'dsb-uimg', src, alt: name, loading: 'lazy',
-      onError: () => {
-        if (direct) { setDirectFailed(true); return }
-        failedUrlRef.current = src
-        setLoaded(null)
-        const n = retryCountRef.current
-        if (n < IMG_RETRY_DELAYS.length) {
-          retryCountRef.current = n + 1
-          freshLoadRef.current = true
-          delayLoadRef.current = IMG_RETRY_DELAYS[n]
-          setCycle(c => c + 1)
-        }
-      },
-    })),
-    h(ImageContextMenu, { menu: ctxMenu, src, loadFull, filename: downloadName, onClose: () => setCtxMenu(null) }),
-    h(ImageLightbox, { open: zoomed, src, loadFull, alt: name, downloadName, onClose: () => setZoomed(false) }))
-}
-
 export function UserAttachments({ attachments, sessionId, parent, mode, ancestors }) {
   if (!attachments || attachments.length === 0) return null
   return h('div', { className: 'bt-uattach' }, attachments.map((block, index) => {
     const file = block.attachment ?? {}
     if (block.type === 'image') {
-      return h(UserImageThumb, { key: file.attachmentId ?? file.previewUrl ?? index, sessionId, parent, mode, ancestors, attachment: file })
+      return h(UserImageThumb, { key: file.attachmentId ?? file.previewUrl ?? index, sessionId, parent, mode, ancestors, attachment: file, loadImage: loadAttachmentImage })
     }
     const meta = [fileExtension(file.name)?.toUpperCase().slice(0, 8), fileSizeText(file.bytes)].filter(Boolean).join(' · ')
     const fallbackName = file.name || t('File')
@@ -1248,7 +1123,6 @@ function SpeakerHead({ bot, time }) {
     Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null)
 }
 
-const INLINE_IMAGE_MIME_RE = /^image\/[a-z\d.+-]+$/i
 const MAX_TURN_THINKING_CACHE = 500
 const turnThinkingCache = new Map()
 const turnThinkingInflight = new Map()
@@ -1288,37 +1162,6 @@ function fetchTurnThinkingMs(sessionId, turn) {
     })
   turnThinkingInflight.set(key, promise)
   return promise
-}
-
-function AssistantImages({ images, sessionId, parent, mode, ancestors }) {
-  const files = useMemo(() => {
-    if (!Array.isArray(images) || images.length === 0) return []
-    const out = []
-    for (let index = 0; index < images.length; index += 1) {
-      const block = images[index]
-      if (block?.attachment) {
-        out.push({ key: block.attachment.attachmentId ?? `asst-img:${index}`, file: block.attachment })
-      } else if (
-        typeof block?.data === 'string'
-        && block.data !== ''
-        && typeof block?.mediaType === 'string'
-        && INLINE_IMAGE_MIME_RE.test(block.mediaType)
-      ) {
-        const previewUrl = buildImageUrl(block.mediaType, block.data, { blob: false }).url
-        out.push({ key: `asst-inline:${index}:${block.name ?? ''}:${block.data.length}`, file: { name: block.name || t('Image'), previewUrl } })
-      }
-    }
-    return out
-  }, [images])
-  if (files.length === 0) return null
-  return h('div', { className: 'dsb-asst-images' }, files.map(({ key, file }) => h(UserImageThumb, {
-    key,
-    sessionId,
-    parent,
-    mode,
-    ancestors,
-    attachment: file,
-  })))
 }
 
 const AssistantRow = memo(function AssistantRow({
@@ -1372,7 +1215,7 @@ const AssistantRow = memo(function AssistantRow({
   const rawLiveAt = row.thinkingLive ? thinkingAt?.[row.attemptId ?? 'live'] : undefined
   const liveAt = typeof rawLiveAt === 'number' ? rawLiveAt - (row.priorReasoningMs ?? 0) : undefined
   const settledThinkingMs = showCumulativeTurnMs ? (fetchedTurnMs ?? row.turnReasoningMs ?? row.reasoningMs) : row.reasoningMs
-  const imageNodes = hasImages ? h(AssistantImages, { images: row.images, sessionId, parent, mode, ancestors }) : null
+  const imageNodes = hasImages ? h(AssistantImages, { images: row.images, sessionId, parent, mode, ancestors, loadImage: loadAttachmentImage }) : null
   const activityViewKey = `act:${sessionId}:${row.turn ?? row.seq ?? row.attemptId ?? 'live'}`
   const classicMdLabels = useMemo(
     () => ({ code: { copyLabel: t('Copy'), copiedLabel: t('Copied') } }),
@@ -1454,36 +1297,38 @@ const AssistantRow = memo(function AssistantRow({
       useUi,
       lang,
       fold: FOLD_HUGE,
-      time: flat || row.streaming || hasImages ? undefined : row.time,
+      time: flat || row.streaming || hasImages || row.suppressTime ? undefined : row.time,
       mentionTime: row.time,
       mentionRefsByText: row.mentionRefsByText,
       textInteractionSource: !row.streaming,
     })) : null,
     imageNodes ? h('div', { className: 'bt-astack dsb-asst-img-stack' },
       imageNodes,
-      !flat && !row.streaming && Number.isFinite(row.time)
+      !flat && !row.streaming && !row.suppressTime && Number.isFinite(row.time)
         ? h('div', { className: 'bt-utime', title: clockLabel(row.time) }, messageClock(row.time))
         : null) : null)
 })
 
 // Returns true if the tool call tree (root or any nested PTC sub-call) contains a
 // Bot-level tool rendered by DS Bot's `ToolCell`.
-function hasBotToolInTree(block) {
-  if (!block || typeof isBotTool !== 'function') return false
+const walkCallTree = (root) => {
+  if (!root || typeof root !== 'object') return []
+  const out = []
   const seen = new Set()
-  const stack = [block]
+  const stack = [root]
   while (stack.length > 0) {
     const cur = stack.pop()
-    if (!cur || seen.has(cur)) continue
-    seen.add(cur)
-    const name = cur.name || cur.call?.name || ''
-    if (name !== '' && isBotTool(name)) return true
-    if (Array.isArray(cur.subCalls)) {
-      for (const child of cur.subCalls) stack.push(child)
-    }
+    if (!cur || typeof cur !== 'object' || seen.has(cur.callId ?? cur)) continue
+    seen.add(cur.callId ?? cur)
+    out.push(cur)
+    if (Array.isArray(cur.subCalls)) for (let i = cur.subCalls.length - 1; i >= 0; i -= 1) stack.push(cur.subCalls[i])
   }
-  return false
+  return out
 }
+const hasBotToolInTree = block => typeof isBotTool === 'function' && walkCallTree(block).some(cur => {
+  const name = toolName(cur)
+  return name !== '' && isBotTool(name)
+})
 
 // A tool row, memoized like the message rows: the fallback closures exist only when the
 // row itself renders, so a committed tool card renders once per roster or language change
@@ -1602,39 +1447,6 @@ const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actio
     h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }))
 })
 
-export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) {
-  const autoOpen = Boolean(group.running || group.errored)
-  const [override, setOverride] = useState(null)
-  const open = override !== null ? override : autoOpen
-  const toggle = () => setOverride(prev => !(prev !== null ? prev : autoOpen))
-  const duration = !group.running && !group.errored && Number.isFinite(group.durationMs) && group.durationMs > 0
-    ? elapsedLabel(Math.max(1000, group.durationMs))
-    : ''
-  const primaryLabel = group.running
-    ? t('Working…')
-    : (group.stopped ? t('Stopped') : (group.failed || group.errored ? t('Failed') : t('Completed')))
-
-  return h('div', {
-    className: 'dsb-turn-proc',
-    'data-turn-process': String(group.turn),
-    'data-open': open ? '' : undefined,
-    'data-running': group.running ? '' : undefined,
-    'data-errored': group.errored ? '' : undefined,
-  },
-  h('button', {
-    type: 'button',
-    className: 'dsb-turn-proc-head',
-    'aria-expanded': open,
-    onClick: toggle,
-  },
-  group.running ? h('span', { className: 'dsb-turn-proc-dot', 'aria-hidden': true }) : null,
-  h('span', { className: 'dsb-turn-proc-label' }, primaryLabel),
-  duration ? h('span', { className: 'dsb-turn-proc-time' }, duration) : null,
-  h('span', { className: 'dsb-turn-proc-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
-  open ? h('div', { className: 'dsb-turn-proc-body' }, children) : null)
-})
-
-
 const EMPTY_SPEAKERS = new Set()
 
 function wrapEarlierBotReply(reply, sessionId, key) {
@@ -1645,16 +1457,17 @@ function FastSlotFallback({ render }) {
   return render()
 }
 
-function renderTranscriptRows({
-  rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
-  sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
-  resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
-  resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
-  selfId, cwd, showThinking,
-  openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId = null,
-  onSelectFeedback, onRetractFeedback, earlierPartsProps,
-  parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
-}) {
+function renderTranscriptRows(props) {
+  const {
+    rows, initialSpeakers = EMPTY_SPEAKERS, initialPrevTime = undefined, initialPrevWasUser = false, wrapVirtualRow = null, canLoadEarlierParts, firstUnreadKey = null, finalAssistantKeyByTurn = null, inProcess = false,
+    sessionId, bot, roster, mentionBots, actions, toolActions, classic, useUi, useRoster, useTurnClock, thinkingAt, registry, hasChatNodeSlot = true, lang,
+    resolvedUseRoster, resolvedUseUi, resolvedUseWork, resolvedUseHeldCards,
+    resolvedUseBrowserHolds, resolvedUseBrowserTabs, resolvedUseBrowserPages, resolvedUseComputer,
+    selfId, cwd, showThinking,
+    openSessionFile, revealSessionFolder, turnFileMentions, feedback, confirmedFeedbackId = null,
+    onSelectFeedback, onRetractFeedback, earlierPartsProps,
+    parent, mode, ancestors, safeRoster, loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
+  } = props
   const seenTurnSpeaker = new Set(initialSpeakers)
   let prevTime = initialPrevTime
   let prevWasUser = initialPrevWasUser
@@ -1710,7 +1523,8 @@ function renderTranscriptRows({
     }
 
     const pause = !classic && !silentTool && Number.isFinite(row.time) && (prevTime === undefined || row.time - prevTime >= SEPARATOR_GAP_MS)
-    if (!silentTool && Number.isFinite(row.time)) prevTime = row.time
+    const rowEndTime = Number.isFinite(row.endTime) ? row.endTime : row.time
+    if (!silentTool && Number.isFinite(rowEndTime)) prevTime = rowEndTime
     if (!silentTool) prevWasUser = row.kind === 'user'
 
     const renderDefault = () => {
@@ -1745,13 +1559,32 @@ function renderTranscriptRows({
           useComputer: resolvedUseComputer,
         })
         case 'compaction': return h(CompactionRow, { row, lang })
+        case 'event-group': {
+          const items = Array.isArray(row.items) ? row.items : []
+          const inner = renderTranscriptRows({
+            ...props,
+            rows: items,
+            initialSpeakers: seenTurnSpeaker,
+            initialPrevTime: Number.isFinite(row.time) ? row.time : prevTime,
+            initialPrevWasUser: false,
+            wrapVirtualRow: null,
+            firstUnreadKey: null,
+          })
+          return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, items, roster, sessionId, lang }, inner)
+        }
         case 'event': return h(SessionEventRow, { row, selfId, roster, actions, lang })
         case 'turn-trigger': return h(TurnTriggerRow, { row, lang })
         case 'context': return h(ContextInjectionRow, { row, lang })
         case 'turn-status': return h(TurnStatusRow, { row, lang })
         case 'model-retry': return h(ModelRetryRow, { row, lang })
         case 'deliverables': return h(DeliverablesRow, { row, sessionId, cwd, onOpenFile: openSessionFile, onRevealFolder: revealSessionFolder, actions, lang })
-        case 'changes': return h(SessionChangesRow, { row, sessionId, actions, lang })
+        case 'changes': return h(SessionChangesRow, {
+          row,
+          sessionId,
+          actions,
+          showGroupTime: !classic && layoutOf(roster?.prefs) !== 'flat' && row.attachedToAssistant === true && Number.isFinite(row.groupTime),
+          lang,
+        })
         case 'turn-error': return h(TurnErrorRow, { row, bot, sessionId, useRoster, useTurnClock, actions, lang })
         case 'turn-tail': return h(TurnTailRow, { row, sessionId, useRoster: resolvedUseRoster, actions, lang })
         default: return null
@@ -1766,7 +1599,7 @@ function renderTranscriptRows({
         name: CHAT_NODE_SLOT,
         slotKey: row.kind,
         resetKey: rk,
-        props: { row, sessionId, bot, roster, actions, useUi },
+        props: { row, sessionId, bot, roster, actions, useUi, usePresentation: () => 'comfortable' },
         fallback: renderDefault,
       })
       : h(SlotErrorBoundary, {
@@ -1775,7 +1608,7 @@ function renderTranscriptRows({
         resetKey: rk,
       }, h(FastSlotFallback, { render: renderDefault }))
 
-    const showNew = firstUnreadKey !== null && row.key === firstUnreadKey
+    const showNew = firstUnreadKey !== null && (row.key === firstUnreadKey || row.unreadHere === true)
     if (!pause && !showNew) return wrap([node])
     const out = []
     if (showNew) out.push(h(NewDivider, { key: `${rk}:new` }))
@@ -1869,7 +1702,8 @@ function scanRowMeta(rows, end, classic, showThinking) {
       if (row.texts.length === 0 && (row.images?.length ?? 0) === 0 && !(showThinking && (row.activity.length > 0 || row.reasoning !== ''))) continue
       speakers.add(row.turn ?? row.key)
     }
-    if (!silent && Number.isFinite(row.time)) prevTime = row.time
+    const rowEndTime = Number.isFinite(row.endTime) ? row.endTime : row.time
+    if (!silent && Number.isFinite(rowEndTime)) prevTime = rowEndTime
     if (!silent) prevWasUser = row.kind === 'user'
   }
   return { speakers, prevTime, prevWasUser }
@@ -1906,6 +1740,7 @@ function estimateCommittedRowHeight(row, { classic, showThinking }) {
     case 'tool': return 64
     case 'changes': return 78
     case 'deliverables': return 72
+    case 'event-group': return 34
     case 'event': return 40
     case 'part-start': return 44
     case 'turn-tail': return 28
@@ -2000,7 +1835,39 @@ export function SessionTranscript({
   const lang = useUiLanguage()
   const hasChatNodeSlot = useSlotEntries(registry, CHAT_NODE_SLOT).length > 0
   const rowParts = useMemo(() => buildSessionRowParts(log, { roster, sessionId, classic }), [log, roster, sessionId, classic])
-  const totalCommitted = rowParts.committed.length
+  const showThinking = thinkingShown(roster?.prefs)
+  const resolvedUseUi = fnOr(useUi, NO_OBJECT_HOOK)
+  const visit = resolvedUseUi(state => state?.visits?.[sessionId])
+  const firstUnreadIn = (rows) => {
+    for (const row of rows) {
+      if (row.kind === 'part-start' || row.kind === 'compaction' || row.kind === 'turn-tail' || row.kind === 'context') continue
+      if (!isVisibleSessionRow(row, { classic: false, showThinking })) continue
+      if (unseenSince(visit, row.time)) return row.key
+    }
+    return null
+  }
+  const committedFirstUnreadKey = useMemo(
+    () => (classic || typeof visit?.seen !== 'number' ? null : firstUnreadIn(rowParts.committed)),
+    [classic, visit?.seen, visit?.entered, rowParts.committed, showThinking],
+  )
+  const firstUnreadKey = useMemo(
+    () => (committedFirstUnreadKey !== null || classic || typeof visit?.seen !== 'number'
+      ? committedFirstUnreadKey
+      : firstUnreadIn(rowParts.live)),
+    [committedFirstUnreadKey, classic, visit?.seen, visit?.entered, rowParts.live, showThinking],
+  )
+  const displayCommitted = useMemo(
+    () => compactSessionRows(rowParts.committed, {
+      classic,
+      roster,
+      sessionId,
+      showThinking,
+      firstUnreadKey,
+      separatorGapMs: SEPARATOR_GAP_MS,
+    }),
+    [rowParts.committed, classic, roster, sessionId, showThinking, firstUnreadKey],
+  )
+  const totalCommitted = displayCommitted.length
 
   // True bidirectional windowed virtualization for long Bot transcripts (#3002):
   // measures real rendered DOM heights (via commit + ResizeObserver) into `measuredHeightsRef`,
@@ -2110,17 +1977,16 @@ export function SessionTranscript({
     scroller.setAttribute('data-bt-virtual', '')
     return () => { scroller.removeAttribute('data-bt-virtual') }
   }, [scrollerRef, virtualActive])
-  const showThinkForVirtual = thinkingShown(roster?.prefs)
   const virtualLayout = useMemo(() => {
     if (!virtualActive) return null
-    const rows = rowParts.committed
+    const rows = displayCommitted
     const n = rows.length
     const measured = measuredHeightsRef.current.map
     const offsets = new Float64Array(n + 1)
     let acc = 0
     for (let i = 0; i < n; i += 1) {
       offsets[i] = acc
-      const est = estimateCommittedRowHeight(rows[i], { classic, showThinking: showThinkForVirtual })
+      const est = estimateCommittedRowHeight(rows[i], { classic, showThinking })
       const real = measured.get(rows[i].key)
       acc += real !== undefined ? real : est
     }
@@ -2152,7 +2018,7 @@ export function SessionTranscript({
       bottomPx: Math.max(0, acc - offsets[end]),
       totalPx: acc,
     }
-  }, [virtualActive, rowParts.committed, classic, showThinkForVirtual, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick])
+  }, [virtualActive, displayCommitted, classic, showThinking, activeMetrics.height, activeMetrics.scrollTop, activeMetrics.flowTop, following, heightTick])
 
   // Idle-chunked tail-first mount fallback for short/classic/non-virtualized transcripts.
   const [tailWindow, setTailWindow] = useState({ sessionId: null, count: TAIL_MOUNT_SIZE })
@@ -2254,19 +2120,19 @@ export function SessionTranscript({
   const { visibleCommitted, sliceSpeakers, slicePrevTime, slicePrevWasUser } = useMemo(() => {
     const start = virtualActive
       ? virtualLayout.start
-      : (deferHead ? Math.max(0, rowParts.committed.length - mountedCount) : 0)
-    const end = virtualActive ? virtualLayout.end : rowParts.committed.length
-    if (start === 0 && end === rowParts.committed.length) {
-      return { visibleCommitted: rowParts.committed, sliceSpeakers: EMPTY_SPEAKERS, slicePrevTime: undefined, slicePrevWasUser: false }
+      : (deferHead ? Math.max(0, displayCommitted.length - mountedCount) : 0)
+    const end = virtualActive ? virtualLayout.end : displayCommitted.length
+    if (start === 0 && end === displayCommitted.length) {
+      return { visibleCommitted: displayCommitted, sliceSpeakers: EMPTY_SPEAKERS, slicePrevTime: undefined, slicePrevWasUser: false }
     }
-    const { speakers, prevTime, prevWasUser } = scanRowMeta(rowParts.committed, start, classic, thinkingShown(roster?.prefs))
+    const { speakers, prevTime, prevWasUser } = scanRowMeta(displayCommitted, start, classic, showThinking)
     return {
-      visibleCommitted: rowParts.committed.slice(start, end),
+      visibleCommitted: displayCommitted.slice(start, end),
       sliceSpeakers: speakers,
       slicePrevTime: prevTime,
       slicePrevWasUser: prevWasUser,
     }
-  }, [virtualActive, virtualLayout?.start, virtualLayout?.end, deferHead, rowParts.committed, mountedCount, roster?.prefs, classic])
+  }, [virtualActive, virtualLayout?.start, virtualLayout?.end, deferHead, displayCommitted, mountedCount, showThinking, classic])
   const subagentProjection = log?.projections?.values?.subagentCatalog
   const subagentCatalog = useMemo(
     () => resolveSubagentCatalog({
@@ -2288,7 +2154,6 @@ export function SessionTranscript({
   }), [roster])
   const fallbackUseRoster = useCallback(selector => selector(safeRoster), [safeRoster])
   const resolvedUseRoster = fnOr(useRoster, fallbackUseRoster)
-  const resolvedUseUi = fnOr(useUi, NO_OBJECT_HOOK)
   const resolvedUseWork = fnOr(useWork, NO_WORK_HOOK)
   const resolvedUseHeldCards = fnOr(useHeldCards, NO_HELD_CARDS_HOOK)
   const resolvedUseBrowserHolds = fnOr(useBrowserHolds, NO_OBJECT_HOOK)
@@ -2335,7 +2200,6 @@ export function SessionTranscript({
 
   const selfId = bot?.id ?? sessionId
   const cwd = log?.header?.cwd
-  const showThinking = thinkingShown(roster.prefs)
   const canLoadEarlierParts = typeof actions?.earlier === 'function'
   const hasPartStart = useMemo(() => rowParts.committed.some(row => row.kind === 'part-start'), [rowParts.committed])
   const scopeTarget = (target, extra) => (typeof target === 'string'
@@ -2468,8 +2332,8 @@ export function SessionTranscript({
     onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount, visibleRowCount, showTopEarlierParts || hasPartStart)
   }
   const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
-    () => scanRowMeta(rowParts.committed, rowParts.committed.length, classic, showThinking),
-    [rowParts.committed, classic, showThinking],
+    () => scanRowMeta(displayCommitted, displayCommitted.length, classic, showThinking),
+    [displayCommitted, classic, showThinking],
   )
   const finalAssistantKeyByTurn = useMemo(() => {
     if (!classic) return null
@@ -2506,25 +2370,6 @@ export function SessionTranscript({
       computerShot,
     }
   }, [actions, loadImage])
-  const visit = resolvedUseUi(state => state?.visits?.[sessionId])
-  const firstUnreadIn = (rows) => {
-    for (const row of rows) {
-      if (row.kind === 'part-start' || row.kind === 'compaction' || row.kind === 'turn-tail' || row.kind === 'context') continue
-      if (!isVisibleSessionRow(row, { classic: false, showThinking })) continue
-      if (unseenSince(visit, row.time)) return row.key
-    }
-    return null
-  }
-  const committedFirstUnreadKey = useMemo(
-    () => (classic || typeof visit?.seen !== 'number' ? null : firstUnreadIn(rowParts.committed)),
-    [classic, visit?.seen, visit?.entered, rowParts.committed, showThinking],
-  )
-  const firstUnreadKey = useMemo(
-    () => (committedFirstUnreadKey !== null || classic || typeof visit?.seen !== 'number'
-      ? committedFirstUnreadKey
-      : firstUnreadIn(rowParts.live)),
-    [committedFirstUnreadKey, classic, visit?.seen, visit?.entered, rowParts.live, showThinking],
-  )
   useEffect(() => {
     if (classic || !sessionId || typeof actions?.noteTurnTime !== 'function') return
     for (const row of rowParts.committed) {
