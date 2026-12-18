@@ -504,6 +504,11 @@ export function install(rt) {
     return rt.chatOwners?.has(sessionId) === true && !rt.taskOwners?.has(sessionId)
   }
 
+  // Every user message whose live images this request still carries, wherever it sits in
+  // the log: a retry or a later turn reads images of earlier turns again, so what the
+  // model receives now has to reach the bubble that already shows an older outcome.
+  // The scan stops once every delivered message is found, and a replacement event is
+  // passed over because the client shows rows by the seq of the appended one.
   function pendingImageInputs(session, incoming) {
     if (typeof session?.eventAt !== 'function' || rt.readOnly?.() !== undefined) return []
     const latest = new Map()
@@ -512,17 +517,18 @@ export function install(rt) {
     if (delivered.size === 0) return []
     const byId = new Map([...delivered].filter(message => typeof message.id === 'string' && message.id !== '')
       .map(message => [message.id, message]))
-    for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+    const unread = new Set(delivered)
+    const floor = Number.isInteger(session.baseSeq) && session.baseSeq > 0 ? session.baseSeq : 0
+    for (let seq = session.seq - 1; seq >= floor && unread.size > 0; seq -= 1) {
       const event = session.eventAt(seq)
-      if (event?.type === 'turn/start') return messages.reverse()
-      if (event?.type === 'turn/end') break
       for (const result of imageInputResults(event)) {
         if (!latest.has(result.seq)) latest.set(result.seq, result.outcomes)
       }
       if (event?.type !== 'user/message' || event.data?.source?.kind !== 'user') continue
+      if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') continue
       const derived = session.deriveEventMessage(event)
       const message = byId.get(derived?.id) ?? (delivered.has(derived) ? derived : undefined)
-      if (message === undefined) continue
+      if (message === undefined || !unread.delete(message)) continue
       const liveIds = new Set(message.content.filter(block => block?.type === 'image' && !block.offloaded)
         .map(block => String(block.attachment.attachmentId)))
       const blocks = derived.content.filter(block => block?.type === 'image')
@@ -530,17 +536,28 @@ export function install(rt) {
           ? block : { ...block, offloaded: true })
       messages.push({ seq, blocks, previous: latest.get(seq) })
     }
-    return []
+    return messages.reverse()
   }
 
   function recordImageInput(session, pending, signal, readings) {
     if (pending.length === 0 || signal?.aborted || rt.readOnly?.() !== undefined) return
     const messages = pending.flatMap(({ seq, blocks, previous }) => {
-      const outcomes = blocks.map(({ attachment, offloaded }) => {
-        if (offloaded || readings === undefined) return 'native'
-        const reading = readings.get(String(attachment.attachmentId))
-        return reading === undefined ? 'unavailable' : reading === null ? 'failed' : 'described'
-      })
+      const outcomes = []
+      for (const [index, { attachment, offloaded }] of blocks.entries()) {
+        // An offloaded image reaches the model as neither the image nor a description of
+        // it, so this position keeps what the last request recorded for it; one that was
+        // never recorded leaves the message unrecorded rather than claiming `native`.
+        if (offloaded) {
+          const kept = previous?.[index]
+          if (kept === undefined) return []
+          outcomes.push(kept)
+        } else if (readings === undefined) {
+          outcomes.push('native')
+        } else {
+          const reading = readings.get(String(attachment.attachmentId))
+          outcomes.push(reading === undefined ? 'unavailable' : reading === null ? 'failed' : 'described')
+        }
+      }
       return previous?.length === outcomes.length && outcomes.every((outcome, index) => outcome === previous[index])
         ? [] : [{ seq, outcomes }]
     })

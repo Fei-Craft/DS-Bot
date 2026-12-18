@@ -249,6 +249,8 @@ export function transcriptOf(log) {
   return out
 }
 
+export { compactSessionRows } from './transcript-compaction.js'
+
 /**
  * @typedef {{ header: object | null, cursor: number, events: object[], hasMore: boolean, projections: object | null,
  *   projectionsCursor: number | null, writing: object | null, streamRevision: number | null, revision: number }} SessionLog

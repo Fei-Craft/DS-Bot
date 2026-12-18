@@ -178,6 +178,18 @@ test('every literal the client translates has an entry in all supported locales'
   assert.deepEqual(missing, [])
 })
 
+test('zh-TW renders the DM image-status strings in traditional Chinese', async () => {
+  await loadAllLocales()
+  const expected = {
+    'Converted to a text description': '已轉為文字描述',
+    'No vision fallback is available. Configure or switch to an image-capable model.': '無可用的視覺兜底。請配置或切換到支持圖像輸入的模型。',
+    'Image conversion failed. Try sending the image again.': '圖像轉寫失敗，請重新傳送圖片。',
+    'Image {number}: {status}': '圖片 {number}：{status}',
+  }
+  for (const [key, text] of Object.entries(expected)) {
+    assert.equal(DICTIONARY['zh-TW'][key], text, key)
+  }
+})
 test('every DICTIONARY.zh key exists in all other supported locales', () => {
   const missing = []
   const locales = ['zh-TW', 'ja', 'ko', 'es', 'fr', 'de']

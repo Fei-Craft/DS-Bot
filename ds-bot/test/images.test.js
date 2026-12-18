@@ -106,17 +106,161 @@ test('direct chat reports the actual image input used and offers a fresh retry w
   await stream('text')
   await stream('text')
   await stream('vision')
+  // Every request carries the images of earlier turns, so each turn's outcome reaches the
+  // message that sent them. The mixed message keeps no record: its offloaded image was
+  // never recorded, and a record that claimed 'native' for it would be false.
   assert.deepEqual(outcomes(), [
     { seq: native.seq, outcomes: ['native'] },
+    { seq: native.seq, outcomes: ['unavailable'] },
     { seq: unavailable.seq, outcomes: ['unavailable'] },
+    { seq: native.seq, outcomes: ['failed'] },
+    { seq: unavailable.seq, outcomes: ['failed'] },
     { seq: failure.seq, outcomes: ['failed'] },
+    { seq: native.seq, outcomes: ['described'] },
+    { seq: unavailable.seq, outcomes: ['described'] },
+    { seq: failure.seq, outcomes: ['described'] },
     { seq: described.seq, outcomes: ['described'] },
-    { seq: mixed.seq, outcomes: ['native', 'native'] },
-    { seq: mixed.seq, outcomes: ['native', 'described'] },
-    { seq: mixed.seq, outcomes: ['native', 'native'] },
+    { seq: native.seq, outcomes: ['native'] },
+    { seq: unavailable.seq, outcomes: ['native'] },
+    { seq: failure.seq, outcomes: ['native'] },
+    { seq: described.seq, outcomes: ['native'] },
+    { seq: native.seq, outcomes: ['described'] },
+    { seq: unavailable.seq, outcomes: ['described'] },
+    { seq: failure.seq, outcomes: ['described'] },
+    { seq: described.seq, outcomes: ['described'] },
+    { seq: native.seq, outcomes: ['native'] },
+    { seq: unavailable.seq, outcomes: ['native'] },
+    { seq: failure.seq, outcomes: ['native'] },
+    { seq: described.seq, outcomes: ['native'] },
   ])
 })
 
+test('a later turn updates the status of an image an earlier turn sent', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-images-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const session = Session.create('dm')
+  const image = { type: 'image', attachment: { attachmentId: 'sha256:later-turn-1234567890', name: 'later.png' } }
+  const hooks = new Map()
+  let catalog = []
+  let visionCalls = 0
+  const ctx = {
+    on: (name, fn) => hooks.set(name, fn),
+    get: name => name === 'sessions' ? new Map([[session.id, session]])
+      : name === 'attachments' ? { imageHostPath: () => '/read-only/later.png' } : undefined,
+    llm: {
+      resolveModelInfo: async (_provider, model) => ({ inputModalities: model === 'vision' ? ['text', 'image'] : ['text'] }),
+      async *stream() {},
+    },
+  }
+  const rt = {
+    ctx, config: {}, home, warn: () => {},
+    chatOwners: new Map([[session.id, 'bot']]),
+    isBotSession: () => true,
+    roomOf: () => undefined,
+    load: async () => {},
+    catalog: async () => catalog,
+    defaultRef: () => undefined,
+    ownRequest: () => false,
+    tagUsage: messages => messages,
+    assembleLlm: async () => {
+      visionCalls += 1
+      return { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: 'A red banner.' }] }
+    },
+  }
+  imagesInstall(rt)
+  const outcomes = () => Array.from({ length: session.seq }, (_, seq) => session.eventAt(seq)).flatMap(imageInputResults)
+  const stream = async (model) => {
+    const options = { sessionId: session.id, provider: 'mock', model, messages: session.deriveMessages().map(message => ({ ...message })) }
+    await Array.fromAsync(hooks.get('llm/stream')(options, async function* () {}))
+  }
+
+  session.append('turn/start', { turn: 1 })
+  const first = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [image] }), { surfaceOp: 'append' })
+  await stream('text')
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.deepEqual(outcomes(), [{ seq: first.seq, outcomes: ['unavailable'] }])
+
+  // The follow-up sends no image of its own, and the vision route exists by now: the image
+  // of turn 1 is read again, so the bubble that shows 'unavailable' has to follow.
+  catalog = [{ ref: 'mock/vision', input: ['image'] }]
+  session.append('turn/start', { turn: 2 })
+  session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'and now?' }] }), { surfaceOp: 'append' })
+  await stream('text')
+  session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(visionCalls, 1)
+  assert.deepEqual(outcomes(), [
+    { seq: first.seq, outcomes: ['unavailable'] },
+    { seq: first.seq, outcomes: ['described'] },
+  ])
+})
+
+test('an offloaded image keeps the outcome the last request recorded for it', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-images-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const session = Session.create('dm')
+  const first = { type: 'image', attachment: { attachmentId: 'sha256:offload-first-1234567890', name: 'first.png' } }
+  const second = { type: 'image', attachment: { attachmentId: 'sha256:offload-second-1234567890', name: 'second.png' } }
+  const hooks = new Map()
+  const catalog = [{ ref: 'mock/vision', input: ['image'] }]
+  const ctx = {
+    on: (name, fn) => hooks.set(name, fn),
+    get: name => name === 'sessions' ? new Map([[session.id, session]])
+      : name === 'attachments' ? { imageHostPath: attachment => '/read-only/' + attachment.name } : undefined,
+    llm: {
+      resolveModelInfo: async (_provider, model) => ({ inputModalities: model === 'vision' ? ['text', 'image'] : ['text'] }),
+      async *stream() {},
+    },
+  }
+  const rt = {
+    ctx, config: {}, home, warn: () => {},
+    chatOwners: new Map([[session.id, 'bot']]),
+    isBotSession: () => true,
+    roomOf: () => undefined,
+    load: async () => {},
+    catalog: async () => catalog,
+    defaultRef: () => undefined,
+    ownRequest: () => false,
+    tagUsage: messages => messages,
+    assembleLlm: async ({ messages }) => ({
+      finish: { kind: 'stop' },
+      blocks: () => [{ type: 'text', text: 'Read ' + messages[0].content[0].attachment.name + '.' }],
+    }),
+  }
+  imagesInstall(rt)
+  const outcomes = () => Array.from({ length: session.seq }, (_, seq) => session.eventAt(seq)).flatMap(imageInputResults)
+  const stream = async (messages, model = 'text') => {
+    const options = { sessionId: session.id, provider: 'mock', model, messages }
+    await Array.fromAsync(hooks.get('llm/stream')(options, async function* () {}))
+  }
+
+  session.append('turn/start', { turn: 1 })
+  const sent = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [first, second] }), { surfaceOp: 'append' })
+  const delivered = session.deriveEventMessage(session.eventAt(sent.seq))
+  await stream([{ ...delivered }])
+  assert.deepEqual(outcomes(), [{ seq: sent.seq, outcomes: ['described', 'described'] }])
+
+  // The idle offload of the oldest image leaves the message partly live: the model gets
+  // neither that image nor its description, so the position keeps what it was recorded as.
+  const partlyOffloaded = [{ ...delivered, content: [{ ...first, offloaded: true }, second] }]
+  await stream(partlyOffloaded)
+  assert.deepEqual(outcomes(), [{ seq: sent.seq, outcomes: ['described', 'described'] }])
+
+  // A live position that changes still records, beside the outcome the offloaded one keeps.
+  await stream(partlyOffloaded, 'vision')
+  assert.deepEqual(outcomes(), [
+    { seq: sent.seq, outcomes: ['described', 'described'] },
+    { seq: sent.seq, outcomes: ['described', 'native'] },
+  ])
+
+  // An image offloaded before any record of it leaves its message unrecorded.
+  session.append('turn/start', { turn: 2 })
+  const never = session.append('user/message', createUserMessage({
+    source: { kind: 'user' },
+    content: [{ ...first, offloaded: true }, { ...second, attachment: { attachmentId: 'sha256:offload-third-1234567890', name: 'third.png' } }],
+  }), { surfaceOp: 'append' })
+  await stream(session.deriveMessages().map(message => ({ ...message })))
+  assert.deepEqual(outcomes().filter(result => result.seq === never.seq), [])
+})
 test('offloadTargets selects live images from prior user and tool messages', () => {
   const events = [
     { type: 'user/message' },
