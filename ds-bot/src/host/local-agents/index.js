@@ -340,45 +340,48 @@ export function install(rt, {
     }
   }
 
+  async function probeEntrySignIn(entry, { force = false } = {}) {
+    if (entry === undefined) return
+    const check = signedInFor(ENGINES[entry.route], entry.path, { platform })
+    if (check === undefined) {
+      entry.signedIn = null
+      return
+    }
+    if (!force) {
+      const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
+      if (entry.signedIn !== undefined && now() - entry.signedInAt < ttl) return
+    }
+    if (force || entry.signInProbe === undefined) {
+      const epoch = ++nextProbeEpoch
+      entry.signInEpoch = epoch
+      entry.signInAbort?.abort()
+      const controller = new AbortController()
+      entry.signInAbort = controller
+      const probe = Promise.resolve()
+        .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
+        .catch(() => null)
+        .then((result) => {
+          if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
+          entry.signedIn = result
+          entry.signedInAt = now()
+        })
+        .finally(() => {
+          if (entry.signInProbe === probe) {
+            delete entry.signInProbe
+            delete entry.signInAbort
+          }
+        })
+      entry.signInProbe = probe
+    }
+    while (entry.signInProbe !== undefined) {
+      await entry.signInProbe
+    }
+  }
+
   // Asked only when the list of CLIs is about to show, never at start or for a menu.
   async function probeSignIns({ force = false } = {}) {
     await Promise.all([
-      ...[...found.values()].map(async (entry) => {
-        const check = signedInFor(ENGINES[entry.route], entry.path, { platform })
-        if (check === undefined) {
-          entry.signedIn = null
-          return
-        }
-        if (!force) {
-          const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
-          if (entry.signedIn !== undefined && now() - entry.signedInAt < ttl) return
-        }
-        if (force || entry.signInProbe === undefined) {
-          const epoch = ++nextProbeEpoch
-          entry.signInEpoch = epoch
-          entry.signInAbort?.abort()
-          const controller = new AbortController()
-          entry.signInAbort = controller
-          const probe = Promise.resolve()
-            .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
-            .catch(() => null)
-            .then((result) => {
-              if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
-              entry.signedIn = result
-              entry.signedInAt = now()
-            })
-            .finally(() => {
-              if (entry.signInProbe === probe) {
-                delete entry.signInProbe
-                delete entry.signInAbort
-              }
-            })
-          entry.signInProbe = probe
-        }
-        while (entry.signInProbe !== undefined) {
-          await entry.signInProbe
-        }
-      }),
+      ...[...found.values()].map(entry => probeEntrySignIn(entry, { force })),
       ...store().profiles.map(profile => probeProfileSignIn(profile, { force })),
     ])
   }
@@ -388,15 +391,26 @@ export function install(rt, {
     return { available: supported(), detected: detected(), profiles: profilesView(), custom: customView() }
   }
 
+  let configLock = Promise.resolve()
+  const withConfigLock = (fn) => {
+    const run = configLock.then(fn, fn)
+    configLock = run.then(() => undefined, () => undefined)
+    return run
+  }
   const sameEngineCandidates = (requestedRoute) => {
     const baseRoute = baseRouteOf(requestedRoute)
     if (baseRoute === null) return [requestedRoute]
+    if (!isRouteEnabled(requestedRoute)) return []
+    if (!isRouteFailoverEnabled(requestedRoute)) {
+      return registeredRoutes.has(requestedRoute) ? [requestedRoute] : []
+    }
     const baseEntry = found.get(baseRoute)
     if (baseEntry === undefined) return [requestedRoute]
     const canJoinPool = (candidate) => {
       if (!registeredRoutes.has(candidate)) return false
+      if (!isRouteEnabled(candidate)) return false
       if (candidate === requestedRoute) return true
-      return isRouteEnabled(candidate) && isRouteFailoverEnabled(candidate)
+      return isRouteFailoverEnabled(candidate)
     }
     const pool = []
     if (canJoinPool(baseRoute)) pool.push(baseRoute)
@@ -423,12 +437,16 @@ export function install(rt, {
   }
   const unblockSameEngineBots = (route, { includeSignIn = false } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
+    if (!isRouteEnabled(route)) return
     const baseRoute = baseRouteOf(route)
     if (baseRoute === null) return
     const lifted = Object.values(state.bots ?? {}).filter((bot) => {
       const blocked = bot?.blocked
       if (blocked == null) return false
-      if (blocked.code === 'LOCAL_AGENT_QUOTA' && baseRouteOf(blocked.provider) === baseRoute) return true
+      if (blocked.code === 'LOCAL_AGENT_QUOTA' && baseRouteOf(blocked.provider) === baseRoute) {
+        if (blocked.provider === route) return true
+        return isRouteEnabled(blocked.provider) && isRouteFailoverEnabled(blocked.provider) && isRouteFailoverEnabled(route)
+      }
       if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
       return false
     })
@@ -471,13 +489,25 @@ export function install(rt, {
     findExecutable,
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
-    resolveQuotaRoute: (requestedRoute, opts = {}) => quotaFailover.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: sameEngineCandidates(requestedRoute),
-      hasRouteGate: candidate => adapter.hasRouteGate(candidate),
-      signInState: signInStateOf,
-      peekQuota: candidate => quotaProbes.peek(candidate),
-    }),
+    resolveQuotaRoute: (requestedRoute, opts = {}) => {
+      if (!isRouteEnabled(requestedRoute)) {
+        return {
+          route: null,
+          switched: false,
+          allExhausted: false,
+          poolSize: 0,
+          earliestResetAt: null,
+          fromCooldown: null,
+        }
+      }
+      return quotaFailover.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: sameEngineCandidates(requestedRoute),
+        hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+        signInState: signInStateOf,
+        peekQuota: candidate => quotaProbes.peek(candidate),
+      })
+    },
     onQuotaExhausted: (route, { error } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
       quotaFailover.markExhausted(route, { error, quotaView: quotaProbes.peek(route) })
@@ -855,28 +885,18 @@ export function install(rt, {
   // ---------------------------------------------------------------------------
   // The Settings page's endpoints.
 
-  const peekIdentity = (route) => {
-    const cached = manager.identityCache.get(route)
-    return cached !== undefined
-      ? { accountLabel: cached.accountLabel ?? null, plan: cached.plan ?? null }
-      : { accountLabel: null, plan: null }
-  }
   const detected = () => [...found.values()].filter(entry => registeredRoutes.has(entry.route) || !isRouteEnabled(entry.route)).map(entry => {
     const quota = quotaProbes.peek(entry.route)
     const gCfg = globalConfigOf(entry.route)
     const alias = typeof gCfg.name === 'string' && gCfg.name.trim() !== '' ? gCfg.name.trim() : null
     const enabled = gCfg.enabled !== false
     const autoFailover = gCfg.autoFailover !== false
-    const identity = entry.signedIn === true ? peekIdentity(entry.route) : { accountLabel: null, plan: null }
     return {
       route: entry.route, name: entry.name, alias,
       displayName: alias ? `${entry.name} (${alias})` : entry.name,
       path: entry.path, version: entry.version ?? null, signIn: entry.signIn,
       signedIn: entry.signedIn ?? null, supportsProfiles: supportsProfiles(entry.route),
       enabled, autoFailover,
-      defaultConfigDir: globalProfileDirsFor(entry.route, {})[0] ?? null,
-      accountLabel: identity.accountLabel,
-      plan: identity.plan,
       // Whether this CLI has a sign-in check at all. Without one, `signedIn` stays null
       // and the page says "Sign-in unknown" instead of reading null as "not signed in" (#2648).
       signInCheckable: signedInFor(ENGINES[entry.route], entry.path, { platform }) !== undefined,
@@ -894,8 +914,6 @@ export function install(rt, {
     const autoFailover = profile.autoFailover !== false
     const available = Boolean(baseFound && (registeredRoutes.has(route) || !enabled))
     const quota = quotaProbes.peek(route)
-    const defaultDir = rt.home ? defaultProfileDir(rt.home, profile.baseRoute, profile.id) : null
-    const identity = pState?.signedIn === true ? peekIdentity(route) : { accountLabel: null, plan: null }
     return {
       id: profile.id,
       baseRoute: profile.baseRoute,
@@ -904,7 +922,6 @@ export function install(rt, {
       displayName: spec?.name ?? `${ENGINES[profile.baseRoute]?.name ?? profile.baseRoute} (${profile.name})`,
       configDir: spec?.profileDir ?? profile.configDir ?? null,
       customConfigDir: profile.configDir ?? null,
-      defaultConfigDir: defaultDir,
       env: profile.env ?? {},
       enabled,
       autoFailover,
@@ -913,8 +930,6 @@ export function install(rt, {
       version: baseFound?.version ?? null,
       signIn: signInFor(spec, baseFound?.path, { platform }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
-      accountLabel: identity.accountLabel,
-      plan: identity.plan,
       supportsQuota: enabled && available && supportsQuota(spec?.quota, baseFound?.version),
       quota,
       cooldown: quotaFailover.statusOf(route, { quotaView: quota }),
@@ -1145,307 +1160,312 @@ export function install(rt, {
         await rt.save()
         return customView()
       }
-      case 'local-agent-profile-add': {
-        const baseRoute = String(body?.baseRoute ?? '').trim()
-        const { activeIds, retiredOrReferencedIds, allIds } = reservedProfileIds(baseRoute)
-        const clean = validateProfile(body ?? {}, { existingIds: allIds })
-        if (activeIds.has(clean.id)) throw invalid(`A profile with ID "${clean.id}" already exists for ${ENGINES[clean.baseRoute].name}`)
-        if (retiredOrReferencedIds.has(clean.id)) {
-          throw invalid(`Profile ID "${clean.id}" for ${ENGINES[clean.baseRoute].name} was previously removed or is still referenced by a Bot; choose a different ID`)
-        }
-        // A named Grok account is only as isolated as the `--leader-socket`
-        // flag behind it; creating one on a CLI without the evidence would
-        // build an account whose sessions silently share the global leader.
-        if (clean.baseRoute === 'local-grok-cli') {
-          await scan()
-          await probeVersions()
-          const version = found.get(clean.baseRoute)?.version
-          if (!grokSocketIsolationAvailable(version)) {
-            throw invalid(`A named Grok account needs Grok ${MIN_GROK_SOCKET_VERSION} or newer; this installation cannot isolate the leader socket a profile depends on`)
+      case 'local-agent-profile-add':
+        return withConfigLock(async () => {
+          const baseRoute = String(body?.baseRoute ?? '').trim()
+          const { activeIds, retiredOrReferencedIds, allIds } = reservedProfileIds(baseRoute)
+          const clean = validateProfile(body ?? {}, { existingIds: allIds })
+          if (activeIds.has(clean.id)) throw invalid(`A profile with ID "${clean.id}" already exists for ${ENGINES[clean.baseRoute].name}`)
+          if (retiredOrReferencedIds.has(clean.id)) {
+            throw invalid(`Profile ID "${clean.id}" for ${ENGINES[clean.baseRoute].name} was previously removed or is still referenced by a Bot; choose a different ID`)
           }
-        }
-        const managed = clean.configDir === undefined
-        const dir = clean.configDir ?? defaultProfileDir(rt.home, clean.baseRoute, clean.id)
-        validateProfileDirUnique(clean.baseRoute, dir, store().profiles, { home: rt.home })
-        ensureProfileDir(dir, { managed })
-        store().profiles.push(clean)
-        if (!found.has(clean.baseRoute)) await scan()
-        applyRoutes()
-        await Promise.all([probeVersions(), probeProfileSignIn(clean, { force: true })])
-        const addedRoute = profileRoute(clean.baseRoute, clean.id)
-        if (clean.enabled !== false && profileProbes.get(addedRoute)?.signedIn !== false) unblockSameEngineBots(addedRoute)
-        await rt.catalog?.({ fresh: true })
-        await rt.save()
-        return profileViewOf(clean)
-      }
-      case 'local-agent-profile-update': {
-        const { entry } = findProfile(body)
-        if (entry === undefined) throw new Error('Unknown profile')
-        const route = profileRoute(entry.baseRoute, entry.id)
-        const prevDir = entry.configDir ?? defaultProfileDir(rt.home, entry.baseRoute, entry.id)
-        const prevEnv = JSON.stringify(entry.env ?? {})
-        const prevEnabled = entry.enabled !== false
-        const nextConfigDir = body?.configDir === undefined ? entry.configDir : body.configDir
-        const nextEnv = body?.env === undefined ? entry.env : body.env
-        const nextEnabled = body?.enabled === undefined ? entry.enabled : (body.enabled === false ? false : undefined)
-        const nextAutoFailover = body?.autoFailover === undefined ? entry.autoFailover : (body.autoFailover === false ? false : undefined)
-        const clean = validateProfile({
-          id: entry.id,
-          baseRoute: entry.baseRoute,
-          name: body?.name ?? entry.name,
-          configDir: nextConfigDir,
-          env: nextEnv,
-          enabled: nextEnabled,
-          autoFailover: nextAutoFailover,
-        })
-        const managed = clean.configDir === undefined
-        const newDir = clean.configDir ?? defaultProfileDir(rt.home, clean.baseRoute, clean.id)
-        validateProfileDirUnique(clean.baseRoute, newDir, store().profiles, { home: rt.home, ignoreId: entry.id })
-        const dirChanged = newDir !== prevDir
-        const configChanged = dirChanged || JSON.stringify(clean.env ?? {}) !== prevEnv
-        const enabledNow = clean.enabled !== false
-        const enabledChanged = enabledNow !== prevEnabled
-        // An active login of this route writes into the configuration being
-        // replaced — and even a name-only edit rewrites the live entry object
-        // the login's completion re-reads. Before anything mutates, the route
-        // is gated (no new model session crosses) and the login is cancelled
-        // with proof its child process is down. A cancel that cannot prove that
-        // stops the whole update — the profile stays unchanged and the cancel
-        // is retryable (Hiro round-2 P1-1).
-        const release = adapter.gateRoute(route)
-        // The mutation is all-or-nothing against ONE persistence point: the
-        // heal of any parked cleanup runs FIRST and persists on its own; the
-        // profile mutation itself is saved exactly once afterwards. A heal
-        // that fails aborts the update before anything is touched — the route
-        // keeps its old profile and its parked gate, and the update is the
-        // retry. Once the heal persisted, the rollback baseline moves with
-        // it: a failed mutation save restores the profile fields, but never
-        // resurrects the sessions the healed cleanup legitimately removed
-        // (they are gone from disk already — restoring them in memory would
-        // fork memory from disk again, Hiro round-5 H4).
-        const snapshot = {
-          name: entry.name,
-          configDir: entry.configDir,
-          hadConfigDir: Object.hasOwn(entry, 'configDir'),
-          env: entry.env,
-          hadEnv: Object.hasOwn(entry, 'env'),
-          enabled: entry.enabled,
-          hadEnabled: Object.hasOwn(entry, 'enabled'),
-          autoFailover: entry.autoFailover,
-          hadAutoFailover: Object.hasOwn(entry, 'autoFailover'),
-          sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
-        }
-        let healed = false
-        try {
-          await manager.cancelLogin(route)
+          // A named Grok account is only as isolated as the `--leader-socket`
+          // flag behind it; creating one on a CLI without the evidence would
+          // build an account whose sessions silently share the global leader.
+          if (clean.baseRoute === 'local-grok-cli') {
+            await scan()
+            await probeVersions()
+            const version = found.get(clean.baseRoute)?.version
+            if (!grokSocketIsolationAvailable(version)) {
+              throw invalid(`A named Grok account needs Grok ${MIN_GROK_SOCKET_VERSION} or newer; this installation cannot isolate the leader socket a profile depends on`)
+            }
+          }
+          const managed = clean.configDir === undefined
+          const dir = clean.configDir ?? defaultProfileDir(rt.home, clean.baseRoute, clean.id)
+          validateProfileDirUnique(clean.baseRoute, dir, store().profiles, { home: rt.home })
+          ensureProfileDir(dir, { managed })
+          store().profiles.push(clean)
           try {
-            healed = (await manager.healRoute(route)) === 'healed'
+            if (!found.has(clean.baseRoute)) await scan()
+            applyRoutes()
+            await Promise.all([probeVersions(), probeProfileSignIn(clean, { force: true })])
+            const addedRoute = profileRoute(clean.baseRoute, clean.id)
+            await rt.catalog?.({ fresh: true })
+            await rt.save()
+            if (clean.enabled !== false && profileProbes.get(addedRoute)?.signedIn !== false) unblockSameEngineBots(addedRoute)
           } catch (error) {
-            throw Object.assign(
-              new Error(`the profile update cannot start until the earlier session cleanup is saved; retry the update`),
-              { code: 'bot/invalid', cause: error },
-            )
+            const at = store().profiles.indexOf(clean)
+            if (at !== -1) store().profiles.splice(at, 1)
+            applyRoutes()
+            throw error
           }
-          ensureProfileDir(newDir, { managed })
-          entry.name = clean.name
-          if (clean.configDir !== undefined) entry.configDir = clean.configDir
-          else delete entry.configDir
-          if (clean.env !== undefined && Object.keys(clean.env).length > 0) entry.env = clean.env
-          else delete entry.env
-          if (clean.enabled === false) entry.enabled = false
-          else delete entry.enabled
-          if (clean.autoFailover === false) entry.autoFailover = false
-          else delete entry.autoFailover
-          if (configChanged) {
+          return profileViewOf(clean)
+        })
+      case 'local-agent-profile-update':
+        return withConfigLock(async () => {
+          const { entry } = findProfile(body)
+          if (entry === undefined) throw new Error('Unknown profile')
+          const route = profileRoute(entry.baseRoute, entry.id)
+          const prevDir = entry.configDir ?? defaultProfileDir(rt.home, entry.baseRoute, entry.id)
+          const prevEnv = JSON.stringify(entry.env ?? {})
+          const prevEnabled = entry.enabled !== false
+          const nextConfigDir = body?.configDir === undefined ? entry.configDir : body.configDir
+          const nextEnv = body?.env === undefined ? entry.env : body.env
+          const nextEnabled = body?.enabled === undefined ? entry.enabled : (body.enabled === false ? false : undefined)
+          const nextAutoFailover = body?.autoFailover === undefined ? entry.autoFailover : (body.autoFailover === false ? false : undefined)
+          const clean = validateProfile({
+            id: entry.id,
+            baseRoute: entry.baseRoute,
+            name: body?.name ?? entry.name,
+            configDir: nextConfigDir,
+            env: nextEnv,
+            enabled: nextEnabled,
+            autoFailover: nextAutoFailover,
+          })
+          const managed = clean.configDir === undefined
+          const newDir = clean.configDir ?? defaultProfileDir(rt.home, clean.baseRoute, clean.id)
+          validateProfileDirUnique(clean.baseRoute, newDir, store().profiles, { home: rt.home, ignoreId: entry.id })
+          const dirChanged = newDir !== prevDir
+          const configChanged = dirChanged || JSON.stringify(clean.env ?? {}) !== prevEnv
+          const enabledNow = clean.enabled !== false
+          const enabledChanged = enabledNow !== prevEnabled
+          const release = adapter.gateRoute(route)
+          const snapshot = {
+            name: entry.name,
+            configDir: entry.configDir,
+            hadConfigDir: Object.hasOwn(entry, 'configDir'),
+            env: entry.env,
+            hadEnv: Object.hasOwn(entry, 'env'),
+            enabled: entry.enabled,
+            hadEnabled: Object.hasOwn(entry, 'enabled'),
+            autoFailover: entry.autoFailover,
+            hadAutoFailover: Object.hasOwn(entry, 'autoFailover'),
+            sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
+          }
+          let healed = false
+          try {
+            await manager.cancelLogin(route)
+            try {
+              healed = (await manager.healRoute(route)) === 'healed'
+            } catch (error) {
+              throw Object.assign(
+                new Error(`the profile update cannot start until the earlier session cleanup is saved; retry the update`),
+                { code: 'bot/invalid', cause: error },
+              )
+            }
+            ensureProfileDir(newDir, { managed })
+            entry.name = clean.name
+            if (clean.configDir !== undefined) entry.configDir = clean.configDir
+            else delete entry.configDir
+            if (clean.env !== undefined && Object.keys(clean.env).length > 0) entry.env = clean.env
+            else delete entry.env
+            if (clean.enabled === false) entry.enabled = false
+            else delete entry.enabled
+            if (clean.autoFailover === false) entry.autoFailover = false
+            else delete entry.autoFailover
+            if (configChanged) {
+              dropPersistedWindows(route)
+              adapter.dropWindows(route)
+              rt.contextRuntime?.clearWindowCache?.()
+              await adapter.closeRoute(route, 'the local agent configuration changed', { code: 'LOCAL_AGENT_EXIT' })
+              if (dirChanged) clearRouteSessions(route)
+              clearProfileProbe(route)
+              manager.clearIdentityCache(route)
+              if (!enabledNow) quotaProbes.invalidate(route)
+              if (enabledNow) await probeProfileSignIn(entry, { force: true })
+            } else if (enabledChanged) {
+              if (!enabledNow) {
+                await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
+                quotaProbes.invalidate(route)
+              } else {
+                await probeProfileSignIn(entry, { force: true })
+              }
+            }
+            if (enabledChanged) applyRoutes()
+            await rt.catalog?.({ fresh: true })
+            await rt.save()
+            if (enabledChanged && enabledNow && profileProbes.get(route)?.signedIn !== false) {
+              unblockSameEngineBots(route)
+            }
+          } catch (error) {
+            entry.name = snapshot.name
+            if (snapshot.hadConfigDir) entry.configDir = snapshot.configDir
+            else delete entry.configDir
+            if (snapshot.hadEnv) entry.env = snapshot.env
+            else delete entry.env
+            if (snapshot.hadEnabled) entry.enabled = snapshot.enabled
+            else delete entry.enabled
+            if (snapshot.hadAutoFailover) entry.autoFailover = snapshot.autoFailover
+            else delete entry.autoFailover
+            if (!healed) {
+              const sessions = store().sessions
+              for (const sessionId of Object.keys(sessions)) {
+                if (sessions[sessionId]?.route === route) delete sessions[sessionId]
+              }
+              Object.assign(sessions, snapshot.sessions)
+            }
+            if (enabledChanged) applyRoutes()
+            throw error
+          } finally {
+            if (typeof release === 'function') release()
+          }
+          return profileViewOf(entry)
+        })
+      case 'local-agent-profile-remove':
+        return withConfigLock(async () => {
+          const { entry } = findProfile(body)
+          if (entry === undefined) throw new Error('Unknown profile')
+          const route = profileRoute(entry.baseRoute, entry.id)
+          const release = adapter.gateRoute(route)
+          const retiredWasPresent = store().retiredProfiles.includes(route)
+          const snapshot = {
+            sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
+          }
+          let healed = false
+          let removedIndex = -1
+          try {
+            await manager.cancelLogin(route)
+            try {
+              healed = (await manager.healRoute(route)) === 'healed'
+            } catch (error) {
+              throw Object.assign(
+                new Error(`the profile cannot be removed until the earlier session cleanup is saved; retry the removal`),
+                { code: 'bot/invalid', cause: error },
+              )
+            }
+            removedIndex = store().profiles.findIndex(profile => profile?.baseRoute === entry.baseRoute && profile?.id === entry.id)
+            if (removedIndex === -1) throw new Error('Unknown profile')
+            store().profiles.splice(removedIndex, 1)
+            const retired = store().retiredProfiles
+            if (!retired.includes(route)) retired.push(route)
             dropPersistedWindows(route)
             adapter.dropWindows(route)
             rt.contextRuntime?.clearWindowCache?.()
-            await adapter.closeRoute(route, 'the local agent configuration changed', { code: 'LOCAL_AGENT_EXIT' })
-            if (dirChanged) clearRouteSessions(route)
             clearProfileProbe(route)
             manager.clearIdentityCache(route)
-            if (enabledNow) await probeProfileSignIn(entry, { force: true })
-          } else if (enabledChanged) {
-            if (!enabledNow) {
+            await adapter.closeRoute(route, 'the local agent profile was removed', { code: 'LOCAL_AGENT_MISSING' })
+            clearRouteSessions(route)
+            applyRoutes()
+            await rt.catalog?.({ fresh: true })
+            await rt.save()
+          } catch (error) {
+            if (removedIndex !== -1 && !store().profiles.includes(entry)) {
+              store().profiles.splice(Math.min(removedIndex, store().profiles.length), 0, entry)
+            }
+            if (!retiredWasPresent) {
+              const retired = store().retiredProfiles
+              const at = retired.indexOf(route)
+              if (at !== -1) retired.splice(at, 1)
+            }
+            if (!healed) {
+              const sessions = store().sessions
+              for (const sessionId of Object.keys(sessions)) {
+                if (sessions[sessionId]?.route === route) delete sessions[sessionId]
+              }
+              Object.assign(sessions, snapshot.sessions)
+            }
+            applyRoutes()
+            throw error
+          } finally {
+            release()
+          }
+          return profilesView()
+        })
+      case 'local-agent-profile-reorder':
+        return withConfigLock(async () => {
+          const baseRoute = String(body?.baseRoute ?? '').trim()
+          if (ENGINES[baseRoute] === undefined) throw invalid('Choose a built-in local agent')
+          const ids = Array.isArray(body?.ids) ? body.ids.map(id => String(id ?? '').trim()) : null
+          if (ids === null || ids.length === 0) throw invalid('Profile order list is required')
+          const list = store().profiles
+          const matching = list.filter(profile => profile?.baseRoute === baseRoute)
+          if (matching.length !== ids.length) throw invalid('Profile order must include every account for this agent')
+          const byId = new Map(matching.map(profile => [profile.id, profile]))
+          const seen = new Set()
+          const ordered = []
+          for (const id of ids) {
+            if (seen.has(id) || !byId.has(id)) throw invalid(`Unknown or duplicate profile ID "${id}"`)
+            seen.add(id)
+            ordered.push(byId.get(id))
+          }
+          const prevMatching = matching
+          let cursor = 0
+          for (let i = 0; i < list.length; i += 1) {
+            if (list[i]?.baseRoute === baseRoute) {
+              list[i] = ordered[cursor++]
+            }
+          }
+          try {
+            await rt.save()
+          } catch (error) {
+            let restoreCursor = 0
+            for (let i = 0; i < list.length; i += 1) {
+              if (list[i]?.baseRoute === baseRoute && restoreCursor < prevMatching.length) {
+                list[i] = prevMatching[restoreCursor++]
+              }
+            }
+            throw error
+          }
+          return profilesView()
+        })
+      case 'local-agent-global-update':
+        return withConfigLock(async () => {
+          const route = String(body?.route ?? '').trim()
+          if (ENGINES[route] === undefined) throw invalid('Choose a built-in local agent')
+          const prevEntry = ownOf(globalsMap(), route)
+          const prevHad = Object.hasOwn(globalsMap(), route)
+          const prevEnabled = prevEntry?.enabled !== false
+          const merged = {
+            name: body?.name === undefined ? prevEntry?.name : body.name,
+            enabled: body?.enabled === undefined ? prevEntry?.enabled : body.enabled,
+            autoFailover: body?.autoFailover === undefined ? prevEntry?.autoFailover : body.autoFailover,
+          }
+          const clean = validateGlobalConfig(route, merged)
+          const enabledNow = clean.enabled !== false
+          const enabledChanged = enabledNow !== prevEnabled
+          const release = adapter.gateRoute(route)
+          try {
+            if (enabledChanged && !enabledNow) {
+              await manager.cancelLogin(route)
+            }
+            try {
+              await manager.healRoute(route)
+            } catch (error) {
+              throw Object.assign(
+                new Error(`the account update cannot start until the earlier session cleanup is saved; retry the update`),
+                { code: 'bot/invalid', cause: error },
+              )
+            }
+            if (Object.keys(clean).length > 0) globalsMap()[route] = clean
+            else delete globalsMap()[route]
+            if (enabledChanged && !enabledNow) {
               await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
               quotaProbes.invalidate(route)
-            } else {
-              await probeProfileSignIn(entry, { force: true })
             }
-          }
-          if (enabledChanged) applyRoutes()
-          if (enabledChanged && enabledNow && profileProbes.get(route)?.signedIn !== false) {
-            unblockSameEngineBots(route)
-          }
-          await rt.catalog?.({ fresh: true })
-          await rt.save()
-        } catch (error) {
-          entry.name = snapshot.name
-          if (snapshot.hadConfigDir) entry.configDir = snapshot.configDir
-          else delete entry.configDir
-          if (snapshot.hadEnv) entry.env = snapshot.env
-          else delete entry.env
-          if (snapshot.hadEnabled) entry.enabled = snapshot.enabled
-          else delete entry.enabled
-          if (snapshot.hadAutoFailover) entry.autoFailover = snapshot.autoFailover
-          else delete entry.autoFailover
-          if (!healed) {
-            const sessions = store().sessions
-            for (const sessionId of Object.keys(sessions)) {
-              if (sessions[sessionId]?.route === route) delete sessions[sessionId]
+            applyRoutes()
+            await rt.catalog?.({ fresh: true })
+            await rt.save()
+            if (enabledChanged && enabledNow && found.get(route)?.signedIn !== false) {
+              unblockSameEngineBots(route)
             }
-            Object.assign(sessions, snapshot.sessions)
-          }
-          if (enabledChanged) applyRoutes()
-          throw error
-        } finally {
-          if (typeof release === 'function') release()
-        }
-        return profileViewOf(entry)
-      }
-      case 'local-agent-profile-remove': {
-        const { index, entry } = findProfile(body)
-        if (index === -1 || entry === undefined) throw new Error('Unknown profile')
-        const route = profileRoute(entry.baseRoute, entry.id)
-        // An active login of the dying route must never write credentials into
-        // a profile that no longer exists. The route is gated first, the login
-        // is cancelled with proof its child process is down, and only then does
-        // the profile leave the store — a cancel that cannot prove the child
-        // dead keeps the profile in place and retryable (Hiro round-2 P1-1). Late
-        // completions are generation-blocked by run.cancelled, and cleanup of
-        // a removed route never goes through spec-dependent resolution.
-        const release = adapter.gateRoute(route)
-        // All-or-nothing exactly like the update: the heal of a parked cleanup
-        // runs FIRST and persists on its own — a removal is the only healing
-        // entry a dying route has left. If the heal fails, nothing is removed
-        // and the retry is the same removal. The mutation itself is then
-        // saved exactly once; a failed save reinserts the profile, drops the
-        // retired marker this operation added and replays the routes. The
-        // sessions are restored only when no heal persisted — once the heal
-        // saved, their teardown is the committed disk state and must not be
-        // resurrected in memory (Hiro round-5 H4).
-        const retiredWasPresent = store().retiredProfiles.includes(route)
-        const snapshot = {
-          sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
-        }
-        let healed = false
-        try {
-          await manager.cancelLogin(route)
-          try {
-            healed = (await manager.healRoute(route)) === 'healed'
           } catch (error) {
-            throw Object.assign(
-              new Error(`the profile cannot be removed until the earlier session cleanup is saved; retry the removal`),
-              { code: 'bot/invalid', cause: error },
-            )
+            if (prevHad) globalsMap()[route] = prevEntry
+            else delete globalsMap()[route]
+            applyRoutes()
+            throw error
+          } finally {
+            if (typeof release === 'function') release()
           }
-          store().profiles.splice(index, 1)
-          const retired = store().retiredProfiles
-          if (!retired.includes(route)) retired.push(route)
-          dropPersistedWindows(route)
-          adapter.dropWindows(route)
-          rt.contextRuntime?.clearWindowCache?.()
-          clearProfileProbe(route)
-          manager.clearIdentityCache(route)
-          await adapter.closeRoute(route, 'the local agent profile was removed', { code: 'LOCAL_AGENT_MISSING' })
-          clearRouteSessions(route)
-          applyRoutes()
-          await rt.catalog?.({ fresh: true })
-          await rt.save()
-        } catch (error) {
-          if (!store().profiles.includes(entry)) store().profiles.splice(Math.min(index, store().profiles.length), 0, entry)
-          if (!retiredWasPresent) {
-            const retired = store().retiredProfiles
-            const at = retired.indexOf(route)
-            if (at !== -1) retired.splice(at, 1)
+          const alias = typeof clean.name === 'string' && clean.name.trim() !== '' ? clean.name.trim() : null
+          const baseName = ENGINES[route].name
+          return {
+            route,
+            alias,
+            displayName: alias ? `${baseName} (${alias})` : baseName,
+            enabled: enabledNow,
+            autoFailover: clean.autoFailover !== false,
           }
-          if (!healed) {
-            const sessions = store().sessions
-            for (const sessionId of Object.keys(sessions)) {
-              if (sessions[sessionId]?.route === route) delete sessions[sessionId]
-            }
-            Object.assign(sessions, snapshot.sessions)
-          }
-          applyRoutes()
-          throw error
-        } finally {
-          release()
-        }
-        return profilesView()
-      }
-      case 'local-agent-profile-reorder': {
-        const baseRoute = String(body?.baseRoute ?? '').trim()
-        if (ENGINES[baseRoute] === undefined) throw invalid('Choose a built-in local agent')
-        const ids = Array.isArray(body?.ids) ? body.ids.map(id => String(id ?? '').trim()) : null
-        if (ids === null || ids.length === 0) throw invalid('Profile order list is required')
-        const list = store().profiles
-        const matching = list.filter(profile => profile?.baseRoute === baseRoute)
-        if (matching.length !== ids.length) throw invalid('Profile order must include every account for this agent')
-        const byId = new Map(matching.map(profile => [profile.id, profile]))
-        const seen = new Set()
-        const ordered = []
-        for (const id of ids) {
-          if (seen.has(id) || !byId.has(id)) throw invalid(`Unknown or duplicate profile ID "${id}"`)
-          seen.add(id)
-          ordered.push(byId.get(id))
-        }
-        const prev = [...list]
-        let cursor = 0
-        for (let i = 0; i < list.length; i += 1) {
-          if (list[i]?.baseRoute === baseRoute) {
-            list[i] = ordered[cursor++]
-          }
-        }
-        try {
-          await rt.save()
-        } catch (error) {
-          list.splice(0, list.length, ...prev)
-          throw error
-        }
-        return profilesView()
-      }
-      case 'local-agent-global-update': {
-        const route = String(body?.route ?? '').trim()
-        if (ENGINES[route] === undefined) throw invalid('Choose a built-in local agent')
-        const prevEntry = ownOf(globalsMap(), route)
-        const prevHad = Object.hasOwn(globalsMap(), route)
-        const prevEnabled = prevEntry?.enabled !== false
-        const merged = {
-          name: body?.name === undefined ? prevEntry?.name : body.name,
-          enabled: body?.enabled === undefined ? prevEntry?.enabled : body.enabled,
-          autoFailover: body?.autoFailover === undefined ? prevEntry?.autoFailover : body.autoFailover,
-        }
-        const clean = validateGlobalConfig(route, merged)
-        const enabledNow = clean.enabled !== false
-        const enabledChanged = enabledNow !== prevEnabled
-        const release = adapter.gateRoute(route)
-        try {
-          if (enabledChanged && !enabledNow) {
-            await manager.cancelLogin(route)
-          }
-          if (Object.keys(clean).length > 0) globalsMap()[route] = clean
-          else delete globalsMap()[route]
-          if (enabledChanged && !enabledNow) {
-            await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
-            quotaProbes.invalidate(route)
-          }
-          applyRoutes()
-          if (enabledChanged && enabledNow && found.get(route)?.signedIn !== false) {
-            unblockSameEngineBots(route)
-          }
-          await rt.catalog?.({ fresh: true })
-          await rt.save()
-        } catch (error) {
-          if (prevHad) globalsMap()[route] = prevEntry
-          else delete globalsMap()[route]
-          applyRoutes()
-          throw error
-        } finally {
-          if (typeof release === 'function') release()
-        }
-        const refreshed = detected().find(item => item.route === route)
-        return refreshed ?? { route, ...clean, enabled: enabledNow, autoFailover: clean.autoFailover !== false }
-      }
+        })
       case 'local-agent-accounts': {
         await scan()
         await Promise.all([probeVersions(), probeSignIns()])
@@ -1466,12 +1486,10 @@ export function install(rt, {
         } else if (ENGINES[route] !== undefined) {
           const entry = found.get(route)
           if (entry === undefined) throw Object.assign(new Error(`${ENGINES[route].name} is not installed`), { code: 'bot/not-found' })
-          await probeEntryVersion(entry, { force: true })
-          const check = signedInFor(ENGINES[route], entry.path, { platform })
-          if (check !== undefined) {
-            entry.signedIn = await checkSignIn(entry.path, check).catch(() => null)
-            entry.signedInAt = now()
-          }
+          await Promise.all([
+            probeEntryVersion(entry, { force: true }),
+            probeEntrySignIn(entry, { force: true }),
+          ])
         } else {
           throw Object.assign(new Error(`Unknown local agent ${route}`), { code: 'bot/not-found' })
         }

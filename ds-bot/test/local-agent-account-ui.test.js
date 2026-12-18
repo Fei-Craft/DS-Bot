@@ -1144,3 +1144,110 @@ test('LocalAgentsPage supports Save & sign in, env vars, enable/disable switch, 
   assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'login panel opens automatically under the new account')
   harness.unmount()
 })
+
+test('search filter hides reorder actions, and Save & sign in clears filter so LoginPanel mounts for the new account', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = [
+    { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+    { id: 'staging', baseRoute: 'local-codex-cli', route: 'local-codex-cli@staging', name: 'Staging', displayName: 'Codex CLI (Staging)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/staging' },
+    { id: 'ops', baseRoute: 'local-codex-cli', route: 'local-codex-cli@ops', name: 'Ops', displayName: 'Codex CLI (Ops)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/ops' },
+    { id: 'qa', baseRoute: 'local-codex-cli', route: 'local-codex-cli@qa', name: 'QA', displayName: 'Codex CLI (QA)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/qa' },
+  ]
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [...profiles],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: p.signedIn ? 'signed-in' : 'signed-out', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-add') {
+      const created = {
+        id: 'personal', baseRoute: payload.baseRoute, route: `${payload.baseRoute}@personal`,
+        name: payload.name, displayName: `Codex CLI (${payload.name})`, available: true, signedIn: false,
+        enabled: true, autoFailover: true, configDir: '/tmp/personal',
+      }
+      profiles.push(created)
+      return created
+    }
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'PERS-9999', expiresAt: Date.now() + 60_000, acceptsCode: false, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Search box appears because >= 5 accounts exist. Filter to "Work" only.
+  const search = find(tree, node => node.type === 'input' && node.props?.type === 'search')
+  assert.ok(search, 'search input renders with 5 accounts')
+  search.props.onChange({ target: { value: 'Work' } })
+  tree = render()
+  assert.equal(textOf(tree).includes('Staging'), false, 'non-matching accounts are filtered out')
+
+  // Add a non-matching "Personal" account with Save & sign in while filter is active.
+  const groupCard = find(tree, node => String(node.props?.className ?? '').includes('bt-la-group'))
+  buttonByText(groupCard, 'Add account').props.onClick()
+  tree = render()
+  const form = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  find(form, node => node.type === 'input' && node.props?.placeholder === 'Work').props.onChange({ target: { value: 'Personal' } })
+  tree = render()
+  buttonByText(find(tree, node => String(node.props?.className ?? '').includes('bt-la-form')), 'Save & sign in').props.onClick()
+  await flush(16)
+  tree = render()
+  await flush(8)
+  tree = render()
+  await flush(8)
+  tree = render()
+
+  // Search query cleared, Personal row mounted, and guided login immediately started.
+  assert.equal(textOf(tree).includes('Personal'), true, 'filter cleared so newly created account is visible')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-begin' && c.payload.route === 'local-codex-cli@personal').length, 1)
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'login panel mounts immediately even when filter had been active')
+  harness.unmount()
+})
+
+test('mergeLocalAgents omits disabled routes from rosterModels fallback unless currently bound', async () => {
+  const code = await loadClientBundle(`
+    export { mergeLocalAgents } from './src/client/agent-cards.js'
+  `)
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  const require = (id) => (id === 'react-dom' ? { createPortal: el => el } : harness.React)
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, require)
+  const { mergeLocalAgents } = mod.exports
+
+  const rosterModels = [
+    { ref: 'local-codex-cli/default', providerName: 'Codex CLI' },
+    { ref: 'local-codex-cli@work/default', providerName: 'Codex CLI (Work)' },
+  ]
+  const disabled = new Set(['local-codex-cli@work'])
+
+  const forOtherBot = mergeLocalAgents([{ route: 'local-codex-cli', name: 'Codex CLI' }], rosterModels, 'local-codex-cli', disabled)
+  assert.deepEqual(forOtherBot.map(a => a.route), ['local-codex-cli'], 'disabled route is never leaked back to other Bots')
+
+  const forBoundBot = mergeLocalAgents([{ route: 'local-codex-cli', name: 'Codex CLI' }], rosterModels, 'local-codex-cli@work', disabled)
+  assert.deepEqual(forBoundBot.map(a => a.route), ['local-codex-cli', 'local-codex-cli@work'], 'currently bound Bot still sees its own disabled route')
+})

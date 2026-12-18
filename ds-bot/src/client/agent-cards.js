@@ -15,13 +15,22 @@ const localModelLabel = model => (model.id === 'default' && isLocalRoute(model.r
 // The CLIs found on this machine and the custom agents, read when the list is about to show.
 export function useLocalAgents(wanted) {
   const [view, setView] = useState(null)
+  const [accounts, setAccounts] = useState(null)
   const [scanning, setScanning] = useState(false)
   const genRef = useRef(0)
   const load = (endpoint) => {
     const mine = ++genRef.current
     setScanning(true)
     return call(endpoint)
-      .then((next) => { if (genRef.current === mine) setView(next) })
+      .then((next) => {
+        if (genRef.current !== mine) return
+        setView(next)
+        // Best-effort computer-only identity enrichment; silently ignored on paired remote devices.
+        void call('local-agent-accounts').then(
+          (rich) => { if (genRef.current === mine) setAccounts(rich) },
+          () => {},
+        )
+      })
       .catch(() => { if (genRef.current === mine) setView(prev => prev ?? { detected: [], profiles: [], custom: [] }) })
       .finally(() => { if (genRef.current === mine) setScanning(false) })
   }
@@ -29,29 +38,47 @@ export function useLocalAgents(wanted) {
     if (wanted) void load('local-agents')
     return () => { genRef.current += 1 }
   }, [wanted])
-  const mapProfile = profile => ({
-    route: profile.route,
-    baseRoute: profile.baseRoute,
-    profileId: profile.id,
-    isProfile: true,
-    name: profile.displayName ?? profile.name,
-    version: profile.version,
-    signIn: profile.signIn,
-    signedIn: profile.signedIn,
-    configDir: profile.configDir,
-    accountLabel: profile.accountLabel ?? null,
-    plan: profile.plan ?? null,
-    cooldown: profile.cooldown ?? null,
-  })
+  const richByRoute = new Map()
+  for (const item of (Array.isArray(accounts) ? accounts : (accounts?.accounts ?? []))) {
+    const route = item?.route ?? (item?.profileId ? `${item.baseRoute}@${item.profileId}` : item?.baseRoute)
+    if (typeof route === 'string' && route !== '') richByRoute.set(route, item)
+  }
+  const mapProfile = (profile) => {
+    const rich = richByRoute.get(profile.route)
+    return {
+      route: profile.route,
+      baseRoute: profile.baseRoute,
+      profileId: profile.id,
+      isProfile: true,
+      name: profile.displayName ?? profile.name,
+      version: profile.version,
+      signIn: profile.signIn,
+      signedIn: profile.signedIn,
+      configDir: profile.configDir,
+      accountLabel: rich?.accountLabel ?? null,
+      plan: rich?.plan ?? null,
+      cooldown: profile.cooldown ?? null,
+    }
+  }
   const agents = []
+  const disabledRoutes = new Set()
   if (view !== null) {
-    const enabledProfiles = (view.profiles ?? []).filter(profile => profile.available !== false && profile.enabled !== false)
+    const allProfiles = view.profiles ?? []
+    for (const profile of allProfiles) {
+      if (profile?.enabled === false && typeof profile.route === 'string') disabledRoutes.add(profile.route)
+    }
+    const enabledProfiles = allProfiles.filter(profile => profile.available !== false && profile.enabled !== false)
     const placedProfiles = new Set()
     for (const agent of view.detected ?? []) {
-      if (agent.enabled !== false) {
+      if (agent.enabled === false) {
+        if (typeof agent.route === 'string') disabledRoutes.add(agent.route)
+      } else {
+        const rich = richByRoute.get(agent.route)
         agents.push({
           ...agent,
           name: agent.displayName ?? agent.name,
+          accountLabel: rich?.accountLabel ?? null,
+          plan: rich?.plan ?? null,
         })
       }
       for (const profile of enabledProfiles) {
@@ -69,7 +96,7 @@ export function useLocalAgents(wanted) {
       }
     }
   }
-  return { agents, known: view !== null, scanning, refresh: () => load('local-agent-refresh') }
+  return { agents, disabledRoutes, known: view !== null, scanning, refresh: () => load('local-agent-refresh') }
 }
 
 // Strips a repeated CLI name ("codex-cli 0.166.0") and trailing build hash ("(91c3aec)")
@@ -163,7 +190,7 @@ export function localAgentModelsFor(rosterModels, agent) {
 
 // Keeps the Bot's current local CLI visible while the async local-agents scan is still in flight,
 // and appends any already-registered CLI routes present in roster.models.
-export function mergeLocalAgents(agents, rosterModels, currentEngine) {
+export function mergeLocalAgents(agents, rosterModels, currentEngine, disabledRoutes = null) {
   const seen = new Set()
   const out = []
   for (const agent of agents ?? []) {
@@ -171,10 +198,12 @@ export function mergeLocalAgents(agents, rosterModels, currentEngine) {
     seen.add(agent.route)
     out.push(agent)
   }
+  const isDisabled = route => disabledRoutes != null && typeof disabledRoutes.has === 'function' && disabledRoutes.has(route)
   const fallbackRoutes = new Map()
   for (const model of rosterModels ?? []) {
     const route = routeOf(model?.ref)
     if (!isLocalRoute(model?.ref) || seen.has(route) || fallbackRoutes.has(route)) continue
+    if (isDisabled(route) && route !== currentEngine) continue
     fallbackRoutes.set(route, { route, name: model.providerName ?? route, signedIn: null })
   }
   if (currentEngine && isLocalRoute(currentEngine) && !seen.has(currentEngine) && !fallbackRoutes.has(currentEngine)) {
@@ -227,10 +256,10 @@ function CliGroupSignIn({ command }) {
 }
 
 // Expandable CLI groups inside the unified ModelMenu's Local agents tab.
-export function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current, currentEngine, query = '', opening = 0, readingRoute = '', onExpand, onPick, actions, onClose }) {
+export function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, refresh, rosterModels, current, currentEngine, query = '', opening = 0, readingRoute = '', onExpand, onPick, actions, onClose }) {
   const [state, setState] = useState({ opening, manual: NO_MANUAL })
   const expandedRef = useRef('')
-  const merged = mergeLocalAgents(agents, rosterModels, currentEngine)
+  const merged = mergeLocalAgents(agents, rosterModels, currentEngine, disabledRoutes)
   const trimmed = typeof query === 'string' ? query.trim() : ''
   const filtering = trimmed.length > 0
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed) : []

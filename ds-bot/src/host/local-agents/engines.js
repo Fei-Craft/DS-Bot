@@ -786,8 +786,16 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
     const base = ENGINES[route]
     const globalCfg = globals && typeof globals === 'object' && Object.hasOwn(globals, route) ? globals[route] : undefined
     const alias = typeof globalCfg?.name === 'string' && globalCfg.name.trim() !== '' ? globalCfg.name.trim() : undefined
-    if (alias !== undefined) {
-      return { ...base, name: `${base.name} (${alias})`, alias, baseName: base.name }
+    const enabled = globalCfg?.enabled !== false
+    const autoFailover = globalCfg?.autoFailover !== false
+    if (alias !== undefined || !enabled || !autoFailover) {
+      return {
+        ...base,
+        ...(alias !== undefined ? { name: `${base.name} (${alias})`, alias } : {}),
+        baseName: base.name,
+        enabled,
+        autoFailover,
+      }
     }
     return base
   }

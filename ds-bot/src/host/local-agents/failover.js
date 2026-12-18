@@ -452,17 +452,11 @@ export class QuotaFailoverPool {
 
     // Rank healthy siblings deterministically:
     // 1. Confirmed signed-in before unknown sign-in state
-    // 2. Higher known remaining quota fraction (when metered)
-    // 3. Least-recently exhausted (never-exhausted first)
-    // 4. Stable account order
+    // 2. User-configured account priority order (respects Move up / Move down)
     healthy.sort((a, b) => {
       const aSigned = a.signedIn === true ? 1 : 0
       const bSigned = b.signedIn === true ? 1 : 0
       if (aSigned !== bSigned) return bSigned - aSigned
-      const aRem = a.minRemaining ?? -1
-      const bRem = b.minRemaining ?? -1
-      if (aRem !== bRem) return bRem - aRem
-      if (a.lastExhaustedAt !== b.lastExhaustedAt) return a.lastExhaustedAt - b.lastExhaustedAt
       return a.order - b.order
     })
 

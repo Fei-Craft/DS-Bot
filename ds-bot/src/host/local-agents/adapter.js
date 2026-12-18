@@ -952,6 +952,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (existing !== undefined) await this.closeLive(existing)
         throw new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING')
       }
+      if (spec.enabled === false) {
+        const existing = this.live.get(sessionId)
+        if (existing !== undefined) await this.closeLive(existing)
+        throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+      }
       if (!preparedSecrets && supportsSecretEnv(spec) && this.deps.prepareSecretEnvForSession !== undefined) {
         preparedSecrets = true
         await this.deps.prepareSecretEnvForSession(sessionId, options.signal)
@@ -976,6 +981,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         const existing = this.live.get(sessionId)
         if (existing !== undefined) await this.closeLive(existing)
         throw new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING')
+      }
+      if (spec.enabled === false) {
+        const existing = this.live.get(sessionId)
+        if (existing !== undefined) await this.closeLive(existing)
+        throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
       }
       if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
       const resolveSecrets = () => (supportsSecretEnv(spec) ? this.deps.secretEnvForSession?.(sessionId) ?? {} : {})
@@ -1525,7 +1535,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const cliIdNow = liveNow?.cliSessionId ?? recordNow?.cliSessionId
     if (routeNow !== route || cliIdNow !== sourceCliId) return undefined
     const specNow = this.specOf(route)
-    if (specNow === undefined) return undefined
+    if (specNow === undefined || specNow.enabled === false) return undefined
     if (this.isForkUnsupported(route) || liveNow?.engine?.forkSupported === false) {
       this.forkUnsupportedRoutes.add(route)
       return undefined
@@ -1900,6 +1910,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     const sessionId = options.sessionId
     if (sessionId === undefined) throw new LlmError('a local agent request needs a session', 'INVALID_REQUEST')
     const requestedRoute = options.provider
+    const requestedSpec = requestedRoute === undefined ? undefined : this.specOf(requestedRoute)
+    if (requestedSpec?.enabled === false) {
+      throw new LlmError(`${requestedSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+    }
     const triedRoutes = options[FAILOVER_TRIED] ?? new Set()
     let effectiveRoute = options[FAILOVER_ROUTE] ?? requestedRoute
     let resolution
@@ -3944,6 +3958,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
     const record = named !== undefined ? { route: named, model: namedModel } : this.live.get(String(sessionId)) ?? this.deps.record(sessionId)
     const requestedRoute = record?.route
+    const requestedSpec = requestedRoute === undefined ? undefined : this.specOf(requestedRoute)
+    if (requestedSpec?.enabled === false) {
+      throw new LlmError(`${requestedSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+    }
     const tried = triedRoutes ?? new Set()
     let route = pinnedRoute ?? requestedRoute
     let resolution
@@ -3954,13 +3972,21 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (resolution?.route == null && resolution?.allExhausted === true) {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, tried), 'LOCAL_AGENT_QUOTA')
     }
-    const spec = route === undefined ? undefined : this.specOf(route)
+    let spec = route === undefined ? undefined : this.specOf(route)
     if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
+    if (spec.enabled === false) {
+      throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+    }
     // An identity change in progress bars even an auxiliary one-shot: it would
     // spawn a CLI against the account being replaced. Waiting is safe here —
     // unlike askModels, a side-ask never runs inside the invalidation chain.
     if (route !== undefined) await this.gateOfRoute(route)
     signal?.throwIfAborted()
+    spec = route === undefined ? undefined : this.specOf(route)
+    if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
+    if (spec.enabled === false) {
+      throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+    }
     // Same generation contract as the streaming path: an auxiliary ask that ends
     // successfully may only clear a cooldown when none fresher was written since
     // this attempt started.

@@ -454,7 +454,7 @@ export function collectQuotaTargets(view, accountsView = null) {
       if (!isSignedOutState(extra?.loginState ?? agent.signedIn)) {
         items.push({
           route: agent.route,
-          name: agent.name,
+          name: agent.displayName ?? agent.name,
           accountLabel: typeof extra?.accountLabel === 'string' && extra.accountLabel.trim() !== '' ? extra.accountLabel.trim() : null,
           quota: agent.quota ?? null,
         })

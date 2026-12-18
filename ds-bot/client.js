@@ -68092,13 +68092,22 @@ var MenuCaret = () => (0, import_react42.createElement)("svg", { className: "bt-
 var localModelLabel = (model) => model.id === "default" && isLocalRoute(model.ref) ? t("CLI default") : model.name;
 function useLocalAgents(wanted) {
   const [view, setView] = (0, import_react42.useState)(null);
+  const [accounts, setAccounts] = (0, import_react42.useState)(null);
   const [scanning, setScanning] = (0, import_react42.useState)(false);
   const genRef = (0, import_react42.useRef)(0);
   const load = (endpoint) => {
     const mine = ++genRef.current;
     setScanning(true);
     return call(endpoint).then((next) => {
-      if (genRef.current === mine) setView(next);
+      if (genRef.current !== mine) return;
+      setView(next);
+      void call("local-agent-accounts").then(
+        (rich) => {
+          if (genRef.current === mine) setAccounts(rich);
+        },
+        () => {
+        }
+      );
     }).catch(() => {
       if (genRef.current === mine) setView((prev) => prev ?? { detected: [], profiles: [], custom: [] });
     }).finally(() => {
@@ -68111,29 +68120,47 @@ function useLocalAgents(wanted) {
       genRef.current += 1;
     };
   }, [wanted]);
-  const mapProfile = (profile) => ({
-    route: profile.route,
-    baseRoute: profile.baseRoute,
-    profileId: profile.id,
-    isProfile: true,
-    name: profile.displayName ?? profile.name,
-    version: profile.version,
-    signIn: profile.signIn,
-    signedIn: profile.signedIn,
-    configDir: profile.configDir,
-    accountLabel: profile.accountLabel ?? null,
-    plan: profile.plan ?? null,
-    cooldown: profile.cooldown ?? null
-  });
+  const richByRoute = /* @__PURE__ */ new Map();
+  for (const item of Array.isArray(accounts) ? accounts : accounts?.accounts ?? []) {
+    const route = item?.route ?? (item?.profileId ? `${item.baseRoute}@${item.profileId}` : item?.baseRoute);
+    if (typeof route === "string" && route !== "") richByRoute.set(route, item);
+  }
+  const mapProfile = (profile) => {
+    const rich = richByRoute.get(profile.route);
+    return {
+      route: profile.route,
+      baseRoute: profile.baseRoute,
+      profileId: profile.id,
+      isProfile: true,
+      name: profile.displayName ?? profile.name,
+      version: profile.version,
+      signIn: profile.signIn,
+      signedIn: profile.signedIn,
+      configDir: profile.configDir,
+      accountLabel: rich?.accountLabel ?? null,
+      plan: rich?.plan ?? null,
+      cooldown: profile.cooldown ?? null
+    };
+  };
   const agents = [];
+  const disabledRoutes = /* @__PURE__ */ new Set();
   if (view !== null) {
-    const enabledProfiles = (view.profiles ?? []).filter((profile) => profile.available !== false && profile.enabled !== false);
+    const allProfiles = view.profiles ?? [];
+    for (const profile of allProfiles) {
+      if (profile?.enabled === false && typeof profile.route === "string") disabledRoutes.add(profile.route);
+    }
+    const enabledProfiles = allProfiles.filter((profile) => profile.available !== false && profile.enabled !== false);
     const placedProfiles = /* @__PURE__ */ new Set();
     for (const agent of view.detected ?? []) {
-      if (agent.enabled !== false) {
+      if (agent.enabled === false) {
+        if (typeof agent.route === "string") disabledRoutes.add(agent.route);
+      } else {
+        const rich = richByRoute.get(agent.route);
         agents.push({
           ...agent,
-          name: agent.displayName ?? agent.name
+          name: agent.displayName ?? agent.name,
+          accountLabel: rich?.accountLabel ?? null,
+          plan: rich?.plan ?? null
         });
       }
       for (const profile of enabledProfiles) {
@@ -68151,7 +68178,7 @@ function useLocalAgents(wanted) {
       }
     }
   }
-  return { agents, known: view !== null, scanning, refresh: () => load("local-agent-refresh") };
+  return { agents, disabledRoutes, known: view !== null, scanning, refresh: () => load("local-agent-refresh") };
 }
 var shortVersion = (version2) => {
   if (!version2) return "";
@@ -68253,7 +68280,7 @@ function localAgentModelsFor(rosterModels, agent) {
     providerName: agent.name
   }];
 }
-function mergeLocalAgents(agents, rosterModels, currentEngine) {
+function mergeLocalAgents(agents, rosterModels, currentEngine, disabledRoutes = null) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
   for (const agent of agents ?? []) {
@@ -68261,10 +68288,12 @@ function mergeLocalAgents(agents, rosterModels, currentEngine) {
     seen.add(agent.route);
     out.push(agent);
   }
+  const isDisabled = (route) => disabledRoutes != null && typeof disabledRoutes.has === "function" && disabledRoutes.has(route);
   const fallbackRoutes = /* @__PURE__ */ new Map();
   for (const model of rosterModels ?? []) {
     const route = routeOf(model?.ref);
     if (!isLocalRoute(model?.ref) || seen.has(route) || fallbackRoutes.has(route)) continue;
+    if (isDisabled(route) && route !== currentEngine) continue;
     fallbackRoutes.set(route, { route, name: model.providerName ?? route, signedIn: null });
   }
   if (currentEngine && isLocalRoute(currentEngine) && !seen.has(currentEngine) && !fallbackRoutes.has(currentEngine)) {
@@ -68312,10 +68341,10 @@ function CliGroupSignIn({ command }) {
     onClick: copy2
   }, copied ? t("Copied") : t("Sign in"));
 }
-function LocalAgentMenuList({ agents, known, scanning, refresh, rosterModels, current: current2, currentEngine, query = "", opening = 0, readingRoute = "", onExpand, onPick, actions, onClose }) {
+function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, refresh, rosterModels, current: current2, currentEngine, query = "", opening = 0, readingRoute = "", onExpand, onPick, actions, onClose }) {
   const [state, setState] = (0, import_react42.useState)({ opening, manual: NO_MANUAL });
   const expandedRef = (0, import_react42.useRef)("");
-  const merged = mergeLocalAgents(agents, rosterModels, currentEngine);
+  const merged = mergeLocalAgents(agents, rosterModels, currentEngine, disabledRoutes);
   const trimmed2 = typeof query === "string" ? query.trim() : "";
   const filtering = trimmed2.length > 0;
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed2) : [];
@@ -68960,7 +68989,7 @@ var modelEngineTabs = (picker) => {
 };
 var modelSearch = ({ models: models2, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
   const inLocal = allowEngineSwitch && tab === "local";
-  const show2 = inLocal ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0 : models2.length > 0;
+  const show2 = inLocal ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine, localAgents.disabledRoutes).length > 0 : models2.length > 0;
   return show2 ? (0, import_react43.createElement)(
     "div",
     { className: "bt-model-search", role: "presentation" },
@@ -86016,7 +86045,7 @@ function collectQuotaTargets(view, accountsView = null) {
       if (!isSignedOutState(extra?.loginState ?? agent.signedIn)) {
         items.push({
           route: agent.route,
-          name: agent.name,
+          name: agent.displayName ?? agent.name,
           accountLabel: typeof extra?.accountLabel === "string" && extra.accountLabel.trim() !== "" ? extra.accountLabel.trim() : null,
           quota: agent.quota ?? null
         });
@@ -93747,8 +93776,9 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     });
   };
   const moveProfile = (group, profileId, delta) => {
-    if (readOnly) return;
-    const ids = group.accounts.filter((item) => !item.isGlobal && item.profile).map((item) => item.profile.id);
+    if (readOnly || queryTokens.length > 0) return;
+    const fullGroup = groups.find((item) => item.agent.route === group.agent.route) ?? group;
+    const ids = fullGroup.accounts.filter((item) => !item.isGlobal && item.profile).map((item) => item.profile.id);
     const index = ids.indexOf(profileId);
     const target = index + delta;
     if (index === -1 || target < 0 || target >= ids.length) return;
@@ -93761,6 +93791,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   };
   const handleProfileAdd = (payload, { signInAfter = false } = {}) => call("local-agent-profile-add", payload).then((created) => {
     if (signInAfter && typeof created?.route === "string" && created.route !== "") {
+      setQuery("");
       setAutoLoginRoute(created.route);
     }
     return load("local-agents");
@@ -93856,8 +93887,8 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
         setArmedRemove(null);
         setEditing(`profile:dup:${account.route}`);
       }) : void 0,
-      onMoveUp: !readOnly && profile !== void 0 && namedIndex > 0 ? (() => moveProfile(group, profile.id, -1)) : void 0,
-      onMoveDown: !readOnly && profile !== void 0 && namedIndex >= 0 && namedIndex < namedCount - 1 ? (() => moveProfile(group, profile.id, 1)) : void 0,
+      onMoveUp: !readOnly && queryTokens.length === 0 && profile !== void 0 && namedIndex > 0 ? (() => moveProfile(group, profile.id, -1)) : void 0,
+      onMoveDown: !readOnly && queryTokens.length === 0 && profile !== void 0 && namedIndex >= 0 && namedIndex < namedCount - 1 ? (() => moveProfile(group, profile.id, 1)) : void 0,
       onBlurRemove: () => {
         disarm(key);
         disarm(logoutKey);

@@ -560,8 +560,9 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   }
 
   const moveProfile = (group, profileId, delta) => {
-    if (readOnly) return
-    const ids = group.accounts.filter(item => !item.isGlobal && item.profile).map(item => item.profile.id)
+    if (readOnly || queryTokens.length > 0) return
+    const fullGroup = groups.find(item => item.agent.route === group.agent.route) ?? group
+    const ids = fullGroup.accounts.filter(item => !item.isGlobal && item.profile).map(item => item.profile.id)
     const index = ids.indexOf(profileId)
     const target = index + delta
     if (index === -1 || target < 0 || target >= ids.length) return
@@ -575,6 +576,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
 
   const handleProfileAdd = (payload, { signInAfter = false } = {}) => call('local-agent-profile-add', payload).then((created) => {
     if (signInAfter && typeof created?.route === 'string' && created.route !== '') {
+      setQuery('')
       setAutoLoginRoute(created.route)
     }
     return load('local-agents')
@@ -647,8 +649,8 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       onRefreshAccount: !readOnly && accounts !== null ? (() => refreshSingleAccount(account)) : undefined,
       onClearCooldown: !readOnly && account.cooldown?.coolingDown === true ? (() => clearCooldown(account)) : undefined,
       onDuplicate: !readOnly && profile !== undefined && group.canAdd ? (() => { setArmedRemove(null); setEditing(`profile:dup:${account.route}`) }) : undefined,
-      onMoveUp: !readOnly && profile !== undefined && namedIndex > 0 ? (() => moveProfile(group, profile.id, -1)) : undefined,
-      onMoveDown: !readOnly && profile !== undefined && namedIndex >= 0 && namedIndex < namedCount - 1 ? (() => moveProfile(group, profile.id, 1)) : undefined,
+      onMoveUp: !readOnly && queryTokens.length === 0 && profile !== undefined && namedIndex > 0 ? (() => moveProfile(group, profile.id, -1)) : undefined,
+      onMoveDown: !readOnly && queryTokens.length === 0 && profile !== undefined && namedIndex >= 0 && namedIndex < namedCount - 1 ? (() => moveProfile(group, profile.id, 1)) : undefined,
       onBlurRemove: () => { disarm(key); disarm(logoutKey) },
       onChanged: () => { void reloadAfterAccountChange(account.route) },
       onLoginOpenChange: (isOpen) => setLoginOpenRoutes((prev) => {

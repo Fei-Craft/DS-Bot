@@ -422,7 +422,7 @@ const modelEngineTabs = (picker) => {
 const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
   const inLocal = allowEngineSwitch && tab === 'local'
   const show = inLocal
-    ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0
+    ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine, localAgents.disabledRoutes).length > 0
     : models.length > 0
   return show ? h('div', { className: 'bt-model-search', role: 'presentation' },
     h('input', {
