@@ -275,7 +275,7 @@ function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
 export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false, latestFailed = false, memberActive = false, readOnly = false }) {
   if (reply.kind === 'failed') {
     const canRetry = canRetryGroupFailure({ reply, bot, room, latestForBot: latestFailed, readOnly, actions })
-    return h(GroupFailureEvent, { reply, bot, room, canRetry, retryingExternal: memberActive, actions })
+    return h(GroupFailureEvent, { reply, bot, room, canRetry, latestFailed, retryingExternal: memberActive, readOnly, actions })
   }
   if (reply.kind === 'helper-failed') {
     return h('div', { className: 'bt-event bt-event-error', role: 'status', title: reply.text || undefined },

@@ -955,6 +955,7 @@ test('room-chat adapter renders distinct group members and round events in ChatR
 
     // Group failure rows offer a Retry headerAction for the latest unresolved failure per member.
     const retryCalls = []
+    const detailOpens = []
     const reportedErrors = []
     let pendingResume = null
     const retryRoom = {
@@ -974,7 +975,7 @@ test('room-chat adapter renders distinct group members and round events in ChatR
     }
     const retryActions = {
       openSession() {},
-      showDetails() {},
+      showDetails(id) { detailOpens.push(id) },
       quote() {},
       resume(botId, target) {
         retryCalls.push([botId, target])
@@ -990,6 +991,7 @@ test('room-chat adapter renders distinct group members and round events in ChatR
       { id: 'f-net', kind: 'event', event: 'failed', botId: 'b2', name: 'Beta', color: 'green', code: 'TRANSPORT', text: 'fetch failed', time: 2200 },
     ])
     const retryBtnOf = row => findAll(row, n => n.type === 'button' && hasClass(n, 'bt-fail-retry'))[0]
+    const modelBtnOf = row => findAll(row, n => n.type === 'button' && hasClass(n, 'bt-fail-model'))[0]
     let retryTree = harness.render(harness.React.createElement(ChatRows, {
       items: retryItems,
       sessionId: 'r1',
@@ -999,12 +1001,20 @@ test('room-chat adapter renders distinct group members and round events in ChatR
     }))
     let retryRows = findAll(retryTree, n => hasClass(n, 'bt-fail-row'))
     assert.equal(retryRows.length, 3)
+    assert.ok(hasClass(retryRows[0], 'bt-fail-settled'), 'older failure for the same member must settle into a quiet row')
     assert.equal(retryBtnOf(retryRows[0]), undefined, 'older failure for the same member must not show Retry')
+    assert.ok(hasClass(retryRows[1], 'bt-fail-card'), 'latest credential-blocked failure renders an action card with recovery button')
     assert.equal(retryBtnOf(retryRows[1]), undefined, 'credential-blocked member must not show Retry before credentials are fixed')
+    assert.ok(modelBtnOf(retryRows[1]), 'credential-blocked member offers Pick another model')
+    assert.ok(hasClass(retryRows[2], 'bt-fail-card'), 'latest transient failure renders an active DeepView card')
     const netRetryBtn = retryBtnOf(retryRows[2])
     assert.ok(netRetryBtn, 'latest transient group failure must offer a Retry button')
     assert.equal(textOf(netRetryBtn), 'Retry')
     assert.equal(netRetryBtn.props.disabled, false)
+    const netModelBtn = modelBtnOf(retryRows[2])
+    assert.ok(netModelBtn, 'latest transient group failure also offers Pick another model')
+    netModelBtn.props.onClick()
+    assert.deepEqual(detailOpens, ['b2'])
 
     // Clicking Retry invokes actions.resume with { sessionId, roomId } and enters Retrying… busy state.
     netRetryBtn.props.onClick()

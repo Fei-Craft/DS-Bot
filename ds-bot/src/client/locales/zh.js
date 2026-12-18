@@ -2061,6 +2061,7 @@ export const ZH = {
   'DS Bot needs to be updated to use this model service': '需要更新 DS Bot 才能使用这个模型服务',
   'DeepSeek Harness stopped before this turn finished': 'DeepSeek Harness 在本轮完成前停止了',
   'The team coordination service hit an error': '团队协调服务出错',
+  '{name} stopped': '{name} 停下了',
   '{name} stopped: {reason}. {hint}': '{name} 停下了：{reason}。{hint}',
   'Hide details': '收起详情',
   'Check its model API key in Settings.': '请在设置里检查该模型的 API Key。',

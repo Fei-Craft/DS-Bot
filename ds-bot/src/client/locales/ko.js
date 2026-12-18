@@ -1993,6 +1993,7 @@ export const KO = {
   'DS Bot needs to be updated to use this model service': '이 모델 서비스를 사용하려면 DS Bot 업데이트가 필요합니다',
   'DeepSeek Harness stopped before this turn finished': '이 턴이 끝나기 전에 DeepSeek Harness가 중지되었습니다',
   'The team coordination service hit an error': '팀 조정 서비스에 오류가 발생했습니다',
+  '{name} stopped': '{name} 중지됨',
   '{name} stopped: {reason}. {hint}': '{name} 중지됨: {reason}. {hint}',
   'Hide details': '세부 정보 숨기기',
   'Check its model API key in Settings.': '설정에서 모델 API 키를 확인하세요.',

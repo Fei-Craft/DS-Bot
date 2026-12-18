@@ -1993,6 +1993,7 @@ export const ES = {
   'DS Bot needs to be updated to use this model service': 'DS Bot debe actualizarse para usar este servicio de modelos',
   'DeepSeek Harness stopped before this turn finished': 'DeepSeek Harness se detuvo antes de terminar este turno',
   'The team coordination service hit an error': 'El servicio de coordinación del equipo encontró un error',
+  '{name} stopped': '{name} se detuvo',
   '{name} stopped: {reason}. {hint}': '{name} se detuvo: {reason}. {hint}',
   'Hide details': 'Ocultar detalles',
   'Check its model API key in Settings.': 'Comprueba la clave API del modelo en Ajustes.',

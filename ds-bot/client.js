@@ -2117,6 +2117,7 @@ var init_zh = __esm({
       "DS Bot needs to be updated to use this model service": "需要更新 DS Bot 才能使用这个模型服务",
       "DeepSeek Harness stopped before this turn finished": "DeepSeek Harness 在本轮完成前停止了",
       "The team coordination service hit an error": "团队协调服务出错",
+      "{name} stopped": "{name} 停下了",
       "{name} stopped: {reason}. {hint}": "{name} 停下了：{reason}。{hint}",
       "Hide details": "收起详情",
       "Check its model API key in Settings.": "请在设置里检查该模型的 API Key。",
@@ -6182,6 +6183,7 @@ var init_ja = __esm({
       "DS Bot needs to be updated to use this model service": "このモデルサービスを使うには DS Bot の更新が必要です",
       "DeepSeek Harness stopped before this turn finished": "このターンが完了する前に DeepSeek Harness が停止しました",
       "The team coordination service hit an error": "チーム連携サービスでエラーが発生しました",
+      "{name} stopped": "{name} が停止しました",
       "{name} stopped: {reason}. {hint}": "{name} が停止しました: {reason}。{hint}",
       "Hide details": "詳細を隠す",
       "Check its model API key in Settings.": "設定でモデルの API キーを確認してください。",
@@ -10827,6 +10829,7 @@ var init_ko = __esm({
       "DS Bot needs to be updated to use this model service": "이 모델 서비스를 사용하려면 DS Bot 업데이트가 필요합니다",
       "DeepSeek Harness stopped before this turn finished": "이 턴이 끝나기 전에 DeepSeek Harness가 중지되었습니다",
       "The team coordination service hit an error": "팀 조정 서비스에 오류가 발생했습니다",
+      "{name} stopped": "{name} 중지됨",
       "{name} stopped: {reason}. {hint}": "{name} 중지됨: {reason}. {hint}",
       "Hide details": "세부 정보 숨기기",
       "Check its model API key in Settings.": "설정에서 모델 API 키를 확인하세요.",
@@ -15478,6 +15481,7 @@ var init_es = __esm({
       "DS Bot needs to be updated to use this model service": "DS Bot debe actualizarse para usar este servicio de modelos",
       "DeepSeek Harness stopped before this turn finished": "DeepSeek Harness se detuvo antes de terminar este turno",
       "The team coordination service hit an error": "El servicio de coordinación del equipo encontró un error",
+      "{name} stopped": "{name} se detuvo",
       "{name} stopped: {reason}. {hint}": "{name} se detuvo: {reason}. {hint}",
       "Hide details": "Ocultar detalles",
       "Check its model API key in Settings.": "Comprueba la clave API del modelo en Ajustes.",
@@ -20090,6 +20094,7 @@ var init_fr = __esm({
       "DS Bot needs to be updated to use this model service": "DS Bot doit être mis à jour pour utiliser ce service de modèles",
       "DeepSeek Harness stopped before this turn finished": "DeepSeek Harness s’est arrêté avant la fin de ce tour",
       "The team coordination service hit an error": "Le service de coordination de l’équipe a rencontré une erreur",
+      "{name} stopped": "{name} s’est arrêté",
       "{name} stopped: {reason}. {hint}": "{name} s’est arrêté : {reason}. {hint}",
       "Hide details": "Masquer les détails",
       "Check its model API key in Settings.": "Vérifiez la clé API de son modèle dans les Paramètres.",
@@ -24735,6 +24740,7 @@ var init_de = __esm({
       "DS Bot needs to be updated to use this model service": "DS Bot muss aktualisiert werden, um diesen Modelldienst zu nutzen",
       "DeepSeek Harness stopped before this turn finished": "DeepSeek Harness wurde vor Abschluss dieses Schritts gestoppt",
       "The team coordination service hit an error": "Beim Team-Koordinationsdienst ist ein Fehler aufgetreten",
+      "{name} stopped": "{name} hat gestoppt",
       "{name} stopped: {reason}. {hint}": "{name} hat gestoppt: {reason}. {hint}",
       "Hide details": "Details ausblenden",
       "Check its model API key in Settings.": "Prüfe den Modell-API-Schlüssel in den Einstellungen.",
@@ -45298,12 +45304,12 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-think-text[data-fade=top]{mask-image:linear-gradient(to bottom,transparent,#000 18px)}
 .bt-think-text[data-fade=bottom]{mask-image:linear-gradient(to top,transparent,#000 18px)}
 .bt-think-text[data-fade=both]{mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
-.bt-event:not(.dsb-tool){display:flex;justify-content:center;align-items:center;gap:2px;min-height:24px;margin:2px 0;font-size:12px;line-height:16px;color:var(--bt-ink-2);flex-wrap:wrap}
-.bt-event:not(.dsb-tool)>span{padding:0 2px}
-.bt-event:not(.dsb-tool) button:not(.bt-soft){border:0;background:none;color:inherit;font:inherit;display:inline-flex;align-items:center;gap:4px;cursor:pointer;height:24px;padding:4px 6px 4px 4px;border-radius:999px;box-sizing:border-box;transition:background-color .12s ease}
-.bt-event:not(.dsb-tool) button:not(.bt-soft):hover{background:var(--bt-hover)}
-.bt-event:not(.dsb-tool) button:not(.bt-soft):active{background:var(--bt-active)}
-.bt-event .bt-soft{margin-left:6px}
+.bt-event:not(.dsb-tool):not(.bt-q){display:flex;justify-content:center;align-items:center;gap:2px;min-height:24px;margin:2px 0;font-size:12px;line-height:16px;color:var(--bt-ink-2);flex-wrap:wrap}
+.bt-event:not(.dsb-tool):not(.bt-q)>span{padding:0 2px}
+.bt-event:not(.dsb-tool):not(.bt-q) button:not(.bt-soft){border:0;background:none;color:inherit;font:inherit;display:inline-flex;align-items:center;gap:4px;cursor:pointer;height:24px;padding:4px 6px 4px 4px;border-radius:999px;box-sizing:border-box;transition:background-color .12s ease}
+.bt-event:not(.dsb-tool):not(.bt-q) button:not(.bt-soft):hover{background:var(--bt-hover)}
+.bt-event:not(.dsb-tool):not(.bt-q) button:not(.bt-soft):active{background:var(--bt-active)}
+.bt-event:not(.bt-q) .bt-soft{margin-left:6px}
 .bt-event button.bt-event-whole{min-width:0;max-width:100%;padding:4px 6px 4px 8px}
 .bt-event-whole>*{flex:none}
 .bt-event-whole>span:first-child{margin-right:2px}
@@ -77706,6 +77712,29 @@ function groupFailureHint(code) {
   }
 }
 var GROUP_RETRY_SETTLE_MS = 4e3;
+var GROUP_MODEL_FIRST_CODES = /* @__PURE__ */ new Set([
+  "UNKNOWN_MODEL",
+  "MODEL_UNSUPPORTED",
+  "NO_ADAPTER",
+  "UNSUPPORTED_CONTENT",
+  "UNSUPPORTED_OPTION",
+  "UNSUPPORTED_REASONING_EFFORT",
+  "INVALID_CONFIG",
+  "LOCAL_AGENT_MODEL",
+  "LOCAL_AGENT_MISSING"
+]);
+var GROUP_BUTTON_IMPLIED_HINT_CODES = /* @__PURE__ */ new Set([
+  "TIMEOUT",
+  "TRANSPORT",
+  "SERVER",
+  "STREAM_CLOSED",
+  "EMPTY_RESPONSE",
+  "INVALID_TOOL_ARGUMENTS",
+  "MALFORMED_RESPONSE",
+  "INTERRUPTED",
+  "LOCAL_AGENT_EXIT",
+  "LOCAL_AGENT_ERROR"
+]);
 function canRetryGroupFailure({ reply, bot, room: room2, latestForBot = false, readOnly = false, actions }) {
   if (!latestForBot || readOnly || !reply || reply.kind !== "failed") return false;
   if (typeof actions?.resume !== "function") return false;
@@ -77715,7 +77744,37 @@ function canRetryGroupFailure({ reply, bot, room: room2, latestForBot = false, r
   if (reply.code === "CLIENT_UPGRADE_REQUIRED") return false;
   return retryShownForFailure(bot, reply.code, memberSessionId);
 }
-function GroupFailureEvent({ reply, bot, room: room2 = null, canRetry = false, retryingExternal = false, actions = null }) {
+function groupFailureActions({ reply, bot, room: room2, latestForBot = false, readOnly = false, actions }) {
+  if (!latestForBot || readOnly || !reply || reply.kind !== "failed") return [];
+  if (!bot?.id || !room2?.id || !Array.isArray(room2.members) || !room2.members.includes(bot.id)) return [];
+  const canRetry = canRetryGroupFailure({ reply, bot, room: room2, latestForBot, readOnly, actions });
+  const canModel = typeof actions?.showDetails === "function";
+  const openModels = manageModels(actions);
+  const canSignIn = typeof actions?.signIn === "function" && actions.canSignIn?.() === true;
+  const code = reply.code;
+  const out = [];
+  if (canRetry) {
+    if (GROUP_MODEL_FIRST_CODES.has(code) && canModel) {
+      out.push("model", "retry");
+    } else {
+      out.push("retry");
+      if (canModel) out.push("model");
+    }
+    return out;
+  }
+  if (SIGNED_OUT.has(code)) {
+    if (canSignIn) out.push("sign-in-again");
+    if (canModel) out.push("model");
+    return out;
+  }
+  if (KEY_CODES.has(code)) {
+    if (openModels) out.push("model-settings");
+    if (canModel) out.push("model");
+    return out;
+  }
+  return out;
+}
+function GroupFailureEvent({ reply, bot, room: room2 = null, canRetry = false, latestFailed = false, retryingExternal = false, readOnly = false, actions = null }) {
   const [open, setOpen] = (0, import_react60.useState)(false);
   const [copied, setCopied] = (0, import_react60.useState)(false);
   const [retryState, setRetryState] = (0, import_react60.useState)("idle");
@@ -77786,40 +77845,125 @@ function GroupFailureEvent({ reply, bot, room: room2 = null, canRetry = false, r
     );
   };
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1;
+  const actionKinds = groupFailureActions({
+    reply,
+    bot,
+    room: room2,
+    latestForBot: latestFailed || canRetry,
+    readOnly,
+    actions
+  });
+  const active = actionKinds.length > 0;
+  const openModels = manageModels(actions);
+  const detailsBlock = facts2.length > 0 ? (0, import_react60.createElement)(
+    "div",
+    { className: "bt-fail-row-details" },
+    (0, import_react60.createElement)("dl", null, facts2.map(([name, label, value]) => [(0, import_react60.createElement)("dt", { key: `${name}:t` }, label), (0, import_react60.createElement)("dd", { key: `${name}:d` }, value)])),
+    (0, import_react60.createElement)("button", { type: "button", className: "bt-fail-copy", onClick: copy2 }, copied ? (0, import_react60.createElement)(CheckIcon) : (0, import_react60.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
+  ) : null;
+  if (active) {
+    const showHint = !GROUP_BUTTON_IMPLIED_HINT_CODES.has(reply.code) && reply.code !== void 0 && reply.code !== "";
+    const subtitle = showHint ? `${reason}. ${hint}` : reason;
+    const actionButtons = actionKinds.map((kind, index) => {
+      const primary = index === 0;
+      const baseClass = primary ? "bt-send bt-fail-card-go" : "bt-soft bt-soft-sm bt-fail-card-alt";
+      if (kind === "retry") {
+        return (0, import_react60.createElement)("button", {
+          key: "retry",
+          type: "button",
+          className: `${baseClass} bt-fail-retry`,
+          disabled: retrying,
+          "aria-busy": retrying || void 0,
+          onClick: onRetry
+        }, retrying ? t("Retrying…") : t("Retry"));
+      }
+      if (kind === "model") {
+        return (0, import_react60.createElement)("button", {
+          key: "model",
+          type: "button",
+          className: `${baseClass} bt-fail-model`,
+          onClick: () => actions.showDetails(bot.id)
+        }, t("Pick another model"));
+      }
+      if (kind === "model-settings") {
+        return (0, import_react60.createElement)("button", {
+          key: "model-settings",
+          type: "button",
+          className: `${baseClass} bt-fail-settings`,
+          onClick: () => openModels?.()
+        }, t("Open model settings"));
+      }
+      if (kind === "sign-in-again") {
+        return (0, import_react60.createElement)("button", {
+          key: "sign-in-again",
+          type: "button",
+          className: `${baseClass} bt-fail-signin`,
+          onClick: () => actions.signIn()
+        }, t("Sign in again"));
+      }
+      return null;
+    }).filter(Boolean);
+    const avatar = (0, import_react60.createElement)(
+      "span",
+      { className: "bt-fail-card-avatar" },
+      (0, import_react60.createElement)(BotMark, { bot, size: 24 }),
+      (0, import_react60.createElement)("span", { className: "bt-fail-card-badge-dot", "aria-hidden": true })
+    );
+    const cardTitle = (0, import_react60.createElement)(
+      "span",
+      { className: "bt-fail-card-title-row" },
+      (0, import_react60.createElement)("span", { className: "bt-fail-card-name" }, t("{name} stopped", { name: bot.name })),
+      renderRepeatBadge(repeatCount, "repeat")
+    );
+    return (0, import_react60.createElement)(
+      DeepView,
+      {
+        as: "div",
+        role: "status",
+        className: "bt-event bt-fail-row bt-fail-card",
+        headClassName: "bt-fail-card-head",
+        icon: avatar,
+        title: cardTitle,
+        detail: subtitle,
+        dataAttrs: { "data-open": open ? "" : void 0, title }
+      },
+      detail && !open ? (0, import_react60.createElement)("div", { className: "bt-fail-card-reason", "data-provider-reason": "" }, detail) : null,
+      (0, import_react60.createElement)(
+        "div",
+        { className: "bt-fail-card-foot" },
+        (0, import_react60.createElement)("div", { className: "bt-fail-card-btns" }, actionButtons),
+        facts2.length > 0 ? (0, import_react60.createElement)(
+          "button",
+          {
+            type: "button",
+            className: "bt-fail-row-toggle bt-fail-card-toggle",
+            "aria-expanded": open,
+            onClick: () => setOpen((value) => !value)
+          },
+          (0, import_react60.createElement)("span", null, open ? t("Hide details") : t("Details")),
+          (0, import_react60.createElement)("span", { className: "bt-fail-card-chev", "aria-hidden": true }, (0, import_react60.createElement)(ChevronDownIcon))
+        ) : null
+      ),
+      open && detailsBlock ? (0, import_react60.createElement)("div", { className: "bt-fail-card-expand" }, detailsBlock) : null
+    );
+  }
   const failBadges = [
     renderRepeatBadge(repeatCount, "repeat"),
     facts2.length > 0 ? (0, import_react60.createElement)("span", { key: "toggle", className: "bt-fail-row-toggle-label" }, open ? t("Hide details") : t("Details")) : null
   ].filter(Boolean);
-  const retryAction = canRetry ? (0, import_react60.createElement)("button", {
-    type: "button",
-    className: "dsb-tool-action bt-fail-retry",
-    disabled: retrying,
-    "aria-busy": retrying || void 0,
-    onClick: onRetry
-  }, retrying ? t("Retrying…") : t("Retry")) : null;
-  return (0, import_react60.createElement)(
-    DeepViewRow,
-    {
-      className: "bt-event bt-event-error bt-fail-row",
-      headClassName: facts2.length > 0 ? "bt-fail-row-toggle" : "",
-      isError: true,
-      label: t("{name} stopped: {reason}. {hint}", { name: bot.name, reason, hint }),
-      summary: detail && !open ? (0, import_react60.createElement)("span", { className: "bt-fail-row-reason", "data-provider-reason": "" }, detail) : null,
-      summaryTitle: detail || void 0,
-      badges: failBadges.length > 0 ? failBadges : null,
-      headerAction: retryAction,
-      hasBody: facts2.length > 0,
-      expanded: open,
-      onToggle: facts2.length > 0 ? () => setOpen((value) => !value) : null,
-      dataAttrs: { role: "status", title }
-    },
-    (0, import_react60.createElement)(
-      "div",
-      { className: "bt-fail-row-details" },
-      (0, import_react60.createElement)("dl", null, facts2.map(([name, label, value]) => [(0, import_react60.createElement)("dt", { key: `${name}:t` }, label), (0, import_react60.createElement)("dd", { key: `${name}:d` }, value)])),
-      (0, import_react60.createElement)("button", { type: "button", className: "bt-fail-copy", onClick: copy2 }, copied ? (0, import_react60.createElement)(CheckIcon) : (0, import_react60.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
-    )
-  );
+  return (0, import_react60.createElement)(DeepViewRow, {
+    className: "bt-event bt-fail-row bt-fail-settled",
+    headClassName: facts2.length > 0 ? "bt-fail-row-toggle" : "",
+    isError: true,
+    label: t("{name} stopped: {reason}. {hint}", { name: bot.name, reason, hint }),
+    summary: detail && !open ? (0, import_react60.createElement)("span", { className: "bt-fail-row-reason", "data-provider-reason": "" }, detail) : null,
+    summaryTitle: detail || void 0,
+    badges: failBadges.length > 0 ? failBadges : null,
+    hasBody: facts2.length > 0,
+    expanded: open,
+    onToggle: facts2.length > 0 ? () => setOpen((value) => !value) : null,
+    dataAttrs: { role: "status", "data-settled": "", title }
+  }, detailsBlock);
 }
 var TURN_ERROR_CSS = `
 .bt-fail{display:flex;flex-direction:column;gap:10px;margin:4px 0 6px;width:max-content;max-width:min(550px,86%);padding:12px 14px;border-radius:16px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);box-sizing:border-box;color:var(--bt-ink);font-size:14px;line-height:20px}
@@ -77847,17 +77991,41 @@ var TURN_ERROR_CSS = `
 .bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
-.bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
-.bt-event.bt-fail-row .dsb-tool-head-row{gap:2px}
-.bt-event.bt-fail-row .dsb-tool-head-row>.dsb-tool-head{margin:2px 0 2px 2px;padding:6px 8px;border-radius:9px}
-.bt-event.bt-fail-row .dsb-tool-head-action{padding:0 8px 0 4px}
-.bt-event.bt-fail-row .bt-fail-retry{min-height:26px;padding:0 11px;border-radius:999px;font-size:12px}
+.bt-event.bt-fail-card{margin:8px auto;width:min(460px,92%);max-width:min(460px,92%);padding:12px 14px;gap:10px;border-radius:16px;text-align:left;animation:none}
+.bt-fail-card .bt-fail-card-head{gap:10px;align-items:flex-start}
+.bt-fail-card .bt-card-icon{margin-top:1px}
+.bt-fail-card-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex:none}
+.bt-fail-card-badge-dot{position:absolute;right:-2px;bottom:-1px;width:8px;height:8px;border-radius:50%;corner-shape:round;background:var(--bt-danger);box-shadow:0 0 0 2px var(--bt-card)}
+.bt-fail-card .bt-q-text{gap:2px}
+.bt-fail-card .bt-q-title{font-size:13.5px;line-height:19px;font-weight:600;color:var(--bt-ink)}
+.bt-fail-card .bt-q-detail{font-size:13px;line-height:18px;color:var(--bt-ink-2);text-wrap:pretty}
+.bt-fail-card-title-row{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.bt-fail-card-name{min-width:0;overflow-wrap:anywhere}
+.bt-fail-card-reason{margin-left:34px;padding:6px 10px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:17px;overflow-wrap:anywhere;user-select:text}
+.bt-fail-card-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-left:34px}
+.bt-fail-card-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.bt-fail-card-go{height:28px;padding:0 12px;border-radius:999px;font-size:12px;line-height:16px;font-weight:500}
+.bt-fail-card-alt{height:28px;padding:0 11px;border-radius:999px;font-size:12px;line-height:16px;font-weight:500}
+.bt-fail-card-toggle{display:inline-flex;align-items:center;gap:3px;min-height:28px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-fail-card-toggle:hover{background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-fail-card-toggle:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-fail-card-chev{display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;transition:transform .16s ease}
+.bt-fail-card-chev svg{width:13px;height:13px}
+.bt-fail-card[data-open] .bt-fail-card-chev{transform:rotate(180deg)}
+.bt-fail-card-expand{margin-left:34px;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--bt-ink) 3.5%,transparent);box-shadow:inset 0 0 0 1px var(--bt-line)}
+.bt-event.bt-fail-row.bt-fail-settled{margin:4px auto;width:fit-content;max-width:min(460px,92%);border-radius:12px;background:color-mix(in srgb,var(--bt-ink) 2.5%,transparent);box-shadow:inset 0 0 0 1px var(--bt-line);text-align:left;box-sizing:border-box}
+.bt-event.bt-fail-row.bt-fail-settled[data-error]{box-shadow:inset 0 0 0 1px var(--bt-line)}
+.bt-event.bt-fail-row.bt-fail-settled .dsb-tool-head{padding:6px 10px;min-height:30px;gap:7px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
+.bt-event.bt-fail-row.bt-fail-settled .dsb-tool-dot{width:6px;height:6px;margin-top:5.5px;opacity:.7}
+.bt-event.bt-fail-row.bt-fail-settled .dsb-tool-name{font-weight:400;color:var(--bt-ink-2)}
+.bt-event.bt-fail-row.bt-fail-settled .bt-fail-row-toggle-label{font-size:11.5px;color:var(--bt-ink-3)}
 .bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
 .bt-event.bt-fail-row .bt-fail-row-details dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer}
 .bt-event.bt-fail-row .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
+@media (max-width:640px){.bt-fail-card-reason,.bt-fail-card-foot,.bt-fail-card-expand{margin-left:0}}
 `;
 
 // src/client/transcript-grouping.js
@@ -78158,7 +78326,7 @@ function RoomPauseEvent({ reply, bot, room: room2, canResume, actions }) {
 function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused = false, latestFailed = false, memberActive = false, readOnly = false }) {
   if (reply.kind === "failed") {
     const canRetry = canRetryGroupFailure({ reply, bot, room: room2, latestForBot: latestFailed, readOnly, actions });
-    return (0, import_react61.createElement)(GroupFailureEvent, { reply, bot, room: room2, canRetry, retryingExternal: memberActive, actions });
+    return (0, import_react61.createElement)(GroupFailureEvent, { reply, bot, room: room2, canRetry, latestFailed, retryingExternal: memberActive, readOnly, actions });
   }
   if (reply.kind === "helper-failed") {
     return (0, import_react61.createElement)(

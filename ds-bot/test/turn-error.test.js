@@ -12,7 +12,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "import './src/client/locales/all.js'",
-      "export { FailureCell, accountModel, canRetryGroupFailure, failureFacts, failureText, fixesFor, retryShown } from './src/client/turn-error.js'",
+      "export { FailureCell, accountModel, canRetryGroupFailure, failureFacts, failureText, fixesFor, groupFailureActions, retryShown } from './src/client/turn-error.js'",
       "export { latestGroupFailureIndices, latestGroupReplyFailureIndices } from './src/client/transcript-grouping.js'",
       "export { installLocale } from './src/client/i18n.js'",
     ].join('\n'),
@@ -60,7 +60,7 @@ runInNewContext(outputFiles[0].text, {
   clearTimeout: () => {},
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { FailureCell, accountModel, canRetryGroupFailure, failureFacts, failureText, fixesFor, retryShown, installLocale, latestGroupFailureIndices, latestGroupReplyFailureIndices } = module.exports
+const { FailureCell, accountModel, canRetryGroupFailure, failureFacts, failureText, fixesFor, groupFailureActions, retryShown, installLocale, latestGroupFailureIndices, latestGroupReplyFailureIndices } = module.exports
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 const walk = (node, match, out = []) => {
@@ -862,4 +862,26 @@ test('canRetryGroupFailure and latestGroupFailureIndices gate group Retry accura
     { kind: 'event-group', index: 2, items: [{ reply: { kind: 'resumed', botId: 'b2' }, index: 2 }] },
   ]
   assert.deepEqual([...latestGroupReplyFailureIndices(entries)], [0])
+
+  // groupFailureActions picks Retry-first for transient failures, model-first for model errors,
+  // and settings/sign-in without Retry while credentials remain blocked.
+  const fullActions = { resume: () => {}, showDetails: () => {}, openSettings: () => {}, signIn: () => {}, canSignIn: () => true }
+  assert.deepEqual([...groupFailureActions({ reply: transport, bot: b1, room, latestForBot: true, actions: fullActions })], ['retry', 'model'])
+  assert.deepEqual([...groupFailureActions({ reply: { kind: 'failed', botId: 'b1', code: 'UNKNOWN_MODEL' }, bot: b1, room, latestForBot: true, actions: fullActions })], ['model', 'retry'])
+  assert.deepEqual([...groupFailureActions({
+    reply: { kind: 'failed', botId: 'b1', code: 'AUTH' },
+    bot: { ...b1, blocked: { code: 'AUTH', roomId: 'room-1', sessionId: 'r1-b1' } },
+    room,
+    latestForBot: true,
+    actions: fullActions,
+  })], ['model-settings', 'model'])
+  assert.deepEqual([...groupFailureActions({
+    reply: { kind: 'failed', botId: 'b1', code: 'ACCOUNT_SIGNED_OUT' },
+    bot: { ...b1, blocked: { code: 'ACCOUNT_SIGNED_OUT', roomId: 'room-1', sessionId: 'r1-b1' } },
+    room,
+    latestForBot: true,
+    actions: fullActions,
+  })], ['sign-in-again', 'model'])
+  assert.deepEqual([...groupFailureActions({ reply: transport, bot: b1, room, latestForBot: false, actions: fullActions })], [])
+  assert.deepEqual([...groupFailureActions({ reply: transport, bot: b1, room, latestForBot: true, readOnly: true, actions: fullActions })], [])
 })
