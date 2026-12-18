@@ -116,7 +116,8 @@ function makeAdapter({
     spawnEngine: (kind, route, spec) => {
       const merged = specPatch ? { ...spec, ...specPatch(spec, route) } : spec
       if (kind === 'acp') {
-        return new AcpEngine(route, { ...merged, command: process.execPath, args: [FIXTURES.acp, ...acpArgs] }, { findExecutable: path => path, ...acpOptions })
+        const { commands: _ignoredCommands, ...acpSpec } = merged
+        return new AcpEngine(route, { ...acpSpec, command: process.execPath, args: [FIXTURES.acp, ...acpArgs] }, { findExecutable: path => path, ...acpOptions })
       }
       if (kind === 'codex') {
         return new CodexEngine(route, { ...merged, command: process.execPath, args: [FIXTURES.codex, ...codexArgs] }, { findExecutable: path => path })
@@ -141,20 +142,22 @@ function makeAdapter({
   return adapter
 }
 
-test('supportsSecretEnv declares explicit per-engine capability, disables shared external daemons, and fails closed for unknown custom ACP', () => {
-  const sharedDaemonRoutes = new Set(['local-grok-cli', 'local-factory-droid'])
+test('supportsSecretEnv declares explicit per-engine capability, disables shared external daemons and unauthenticated local HTTP ACP servers, and fails closed for unknown custom ACP', () => {
+  const failClosedRoutes = new Set(['local-grok-cli', 'local-factory-droid', 'local-opencode', 'local-kilo'])
   for (const [route, spec] of Object.entries(ENGINES)) {
     assert.equal(typeof spec.supportsSecretEnv, 'boolean', `${route} must declare supportsSecretEnv explicitly`)
-    assert.equal(supportsSecretEnv(spec), !sharedDaemonRoutes.has(route), `${route} supportsSecretEnv matches isolation model`)
+    assert.equal(supportsSecretEnv(spec), !failClosedRoutes.has(route), `${route} supportsSecretEnv matches isolation model`)
   }
   assert.equal(supportsSecretEnv(ENGINES['local-codex-cli']), true)
   assert.equal(supportsSecretEnv(ENGINES['local-claude-code']), true)
   assert.equal(supportsSecretEnv(ENGINES['local-antigravity']), true)
   assert.equal(supportsSecretEnv(ENGINES['local-devin-cli']), true)
   assert.equal(supportsSecretEnv(ENGINES['local-cursor-cli']), true)
-  // Engines delegating to external shared daemons fail closed.
+  // Engines delegating to external shared daemons or unauthenticated local HTTP servers fail closed.
   assert.equal(supportsSecretEnv(ENGINES['local-grok-cli']), false)
   assert.equal(supportsSecretEnv(ENGINES['local-factory-droid']), false)
+  assert.equal(supportsSecretEnv(ENGINES['local-opencode']), false)
+  assert.equal(supportsSecretEnv(ENGINES['local-kilo']), false)
   const grokProfile = engineOf('local-grok-cli@work', [], [{ id: 'work', baseRoute: 'local-grok-cli', name: 'Work' }], { home: '/tmp/dsb-home' })
   assert.equal(supportsSecretEnv(grokProfile), false)
   const agyProfile = engineOf('local-antigravity@work', [], [{ id: 'work', baseRoute: 'local-antigravity', name: 'Work' }], { home: '/tmp/dsb-home' })
@@ -2158,5 +2161,622 @@ test('running-turn rotate and revoke trigger secretsStale -> reopenStaleLive() w
     assert.match(lastPromptText, /Follow these instructions from the user's team/)
     assert.match(lastPromptText, /Keep answers concise\./)
     assert.match(lastPromptText, /## Working inside DS Bot/)
+  }
+})
+
+test('R3 P1-1: opencode and kilo fail closed on secret env injection, skip secret prep, and inject NO_SECRET_ENV_RULE', async (t) => {
+  withHostProbeEnv(t)
+  const recDir = mkdtempSync(join(tmpdir(), 'dsb-3755-opencode-kilo-'))
+  t.after(() => rmSync(recDir, { recursive: true, force: true }))
+  const secretFile = join(recDir, 'env.secret')
+  writeFileSync(secretFile, 'scoped-file-value', { mode: 0o600 })
+
+  for (const provider of ['local-opencode', 'local-kilo']) {
+    const recordPath = join(recDir, `${provider}.jsonl`)
+    const prepared = []
+    const adapter = makeAdapter({
+      acpArgs: ['--record', recordPath],
+      prepareSecretEnvForSession: async (sessionId) => { prepared.push(sessionId) },
+      secretEnvForSession: () => ({
+        DSH_SECRET_ENV_PROBE: 'scoped-test-value',
+        DSH_SECRET_FILE_ENV_PROBE: secretFile,
+      }),
+    })
+    t.after(() => adapter.dispose())
+
+    const out = await collect(adapter.stream(options(
+      's1',
+      [system('sys', 'Base instructions'), user('m1', 'show-shell-env')],
+      { provider },
+    )))
+    const probe = JSON.parse(out.text)
+    assert.equal(probe.granted, false, `${provider}: must never receive env secrets`)
+    assert.equal(probe.fileGranted, false, `${provider}: must never receive file secrets`)
+    assert.equal(probe.inherited, false, `${provider}: host secret env must never leak`)
+    assert.equal(probe.internal, false)
+    assert.deepEqual(prepared, [], `${provider}: prepareSecretEnvForSession must not run`)
+    const rpcLog = readFileSync(recordPath, 'utf8')
+    assert.match(rpcLog, /Shell environment injection for DS Bot Secrets.*unavailable on this local agent/i)
+  }
+})
+
+test('R3 P1-2: local-agent-update revokes supportsSecretEnv when command or args change unless explicitly re-opted in', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-3755-r3-p12-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', lab: 'deepseek', instructions: '', createdAt: 1 },
+      b1: { id: 'b1', sessionId: 'b1', name: 'Worker', role: 'Dev', lab: 'deepseek', instructions: '', createdAt: 2 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const ctx = fakeContext()
+  t.after(() => ctx.dispose())
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+
+  const added = await rt.localAgentsEndpoint('local-agent-add', {
+    name: 'Custom ACP',
+    command: process.execPath,
+    args: [FIXTURES.acp],
+    supportsSecretEnv: true,
+  })
+  assert.equal(added.supportsSecretEnv, true)
+  rt.state.bots.b1.model = `${added.route}/default`
+  assert.equal(rt.localAgentCapability('b1').supportsSecretEnv, true)
+
+  // Name-only edit (command and args unchanged, supportsSecretEnv omitted) preserves opt-in.
+  const renamed = await rt.localAgentsEndpoint('local-agent-update', { id: added.id, name: 'Renamed Custom ACP' })
+  assert.equal(renamed.supportsSecretEnv, true)
+  assert.equal(rt.localAgentCapability('b1').supportsSecretEnv, true)
+
+  // Re-submitting identical command and args without supportsSecretEnv also preserves opt-in.
+  const sameLaunch = await rt.localAgentsEndpoint('local-agent-update', {
+    id: added.id,
+    command: process.execPath,
+    args: [FIXTURES.acp],
+  })
+  assert.equal(sameLaunch.supportsSecretEnv, true)
+  assert.equal(rt.localAgentCapability('b1').supportsSecretEnv, true)
+
+  // Changing args without explicit supportsSecretEnv: true MUST reset to fail-closed.
+  const argsChanged = await rt.localAgentsEndpoint('local-agent-update', {
+    id: added.id,
+    args: [FIXTURES.acp, '--no-compact'],
+  })
+  assert.equal(Object.hasOwn(argsChanged, 'supportsSecretEnv'), false)
+  assert.equal(rt.localAgentCapability('b1').supportsSecretEnv, false)
+
+  // Re-opt in, then change command without explicit supportsSecretEnv: true -> resets to fail-closed.
+  await rt.localAgentsEndpoint('local-agent-update', { id: added.id, supportsSecretEnv: true })
+  assert.equal(rt.localAgentCapability('b1').supportsSecretEnv, true)
+  const commandChanged = await rt.localAgentsEndpoint('local-agent-update', {
+    id: added.id,
+    command: '/usr/bin/env',
+  })
+  assert.equal(Object.hasOwn(commandChanged, 'supportsSecretEnv'), false)
+  assert.equal(rt.localAgentCapability('b1').supportsSecretEnv, false)
+
+  // Changing command WITH explicit supportsSecretEnv: true honors explicit opt-in.
+  const explicitOptIn = await rt.localAgentsEndpoint('local-agent-update', {
+    id: added.id,
+    command: process.execPath,
+    supportsSecretEnv: true,
+  })
+  assert.equal(explicitOptIn.supportsSecretEnv, true)
+  assert.equal(rt.localAgentCapability('b1').supportsSecretEnv, true)
+
+  // Changing args with non-boolean truthy value still fails closed.
+  const coerced = await rt.localAgentsEndpoint('local-agent-update', {
+    id: added.id,
+    args: [FIXTURES.acp],
+    supportsSecretEnv: 'true',
+  })
+  assert.equal(Object.hasOwn(coerced, 'supportsSecretEnv'), false)
+  assert.equal(rt.localAgentCapability('b1').supportsSecretEnv, false)
+})
+
+test('R3 P1-3: local-agent-update -> closeRoute() synchronously revokes all sibling sessions before awaiting slow worker exit', async (t) => {
+  withHostProbeEnv(t)
+  const recDir = mkdtempSync(join(tmpdir(), 'dsb-3755-r3-p13-'))
+  t.after(() => rmSync(recDir, { recursive: true, force: true }))
+  const recordPath = join(recDir, 'acp.jsonl')
+  const home = mkdtempSync(join(tmpdir(), 'dsb-3755-r3-p13-home-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', lab: 'deepseek', instructions: '', createdAt: 1 },
+      b1: { id: 'b1', sessionId: 's1', name: 'Worker 1', role: 'Dev', lab: 'deepseek', instructions: '', createdAt: 2 },
+      b2: { id: 'b2', sessionId: 's2', name: 'Worker 2', role: 'Dev', lab: 'deepseek', instructions: '', createdAt: 3 },
+      b3: { id: 'b3', sessionId: 's3', name: 'Worker 3', role: 'Dev', lab: 'deepseek', instructions: '', createdAt: 4 },
+    },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  const adapters = new Map()
+  const ctx = fakeContext()
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [...adapters.keys()].map(id => ({ id })),
+      listModels: async () => [],
+      resolveModelInfo: async () => ({}),
+      registerAdapter: (routes, adapter) => {
+        for (const r of routes) adapters.set(r, adapter)
+        return Object.assign(() => { for (const r of routes) adapters.delete(r) }, {
+          replace(next) {
+            adapters.clear()
+            for (const r of next) adapters.set(r, adapter)
+          },
+        })
+      },
+    },
+  })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true })
+  })
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+  await rt.secretEndpoint('secret-set', { name: 'ENV_PROBE', value: 'scoped-test-value', scope: ['b1', 'b2', 'b3'], purpose: 'API' })
+
+  const added = await rt.localAgentsEndpoint('local-agent-add', {
+    name: 'Slow Exit ACP',
+    command: process.execPath,
+    args: [FIXTURES.acp, '--record', recordPath],
+    supportsSecretEnv: true,
+  })
+  const route = added.route
+  rt.state.bots.b1.model = `${route}/default`
+  rt.state.bots.b2.model = `${route}/default`
+  rt.state.bots.b3.model = `${route}/default`
+  const adapter = adapters.get(route)
+  assert.ok(adapter, 'runtime registered custom route adapter')
+
+  // Warm two independent secret-bearing sessions on the same custom route.
+  const p1 = JSON.parse((await collect(adapter.stream(options('s1', [user('m1', 'show-shell-env')], { provider: route })))).text)
+  const p2 = JSON.parse((await collect(adapter.stream(options('s2', [user('m1', 'show-shell-env')], { provider: route })))).text)
+  assert.equal(p1.granted, true)
+  assert.equal(p2.granted, true)
+  assert.notEqual(p1.pid, p2.pid)
+
+  const live1 = adapter.live.get('s1')
+  const live2 = adapter.live.get('s2')
+  const child1 = live1.engine.workerOf(live1.engineSession).child
+  const child2 = live2.engine.workerOf(live2.engineSession).child
+
+  // Hold s2's next stream inside ensureMcp() AFTER it has already acquired live2.
+  let releaseS2Pause
+  let s2Paused
+  const s2AtPause = new Promise((resolve) => { s2Paused = resolve })
+  const origEnsureMcp = adapter.ensureMcp.bind(adapter)
+  let pauseS2Once = true
+  adapter.ensureMcp = async (live, tools, cwd, signal) => {
+    if (pauseS2Once && live.sessionId === 's2') {
+      pauseS2Once = false
+      s2Paused()
+      await new Promise((resolve) => { releaseS2Pause = resolve })
+    }
+    return origEnsureMcp(live, tools, cwd, signal)
+  }
+
+  // Start s2's stream so it acquires live2 and pauses inside ensureMcp().
+  const s2Race = collect(adapter.stream(options('s2', [user('m1', 'show-shell-env'), user('m2', 'show-shell-env')], { provider: route }))).catch(error => ({ error }))
+  await s2AtPause
+  assert.equal(live2.activeStreams, 1, 's2 already holds live2 before closeRoute begins')
+
+  // Delay s1's worker teardown so closeRoute() stays in-flight on s1's slow exit.
+  let releaseSlowS1
+  let s1CloseStarted
+  const s1Closing = new Promise((resolve) => { s1CloseStarted = resolve })
+  const origForget = live1.engine.forget.bind(live1.engine)
+  let delayS1Once = true
+  live1.engine.forget = (sessionId, opts) => {
+    const inner = origForget(sessionId, opts)
+    if (delayS1Once && sessionId === 's1') {
+      delayS1Once = false
+      s1CloseStarted()
+      return new Promise((resolve) => {
+        releaseSlowS1 = async () => {
+          await Promise.resolve(inner)
+          resolve()
+        }
+      })
+    }
+    return inner
+  }
+
+  const promptsBeforeUpdate = readFileSync(recordPath, 'utf8')
+    .trim().split('\n').filter(Boolean).map(JSON.parse)
+    .filter(entry => entry.method === 'session/prompt')
+  assert.equal(promptsBeforeUpdate.length, 2)
+
+  // Trigger local-agent-update changing args -> revokes supportsSecretEnv and calls closeRoute().
+  const updatePromise = rt.localAgentsEndpoint('local-agent-update', {
+    id: added.id,
+    args: [FIXTURES.acp, '--record', recordPath, '--no-compact'],
+  })
+  await s1Closing
+
+  // While s1 is STILL slowly closing, s2 must ALREADY be synchronously revoked and detached.
+  assert.equal(adapter.live.has('s1'), false, 's1 detached synchronously at closeRoute start')
+  assert.equal(adapter.live.has('s2'), false, 's2 detached synchronously at closeRoute start')
+  assert.equal(live2.dead, true, 's2 marked dead synchronously before awaiting s1 exit')
+  assert.equal(live2.secretsStale, true, 's2 marked secretsStale synchronously before awaiting s1 exit')
+
+  // Direct dispatch on stale live2 reference AND resuming s2's paused stream must both refuse to prompt pid2.
+  await adapter.sendInput(live2, 'show-shell-env', AbortSignal.timeout(5_000))
+  releaseS2Pause()
+  const s2Outcome = await s2Race
+  assert.ok(s2Outcome.error, 'paused sibling stream holding old live2 failed cleanly instead of dispatching on old worker')
+
+  // A new session s3 started during closeRoute waits behind the route barrier and opens fail-closed.
+  const s3Promise = collect(adapter.stream(options('s3', [user('m1', 'show-shell-env')], { provider: route })))
+  await delay(40)
+  assert.equal(adapter.live.has('s3'), false, 's3 stays blocked behind in-flight closeRoute')
+
+  await releaseSlowS1()
+  const updated = await updatePromise
+  assert.equal(Object.hasOwn(updated, 'supportsSecretEnv'), false)
+
+  await waitForChildExit(child1)
+  await waitForChildExit(child2)
+
+  const s3Out = await s3Promise
+  const p3 = JSON.parse(s3Out.text)
+  assert.equal(p3.granted, false, 'post-update session fails closed without secrets')
+  assert.notEqual(p3.pid, p1.pid)
+  assert.notEqual(p3.pid, p2.pid)
+
+  // Verify ZERO extra session/prompt RPCs ever reached old pid1 or pid2 after update started.
+  const allPrompts = readFileSync(recordPath, 'utf8')
+    .trim().split('\n').filter(Boolean).map(JSON.parse)
+    .filter(entry => entry.method === 'session/prompt')
+  const oldPidPrompts = allPrompts.filter(entry => entry.pid === p1.pid || entry.pid === p2.pid)
+  assert.equal(oldPidPrompts.length, 2, 'neither old worker received any new session/prompt after closeRoute began')
+})
+
+test('R3 P1-4: secretsChanged() during pre-wire thought_level RPC aborts before wire and reopens on fresh worker (Turn 1 and queued Turn 2)', async (t) => {
+  withHostProbeEnv(t)
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-3755-r3-p14-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // Sub-case A: Turn 2 on a warm session stalls in session/set_config_option(thought_level) before session/prompt.
+  {
+    const recordPath = join(dir, 'prewire-turn1.jsonl')
+    const thoughtGate = join(dir, 'thought-gate-a')
+    let granted = true
+    const records = {}
+    const adapter = makeAdapter({
+      records,
+      acpArgs: ['--agy-modes', '--thought-levels', '--record', recordPath, `--wait-file-on-thought=${thoughtGate}`],
+      secretEnvForSession: sessionId => (granted && sessionId === 's1' ? { DSH_SECRET_ENV_PROBE: 'scoped-test-value' } : {}),
+    })
+    t.after(() => adapter.dispose())
+
+    // Establish warm secret session at default thought_level (medium) without hitting thought_level RPC.
+    const m1 = user('m1', 'show-shell-env')
+    const first = JSON.parse((await collect(adapter.stream(options('s1', [m1], { provider: 'local-antigravity' })))).text)
+    assert.equal(first.granted, true)
+    const oldLive = adapter.live.get('s1')
+    const oldChild = oldLive.engine.workerOf(oldLive.engineSession).child
+    const oldPid = first.pid
+
+    // Next turn requests reasoningEffort: 'high' -> triggers thought_level RPC before session/prompt.
+    const m2 = user('m2', 'show-shell-env')
+    const turn2Promise = collect(adapter.stream(options('s1', [m1, m2], {
+      provider: 'local-antigravity',
+      reasoningEffort: 'high',
+    })))
+
+    // Wait until oldPid has received session/set_config_option(thought_level) and live.state === 'running'.
+    const readRpcLog = () => (existsSync(recordPath)
+      ? readFileSync(recordPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+      : [])
+    for (let i = 0; i < 200; i += 1) {
+      const entries = readRpcLog()
+      if (oldLive.state === 'running' && entries.some(entry => entry.pid === oldPid && entry.method === 'session/set_config_option' && entry.params?.configId === 'thought_level')) {
+        break
+      }
+      await delay(10)
+    }
+    assert.equal(oldLive.state, 'running', 'startTurn marked live running before pre-wire RPC completed')
+    assert.equal(oldLive.dispatched, false, 'prompt has not hit the wire yet')
+
+    // Revoke secret while pre-wire thought_level RPC is still blocked on thoughtGate.
+    const startedAt = Date.now()
+    granted = false
+    await adapter.secretsChanged()
+    assert.ok(Date.now() - startedAt < 5_000, 'secretsChanged() aborted pre-wire RPC promptly without waiting for thoughtGate')
+    await waitForChildExit(oldChild)
+
+    // Verify oldPid NEVER received a second session/prompt!
+    const oldPidPromptsBeforeRelease = readRpcLog().filter(entry => entry.pid === oldPid && entry.method === 'session/prompt')
+    assert.equal(oldPidPromptsBeforeRelease.length, 1, 'old worker must NEVER receive session/prompt for the stale pre-wire turn')
+
+    // Unblock thoughtGate so the automatically reopened fresh worker finishes Turn 2.
+    writeFileSync(thoughtGate, 'go')
+    const turn2Out = await turn2Promise
+    assert.equal(turn2Out.finish?.kind, 'stop')
+    const second = JSON.parse(turn2Out.text)
+    assert.notEqual(second.pid, oldPid, 'Turn 2 reopened on a new worker process')
+    assert.equal(second.granted, false, 'reopened worker does NOT see revoked secret')
+    assert.equal(second.inherited, false)
+    assert.equal(records.s1?.handedId, 'm2')
+
+    const oldPidPromptsAfter = readRpcLog().filter(entry => entry.pid === oldPid && entry.method === 'session/prompt')
+    assert.equal(oldPidPromptsAfter.length, 1, 'old worker still received only Turn 1 prompt')
+  }
+
+  // Sub-case B: Direct beforeDispatch checkpoint refuses wire write even if setOption already resolved when secretsStale flipped.
+  {
+    const recordPath = join(dir, 'prewire-checkpoint.jsonl')
+    let granted = true
+    const records = {}
+    const adapter = makeAdapter({
+      records,
+      acpArgs: ['--agy-modes', '--thought-levels', '--record', recordPath],
+      secretEnvForSession: sessionId => (granted && sessionId === 's1' ? { DSH_SECRET_ENV_PROBE: 'scoped-test-value' } : {}),
+    })
+    t.after(() => adapter.dispose())
+
+    const m1 = user('m1', 'show-shell-env')
+    const first = JSON.parse((await collect(adapter.stream(options('s1', [m1], { provider: 'local-antigravity' })))).text)
+    assert.equal(first.granted, true)
+    const oldLive = adapter.live.get('s1')
+    const oldWorker = oldLive.engine.workerOf(oldLive.engineSession)
+    const oldPid = first.pid
+
+    // Flip secretsStale right as thought_level setOption resolves, right before session/prompt is written.
+    const origSetOption = oldWorker.setOption.bind(oldWorker)
+    let flipped = false
+    oldWorker.setOption = async (session, configId, value, opts) => {
+      const res = await origSetOption(session, configId, value, opts)
+      if (!flipped && configId === 'thought_level') {
+        flipped = true
+        granted = false
+        oldLive.secretsStale = true
+      }
+      return res
+    }
+
+    const m2 = user('m2', 'show-shell-env')
+    const out = await collect(adapter.stream(options('s1', [m1, m2], {
+      provider: 'local-antigravity',
+      reasoningEffort: 'high',
+    })))
+    assert.equal(out.finish?.kind, 'stop')
+    const second = JSON.parse(out.text)
+    assert.notEqual(second.pid, oldPid, 'beforeDispatch checkpoint prevented prompt on stale worker and reopened fresh worker')
+    assert.equal(second.granted, false)
+
+    const entries = readFileSync(recordPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+    const oldPidPrompts = entries.filter(entry => entry.pid === oldPid && entry.method === 'session/prompt')
+    assert.equal(oldPidPrompts.length, 1, 'old worker never received Turn 2 prompt after secretsStale flipped')
+  }
+
+  // Sub-case C: Queued Turn 2 inside drain() (after Turn 1 already yielded) hits pre-wire thought_level RPC when secretsChanged() fires.
+  {
+    const recordPath = join(dir, 'prewire-queued-turn2.jsonl')
+    const permGate = join(dir, 'perm-gate-c')
+    const thoughtGate = join(dir, 'thought-gate-c')
+    let granted = true
+    const records = {}
+    const adapter = makeAdapter({
+      records,
+      acpArgs: ['--agy-modes', '--thought-levels', '--record', recordPath, `--wait-file-after-permission=${permGate}`, `--wait-file-on-thought=${thoughtGate}`],
+      secretEnvForSession: sessionId => (granted && sessionId === 's1' ? { DSH_SECRET_ENV_PROBE: 'scoped-test-value' } : {}),
+    })
+    t.after(() => adapter.dispose())
+
+    const m1 = user('m1', 'ask-permission')
+    const ask = await collect(adapter.stream(options('s1', [m1], { provider: 'local-antigravity' })))
+    const perm = ask.calls.find(entry => entry.name === 'approve_agent_action')
+    assert.ok(perm)
+    const oldLive = adapter.live.get('s1')
+    const oldChild = oldLive.engine.workerOf(oldLive.engineSession).child
+    const oldPid = oldChild.pid
+
+    // Approve Turn 1 and queue Turn 2 with reasoningEffort: 'high'. Turn 1 completes BEFORE secrets change.
+    const m2 = toolResult('m2', perm.id, JSON.stringify({ decision: 'allow' }), false)
+    const m3 = user('m3', 'show-shell-env')
+    const combinedPromise = collect(adapter.stream(options('s1', [m1, m2, m3], {
+      provider: 'local-antigravity',
+      reasoningEffort: 'high',
+    })))
+    for (let i = 0; (oldLive.state !== 'running' || oldLive.queue.length !== 1) && i < 200; i += 1) await delay(10)
+
+    // Release Turn 1 so drain() finishes Turn 1 and begins Turn 2's pre-wire thought_level RPC.
+    writeFileSync(permGate, 'go')
+    const readRpcLog = () => (existsSync(recordPath)
+      ? readFileSync(recordPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+      : [])
+    for (let i = 0; i < 200; i += 1) {
+      if (readRpcLog().some(entry => entry.pid === oldPid && entry.method === 'session/set_config_option' && entry.params?.configId === 'thought_level')) {
+        break
+      }
+      await delay(10)
+    }
+    assert.equal(oldLive.queue.length, 0, 'drain dequeued Turn 2 and started its pre-wire RPC')
+
+    // Revoke secret while queued Turn 2 is blocked in pre-wire thought_level RPC.
+    granted = false
+    await adapter.secretsChanged()
+    await waitForChildExit(oldChild)
+
+    const oldPidPrompts = readRpcLog().filter(entry => entry.pid === oldPid && entry.method === 'session/prompt')
+    assert.equal(oldPidPrompts.length, 1, 'old worker never received queued Turn 2 prompt')
+
+    // Release thoughtGate so drain() reopens Turn 2 on a fresh worker with revoked secrets.
+    writeFileSync(thoughtGate, 'go')
+    const combined = await combinedPromise
+    assert.equal(combined.finish?.kind, 'stop')
+    const turn2Block = combined.textBlocks.find(block => block.trim().startsWith('{'))
+    assert.ok(turn2Block, 'queued Turn 2 completed on fresh worker')
+    const probe = JSON.parse(turn2Block)
+    assert.notEqual(probe.pid, oldPid)
+    assert.equal(probe.granted, false)
+    assert.equal(probe.inherited, false)
+    assert.equal(records.s1?.handedId, 'm3')
+  }
+})
+
+test('R3 P2-1: openFor() preserves explicit defaultEffort: undefined when model changed instead of falling back to live.defaultEffort', async (t) => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+
+  const openCalls = []
+  const fakeEngine = {
+    open: async (sessionId, openArgs) => {
+      openCalls.push({ sessionId, defaultEffort: openArgs.defaultEffort, hasDefaultEffort: Object.hasOwn(openArgs, 'defaultEffort'), model: openArgs.model })
+      return {
+        acpSessionId: 'cli-1',
+        resumed: true,
+        next: () => new Promise(() => {}),
+      }
+    },
+    close: async () => {},
+    closeSession: async () => {},
+    forget: () => {},
+  }
+
+  // Case 1: live.record.model !== live.model -> openFor() explicitly passes defaultEffort: undefined.
+  const liveChanged = adapter.createLive({
+    sessionId: 's-changed',
+    route: 'local-antigravity',
+    spec: ENGINES['local-antigravity'],
+    engine: fakeEngine,
+    record: { route: 'local-antigravity', cliSessionId: 'cli-1', model: 'model-old', defaultEffort: 'medium' },
+    effectivePreset: 'workspace-write',
+    model: 'model-new',
+  })
+  liveChanged.defaultEffort = 'medium'
+  await adapter.openFor(liveChanged, 's-changed')
+  assert.equal(openCalls.length, 1)
+  assert.equal(openCalls[0].model, 'model-new')
+  assert.equal(openCalls[0].defaultEffort, undefined, 'explicit defaultEffort: undefined must NOT be overwritten by live.defaultEffort')
+
+  // Case 2: live.record.model === live.model -> openFor() forwards live.defaultEffort.
+  const liveSame = adapter.createLive({
+    sessionId: 's-same',
+    route: 'local-antigravity',
+    spec: ENGINES['local-antigravity'],
+    engine: fakeEngine,
+    record: { route: 'local-antigravity', cliSessionId: 'cli-1', model: 'model-same', defaultEffort: 'high' },
+    effectivePreset: 'workspace-write',
+    model: 'model-same',
+  })
+  await adapter.openFor(liveSame, 's-same')
+  assert.equal(openCalls.length, 2)
+  assert.equal(openCalls[1].defaultEffort, 'high')
+
+  // Direct unit check on buildSessionOpenOptions: omitted uses live.defaultEffort, explicit undefined stays undefined.
+  const omitted = adapter.buildSessionOpenOptions(liveChanged, { cwd: '/tmp', extraDirs: [], model: 'model-new' })({})
+  assert.equal(omitted.defaultEffort, 'medium')
+  const explicit = adapter.buildSessionOpenOptions(liveChanged, { cwd: '/tmp', extraDirs: [], model: 'model-new', defaultEffort: undefined })({})
+  assert.equal(explicit.defaultEffort, undefined)
+})
+
+test('R3 P2-2: ACP cold-start engine.open() failure closes and clears newly created LoopbackMcp without closing reusable live.mcp', async (t) => {
+  // Sub-case A: cold start failure closes newly created LoopbackMcp and subsequent retry creates a healthy new one.
+  for (const provider of ['local-antigravity', 'local-acp-fake']) {
+    const adapter = makeAdapter()
+    t.after(() => adapter.dispose())
+
+    const engine = adapter.engine(provider)
+    const origOpen = engine.open.bind(engine)
+    let failOnce = true
+    let capturedMcp
+    engine.open = (sid, openArgs) => {
+      if (failOnce) {
+        failOnce = false
+        capturedMcp = openArgs.mcp
+        return Promise.reject(new Error('cold start failed'))
+      }
+      return origOpen(sid, openArgs)
+    }
+
+    await assert.rejects(
+      collect(adapter.stream(options('s1', [user('m1', 'call-tool')], { provider }))),
+      /cold start failed/,
+    )
+    assert.ok(capturedMcp, `${provider}: cold start created a LoopbackMcp`)
+    assert.equal(capturedMcp.closed, true, `${provider}: failed cold start closed newly created LoopbackMcp`)
+    assert.equal(capturedMcp.server.listening, false, `${provider}: failed cold start stopped listening on LoopbackMcp`)
+    assert.equal(adapter.live.get('s1')?.mcp, undefined, `${provider}: live.mcp cleared after closing fresh failed MCP`)
+
+    // Retry on the same session must spin up a fresh listening LoopbackMcp and complete cleanly.
+    const retryOut = await collect(adapter.stream(options('s1', [user('m1', 'call-tool')], { provider })))
+    assert.equal(retryOut.finish?.kind, 'tool-calls', `${provider}: retry opened fresh LoopbackMcp and bridged call-tool`)
+    const liveAfter = adapter.live.get('s1')
+    assert.ok(liveAfter.mcp && liveAfter.mcp !== capturedMcp)
+    assert.equal(liveAfter.mcp.server.listening, true)
+  }
+
+  // Sub-case B: failure when live.mcp already existed beforehand MUST NOT close the reusable existing LoopbackMcp.
+  {
+    const adapter = makeAdapter()
+    t.after(() => adapter.dispose())
+
+    const warm = await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-acp-fake' })))
+    assert.equal(warm.finish?.kind, 'stop')
+    const live = adapter.live.get('s1')
+    const existingMcp = live.mcp
+    assert.ok(existingMcp && existingMcp.server.listening === true)
+
+    // Simulate dead engineSession while live.mcp remains reusable on live.
+    live.engineSession.dead = true
+    const engine = live.engine
+    const origOpen = engine.open.bind(engine)
+    engine.open = () => Promise.reject(new Error('reopen failed'))
+
+    await assert.rejects(
+      collect(adapter.stream(options('s1', [user('m1', 'hello'), user('m2', 'hello again')], { provider: 'local-acp-fake' }))),
+      /reopen failed/,
+    )
+    assert.equal(existingMcp.closed, false, 'pre-existing reusable live.mcp must NOT be closed on reopen failure')
+    assert.equal(existingMcp.server.listening, true)
+    assert.equal(adapter.live.get('s1')?.mcp, existingMcp)
+    engine.open = origOpen
+  }
+
+  // Sub-case C: shared-peer ACP where engine.open() already attached fresh MCP via onAttach() before failing MUST NOT close it prematurely.
+  {
+    const adapter = makeAdapter()
+    t.after(() => adapter.dispose())
+
+    const engine = adapter.engine('local-acp-fake')
+    let attachedMcp
+    engine.open = (sid, openArgs) => {
+      attachedMcp = openArgs.mcp
+      openArgs.onAttach?.({
+        dshSessionId: String(sid),
+        peer: { closeError: undefined },
+        worker: engine,
+        cliSessionId: 'cli-attached',
+        mcp: openArgs.mcp,
+        generation: 1,
+      })
+      return Promise.reject(Object.assign(new Error('model rejected after attach'), { code: 'LOCAL_AGENT_MODEL' }))
+    }
+
+    await assert.rejects(
+      collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-acp-fake' }))),
+      /model rejected after attach/,
+    )
+    assert.ok(attachedMcp)
+    assert.equal(attachedMcp.closed, false, 'MCP already attached to shared peer via onAttach must not be closed prematurely')
+    assert.equal(attachedMcp.server.listening, true)
+    assert.equal(adapter.live.get('s1')?.mcp, attachedMcp)
   }
 })

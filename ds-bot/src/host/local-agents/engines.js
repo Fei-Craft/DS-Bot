@@ -148,13 +148,17 @@ const CLIS = {
   // 2.x keeps its login in its own SQLite database; `auth.json` is a v1 leftover it neither
   // writes nor deletes, so the probe reads the database first and only falls back to the file
   // when no 2.x database exists. See probeOpenCodeAuth.
+  // OpenCode 1.x's ACP startup can expose an unauthenticated local HTTP server,
+  // so a separate PID does not isolate per-Bot secrets; fail closed on secret env.
   'opencode': {
     name: 'OpenCode', kind: 'acp', command: 'opencode', args: ['acp'], version: ['--version'], signIn: 'opencode auth login', modelScopedThoughtLevels: true,
-    supportsSecretEnv: true,
+    supportsSecretEnv: false,
     signedIn: { openCodeAuth: true },
   },
   'cline': { name: 'Cline', kind: 'acp', command: 'cline', args: ['--acp'], version: ['--version'], signIn: 'cline auth', env: { CLINE_SESSION_BACKEND_MODE: 'local' }, supportsSecretEnv: true },
-  'kilo': { name: 'Kilo CLI', kind: 'acp', command: 'kilo', commands: ['kilo', 'kilocode'], args: ['acp'], version: ['--version'], signIn: 'kilo auth', supportsSecretEnv: true },
+  // Kilo's ACP startup can expose an unauthenticated local HTTP server, so a
+  // separate PID does not isolate per-Bot secrets; fail closed on secret env.
+  'kilo': { name: 'Kilo CLI', kind: 'acp', command: 'kilo', commands: ['kilo', 'kilocode'], args: ['acp'], version: ['--version'], signIn: 'kilo auth', supportsSecretEnv: false },
   'goose': { name: 'Goose', kind: 'acp', command: 'goose', args: ['acp'], version: ['--version'], signIn: 'goose configure', supportsSecretEnv: true },
   // GROK_HOME isolates an account's whole Grok home (auth.json, sessions, leader
   // state); GROK_AUTH_PATH is a single-file escape hatch, so profiles must not

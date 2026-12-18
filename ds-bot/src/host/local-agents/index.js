@@ -1056,10 +1056,19 @@ export function install(rt, {
         const entry = store().custom.find(agent => agent.id === body.id)
         if (entry === undefined) throw new Error('Unknown agent')
         const prevSupportsSecretEnv = entry.supportsSecretEnv === true
-        const nextSupportsSecretEnv = body.supportsSecretEnv === undefined ? entry.supportsSecretEnv : body.supportsSecretEnv
-        const clean = validateCustom({ name: body.name ?? entry.name, command: body.command ?? entry.command, args: body.args ?? entry.args, supportsSecretEnv: nextSupportsSecretEnv })
+        const clean = validateCustom({
+          name: body.name ?? entry.name,
+          command: body.command ?? entry.command,
+          args: body.args ?? entry.args,
+          supportsSecretEnv: body.supportsSecretEnv,
+        })
         const route = customRoute(entry.id)
-        const launchChanged = clean.command !== entry.command || JSON.stringify(clean.args) !== JSON.stringify(entry.args)
+        const launchChanged = clean.command !== entry.command || JSON.stringify(clean.args) !== JSON.stringify(entry.args ?? [])
+        // Changing how a custom ACP agent launches invalidates any prior
+        // secret-env opt-in unless the caller explicitly passes `supportsSecretEnv: true`.
+        if (!launchChanged && body.supportsSecretEnv === undefined && prevSupportsSecretEnv) {
+          clean.supportsSecretEnv = true
+        }
         const secretEnvChanged = prevSupportsSecretEnv !== (clean.supportsSecretEnv === true)
         Object.assign(entry, clean)
         if (clean.supportsSecretEnv !== true) delete entry.supportsSecretEnv
@@ -1069,8 +1078,11 @@ export function install(rt, {
           adapter.dropWindows(route)
           rt.contextRuntime?.clearWindowCache?.()
         }
-        if (secretEnvChanged) {
-          await adapter.closeRoute(route, 'the local agent secret environment setting changed')
+        if (launchChanged || secretEnvChanged) {
+          await adapter.closeRoute(
+            route,
+            secretEnvChanged ? 'the local agent secret environment setting changed' : 'the local agent launch configuration changed',
+          )
         }
         await rt.save()
         return { ...entry, route }
