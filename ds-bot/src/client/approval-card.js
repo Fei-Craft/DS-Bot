@@ -158,7 +158,7 @@ export function ToolApprovalCard({
     : ''
   const shownTitle = title ?? approvalQuestionTitle(approval, icon || headMeta ? '' : botName)
   const shownDetail = detailText && (typeof shownTitle !== 'string' || detailText.trim() !== shownTitle.trim()) ? detailText : null
-  const taskBadge = textOf(approval.taskTitle)
+  const taskBadge = textOf(approval.workerTitle ?? approval.taskTitle)
   const off = busy || readOnly
 
   return h(DeepView, {

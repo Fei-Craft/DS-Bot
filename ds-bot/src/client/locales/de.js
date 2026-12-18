@@ -1,6 +1,18 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  'Work mode': 'Arbeitsmodus',
+  'Execution history': 'Ausführungsverlauf',
+  'Work directly': 'Direkt ausführen',
+  Router: 'Router',
+  'Worker model': 'Ausführungsmodell',
+  'Same model as Bot': 'Modell des Bots',
+  Workers: 'Arbeitssitzungen',
+  Worker: 'Arbeitssitzung',
+  'Stopping...': 'Wird gestoppt…',
+  'Waiting for input': 'Wartet auf Antwort',
+  'Check required': 'Prüfung nötig',
+  'Partial result': 'Teilergebnis',
   'Image too large for {provider}. Send a smaller image or switch models.': 'Bild ist zu groß für {provider}. Sende ein kleineres Bild oder wechsle das Modell.',
   'Sign in to DeepSeek to use cloud speech recognition': 'Melde dich bei DeepSeek an, um die Cloud-Spracherkennung zu nutzen',
   'Session is busy. Try again shortly.': 'Die Sitzung ist beschäftigt. Versuche es gleich noch einmal.',

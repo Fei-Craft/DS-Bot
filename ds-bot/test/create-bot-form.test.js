@@ -36,11 +36,15 @@ const rerender = () => { idx = 0; concrete = expand(module.exports.CreateBot(pro
 // — in local mode without a picked CLI the menu does not render at all, and stale
 // props would act on the wrong mode.
 let modelMenuProps = null
+let workerMenuProps = null
 let presetMenuProps = null
 let cliListProps = null
 const react = {
   createElement: (type, p, ...children) => {
-    if (typeof type === 'function' && type.name === 'ModelMenu') modelMenuProps = p
+    if (typeof type === 'function' && type.name === 'ModelMenu') {
+      if (p.bot.id === 'worker-model') workerMenuProps = p
+      else modelMenuProps = p
+    }
     if (typeof type === 'function' && type.name === 'AgentPresetMenu') presetMenuProps = p
     if (typeof type === 'function' && type.name === 'CliList') cliListProps = p
     return { type, props: { ...p, children } }
@@ -190,11 +194,14 @@ test('a thinking level picked for a DS Bot model reaches the creation payload', 
   props.actions = { createBot: async payload => { created.push(payload); return { id: 'new' } } }
   rerender()
   modelMenuProps.onPickEffort('low')
+  workerMenuProps.onStageEngineSwitch({ target: 'local-codex-cli/default' })
   button('Create').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(created.length, 1)
   assert.equal(created[0].effort, 'low')
   assert.equal(created[0].model, MODELS[0].ref)
+  assert.equal(created[0].workMode, 'router')
+  assert.equal(created[0].workerModel, 'local-codex-cli/default')
 })
 
 test('re-picking the current model keeps the selected thinking level on both modes', async () => {

@@ -311,6 +311,10 @@ export const ISLAND_CSS = `
 :where(.bt-todo-island-item[data-status=completed] .bt-todo-island-mark){border-color:var(--bt-green);background:var(--bt-green);color:var(--bt-knob,var(--bt-main))}
 :where(.bt-todo-island-mark svg){width:10px;height:10px}
 :where(.bt-todo-island-text){min-width:0;overflow-wrap:anywhere}
+:where([data-worker-row]){justify-content:space-between}
+:where([data-worker-row]+[data-worker-row]){border-top:1px solid var(--bt-line);padding-top:8px}
+:where(.bt-worker-history){margin-block:6px}
+:where(.bt-worker-history ol){max-height:35vh;overflow:auto;overscroll-behavior:contain;padding-inline-start:22px;white-space:pre-wrap;overflow-wrap:anywhere}
 :where(.bt-cgoal-island-bar .bt-island-pod-label){display:flex;align-items:center;gap:8px}
 :where(.bt-cgoal-island-bar[data-phase=active] .bt-island-pod-ico){color:var(--bt-accent)}
 :where(.bt-cgoal-island-bar[data-phase=blocked] .bt-island-pod-ico){color:var(--bt-danger)}

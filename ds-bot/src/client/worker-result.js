@@ -1,0 +1,55 @@
+import { createElement as h, useState } from 'react'
+import { t } from './i18n.js'
+import { DeepView } from './ui/deep-view.js'
+import { DeepViewActions, DeepViewFields, useCardAction } from './ui/deep-view-blocks.js'
+import { WorkerHistory, workerLabel } from './worker-island.js'
+
+function WorkerReply({ botId, worker, actions, readOnly }) {
+  const [text, setText] = useState('')
+  const { busy, error, run } = useCardAction(
+    () => actions.sendWorker(botId, worker.id, text.trim(), worker.revision),
+    { readOnly, onSuccess: () => setText('') },
+  )
+  const submit = () => { if (text.trim()) void run() }
+  return h('div', { className: 'bt-q-inline' },
+    h(DeepView, {
+      title: worker.title, detail: worker.report.summary, dotTone: 'warn', busy, error,
+      dataAttrs: { 'data-worker-question': worker.id },
+      footer: h(DeepViewActions, { actions: [
+        { variant: 'primary', label: t('Send'), disabled: readOnly || busy || !text.trim(), onClick: submit },
+      ] }),
+    }, h(DeepViewFields, {
+      fields: [{ id: 'answer', ariaLabel: worker.title, value: text, onChange: setText, disabled: readOnly }],
+      busy, onSubmit: submit,
+    })))
+}
+
+export function WorkerQuestionTail({ ctx }) {
+  const workers = ctx.use.roster(r => r?.byId?.[ctx.sessionId]?.workers)
+  if (ctx.isClassic || !workers) return null
+  return workers.filter(w => w.status === 'needs_input').map(worker => h(WorkerReply, {
+    key: worker.id, botId: ctx.botId, worker, actions: ctx.actions, readOnly: ctx.readOnly,
+  }))
+}
+
+function WorkerResult({ botId, worker, actions }) {
+  const [open, setOpen] = useState(false)
+  const { summary, gap, verification, artifacts } = worker.report
+  return h('div', { className: 'bt-q-inline' },
+    h(DeepView, {
+      settled: true, wide: true, title: worker.title,
+      detail: [summary, gap].filter(Boolean).join(' '),
+      dataAttrs: { 'data-worker-result': worker.status },
+      badge: h('span', { className: 'bt-q-badge' }, workerLabel(worker)),
+      expandable: true, open, showBody: open, onToggle: () => setOpen(value => !value),
+    }, h('div', { className: 'bt-q-detail' },
+      [summary, gap, artifacts, verification, worker.model].filter(Boolean).map((text, i) => h('p', { key: i }, text)),
+      h(WorkerHistory, { botId, workerId: worker.id, actions }))))
+}
+
+export function WorkerTurnTail({ sessionId, turn, useRoster, actions }) {
+  const bot = useRoster(r => r?.byId?.[sessionId]?.workers ? r.byId[sessionId] : null)
+  if (!bot) return null
+  return bot.workers.filter(w => w.parentSessionId === sessionId && w.parentTurn === turn?.turn && w.report && w.status !== 'needs_input')
+    .map(worker => h(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }))
+}

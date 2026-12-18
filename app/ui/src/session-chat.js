@@ -15,6 +15,7 @@ import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
 import { CheckIcon, CopyIcon, FileIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
+import { WorkerTurnTail } from '../../../ds-bot/src/client/worker-result.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
 import { noHover, noteScrollTop } from '../../../ds-bot/src/client/motion.js'
 import { botReactionIdentity } from '../../../ds-bot/src/client/reaction-key.js'
@@ -1444,6 +1445,7 @@ const TurnTailRow = memo(function TurnTailRow({ row, sessionId, useRoster, actio
   if (typeof actions?.turnFacts !== 'function' || typeof actions?.watchTurns !== 'function') return null
   return h(Fragment, null,
     h(BtwTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }),
+    h(WorkerTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }),
     h(LearningTurnTail, { turn: row.turnInfo, sessionId, useRoster, actions }))
 })
 

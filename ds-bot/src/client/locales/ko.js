@@ -1,6 +1,18 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'Work mode': '작업 모드',
+  'Execution history': '실행 기록',
+  'Work directly': '직접 실행',
+  Router: '라우터',
+  'Worker model': '실행 모델',
+  'Same model as Bot': 'Bot과 같은 모델',
+  Workers: '작업 세션',
+  Worker: '작업 세션',
+  'Stopping...': '중지 중…',
+  'Waiting for input': '답변 대기 중',
+  'Check required': '확인 필요',
+  'Partial result': '일부 완료',
   'Image too large for {provider}. Send a smaller image or switch models.': '이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.',
   'Sign in to DeepSeek to use cloud speech recognition': '클라우드 음성 인식을 사용하려면 DeepSeek에 로그인하세요',
   'Session is busy. Try again shortly.': '세션이 사용 중입니다. 잠시 후 다시 시도하세요.',

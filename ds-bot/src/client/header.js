@@ -15,6 +15,7 @@ import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals 
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
+import { WorkerIslandPod } from './worker-island.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -457,7 +458,12 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const todoOpen = activeExtraPod === 'todo' && showTodos
   const computerOpen = activeExtraPod === 'computer' && showComputer
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
+  const workerOpen = activeExtraPod === 'workers'
   const extraPods = [
+    !away && bot?.workers?.length && bot.sessionId === sessionId ? {
+      id: 'workers', open: workerOpen,
+      node: h(WorkerIslandPod, { bot, actions, disabled: Boolean(roster.readOnly), open: workerOpen, onToggle: () => toggleExtraPod('workers') }),
+    } : null,
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     showComputer ? {
       id: 'computer',

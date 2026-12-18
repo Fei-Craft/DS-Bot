@@ -12,6 +12,7 @@ import {
   isApprovalDrawnInSession,
 } from './approval-match.js'
 import { BtwTail } from './btw.js'
+import { WorkerQuestionTail } from './worker-result.js'
 import { AppAccessTail, ComputerHandoffTail } from './computer.js'
 import { ConnectorTail, MailTail } from './connectors.js'
 import { HandoffTail } from './handoff-card.js'
@@ -71,6 +72,12 @@ export function InteractionTail({ ctx }) {
 }
 
 export const PLUGIN_REQUEST_KINDS = defineRequestKinds([
+  {
+    kind: 'worker-question',
+    order: TAIL_ORDER.WORKER_QUESTION,
+    scope: 'dm',
+    render: ctx => h(WorkerQuestionTail, { ctx }),
+  },
   {
     kind: 'session-recovery',
     order: TAIL_ORDER.SESSION_RECOVERY,
