@@ -1,13 +1,18 @@
 // Bounded, structure-preserving read-only AGENTS.md reader shared by memory
 // review, memory tidy, and learning deduplication.
 import { createHash } from 'node:crypto'
-import { access, open } from 'node:fs/promises'
-import { join } from 'node:path'
+import { constants } from 'node:fs'
+import { lstat, open, realpath } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
+import { within } from './folders.js'
 
 const HEADING_RE = /^#{1,3}\s+\S/
 const DEFAULT_MAX_READ_BYTES = 256_000
 const OUTLINE_SHARE = 0.35
 const HEAD_SHARE = 0.62
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0
+const NON_BLOCK = process.platform === 'win32' ? 0 : (constants.O_NONBLOCK ?? 0)
+const SAFE_READ_FLAGS = constants.O_RDONLY | NO_FOLLOW | NON_BLOCK
 
 // Preserves the full text when within `maxChars`. When larger, builds a compact
 // heading outline (each heading + its first content line) alongside head + tail
@@ -22,13 +27,29 @@ export function clipAgentsMarkdown(raw, maxChars = 12_000) {
   const outlineBudget = Math.floor(maxChars * OUTLINE_SHARE)
   const outlineLines = []
   let outlineUsed = 0
+  let fenceMarker = ''
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trimEnd()
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (fenceMarker === '') fenceMarker = fence[0]
+      else if (fence[0] === fenceMarker) fenceMarker = ''
+      continue
+    }
+    if (fenceMarker !== '') continue
     if (!HEADING_RE.test(line)) continue
     let firstBody = ''
+    let bodyFence = ''
     for (let j = i + 1; j < lines.length; j += 1) {
       const next = lines[j].trim()
       if (next === '') continue
+      const innerFence = /^(`{3,}|~{3,})/.exec(next)?.[1]
+      if (innerFence) {
+        if (bodyFence === '') bodyFence = innerFence[0]
+        else if (innerFence[0] === bodyFence) bodyFence = ''
+        continue
+      }
+      if (bodyFence !== '') continue
       if (HEADING_RE.test(next)) break
       firstBody = next.length > 140 ? `${next.slice(0, 140)}…` : next
       break
@@ -53,12 +74,41 @@ export function clipAgentsMarkdown(raw, maxChars = 12_000) {
   return `${outlineBlock}${head}${separator}${tail}`
 }
 
-export async function readAgentsFileBounded(folder, { maxReadBytes = DEFAULT_MAX_READ_BYTES } = {}) {
-  if (typeof folder !== 'string' || folder === '') return undefined
-  const path = join(folder, 'AGENTS.md')
+async function resolveSafeAgentsTarget(folder, rt) {
+  if (typeof folder !== 'string' || !isAbsolute(folder)) return undefined
+  const realFolder = await realpath(folder).catch(() => undefined)
+  if (typeof realFolder !== 'string') return undefined
+  const folderStat = await lstat(realFolder).catch(() => undefined)
+  if (folderStat?.isDirectory() !== true) return undefined
+  const candidate = join(realFolder, 'AGENTS.md')
+  const realTarget = await realpath(candidate).catch(() => undefined)
+  if (typeof realTarget !== 'string') return undefined
+  // Reject symlinks escaping outside the authorized folder (while still allowing
+  // in-repo symlinks such as AGENTS.md -> CLAUDE.md inside the same root).
+  if (!within(realTarget, realFolder)) return undefined
+  if (typeof rt?.inData === 'function') {
+    try {
+      if (await rt.inData(realTarget)) return undefined
+    } catch {
+      return undefined
+    }
+  }
+  const targetStat = await lstat(realTarget).catch(() => undefined)
+  if (targetStat?.isFile() !== true || targetStat.isSymbolicLink()) return undefined
+  return { realFolder, realTarget, expectedDev: targetStat.dev, expectedIno: targetStat.ino }
+}
+
+export async function readAgentsFileBounded(folder, { maxReadBytes = DEFAULT_MAX_READ_BYTES, rt } = {}) {
+  const resolved = await resolveSafeAgentsTarget(folder, rt)
+  if (resolved === undefined) return undefined
   let fh
   try {
-    fh = await open(path, 'r')
+    fh = await open(resolved.realTarget, SAFE_READ_FLAGS)
+    const info = await fh.stat()
+    if (info.isFile() !== true) return undefined
+    if (resolved.expectedIno !== 0 && (info.dev !== resolved.expectedDev || info.ino !== resolved.expectedIno)) return undefined
+    const postReal = await realpath(join(resolved.realFolder, 'AGENTS.md')).catch(() => undefined)
+    if (postReal !== resolved.realTarget) return undefined
     const buf = Buffer.alloc(maxReadBytes)
     const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
     if (bytesRead <= 0) return ''
@@ -73,38 +123,40 @@ export async function readAgentsFileBounded(folder, { maxReadBytes = DEFAULT_MAX
   }
 }
 
-export async function readAgentsContext(folder, { maxChars = 12_000, maxReadBytes = DEFAULT_MAX_READ_BYTES } = {}) {
-  const raw = await readAgentsFileBounded(folder, { maxReadBytes })
+export async function readAgentsContext(folder, { maxChars = 12_000, maxReadBytes = DEFAULT_MAX_READ_BYTES, rt } = {}) {
+  const raw = await readAgentsFileBounded(folder, { maxReadBytes, rt })
   if (raw === undefined) return undefined
   const clipped = clipAgentsMarkdown(raw, maxChars)
   return clipped === '' ? undefined : clipped
 }
 
-export async function hashAgentsFile(folder, { maxReadBytes = DEFAULT_MAX_READ_BYTES } = {}) {
-  const raw = await readAgentsFileBounded(folder, { maxReadBytes })
+export async function hashAgentsFile(folder, { maxReadBytes = DEFAULT_MAX_READ_BYTES, rt } = {}) {
+  const raw = await readAgentsFileBounded(folder, { maxReadBytes, rt })
   if (raw === undefined || raw.trim() === '') return ''
   return createHash('sha256').update(raw).digest('hex').slice(0, 16)
-}
-
-async function hasAgentsFile(folder) {
-  try {
-    await access(join(folder, 'AGENTS.md'))
-    return true
-  } catch {
-    return false
-  }
 }
 
 export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
   if (!bot) return undefined
   const candidates = []
-  if (typeof sessionId === 'string' && sessionId !== '' && typeof rt?.readSessionFolder === 'function') {
+  // Only inspect an already-live session synchronously so background memory passes
+  // never trigger cold-session replay or wake dormant Agents.
+  if (typeof sessionId === 'string' && sessionId !== '' && typeof rt?.sessionFolder === 'function') {
+    const liveSession = rt.ctx?.get?.('sessions')?.get?.(sessionId) ?? rt.ctx?.get?.('agents')?.get?.(sessionId)?.session
+    if (liveSession !== undefined) {
+      try {
+        const live = rt.sessionFolder(liveSession)
+        if (typeof live === 'string' && isAbsolute(live)) candidates.push(live)
+      } catch { /* best-effort */ }
+    }
+  }
+  if (typeof bot.workDir === 'string' && isAbsolute(bot.workDir)) candidates.push(bot.workDir)
+  if (!bot.workDir && bot.private !== true && typeof rt?.teamFolder === 'function') {
     try {
-      const live = await rt.readSessionFolder(sessionId)
-      if (typeof live === 'string' && live !== '') candidates.push(live)
+      const team = rt.teamFolder()
+      if (typeof team === 'string' && isAbsolute(team)) candidates.push(team)
     } catch { /* best-effort */ }
   }
-  if (typeof bot.workDir === 'string' && bot.workDir !== '') candidates.push(bot.workDir)
 
   const seen = new Set()
   for (const candidate of candidates) {
@@ -114,7 +166,7 @@ export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
     } catch {
       continue
     }
-    if (seen.has(folder)) continue
+    if (typeof folder !== 'string' || !isAbsolute(folder) || seen.has(folder)) continue
     seen.add(folder)
     if (typeof rt?.workFolder === 'function') {
       try {
@@ -123,7 +175,7 @@ export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
         continue
       }
     }
-    if (await hasAgentsFile(folder)) return folder
+    if (await resolveSafeAgentsTarget(folder, rt) !== undefined) return folder
   }
   return undefined
 }
@@ -131,7 +183,7 @@ export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
 export async function resolveBotAgentsContext(rt, bot, { sessionId, maxChars = 10_000 } = {}) {
   const folder = await resolveBotAgentsFolder(rt, bot, { sessionId })
   if (folder === undefined) return undefined
-  const raw = await readAgentsFileBounded(folder)
+  const raw = await readAgentsFileBounded(folder, { rt })
   if (raw === undefined || raw.trim() === '') return undefined
   const text = clipAgentsMarkdown(raw, maxChars)
   const hash = createHash('sha256').update(raw).digest('hex').slice(0, 16)

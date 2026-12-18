@@ -1,8 +1,8 @@
-// Contract tests for PR2 learning mechanism overhaul: zero-token signal gate,
-// AGENTS.md-first unified routing, skill retirement lifecycle (exclusive & shared),
-// team learned-skill budget, structure-preserving 16 KB AGENTS.md context,
-// compaction mode (>= 10 KB), periodic subtraction hygiene, hidden-bot exclusion,
-// and Retire skill card rendering.
+// Contract tests for the learning mechanism overhaul: zero-token signal gate,
+// AGENTS.md-first unified routing, skill retirement lifecycle (exclusive, shared,
+// pack-protected, concurrent & stale), team learned-skill budget, structure-preserving
+// 16 KB AGENTS.md context, compaction mode (>= 10 KB), periodic subtraction hygiene
+// scheduling, hidden-bot exclusion, and Retire skill card rendering.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -148,19 +148,24 @@ test('hasLearningSignal filters routine execution turns and passes rules, correc
 
   // Explicit rules and corrections (EN & ZH) pass.
   assert.equal(hasLearningSignal([{ owner: true, text: 'User: Never leave background preview servers running.' }]), true)
-  assert.equal(hasLearningSignal([{ owner: true, text: 'User: 以后统一走验收窗，不要再挂常驻预览。' }]), true)
+  assert.equal(hasLearningSignal([{ owner: true, text: 'User: 以后统一先跑完测试再推送，不要跳过检查。' }]), true)
   assert.equal(hasLearningSignal([{ owner: true, text: 'User: 不对，这个应该修在宿主层。' }]), true)
   assert.equal(hasLearningSignal([{ owner: true, text: 'User: That\'s wrong, use the shared helper instead.' }]), true)
 
-  // Three substantive multi-turn steering messages pass.
+  // Three substantive multi-turn steering messages pass (both English >= 25 chars and CJK >= 12 chars).
   assert.equal(hasLearningSignal([
     { owner: true, text: 'User: Check the sidebar spacing across light and dark mode first.' },
     { owner: true, text: 'User: Compare the padding against the existing settings panel cards.' },
     { owner: true, text: 'User: Trim the outer margin by four pixels so the header aligns.' },
   ]), true)
+  assert.equal(hasLearningSignal([
+    { owner: true, text: 'User: 把侧边栏间距收紧一点和设置面板对齐' },
+    { owner: true, text: 'User: 深色主题下的边框对比度再调清晰些' },
+    { owner: true, text: 'User: 顶部按钮圆角和卡片保持一致即可' },
+  ]), true)
 })
 
-test('live requireSignal=true skips routine turns with 0 LLM calls and skips hidden Bots', async (t) => {
+test('live requireSignal=true skips routine turns with 0 LLM calls without starving 12h cooldown and skips hidden Bots', async (t) => {
   const folder = projectFolder(t)
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b2.workDir = folder
@@ -174,28 +179,34 @@ test('live requireSignal=true skips routine turns with 0 LLM calls and skips hid
       { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } } },
     ],
   }
-  const env = start({ seed, history, replies: [noneReply, noneReply], config: { learningTimes: { requireSignal: true } } })
+  // Use real 12h intervalMs so a zero-token skip would starve learningDue() if it stamped lastRun.
+  const env = start({ seed, history, replies: [noneReply, noneReply], config: { learningTimes: { requireSignal: true, intervalMs: LEARNING.intervalMs } } })
   t.after(() => env.stop())
   await env.call('state')
 
   await finishTurn(env.ctx, 'b2')
   await finishTurn(env.ctx, 'h4')
+  assert.equal(env.rt.learningDue(), true)
   await env.rt.learningRun()
 
-  // Routine turn on b2 and hidden h4 produce 0 LLM calls; b2 cursor still advances.
+  // Routine turn on b2 and hidden h4 produce 0 LLM calls; cursor advances and lastRun stays unset.
   assert.equal(env.requests.length, 0)
   assert.equal(env.learningState().cursors?.b2, 11)
   assert.equal(env.learningState().pending?.b2, undefined)
   assert.equal(env.learningState().pending?.h4, undefined)
+  assert.equal(env.learningState().lastRun, undefined)
+  assert.equal(env.rt.learningDue(), false)
 
-  // Adding an explicit user rule triggers review cleanly.
+  // Adding an explicit user rule immediately makes learningDue() true despite 12h intervalMs!
   history.b2.push(
     { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '以后严禁在提交前跳过 lint 检查。' }] } } },
     { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '收到。' }] } } } },
   )
   await finishTurn(env.ctx, 'b2')
+  assert.equal(env.rt.learningDue(), true, 'real signal after zero-token skip must not be starved by 12h intervalMs')
   await env.rt.learningRun()
   assert.equal(env.requests.length, 2) // Phase 2 AGENTS.md + Phase 3 skill
+  assert.ok(typeof env.learningState().lastRun === 'number', 'real LLM review should stamp lastRun')
 })
 
 test('skillProblem enforces retire validation, team learned limit, and rejects task/date/version descriptions', () => {
@@ -283,15 +294,98 @@ test('retire skill deletes orphan exclusive skills, detaches shared skills witho
   assert.equal(env.teamState().bots.b2.capabilities.includes('shared-old'), false)
   assert.equal(env.teamState().bots.b3.capabilities.includes('shared-old'), true, 'peer Bot must keep shared skill')
   assert.ok(env.teamState().capabilities.items['shared-old'] !== undefined, 'shared skill must stay in library for peer')
+
+  // 3. Pack-referenced skill stays in library even when retired by Main Bot, and
+  // concurrent/stale retire proposals serialize cleanly and check base hash staleness.
+  const seed2 = JSON.parse(JSON.stringify(TEAM))
+  seed2.bots.m1.capabilities = ['packed-skill', 'concurrent-skill']
+  seed2.bots.b2.capabilities = ['concurrent-skill', 'stale-skill']
+  seed2.capabilities.items['packed-skill'] = { name: 'packed-skill', kind: 'skill', description: 'Packed.', content: 'In pack.', createdBy: 'm1', createdAt: 1, updatedAt: 1 }
+  seed2.capabilities.items['team-pack'] = { name: 'team-pack', kind: 'pack', description: 'Team pack.', items: ['packed-skill'], createdBy: 'm1', createdAt: 1, updatedAt: 1 }
+  seed2.capabilities.items['concurrent-skill'] = { name: 'concurrent-skill', kind: 'skill', description: 'Shared.', content: 'Shared body.', createdBy: 'b2', createdAt: 1, updatedAt: 1 }
+  seed2.capabilities.items['stale-skill'] = { name: 'stale-skill', kind: 'skill', description: 'Old.', content: 'Old body.', createdBy: 'b2', createdAt: 1, updatedAt: 1 }
+  const hist2 = {
+    m1: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Stop using packed-skill and concurrent-skill.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Okay.' }] } } } },
+    ],
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Never use concurrent-skill or stale-skill anymore.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Okay.' }] } } } },
+    ],
+  }
+  const env2 = start({
+    seed: seed2,
+    history: hist2,
+    replies: [
+      JSON.stringify({ action: 'retire', name: 'packed-skill', why: 'No longer needed on Main Bot.' }),
+      JSON.stringify({ action: 'retire', name: 'stale-skill', why: 'Obsolete.' }),
+      JSON.stringify({ action: 'retire', name: 'concurrent-skill', why: 'Superseded.' }),
+      JSON.stringify({ action: 'retire', name: 'concurrent-skill', why: 'Superseded.' }),
+    ],
+    learningSeed: { learned: { m1: ['packed-skill', 'concurrent-skill'], b2: ['concurrent-skill', 'stale-skill'] } },
+  })
+  t.after(() => env2.stop())
+  await env2.call('state')
+
+  await finishTurn(env2.ctx, 'm1')
+  await finishTurn(env2.ctx, 'b2')
+  await env2.rt.learningRun()
+  const packProp = (await env2.call('state')).value.learning.m1[0]
+  const staleProp = (await env2.call('state')).value.learning.b2[0]
+
+  // Main Bot retiring packed-skill detaches from m1 while preserving it in team-pack!
+  const packRes = await env2.call('learning-answer', { id: packProp.id, approve: true })
+  assert.equal(packRes.value.applied, true)
+  assert.equal(env2.teamState().bots.m1.capabilities.includes('packed-skill'), false)
+  assert.ok(env2.teamState().capabilities.items['packed-skill'] !== undefined, 'pack-referenced skill must not be deleted')
+  assert.deepEqual(env2.teamState().capabilities.items['team-pack'].items, ['packed-skill'])
+
+  // Editing stale-skill before approval rejects retirement with staleness error.
+  await env2.rt.capabilitySave({ name: 'stale-skill', kind: 'skill', description: 'Updated.', content: 'Fresh body.' }, { botId: 'm1', ui: false })
+  const staleRes = await env2.call('learning-answer', { id: staleProp.id, approve: true })
+  assert.equal(staleRes.ok, false)
+  assert.match(staleRes.error.message, /changed since this was proposed/)
+  await env2.call('learning-answer', { id: staleProp.id, approve: false })
+
+  // Concurrent retire approvals on both m1 and b2 serialize cleanly and delete only after both detach.
+  hist2.m1.push(
+    { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Stop using concurrent-skill; retire the skill.' }] } } },
+    { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+  )
+  hist2.b2.push(
+    { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Stop using concurrent-skill; retire the skill.' }] } } },
+    { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } } },
+  )
+  await finishTurn(env2.ctx, 'm1')
+  await finishTurn(env2.ctx, 'b2')
+  await env2.rt.learningRun()
+  const curLearning = (await env2.call('state')).value.learning
+  const [c1, c2] = await Promise.all([
+    env2.call('learning-answer', { id: curLearning.m1[0].id, approve: true }),
+    env2.call('learning-answer', { id: curLearning.b2[0].id, approve: true }),
+  ])
+  assert.equal(c1.value.applied, true)
+  assert.equal(c2.value.applied, true)
+  assert.equal(env2.teamState().capabilities.items['concurrent-skill'], undefined, 'skill deleted once both concurrent retires complete')
 })
 
 test('AGENTS.md >= 10 KB enforces compaction-only mode and periodic hygiene pass removes stale dead paths', async (t) => {
-  // 1. Direct agentsProblem compaction-mode enforcement.
+  // 1. Direct agentsProblem compaction-mode enforcement + custom trimThreshold + hex/runtime version allowance.
   const largeAgents = `# Rules\n- Obsolete line to remove.\n${'- Standing rule line.\n'.repeat(500)}`
   assert.ok(largeAgents.length >= LEARNING.agentsTrimThreshold)
   assert.match(
     agentsProblem({ action: 'edit', edits: [{ op: 'add', after: '- Obsolete line to remove.', text: '- One more rule.', why: 'Repeated.' }] }, largeAgents),
     /only remove or compact/,
+  )
+  // Raising trimThreshold allows adding under the custom limit.
+  assert.equal(
+    agentsProblem(
+      { action: 'edit', edits: [{ op: 'add', after: '- Obsolete line to remove.', text: '- Require Node v24.0 and keep accent `#111827` / #333 crisp.', why: 'Runtime and theme rule.' }] },
+      largeAgents,
+      { trimThreshold: largeAgents.length + 1_000 },
+    ),
+    undefined,
   )
   assert.match(
     agentsProblem({ action: 'edit', edits: [{ op: 'replace', old: '- Obsolete line to remove.', text: '- An even longer replacement rule line that bloats the file.', why: 'Clarified.' }] }, largeAgents),
@@ -302,13 +396,16 @@ test('AGENTS.md >= 10 KB enforces compaction-only mode and periodic hygiene pass
     undefined,
   )
 
-  // 2. scanAgentsHygiene detects dead local paths and stale dates while ignoring existing files and URLs.
+  // 2. scanAgentsHygiene detects dead local paths and stale dates while ignoring existing files, URLs, and fenced code blocks.
   const folder = projectFolder(t, {
     agents: [
       '# Project Rules',
       '- Run `scripts/existing.mjs` before push.',
       '- Legacy helper `scripts/deleted-tool.mjs` was used on 2025-01-10.',
       '- Docs at `https://example.com/a/b.md` and `../outside/secret.js` are ignored.',
+      '```md',
+      '- Example inside code fence `scripts/fenced-example.mjs` dated 2024-02-03.',
+      '```',
     ].join('\n') + '\n',
   })
   mkdirSync(join(folder, 'scripts'), { recursive: true })
@@ -319,7 +416,7 @@ test('AGENTS.md >= 10 KB enforces compaction-only mode and periodic hygiene pass
   assert.equal(scan.oldDates.length, 1)
   assert.match(scan.oldDates[0], /2025-01-10/)
 
-  // 3. End-to-end Phase 4 periodic hygiene pass produces an AGENTS.md subtraction proposal and stamps hygieneLastRun.
+  // 3. End-to-end Phase 4 periodic hygiene pass is scheduled by learningDue() even with 0 pending turns!
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b2.workDir = folder
   const removeDeadPath = JSON.stringify({
@@ -333,11 +430,12 @@ test('AGENTS.md >= 10 KB enforces compaction-only mode and periodic hygiene pass
   const env = start({
     seed,
     replies: [removeDeadPath],
-    config: { learningTimes: { agentsHygieneIntervalMs: 1_000 } },
+    config: { learningTimes: { agentsHygieneIntervalMs: 60_000 } },
   })
   t.after(() => env.stop())
   await env.call('state')
 
+  assert.equal(env.rt.learningDue(), true, 'overdue periodic hygiene must schedule via learningDue() without waiting for a long turn')
   const made = await env.rt.learningRun()
   assert.equal(made, 1)
   assert.equal(env.requests.length, 1)
@@ -348,7 +446,8 @@ test('AGENTS.md >= 10 KB enforces compaction-only mode and periodic hygiene pass
   const approved = await env.call('learning-answer', { id: proposal.id, approve: true })
   assert.equal(approved.value.applied, true)
   assert.doesNotMatch(readFileSync(join(folder, 'AGENTS.md'), 'utf8'), /deleted-tool\.mjs/)
-  // Subsequent run within interval skips hygiene (0 extra calls).
+  // Subsequent due check and run within interval skip hygiene (0 extra calls).
+  assert.equal(env.rt.learningDue(), false)
   assert.equal(await env.rt.learningRun(), 0)
   assert.equal(env.requests.length, 1)
 })

@@ -754,14 +754,36 @@ export function install(rt) {
     }
     return item
   })
-  const capabilityDelete = async (name, { botId, ui } = {}) => serializeMutation(async () => {
+  const capabilityDelete = async (name, { botId, ui, onlyIfUnused = false } = {}) => serializeMutation(async () => {
     await rt.load()
     writeCheck()
-    if (builtinOnly(String(name ?? ''))) throw new Error(`${name} is a built-in DS Bot capability and cannot be deleted. Detach it from a Bot instead.`)
+    if (builtinOnly(String(name ?? ''))) {
+      if (onlyIfUnused) return false
+      throw new Error(`${name} is a built-in DS Bot capability and cannot be deleted. Detach it from a Bot instead.`)
+    }
     const items = ensureLibrary()
     const item = own(items, String(name ?? ''))
-    if (!item) throw new Error(`No capability named ${name}.`)
-    if (!ui) editCheck(item, botId, 'delete')
+    if (!item) {
+      if (onlyIfUnused) return false
+      throw new Error(`No capability named ${name}.`)
+    }
+    if (!ui) {
+      if (onlyIfUnused) {
+        const blocker = capabilityEditBlocker({ isMain: id => rt.isMain(id), bots: state.bots, library: mergeCapabilityLibrary(items) }, item, botId)
+        if (blocker !== undefined) return false
+      } else {
+        editCheck(item, botId, 'delete')
+      }
+    }
+    if (onlyIfUnused) {
+      const usedByBot = Object.values(state.bots).some(bot =>
+        (bot.capabilities ?? []).includes(item.name) || (bot.packs ?? []).includes(item.name),
+      )
+      const usedByPack = Object.values(items).some(entry =>
+        entry?.kind === 'pack' && (entry.items ?? []).includes(item.name),
+      )
+      if (usedByBot || usedByPack) return false
+    }
     let snapshot
     await commitMutation({
       apply: () => {

@@ -563,6 +563,7 @@ export const ES = {
   'Show all {count} lines': 'Mostrar las {count} líneas',
   'Skill update': 'Actualización de habilidad',
   'Retire skill': 'Retirar habilidad',
+  'Removed': 'Eliminado',
   'AGENTS.md update': 'Actualización de AGENTS.md',
   Approve: 'Aprobar',
   Decline: 'Rechazar',
