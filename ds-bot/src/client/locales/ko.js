@@ -2542,6 +2542,7 @@ export const KO = {
   'Loading the provider…': '제공자 불러오는 중…',
   'Could not load the provider': '제공자를 불러오지 못했습니다',
   'The provider package is not installed': '제공자 패키지가 설치되지 않았습니다',
+  'Built-in computer use is turned off': '내장 컴퓨터 제어가 꺼져 있습니다',
   'Install it in this DSH': '이 DSH에 설치',
   'Run {command}, then restart DSH.': '{command} 명령을 실행한 후 DSH를 재시작하세요.',
   'Copy command': '명령어 복사',
