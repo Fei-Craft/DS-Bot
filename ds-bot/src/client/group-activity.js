@@ -5,7 +5,6 @@ import { t } from './i18n.js'
 import { BotMark } from './mark.js'
 import { MemberApprovals, StopMemberWork, useMemberWork } from './member-status.js'
 import { dayLabel, elapsedLabel } from './text.js'
-import { Dialog } from './ui/dialog.js'
 
 const STATUS = {
   starting: 'Starting', running: 'Running', approval: 'Waiting for your approval',
@@ -40,7 +39,7 @@ function TimelineNode({ tone = 'muted', ring = false, head, meta = null, childre
       children))
 }
 
-export function GroupActivityDialog({ selection, room, bot, actions, useWork, useComputer, readOnly }) {
+export function GroupActivityPanel({ selection, room, bot, actions, useWork, useComputer, readOnly }) {
   const [snapshot, setSnapshot] = useState(null)
   const [error, setError] = useState(null)
   const { entries } = useMemberWork(room, useWork, useComputer)
@@ -169,47 +168,42 @@ export function GroupActivityDialog({ selection, room, bot, actions, useWork, us
     }, h('p', { className: 'bt-ga-error' }, snapshot.recentError)))
   }
 
-  return h(Dialog, {
-    label: t('View {name}’s group activity', { name: bot.name }),
-    title: h('span', { className: 'bt-ga-head-title' },
-      h(BotMark, { bot, size: 28, state: markState, live: isLive }),
-      h('span', { className: 'bt-ga-head-text' },
-        h('span', { className: 'bt-ga-name' }, t('Activity for {name}', { name: bot.name })),
-        h('span', { className: 'bt-ga-sub' },
-          h('span', { className: 'bt-ga-pill', 'data-tone': tone, role: 'status' },
-            h('span', { className: 'bt-ga-pill-dot', 'data-tone': tone, 'aria-hidden': true }),
-            snapshot ? t(STATUS[snapshot.status] ?? snapshot.status) : t('Loading…')),
-          h('span', { className: 'bt-ga-room', title: room.name }, room.name),
-          Number.isInteger(snapshot?.step) ? h('span', { className: 'bt-ga-meta-step' }, t('Step {step}', { step: snapshot.step })) : null,
-          durationNode))),
-    className: 'bt-group-activity-dialog',
-    onClose: close,
-    focusTrap: true,
-    size: 'md',
-    footer: [
-      canAct && snapshot?.canStop ? h(StopMemberWork, { key: 'stop', room, bot, entry: { here: true, state: 'work' }, actions: scopedActions }) : null,
-      h('button', { key: 'chat', type: 'button', className: 'bt-soft bt-ga-chat', onClick: () => { close(); actions.openSession(bot.id) } },
-        t("Open {name}'s chat", { name: bot.name })),
-    ],
+  return h('section', {
+    className: 'bt-group-activity-panel',
+    'aria-label': t('View {name}’s group activity', { name: bot.name }),
   },
+  h('header', { className: 'bt-ga-head' },
+    h(BotMark, { bot, size: 28, state: markState, live: isLive }),
+    h('div', { className: 'bt-ga-head-text' },
+      h('h2', { className: 'bt-ga-name' }, t('Activity for {name}', { name: bot.name })),
+      h('div', { className: 'bt-ga-sub' },
+        h('span', { className: 'bt-ga-pill', 'data-tone': tone, role: 'status' },
+          h('span', { className: 'bt-ga-pill-dot', 'data-tone': tone, 'aria-hidden': true }),
+          snapshot ? t(STATUS[snapshot.status] ?? snapshot.status) : t('Loading…')),
+        Number.isInteger(snapshot?.step) ? h('span', { className: 'bt-ga-meta-step' }, t('Step {step}', { step: snapshot.step })) : null,
+        durationNode))),
   h('div', { className: 'bt-ga-body' },
     error ? h('p', { className: 'bt-ga-error', role: 'alert' }, error) : null,
-    timelineNodes.length ? h('ol', { className: 'bt-ga-timeline' }, timelineNodes) : null))
+    timelineNodes.length ? h('ol', { className: 'bt-ga-timeline' }, timelineNodes) : null),
+  h('footer', { className: 'bt-ga-foot' },
+    canAct && snapshot?.canStop ? h(StopMemberWork, { key: 'stop', room, bot, entry: { here: true, state: 'work' }, actions: scopedActions }) : null,
+    h('button', {
+      key: 'chat',
+      type: 'button',
+      className: 'bt-soft bt-ga-chat',
+      onClick: () => { close?.(); actions.openSession(bot.id) },
+    }, t("Open {name}'s chat", { name: bot.name }))))
 }
 
 export const GROUP_ACTIVITY_CSS = `
 .bt-activity-open{max-width:100%;border:0;background:none;border-radius:8px;padding:3px 6px;font:inherit;text-align:start;cursor:pointer}
 .bt-activity-open:hover{background:var(--bt-hover)}
 .bt-activity-open:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-group-activity-dialog>.bt-ui-dialog-head{align-items:flex-start;padding:16px 18px 14px;border-bottom:.5px solid var(--bt-line)}
-.bt-group-activity-dialog>.bt-ui-dialog-head>.bt-ui-dialog-title{min-width:0;flex:1}
-.bt-group-activity-dialog>.bt-ui-dialog-foot{padding:12px 18px 14px;border-top:.5px solid var(--bt-line)}
-.bt-group-activity-dialog .bt-member-stop{margin-right:auto;height:32px;padding:0 12px;font-size:13px}
-.bt-ga-chat{height:32px;padding:0 14px;font-size:13px}
-.bt-ga-head-title{display:flex;align-items:center;gap:10px;min-width:0}
-.bt-ga-head-title>.bt-mark{flex:none}
-.bt-ga-head-text{display:flex;flex-direction:column;gap:4px;min-width:0}
-.bt-ga-name{font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-group-activity-panel{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.bt-ga-head{flex:none;display:flex;align-items:center;gap:10px;padding:14px 16px 12px;border-bottom:.5px solid var(--bt-line);min-width:0}
+.bt-ga-head>.bt-mark{flex:none}
+.bt-ga-head-text{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.bt-ga-name{margin:0;font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-ga-sub{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px;line-height:16px;font-weight:400;color:var(--bt-ink-2)}
 .bt-ga-pill{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-ink);font-size:11px;line-height:16px;font-weight:500;white-space:nowrap}
 .bt-ga-pill[data-tone=live]{background:color-mix(in srgb,var(--bt-green) 14%,transparent);color:var(--bt-ink)}
@@ -219,10 +213,9 @@ export const GROUP_ACTIVITY_CSS = `
 .bt-ga-pill-dot[data-tone=live]{background:var(--bt-green)}
 .bt-ga-pill-dot[data-tone=warn]{background:var(--bt-star)}
 .bt-ga-pill-dot[data-tone=danger]{background:var(--bt-danger)}
-.bt-ga-room{min-width:0;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2)}
 .bt-ga-meta-step,.bt-ga-dur{color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-ga-meta-step::before,.bt-ga-dur::before{content:"·";margin-right:7px;opacity:.55}
-.bt-ga-body{overflow:auto;min-height:0;padding:16px 18px 18px;font-size:13px;line-height:18px;overflow-wrap:anywhere}
+.bt-ga-body{flex:1;min-height:0;overflow:auto;padding:16px 16px 18px;font-size:13px;line-height:18px;overflow-wrap:anywhere}
 .bt-ga-timeline{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
 .bt-ga-item{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;padding-bottom:16px}
 .bt-ga-item:last-child{padding-bottom:0}
@@ -248,9 +241,12 @@ export const GROUP_ACTIVITY_CSS = `
 .bt-ga-status[data-tone=live]{color:var(--bt-green)}
 .bt-ga-status[data-tone=danger]{color:var(--bt-danger)}
 .bt-ga-status[data-tone=done]{color:var(--bt-ink-3)}
-.bt-ga-quote{margin:0;padding:8px 11px;border-radius:10px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);color:var(--bt-ink);font-size:13px;line-height:19px;white-space:pre-wrap;max-height:112px;overflow:auto}
-.bt-ga-text{margin:0;color:var(--bt-ink-2);font-size:13px;line-height:19px;white-space:pre-wrap;max-height:136px;overflow:auto}
+.bt-ga-quote{margin:0;padding:8px 11px;border-radius:10px;background:color-mix(in srgb,var(--bt-ink) 4%,transparent);color:var(--bt-ink);font-size:13px;line-height:19px;white-space:pre-wrap;max-height:132px;overflow:auto}
+.bt-ga-text{margin:0;color:var(--bt-ink-2);font-size:13px;line-height:19px;white-space:pre-wrap;max-height:160px;overflow:auto}
 .bt-ga-muted{font-size:12px;line-height:18px;color:var(--bt-ink-3)}
 .bt-ga-error{margin:0;padding:8px 11px;border-radius:10px;background:color-mix(in srgb,var(--bt-danger) 8%,transparent);color:var(--bt-danger);font-size:12.5px;line-height:18px;white-space:pre-wrap}
 .bt-ga-approvals{padding-top:2px}
+.bt-ga-foot{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px 14px;border-top:.5px solid var(--bt-line)}
+.bt-ga-foot .bt-member-stop{margin-right:auto;height:32px;padding:0 12px;font-size:13px}
+.bt-ga-chat{height:32px;padding:0 14px;font-size:13px}
 `

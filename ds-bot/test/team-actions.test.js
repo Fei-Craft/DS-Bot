@@ -198,3 +198,45 @@ test('draftInsert targets the current part through partFor', () => {
   assert.equal(ui.getSnapshot().draft.sessionId, 'current-part')
   assert.equal(ui.getSnapshot().draft.text, ' revise this ')
 })
+
+test('openGroupActivity opens the right panel on the activity view, follows part rollover, and clears on close or chat switch', () => {
+  const room = { id: 'room-1', sessionId: 'room-1-part-1', parts: ['room-1-part-1', 'room-1-part-2'], members: ['bot-1'] }
+  const bot = { id: 'bot-1', name: 'Engineer', sessionId: 'bot-1' }
+  const roster = createSource({
+    byId: { 'bot-1': bot },
+    roomsById: { 'room-1': room, 'room-1-part-1': room, 'room-1-part-2': room },
+  })
+  const ui = createSource({ details: null, view: 'details', groupActivity: null, panelYield: false })
+  const actions = teamActions({ call: async () => ({}), after: p => p, partFor: id => id, roster, ui, panelFolded: view => view === 'activity' })
+
+  actions.openGroupActivity('room-1', 'bot-1', 1234, false)
+  assert.equal(ui.getSnapshot().details, 'room-1-part-1')
+  assert.equal(ui.getSnapshot().view, 'activity')
+  assert.deepEqual(ui.getSnapshot().groupActivity, { roomId: 'room-1', botId: 'bot-1', since: 1234, switching: false })
+  assert.equal(ui.getSnapshot().panelYield, true)
+
+  // Part rollover of the same room keeps the live timeline open.
+  actions.followPanel('room-1-part-2')
+  assert.equal(ui.getSnapshot().details, 'room-1-part-2')
+  assert.equal(ui.getSnapshot().view, 'activity')
+  assert.equal(ui.getSnapshot().groupActivity?.botId, 'bot-1')
+
+  // Closing the activity tab returns to the group details tab.
+  actions.closeGroupActivity()
+  assert.equal(ui.getSnapshot().details, 'room-1-part-2')
+  assert.equal(ui.getSnapshot().view, 'details')
+  assert.equal(ui.getSnapshot().groupActivity, null)
+
+  // Reopening and switching to another conversation clears groupActivity and returns to details.
+  actions.openGroupActivity('room-1', 'bot-1', 5678, true)
+  actions.followPanel('bot-1')
+  assert.equal(ui.getSnapshot().details, 'bot-1')
+  assert.equal(ui.getSnapshot().view, 'details')
+  assert.equal(ui.getSnapshot().groupActivity, null)
+
+  // Closing the entire right panel clears groupActivity too.
+  actions.openGroupActivity('room-1', 'bot-1', 9999, false)
+  actions.closePanel()
+  assert.equal(ui.getSnapshot().details, null)
+  assert.equal(ui.getSnapshot().groupActivity, null)
+})
