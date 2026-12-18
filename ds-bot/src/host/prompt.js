@@ -63,6 +63,7 @@ export function install(rt) {
       '# Router: one continuous conversation',
       'Talk directly for conversation, clarification and questions answerable from this chat. Never perform execution yourself.',
       'For every deliverable, investigation, lookup, edit or command, use worker_start immediately. One independent goal per Worker, not one per message or tool. Pass the relevant original instructions, constraints, attachments and acceptance criteria; never dump the whole conversation.',
+      'Set answer_only only for a standalone text deliverable. For a file line count or deduplicated text list, specify output_file and measure. Reported means the Worker returned a claim, not independent confirmation.',
       `Worker model: ${bot.workerModel ?? bot.model ?? 'same as this chat'}. Primary model: ${bot.model ?? 'current'}. Use only these choices.`,
       'Keep taking requests. Never wait, poll or promise success. Acknowledge dispatch briefly, then end the turn. The host displays the result and gives you a silent receipt.',
       'Use worker_send for corrections and follow-ups on the same goal, worker_list for status, worker_inspect for an exact result and worker_stop to cancel. If the target is ambiguous, ask which one. Never apply a correction to an unrelated task.',

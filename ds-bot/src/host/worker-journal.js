@@ -93,7 +93,7 @@ export function workerJournal(db, transaction) {
       if (!activeWorker(w) || w.botId !== worker.botId || w.runId !== worker.runId || w.sessionId !== worker.sessionId) return undefined
       if (w.status === 'stopping' && !['stopped', 'needs_verification'].includes(report.status)) return undefined
       // Never launch another execution on an uncertain previous side effect.
-      if (w.edits?.length && ['completed', 'partial', 'needs_input'].includes(report.status)) return advance(w)
+      if (w.edits?.length && ['completed', 'reported', 'partial', 'needs_input'].includes(report.status)) return advance(w)
       w.status = report.status
       w.report = report
       delete w.candidate

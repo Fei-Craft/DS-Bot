@@ -128,11 +128,10 @@ export function install(rt) {
       }
     }
   }
-  function checkTurn(w, events) {
+  async function checkTurn(w, events) {
     const turn = workerTurn(events, w.runId)
     if (!turn) return false
-    const candidate = w.candidate
-    const report = workerReceipt(turn, candidate, value => rt.redactSecrets?.(value) ?? value)
+    const report = await workerReceipt(turn, w.candidate, value => rt.redactSecrets?.(value) ?? value, w, rt.isProtectedData)
     finish(w, report)
     return true
   }
@@ -141,11 +140,11 @@ export function install(rt) {
     const w = workerOf(session.id)
     if (!w || event.type !== 'turn/end' || w.status !== 'running') return
     const run = w.runId
-    queueMicrotask(() => {
+    queueMicrotask(async () => {
       const live = workerOf(session.id)
       if (live?.runId !== run || live.status !== 'running') return
       try {
-        checkTurn(live, session.snapshotEvents())
+        await checkTurn(live, session.snapshotEvents())
       } catch (error) {
         rt.warn('ds-bot: worker result not committed: %s', error.message)
       }
@@ -232,7 +231,7 @@ export function install(rt) {
         continue
       }
       const evidence = await rt.readSessionEvidence(w.sessionId).catch(() => undefined)
-      if (w.status === 'stopping' || !evidence?.events || !checkTurn(w, evidence.events)) finish(w, unknown)
+      if (w.status === 'stopping' || !evidence?.events || !await checkTurn(w, evidence.events)) finish(w, unknown)
     }
   }
 
@@ -298,15 +297,23 @@ export function install(rt) {
     const primary = bot.model ?? bot.appliedModel
     const model = args.model || bot.workerModel || primary
     if (!model || (model !== primary && model !== bot.workerModel)) throw new Error('Choose a configured Worker model')
+    let check
+    if (args.output_file !== undefined || args.measure !== undefined) {
+      if (!args.output_file?.trim() || !['lines', 'distinct_lines'].includes(args.measure)) {
+        throw new Error('Specify output_file and measure (lines or distinct_lines) together')
+      }
+      check = { file: args.output_file.trim(), metric: args.measure }
+    }
     const events = exec.agent.session.snapshotEvents()
     const start = events.findLastIndex(e => e.type === 'turn/start')
     const parentTurn = events[start]?.data?.turn
     const last = events.slice(Math.max(0, start)).findLast(e => e.type === 'user/message' && e.data?.source?.kind === 'user')
     const input = [args.goal, args.context, args.deliverable].filter(Boolean)
+    if (check) input.push(`Use write to produce ${JSON.stringify(check.file)}. The host will check ${check.metric} on disk.`)
     const attachments = args.include_attachments
       ? (last?.data?.content ?? []).filter(b => ['file', 'image'].includes(b.type) && b.attachment) : []
     const { worker, created } = journal().accept({
-      botId: bot.id, generation: bot.foregroundNoteGeneration, model,
+      botId: bot.id, generation: bot.foregroundNoteGeneration, model, check, answerOnly: args.answer_only === true,
       parentSessionId: exec.agent.id, parentTurn,
       imOrigin: rt.captureImOrigin?.(exec.agent.id),
       title: args.title?.trim() || args.goal.trim().split('\n')[0],
@@ -343,6 +350,9 @@ export function install(rt) {
     title: required('Short user-facing title'), goal: required('Original request, exact constraints and inputs for this task'),
     context: { type: 'string', description: 'Only facts this task needs' },
     deliverable: { type: 'string', description: 'Expected result and how to verify it' },
+    answer_only: { type: 'boolean', description: 'Only when the answer itself is the entire deliverable, never for commands or external changes.' },
+    output_file: { type: 'string', description: 'For a measured text file deliverable, the workspace file to verify after write.' },
+    measure: { type: 'string', description: 'With output_file: lines or distinct_lines. Counts non-empty lines, verified by the host.' },
     model: { type: 'string', description: 'Only if explicitly requested: one configured model ref' },
     include_attachments: { type: 'boolean', description: 'Include file and image attachments from the current request' },
   }, startWorker)

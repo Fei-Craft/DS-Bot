@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempDisposableSync, readFileSync } from 'node:fs'
+import { mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -10,6 +10,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
+import { workerEnvelope, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
 import { install } from '../src/host/worker-sessions.js'
 
 const bot = { id: 'b', sessionId: 'dm', workMode: 'router', name: 'Tester', model: 'test/model', workerModel: 'local-acp-fake/default' }
@@ -32,6 +33,67 @@ function runtime(ctx, db, patch = {}) {
   install(rt)
   return rt
 }
+
+test('a count comes from the matching write and file, not the report, an old turn or a later overwrite', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'dsb-worker-count-'))
+  const file = 'ids.txt'
+  const content = '7\n9\n42\n9\n'
+  const run = { workDir: dir.path, check: { file, metric: 'distinct_lines' } }
+  const events = [
+    { type: 'user/message', data: { source: { idempotencyKey: 'first' } } },
+    { type: 'tool/call', data: { callId: 'write-1', name: 'write', arguments: { file_path: file, content } } },
+    { type: 'tool/result', seq: 3, data: { message: { toolCallId: 'write-1', isError: false } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    { type: 'turn/start', data: { turn: 2 } },
+    { type: 'user/message', data: { source: { idempotencyKey: 'second' } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ]
+  const claim = { status: 'completed', summary: '999 rows', verification: 'Counted 999' }
+  const inspect = (key, protectedFile = false) => workerReceipt(workerTurn(events, key), claim, s => s, run, () => protectedFile)
+  writeFileSync(join(dir.path, file), content)
+  const report = await inspect('first')
+  assert.equal(report.status, 'completed')
+  assert.equal(report.measured.count, 3)
+  assert.doesNotMatch(workerEnvelope({ id: 'w1', report }), /999/)
+  assert.equal((await inspect('second')).status, 'needs_verification')
+  assert.equal((await inspect('first', true)).status, 'needs_verification')
+  writeFileSync(join(dir.path, file), '7\n9\n42\n6\n')
+  assert.equal((await inspect('first')).status, 'needs_verification')
+  events[3].data.reason = { kind: 'error' }
+  assert.equal((await inspect('first')).status, 'failed')
+})
+
+test('stopping or removing the owner during creation archives the new session without dispatching', async () => {
+  for (const remove of [false, true]) {
+    const ctx = new Context()
+    const db = openCoordinationDb({ path: ':memory:' })
+    const entered = Promise.withResolvers()
+    const session = Promise.withResolvers()
+    const archived = Promise.withResolvers()
+    ctx.workspaceRegistry = { archiveSession: sid => archived.resolve(sid) }
+    let dispatched = false
+    try {
+      const rt = runtime(ctx, db, {
+        resolveModel: async model => model,
+        createSession: () => { entered.resolve(); return session.promise },
+        withSessionLease: () => { dispatched = true },
+      })
+      const start = rt.teamTools.find(t => t.name === 'worker_start')
+      const exec = { agent: { id: 'dm', session: { snapshotEvents: () => [] } }, callId: 'start' }
+      const { id } = JSON.parse(await start.execute({ title: 'Draft', goal: 'Wait' }, exec))
+      await entered.promise
+      if (remove) await rt.retireWorkers(bot.id)
+      else await rt.stopWorker(bot.id, id)
+      session.resolve('late-session')
+      assert.equal(await archived.promise, 'late-session')
+      assert.equal(dispatched, false)
+      assert.equal(db.workers.get(id)?.status, remove ? undefined : 'stopped')
+    } finally {
+      await ctx.fiber.dispose()
+      db.close()
+    }
+  }
+})
 
 test('accept once; stale completions and a failed publication must not lose or duplicate a result', () => {
   const db = openCoordinationDb({ path: ':memory:' })
@@ -139,6 +201,7 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
     for (let i = 0; i < 200 && !db.workers.get(accepted.id).report; i++) await delay(25)
     const w = db.workers.get(accepted.id)
     assert.equal(w.report?.summary, 'mode: ask; refused: 0', JSON.stringify(w.report))
+    assert.equal(w.status, 'reported', 'a CLI reply without independent evidence is not verified completion')
     assert.equal(rt.workerToolAllowed(w.sessionId, 'worker_start'), false)
     assert.equal(rt.workerToolAllowed(w.sessionId, 'worker_report'), true)
     assert.equal(rt.workerToolAllowed(w.sessionId, 'read_own_chat'), false)

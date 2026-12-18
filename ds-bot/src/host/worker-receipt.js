@@ -1,3 +1,6 @@
+import { realpath } from 'node:fs/promises'
+import { relative } from 'node:path'
+import { readFileWithinRoot, rootedAccessPath } from './safe-file.js'
 import { stripReasoning, textOf } from './text.js'
 
 // Keep the large transcript in DSH. Only an explicit inspection reads it.
@@ -27,7 +30,27 @@ export function workerTurn(events, runId) {
   return events.slice(at, end + 1)
 }
 
-export function workerReceipt(turn, candidate, redact) {
+// Only measure a successful write from this run. A filename in model output
+// alone never authorizes a read, and another writer's bytes cannot prove this run.
+async function measureWrite(check, writes, workDir, isProtectedData) {
+  const root = await realpath(workDir)
+  const target = await rootedAccessPath(check.file, workDir, root)
+  if (!target || await isProtectedData(target)) return
+  for (const call of writes.reverse()) {
+    const args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments
+    if (typeof args?.file_path !== 'string' || typeof args.content !== 'string') continue
+    if (await rootedAccessPath(args.file_path, workDir, root) !== target) continue
+    const expected = Buffer.from(args.content)
+    const bytes = await readFileWithinRoot(root, target, expected.length)
+    if (!bytes.equals(expected)) return
+    const file = relative(root, target)
+    const lines = args.content.split(/\r?\n/).filter(line => line.trim())
+    const count = check.metric === 'distinct_lines' ? new Set(lines).size : lines.length
+    return { file, count, metric: check.metric }
+  }
+}
+
+export async function workerReceipt(turn, candidate, redact, { check, workDir, answerOnly } = {}, isProtectedData) {
   const end = turn.at(-1)?.data?.reason
   const clean = value => typeof value === 'string' ? redact(stripReasoning(value)).trim() : ''
   if (end?.kind !== 'completed') {
@@ -36,30 +59,54 @@ export function workerReceipt(turn, candidate, redact) {
   }
   const final = clean(textOf(turn.findLast(e => e.type === 'assistant/message')?.data?.message?.content))
   const summary = clean(candidate?.summary) || final
-  const calls = new Map(turn.filter(e => e.type === 'tool/call').map(e => [e.data.callId, e.data.name]))
+  const calls = new Map()
   const results = []
+  const writes = []
   for (const e of turn) {
-    if (e.type !== 'tool/result' || e.surfaceOp === 'replace' || e.surfaceOp?.op === 'replace') continue
+    if (e.type === 'tool/call' || e.type === 'tool/ptc-dispatch-start') {
+      const id = e.data?.subCallId ?? e.data?.callId
+      if (id) calls.set(id, e.data)
+      continue
+    }
+    if (!['tool/result', 'tool/ptc-dispatch'].includes(e.type) || e.surfaceOp === 'replace' || e.surfaceOp?.op === 'replace') continue
     const msg = e.data?.message
-    const name = calls.get(msg?.toolCallId ?? msg?.source?.callId ?? e.data?.callId) ?? msg?.toolName
+    const call = calls.get(e.data?.subCallId ?? msg?.toolCallId ?? msg?.source?.callId ?? e.data?.callId)
+    const name = call?.name ?? msg?.toolName ?? e.data?.name ?? e.data?.toolName
     if (name === 'worker_report') continue
-    results.push({ seq: e.seq, name, ok: !(e.data?.error || msg?.isError || e.data?.isError || msg?.ok === false) })
+    const ok = !(e.data?.error || msg?.isError || e.data?.isError || msg?.ok === false || e.data?.ok === false)
+    if (ok && call?.name === 'write') writes.push(call)
+    results.push({ seq: e.seq, name, ok })
   }
   const failures = results.filter(r => !r.ok)
+  const trail = { tools: results.length, errors: failures.length, evidence: results }
+  if (check && candidate?.status !== 'needs_input' && candidate?.status !== 'failed') {
+    const measured = await measureWrite(check, writes, workDir, isProtectedData).catch(() => undefined)
+    if (!measured) return {
+      ...trail, status: 'needs_verification', summary: 'Could not verify the output against a successful write in this run.',
+    }
+    const file = clean(measured.file)
+    return {
+      ...trail, status: failures.length || candidate?.status === 'partial' || clean(candidate?.gap) ? 'partial' : 'completed',
+      summary: `${file}: ${measured.count} ${measured.metric === 'distinct_lines' ? 'distinct non-empty lines' : 'non-empty lines'}.`,
+      artifacts: file, measured: { ...measured, file }, reported: false,
+      ...(clean(candidate?.gap) ? { gap: clean(candidate.gap) } : {}),
+    }
+  }
   const status = !summary ? 'needs_verification'
     : candidate?.status === 'needs_input' ? 'needs_input'
     : candidate?.status === 'failed' ? 'failed'
-    : candidate?.status === 'partial' || failures.length ? 'partial'
-    : 'completed'
+    : candidate?.status === 'partial' || failures.length || clean(candidate?.gap) ? 'partial'
+    : answerOnly ? 'completed' : 'reported'
+  const gap = clean(candidate?.gap)
+  const failedNames = [...new Set(failures.map(r => clean(r.name)).filter(Boolean))].join(', ')
   return {
-    status,
-    summary: summary || 'No result was returned. Check the execution before continuing.',
-    ...(clean(candidate?.gap) ? { gap: clean(candidate.gap) } : {}),
+    ...trail, status,
+    summary: status === 'partial' && failures.length && !gap
+      ? `Not confirmed: ${failedNames || 'a tool'} failed or was denied.`
+      : summary || 'No result was returned. Check the execution before continuing.',
+    ...(gap ? { gap } : {}),
     ...(clean(candidate?.verification) ? { verification: clean(candidate.verification) } : {}),
     ...(clean(candidate?.artifacts) ? { artifacts: clean(candidate.artifacts) } : {}),
-    tools: results.length,
-    errors: failures.length,
-    evidence: results,
     // A completed turn, even one with successful tools, is not proof of every claim.
     reported: true,
   }
@@ -73,6 +120,6 @@ export function workerEnvelope(w) {
   return JSON.stringify({
     worker_id: w.id, title: short(w.title), revision: w.revision, status: w.status,
     summary: short(summary), gap: short(gap), artifacts: short(artifacts),
-    worker_check: short(verification), reported, tool_results: tools, tool_errors: errors,
+    worker_check: short(verification), measured: w.report.measured, reported, tool_results: tools, tool_errors: errors,
   })
 }
