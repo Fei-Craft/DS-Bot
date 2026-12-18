@@ -173,16 +173,24 @@ export function createGrokBotTools({
 
   // Keep `deliveryState === 'sync_pending'` until DSH actually persists the
   // `tool/result` event in the session (checked on recovery/sync under the
-  // session lease). Recording `syncToolCallId` lets recovery confirm delivery
-  // without ever marking `sync` before the tool result is durable on disk.
+  // session lease). Appending every eligible waiter's callId into `syncToolCallIds`
+  // ensures concurrent same-session waiters never overwrite each other's delivery proof.
+  function appendSyncToolCallId(record, callId) {
+    if (!callId) return false
+    const list = Array.isArray(record.syncToolCallIds) ? record.syncToolCallIds : []
+    if (list.includes(callId)) return false
+    record.syncToolCallIds = [...list, callId].slice(-16)
+    return true
+  }
+
   async function recordSyncToolCall(record, exec) {
     const callId = typeof exec?.callId === 'string' && exec.callId !== ''
       ? exec.callId
       : (typeof exec?.toolCallId === 'string' && exec.toolCallId !== '' ? exec.toolCallId : '')
-    if (callId === '' || record.syncToolCallId === callId) return
+    if (callId === '') return
     await store.serializeForRequest(record.id, async () => {
       if (record.deliveryState !== 'sync_pending') return
-      record.syncToolCallId = callId
+      if (!appendSyncToolCallId(record, callId)) return
       try { await store.persistNow({ throwOnError: true }) } catch { /* best-effort metadata */ }
     })
   }
@@ -665,8 +673,7 @@ export function createGrokBotTools({
                 const callId = typeof exec?.callId === 'string' && exec.callId !== ''
                   ? exec.callId
                   : (typeof exec?.toolCallId === 'string' && exec.toolCallId !== '' ? exec.toolCallId : '')
-                if (callId !== '' && record.deliveryState === 'sync_pending' && record.syncToolCallId !== callId) {
-                  record.syncToolCallId = callId
+                if (callId !== '' && record.deliveryState === 'sync_pending' && appendSyncToolCallId(record, callId)) {
                   try { await store.persistNow({ throwOnError: true }) } catch { /* best-effort metadata */ }
                 }
                 if (!isEnabled() || host.offFor('grok-bot').includes(bot.id)) {
@@ -797,10 +804,11 @@ export function createGrokBotTools({
       async execute(rawArgs, exec) {
         await rt.load()
         await store.loadOnce()
-        const { bot } = callerBotOf(exec)
+        const { agentId, bot } = callerBotOf(exec)
         if (!bot) return 'Only Bots on the team can use Grok Bot tools.'
         if (!isEnabled()) return 'Grok Bot is not connected.'
         if (host.offFor('grok-bot').includes(bot.id)) return 'Grok Bot is turned off for you. The user can turn it on in your Bot details.'
+        const callerSession = callerLogicalKey(agentId, bot.id)
         const reqId = validateOptionalString(rawArgs?.request_id, 'request_id', 128)
         // Read inside the store transaction queue so `grok_bot_status` never
         // observes an uncommitted callback mutation whose persistNow later rolls back.
@@ -813,10 +821,15 @@ export function createGrokBotTools({
           store.pruneRequests()
           if (reqId !== '') {
             const rec = store.requests.get(reqId)
-            if (!rec || rec.botId !== bot.id) return `No Grok Bot request found with id "${reqId}".`
+            if (!rec || rec.botId !== bot.id || recordLogicalKey(rec) !== callerSession) {
+              return `No Grok Bot request found with id "${reqId}".`
+            }
             return formatStatus(rec)
           }
-          const recent = [...store.requests.values()].filter(r => r.botId === bot.id).slice(-10).reverse()
+          const recent = [...store.requests.values()]
+            .filter(r => r.botId === bot.id && recordLogicalKey(r) === callerSession)
+            .slice(-10)
+            .reverse()
           if (recent.length === 0) return 'No Grok Bot requests have been sent yet.'
           // List mode exposes only trusted metadata (never raw unisolated remote reply/error text);
           // call grok_bot_status(request_id) to inspect isolated external content.
@@ -846,18 +859,21 @@ export function createGrokBotTools({
       async execute(rawArgs, exec) {
         await rt.load()
         await store.loadOnce()
-        const { bot } = callerBotOf(exec)
+        const { agentId, bot } = callerBotOf(exec)
         if (!bot) return 'Only Bots on the team can use Grok Bot tools.'
         if (!isEnabled()) return 'Grok Bot is not connected.'
         if (host.offFor('grok-bot').includes(bot.id)) return 'Grok Bot is turned off for you. The user can turn it on in your Bot details.'
         if (!isHostWritable()) return `Cannot cancel Grok Bot request now. ${rt.readOnly()}`
 
+        const callerSession = callerLogicalKey(agentId, bot.id)
         const reqId = validateOptionalString(rawArgs?.request_id, 'request_id', 128)
         if (reqId === '') throw new Error('Provide a non-empty request_id to cancel.')
 
         return store.serializeForRequest(reqId, async () => {
           const rec = store.requests.get(reqId)
-          if (!rec || rec.botId !== bot.id) return `No Grok Bot request found with id "${reqId}".`
+          if (!rec || rec.botId !== bot.id || recordLogicalKey(rec) !== callerSession) {
+            return `No Grok Bot request found with id "${reqId}".`
+          }
           if (!isActiveStatus(rec.status)) return `Request ${reqId} is already ${rec.status}.`
 
           const snapshot = store.snapshotRecord(rec)

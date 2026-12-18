@@ -1968,6 +1968,19 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     assert.ok(groupDedupDone.includes('another conversation'))
     assert.ok(!groupDedupDone.includes('Private DM secret answer'))
 
+    // Group session must NOT list, read, or cancel DM requests via grok_bot_status / grok_bot_cancel
+    const statusC = envCross.tools.get('grok_bot_status')
+    const groupListOut = await statusC.execute({}, { agent: { id: 'sess-m1-g1' } })
+    assert.ok(!groupListOut.includes(dmReqId), 'group status list must not expose DM request IDs')
+    const groupReadOut = await statusC.execute({ request_id: dmReqId }, { agent: { id: 'sess-m1-g1' } })
+    assert.ok(groupReadOut.includes('No Grok Bot request found'), `group status read must not leak DM reply, got: ${groupReadOut}`)
+    assert.ok(!groupReadOut.includes('Private DM secret answer'))
+    const groupCancelOut = await cancelC.execute({ request_id: dmReqId }, { agent: { id: 'sess-m1-g1' } })
+    assert.ok(groupCancelOut.includes('No Grok Bot request found'))
+    // Originating DM session still reads its own request normally
+    const dmReadOut = await statusC.execute({ request_id: dmReqId }, { agent: { id: 'sess-m1' } })
+    assert.ok(dmReadOut.includes('Private DM secret answer'))
+
     // Queued record canceled via grok_bot_cancel clears dispatchPhase
     envCross.api._internals.requests.set('queued-cancel-1', {
       id: 'queued-cancel-1',
@@ -2063,9 +2076,25 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
       },
     }, 'grok-bot:cb:req-sync-marker', {
       requestId: 'req-sync-marker',
-      syncToolCallId: 'call-send-1',
+      syncToolCallIds: ['call-send-1', 'call-send-2'],
       checkSyncToolResult: true,
-    }), true, 'genuine sync handover with matching callId must confirm recovery')
+    }), true, 'genuine sync handover from any recorded waiter callId must confirm recovery')
+
+    // 18. P2: Signed callback targeting a one-way (expectsCallback: false) unknown record must be rejected (409)
+    const owUnknownRec = [...envCross.api._internals.requests.values()].find(r => r.idempotencyKey === 'ow-503-k')
+    assert.ok(owUnknownRec && owUnknownRec.expectsCallback === false && owUnknownRec.status === 'unknown')
+    await envCross.api.set({ callback: { enabled: true, publicBaseUrl: 'https://cb.example.com', requireSignature: true } })
+    const cbSecretAfterEnable = envCross.secrets.get(CALLBACK_SECRET_NAME)
+    const cbInfoAfterEnable = envCross.api.rowFor({ id: 'grok-bot', name: 'Grok Bot', category: 'work', about: 'Grok', auth: { kind: 'webhook' } }).grokBot.callback
+    const owCbBody = JSON.stringify({ request_id: owUnknownRec.id, status: 'completed', reply: 'Should be refused' })
+    const owCbSigned = signStandardWebhook({ secret: cbSecretAfterEnable, rawBody: Buffer.from(owCbBody, 'utf8'), webhookId: 'msg_ow_refuse' })
+    const owCbResp = await fetch(`http://127.0.0.1:${cbInfoAfterEnable.boundPort}/v1/grok-bot/callback/${owUnknownRec.id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...owCbSigned.headers },
+      body: owCbBody,
+    })
+    assert.equal(owCbResp.status, 409, 'signed callback for one-way request must be rejected with 409')
+    assert.equal(owUnknownRec.status, 'unknown')
 
     // 17. P2: Expired reply-token-only requests release callback quota while keeping 24h idempotency history
     failOneWayUnknown = false

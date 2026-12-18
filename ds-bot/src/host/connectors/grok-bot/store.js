@@ -224,6 +224,17 @@ export function createRequestStore({
           const keepToken = isActiveStatus(status)
             && typeof item.replyTokenHash === 'string'
             && !tokenExpired
+          const persistedCallIds = []
+          if (Array.isArray(item.syncToolCallIds)) {
+            for (const cid of item.syncToolCallIds) {
+              if (typeof cid === 'string' && cid !== '' && !persistedCallIds.includes(cid)) {
+                persistedCallIds.push(cid)
+              }
+            }
+          }
+          if (typeof item.syncToolCallId === 'string' && item.syncToolCallId !== '' && !persistedCallIds.includes(item.syncToolCallId)) {
+            persistedCallIds.push(item.syncToolCallId)
+          }
           nextRequests.set(item.id, {
             id: item.id,
             targetId: String(item.targetId ?? ''),
@@ -236,7 +247,7 @@ export function createRequestStore({
             ...(typeof item.requestFingerprint === 'string' && item.requestFingerprint !== '' ? { requestFingerprint: item.requestFingerprint } : {}),
             ...(sanitizeRunUuid(item.runUuid, { redact }) ? { runUuid: sanitizeRunUuid(item.runUuid, { redact }) } : {}),
             ...(isActiveStatus(status) && typeof item.dispatchPhase === 'string' && item.dispatchPhase !== '' ? { dispatchPhase: item.dispatchPhase } : {}),
-            ...(typeof item.syncToolCallId === 'string' && item.syncToolCallId !== '' ? { syncToolCallId: item.syncToolCallId } : {}),
+            ...(persistedCallIds.length > 0 ? { syncToolCallIds: persistedCallIds.slice(-16) } : {}),
             ...(typeof item.expectsCallback === 'boolean' ? { expectsCallback: item.expectsCallback } : {}),
             ...(typeof item.callbackAuthMode === 'string' && item.callbackAuthMode !== '' ? { callbackAuthMode: item.callbackAuthMode } : {}),
             ...(tokenExpired ? { replyTokenExpired: true } : {}),
@@ -308,7 +319,9 @@ export function createRequestStore({
       ...(rec.requestFingerprint ? { requestFingerprint: rec.requestFingerprint } : {}),
       ...(sanitizeRunUuid(rec.runUuid, { redact }) ? { runUuid: sanitizeRunUuid(rec.runUuid, { redact }) } : {}),
       ...(isActiveStatus(rec.status) && rec.dispatchPhase ? { dispatchPhase: rec.dispatchPhase } : {}),
-      ...(rec.syncToolCallId ? { syncToolCallId: rec.syncToolCallId } : {}),
+      ...(Array.isArray(rec.syncToolCallIds) && rec.syncToolCallIds.length > 0
+        ? { syncToolCallIds: rec.syncToolCallIds.slice(-16) }
+        : (rec.syncToolCallId ? { syncToolCallIds: [rec.syncToolCallId] } : {})),
       ...(typeof rec.expectsCallback === 'boolean' ? { expectsCallback: rec.expectsCallback } : {}),
       ...(rec.callbackAuthMode ? { callbackAuthMode: rec.callbackAuthMode } : {}),
       ...(rec.replyTokenExpired === true ? { replyTokenExpired: true } : {}),
@@ -393,7 +406,11 @@ export function createRequestStore({
   }
 
   function snapshotRecord(record) {
-    return { ...record, progress: Array.isArray(record.progress) ? [...record.progress] : [] }
+    return {
+      ...record,
+      progress: Array.isArray(record.progress) ? [...record.progress] : [],
+      ...(Array.isArray(record.syncToolCallIds) ? { syncToolCallIds: [...record.syncToolCallIds] } : {}),
+    }
   }
 
   function restoreRecord(record, snapshot) {

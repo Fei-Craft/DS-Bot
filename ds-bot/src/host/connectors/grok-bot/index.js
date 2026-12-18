@@ -313,6 +313,13 @@ export function install(rt, host) {
       const record = store.requests.get(requestId)
       if (!record) return { status: 'unknown', ignored: true }
 
+      if (record.expectsCallback === false) {
+        return {
+          httpStatus: 409,
+          error: 'Request was sent in one-way mode and does not accept callbacks',
+        }
+      }
+
       if (record.status === 'canceled' || record.status === 'timed_out') {
         return { status: record.status, ignored: true }
       }

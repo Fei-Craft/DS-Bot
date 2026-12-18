@@ -100,8 +100,15 @@ function extractToolResultText(content) {
 // delivery session lease so restart recovery never re-enqueues a callback that
 // was already flushed into DSH (pinned @deepseek-ai/dsh-agent ignores the second
 // options arg on agent.followup, so session evidence is the durable dedup gate).
-export function hasDeliveredKeyInAgent(agent, deliveryKey, { requestId = '', syncToolCallId = '', checkSyncToolResult = false } = {}) {
+export function hasDeliveredKeyInAgent(agent, deliveryKey, { requestId = '', syncToolCallId = '', syncToolCallIds = [], checkSyncToolResult = false } = {}) {
   if (!agent || typeof deliveryKey !== 'string' || deliveryKey === '') return false
+  const allowedCallIds = new Set()
+  if (typeof syncToolCallId === 'string' && syncToolCallId !== '') allowedCallIds.add(syncToolCallId)
+  if (Array.isArray(syncToolCallIds)) {
+    for (const cid of syncToolCallIds) {
+      if (typeof cid === 'string' && cid !== '') allowedCallIds.add(cid)
+    }
+  }
   const matchesMsg = (msg) => msg?.source?.idempotencyKey === deliveryKey
   for (const lane of [agent.inbox?.nextStep, agent.inbox?.nextTurn]) {
     if (Array.isArray(lane) && lane.some(matchesMsg)) return true
@@ -130,7 +137,7 @@ export function hasDeliveredKeyInAgent(agent, deliveryKey, { requestId = '', syn
         && (headerLines.has('Status: completed') || headerLines.has('Status: failed'))
         && headerLines.has(SYNC_CALLBACK_DELIVERY_MARKER)
       if (hasTerminalSyncMarker) {
-        if (syncToolCallId === '' || evCallId === '' || evCallId === syncToolCallId) {
+        if (allowedCallIds.size === 0 || evCallId === '' || allowedCallIds.has(evCallId)) {
           return true
         }
       }
@@ -302,6 +309,7 @@ export function createDeliveryManager({
           if (hasDeliveredKeyInAgent(agent, deliveryKey, {
             requestId: record.id,
             syncToolCallId: record.syncToolCallId ?? '',
+            syncToolCallIds: record.syncToolCallIds ?? [],
             checkSyncToolResult: isSyncRecovery,
           })) {
             if (isSyncRecovery) confirmedSyncResult = true
@@ -445,6 +453,7 @@ export function createDeliveryManager({
       if (!hasDeliveredKeyInAgent(liveAgent, deliveryKey, {
         requestId: rec.id,
         syncToolCallId: rec.syncToolCallId ?? '',
+        syncToolCallIds: rec.syncToolCallIds ?? [],
         checkSyncToolResult: true,
       })) {
         if (liveAgent.status === 'running' && attempt < 5) {
