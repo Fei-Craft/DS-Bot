@@ -112,7 +112,8 @@ test('git-log walks every ref in topological order and parses each decoration', 
   assert.deepEqual(first.refs, { head: false, branches: [], remotes: [], tags: [] })
   assert.equal(second.authorName, 'Bob Builder')
   assert.equal(second.authorEmail, 'bob@example.com')
-  assert.match(second.date, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/)
+  // git's strict ISO 8601 prints Z for a zero offset and +HH:MM for any other one.
+  assert.match(second.date, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/)
   assert.ok(third.sha.startsWith(third.short))
 })
 
