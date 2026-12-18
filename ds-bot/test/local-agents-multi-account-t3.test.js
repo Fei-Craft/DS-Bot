@@ -3637,6 +3637,8 @@ test('maintain() on failover sibling B aborts before work() if bound A is disabl
     model: 'default',
   }
   const adapter = host.getAdapter()
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+  adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-maint-bound' })
   adapter.deps.presetFor = () => 'standard'
   let openEntered
   let releaseOpen
@@ -4360,6 +4362,8 @@ test('maintain() rejects cross-engine Bot rebind before work() and forkSession()
     model: 'default',
   }
   const adapter = host.getAdapter()
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+  adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-r24-maint' })
   adapter.deps.presetFor = () => 'standard'
   let openEntered
   let releaseOpen
@@ -8165,4 +8169,243 @@ test('session invalidation save requires directory durability and parks route on
   const st2 = await host.rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
   assert.equal(st2.state, 'complete')
   assert.equal(host.getAdapter().hasRouteGate('local-codex-cli'), false, 'parked gate must release once durable retry succeeds')
+})
+
+test('rebinding Bot to same-CLI account C blocks maintain() and forkSession() from operating on old failover account B (R46 P1-1)', async (t) => {
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const addedB = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Account B' })
+  const addedC = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Account C' })
+  const routeB = addedB.route
+  const routeC = addedC.route
+  const adapter = host.getAdapter()
+  const sessionId = 's-r46-rebind'
+  const bot = { id: 'bot-r46', sessionId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => (sid === sessionId ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+
+  // Fail over from A -> B and persist session on B (without cached cwd so forkSession awaits cwdFor).
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+  const resolved = adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId })
+  assert.equal(resolved.route, routeB)
+  host.rt.state.localAgents.sessions[sessionId] = { route: routeB, cliSessionId: 'cli-thread-B', model: 'default' }
+
+  // 1) Rebind Bot to same-CLI account C while forkSession awaits cwdFor -> must return undefined without forking B!
+  let forkRpcCalls = 0
+  let reboundDuringFork = false
+  const forkedEngine = {
+    forkSupported: true,
+    fork: async (_srcId, _toId, { beforeFork }) => {
+      if (beforeFork && !beforeFork()) return undefined
+      forkRpcCalls += 1
+      return { cliSessionId: 'forked-from-B' }
+    },
+    close: async () => {},
+  }
+  adapter.engines.set(routeB, forkedEngine)
+  const origCwdFor = adapter.deps.cwdFor
+  adapter.deps.cwdFor = async () => {
+    reboundDuringFork = true
+    bot.model = `${routeC}/default`
+    return process.cwd()
+  }
+  const forked = await adapter.forkSession(sessionId, 's-r46-child', {})
+  assert.equal(reboundDuringFork, true, 'test sanity: cwdFor must have executed and rebound Bot to C')
+  assert.equal(forked, undefined, 'forkSession must abort and fall back after Bot rebinds from A to same-CLI C')
+  assert.equal(forkRpcCalls, 0, 'forkSession must not execute fork RPC on stale failover account B')
+  assert.equal(host.rt.state.localAgents.sessions['s-r46-child'], undefined)
+
+  // 2) With Bot now bound to C, maintain() on old failover account B must reject before opening or invoking callback!
+  adapter.deps.cwdFor = origCwdFor
+  let maintainCallbackCalls = 0
+  await assert.rejects(
+    adapter.maintain(sessionId, undefined, async () => {
+      maintainCallbackCalls += 1
+      return 'ran-on-B'
+    }),
+    err => err.code === 'LOCAL_AGENT_EXIT',
+  )
+  assert.equal(maintainCallbackCalls, 0, 'maintain must never execute callback on stale failover account B after rebinding to C')
+})
+
+test('partial-output auth failure waits for transient backup gate to emit non-blocking LOCAL_AGENT_FAILOVER_ARMED, without waiting on parked backup (R46 P1-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r46-transient-standby-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { LocalAgentAdapter } = await import('../src/host/local-agents/adapter.js')
+  const { QuotaFailoverPool } = await import('../src/host/local-agents/failover.js')
+
+  const runCase = async ({ parked }) => {
+    const pool = new QuotaFailoverPool()
+    const profiles = [{ id: 'b', baseRoute: 'local-codex-cli', name: 'Backup B' }]
+    const routes = ['local-codex-cli', 'local-codex-cli@b']
+    const signInState = new Map([['local-codex-cli', true], ['local-codex-cli@b', true]])
+    const records = new Map()
+    let backupPrompts = 0
+    let adapter
+    const makeFakeEngine = route => ({
+      open: async () => ({
+        id: `eng-${route}`,
+        events: [],
+        waiters: [],
+        push(ev) {
+          if (this.waiters.length > 0) this.waiters.shift()(ev)
+          else this.events.push(ev)
+        },
+        next() {
+          return this.events.length > 0
+            ? Promise.resolve(this.events.shift())
+            : new Promise(resolve => { this.waiters.push(resolve) })
+        },
+      }),
+      prompt: async (session) => {
+        if (route === 'local-codex-cli') {
+          session.push({ type: 'text', text: 'partial ' })
+          await new Promise(r => setTimeout(r, 5))
+          session.push({ type: 'error', error: { message: 'token expired' } })
+          return
+        }
+        backupPrompts += 1
+        session.push({ type: 'text', text: 'backup' })
+        session.push({ type: 'done' })
+      },
+      close: async () => {},
+    })
+    adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {}, noteLocalAgentEvent() {} },
+      profiles: () => profiles,
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/codex',
+      spawnEngine: (_kind, route) => makeFakeEngine(route),
+      isRouteParked: r => parked && r === 'local-codex-cli@b',
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: routes,
+        hasRouteGate: r => adapter.hasRouteGate(r),
+        isRouteParked: r => parked && r === 'local-codex-cli@b',
+        signInState: r => signInState.get(r),
+      }),
+      onSignInRequired: (route) => { signInState.set(route, false) },
+      onQuotaExhausted: (route, { error } = {}) => { pool.markExhausted(route, { error }) },
+      onQuotaHealthy: route => pool.markHealthy(route),
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => home,
+      toolsFor: () => [],
+    })
+    t.after(async () => { await adapter.dispose() })
+    const releaseB = adapter.gateRoute('local-codex-cli@b')
+    if (!parked) {
+      setTimeout(() => releaseB(), 25)
+    }
+    let caught
+    try {
+      for await (const ev of adapter.stream({
+        sessionId: `s-r46-${parked ? 'parked' : 'transient'}`,
+        provider: 'local-codex-cli',
+        model: 'default',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      })) {
+        void ev
+      }
+    } catch (err) {
+      caught = err
+    } finally {
+      if (parked) releaseB()
+    }
+    return { caught, backupPrompts }
+  }
+
+  const transientRes = await runCase({ parked: false })
+  assert.equal(transientRes.caught?.code, 'LOCAL_AGENT_FAILOVER_ARMED', 'transiently gated backup B must still yield non-blocking LOCAL_AGENT_FAILOVER_ARMED')
+  assert.equal(transientRes.caught?.causeCode, 'LOCAL_AGENT_SIGNIN')
+  assert.equal(transientRes.backupPrompts, 0, 'partial turn must never be replayed')
+
+  const parkedRes = await runCase({ parked: true })
+  assert.equal(parkedRes.caught?.code, 'LOCAL_AGENT_SIGNIN', 'parked backup B must not wait and must surface LOCAL_AGENT_SIGNIN')
+  assert.equal(parkedRes.backupPrompts, 0)
+})
+
+test('structured 401 using data.error.type authentication_error classifies as LOCAL_AGENT_SIGNIN and fails over to backup B (R46 P2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r46-auth-type-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { LocalAgentAdapter } = await import('../src/host/local-agents/adapter.js')
+  const { QuotaFailoverPool } = await import('../src/host/local-agents/failover.js')
+  const pool = new QuotaFailoverPool()
+  const profiles = [{ id: 'b', baseRoute: 'local-codex-cli', name: 'Backup B' }]
+  const routes = ['local-codex-cli', 'local-codex-cli@b']
+  const signInState = new Map([['local-codex-cli', true], ['local-codex-cli@b', true]])
+  const records = new Map()
+  const makeFakeEngine = route => ({
+    open: async () => ({
+      id: `eng-${route}`,
+      events: [],
+      waiters: [],
+      push(ev) {
+        if (this.waiters.length > 0) this.waiters.shift()(ev)
+        else this.events.push(ev)
+      },
+      next() {
+        return this.events.length > 0
+          ? Promise.resolve(this.events.shift())
+          : new Promise(resolve => { this.waiters.push(resolve) })
+      },
+    }),
+    prompt: async (session) => {
+      if (route === 'local-codex-cli') {
+        session.push({
+          type: 'error',
+          error: {
+            data: { error: { type: 'authentication_error', message: 'Invalid API key', status: 401 } },
+            message: 'Invalid API key',
+            status: 401,
+          },
+        })
+        return
+      }
+      session.push({ type: 'text', text: 'ok-from-B-on-type' })
+      session.push({ type: 'done' })
+    },
+    close: async () => {},
+  })
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {}, noteLocalAgentEvent() {} },
+    profiles: () => profiles,
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/codex',
+    spawnEngine: (_kind, route) => makeFakeEngine(route),
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: r => signInState.get(r),
+    }),
+    onSignInRequired: (route) => { signInState.set(route, false) },
+    onQuotaExhausted: (route, { error } = {}) => { pool.markExhausted(route, { error }) },
+    onQuotaHealthy: route => pool.markHealthy(route),
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => home,
+    toolsFor: () => [],
+  })
+  t.after(async () => { await adapter.dispose() })
+
+  const out = []
+  for await (const chunk of adapter.stream({
+    sessionId: 's-r46-type-auth',
+    provider: 'local-codex-cli',
+    model: 'default',
+    messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+  })) {
+    if (chunk.type === 'text-delta') out.push(chunk.text)
+  }
+  assert.equal(out.join(''), 'ok-from-B-on-type', 'data.error.type=authentication_error with status 401 must fail over to B')
+  assert.equal(signInState.get('local-codex-cli'), false)
 })

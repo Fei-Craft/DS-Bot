@@ -1838,6 +1838,17 @@ export class LocalAgentAdapter extends LlmAdapter {
     return this.forkUnsupportedRoutes.has(route) || this.engines.get(route)?.forkSupported === false
   }
 
+  isValidFailoverRouteForBound(sessionId, route, boundRoute) {
+    if (boundRoute === undefined || boundRoute === route) return true
+    if (typeof this.deps.resolveQuotaRoute !== 'function') return true
+    const resolved = this.deps.resolveQuotaRoute(boundRoute, {
+      sessionId: String(sessionId),
+      warmRoute: route,
+      ephemeral: true,
+    })
+    return resolved?.route === route
+  }
+
   // Forks a local CLI session natively when the engine supports it (Codex `thread/fork`
   // or Claude `--resume <id> --fork-session`) so a background task inherits parent context.
   // Returns `{ cliSessionId }` on success, or `undefined` to fall back to a fresh Session.
@@ -1868,6 +1879,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           const boundBase = boundSpecNow.baseRoute ?? boundRouteNow
           if (sourceBase !== boundBase) return null
           if (boundSpecNow.autoFailover === false || specNow.autoFailover === false) return null
+          if (!this.isValidFailoverRouteForBound(fromId, routeNow, boundRouteNow)) return null
         }
       }
       return { liveNow, recordNow, specNow, boundRouteNow }
@@ -3304,11 +3316,27 @@ export class LocalAgentAdapter extends LlmAdapter {
               throw new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })
             }
           }
-        } else if (yieldedFromDrain && typeof this.deps.resolveQuotaRoute === 'function') {
-          const standby = this.deps.resolveQuotaRoute(requestedRoute, {
+        } else if (yieldedFromDrain && !options.signal?.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
+          let standby = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
             exclude: new Set([effectiveRoute]),
           })
+          // Wait only for transient config/update gates on standby siblings (never
+          // parked gates) so a brief alias save on backup B does not falsely emit a
+          // Bot-blocking failure for queued works after partial output.
+          while (standby?.route == null && Array.isArray(standby?.gatedRoutes) && standby.gatedRoutes.length > 0) {
+            const active = standby.gatedRoutes.filter(gated => this.hasRouteGate(gated) && !this.isRouteParked(gated))
+            if (active.length === 0) break
+            try {
+              await this.waitAnyGate(active, options.signal)
+            } catch {
+              break
+            }
+            standby = this.deps.resolveQuotaRoute(requestedRoute, {
+              sessionId: String(sessionId),
+              exclude: new Set([effectiveRoute]),
+            })
+          }
           if (standby?.route && standby.route !== effectiveRoute) {
             this.deps.onQuotaFailover?.({
               sessionId: String(sessionId),
@@ -4451,6 +4479,9 @@ export class LocalAgentAdapter extends LlmAdapter {
             }
             if (boundSpec.autoFailover === false || specNow.autoFailover === false) {
               throw new LlmError(`${specNow.name} is unavailable for failover`, 'LOCAL_AGENT_EXIT')
+            }
+            if (!this.isValidFailoverRouteForBound(key, route, boundRoute)) {
+              throw new LlmError('the Bot switched to a different local agent account', 'LOCAL_AGENT_EXIT')
             }
             return { specNow, boundRoute }
           }
@@ -5658,6 +5689,7 @@ function toLlmError(error, live) {
   const upstream = [error?.data?.error, error?.data].filter(value => value !== null && typeof value === 'object' && !Array.isArray(value))
   const text = [...new Set([errorText(error), ...upstream.flatMap(value => [value.message, value.detail]).filter(nonEmptyString)])].join('\n')
   const upstreamCode = upstream.map(value => value?.code).find(nonEmptyString)
+  const upstreamType = upstream.map(value => value?.type).find(nonEmptyString) ?? (nonEmptyString(error?.type) ? error.type : undefined)
   const status = upstream.map(value => httpStatusOfError(value, '')).find(value => Number.isInteger(value) && value >= 100 && value <= 599)
     ?? httpStatusOfError(error, text)
   // Classify auth and explicit rate-limit/quota (including TPM "too many tokens per minute")
@@ -5677,19 +5709,25 @@ function toLlmError(error, live) {
     code: 'LOCAL_AGENT_ERROR', message: text, status,
     data: error?.data,
     providerCode: upstreamCode ?? error?.code, errorCode: error?.errorCode,
-    type: upstream.map(value => value.type).find(nonEmptyString) ?? error?.type,
+    type: upstreamType,
     error: error?.data?.error ?? error?.error,
   })
   const inputBlocked = !rateLimitOrQuota && !overflow && localFailure === INPUT_CONTENT_BLOCKED
+  const repairedCode = repairCode(upstreamCode, inputBlocked)
+    ?? repairCode(error?.code, inputBlocked)
+    ?? repairCode(upstreamType, inputBlocked)
   const code = error?.code === 'NO_ADAPTER' ? 'LOCAL_AGENT_MISSING'
-    : upstreamCode !== undefined ? repairCode(upstreamCode, inputBlocked) ?? upstreamCode
-      : repairCode(error?.code, inputBlocked) ?? (
-        /not signed in|not logged in|login required|unauthorized|unauthenticated|re-?authenticate|token (?:has )?expired|authentication|auth failed/i.test(text) ? 'LOCAL_AGENT_SIGNIN'
-          : rateLimitOrQuota ? 'LOCAL_AGENT_QUOTA'
-            : overflow ? 'CONTEXT_WINDOW_EXCEEDED'
-              : overload ? 'LOCAL_AGENT_BUSY'
-                : /exited|spawn|ENOENT/i.test(text) ? 'LOCAL_AGENT_EXIT'
-                  : nonEmptyString(error?.code) ? error.code : 'LOCAL_AGENT_ERROR')
+    : inputBlocked && (repairedCode === undefined || repairedCode === INPUT_CONTENT_BLOCKED) ? INPUT_CONTENT_BLOCKED
+      : repairedCode !== undefined ? repairedCode
+        : status === 401 ? 'LOCAL_AGENT_SIGNIN'
+          : upstreamCode !== undefined ? upstreamCode
+            : (
+              /not signed in|not logged in|login required|unauthorized|unauthenticated|re-?authenticate|token (?:has )?expired|authentication|auth failed/i.test(text) ? 'LOCAL_AGENT_SIGNIN'
+                : rateLimitOrQuota ? 'LOCAL_AGENT_QUOTA'
+                  : overflow ? 'CONTEXT_WINDOW_EXCEEDED'
+                    : overload ? 'LOCAL_AGENT_BUSY'
+                      : /exited|spawn|ENOENT/i.test(text) ? 'LOCAL_AGENT_EXIT'
+                        : nonEmptyString(error?.code) ? error.code : 'LOCAL_AGENT_ERROR')
   const genericRequest = /^(?:invalid_request(?:_error)?|bad_request|http_400)$/i.test(code)
   const normalized = code === 'LOCAL_AGENT_ERROR' && localFailure === 'LOCAL_AGENT_BUSY' ? localFailure
     : inputBlocked && (code === 'LOCAL_AGENT_ERROR' || genericRequest) ? INPUT_CONTENT_BLOCKED : code
