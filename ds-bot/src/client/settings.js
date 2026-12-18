@@ -27,6 +27,7 @@ import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js
 import { isShortcutRecording } from './shortcuts-model.js'
 import { isImeComposing } from './enter-key.js'
 import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
+import { WorkerRoutingSection } from './worker-settings.js'
 import {
   AboutPage,
   ApiPage,
@@ -194,6 +195,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {
         }),
         prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
       ...newBotDsh.map(id => dshItem(dsh, id))),
+    h(WorkerRoutingSection, { key: 'worker-routing', roster, actions, run, readOnly }),
     h(SetSection, { key: 'basics', title: t('Basics') },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
       h(SetRow, { label: t('Enter sends message'), settingId: 'enter-send' },

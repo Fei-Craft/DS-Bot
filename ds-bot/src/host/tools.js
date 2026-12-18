@@ -28,6 +28,7 @@ import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
 import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
+import { ROUTER_ALLOWED_TOOLS, ROUTER_ONLY_TOOLS, WORKER_HIDDEN_TEAM_TOOLS, WORKER_ONLY_TOOLS } from './workers.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
@@ -2229,6 +2230,8 @@ export function install(rt) {
     inRoom: rt.roomsOf?.(rt.selfOf(id))?.length > 0,
     isGroup: rt.groupOwners?.has(id) === true,
     isTask: rt.taskOwners?.has(id) === true,
+    isWorker: rt.workerOwners?.has(id) === true,
+    isRouterPrimary: rt.isRouterPrimarySession?.(id) === true,
     hasTaskRoom: rt.taskOwners?.get(id)?.roomId !== undefined,
     preserveTaskPrefix: rt.taskOwners?.get(id)?.preservePrefix === true,
     hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
@@ -2244,7 +2247,7 @@ export function install(rt) {
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.isWorker ? 1 : 0}:${s.isRouterPrimary ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2253,6 +2256,22 @@ export function install(rt) {
     if (!rt.isBotSession(id)) return hidden
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
+    if (s.isWorker) {
+      for (const name of WORKER_HIDDEN_TEAM_TOOLS) hidden.add(name)
+      for (const name of MAIN_ONLY_TOOLS) hidden.add(name)
+      for (const name of GROUP_ONLY_TOOLS) hidden.add(name)
+      hidden.add('group_schedule_create')
+      hidden.add('schedule_script')
+      hidden.add(VAULT_SHELL_TOOL)
+      if (!s.hasPacks) {
+        for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
+      }
+      return hidden
+    }
+    for (const name of WORKER_ONLY_TOOLS) hidden.add(name)
+    if (!s.isRouterPrimary) {
+      for (const name of ROUTER_ONLY_TOOLS) hidden.add(name)
+    }
     if (!rt.canScheduleInGroup?.(id)) hidden.add('group_schedule_create')
     if (!rt.canScriptSchedule?.(id)) hidden.add('schedule_script')
     if (!groupVaultShell(id)) hidden.add(VAULT_SHELL_TOOL)
@@ -2282,7 +2301,7 @@ export function install(rt) {
     if (!rt.isBotSession(id)) return hidden
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
-    if (s.isTask && !s.preserveTaskPrefix) {
+    if ((s.isTask && !s.preserveTaskPrefix) || s.isWorker) {
       for (const name of TASK_HIDDEN_GLOBAL_TOOLS) hidden.add(name)
     }
     return hidden
@@ -3373,6 +3392,24 @@ export function install(rt) {
     if (botId && isConnectorDeniedTool(botId, exec.name)) {
       return `Tool "${exec.name}" is disabled for this Bot: its connector is switched off in DS Bot settings.`
     }
+    if (rt.isRouterPrimarySession?.(exec.agent?.id)) {
+      if (!ROUTER_ALLOWED_TOOLS.has(exec.name)) {
+        return `This Bot runs in Router mode and does not execute "${exec.name}" directly in its primary thread. Dispatch a Worker Session with worker_start instead.`
+      }
+    }
+    if (rt.workerOwners?.has(exec.agent?.id)) {
+      if (ROUTER_ONLY_TOOLS.includes(exec.name)) {
+        return 'Worker Sessions are strictly flat and cannot spawn or manage nested Workers. Report back with worker_report or ask the Router with worker_ask_router.'
+      }
+      if (exec.name === 'ask_user' || exec.name === 'show_view' || exec.name === 'request_secret') {
+        return 'Worker Sessions do not open user cards directly. Call worker_ask_router so the primary Router thread can ask the user.'
+      }
+      if (exec.name === 'browser_handoff') return 'Worker Sessions cannot hand the browser to the user directly. Call worker_ask_router instead.'
+      if (exec.name === 'plugin_manager') return 'Worker Sessions cannot manage plugins. Report back to the Router instead.'
+      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') {
+        return 'Worker Sessions cannot create or change schedules. Report back to the Router instead.'
+      }
+    }
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
@@ -3491,7 +3528,8 @@ export function install(rt) {
       }
       if (Array.isArray(declarations)) {
         const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
-        const dropName = name => hidden.has(name) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
+        const isRouterPrimary = rt.isRouterPrimarySession?.(id) === true
+        const dropName = name => hidden.has(name) || (isRouterPrimary && !ROUTER_ALLOWED_TOOLS.has(name)) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
         const kept = declarations.filter(tool => !dropName(tool?.name))
         if (kept.length < declarations.length && canAssignProp(context, 'toolStep')) {
           const hadOwn = Object.hasOwn(context, 'toolStep')
@@ -3517,17 +3555,18 @@ export function install(rt) {
   const filterAssembled = (agent, id, assembled) => {
     if (!rt.isBotSession(id) || assembled === undefined || assembled === null) return assembled
     const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
+    const isRouterPrimary = rt.isRouterPrimarySession?.(id) === true
     const localCli = rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
     const scopedTools = scoped.get(id)?.added
     const hasBridgedTool = name => bridged?.has(name) && !hidden.has(name) && scopedTools?.has(name) === true
-    const dropTool = tool => hidden.has(tool?.name) || isConnectorDeniedTool(rt.selfOf(id), tool?.name)
+    const dropTool = tool => hidden.has(tool?.name) || (isRouterPrimary && !ROUTER_ALLOWED_TOOLS.has(tool?.name)) || isConnectorDeniedTool(rt.selfOf(id), tool?.name)
     const dropSection = (section) => {
       const name = section?.name
       if (HIDDEN_SECTIONS.has(name)) return true
       if (typeof name === 'string' && name.startsWith('tool:')) {
         const toolName = name.slice(5)
-        return hidden.has(toolName) || (bridged !== undefined && !bridged.has(toolName))
+        return hidden.has(toolName) || (isRouterPrimary && !ROUTER_ALLOWED_TOOLS.has(toolName)) || (bridged !== undefined && !bridged.has(toolName))
       }
       // Plugins can contribute tool instructions outside the tool: namespace.
       // Local CLIs need only DS Bot context and prose for bridged tools.

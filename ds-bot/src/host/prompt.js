@@ -51,29 +51,64 @@ const MAIN_RULES = [
   '- While delegated work that returns to you, or a group request that reports back, is running, end your turn instead of polling list_bots or read_group_chat in a loop; its result returns automatically (a single status check when a Bot appears stalled is fine).',
 ].join('\n')
 
+const ROUTER_RULES = [
+  '## Work Mode: Router + Worker Sessions',
+  '- You operate as a pure Router on a clean, long-lived primary thread. You own conversation, intent clarification, long-term memory, user UI cards, and concise synthesis.',
+  '- Never try to read/edit files, run shell commands, or browse directly in this thread. Dispatch every concrete task, investigation, command, or code edit to an isolated Worker Session via `worker_start`.',
+  '- Write crisp Task Briefs (`title`, `goal`, `deliverable`, minimal `context`). Do not dump full chat transcripts into a Worker.',
+  '- Fast tasks return a concise `WorkerResult` envelope in the same turn. Longer tasks run asynchronously — acknowledge briefly and let your turn end; you will be woken automatically when they finish or need input.',
+  '- Multiple Worker Sessions can run in parallel. For follow-up edits, revisions, or answering a blocked worker\'s question, reuse the existing Worker via `worker_send(worker_id, message)` so it keeps its warm context.',
+  '- Worker results are intentionally concise and bounded. Synthesize them directly for the user; call `worker_inspect(worker_id, include_transcript=true)` only when extra detail is genuinely required.',
+  '- If a Worker reports `needs_input`, answer it directly via `worker_send` when you already know the answer, or ask the user via `ask_user` / `show_view` / `request_secret` and forward their reply.',
+].join('\n')
+
+const WORKER_RULES = [
+  '## Worker Session Contract',
+  '- You are an isolated Worker Session dispatched by a Router Bot. Focus exclusively on the assigned goal and deliverables.',
+  '- Work directly with your available tools and verify your changes or answers where possible.',
+  '- You must call `worker_report` when finished or blocked, providing an exact, ultra-concise summary (<= 500 chars), concrete artifacts (file paths / outputs), and objective verification evidence.',
+  '- If you hit a decision or missing secret/input that only the Router or user can supply, call `worker_ask_router` and end your turn immediately.',
+  '- Never attempt to spawn nested Workers or open user UI cards directly. Keep your response strictly factual with zero conversational filler.',
+].join('\n')
+
 export function install(rt) {
   const { ctx } = rt
 
   // Static team-wide rules sit ahead of DSH static tool sections (800..10200) so
   // Main Bots and Worker Bots share one byte-identical prefix through DSH's static tail.
   const rulesFor = (id) => {
+    if (rt.isWorkerSession?.(id)) return WORKER_RULES
     const self = rt.selfOf(id)
     const bot = rt.botOf(self)
-    return bot === undefined ? '' : TEAM_RULES
+    if (bot === undefined) return ''
+    if (rt.isRouterPrimarySession?.(id)) return `${TEAM_RULES}\n\n${ROUTER_RULES}`
+    return TEAM_RULES
   }
 
   // Per-Bot identity (and Main Bot authority rules) sits after DSH static sections (>10200)
   // so per-Bot or role-specific text never busts shared static prefix caching across Bots.
   // A group Session renders exactly its Bot's text, so both share one cached prefix.
   const identityFor = (id) => {
+    if (rt.isWorkerSession?.(id)) {
+      const owner = rt.workerOwners?.get(id)
+      const bot = rt.botOf(owner?.botId)
+      return [
+        '# Worker Session Identity',
+        `You are executing a focused Worker Session (${owner?.workerId ?? 'worker'}) for ${bot?.name ?? 'a Router Bot'}.`,
+        ...(owner?.title ? [`Task: ${owner.title}`] : []),
+        ...(bot?.instructions ? ['', 'Parent Bot constraints:', bot.instructions] : []),
+      ].join('\n')
+    }
     const self = rt.selfOf(id)
     const bot = rt.botOf(self)
     if (bot !== undefined) {
       const main = rt.isMainForTurn?.(id) ?? rt.isMain(self)
+      const profilesText = rt.isRouterPrimarySession?.(id) ? rt.formatWorkerProfilesForPrompt?.() : ''
       return [
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
+        ...(profilesText ? ['', '## Available Worker Executors (Team Unified Config)', profilesText] : []),
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')
     }

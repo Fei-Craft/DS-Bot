@@ -25,6 +25,7 @@ import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { ApprovalSettings } from './approval-settings.js'
 import { BotConnectors } from './bot-connectors.js'
+import { WorkModeCard } from './worker-settings.js'
 import { InlineText, SettingCard as Card, SettingRow, Switch, SwitchRow } from './ui/controls.js'
 
 export { Card, InlineText, Switch, SwitchRow }
@@ -266,6 +267,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, disabled: readOnly, onSave: name => save({ name }) })),
       h(Row, { label: t('Label') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) }))),
     h(RunModeCard, { bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote, drawer }),
+    h(WorkModeCard, { bot, actions, run, Card, disabled: readOnly }),
     !botEngineOf(bot) ? h(Card, { title: t('Agent preset') },
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' },

@@ -21,10 +21,11 @@ import { TaskBoard } from './task-board.js'
 import { GroupDelegations } from './group-delegations.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
+import { WorkerInspectorView } from './worker-island.js'
 import { useEscape } from './overlay-hooks.js'
 import { t } from './i18n.js'
 
-const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
+const TAB_LABELS = { details: 'Details', workers: 'Workers', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
 
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' } }
 const shortUrl = url => String(url ?? '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
@@ -238,8 +239,10 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
   const owner = roster.byId[sessionId]
   const part = owner ? currentPart(owner) : sessionId
   const isMainBot = isMainOf(roster, owner?.id)
+  const hasWorkersTab = Boolean(owner && (owner.workMode === 'router' || (owner.workers?.length ?? 0) > 0))
   const [tab, setTab] = useState(
-    startTab === 'computer' && owner && roster.computer?.enabled === true ? 'computer'
+    startTab === 'workers' && hasWorkersTab ? 'workers'
+      : startTab === 'computer' && owner && roster.computer?.enabled === true ? 'computer'
       : startTab === 'browser' && owner ? 'browser'
       : 'details',
   )
@@ -255,6 +258,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
   const bot = owner
   const tabs = [
     'details',
+    ...(hasWorkersTab ? ['workers'] : []),
     ...(bot ? ['browser'] : []),
     ...(bot && roster.computer?.enabled === true ? ['computer'] : []),
   ]
@@ -400,5 +404,6 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
           h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, usage))) : null,
         h(ScheduleSummary, { key: 'routines', bot, actions }),
       ] : null,
+      bot && activeTab === 'workers' ? h(WorkerInspectorView, { bot, roster, actions }) : null,
       bot && activeTab === 'browser' ? h(BrowserCards, { bot, sessionId, roster, actions, useBrowserTabs, useBrowserPages }) : null)]
 }

@@ -428,16 +428,19 @@ export function install(rt) {
 
   const ownerAt = (sessionId, id, seen) => {
     const group = rt.groupOwners.get(id)
+    const workerOwner = rt.workerOwners?.get(id)
     const taskOwner = rt.taskOwners?.get(id)
-    const liveBotId = group?.botId ?? taskOwner?.botId ?? rt.chatOwners.get(id)
+    const liveBotId = group?.botId ?? workerOwner?.botId ?? taskOwner?.botId ?? rt.chatOwners.get(id)
     if (liveBotId !== undefined) {
       const task = taskOwner === undefined ? undefined : rt.taskBySession?.(id)?.task
-      const taskTitle = task?.title
-      const roomId = group ? group.roomId : (taskOwner?.roomId ?? task?.roomId)
+      const taskTitle = workerOwner?.title ?? task?.title
+      const taskId = workerOwner?.workerId ?? taskOwner?.taskId
+      const roomId = group ? group.roomId : (workerOwner?.roomId ?? taskOwner?.roomId ?? task?.roomId)
       return {
         sessionId, ownerSessionId: id, lineageSessionIds: [...seen], botId: liveBotId,
         ...(roomId !== undefined ? { roomId } : {}),
-        ...(taskOwner ? { taskId: taskOwner.taskId, ...(taskTitle ? { taskTitle } : {}) } : {}),
+        ...(taskId !== undefined ? { taskId, ...(taskTitle ? { taskTitle } : {}) } : {}),
+        ...(workerOwner !== undefined ? { workerId: workerOwner.workerId, ...(workerOwner.title ? { workerTitle: workerOwner.title } : {}) } : {}),
       }
     }
     const past = rt.pastOwners?.get(id)
@@ -481,6 +484,12 @@ export function install(rt) {
       return false
     }
     if (typeof rt.botOf === 'function' && rt.botOf(owner.botId) === undefined) return false
+    if (owner.workerId !== undefined) {
+      const liveWorker = rt.workerOwners?.get(sid)
+      if (!liveWorker || liveWorker.workerId !== owner.workerId || liveWorker.botId !== owner.botId) return false
+      if (owner.roomId !== undefined && rt.roomOf?.(owner.roomId) === undefined) return false
+      return true
+    }
     if (owner.taskId !== undefined) {
       const liveTask = rt.taskOwners?.get(sid)
       if (!liveTask || liveTask.taskId !== owner.taskId || liveTask.botId !== owner.botId) return false

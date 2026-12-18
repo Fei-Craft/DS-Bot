@@ -166,6 +166,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         return { ...state, renaming: false, tab: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
       })
     },
+    openWorkerInspector: (id) => {
+      if (!id) return
+      ui.set(state => ({ ...state, renaming: false, tab: 'workers', details: id, view: 'details', panelYield: yieldTo(state, 'details') }))
+    },
     // The open panel follows the main view; a subject with no browser (a group
     // chat, an outside Session) settles on the details view. So does one that
     // does not own the open side chat. Moving between parts of the same Bot or
@@ -452,6 +456,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
     setPrefs: prefs => after(call('set-prefs', prefs)),
+    workerList: body => call('worker-list', body ?? {}),
+    workerRead: body => call('worker-read', body ?? {}),
+    workerSend: body => after(call('worker-send', body ?? {})),
+    workerStop: body => after(call('worker-stop', body ?? {})),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: image => call('background-add', { image }),
     setChatBackground: body => after(call('set-chat-background', body)),
@@ -1584,6 +1592,11 @@ export function assembleTeamActions({
     toggleDetails: (id, force) => {
       browserCtrl.cancelPendingOpen?.()
       baseActions.toggleDetails(id, force)
+      host.afterToggleDetails?.()
+    },
+    openWorkerInspector: (id) => {
+      browserCtrl.cancelPendingOpen?.()
+      baseActions.openWorkerInspector(id)
       host.afterToggleDetails?.()
     },
     setPanelView: (view) => {
