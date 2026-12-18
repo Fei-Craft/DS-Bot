@@ -1598,7 +1598,7 @@ export const Transcript = memo(function Transcript({
         },
           !isRoom && dmChat.historyReloaded ? h('div', { key: 'history-reloaded', className: 'bt-time-sep', role: 'separator' }, t('Conversation history was reloaded')) : null,
           isRoom
-            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, clock: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
+            ? h(MemoChatRows, { items: visibleRoomItems, sessionId, roster, actions, useUi: hooks.useUi, useWork, clock: true, renderUserAttachments: renderRoomUserAttachments, renderUserText: renderRoomUserText })
             : h(SessionTranscript, {
               log: dmChat.log,
               sessionId: dmChat.displaySessionId ?? viewedSessionId,

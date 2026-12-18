@@ -11,9 +11,9 @@ import { BotMark, toolState } from './mark.js'
 import { lruGet, lruSet } from './memo.js'
 import { postReactionIdentity } from './reaction-key.js'
 import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js'
-import { GroupFailureEvent } from './turn-error.js'
+import { canRetryGroupFailure, GroupFailureEvent } from './turn-error.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
-import { compactGroupReplies, walkCalls } from './transcript-compaction.js'
+import { compactGroupReplies, latestGroupReplyFailureIndices, walkCalls } from './transcript-compaction.js'
 export {
   compactChatRows,
   compactGroupReplies,
@@ -21,6 +21,8 @@ export {
   groupFailureSignature,
   isFoldableChatEventRow,
   isFoldableRelay,
+  latestGroupFailureIndices,
+  latestGroupReplyFailureIndices,
   turnErrorSignature,
 } from './transcript-compaction.js'
 
@@ -270,9 +272,10 @@ function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
       : null)
 }
 
-export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false }) {
+export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false, latestFailed = false, memberActive = false, readOnly = false }) {
   if (reply.kind === 'failed') {
-    return h(GroupFailureEvent, { reply, bot })
+    const canRetry = canRetryGroupFailure({ reply, bot, room, latestForBot: latestFailed, readOnly, actions })
+    return h(GroupFailureEvent, { reply, bot, room, canRetry, retryingExternal: memberActive, actions })
   }
   if (reply.kind === 'helper-failed') {
     return h('div', { className: 'bt-event bt-event-error', role: 'status', title: reply.text || undefined },
@@ -324,7 +327,9 @@ export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused 
 const MAX_SETTLED_ROWS = 120
 export const settledRows = new Map()
 
-export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
+const NOOP_WORK = () => undefined
+
+export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork = NOOP_WORK, openFile, parts }) {
   const { GroupMessage, EarlierUser, Shimmer, workPhrase } = parts
   const [live, setLive] = useState({ replies: [], speaking: [] })
   useEffect(() => {
@@ -414,18 +419,27 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       broken = parsed.broken
     }
   }
+  const room = roster.roomsById[sessionId]
   const pending = range !== undefined ? (view?.open ? view.speaking ?? [] : []) : done ? [] : live.speaking
-  const doing = JSON.parse(useWork?.(work => JSON.stringify(pending.map((id) => {
-    const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find(item => item.botId === id)
+  const doing = JSON.parse(useWork(work => JSON.stringify(pending.map((id) => {
+    const entry = work.rooms?.[room?.id]?.find(item => item.botId === id)
     return entry ? [entry.tool, entry.tool ? workPhrase(entry) : '', entry.since, entry.switching === true] : []
   }))) ?? '[]')
+  const activeWorkBotsKey = useWork(work => (room?.id && Array.isArray(work?.rooms?.[room.id])
+    ? work.rooms[room.id].map(entry => entry.botId).sort().join(',')
+    : '')) ?? ''
   if (replies.length === 0 && pending.length === 0) {
     return broken ? h('div', { className: 'bt-group-replies' }, h('div', { className: 'bt-event' }, t('The group replies could not be shown'))) : h(CellEmpty)
   }
-  const room = roster.roomsById[sessionId]
+  const activeBotIds = new Set(pending)
+  if (activeWorkBotsKey !== '') {
+    for (const id of activeWorkBotsKey.split(',')) if (id) activeBotIds.add(id)
+  }
   const stacked = stackReplies(replies)
   const compacted = compactGroupReplies(stacked)
   const latestRound = range === undefined || view?.open === true
+  const latestFailureIndices = latestRound ? latestGroupReplyFailureIndices(compacted) : new Set()
+  const readOnly = Boolean(roster?.readOnly)
   let lastPausedIndex = -1
   if (latestRound) {
     for (let at = compacted.length - 1; at >= 0; at -= 1) {
@@ -439,7 +453,20 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
       return h('div', { key: `goal-${index}`, className: 'bt-event', title: reply.text || undefined },
         h('span', { className: 'bt-event-ico', 'aria-hidden': true }, h(GoalIcon)), goalEventText(reply))
     }
-    return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, actions, latestPaused: at === lastPausedIndex })
+    const latestFailed = at >= 0 && latestFailureIndices.has(at)
+    const memberActive = latestFailed && typeof reply.botId === 'string' && activeBotIds.has(reply.botId)
+    return h(RelayEvent, {
+      key: `${reply.botId ?? reply.kind}-${index}`,
+      reply,
+      bot,
+      room,
+      sessionId,
+      actions,
+      latestPaused: at === lastPausedIndex,
+      latestFailed,
+      memberActive,
+      readOnly,
+    })
   }
   return h('div', { className: 'bt-group-replies' },
     compacted.map((entry, at) => {

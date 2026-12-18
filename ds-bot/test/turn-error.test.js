@@ -12,7 +12,8 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "import './src/client/locales/all.js'",
-      "export { FailureCell, accountModel, failureFacts, failureText, fixesFor, retryShown } from './src/client/turn-error.js'",
+      "export { FailureCell, accountModel, canRetryGroupFailure, failureFacts, failureText, fixesFor, retryShown } from './src/client/turn-error.js'",
+      "export { latestGroupFailureIndices, latestGroupReplyFailureIndices } from './src/client/transcript-grouping.js'",
       "export { installLocale } from './src/client/i18n.js'",
     ].join('\n'),
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
@@ -59,7 +60,7 @@ runInNewContext(outputFiles[0].text, {
   clearTimeout: () => {},
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
-const { FailureCell, accountModel, failureFacts, failureText, fixesFor, retryShown, installLocale } = module.exports
+const { FailureCell, accountModel, canRetryGroupFailure, failureFacts, failureText, fixesFor, retryShown, installLocale, latestGroupFailureIndices, latestGroupReplyFailureIndices } = module.exports
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 const walk = (node, match, out = []) => {
@@ -807,4 +808,58 @@ test('consecutive >= 2 recoverable failures show a clean-part hint and secondary
 test('INVALID_TOOL_ARGUMENTS maps to the same user-facing reply error copy as MALFORMED_RESPONSE', () => {
   assert.equal(failureText('INVALID_TOOL_ARGUMENTS', 'OpenAI'), failureText('MALFORMED_RESPONSE', 'OpenAI'))
   assert.match(failureText('INVALID_TOOL_ARGUMENTS', 'OpenAI'), /unreadable reply/i)
+})
+
+test('canRetryGroupFailure and latestGroupFailureIndices gate group Retry accurately', () => {
+  const room = { id: 'room-1', members: ['b1', 'b2'], memberSessions: { b1: 'r1-b1', b2: 'r1-b2' } }
+  const b1 = { id: 'b1', name: 'Dev' }
+  const actions = { resume: () => {} }
+  const transport = { kind: 'failed', botId: 'b1', code: 'TRANSPORT' }
+
+  assert.equal(canRetryGroupFailure({ reply: transport, bot: b1, room, latestForBot: true, readOnly: false, actions }), true)
+  assert.equal(canRetryGroupFailure({ reply: transport, bot: b1, room, latestForBot: false, readOnly: false, actions }), false)
+  assert.equal(canRetryGroupFailure({ reply: transport, bot: b1, room, latestForBot: true, readOnly: true, actions }), false)
+  assert.equal(canRetryGroupFailure({ reply: transport, bot: b1, room, latestForBot: true, readOnly: false, actions: {} }), false)
+  assert.equal(canRetryGroupFailure({ reply: { kind: 'failed', botId: 'b1', code: 'INPUT_CONTENT_BLOCKED' }, bot: b1, room, latestForBot: true, actions }), false)
+  assert.equal(canRetryGroupFailure({ reply: { kind: 'failed', botId: 'b1', code: 'CLIENT_UPGRADE_REQUIRED' }, bot: b1, room, latestForBot: true, actions }), false)
+  assert.equal(canRetryGroupFailure({
+    reply: { kind: 'failed', botId: 'b1', code: 'AUTH' },
+    bot: { ...b1, blocked: { code: 'AUTH', roomId: 'room-1', sessionId: 'r1-b1' } },
+    room,
+    latestForBot: true,
+    actions,
+  }), false)
+  assert.equal(canRetryGroupFailure({ reply: { kind: 'failed', botId: 'b1', code: 'AUTH' }, bot: b1, room, latestForBot: true, actions }), true)
+  assert.equal(canRetryGroupFailure({
+    reply: transport,
+    bot: { id: 'b3', name: 'Former' },
+    room,
+    latestForBot: true,
+    actions,
+  }), false)
+  assert.equal(canRetryGroupFailure({
+    reply: transport,
+    bot: b1,
+    room: { ...room, memberSessions: {} },
+    latestForBot: true,
+    actions,
+  }), false)
+
+  // Per-member latest failure tracking ignores earlier parts and retires failures superseded by posts or grouped progress events.
+  const rows = [
+    { kind: 'relay', sessionId: 'room-old-part', reply: { kind: 'failed', botId: 'b1', code: 'TRANSPORT' } },
+    { kind: 'relay', reply: { kind: 'failed', botId: 'b1', code: 'TIMEOUT' } },
+    { kind: 'relay', reply: { kind: 'failed', botId: 'b2', code: 'TRANSPORT' } },
+    { kind: 'event-group', items: [{ kind: 'relay', reply: { kind: 'working', botId: 'b1' } }, { kind: 'relay', reply: { kind: 'done', botId: 'b1' } }] },
+    { kind: 'post', botId: 'b1', text: 'Done' },
+  ]
+  assert.deepEqual([...latestGroupFailureIndices(rows, { sessionId: 'room-1' })], [2])
+
+  // GroupReplies entry tracking behaves identically across folded event groups.
+  const entries = [
+    { reply: { kind: 'failed', botId: 'b1', code: 'TRANSPORT' }, index: 0 },
+    { reply: { kind: 'failed', botId: 'b2', code: 'SERVER' }, index: 1 },
+    { kind: 'event-group', index: 2, items: [{ reply: { kind: 'resumed', botId: 'b2' }, index: 2 }] },
+  ]
+  assert.deepEqual([...latestGroupReplyFailureIndices(entries)], [0])
 })

@@ -46537,6 +46537,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool-head-action{flex:none;display:inline-flex;align-items:center;padding-right:8px}
 .dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .dsb-tool-action:hover:not(:disabled){background:var(--bt-active);color:var(--bt-accent)}
+.dsb-tool-action:disabled{opacity:.5;cursor:default}
 .dsb-tool-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-tool-head{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
 .dsb-tool-head:hover:not(:disabled){background:var(--bt-hover)}
@@ -77115,6 +77116,49 @@ var compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compact
   mergeFail: (_a, b2, repeatCount) => ({ ...b2, reply: { ...b2.reply, repeatCount } }),
   group: (items) => ({ kind: "event-group", index: items[0].index, items })
 });
+var FAILURE_SUPERSEDING_RELAYS = /* @__PURE__ */ new Set(["done", "working", "resumed", "stopped", "approval"]);
+function trackRelayProgression(reply, at3, latestByBot, allowFailed) {
+  if (!reply || typeof reply !== "object" || typeof reply.botId !== "string" || reply.botId === "") return;
+  if (reply.kind === void 0 || FAILURE_SUPERSEDING_RELAYS.has(reply.kind)) {
+    latestByBot.delete(reply.botId);
+  } else if (reply.kind === "failed") {
+    if (allowFailed) latestByBot.set(reply.botId, at3);
+    else latestByBot.delete(reply.botId);
+  }
+}
+function latestGroupFailureIndices(rows2, { sessionId } = {}) {
+  const latestByBot = /* @__PURE__ */ new Map();
+  if (!Array.isArray(rows2)) return /* @__PURE__ */ new Set();
+  for (let at3 = 0; at3 < rows2.length; at3 += 1) {
+    const row = rows2[at3];
+    if (!row || typeof row !== "object") continue;
+    const inCurrentPart = sessionId === void 0 || row.sessionId === void 0 || row.sessionId === sessionId;
+    if (row.kind === "post") {
+      if (typeof row.botId === "string" && row.botId !== "") latestByBot.delete(row.botId);
+    } else if (row.kind === "relay") {
+      trackRelayProgression(row.reply, at3, latestByBot, inCurrentPart);
+    } else if (row.kind === "event-group" && Array.isArray(row.items)) {
+      for (const item of row.items) {
+        if (item?.kind === "relay") trackRelayProgression(item.reply, -1, latestByBot, false);
+      }
+    }
+  }
+  return new Set(latestByBot.values());
+}
+function latestGroupReplyFailureIndices(entries3) {
+  const latestByBot = /* @__PURE__ */ new Map();
+  if (!Array.isArray(entries3)) return /* @__PURE__ */ new Set();
+  for (let at3 = 0; at3 < entries3.length; at3 += 1) {
+    const entry = entries3[at3];
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.kind === "event-group" && Array.isArray(entry.items)) {
+      for (const item of entry.items) trackRelayProgression(item?.reply, -1, latestByBot, false);
+    } else {
+      trackRelayProgression(entry.reply, at3, latestByBot, true);
+    }
+  }
+  return new Set(latestByBot.values());
+}
 
 // src/client/goal-model.js
 init_i18n();
@@ -77661,9 +77705,50 @@ function groupFailureHint(code) {
       return t("Switch its model or ask it to go on.");
   }
 }
-function GroupFailureEvent({ reply, bot }) {
+var GROUP_RETRY_SETTLE_MS = 4e3;
+function canRetryGroupFailure({ reply, bot, room: room2, latestForBot = false, readOnly = false, actions }) {
+  if (!latestForBot || readOnly || !reply || reply.kind !== "failed") return false;
+  if (typeof actions?.resume !== "function") return false;
+  if (!bot?.id || !room2?.id || !Array.isArray(room2.members) || !room2.members.includes(bot.id)) return false;
+  const memberSessionId = room2.memberSessions?.[bot.id];
+  if (typeof memberSessionId !== "string" || memberSessionId === "") return false;
+  if (reply.code === "CLIENT_UPGRADE_REQUIRED") return false;
+  return retryShownForFailure(bot, reply.code, memberSessionId);
+}
+function GroupFailureEvent({ reply, bot, room: room2 = null, canRetry = false, retryingExternal = false, actions = null }) {
   const [open, setOpen] = (0, import_react60.useState)(false);
   const [copied, setCopied] = (0, import_react60.useState)(false);
+  const [retryState, setRetryState] = (0, import_react60.useState)("idle");
+  const mountedRef = (0, import_react60.useRef)(true);
+  const wasActiveRef = (0, import_react60.useRef)(retryingExternal);
+  const failureKey = `${reply?.time ?? ""}:${reply?.requestId ?? ""}:${reply?.repeatCount ?? 1}:${reply?.code ?? ""}`;
+  const prevFailureKeyRef = (0, import_react60.useRef)(failureKey);
+  (0, import_react60.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  (0, import_react60.useEffect)(() => {
+    if (prevFailureKeyRef.current !== failureKey) {
+      prevFailureKeyRef.current = failureKey;
+      setRetryState("idle");
+    }
+  }, [failureKey]);
+  (0, import_react60.useEffect)(() => {
+    if (wasActiveRef.current && !retryingExternal && retryState === "sent") {
+      setRetryState("idle");
+    }
+    wasActiveRef.current = retryingExternal;
+  }, [retryingExternal, retryState]);
+  (0, import_react60.useEffect)(() => {
+    if (retryState !== "sent" || retryingExternal) return void 0;
+    const timer3 = setTimeout(() => {
+      if (mountedRef.current) setRetryState("idle");
+    }, GROUP_RETRY_SETTLE_MS);
+    return () => clearTimeout(timer3);
+  }, [retryState, retryingExternal]);
+  const retrying = retryState !== "idle" || retryingExternal;
   const reason = failureLabelWithStatus(reply.code, reply.status, reply.text);
   const hint = groupFailureHint(reply.code);
   const extracted = shouldShowProviderReason(reply.code, reply.status) ? extractProviderReason(reply.text, reply.code, reply.status) : "";
@@ -77685,11 +77770,33 @@ function GroupFailureEvent({ reply, bot }) {
     }).catch(() => {
     });
   };
+  const onRetry = () => {
+    if (!canRetry || retrying || !room2?.id || !bot?.id || typeof actions?.resume !== "function") return;
+    const memberSessionId = room2.memberSessions?.[bot.id];
+    if (typeof memberSessionId !== "string" || memberSessionId === "") return;
+    setRetryState("busy");
+    void Promise.resolve(actions.resume(bot.id, { sessionId: memberSessionId, roomId: room2.id })).then(
+      () => {
+        if (mountedRef.current) setRetryState("sent");
+      },
+      (error) => {
+        if (mountedRef.current) setRetryState("idle");
+        actions.reportError?.(error, "group-retry");
+      }
+    );
+  };
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1;
   const failBadges = [
     renderRepeatBadge(repeatCount, "repeat"),
     facts2.length > 0 ? (0, import_react60.createElement)("span", { key: "toggle", className: "bt-fail-row-toggle-label" }, open ? t("Hide details") : t("Details")) : null
   ].filter(Boolean);
+  const retryAction = canRetry ? (0, import_react60.createElement)("button", {
+    type: "button",
+    className: "dsb-tool-action bt-fail-retry",
+    disabled: retrying,
+    "aria-busy": retrying || void 0,
+    onClick: onRetry
+  }, retrying ? t("Retrying…") : t("Retry")) : null;
   return (0, import_react60.createElement)(
     DeepViewRow,
     {
@@ -77700,6 +77807,7 @@ function GroupFailureEvent({ reply, bot }) {
       summary: detail && !open ? (0, import_react60.createElement)("span", { className: "bt-fail-row-reason", "data-provider-reason": "" }, detail) : null,
       summaryTitle: detail || void 0,
       badges: failBadges.length > 0 ? failBadges : null,
+      headerAction: retryAction,
       hasBody: facts2.length > 0,
       expanded: open,
       onToggle: facts2.length > 0 ? () => setOpen((value) => !value) : null,
@@ -77740,6 +77848,10 @@ var TURN_ERROR_CSS = `
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
+.bt-event.bt-fail-row .dsb-tool-head-row{gap:2px}
+.bt-event.bt-fail-row .dsb-tool-head-row>.dsb-tool-head{margin:2px 0 2px 2px;padding:6px 8px;border-radius:9px}
+.bt-event.bt-fail-row .dsb-tool-head-action{padding:0 8px 0 4px}
+.bt-event.bt-fail-row .bt-fail-retry{min-height:26px;padding:0 11px;border-radius:999px;font-size:12px}
 .bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
@@ -78043,9 +78155,10 @@ function RoomPauseEvent({ reply, bot, room: room2, canResume, actions }) {
     canResume ? (0, import_react61.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onContinue }, t("Continue")) : null
   );
 }
-function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused = false }) {
+function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused = false, latestFailed = false, memberActive = false, readOnly = false }) {
   if (reply.kind === "failed") {
-    return (0, import_react61.createElement)(GroupFailureEvent, { reply, bot });
+    const canRetry = canRetryGroupFailure({ reply, bot, room: room2, latestForBot: latestFailed, readOnly, actions });
+    return (0, import_react61.createElement)(GroupFailureEvent, { reply, bot, room: room2, canRetry, retryingExternal: memberActive, actions });
   }
   if (reply.kind === "helper-failed") {
     return (0, import_react61.createElement)(
@@ -78111,7 +78224,8 @@ function RelayEvent({ reply, bot, room: room2, sessionId, actions, latestPaused 
 }
 var MAX_SETTLED_ROWS = 120;
 var settledRows = /* @__PURE__ */ new Map();
-function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
+var NOOP_WORK = () => void 0;
+function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork = NOOP_WORK, openFile, parts }) {
   const { GroupMessage: GroupMessage2, EarlierUser: EarlierUser2, Shimmer: Shimmer2, workPhrase: workPhrase2 } = parts;
   const [live2, setLive] = (0, import_react61.useState)({ replies: [], speaking: [] });
   (0, import_react61.useEffect)(() => {
@@ -78218,18 +78332,25 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
       broken = parsed.broken;
     }
   }
+  const room2 = roster.roomsById[sessionId];
   const pending = range !== void 0 ? view?.open ? view.speaking ?? [] : [] : done ? [] : live2.speaking;
-  const doing = JSON.parse(useWork?.((work) => JSON.stringify(pending.map((id) => {
-    const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find((item) => item.botId === id);
+  const doing = JSON.parse(useWork((work) => JSON.stringify(pending.map((id) => {
+    const entry = work.rooms?.[room2?.id]?.find((item) => item.botId === id);
     return entry ? [entry.tool, entry.tool ? workPhrase2(entry) : "", entry.since, entry.switching === true] : [];
   }))) ?? "[]");
+  const activeWorkBotsKey = useWork((work) => room2?.id && Array.isArray(work?.rooms?.[room2.id]) ? work.rooms[room2.id].map((entry) => entry.botId).sort().join(",") : "") ?? "";
   if (replies.length === 0 && pending.length === 0) {
     return broken ? (0, import_react61.createElement)("div", { className: "bt-group-replies" }, (0, import_react61.createElement)("div", { className: "bt-event" }, t("The group replies could not be shown"))) : (0, import_react61.createElement)(CellEmpty);
   }
-  const room2 = roster.roomsById[sessionId];
+  const activeBotIds = new Set(pending);
+  if (activeWorkBotsKey !== "") {
+    for (const id of activeWorkBotsKey.split(",")) if (id) activeBotIds.add(id);
+  }
   const stacked = stackReplies(replies);
   const compacted = compactGroupReplies(stacked);
   const latestRound = range === void 0 || view?.open === true;
+  const latestFailureIndices = latestRound ? latestGroupReplyFailureIndices(compacted) : /* @__PURE__ */ new Set();
+  const readOnly = Boolean(roster?.readOnly);
   let lastPausedIndex = -1;
   if (latestRound) {
     for (let at3 = compacted.length - 1; at3 >= 0; at3 -= 1) {
@@ -78250,7 +78371,20 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         goalEventText(reply)
       );
     }
-    return (0, import_react61.createElement)(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room: room2, sessionId, actions, latestPaused: at3 === lastPausedIndex });
+    const latestFailed = at3 >= 0 && latestFailureIndices.has(at3);
+    const memberActive = latestFailed && typeof reply.botId === "string" && activeBotIds.has(reply.botId);
+    return (0, import_react61.createElement)(RelayEvent, {
+      key: `${reply.botId ?? reply.kind}-${index}`,
+      reply,
+      bot,
+      room: room2,
+      sessionId,
+      actions,
+      latestPaused: at3 === lastPausedIndex,
+      latestFailed,
+      memberActive,
+      readOnly
+    });
   };
   return (0, import_react61.createElement)(
     "div",
@@ -80499,7 +80633,7 @@ var stableEventOpen = (row, selfId, otherId, actions) => {
   }
   return cached.value;
 };
-function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }) {
+function chatRow(row, key, { sessionId, selfId, roster, room: room2, actions, useUi, hasUi, claimedPostKeys, showSpeaker = true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, latestPaused = false, latestFailed = false, memberActive = false, readOnly = false }) {
   if (!row || typeof row !== "object") return null;
   const cardBoundary = (name, element) => wrapCellBoundary(element, {
     key,
@@ -80576,11 +80710,11 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       const reply = row.reply;
       if (!reply || typeof reply !== "object") return null;
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t("a Bot"), reply.color ?? "gray");
-      return (0, import_react64.createElement)(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale });
+      return (0, import_react64.createElement)(MemoRelayEvent, { key, reply, bot: speaker, room: room2, sessionId, actions, locale, latestPaused, latestFailed, memberActive, readOnly });
     }
     case "event-group": {
       const items = Array.isArray(row.items) ? row.items : [];
-      const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale };
+      const innerProps = { sessionId, selfId, roster, room: room2, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, readOnly };
       return (0, import_react64.createElement)(
         EventGroup,
         { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId },
@@ -80604,10 +80738,14 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       return null;
   }
 }
-function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: clock6 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
+function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, useWork = NOOP_UI, clock: clock6 = false, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
   const selfId = roster?.byId?.[sessionId]?.id;
+  const room2 = roster?.roomsById?.[sessionId];
+  const readOnly = Boolean(roster?.readOnly);
   const hasUi = typeof useUi === "function" && useUi !== NOOP_UI;
   const visit = useUi((state) => state?.visits?.[sessionId]);
+  const activeWorkBotsKey = useWork((work) => room2?.id && Array.isArray(work?.rooms?.[room2.id]) ? work.rooms[room2.id].map((entry) => entry.botId).sort().join(",") : "") ?? "";
+  const activeBotIds = (0, import_react64.useMemo)(() => activeWorkBotsKey === "" ? null : new Set(activeWorkBotsKey.split(",").filter(Boolean)), [activeWorkBotsKey]);
   const locale = localeKey();
   const botRunCacheRef = (0, import_react64.useRef)(/* @__PURE__ */ new Map());
   const rows2 = (0, import_react64.useMemo)(() => {
@@ -80707,11 +80845,24 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
       }
     });
   }, [clock6, sessionId, rows2, actions]);
+  const { latestFailureIndices, lastPausedIndex } = (0, import_react64.useMemo)(() => {
+    if (!room2) return { latestFailureIndices: /* @__PURE__ */ new Set(), lastPausedIndex: -1 };
+    const latestFailureIndices2 = latestGroupFailureIndices(rows2, { sessionId });
+    let lastPausedIndex2 = -1;
+    for (let at3 = rows2.length - 1; at3 >= 0; at3 -= 1) {
+      const row = rows2[at3];
+      if (row?.kind === "relay" && row.reply?.kind === "paused" && (row.sessionId === void 0 || row.sessionId === sessionId)) {
+        lastPausedIndex2 = at3;
+        break;
+      }
+    }
+    return { latestFailureIndices: latestFailureIndices2, lastPausedIndex: lastPausedIndex2 };
+  }, [rows2, room2?.id, sessionId]);
   let before;
   let newShown = false;
   let prevBotRun = null;
   const seenKeys = /* @__PURE__ */ new Map();
-  return rows2.flatMap((row) => {
+  return rows2.flatMap((row, rowIndex) => {
     const baseKey = stableChatRowBaseKey(row);
     const count = seenKeys.get(baseKey) ?? 0;
     seenKeys.set(baseKey, count + 1);
@@ -80719,14 +80870,16 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
     if (row.kind === "divider") {
       before = void 0;
       prevBotRun = null;
-      return [chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })];
+      return [chatRow(row, key, { sessionId, selfId, roster, room: room2, actions, useUi, hasUi, claimedPostKeys, showSpeaker: true, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, readOnly })];
     }
     const pause = clock6 && Number.isFinite(row.time) && (before === void 0 || row.time - before >= SEPARATOR_GAP_MS);
     if (Number.isFinite(row.end ?? row.time)) before = row.end ?? row.time;
     const showSpeaker = row.kind !== "bot" || pause || prevBotRun === null || (row.sessionId ?? null) !== prevBotRun.sessionId || row.turn !== void 0 && prevBotRun.turn !== void 0 && row.turn !== prevBotRun.turn;
     prevBotRun = row.kind === "bot" ? { sessionId: row.sessionId ?? null, turn: row.turn } : null;
     const rowClaimedKeys = row.sessionId !== void 0 && row.sessionId !== sessionId ? claimedPostKeys : void 0;
-    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale });
+    const latestFailed = latestFailureIndices.has(rowIndex);
+    const memberActive = latestFailed && activeBotIds !== null && typeof row.reply?.botId === "string" && activeBotIds.has(row.reply.botId);
+    const shown = chatRow(row, key, { sessionId, selfId, roster, room: room2, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale, latestPaused: rowIndex === lastPausedIndex, latestFailed, memberActive, readOnly });
     const showNew = clock6 && !newShown && unseenSince(visit, row.time);
     if (showNew) newShown = true;
     const out = [];

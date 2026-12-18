@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { currentPart, isHiddenTurn } from './text.js'
 import { CheckIcon, CopyIcon } from './icons.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
@@ -430,9 +430,50 @@ function groupFailureHint(code) {
   }
 }
 
-export function GroupFailureEvent({ reply, bot }) {
+const GROUP_RETRY_SETTLE_MS = 4000
+
+export function canRetryGroupFailure({ reply, bot, room, latestForBot = false, readOnly = false, actions }) {
+  if (!latestForBot || readOnly || !reply || reply.kind !== 'failed') return false
+  if (typeof actions?.resume !== 'function') return false
+  if (!bot?.id || !room?.id || !Array.isArray(room.members) || !room.members.includes(bot.id)) return false
+  const memberSessionId = room.memberSessions?.[bot.id]
+  if (typeof memberSessionId !== 'string' || memberSessionId === '') return false
+  if (reply.code === 'CLIENT_UPGRADE_REQUIRED') return false
+  return retryShownForFailure(bot, reply.code, memberSessionId)
+}
+
+export function GroupFailureEvent({ reply, bot, room = null, canRetry = false, retryingExternal = false, actions = null }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [retryState, setRetryState] = useState('idle')
+  const mountedRef = useRef(true)
+  const wasActiveRef = useRef(retryingExternal)
+  const failureKey = `${reply?.time ?? ''}:${reply?.requestId ?? ''}:${reply?.repeatCount ?? 1}:${reply?.code ?? ''}`
+  const prevFailureKeyRef = useRef(failureKey)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  useEffect(() => {
+    if (prevFailureKeyRef.current !== failureKey) {
+      prevFailureKeyRef.current = failureKey
+      setRetryState('idle')
+    }
+  }, [failureKey])
+  useEffect(() => {
+    if (wasActiveRef.current && !retryingExternal && retryState === 'sent') {
+      setRetryState('idle')
+    }
+    wasActiveRef.current = retryingExternal
+  }, [retryingExternal, retryState])
+  useEffect(() => {
+    if (retryState !== 'sent' || retryingExternal) return undefined
+    const timer = setTimeout(() => {
+      if (mountedRef.current) setRetryState('idle')
+    }, GROUP_RETRY_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [retryState, retryingExternal])
+  const retrying = retryState !== 'idle' || retryingExternal
   const reason = failureLabelWithStatus(reply.code, reply.status, reply.text)
   const hint = groupFailureHint(reply.code)
   const extracted = shouldShowProviderReason(reply.code, reply.status) ? extractProviderReason(reply.text, reply.code, reply.status) : ''
@@ -450,6 +491,20 @@ export function GroupFailureEvent({ reply, bot }) {
     if (typeof writer !== 'function') return
     void Promise.resolve(writer.call(navigator.clipboard, text)).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
   }
+  const onRetry = () => {
+    if (!canRetry || retrying || !room?.id || !bot?.id || typeof actions?.resume !== 'function') return
+    const memberSessionId = room.memberSessions?.[bot.id]
+    if (typeof memberSessionId !== 'string' || memberSessionId === '') return
+    setRetryState('busy')
+    void Promise.resolve(actions.resume(bot.id, { sessionId: memberSessionId, roomId: room.id }))
+      .then(
+        () => { if (mountedRef.current) setRetryState('sent') },
+        (error) => {
+          if (mountedRef.current) setRetryState('idle')
+          actions.reportError?.(error, 'group-retry')
+        },
+      )
+  }
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1
   const failBadges = [
     renderRepeatBadge(repeatCount, 'repeat'),
@@ -457,6 +512,15 @@ export function GroupFailureEvent({ reply, bot }) {
       ? h('span', { key: 'toggle', className: 'bt-fail-row-toggle-label' }, open ? t('Hide details') : t('Details'))
       : null,
   ].filter(Boolean)
+  const retryAction = canRetry
+    ? h('button', {
+        type: 'button',
+        className: 'dsb-tool-action bt-fail-retry',
+        disabled: retrying,
+        'aria-busy': retrying || undefined,
+        onClick: onRetry,
+      }, retrying ? t('Retrying…') : t('Retry'))
+    : null
   return h(DeepViewRow, {
     className: 'bt-event bt-event-error bt-fail-row',
     headClassName: facts.length > 0 ? 'bt-fail-row-toggle' : '',
@@ -465,6 +529,7 @@ export function GroupFailureEvent({ reply, bot }) {
     summary: detail && !open ? h('span', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
     summaryTitle: detail || undefined,
     badges: failBadges.length > 0 ? failBadges : null,
+    headerAction: retryAction,
     hasBody: facts.length > 0,
     expanded: open,
     onToggle: facts.length > 0 ? () => setOpen(value => !value) : null,
@@ -502,6 +567,10 @@ export const TURN_ERROR_CSS = `
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
+.bt-event.bt-fail-row .dsb-tool-head-row{gap:2px}
+.bt-event.bt-fail-row .dsb-tool-head-row>.dsb-tool-head{margin:2px 0 2px 2px;padding:6px 8px;border-radius:9px}
+.bt-event.bt-fail-row .dsb-tool-head-action{padding:0 8px 0 4px}
+.bt-event.bt-fail-row .bt-fail-retry{min-height:26px;padding:0 11px;border-radius:999px;font-size:12px}
 .bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
