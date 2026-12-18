@@ -6,19 +6,30 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { createChunkLoader, createRetryableLazy, reloadWindowSafely, scheduleIdlePreload } from './retryable-lazy.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 
+// Independent per-chunk loaders so a retry after a transient failure busts only the
+// failed chunk and still returns the composed module with `SettingsDialogWithDsh`.
+const loadSettingsChunk = createChunkLoader(
+  () => import('../../../ds-bot/src/client/settings.js'),
+  /\/settings(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+const loadEngineSettingsHookChunk = createChunkLoader(
+  () => import('./engine-settings-hook.js'),
+  /\/engine-settings-hook(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+
 const LazySettingsDialog = createRetryableLazy(
-  createChunkLoader(
-    () => Promise.all([
-      import('../../../ds-bot/src/client/settings.js'),
-      import('./engine-settings-hook.js'),
-    ]).then(([settingsMod, bridgeMod]) => ({
+  async (attempt) => {
+    const [settingsMod, bridgeMod] = await Promise.all([
+      loadSettingsChunk(attempt),
+      loadEngineSettingsHookChunk(attempt),
+    ])
+    return {
       SettingsDialogWithDsh({ dsh, dshOptions, ...rest }) {
         const bridged = bridgeMod.useDshSettingsBridge(dshOptions?.slots, dshOptions)
         return h(settingsMod.SettingsDialog, { ...rest, dsh: dsh ?? bridged })
       },
-    })),
-    /\/(?:settings|engine-settings-hook)(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-  ),
+    }
+  },
   mod => mod.SettingsDialogWithDsh,
 )
 
