@@ -68,6 +68,20 @@ test('Android config pins compileSdkVersion <= targetSdkVersion (36) and declare
   assert.match(buildProps.android.extraProguardRules, /io\.github\.fei2411\.dsbot\.system\.\*\*/)
 })
 
+test('saving a photo adds no storage permission of its own: it goes through MediaStore', () => {
+  // This covers DS Bot's own configuration and module only. Expo's own dependencies may
+  // still declare legacy storage permissions with a maxSdkVersion, so it says nothing about
+  // the manifest of a built APK.
+  const { expo } = JSON.parse(readFileSync(join(__dirname, '..', 'app.json'), 'utf8'))
+  const declared = [...(expo.android.permissions ?? []), ...REQUIRED_PERMISSIONS]
+  assert.deepEqual(declared.filter(name => /STORAGE|MANAGE_EXTERNAL|READ_MEDIA/.test(name)), [])
+  assert.ok(KOTLIN_FILES.includes('DsBotMediaModule.kt'))
+  const module = readFileSync(join(__dirname, 'android-native', 'DsBotMediaModule.kt'), 'utf8')
+  assert.match(module, /MediaStore\.Images\.Media\.IS_PENDING/)
+  assert.match(module, /MediaStore\.Images\.Media\.RELATIVE_PATH/)
+  assert.doesNotMatch(module, /WRITE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE/)
+})
+
 test('android-native plugin patches MainApplication and AndroidManifest idempotently', () => {
   const sampleMain = [
     'package io.github.fei2411.dsbot',

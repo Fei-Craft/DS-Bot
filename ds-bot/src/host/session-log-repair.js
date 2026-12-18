@@ -76,7 +76,7 @@ const INTERRUPTED_NOT_STARTED_TEXT = 'The tool call was interrupted before the H
 export function isCorruptSessionError(error) {
   if (error === undefined || error === null) return false
   if (error.name === 'SessionPersistenceCorruptionError' || error.name === 'SessionFormatError') return true
-  if (error.code === 'session/log_unreadable') return true
+  if (error.code === 'session/log_unreadable' || error.code === 'SESSION_DATA_CORRUPT') return true
   const message = String(error?.message ?? error)
   return /\bis corrupt\b|\bcorrupt session log\b|\bcorrupt Zstandard session log\b|\bSessionFormatError\b|\btool\/result is outside an open turn\b|\btool\/result does not match an open turn and step\b|\bleaves unresolved tool call\b|\bhas seq gap\b/i.test(message)
 }

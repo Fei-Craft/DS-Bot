@@ -146,6 +146,7 @@ export function makeTailContext({
     connection: hBag.useConnection ?? NO_CONN_HOOK,
     ui: hBag.useUi ?? NO_OBJ_HOOK,
     sessionStatus: hBag.useSessionStatus ?? NO_MAP_HOOK,
+    pendingInteractions: hBag.usePendingInteractions ?? NO_MAP_HOOK,
     sessions: hBag.useSessions ?? NO_SESSIONS_HOOK,
     userQuestions: NO_LIST_HOOK,
   }

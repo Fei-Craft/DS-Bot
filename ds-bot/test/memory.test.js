@@ -586,7 +586,10 @@ test('memory-history pages oldest rows behind before', async (t) => {
   const journalPath = join(home, 'memory', 'journal.jsonl')
   await tool('bot_remember', { text: 'First fact' }, 'b2')
   const base = journal()
-  const forged = Array.from({ length: 60 }, (_, i) => ({ id: `old-${i}`, time: new Date(Date.now() - (60 - i) * 1000).toISOString(), op: 'add', scope: 'bot:b2', file: 'MEMORY.md', actor: 'user', actorName: 'user', after: `- forged ${i}` }))
+  // Anchor forged historical rows strictly before base[0].time so a slow write on
+  // Windows (>1000ms) never makes old-59 newer than base[0].
+  const anchorMs = Date.parse(base[0].time)
+  const forged = Array.from({ length: 60 }, (_, i) => ({ id: `old-${i}`, time: new Date(anchorMs - (60 - i) * 1000).toISOString(), op: 'add', scope: 'bot:b2', file: 'MEMORY.md', actor: 'user', actorName: 'user', after: `- forged ${i}` }))
   writeFileSync(journalPath, `${journal().map(row => JSON.stringify(row)).join('\n')}\n${forged.map(row => JSON.stringify(row)).join('\n')}\n`)
   const first = await call('memory-history', { botId: 'b2' })
   assert.equal(first.ok, true, JSON.stringify(first))

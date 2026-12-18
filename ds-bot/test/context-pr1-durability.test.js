@@ -496,7 +496,10 @@ test('B1: idle checkContext skips pruning when savings cannot drop below check l
 //     tool outputs already brings the session below hard line.
 // -----------------------------------------------------------------------------
 test('B2: mid-turn pruning prunes older oversized tool results first and leaves current turn tool output intact', async (t) => {
-  const oldHugeOutput = 'OLD_BUILD_LOG_CHUNK '.repeat(5_000) // ~100,000 chars (~25k tokens)
+  // ~98,000 chars (~24.5k tokens). With the show_view schema in the tool header the
+  // next pre-step stays under the check line (36.8k). A larger result crosses the
+  // hard line (43.7k) before this turn ends, so the second turn never gets to prune.
+  const oldHugeOutput = 'OLD_BUILD_LOG_CHUNK '.repeat(4_900)
   const freshOutput = `FRESH_HEAD ${'FRESH_MIDDLE_KEEP '.repeat(600)} FRESH_TAIL` // ~10,800 chars (>8192)
   const { rt, agent, calls, runTurn } = await bootRealDshBot(t, {
     contextWindow: 60_000,

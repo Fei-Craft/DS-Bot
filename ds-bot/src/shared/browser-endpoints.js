@@ -18,10 +18,8 @@ export const BROWSER_ALLOWED = new Set([
   'resume-work', 'cancel-work', 'resume-room-pause',
   // Bot background tasks
   'bot-stop-task',
-  // Side questions and Thread Map side app (`chat-map-todo` stays excluded alongside
-  // `room-todo` so paired browsers cannot mutate shared group to-dos via Thread Map).
+  // Side questions
   'side-new', 'side-ask', 'side-cancel', 'side-close',
-  'chat-map-read', 'chat-map-analyze', 'chat-map-cancel', 'chat-map-reset',
   // Bot and group management
   'create-bot', 'update-bot', 'duplicate-bot', 'delete-bot', 'set-main',
   'create-room', 'update-room', 'delete-room',

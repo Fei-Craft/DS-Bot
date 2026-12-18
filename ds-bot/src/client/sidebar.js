@@ -7,7 +7,7 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from './characters.js'
 import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -201,7 +201,6 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
-  pinned && !wide ? h(PinMark) : null,
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, pinned ? h(PinMark) : null),
     waitLine ? previewLine('bt-row-preview bt-row-preview-wait', waitLine, askTime)
@@ -268,7 +267,6 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
     onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'room', id, x: event.clientX, y: event.clientY }) },
   },
   h(RoomAvatar, { room, roster, size: wide ? 36 : 44 }),
-  pinned && !wide ? h(PinMark) : null,
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, room.name), pinned ? h(PinMark) : null),
     approval ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, waitLine)
@@ -469,7 +467,7 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
       restoreHeadFocus.current = false
       head.current?.focus()
     }
-  }, [renaming])
+  }, [renaming, wide])
   const visibleEntries = entries.filter(entry => !entry.item.hidden || (entry.kind === 'bot' && isMainOf(roster, entry.item.id)))
   const botsInSec = useMemo(() => {
     const seen = new Set()
@@ -531,24 +529,36 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
     void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch(error => actions.reportError(error, 'section'))
   }
   const openSecMenu = (kind, x, y) => actions.openMenu({ kind, id: section.id, x, y })
+  // The rail has no section names, so each section is a tinted tray around its own
+  // members: where it starts, where it ends and its color read without a line.
   if (!wide) {
+    const tray = {
+      className: 'bt-rail-sec', 'data-sec-id': section.id,
+      'data-color': section.color || undefined,
+      style: section.color ? { '--bt-sec-tint': inkFill(section.color) } : undefined,
+    }
+    const onContextMenu = (event) => { event.preventDefault(); openSecMenu('section', event.clientX, event.clientY) }
+    // The folder tile and the fold arrow are one DOM button, so a pointer click
+    // lets go of it: held focus draws a ring on the arrow at the next keystroke.
+    const onClick = (event) => { if (event?.detail > 0) event.currentTarget.blur?.(); toggle() }
     if (section.collapsed) {
       const folderRoom = { id: section.id, name: section.name, members: botsInSec.map(bot => bot.id) }
-      return h('div', { className: 'bt-rail-sec', 'data-sec-id': section.id },
-        h('div', { className: 'bt-rail-sec-div', title: section.name, onClick: toggle },
-          h('span', { className: 'bt-rail-sec-pill', style: section.color ? { background: inkFill(section.color) } : undefined })),
+      return h('div', tray,
         h('button', {
-          type: 'button', className: 'bt-rail-folder', 'aria-label': section.name, title: `${section.name} (${visibleEntries.length})`,
+          type: 'button', className: 'bt-rail-folder', 'aria-label': section.name, 'aria-expanded': false, title: `${section.name} (${visibleEntries.length})`,
           'aria-current': activeEntry ? 'page' : undefined,
-          onClick: toggle,
-          onContextMenu: (event) => { event.preventDefault(); openSecMenu('section', event.clientX, event.clientY) },
+          onClick,
+          onContextMenu,
         },
         botsInSec.length > 0 ? h(RoomAvatar, { room: folderRoom, roster, size: 38 }) : h(FolderIcon),
         statusKind ? h('span', { className: `bt-dot${statusKind === 'alert' ? ' bt-dot-wait' : ''}`, style: statusKind === 'working' ? { background: 'var(--bt-green)' } : undefined, 'aria-hidden': true }) : null))
     }
-    return h(Fragment, null,
-      h('div', { className: 'bt-rail-sec-div', 'data-sec-id': section.id, title: section.name, onClick: toggle },
-        h('span', { className: 'bt-rail-sec-pill', style: section.color ? { background: inkFill(section.color) } : undefined })),
+    return h('div', { ...tray, 'data-open': true },
+      h('button', {
+        type: 'button', className: 'bt-rail-sec-fold', 'aria-label': section.name, 'aria-expanded': true, title: section.name,
+        onClick,
+        onContextMenu,
+      }, h(ChevronDownIcon)),
       entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)))
   }
   const commitRename = (keep, refocus = false) => {
@@ -862,6 +872,15 @@ export function TeamSidebar(props) {
     [sections, order, wideContent],
   )
   useListGlide(listRef, wideContent, glideKey)
+  // The rail has no name field: a rename asked for there (section menu, palette) opens the full sidebar,
+  // and one left open when the sidebar settles into the rail ends, so a later request starts fresh.
+  // (A resize drag previews the rail before it commits, so it is left alone until it lands.)
+  useEffect(() => {
+    if (renameSection && !wideContent) actions.setSidebarPref?.('open')
+  }, [renameSection])
+  useEffect(() => {
+    if (!wideContent && !drag) actions.endSectionRename?.()
+  }, [wideContent, drag])
   useLandOnMainBot(roster, useSessions, actions)
   useReportReady(roster.ready, roster)
   const dragItemRef = useRef(null)
@@ -2103,7 +2122,6 @@ export const SIDEBAR_CSS = `
 .bt-brand .bt-mark{flex:none}
 .bt-pin{flex:none;display:inline-flex;color:var(--bt-ink-3)}
 .bt-rail .bt-row{position:relative}
-.bt-rail .bt-pin{position:absolute;top:1px;left:calc(50% + 14px)}
 .bt-side .bt-read-only{margin:4px 8px 6px;padding:8px 10px;border-radius:10px;background:var(--bt-hover);font-size:12px;line-height:1.45;text-align:left}
 
 /* The update cloud springs in when a newer DS Bot shows up; its arrow drops in a
@@ -2211,11 +2229,21 @@ export const SIDEBAR_CSS = `
 .bt-sec[data-collapsed=true] .bt-sec-body-in{opacity:0;transition-duration:.1s}
 .bt-sec-body-in>:first-child{margin-top:2px}
 .bt-sec[data-collapsed=false]:hover .bt-sec-body-in::before{content:'';position:absolute;left:3px;top:6px;bottom:6px;width:1.5px;border-radius:999px;background:var(--bt-line-2);opacity:.55;pointer-events:none}
-.bt-rail-sec{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%}
-.bt-rail-sec-div{display:flex;align-items:center;justify-content:center;width:100%;padding:5px 0 2px;cursor:pointer}
-.bt-rail-sec-pill{width:22px;height:3px;border-radius:999px;background:var(--bt-line-2);transition:width .14s ease,background-color .14s ease}
-.bt-rail-sec-div:hover .bt-rail-sec-pill{width:30px;background:var(--bt-ink-3)}
-.bt-rail-folder{position:relative;display:flex;align-items:center;justify-content:center;width:56px;height:56px;padding:0;border:0;border-radius:16px;background:color-mix(in srgb,var(--bt-ink) 5%,transparent);color:var(--bt-ink-2);box-shadow:inset 0 0 0 .5px var(--bt-line-2);cursor:pointer;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
+.bt-rail-sec{--bt-sec-tint:var(--bt-ink);--bt-sec-bg:5%;--bt-sec-hi:6%;display:flex;flex-direction:column;align-items:center;min-width:56px;flex:none;border-radius:16px;background:color-mix(in srgb,var(--bt-sec-tint) var(--bt-sec-bg),transparent)}
+.bt-rail-sec[data-color]{--bt-sec-bg:13%;--bt-sec-hi:13%}
+.bt-rail-sec[data-open]{padding-bottom:2px}
+.bt-rail-sec-fold{display:flex;align-items:center;justify-content:center;width:100%;height:24px;flex:none;padding:0;border:0;border-radius:16px 16px 12px 12px;background:none;color:var(--bt-ink-3);cursor:pointer;transition:color .12s ease}
+.bt-rail-sec[data-color]>.bt-rail-sec-fold{color:var(--bt-sec-tint)}
+.bt-rail-sec>.bt-rail-sec-fold:hover{color:var(--bt-ink)}
+.bt-rail-sec-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+/* A row inside a tray takes the tray's whole width and sits flush on the next, so
+   no click lands in a margin. Its highlight is a tint of the tray's own color,
+   painted 4px in from the edge. */
+.bt-rail .bt-rail-sec>.bt-row,.bt-rail .bt-rail-sec>.bt-row:hover,.bt-rail .bt-rail-sec>.bt-row:active,.bt-rail .bt-rail-sec>.bt-row[aria-current=page]{width:56px;height:52px;min-height:52px;border-radius:16px;background:none;isolation:isolate}
+.bt-rail .bt-rail-sec>.bt-row::before{content:'';position:absolute;inset:2px 4px;z-index:-1;border-radius:12px;background:color-mix(in srgb,var(--bt-sec-tint) var(--bt-sec-hi),transparent);opacity:0;transition:opacity .12s ease}
+.bt-rail .bt-rail-sec>.bt-row:hover::before{opacity:.55}
+.bt-rail .bt-rail-sec>.bt-row:active::before,.bt-rail .bt-rail-sec>.bt-row[aria-current=page]::before{opacity:1}
+.bt-rail-folder{position:relative;display:flex;align-items:center;justify-content:center;width:56px;height:56px;flex:none;padding:0;border:0;border-radius:16px;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-rail-folder:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-rail-folder:active{transform:scale(.95)}
 .bt-rail-folder:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
