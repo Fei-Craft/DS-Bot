@@ -5345,3 +5345,114 @@ test('logout whose sign-in probe pauses across same-dir state adoption never del
   const workAfter = listAfter.profiles.find(p => p.route === 'local-codex-cli@work')
   assert.equal(workAfter?.signedIn, true, 'stale logout must not publish signedIn=false over newly adopted login')
 })
+
+test('adoption occurring during logout closeRoute() never parks or deletes adopted new sessions on subsequent rename (R31 P1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r31-close-race-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dirA = join(home, 'shared-dir')
+  let onAdoptedCb
+  let closeEntered
+  let releaseClose
+  const closeReady = new Promise(r => { closeEntered = r })
+  const ctx = new Context()
+  let adapter
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-old': { route: 'local-codex-cli@work', cliSessionId: 'cli-old-a' } },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => {
+      if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => false,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  const origCloseRoute = adapter.closeRoute.bind(adapter)
+  let pauseOnce = true
+  adapter.closeRoute = async (route, reason, opts) => {
+    if (pauseOnce && route === 'local-codex-cli@work') {
+      pauseOnce = false
+      closeEntered()
+      await new Promise(r => { releaseClose = r })
+    }
+    return origCloseRoute(route, reason, opts)
+  }
+
+  const logoutP = rt.localAgentsEndpoint('local-agent-logout', { route: 'local-codex-cli@work' })
+  await closeReady
+
+  // While closeRoute() is paused, adopt Host B state with brand new session in same configDir.
+  rt.state.localAgents.sessions = { 's-new-b': { route: 'local-codex-cli@work', cliSessionId: 'cli-new-b' } }
+  onAdoptedCb()
+  releaseClose()
+  await logoutP
+
+  // Subsequent rename must succeed and preserve Host B's session.
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', name: 'Work Renamed' })
+  assert.deepEqual(
+    rt.state.localAgents.sessions['s-new-b'],
+    { route: 'local-codex-cli@work', cliSessionId: 'cli-new-b' },
+    'adoption during closeRoute() must never park or delete adopted new sessions',
+  )
+})
+
+test('local-agent-profile-remove rejects with bot/conflict when expectedRefs no longer matches live usage (R31 P2)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const p = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+
+  // Bind a Bot after the client captured zero refs.
+  host.rt.state.bots.b1 = { id: 'b1', name: 'Bot', model: `${p.route}/default` }
+  await assert.rejects(
+    host.rt.localAgentsEndpoint('local-agent-profile-remove', {
+      route: p.route,
+      expectedRefs: { bots: 0, rooms: 0, classic: 0, archived: 0 },
+    }),
+    err => err?.code === 'bot/conflict' && err?.refs?.bots === 1,
+  )
+  assert.equal(host.rt.state.localAgents.profiles.some(x => x.id === p.id), true, 'profile must not be removed on refs mismatch')
+
+  // Confirming with updated expectedRefs succeeds.
+  await host.rt.localAgentsEndpoint('local-agent-profile-remove', {
+    route: p.route,
+    expectedRefs: { bots: 1, rooms: 0, classic: 0, archived: 0 },
+  })
+  assert.equal(host.rt.state.localAgents.profiles.some(x => x.id === p.id), false)
+})

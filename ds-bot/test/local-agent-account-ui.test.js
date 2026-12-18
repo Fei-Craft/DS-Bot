@@ -2257,6 +2257,8 @@ test('Remove shows no unknown-usage warning when local-agent-accounts succeeds w
   const removeBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Remove')
   removeBtn.props.onClick()
   tree = render()
+  await flush(6)
+  tree = render()
   const txt = textOf(tree)
   assert.equal(txt.includes('Account usage could not be checked'), false, 'zero refs must not show unknown-usage warning')
   assert.equal(txt.includes('Checking account usage'), false, 'resolved zero refs must not show loading indicator')
@@ -2265,5 +2267,80 @@ test('Remove shows no unknown-usage warning when local-agent-accounts succeeds w
   confirmBtn.props.onClick()
   await flush(8)
   assert.equal(calls.filter(c => c.endpoint === 'local-agent-profile-remove').length, 1, 'confirmed zero-ref remove executes cleanly')
+  harness.unmount()
+})
+
+test('first Remove click re-fetches references so newly bound Bots warn before confirmation (R31 P2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let accountsFetchCount = 0
+  let resolveSecondAccounts
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      accountsFetchCount += 1
+      if (accountsFetchCount === 1) {
+        return {
+          accounts: [
+            { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+            { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ],
+          generatedAt: Date.now(),
+        }
+      }
+      return await new Promise((res) => { resolveSecondAccounts = res })
+    }
+    if (endpoint === 'local-agent-profile-remove') return []
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // First click re-checks references and blocks premature confirmation.
+  find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Remove').props.onClick()
+  tree = render()
+  assert.equal(accountsFetchCount, 2, 'first Remove click must re-query references')
+  const loadingBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(loadingBtn.props.disabled, true, 'confirm click is disabled while re-checking usage')
+  loadingBtn.props.onClick()
+  await flush(4)
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-profile-remove').length, 0)
+
+  // Re-check reveals a newly bound Bot -> warning renders and expectedRefs is sent on confirm.
+  resolveSecondAccounts({
+    accounts: [
+      { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+      { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 1, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+    ],
+    generatedAt: Date.now(),
+  })
+  await flush(8)
+  tree = render()
+  assert.match(textOf(tree), /Still used by Bots 1/)
+  const confirmBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(confirmBtn.props.disabled, false)
+  confirmBtn.props.onClick()
+  await flush(8)
+  const removeCalls = calls.filter(c => c.endpoint === 'local-agent-profile-remove')
+  assert.equal(removeCalls.length, 1)
+  assert.deepEqual(removeCalls[0].payload.expectedRefs, { bots: 1, rooms: 0, classic: 0, archived: 0 })
   harness.unmount()
 })

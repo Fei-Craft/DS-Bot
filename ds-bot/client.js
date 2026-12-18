@@ -93780,6 +93780,8 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   const [accounts, setAccounts] = (0, import_react87.useState)(null);
   const [accountsError, setAccountsError] = (0, import_react87.useState)(false);
   const [accountsLoading, setAccountsLoading] = (0, import_react87.useState)(false);
+  const [accountsUnsupported, setAccountsUnsupported] = (0, import_react87.useState)(false);
+  const [checkingRemoveRoute, setCheckingRemoveRoute] = (0, import_react87.useState)(null);
   const editTokenRef = (0, import_react87.useRef)(0);
   const editing = editSession?.key ?? null;
   const activeEditToken = editSession?.token ?? 0;
@@ -93802,11 +93804,14 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       if (mine !== accountsSeq.current) return;
       setAccounts(next);
       setAccountsError(false);
+      setAccountsUnsupported(false);
       setAccountsLoading(false);
     }, (failure) => {
       if (mine !== accountsSeq.current) return;
       setAccounts(null);
-      setAccountsError(failure?.code !== "bot/not-found" && failure?.code !== "HTTP_404");
+      const unsupported = failure?.code === "bot/not-found" || failure?.code === "HTTP_404";
+      setAccountsUnsupported(unsupported);
+      setAccountsError(!unsupported);
       setAccountsLoading(false);
     });
   };
@@ -94031,8 +94036,8 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     const liveQuota = supportsQuota ? quotas[account.route] ?? null : null;
     const effectiveCooldown = reconcileCooldownWithQuota(account.cooldown, liveQuota, currentNow);
     const effectiveAccount = effectiveCooldown === account.cooldown ? account : { ...account, cooldown: effectiveCooldown };
-    const refsLoading = accountsLoading && account.refs == null;
-    const refsUnknown = !accountsLoading && account.refs == null;
+    const refsLoading = checkingRemoveRoute === account.route || accountsLoading && account.refs == null;
+    const refsUnknown = !refsLoading && account.refs == null;
     const row = (0, import_react87.createElement)(AccountRow, {
       key: account.route,
       account: effectiveAccount,
@@ -94054,14 +94059,30 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
         if (armedRemove === key) {
           if (refsLoading) return;
           if (confirmed(key)) {
-            void run2(call("local-agent-profile-remove", { route: account.route })).then((ok) => {
+            const payload = {
+              route: account.route,
+              ...account.refs != null ? { expectedRefs: account.refs } : {}
+            };
+            void run2(call("local-agent-profile-remove", payload)).then((ok) => {
               if (ok) void reloadAfterAccountChange(account.route, { refetch: false });
+              else if (!accountsUnsupported) {
+                setArmedRemove(key);
+                setCheckingRemoveRoute(account.route);
+                void loadAccounts().finally(() => {
+                  setCheckingRemoveRoute((cur) => cur === account.route ? null : cur);
+                });
+              }
             });
           }
           return;
         }
         setArmedRemove(key);
-        if (account.refs == null && !accountsLoading && accountsError) void loadAccounts();
+        if (!accountsUnsupported) {
+          setCheckingRemoveRoute(account.route);
+          void loadAccounts().finally(() => {
+            setCheckingRemoveRoute((cur) => cur === account.route ? null : cur);
+          });
+        }
       } : void 0,
       onLogout: () => {
         if (confirmed(logoutKey)) void run2(call("local-agent-logout", { route: account.route })).then((ok) => {

@@ -1784,6 +1784,20 @@ export function install(rt, {
           const { entry } = findProfile(body)
           if (entry === undefined) throw new Error('Unknown profile')
           const route = profileRoute(entry.baseRoute, entry.id)
+          if (body?.expectedRefs && typeof body.expectedRefs === 'object') {
+            const actualRefs = accountRefsOf(route)
+            const exp = body.expectedRefs
+            const changed = actualRefs.bots !== Number(exp.bots ?? 0)
+              || actualRefs.rooms !== Number(exp.rooms ?? 0)
+              || actualRefs.classic !== Number(exp.classic ?? 0)
+              || actualRefs.archived !== Number(exp.archived ?? 0)
+            if (changed) {
+              throw Object.assign(
+                new Error('Account usage changed before removal; review the updated references and confirm again.'),
+                { code: 'bot/conflict', refs: actualRefs },
+              )
+            }
+          }
           const release = adapter.gateRoute(route)
           const releaseConfigGate = gateConfigRoute(route)
           pendingConfigUpdates.add(route)
@@ -2129,18 +2143,19 @@ export function install(rt, {
   // already established, so the view flips immediately instead of waiting on a
   // probe TTL or re-asking a probe that cannot tell.
   async function invalidateRouteIdentity(route, outcome) {
-    const epochChanged = outcome?.expectedStateEpoch !== undefined && outcome.expectedStateEpoch !== adoptionEpoch
-    const scopedTargets = outcome?.targetSessions instanceof Map
+    const hasEpochChanged = () => outcome?.expectedStateEpoch !== undefined && outcome.expectedStateEpoch !== adoptionEpoch
+    const currentScopedTargets = () => (outcome?.targetSessions instanceof Map
       ? outcome.targetSessions
-      : (epochChanged && outcome?.baselineSessions instanceof Map ? outcome.baselineSessions : null)
-    const effectiveSignedIn = epochChanged ? undefined : outcome?.signedIn
+      : (hasEpochChanged() && outcome?.baselineSessions instanceof Map ? outcome.baselineSessions : null))
+    const currentEffectiveSignedIn = () => (hasEpochChanged() ? undefined : outcome?.signedIn)
     const isOutdatedAfterAdoption = () => {
-      if (!epochChanged) return false
+      if (!hasEpochChanged()) return false
       if (outcome.expectedConfigFingerprint !== undefined) {
         const specNow = adapter.specOf(route)
         if (specNow === undefined || manager.fingerprintOf(specNow) !== outcome.expectedConfigFingerprint) return true
       }
-      if (scopedTargets !== null && !hasMatchingRouteSessions(route, scopedTargets)) return true
+      const targets = currentScopedTargets()
+      if (targets !== null && !hasMatchingRouteSessions(route, targets)) return true
       return false
     }
     if (isOutdatedAfterAdoption()) return
@@ -2149,9 +2164,10 @@ export function install(rt, {
     if (readOnlyReason !== undefined) {
       throw Object.assign(
         new Error(`This host cannot save account cleanup: ${readOnlyReason}`),
-        { targetSessions: scopedTargets ?? snapshotRouteSessions(route) },
+        { targetSessions: currentScopedTargets() ?? snapshotRouteSessions(route) },
       )
     }
+    const preCloseTargets = snapshotRouteSessions(route)
     // Order matters: closing first lets an in-flight turn's rollback rewrite
     // its persisted record, and the transactional session clear afterwards
     // removes the final version of it. Clearing first would leave that
@@ -2159,7 +2175,9 @@ export function install(rt, {
     // behind (Hiro P1-3).
     await adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
     if (isOutdatedAfterAdoption()) return
-    const capturedTargets = scopedTargets ?? snapshotRouteSessions(route)
+    const scopedTargets = currentScopedTargets()
+    const capturedTargets = scopedTargets ?? (hasEpochChanged() ? preCloseTargets : snapshotRouteSessions(route))
+    const effectiveSignedIn = currentEffectiveSignedIn()
     manager.clearIdentityCache(route)
     quotaProbes.invalidate(route, { dropLastGood: true })
     quotaFailover.clear(route)
@@ -2189,6 +2207,7 @@ export function install(rt, {
         }
       }
     }
+    if (isOutdatedAfterAdoption()) return
     try {
       assertWriteLease(leaseState)
       // The invalidation is not done until the dropped sessions are durably on
@@ -2200,11 +2219,12 @@ export function install(rt, {
         ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
         stage: () => {
           assertWriteLease(leaseState)
+          const activeTargets = currentScopedTargets()
           const sessions = store().sessions
           const removed = []
           for (const [sid, rec] of Object.entries(sessions)) {
             if (rec?.route !== route) continue
-            if (scopedTargets !== null && (!scopedTargets.has(sid) || rec.cliSessionId !== scopedTargets.get(sid))) continue
+            if (activeTargets !== null && (!activeTargets.has(sid) || rec.cliSessionId !== activeTargets.get(sid))) continue
             removed.push([sid, rec])
             delete sessions[sid]
           }
@@ -2216,22 +2236,22 @@ export function install(rt, {
         },
         commit: () => {
           assertWriteLease(leaseState)
-          clearRouteSessions(route, scopedTargets)
+          clearRouteSessions(route, currentScopedTargets())
           committed = true
         },
       })
       if (!committed) {
         assertWriteLease(leaseState)
-        clearRouteSessions(route, scopedTargets)
+        clearRouteSessions(route, currentScopedTargets())
       }
     } catch (error) {
       if (error && typeof error === 'object' && !(error.targetSessions instanceof Map)) {
-        error.targetSessions = capturedTargets
+        error.targetSessions = currentScopedTargets() ?? capturedTargets
       }
       throw error
     }
     await rt.catalog?.({ fresh: true }).catch(() => {})
-    if (effectiveSignedIn === true) {
+    if (currentEffectiveSignedIn() === true) {
       unblockSameEngineBots(route, { includeQuota: false, includeSignIn: true, includeDisabled: true, trustSameRouteSignIn: true })
     }
   }

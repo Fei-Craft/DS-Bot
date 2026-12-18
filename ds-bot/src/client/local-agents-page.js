@@ -473,6 +473,8 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   const [accounts, setAccounts] = useState(null)
   const [accountsError, setAccountsError] = useState(false)
   const [accountsLoading, setAccountsLoading] = useState(false)
+  const [accountsUnsupported, setAccountsUnsupported] = useState(false)
+  const [checkingRemoveRoute, setCheckingRemoveRoute] = useState(null)
   const editTokenRef = useRef(0)
   const editing = editSession?.key ?? null
   const activeEditToken = editSession?.token ?? 0
@@ -498,11 +500,14 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       if (mine !== accountsSeq.current) return
       setAccounts(next)
       setAccountsError(false)
+      setAccountsUnsupported(false)
       setAccountsLoading(false)
     }, (failure) => {
       if (mine !== accountsSeq.current) return
       setAccounts(null)
-      setAccountsError(failure?.code !== 'bot/not-found' && failure?.code !== 'HTTP_404')
+      const unsupported = failure?.code === 'bot/not-found' || failure?.code === 'HTTP_404'
+      setAccountsUnsupported(unsupported)
+      setAccountsError(!unsupported)
       setAccountsLoading(false)
     })
   }
@@ -736,8 +741,8 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     const effectiveAccount = effectiveCooldown === account.cooldown
       ? account
       : { ...account, cooldown: effectiveCooldown }
-    const refsLoading = accountsLoading && account.refs == null
-    const refsUnknown = !accountsLoading && account.refs == null
+    const refsLoading = checkingRemoveRoute === account.route || (accountsLoading && account.refs == null)
+    const refsUnknown = !refsLoading && account.refs == null
     const row = h(AccountRow, {
       key: account.route,
       account: effectiveAccount,
@@ -756,14 +761,30 @@ export function LocalAgentsPage({ run, readOnly = false }) {
         if (armedRemove === key) {
           if (refsLoading) return
           if (confirmed(key)) {
-            void run(call('local-agent-profile-remove', { route: account.route })).then((ok) => {
+            const payload = {
+              route: account.route,
+              ...(account.refs != null ? { expectedRefs: account.refs } : {}),
+            }
+            void run(call('local-agent-profile-remove', payload)).then((ok) => {
               if (ok) void reloadAfterAccountChange(account.route, { refetch: false })
+              else if (!accountsUnsupported) {
+                setArmedRemove(key)
+                setCheckingRemoveRoute(account.route)
+                void loadAccounts().finally(() => {
+                  setCheckingRemoveRoute(cur => (cur === account.route ? null : cur))
+                })
+              }
             })
           }
           return
         }
         setArmedRemove(key)
-        if (account.refs == null && !accountsLoading && accountsError) void loadAccounts()
+        if (!accountsUnsupported) {
+          setCheckingRemoveRoute(account.route)
+          void loadAccounts().finally(() => {
+            setCheckingRemoveRoute(cur => (cur === account.route ? null : cur))
+          })
+        }
       } : undefined,
       onLogout: () => { if (confirmed(logoutKey)) void run(call('local-agent-logout', { route: account.route })).then((ok) => { if (ok) void reloadAfterAccountChange(account.route, { refetch: false }) }) },
       onToggleEnabled: !readOnly ? (next => toggleAccountEnabled(account, next)) : undefined,
