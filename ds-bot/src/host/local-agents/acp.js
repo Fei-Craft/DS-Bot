@@ -1670,9 +1670,9 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress, onDispatch } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onDispatch, beforeSend } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onDispatch })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onDispatch, beforeSend })
     const checkSessionActive = (expectedPeer) => {
       signal?.throwIfAborted()
       if (this.retired) {
@@ -1692,6 +1692,7 @@ export class AcpEngine {
     checkSessionActive()
     const peer = await this.ensure()
     checkSessionActive(peer)
+    beforeSend?.()
     if (configOptionsOf(session.configOptions ?? [], 'thought_level') !== undefined || session.defaultEffort !== undefined || session.effort !== undefined) {
       const current = session.effort ?? session.defaultEffort
       const target = effort ?? session.defaultEffort
@@ -1715,6 +1716,7 @@ export class AcpEngine {
     if (!this.modeHeld(session)) throw modeRefused(this.engine.name, session.requiredPreset())
     if (peer.closeError !== undefined) throw peer.closeError
     signal?.throwIfAborted()
+    beforeSend?.()
     const turn = session.promptTurn = {
       cancelled: false,
       controller: new AbortController(),

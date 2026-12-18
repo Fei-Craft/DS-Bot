@@ -1833,3 +1833,57 @@ test('live quota-probe exhaustion formats remaining countdown label on the coold
   assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset').length, 0, 'quota-probe cooldown hides Reset')
   harness.unmount()
 })
+
+test('cooldown badge schedules live countdown tick at next visible minute boundary instead of waiting for full expiry (R17 P2-3)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const now = Date.now()
+  const futureMs = now + 15 * 60_000
+  const scheduledDelays = []
+  const origSetTimeout = globalThis.setTimeout
+  t.after(() => { globalThis.setTimeout = origSetTimeout })
+  globalThis.setTimeout = (fn, delay, ...args) => {
+    if (typeof delay === 'number' && delay >= 1_000) scheduledDelays.push(delay)
+    return origSetTimeout(fn, delay, ...args)
+  }
+
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true,
+          supportsProfiles: true, supportsQuota: false,
+          cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 15 * 60_000, remainingLabel: '15m', source: 'runtime' },
+        }],
+        profiles: [],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [{
+          route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true,
+          loginState: 'signed-in',
+          cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 15 * 60_000, remainingLabel: '15m', source: 'runtime' },
+          capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+        }],
+        generatedAt: now,
+      }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  render()
+  await flush(8)
+  render()
+
+  assert.ok(
+    scheduledDelays.some(d => d <= 65_000),
+    `expected countdown tick within ~1m for 15m cooldown, got delays: ${JSON.stringify(scheduledDelays)}`,
+  )
+  harness.unmount()
+})

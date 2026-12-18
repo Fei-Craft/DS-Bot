@@ -505,8 +505,17 @@ export function install(rt, {
       const blocked = bot?.blocked
       if (blocked == null) return false
       if (includeQuota && blocked.code === 'LOCAL_AGENT_QUOTA' && baseRouteOf(blocked.provider) === baseRoute) {
-        if (blocked.provider === route) return true
-        return isRouteEnabled(blocked.provider) && isRouteFailoverEnabled(blocked.provider) && isRouteFailoverEnabled(route)
+        if (blocked.provider !== route
+          && !(isRouteEnabled(blocked.provider) && isRouteFailoverEnabled(blocked.provider) && isRouteFailoverEnabled(route))) {
+          return false
+        }
+        const selected = quotaFailover.selectRoute(blocked.provider, {
+          candidates: sameEngineCandidates(blocked.provider),
+          hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+          signInState: signInStateOf,
+          peekQuota: candidate => quotaProbes.peek(candidate),
+        })
+        return selected?.route != null && isRouteRunnable(selected.route)
       }
       if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
       if (includeDisabled && blocked.code === 'LOCAL_AGENT_MISSING' && blocked.provider === route) return true

@@ -2935,3 +2935,189 @@ test('stale default-account sign-in probe finishing after confirmed logout canno
   const listed = await host.rt.localAgentsEndpoint('local-agents', {})
   assert.equal(listed.detected[0].signedIn, false, 'stale default-account probe must not overwrite confirmed logout state')
 })
+
+test('queued follow-up input in drain() is not sent to sibling B or marked handed when bound A is disabled before done (R17 P1)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Beta' })
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+  adapter.ensureMcp = async () => ({ url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} })
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  let activeSess
+  let firstPromptSent
+  const firstPromptReady = new Promise(r => { firstPromptSent = r })
+  const promptedTexts = []
+  adapter.deps.spawnEngine = () => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      activeSess = {
+        threadId: 't-q',
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+      return activeSess
+    },
+    prompt: async (_sess, blocks) => {
+      const text = Array.isArray(blocks) ? blocks.map(blk => blk.text ?? '').join('\n') : String(blocks)
+      promptedTexts.push(text)
+      if (promptedTexts.length === 1) firstPromptSent()
+    },
+    closeSession: async (sess) => { sess.dead = true; return true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  const sid = 's-queue-guard'
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: sid,
+    messages: [{ id: 'm-1', role: 'user', content: [{ type: 'text', text: 'first turn' }] }],
+  }))
+  await firstPromptReady
+
+  // Queue a follow-up prompt while B is busy, then disable bound A before B emits done.
+  const liveB = adapter.live.get(sid)
+  assert.equal(liveB.route, b.route)
+  liveB.queue.push({
+    blocks: [{ type: 'text', text: 'queued-secret-followup' }],
+    delivery: { id: 'm-queued-2' },
+  })
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  activeSess.push({ type: 'text', text: 'first-done' })
+  activeSess.push({ type: 'done' })
+
+  await assert.rejects(streamP, err => err?.code === 'LOCAL_AGENT_MISSING')
+  assert.equal(promptedTexts.length, 1, 'queued follow-up must NOT be dispatched to B after bound A is disabled')
+  assert.notEqual(liveB.handed, 'm-queued-2', 'blocked queued input must not advance handed cursor')
+})
+
+test('cooldown-clear on a signed-out account does not unblock a quota-blocked Bot (R17 P2-1)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async () => false,
+    state: {
+      bots: {
+        b1: {
+          id: 'b1',
+          name: 'SignedOutBot',
+          model: 'local-codex-cli/default',
+          blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', message: 'quota exhausted' },
+        },
+      },
+      rooms: {},
+      agents: {},
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  await host.rt.localAgentsEndpoint('local-agent-cooldown-clear', { route: 'local-codex-cli' })
+  assert.equal(host.rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_QUOTA', 'signed-out account has no runnable candidate so Bot stays quota-blocked')
+})
+
+test('pre-send gate retry during image prep preserves already-spliced pendingContext (R17 P2-2)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+  adapter.ensureMcp = async () => ({ url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} })
+
+  const promptedTexts = []
+  adapter.deps.spawnEngine = () => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      return {
+        threadId: 't-ctx',
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess, blocks) => {
+      const text = Array.isArray(blocks) ? blocks.map(blk => blk.text ?? '').join('\n') : String(blocks)
+      promptedTexts.push(text)
+      sess.push({ type: 'text', text: 'ctx-ok' })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async (sess) => { sess.dead = true; return true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  // Seed warm live session with handed marker and staged pendingContext already past cursor.
+  const sid = 's-ctx-retry'
+  const live = await adapter.liveFor({ sessionId: sid, provider: 'local-codex-cli', model: 'default' })
+  live.cliSessionId = 't-ctx'
+  live.engineSession = await live.engine.open()
+  live.handed = 'm-1'
+  live.cwd = host.home
+  live.mcp = { url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} }
+  live.pendingContext.push({ source: 'clock', text: 'STAGED_CONTEXT_MARKER_777' })
+  // Start pump on the seeded engineSession so drain receives pushed events.
+  const token = live.pumpToken = {}
+  void (async () => {
+    while (live.pumpToken === token && !live.dead) {
+      const ev = await live.engineSession.next()
+      if (live.pumpToken === token && !live.dead) live.push(ev)
+    }
+  })()
+
+  let paused = false
+  let releaseImg
+  let imgEntered
+  const imgReady = new Promise(r => { imgEntered = r })
+  adapter.resolveImageBlock = async () => {
+    if (!paused) {
+      paused = true
+      imgEntered()
+      await new Promise(r => { releaseImg = r })
+    }
+    return { type: 'text', text: '[image]' }
+  }
+
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: sid,
+    messages: [
+      { id: 'm-1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+      { id: 'm-2', role: 'user', content: [{ type: 'image', attachment: 'att-1' }, { type: 'text', text: 'describe' }] },
+    ],
+  }))
+  await imgReady
+
+  const releaseGate = adapter.gateRoute('local-codex-cli')
+  releaseImg()
+  await new Promise(r => setTimeout(r, 20))
+  releaseGate()
+
+  const chunks = await streamP
+  assert.equal(promptedTexts.length, 1, 'prompt sent once after gate releases')
+  assert.match(promptedTexts[0], /STAGED_CONTEXT_MARKER_777/, 'previously spliced pendingContext must survive pre-send gate retry')
+  assert.ok(chunks.some(ch => ch.type === 'text-delta' && ch.text === 'ctx-ok'))
+})

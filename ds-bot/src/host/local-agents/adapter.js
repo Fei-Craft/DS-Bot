@@ -178,6 +178,8 @@ const RESUME_RETRIED = Symbol('resume retried')
 // Marks the one reconnect of a warm ACP worker that died before confirming a turn.
 const EXIT_RETRIED = Symbol('exit retried')
 const EXIT_ORPHANED = Symbol('exit orphaned')
+// Carries already-spliced staged context across pre-send reroutes so retries never drop it.
+const RETRY_CONTEXT = Symbol('retry context')
 // Carries cross-account quota failover state across recursive stream/ask attempts.
 const FAILOVER_ROUTE = Symbol('failover route')
 const FAILOVER_TRIED = Symbol('failover tried')
@@ -2300,11 +2302,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       return null
     }
-    const rerouteOptions = nextTried => ({
+    const rerouteOptions = (nextTried, carriedContext) => ({
       ...options,
       [FAILOVER_ROUTE]: undefined,
       [FAILOVER_TRIED]: nextTried,
       ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
+      ...(Array.isArray(carriedContext) && carriedContext.length > 0 ? { [RETRY_CONTEXT]: carriedContext } : {}),
     })
     const afterCwdVerdict = checkBeforeOpenSync()
     if (afterCwdVerdict.action !== 'ok') {
@@ -2523,7 +2526,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     const startedFreshCli = freshCli || resumeDropped
     const needsReplay = fresh || resumeDropped
     const canSteer = live.engine.canSteer?.(live.engineSession) !== false
-    const willDispatchNow = needsReplay || remaining.length > 0 || (settled.length > 0 && !canSteer)
+    const settledNeedsNewTurn = settled.length > 0 && (!canSteer || live.state === 'idle')
+    const willDispatchNow = needsReplay || remaining.length > 0 || settledNeedsNewTurn
     const supportsImages = live.spec.kind !== 'acp' || live.engine.supportsImages?.(live.engineSession) !== false
     // Whether a reply already follows each message anywhere in this request's
     // full history decides the offloaded-image wording (#2976); replay and delta
@@ -2532,10 +2536,14 @@ export class LocalAgentAdapter extends LlmAdapter {
     const resolveImage = (block, message) => this.resolveImageBlock(block, { supportsImages, signal: options.signal, deliveredEarlier: repliedMessages.get(message) === true })
     let flushedContext
     let contextText = ''
+    const retryContext = options[RETRY_CONTEXT]
     if (needsReplay) {
       live.pendingContext.length = 0
     } else if (willDispatchNow) {
-      flushedContext = live.pendingContext.splice(0)
+      const staged = live.pendingContext.splice(0)
+      flushedContext = Array.isArray(retryContext) && retryContext.length > 0
+        ? [...retryContext, ...staged]
+        : staged
       contextText = flushedContext.map(entry => entry.text).join('\n')
     }
     const replayMessages = settledToolCallIds.size > 0
@@ -2570,7 +2578,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         const preInstructVerdict = checkBeforeOpenSync({ ignoreDead: live.dead })
         if (preInstructVerdict.action !== 'ok') {
           const nextTried = await handlePreOpenCheck(preInstructVerdict)
-          yield* this.stream(rerouteOptions(nextTried))
+          yield* this.stream(rerouteOptions(nextTried, flushedContext))
           return
         }
         if (live.dead) {
@@ -2593,12 +2601,49 @@ export class LocalAgentAdapter extends LlmAdapter {
     const preSendVerdict = checkBeforeOpenSync({ ignoreDead: live.dead })
     if (preSendVerdict.action !== 'ok') {
       const nextTried = await handlePreOpenCheck(preSendVerdict)
-      yield* this.stream(rerouteOptions(nextTried))
+      yield* this.stream(rerouteOptions(nextTried, flushedContext))
       return
     }
     if (live.dead) {
       throw toLlmError(live.closeFailure?.error ?? new LlmError(`the ${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'), live)
     }
+    const verifyCanSendOn = (targetLive) => {
+      const effRoute = targetLive.route
+      const effSpec = this.specOf(effRoute)
+      if (effRoute !== requestedRoute) {
+        const reqSpec = this.specOf(requestedRoute)
+        if (reqSpec === undefined || reqSpec.enabled === false) {
+          throw new LlmError(
+            reqSpec === undefined
+              ? `Unknown local agent ${requestedRoute}`
+              : `${reqSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+            'LOCAL_AGENT_MISSING',
+          )
+        }
+        if (effSpec === undefined
+          || effSpec.enabled === false
+          || effSpec.autoFailover === false
+          || reqSpec.autoFailover === false
+          || targetLive.configInvalidated === true
+          || this.hasRouteGate(effRoute)
+          || this.hasRouteGate(requestedRoute)) {
+          throw new LlmError(`${effSpec?.name ?? effRoute} is unavailable for failover`, 'LOCAL_AGENT_EXIT')
+        }
+        return
+      }
+      if (effSpec === undefined || effSpec.enabled === false) {
+        throw new LlmError(
+          effSpec === undefined
+            ? `Unknown local agent ${effRoute}`
+            : `${effSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+          'LOCAL_AGENT_MISSING',
+        )
+      }
+      if (targetLive.configInvalidated === true || this.hasRouteGate(effRoute)) {
+        throw new LlmError(`${effSpec.name} is temporarily gated for an account update`, 'LOCAL_AGENT_EXIT')
+      }
+    }
+    live.beforeSend = () => verifyCanSendOn(live)
     // A card can outlive the CLI's turn: the CLI finished — often by timing out on the
     // call it bridged out — while the user was still deciding. The answer then has to
     // start a turn of its own, or the user's decision never reaches the agent and the
@@ -2608,7 +2653,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const answer = settled.map(entry => `${entry.name} → ${entry.text === '' ? (entry.isError ? 'failed' : 'no result') : entry.text}`).join('\n')
       settledText = `The calls that were waiting on the user are settled:\n\n${answer}\n\nContinue from where the turn stopped.`
     }
-    if (settledText !== '' && (!canSteer || live.state !== 'running')) {
+    if (settledText !== '' && settledNeedsNewTurn) {
       // The turn this answer belongs to is over: it needs a turn of its own, in the same
       // prompt as whatever else this call brought — runtime context, a further user
       // message — because context alone would carry the turn without the decision.
@@ -2653,7 +2698,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         || live.turnConfirmed
         || (live.spec.kind === 'acp' && (live.engineSession?.promptSeq ?? 0) > (live.startPromptSeq ?? 0))
         || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
-      if (last !== undefined && live.closeFailure === undefined && (!options.signal?.aborted || handedOnWire)) {
+      if (last !== undefined && live.closeFailure === undefined && live.sendBlocked !== true && (!options.signal?.aborted || handedOnWire)) {
         this.markHanded(live, last.id, nextPromptHash ?? promptHash, prevPromptHash)
       }
     }
@@ -2669,6 +2714,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         onReplaceLive: (nextLive) => {
           releaseClaim()
           nextLive.activeStreams += 1
+          nextLive.beforeSend = () => verifyCanSendOn(nextLive)
           claimedLive = nextLive
           live = nextLive
         },
@@ -2897,6 +2943,13 @@ export class LocalAgentAdapter extends LlmAdapter {
         return this.startTurn(live, body, signal, effort, { onDispatch })
       }
       try {
+        live.beforeSend?.()
+      } catch (error) {
+        live.sendBlocked = true
+        live.push({ type: 'error', error })
+        return Promise.resolve()
+      }
+      try {
         live.turnConfirmed = false
         live.dispatched = false
         return Promise.resolve(live.engine.steer?.(live.engineSession, steerInput))
@@ -2927,6 +2980,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // Codex resolves on acceptance; ACP resolves only when the entire turn ends.
   startTurn(live, input, signal, effort, { preserveReadOnlyRetry = false, onDispatch } = {}) {
     if (live.dead || signal?.aborted) return Promise.resolve()
+    live.sendBlocked = false
     if (live.stopped) {
       this.discardTurnOutput(live)
       live.stopped = false
@@ -2946,11 +3000,20 @@ export class LocalAgentAdapter extends LlmAdapter {
     // events carry another id and are dropped instead of answering this one (#1513).
     live.turnTag = undefined
     try {
+      const checkBeforeSend = () => {
+        try {
+          live.beforeSend?.()
+        } catch (err) {
+          live.sendBlocked = true
+          throw err
+        }
+      }
+      checkBeforeSend()
       const markDispatched = () => {
         live.dispatched = true
         onDispatch?.()
       }
-      const promptOpts = { signal, effort, onProgress: live.scheduleIdle, onDispatch: markDispatched }
+      const promptOpts = { signal, effort, onProgress: live.scheduleIdle, onDispatch: markDispatched, beforeSend: checkBeforeSend }
       const started = Promise.resolve(live.engine.prompt(live.engineSession, blocks, promptOpts))
         .then((turnId) => {
           if (live.spec.kind === 'codex') {
@@ -3607,11 +3670,15 @@ export class LocalAgentAdapter extends LlmAdapter {
             break
           }
           // Input queued while this turn ran goes out as the next prompt
-          // inside the same drain (ACP takes one prompt at a time).
-          const next = live.queue.shift()
+          // inside the same drain (ACP takes one prompt at a time). Re-verify
+          // bound/effective route eligibility and gates before dispatching or
+          // advancing the delivered cursor.
+          const next = live.queue[0]
           if (next !== undefined) {
-            this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext)
-            if (next.delivery !== undefined) {
+            live.beforeSend?.()
+            live.queue.shift()
+            await this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext)
+            if (next.delivery !== undefined && live.sendBlocked !== true) {
               const prevPromptHash = live.promptHash
               live.promptHash = next.delivery.promptHash ?? live.promptHash
               this.markHanded(live, next.delivery.id, live.promptHash, prevPromptHash)

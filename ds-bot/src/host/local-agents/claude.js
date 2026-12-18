@@ -992,7 +992,7 @@ class ClaudeSession {
     signal?.throwIfAborted()
   }
 
-  async prompt(blocks, { signal, onDispatch } = {}) {
+  async prompt(blocks, { signal, onDispatch, beforeSend } = {}) {
     await this.waitForCancel(signal)
     if (this.dead) {
       throw Object.assign(
@@ -1000,6 +1000,7 @@ class ClaudeSession {
         { code: 'LOCAL_AGENT_EXIT', ...(this.deadDuringCancel ? { cancelRecovery: true } : {}) },
       )
     }
+    beforeSend?.()
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
     } else {

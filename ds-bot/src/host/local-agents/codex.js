@@ -573,10 +573,11 @@ export class CodexEngine {
     }
   }
 
-  async prompt(thread, blocks, { signal, effort, onDispatch } = {}) {
+  async prompt(thread, blocks, { signal, effort, onDispatch, beforeSend } = {}) {
     await this.waitForInterrupt(thread, signal)
     const peer = await this.ensure()
     signal?.throwIfAborted()
+    beforeSend?.()
     thread.awaitingFirstPrompt = false
     const startReleased = Promise.withResolvers()
     const start = { aborted: false, promise: undefined, waitPromise: undefined, release: () => startReleased.resolve() }

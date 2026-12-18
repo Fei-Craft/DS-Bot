@@ -140,7 +140,23 @@ function setupHost(t, root, { state = {}, installOptions = {}, saveImpl } = {}) 
       localAgents: { custom: [], profiles: [], retiredProfiles: [], sessions: {} },
       ...state,
     },
-    save: saveImpl ?? (async () => {}),
+    save: async function (opts) {
+      let result
+      if (typeof opts?.stage === 'function') {
+        const revert = opts.stage()
+        try {
+          if (saveImpl) result = saveImpl.call(this, opts)
+        } finally {
+          revert?.()
+        }
+        await result
+        opts?.commit?.()
+        return result
+      }
+      if (saveImpl) result = await saveImpl.call(this, opts)
+      opts?.commit?.()
+      return result
+    },
     catalog: async () => [],
   }
   t.after(async () => {

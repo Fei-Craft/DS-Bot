@@ -26,6 +26,14 @@ const formatCooldownRemaining = (ms) => {
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`
 }
 
+const nextCooldownTickMs = (cooldownUntil, nowMs) => {
+  const remaining = cooldownUntil - nowMs
+  if (remaining <= 0) return nowMs
+  const step = remaining <= 60_000 ? 1_000 : remaining < 24 * 60 * 60_000 ? 60_000 : 3_600_000
+  const untilChange = ((remaining - 1) % step) + 1
+  return nowMs + Math.min(remaining, untilChange)
+}
+
 const withLiveRemainingLabel = (cooldown, nowMs) => {
   if (cooldown?.coolingDown !== true) return cooldown
   if (typeof cooldown.cooldownUntil !== 'number' || !Number.isFinite(cooldown.cooldownUntil)) return cooldown
@@ -464,6 +472,14 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   const [view, setView] = useState(null)
   // null | 'new' | 'profile:new' | 'profile:new:<baseRoute>' | 'profile:dup:<route>' | 'profile:<route>' | 'global:<route>' | custom.id
   const [editSession, setEditSession] = useState(null)
+  const [armedRemove, setArmedRemove] = useState(null) // custom.id | 'profile:' + route | 'logout:' + route
+  const [failed, setFailed] = useState(false)
+  const [loginOpenRoutes, setLoginOpenRoutes] = useState(() => new Set())
+  const [refreshingRoutes, setRefreshingRoutes] = useState(() => new Set())
+  const [autoLoginRoute, setAutoLoginRoute] = useState(null)
+  const [query, setQuery] = useState('')
+  const [accounts, setAccounts] = useState(null)
+  const [accountsError, setAccountsError] = useState(false)
   const editTokenRef = useRef(0)
   const editing = editSession?.key ?? null
   const activeEditToken = editSession?.token ?? 0
@@ -474,14 +490,6 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   const closeEditFor = token => () => {
     setEditSession(current => (current?.token === token ? null : current))
   }
-  const [armedRemove, setArmedRemove] = useState(null) // custom.id | 'profile:' + route | 'logout:' + route
-  const [failed, setFailed] = useState(false)
-  const [loginOpenRoutes, setLoginOpenRoutes] = useState(() => new Set())
-  const [refreshingRoutes, setRefreshingRoutes] = useState(() => new Set())
-  const [autoLoginRoute, setAutoLoginRoute] = useState(null)
-  const [query, setQuery] = useState('')
-  const [accounts, setAccounts] = useState(null)
-  const [accountsError, setAccountsError] = useState(false)
   const accountsSeq = useRef(0)
   const loadSeq = useRef(0)
   const latestViewRef = useRef(null)
@@ -581,13 +589,14 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas)
   const [cooldownNow, setCooldownNow] = useState(() => Date.now())
   const currentNow = Math.max(cooldownNow, Date.now())
-  const nextCooldownExpiry = useMemo(() => {
+  const nextCooldownTick = useMemo(() => {
     let earliest = null
     for (const group of groups) {
       for (const account of group.accounts) {
         const eff = reconcileCooldownWithQuota(account.cooldown, quotas[account.route] ?? null, currentNow)
         if (eff?.coolingDown === true && typeof eff.cooldownUntil === 'number' && eff.cooldownUntil > currentNow) {
-          if (earliest === null || eff.cooldownUntil < earliest) earliest = eff.cooldownUntil
+          const tickAt = nextCooldownTickMs(eff.cooldownUntil, currentNow)
+          if (earliest === null || tickAt < earliest) earliest = tickAt
         }
       }
     }
@@ -595,11 +604,11 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   }, [groups, quotas, currentNow])
 
   useEffect(() => {
-    if (nextCooldownExpiry === null) return undefined
-    const delay = Math.min(Math.max(50, nextCooldownExpiry - Date.now() + 50), 2_147_483_647)
+    if (nextCooldownTick === null) return undefined
+    const delay = Math.min(Math.max(50, nextCooldownTick - Date.now() + 50), 2_147_483_647)
     const timer = setTimeout(() => setCooldownNow(Date.now()), delay)
     return () => clearTimeout(timer)
-  }, [nextCooldownExpiry])
+  }, [nextCooldownTick])
 
   const refresh = () => {
     if (readOnly) return Promise.resolve(null)

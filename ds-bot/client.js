@@ -93222,6 +93222,13 @@ var formatCooldownRemaining = (ms) => {
   const remHours = hours % 24;
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 };
+var nextCooldownTickMs = (cooldownUntil, nowMs) => {
+  const remaining = cooldownUntil - nowMs;
+  if (remaining <= 0) return nowMs;
+  const step = remaining <= 6e4 ? 1e3 : remaining < 24 * 60 * 6e4 ? 6e4 : 36e5;
+  const untilChange = (remaining - 1) % step + 1;
+  return nowMs + Math.min(remaining, untilChange);
+};
 var withLiveRemainingLabel = (cooldown, nowMs) => {
   if (cooldown?.coolingDown !== true) return cooldown;
   if (typeof cooldown.cooldownUntil !== "number" || !Number.isFinite(cooldown.cooldownUntil)) return cooldown;
@@ -93687,6 +93694,14 @@ function matchesAccountQuery(group, account, tokens) {
 function LocalAgentsPage({ run: run2, readOnly = false }) {
   const [view, setView] = (0, import_react87.useState)(null);
   const [editSession, setEditSession] = (0, import_react87.useState)(null);
+  const [armedRemove, setArmedRemove] = (0, import_react87.useState)(null);
+  const [failed, setFailed] = (0, import_react87.useState)(false);
+  const [loginOpenRoutes, setLoginOpenRoutes] = (0, import_react87.useState)(() => /* @__PURE__ */ new Set());
+  const [refreshingRoutes, setRefreshingRoutes] = (0, import_react87.useState)(() => /* @__PURE__ */ new Set());
+  const [autoLoginRoute, setAutoLoginRoute] = (0, import_react87.useState)(null);
+  const [query, setQuery] = (0, import_react87.useState)("");
+  const [accounts, setAccounts] = (0, import_react87.useState)(null);
+  const [accountsError, setAccountsError] = (0, import_react87.useState)(false);
   const editTokenRef = (0, import_react87.useRef)(0);
   const editing = editSession?.key ?? null;
   const activeEditToken = editSession?.token ?? 0;
@@ -93697,14 +93712,6 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   const closeEditFor = (token) => () => {
     setEditSession((current2) => current2?.token === token ? null : current2);
   };
-  const [armedRemove, setArmedRemove] = (0, import_react87.useState)(null);
-  const [failed, setFailed] = (0, import_react87.useState)(false);
-  const [loginOpenRoutes, setLoginOpenRoutes] = (0, import_react87.useState)(() => /* @__PURE__ */ new Set());
-  const [refreshingRoutes, setRefreshingRoutes] = (0, import_react87.useState)(() => /* @__PURE__ */ new Set());
-  const [autoLoginRoute, setAutoLoginRoute] = (0, import_react87.useState)(null);
-  const [query, setQuery] = (0, import_react87.useState)("");
-  const [accounts, setAccounts] = (0, import_react87.useState)(null);
-  const [accountsError, setAccountsError] = (0, import_react87.useState)(false);
   const accountsSeq = (0, import_react87.useRef)(0);
   const loadSeq = (0, import_react87.useRef)(0);
   const latestViewRef = (0, import_react87.useRef)(null);
@@ -93795,24 +93802,25 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
   const { quotas, loadingByRoute, refreshOne, refreshRoutes } = useAutoQuotas(quotaRoutes, initialQuotas);
   const [cooldownNow, setCooldownNow] = (0, import_react87.useState)(() => Date.now());
   const currentNow = Math.max(cooldownNow, Date.now());
-  const nextCooldownExpiry = (0, import_react87.useMemo)(() => {
+  const nextCooldownTick = (0, import_react87.useMemo)(() => {
     let earliest = null;
     for (const group of groups) {
       for (const account of group.accounts) {
         const eff = reconcileCooldownWithQuota(account.cooldown, quotas[account.route] ?? null, currentNow);
         if (eff?.coolingDown === true && typeof eff.cooldownUntil === "number" && eff.cooldownUntil > currentNow) {
-          if (earliest === null || eff.cooldownUntil < earliest) earliest = eff.cooldownUntil;
+          const tickAt = nextCooldownTickMs(eff.cooldownUntil, currentNow);
+          if (earliest === null || tickAt < earliest) earliest = tickAt;
         }
       }
     }
     return earliest;
   }, [groups, quotas, currentNow]);
   (0, import_react87.useEffect)(() => {
-    if (nextCooldownExpiry === null) return void 0;
-    const delay = Math.min(Math.max(50, nextCooldownExpiry - Date.now() + 50), 2147483647);
+    if (nextCooldownTick === null) return void 0;
+    const delay = Math.min(Math.max(50, nextCooldownTick - Date.now() + 50), 2147483647);
     const timer3 = setTimeout(() => setCooldownNow(Date.now()), delay);
     return () => clearTimeout(timer3);
-  }, [nextCooldownExpiry]);
+  }, [nextCooldownTick]);
   const refresh = () => {
     if (readOnly) return Promise.resolve(null);
     return load("local-agent-refresh").then((next) => {
