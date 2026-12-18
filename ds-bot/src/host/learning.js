@@ -48,8 +48,8 @@ export const LEARNING = {
 // Deterministic zero-token signal gate: routine execution turns ("fix PR #123",
 // "continue", "looks good") skip LLM learning reviews unless the owner stated a
 // durable rule/preference, corrected the Bot, or steered across >= 3 substantive turns.
-const SIGNAL_RULE_EN = /\b(?:always|never|don't|do\s+not|stop\s+(?:doing|using|adding|creating|leaving)|from\s+now\s+on|next\s+time|remember\s+to|make\s+sure|instead\s+of|must\s+not|must\s+always|convention|standing\s+rule|agents\.md|save\s+(?:a|this)\s+skill|retire\s+(?:the\s+)?skill)\b/i
-const SIGNAL_RULE_ZH = /(?:不要再|别再|严禁|禁止|绝不|必须|一律|以后都|以后|下次|记住|默认不|不要用|不要加|不要留|改为|改成|规范|红线|原则上|写进\s*AGENTS|记到\s*AGENTS|更新\s*AGENTS|沉淀成技能|停用.*技能|删掉.*技能)/
+const SIGNAL_RULE_EN = /\b(?:always|never|don't|do\s+not|stop\s+(?:doing|using|adding|creating|leaving)|from\s+now\s+on|next\s+time|remember\s+(?:this|that|to)|make\s+sure|instead\s+of|must\b|should\s+(?:always|never)|convention|standing\s+rule|agents\.md|save\s+(?:this|that|it)?\s*(?:as\s+)?(?:a|this)\s+skill|turn\s+(?:this|that)\s+into\s+a\s+skill|retire\s+(?:the\s+)?skill)\b/i
+const SIGNAL_RULE_ZH = /(?:不要再|别再|严禁|禁止|绝不|必须|一律|以后都|以后|下次|记住|默认不|不要用|不要加|不要留|改为|改成|规范|红线|原则上|写进\s*AGENTS|记到\s*AGENTS|更新\s*AGENTS|保存.*技能|沉淀.*技能|停用.*技能|删掉.*技能)/
 const SIGNAL_CORRECTION_EN = /\b(?:that'?s\s+wrong|you\s+missed|not\s+what\s+i\s+asked|wrong\s+(?:file|branch|approach|way)|why\s+did\s+you|i\s+already\s+told\s+you|please\s+don't|stop\s+it)\b/i
 const SIGNAL_CORRECTION_ZH = /(?:不对|错了|搞错了|不是这样|不是让你|怎么又|我说过|重来|别这样|太乱了|不要自作主张|擅自)/
 const TRIVIAL_ACK_RE = /^(?:ok(?:ay)?|yes|no|sure|done|lgtm|continue|go\s+ahead|ship\s+it|looks?\s+good|thanks?|thx|好的?|行|继续|可以|收到|嗯|没问题|通过|合吧|直接合)[.!?。！？\s]*$/i
@@ -807,8 +807,8 @@ export function install(rt) {
     }
   }
 
-  async function agentsPreview(folder) {
-    return readAgentsContext(folder, { maxChars: settings.skillAgentsContextMax, rt })
+  async function agentsPreview(folder, botId) {
+    return readAgentsContext(folder, { maxChars: settings.skillAgentsContextMax, rt, botId })
   }
 
   async function folderBotInstructions(folder) {
@@ -1089,7 +1089,7 @@ export function install(rt) {
           let agentsMd
           const folderSet = new Set(resolvedFolders.values())
           for (const folder of folderSet) {
-            agentsMd = await agentsPreview(folder)
+            agentsMd = await agentsPreview(folder, bot.id)
             if (agentsMd !== undefined) break
           }
           const pendingAgentsEdits = Object.values(store.proposals)
@@ -1139,9 +1139,16 @@ export function install(rt) {
             hygieneSkippedFolders.add(bot.workDir)
             continue
           }
-          if (checkedFolders.has(folder)) continue
+          if (checkedFolders.has(folder)) {
+            if (store.hygieneLastRun[folder] !== undefined) markHygieneChecked(store, bot.workDir, folder, store.hygieneLastRun[folder])
+            else if (bot.workDir !== folder) hygieneFolderAliases.set(bot.workDir, folder)
+            continue
+          }
           checkedFolders.add(folder)
-          if (Object.values(store.proposals).some(entry => entry.kind === 'agents' && entry.folder === folder)) continue
+          if (Object.values(store.proposals).some(entry => entry.kind === 'agents' && entry.folder === folder)) {
+            if (bot.workDir !== folder) hygieneFolderAliases.set(bot.workDir, folder)
+            continue
+          }
           const lastHygiene = Math.max(store.hygieneLastRun[folder] ?? 0, store.hygieneLastRun[bot.workDir] ?? 0)
           if (now - lastHygiene < settings.agentsHygieneIntervalMs) {
             markHygieneChecked(store, bot.workDir, folder, lastHygiene)
@@ -1483,7 +1490,7 @@ export function install(rt) {
   const capabilityDelete = rt.capabilityDelete
   rt.capabilityDelete = async (...args) => {
     const result = await capabilityDelete(...args)
-    await removeLearned(args[0])
+    if (result !== false) await removeLearned(args[0])
     return result
   }
   const capabilityEndpoint = rt.capabilityEndpoint

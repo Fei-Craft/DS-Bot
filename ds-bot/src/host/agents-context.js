@@ -74,18 +74,32 @@ export function clipAgentsMarkdown(raw, maxChars = 12_000) {
   return `${outlineBlock}${head}${separator}${tail}`
 }
 
-async function resolveSafeAgentsTarget(folder, rt) {
+async function resolveSafeAgentsTarget(folder, rt, botId) {
   if (typeof folder !== 'string' || !isAbsolute(folder)) return undefined
   const realFolder = await realpath(folder).catch(() => undefined)
   if (typeof realFolder !== 'string') return undefined
   const folderStat = await lstat(realFolder).catch(() => undefined)
   if (folderStat?.isDirectory() !== true) return undefined
+  if (typeof rt?.isPrivatePathBlocked === 'function') {
+    try {
+      if (await rt.isPrivatePathBlocked(realFolder, botId)) return undefined
+    } catch {
+      return undefined
+    }
+  }
   const candidate = join(realFolder, 'AGENTS.md')
   const realTarget = await realpath(candidate).catch(() => undefined)
   if (typeof realTarget !== 'string') return undefined
   // Reject symlinks escaping outside the authorized folder (while still allowing
   // in-repo symlinks such as AGENTS.md -> CLAUDE.md inside the same root).
   if (!within(realTarget, realFolder)) return undefined
+  if (typeof rt?.isPrivatePathBlocked === 'function') {
+    try {
+      if (await rt.isPrivatePathBlocked(realTarget, botId)) return undefined
+    } catch {
+      return undefined
+    }
+  }
   if (typeof rt?.inData === 'function') {
     try {
       if (await rt.inData(realTarget)) return undefined
@@ -98,8 +112,8 @@ async function resolveSafeAgentsTarget(folder, rt) {
   return { realFolder, realTarget, expectedDev: targetStat.dev, expectedIno: targetStat.ino }
 }
 
-export async function readAgentsFileBounded(folder, { maxReadBytes = DEFAULT_MAX_READ_BYTES, rt } = {}) {
-  const resolved = await resolveSafeAgentsTarget(folder, rt)
+export async function readAgentsFileBounded(folder, { maxReadBytes = DEFAULT_MAX_READ_BYTES, rt, botId } = {}) {
+  const resolved = await resolveSafeAgentsTarget(folder, rt, botId)
   if (resolved === undefined) return undefined
   let fh
   try {
@@ -123,15 +137,15 @@ export async function readAgentsFileBounded(folder, { maxReadBytes = DEFAULT_MAX
   }
 }
 
-export async function readAgentsContext(folder, { maxChars = 12_000, maxReadBytes = DEFAULT_MAX_READ_BYTES, rt } = {}) {
-  const raw = await readAgentsFileBounded(folder, { maxReadBytes, rt })
+export async function readAgentsContext(folder, { maxChars = 12_000, maxReadBytes = DEFAULT_MAX_READ_BYTES, rt, botId } = {}) {
+  const raw = await readAgentsFileBounded(folder, { maxReadBytes, rt, botId })
   if (raw === undefined) return undefined
   const clipped = clipAgentsMarkdown(raw, maxChars)
   return clipped === '' ? undefined : clipped
 }
 
-export async function hashAgentsFile(folder, { maxReadBytes = DEFAULT_MAX_READ_BYTES, rt } = {}) {
-  const raw = await readAgentsFileBounded(folder, { maxReadBytes, rt })
+export async function hashAgentsFile(folder, { maxReadBytes = DEFAULT_MAX_READ_BYTES, rt, botId } = {}) {
+  const raw = await readAgentsFileBounded(folder, { maxReadBytes, rt, botId })
   if (raw === undefined || raw.trim() === '') return ''
   return createHash('sha256').update(raw).digest('hex').slice(0, 16)
 }
@@ -175,7 +189,14 @@ export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
         continue
       }
     }
-    if (await resolveSafeAgentsTarget(folder, rt) !== undefined) return folder
+    if (typeof rt?.isPrivatePathBlocked === 'function') {
+      try {
+        if (await rt.isPrivatePathBlocked(folder, bot.id)) continue
+      } catch {
+        continue
+      }
+    }
+    if (await resolveSafeAgentsTarget(folder, rt, bot.id) !== undefined) return folder
   }
   return undefined
 }
@@ -183,7 +204,7 @@ export async function resolveBotAgentsFolder(rt, bot, { sessionId } = {}) {
 export async function resolveBotAgentsContext(rt, bot, { sessionId, maxChars = 10_000 } = {}) {
   const folder = await resolveBotAgentsFolder(rt, bot, { sessionId })
   if (folder === undefined) return undefined
-  const raw = await readAgentsFileBounded(folder, { rt })
+  const raw = await readAgentsFileBounded(folder, { rt, botId: bot.id })
   if (raw === undefined || raw.trim() === '') return undefined
   const text = clipAgentsMarkdown(raw, maxChars)
   const hash = createHash('sha256').update(raw).digest('hex').slice(0, 16)

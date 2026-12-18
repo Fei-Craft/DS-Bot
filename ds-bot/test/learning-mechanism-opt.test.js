@@ -4,7 +4,7 @@
 // 16 KB AGENTS.md context, compaction mode (>= 10 KB), periodic subtraction hygiene
 // scheduling, hidden-bot exclusion, and Retire skill card rendering.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -146,8 +146,11 @@ test('hasLearningSignal filters routine execution turns and passes rules, correc
     { owner: false, text: 'Bot: Never force-push and always run lint.' },
   ]), false)
 
-  // Explicit rules and corrections (EN & ZH) pass.
+  // Explicit rules, affirmative policies, skill requests, and corrections (EN & ZH) pass.
   assert.equal(hasLearningSignal([{ owner: true, text: 'User: Never leave background preview servers running.' }]), true)
+  assert.equal(hasLearningSignal([{ owner: true, text: 'User: All production changes must include a rollback plan.' }]), true)
+  assert.equal(hasLearningSignal([{ owner: true, text: 'User: Save this as a skill.' }]), true)
+  assert.equal(hasLearningSignal([{ owner: true, text: 'User: Remember this rule.' }]), true)
   assert.equal(hasLearningSignal([{ owner: true, text: 'User: 以后统一先跑完测试再推送，不要跳过检查。' }]), true)
   assert.equal(hasLearningSignal([{ owner: true, text: 'User: 不对，这个应该修在宿主层。' }]), true)
   assert.equal(hasLearningSignal([{ owner: true, text: 'User: That\'s wrong, use the shared helper instead.' }]), true)
@@ -257,7 +260,7 @@ test('retire skill deletes orphan exclusive skills, detaches shared skills witho
     seed,
     history,
     replies: [retireExclusive, retireShared],
-    learningSeed: { learned: { b2: ['exclusive-old', 'shared-old'] } },
+    learningSeed: { learned: { b2: ['exclusive-old', 'shared-old'], b3: ['shared-old'] } },
   })
   t.after(() => env.stop())
   await env.call('state')
@@ -294,6 +297,7 @@ test('retire skill deletes orphan exclusive skills, detaches shared skills witho
   assert.equal(env.teamState().bots.b2.capabilities.includes('shared-old'), false)
   assert.equal(env.teamState().bots.b3.capabilities.includes('shared-old'), true, 'peer Bot must keep shared skill')
   assert.ok(env.teamState().capabilities.items['shared-old'] !== undefined, 'shared skill must stay in library for peer')
+  assert.equal(env.learningState().learned.b3.includes('shared-old'), true, 'onlyIfUnused keeping skill must NOT wipe peer Bot learned tracking')
 
   // 3. Pack-referenced skill stays in library even when retired by Main Bot, and
   // concurrent/stale retire proposals serialize cleanly and check base hash staleness.
@@ -416,9 +420,16 @@ test('AGENTS.md >= 10 KB enforces compaction-only mode and periodic hygiene pass
   assert.equal(scan.oldDates.length, 1)
   assert.match(scan.oldDates[0], /2025-01-10/)
 
-  // 3. End-to-end Phase 4 periodic hygiene pass is scheduled by learningDue() even with 0 pending turns!
+  // 3. End-to-end Phase 4 periodic hygiene pass is scheduled by learningDue() even with 0 pending turns,
+  // and handles symlinked workDir aliases without entering a busy due() loop!
+  const aliasRoot = mkdtempSync(join(tmpdir(), 'ds-bot-hyg-alias-'))
+  t.after(() => rmSync(aliasRoot, { recursive: true, force: true, maxRetries: 5 }))
+  const aliasFolder = join(aliasRoot, 'proj-link')
+  symlinkSync(folder, aliasFolder)
+
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b2.workDir = folder
+  seed.bots.b3.workDir = aliasFolder
   const removeDeadPath = JSON.stringify({
     action: 'edit',
     edits: [{
@@ -446,9 +457,9 @@ test('AGENTS.md >= 10 KB enforces compaction-only mode and periodic hygiene pass
   const approved = await env.call('learning-answer', { id: proposal.id, approve: true })
   assert.equal(approved.value.applied, true)
   assert.doesNotMatch(readFileSync(join(folder, 'AGENTS.md'), 'utf8'), /deleted-tool\.mjs/)
-  // Subsequent due check and run within interval skip hygiene (0 extra calls).
-  assert.equal(env.rt.learningDue(), false)
-  assert.equal(await env.rt.learningRun(), 0)
+  // One pass clears the alias too so subsequent due() stays false (no per-tick busy loop).
+  await env.rt.learningRun()
+  assert.equal(env.rt.learningDue(), false, 'symlink-aliased workDir must not keep learningDue() stuck true')
   assert.equal(env.requests.length, 1)
 })
 
