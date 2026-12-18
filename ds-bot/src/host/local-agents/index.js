@@ -2,7 +2,7 @@
 // CLI, Claude Code, Codex, ACP agents). install() scans for the CLIs, registers
 // one DSH LLM adapter for the routes it found, keeps the custom agents and the
 // Session→CLI-session map in state, and serves the Settings page.
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -176,8 +176,16 @@ export function install(rt, {
     if (Object.hasOwn(windows, route)) delete windows[route]
   }
 
+  const pendingProfileAdds = new Set()
+  const routeConfigGen = new Map()
+  const bumpRouteConfigGen = (route) => {
+    routeConfigGen.set(route, (routeConfigGen.get(route) ?? 0) + 1)
+  }
+  const visibleProfiles = () => (pendingProfileAdds.size === 0
+    ? store().profiles
+    : store().profiles.filter(profile => !pendingProfileAdds.has(profileRoute(profile?.baseRoute, profile?.id))))
   const customAgents = () => store().custom
-  const profiles = () => store().profiles
+  const profiles = () => visibleProfiles()
   const globalsMap = () => store().globals
   const globalConfigOf = (baseRoute) => {
     const cfg = ownOf(globalsMap(), baseRoute)
@@ -186,7 +194,7 @@ export function install(rt, {
   const profileEntryOf = (route) => {
     const split = splitProfileRoute(route)
     if (split === null) return undefined
-    return store().profiles.find(profile => profile?.baseRoute === split.baseRoute && profile?.id === split.profileId)
+    return visibleProfiles().find(profile => profile?.baseRoute === split.baseRoute && profile?.id === split.profileId)
   }
   const isRouteEnabled = (route) => {
     if (Object.hasOwn(ENGINES, route)) return globalConfigOf(route).enabled !== false
@@ -201,7 +209,7 @@ export function install(rt, {
     return true
   }
   const customRouteId = () => store().custom.map(agent => customRoute(agent.id))
-  const profileRouteId = () => store().profiles
+  const profileRouteId = () => visibleProfiles()
     .filter(profile => ENGINES[profile?.baseRoute] !== undefined && supportsProfiles(profile.baseRoute) && isValidProfileId(profile?.id))
     .map(profile => profileRoute(profile.baseRoute, profile.id))
   const allRoutes = () => [...Object.keys(ENGINES), ...profileRouteId(), ...customRouteId()]
@@ -298,7 +306,7 @@ export function install(rt, {
       clearProfileProbe(route)
       return
     }
-    const spec = engineSpecOf(route, [], store().profiles, { home: rt.home })
+    const spec = engineSpecOf(route, [], [profile], { home: rt.home })
     let entry = profileProbes.get(route)
     if (entry === undefined) {
       entry = {}
@@ -382,7 +390,7 @@ export function install(rt, {
   async function probeSignIns({ force = false } = {}) {
     await Promise.all([
       ...[...found.values()].map(entry => probeEntrySignIn(entry, { force })),
-      ...store().profiles.map(profile => probeProfileSignIn(profile, { force })),
+      ...visibleProfiles().map(profile => probeProfileSignIn(profile, { force })),
     ])
   }
   // A signed-out CLI or a slow one never holds back the list for long: each check is bounded.
@@ -416,7 +424,7 @@ export function install(rt, {
     if (canJoinPool(baseRoute)) pool.push(baseRoute)
     const grokIsolated = baseRoute !== 'local-grok-cli' || grokSocketIsolationAvailable(baseEntry.version)
     if (grokIsolated) {
-      for (const profile of store().profiles) {
+      for (const profile of visibleProfiles()) {
         if (profile?.baseRoute !== baseRoute || !isValidProfileId(profile?.id)) continue
         if (!supportsProfiles(baseRoute)) continue
         const route = profileRoute(baseRoute, profile.id)
@@ -671,14 +679,13 @@ export function install(rt, {
 
   let registration
   let registeredRoutes = new Set()
-  const pendingProfileAdds = new Set()
   const llm = () => serviceOf(ctx, 'llm')
   const supported = () => typeof llm()?.registerAdapter === 'function'
   const usedRefs = () => [...new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel]).filter(Boolean))]
   // A route a Bot runs on stays registered when its CLI goes away: the turn then fails
   // with the repair card, and nothing moves the Bot to another run mode by itself.
   const activeGlobalRoutes = () => [...found.keys()].filter(route => isRouteEnabled(route))
-  const activeProfileRoutes = () => profileRouteId().filter(route => !pendingProfileAdds.has(route) && found.has(splitProfileRoute(route).baseRoute) && isRouteEnabled(route))
+  const activeProfileRoutes = () => profileRouteId().filter(route => found.has(splitProfileRoute(route).baseRoute) && isRouteEnabled(route))
   const servedRoutes = () => [...new Set([...activeGlobalRoutes(), ...activeProfileRoutes(), ...customRouteId(), ...usedRefs().map(ref => splitRef(ref)?.provider).filter(isLocalAgentRoute)])]
   function applyRoutes() {
     if (!supported()) return
@@ -916,7 +923,7 @@ export function install(rt, {
   const profileViewOf = (profile) => {
     const route = profileRoute(profile.baseRoute, profile.id)
     const baseFound = found.get(profile.baseRoute)
-    const spec = engineSpecOf(route, [], store().profiles, { home: rt.home, globals: globalsMap() })
+    const spec = engineSpecOf(route, [], [profile], { home: rt.home, globals: globalsMap() })
     const pState = profileProbes.get(route)
     const enabled = profile.enabled !== false
     const autoFailover = profile.autoFailover !== false
@@ -943,7 +950,7 @@ export function install(rt, {
       cooldown: quotaFailover.statusOf(route, { quotaView: quota }),
     }
   }
-  const profilesView = () => store().profiles
+  const profilesView = () => visibleProfiles()
     .filter(profile => ENGINES[profile?.baseRoute] !== undefined && isValidProfileId(profile?.id))
     .map(profileViewOf)
   const customView = () => store().custom.map(agent => ({ ...agent, route: customRoute(agent.id), available: registeredRoutes.has(customRoute(agent.id)) }))
@@ -1005,7 +1012,7 @@ export function install(rt, {
     }
     const split = splitProfileRoute(route)
     if (split === null) return null
-    const spec = engineSpecOf(route, [], store().profiles, { home: rt.home })
+    const spec = engineSpecOf(route, [], visibleProfiles(), { home: rt.home })
     if (spec?.quota === undefined) return null
     return { route, baseRoute: split.baseRoute, spec, isProfile: true }
   }
@@ -1015,17 +1022,23 @@ export function install(rt, {
     if (target === null) return unsupportedQuota('engine')
     await initialScan
     const entry = found.get(target.baseRoute)
-    if (disposed || entry === undefined || !registeredRoutes.has(route) || !isRouteEnabled(route)) return unsupportedQuota('unavailable')
+    if (disposed || entry === undefined || !registeredRoutes.has(route) || !isRouteEnabled(route) || adapter.hasRouteGate(route)) {
+      return unsupportedQuota('unavailable')
+    }
     const signedIn = target.isProfile ? profileProbes.get(route)?.signedIn : entry.signedIn
     if (signedIn === false) {
       quotaProbes.invalidate(route, { dropLastGood: true })
       return unsupportedQuota('not-signed-in')
     }
+    const gen = routeConfigGen.get(route) ?? 0
     const quota = target.spec.quota
     const view = await quotaProbes.read(route, {
       refresh,
       async probe(signal) {
         signal.throwIfAborted()
+        if (adapter.hasRouteGate(route) || (routeConfigGen.get(route) ?? 0) !== gen) {
+          return unsupportedQuota('unavailable')
+        }
         let detectedVersion = entry.version
         if (quota.minVersion !== undefined) {
           // An older CLI may treat an unknown slash command as a model prompt.
@@ -1036,7 +1049,7 @@ export function install(rt, {
           }
           detectedVersion = version.version
         }
-        return quota.probe(entry.path, {
+        const probed = await quota.probe(entry.path, {
           signal,
           env: target.spec.env ?? {},
           version: detectedVersion,
@@ -1045,8 +1058,16 @@ export function install(rt, {
             ? (sig) => adapter.readLiveQuota(route, { signal: sig })
             : undefined,
         })
+        if (adapter.hasRouteGate(route) || (routeConfigGen.get(route) ?? 0) !== gen) {
+          return unsupportedQuota('unavailable')
+        }
+        return probed
       },
     })
+    if ((routeConfigGen.get(route) ?? 0) !== gen || adapter.hasRouteGate(route)) {
+      quotaProbes.invalidate(route, { dropLastGood: false })
+      return unsupportedQuota('unavailable')
+    }
     if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
     return view
   }
@@ -1058,12 +1079,12 @@ export function install(rt, {
         routes.push(entry.route)
       }
     }
-    for (const profile of store().profiles) {
+    for (const profile of visibleProfiles()) {
       if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) continue
       if (profile.enabled === false) continue
       const route = profileRoute(profile.baseRoute, profile.id)
       const baseFound = found.get(profile.baseRoute)
-      const spec = engineSpecOf(route, [], store().profiles, { home: rt.home, globals: globalsMap() })
+      const spec = engineSpecOf(route, [], [profile], { home: rt.home, globals: globalsMap() })
       if (baseFound !== undefined && registeredRoutes.has(route) && supportsQuota(spec?.quota, baseFound.version)) {
         routes.push(route)
       }
@@ -1191,21 +1212,29 @@ export function install(rt, {
           const managed = clean.configDir === undefined
           const dir = clean.configDir ?? defaultProfileDir(rt.home, clean.baseRoute, clean.id)
           validateProfileDirUnique(clean.baseRoute, dir, store().profiles, { home: rt.home })
+          const createdManagedDir = managed && !existsSync(dir)
           ensureProfileDir(dir, { managed })
           const addedRoute = profileRoute(clean.baseRoute, clean.id)
           pendingProfileAdds.add(addedRoute)
-          store().profiles.push(clean)
+          let pushed = false
           try {
             if (!found.has(clean.baseRoute)) await scan()
             await Promise.all([probeVersions(), probeProfileSignIn(clean, { force: true })])
-            // Persist BEFORE registering the route so a failing save can never expose
-            // an unpersisted profile to concurrent turns or failover routing.
+            // Keep clean hidden from every read/execution path via pendingProfileAdds
+            // until rt.save() succeeds, so a failed save can never expose an uncommitted profile.
+            store().profiles.push(clean)
+            pushed = true
             await rt.save()
           } catch (error) {
-            const at = store().profiles.indexOf(clean)
-            if (at !== -1) store().profiles.splice(at, 1)
+            if (pushed) {
+              const at = store().profiles.indexOf(clean)
+              if (at !== -1) store().profiles.splice(at, 1)
+            }
             clearProfileProbe(addedRoute)
             manager.clearIdentityCache(addedRoute)
+            if (createdManagedDir) {
+              try { rmdirSync(dir) } catch { /* leave non-empty or already removed dir untouched */ }
+            }
             throw error
           } finally {
             pendingProfileAdds.delete(addedRoute)
@@ -1279,6 +1308,8 @@ export function install(rt, {
             if (clean.autoFailover === false) entry.autoFailover = false
             else delete entry.autoFailover
             if (configChanged) {
+              bumpRouteConfigGen(route)
+              quotaProbes.invalidate(route, { dropLastGood: true })
               dropPersistedWindows(route)
               adapter.dropWindows(route)
               rt.contextRuntime?.clearWindowCache?.()
@@ -1286,10 +1317,10 @@ export function install(rt, {
               if (dirChanged) clearRouteSessions(route)
               clearProfileProbe(route)
               manager.clearIdentityCache(route)
-              if (!enabledNow) quotaProbes.invalidate(route)
               if (enabledNow) await probeProfileSignIn(entry, { force: true })
             } else if (enabledChanged) {
               if (!enabledNow) {
+                bumpRouteConfigGen(route)
                 await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
                 quotaProbes.invalidate(route)
               } else {
@@ -1323,10 +1354,15 @@ export function install(rt, {
             if (typeof release === 'function') release()
           }
           if (unblockAfterRelease) {
-            unblockSameEngineBots(route, {
-              includeQuota: profileProbes.get(route)?.signedIn !== false,
-              includeDisabled: true,
-            })
+            const signedInNow = profileProbes.get(route)?.signedIn
+            const hasUsableCandidate = signedInNow !== false
+              || sameEngineCandidates(route).some(candidate => signInStateOf(candidate) !== false)
+            if (hasUsableCandidate) {
+              unblockSameEngineBots(route, {
+                includeQuota: signedInNow !== false,
+                includeDisabled: true,
+              })
+            }
           }
           return profileViewOf(entry)
         })
@@ -1459,8 +1495,11 @@ export function install(rt, {
             if (Object.keys(clean).length > 0) globalsMap()[route] = clean
             else delete globalsMap()[route]
             if (enabledChanged && !enabledNow) {
+              bumpRouteConfigGen(route)
               await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
               quotaProbes.invalidate(route)
+            } else if (enabledChanged && enabledNow) {
+              await probeEntrySignIn(found.get(route), { force: true })
             }
             applyRoutes()
             await rt.catalog?.({ fresh: true })
@@ -1475,10 +1514,15 @@ export function install(rt, {
             if (typeof release === 'function') release()
           }
           if (unblockAfterRelease) {
-            unblockSameEngineBots(route, {
-              includeQuota: found.get(route)?.signedIn !== false,
-              includeDisabled: true,
-            })
+            const signedInNow = found.get(route)?.signedIn
+            const hasUsableCandidate = signedInNow !== false
+              || sameEngineCandidates(route).some(candidate => signInStateOf(candidate) !== false)
+            if (hasUsableCandidate) {
+              unblockSameEngineBots(route, {
+                includeQuota: signedInNow !== false,
+                includeDisabled: true,
+              })
+            }
           }
           const alias = typeof clean.name === 'string' && clean.name.trim() !== '' ? clean.name.trim() : null
           const baseName = ENGINES[route].name
@@ -1520,7 +1564,7 @@ export function install(rt, {
         manager.clearIdentityCache(route)
         const signedIn = signInStateOf(route)
         quotaProbes.invalidate(route, { dropLastGood: signedIn === false })
-        if (signedIn === true) unblockSameEngineBots(route, { includeSignIn: true })
+        if (signedIn === true) unblockSameEngineBots(route, { includeSignIn: true, includeDisabled: true })
         const identity = signedIn === true
           ? await manager.readAccountIdentity(route, { force: true }).catch(() => null)
           : null
@@ -1600,7 +1644,7 @@ export function install(rt, {
     // never publish `complete` or release the route gate while the in-memory
     // teardown could still be rolled back by a crash (Hiro round-2 P1-2).
     if (rt.readOnly?.() === undefined) await rt.save()
-    if (outcome?.signedIn === true) unblockSameEngineBots(route, { includeSignIn: true })
+    if (outcome?.signedIn === true) unblockSameEngineBots(route, { includeSignIn: true, includeDisabled: true })
   }
 
   const manager = new AccountManager({
@@ -1691,7 +1735,7 @@ export function install(rt, {
   }
 
   function accountViewOf(route, identity = null) {
-    const spec = engineSpecOf(route, customAgents(), store().profiles, { home: rt.home, globals: globalsMap() })
+    const spec = engineSpecOf(route, customAgents(), visibleProfiles(), { home: rt.home, globals: globalsMap() })
     if (spec === undefined) return undefined
     const split = splitProfileRoute(route)
     const isGlobal = split === null
@@ -1719,7 +1763,7 @@ export function install(rt, {
     }
     const profile = split === null
       ? undefined
-      : store().profiles.find(entry => entry?.baseRoute === split.baseRoute && entry?.id === split.profileId)
+      : visibleProfiles().find(entry => entry?.baseRoute === split.baseRoute && entry?.id === split.profileId)
     const gCfg = isGlobal ? globalConfigOf(baseRoute) : {}
     const alias = isGlobal && typeof gCfg.name === 'string' && gCfg.name.trim() !== '' ? gCfg.name.trim() : null
     const enabled = isGlobal ? gCfg.enabled !== false : profile?.enabled !== false
@@ -1763,7 +1807,7 @@ export function install(rt, {
     const routes = []
     for (const route of Object.keys(ENGINES)) {
       if (found.has(route)) routes.push(route)
-      for (const profile of store().profiles) {
+      for (const profile of visibleProfiles()) {
         if (profile?.baseRoute !== route || !isValidProfileId(profile?.id)) continue
         if (!supportsProfiles(route)) continue
         routes.push(profileRoute(route, profile.id))

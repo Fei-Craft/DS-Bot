@@ -377,6 +377,20 @@ export class QuotaFailoverPool {
     const requestedEntry = poolEntries.find(entry => entry.route === requestedRoute)
 
     if (healthy.length === 0) {
+      const gatedHealthy = poolEntries.filter(entry => !entry.excluded && entry.gated && entry.signedIn !== false && entry.cooldown === null)
+      const signedInPool = poolEntries.filter(entry => entry.signedIn !== false).map(entry => entry.route)
+      if (gatedHealthy.length > 0) {
+        return {
+          route: null,
+          switched: false,
+          allExhausted: false,
+          gatedRoutes: gatedHealthy.map(entry => entry.route),
+          poolSize: unique.length,
+          signedInPool,
+          earliestResetAt: null,
+          fromCooldown: requestedEntry?.cooldown ?? null,
+        }
+      }
       let earliestResetAt = null
       for (const entry of poolEntries) {
         if (entry.cooldown?.cooldownUntil !== undefined && entry.cooldown.cooldownUntil !== null) {
@@ -388,7 +402,6 @@ export class QuotaFailoverPool {
       // Signed-in members of the same-engine pool only: an account that was never
       // signed in is not a usable pool member and must not inflate the pool count
       // in the error the caller shows.
-      const signedInPool = poolEntries.filter(entry => entry.signedIn !== false).map(entry => entry.route)
       return {
         route: null,
         switched: false,

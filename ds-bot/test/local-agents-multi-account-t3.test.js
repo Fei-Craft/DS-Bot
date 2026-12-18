@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { install } from '../src/host/local-agents/index.js'
-import { engineOf, validateGlobalConfig, validateProfile } from '../src/host/local-agents/engines.js'
+import { defaultProfileDir, engineOf, validateGlobalConfig, validateProfile } from '../src/host/local-agents/engines.js'
 import { QuotaFailoverPool } from '../src/host/local-agents/failover.js'
 import { isComputerOnlyEndpoint, isTeamEndpoint } from '../src/shared/remote-endpoints.js'
 
@@ -538,4 +538,227 @@ test('re-enabling clears LOCAL_AGENT_MISSING block for that route, and disabled 
   rt.state.bots.b1.blocked = { code: 'LOCAL_AGENT_MISSING', provider: 'local-codex-cli' }
   await rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: true })
   assert.equal(rt.state.bots.b1.blocked, undefined, 're-enabling clears the disabled block on that route')
+})
+
+test('gated failover sibling waits instead of throwing LOCAL_AGENT_QUOTA, and gated profile skips quota probe', async (t) => {
+  let holdSave = false
+  let releaseSave
+  const { rt, getAdapter } = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    onSave: async () => {
+      if (!holdSave) return
+      holdSave = false
+      await new Promise(resolve => { releaseSave = resolve })
+    },
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const adapter = getAdapter()
+  const spawned = []
+  adapter.deps.spawnEngine = (_kind, route) => {
+    spawned.push(route)
+    return {
+      route,
+      async open() {
+        const queue = []
+        let waiter
+        return {
+          acpSessionId: `${route}-cli-1`,
+          dead: false,
+          push(ev) {
+            if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+            else queue.push(ev)
+          },
+          next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+        }
+      },
+      async prompt(sess) {
+        sess.push({ type: 'text', text: `reply-from-${route}` })
+        sess.push({ type: 'done' })
+      },
+      async closeSession(sess) { sess.dead = true },
+      async close() {},
+      forget() {},
+      abortSession() {},
+    }
+  }
+
+  // Put global Codex into cooldown so only sibling @work is healthy.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  // Start renaming @work and hold its gate during save.
+  holdSave = true
+  const renameWork = rt.localAgentsEndpoint('local-agent-profile-update', { route: work.route, name: 'Work2' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(adapter.hasRouteGate(work.route), true)
+
+  // Quota probe on gated route short-circuits without launching CLI.
+  const gatedQuota = await rt.localAgentsEndpoint('local-agent-quota', { route: work.route })
+  assert.equal(gatedQuota.status, 'unsupported')
+
+  // Ask on cooled-down global route must wait for gated sibling @work rather than throwing LOCAL_AGENT_QUOTA.
+  let settledEarly = false
+  const askPromise = rt.localAgentAsk('s-sibling-gate', { route: 'local-codex-cli', model: 'default', prompt: 'hi' })
+    .finally(() => { settledEarly = true })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(settledEarly, false, 'ask() waits for gated failover sibling instead of throwing LOCAL_AGENT_QUOTA')
+
+  releaseSave()
+  await renameWork
+  const answer = await askPromise
+  assert.equal(answer, `reply-from-${work.route}`)
+  assert.deepEqual(spawned, [work.route])
+})
+
+test('disabling autoFailover or disabling sibling B lets implicit ask() recover to bound A and blocks fork on B', async (t) => {
+  const sessionOwners = new Map([['s-fo', 'b1']])
+  const { rt, getAdapter } = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    selfOf: sid => sessionOwners.get(sid),
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const adapter = getAdapter()
+  const spawned = []
+  adapter.deps.spawnEngine = (_kind, route) => {
+    spawned.push(route)
+    return {
+      route,
+      async open() {
+        const queue = []
+        let waiter
+        return {
+          acpSessionId: `${route}-cli-1`,
+          dead: false,
+          push(ev) {
+            if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+            else queue.push(ev)
+          },
+          next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+        }
+      },
+      async prompt(sess) {
+        sess.push({ type: 'text', text: `from-${route}` })
+        sess.push({ type: 'done' })
+      },
+      async closeSession(sess) { sess.dead = true },
+      async close() {},
+      forget() {},
+      abortSession() {},
+    }
+  }
+
+  // Bot b1 is bound to global Codex A, with session record pointing to failover sibling B (@work).
+  rt.state.bots.b1 = { id: 'b1', name: 'Coder', model: 'local-codex-cli/default' }
+  rt.state.localAgents.sessions['s-fo'] = { route: work.route, cliSessionId: 'cli-work-1', cwd: '/tmp' }
+
+  // Turn off autoFailover on B: fork must refuse B, and implicit ask() must fall back to healthy A.
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: work.route, autoFailover: false })
+  assert.equal(await rt.forkLocalAgentSession('s-fo', 's-child', { cwd: '/tmp' }), undefined)
+  const ans1 = await rt.localAgentAsk('s-fo', { prompt: 'hi' })
+  assert.equal(ans1, 'from-local-codex-cli')
+
+  // Disable B completely while A is healthy: implicit ask() still runs cleanly on A instead of failing with B's disabled error.
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: work.route, enabled: false })
+  const ans2 = await rt.localAgentAsk('s-fo', { prompt: 'hi2' })
+  assert.equal(ans2, 'from-local-codex-cli')
+  assert.deepEqual(spawned, ['local-codex-cli', 'local-codex-cli'])
+})
+
+test('uncommitted profile-add is hidden from all read paths and cleans up its empty managed dir on save failure', async (t) => {
+  let holdSave = false
+  let releaseSave
+  const { rt, home, getAdapter, failNextSave } = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    onSave: async () => {
+      if (!holdSave) return
+      holdSave = false
+      await new Promise(resolve => { releaseSave = resolve })
+    },
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const adapter = getAdapter()
+  const managedDir = defaultProfileDir(home, 'local-codex-cli', 'hidden-add')
+
+  holdSave = true
+  failNextSave()
+  const addPromise = rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Hidden Add' })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  // While save is in flight, every read & spec path must hide the uncommitted profile.
+  const list = await rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(list.profiles.some(p => p.id === 'hidden-add'), false)
+  const accts = await rt.localAgentsEndpoint('local-agent-accounts', {})
+  assert.equal(accts.accounts.some(a => a.profileId === 'hidden-add'), false)
+  assert.equal(adapter.specOf('local-codex-cli@hidden-add'), undefined)
+
+  releaseSave()
+  await assert.rejects(addPromise, /disk full/)
+  assert.equal(existsSync(managedDir), false, 'newly created empty managed dir is removed on save failure')
+})
+
+test('re-enabling a known signed-out account keeps block until sign-in succeeds', async (t) => {
+  let isSignedIn = false
+  const { rt } = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async () => isSignedIn,
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  await rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  rt.state.bots.b1 = { id: 'b1', name: 'Coder', model: 'local-codex-cli/default', blocked: { code: 'LOCAL_AGENT_MISSING', provider: 'local-codex-cli' } }
+
+  // Re-enabling while signed out must NOT prematurely clear the block.
+  await rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: true })
+  assert.ok(rt.state.bots.b1.blocked, 'block stays while the only account is known signed out')
+
+  // Once sign-in succeeds and refresh probes true, the block is cleared.
+  isSignedIn = true
+  await rt.localAgentsEndpoint('local-agent-account-refresh', { route: 'local-codex-cli' })
+  assert.equal(rt.state.bots.b1.blocked, undefined)
+})
+
+test('stream() re-validates both bound route A and failover route B after liveFor cross-engine cleanup', async (t) => {
+  const { rt, getAdapter } = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await rt.localAgentsEndpoint('local-agents', {})
+  await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const adapter = getAdapter()
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  let releaseCleanup
+  let cleanupStarted
+  const cleanupStartedP = new Promise(resolve => { cleanupStarted = resolve })
+  // Seed another engine with a slow closeRetainedSession so liveFor() suspends right before spawning B.
+  adapter.engines.set('other-route', {
+    closeRetainedSession: async () => {
+      cleanupStarted()
+      await new Promise(resolve => { releaseCleanup = resolve })
+    },
+    close: async () => {},
+  })
+  let spawned = 0
+  adapter.deps.spawnEngine = () => {
+    spawned += 1
+    throw new Error('must not spawn disabled account')
+  }
+
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 's-cleanup',
+    messages: [{ role: 'user', content: 'hi' }],
+  }))
+  await cleanupStartedP
+  // Disable bound account A while liveFor is waiting on cross-engine cleanup for B.
+  const disableP = rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  releaseCleanup()
+  await disableP
+
+  await assert.rejects(streamP, err => err?.code === 'LOCAL_AGENT_MISSING' && /disabled/i.test(err.message))
+  assert.equal(spawned, 0, 'CLI must never spawn when bound route A was disabled during liveFor cleanup')
 })

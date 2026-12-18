@@ -93988,20 +93988,30 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     if (simpleRun.length === 0) return;
     const batch = simpleRun;
     simpleRun = [];
+    const cardKey = `simple:${batch[0].agent.route}`;
+    const filteredBatch = queryTokens.length === 0 ? batch : batch.map((group) => ({
+      ...group,
+      accounts: group.accounts.filter((account) => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens))
+    })).filter((group) => group.accounts.length > 0);
+    if (filteredBatch.length === 0) return;
     orderedBlocks.push((0, import_react87.createElement)(
       "div",
-      { key: `simple:${batch[0].agent.route}`, className: "bt-set-card" },
-      batch.map((group) => (0, import_react87.createElement)(
+      { key: cardKey, className: "bt-set-card" },
+      filteredBatch.map((group) => (0, import_react87.createElement)(
         import_react87.Fragment,
         { key: group.agent.route },
         group.accounts.map((account) => renderAccountRow(group, account, { grouped: false }))
       ))
     ));
   };
-  for (const group of visibleGroups) {
+  for (const group of groups) {
     if (group.multiAccount) {
       flushSimpleRun();
-      orderedBlocks.push(renderGroupCard(group));
+      const filteredGroup = queryTokens.length === 0 ? group : {
+        ...group,
+        accounts: group.accounts.filter((account) => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens))
+      };
+      if (filteredGroup.accounts.length > 0) orderedBlocks.push(renderGroupCard(filteredGroup));
     } else {
       simpleRun.push(group);
     }

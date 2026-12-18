@@ -181,6 +181,7 @@ const EXIT_ORPHANED = Symbol('exit orphaned')
 // Carries cross-account quota failover state across recursive stream/ask attempts.
 const FAILOVER_ROUTE = Symbol('failover route')
 const FAILOVER_TRIED = Symbol('failover tried')
+const FAILOVER_REQUESTED = Symbol('failover requested')
 const QUOTA_REPORTED = Symbol('quota reported')
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
@@ -947,18 +948,48 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
 
-    for (;;) {
-      let spec = this.specOf(route)
-      if (spec === undefined) {
-        const existing = this.live.get(sessionId)
-        if (existing !== undefined) await this.closeLive(existing)
+    const requestedRoute = options[FAILOVER_REQUESTED] ?? route
+    const verifyPair = async (closeExisting = true) => {
+      const targetSpec = this.specOf(route)
+      if (targetSpec === undefined) {
+        if (closeExisting) {
+          const cur = this.live.get(sessionId)
+          if (cur !== undefined) await this.closeLive(cur)
+        }
         throw new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING')
       }
-      if (spec.enabled === false) {
-        const existing = this.live.get(sessionId)
-        if (existing !== undefined) await this.closeLive(existing)
-        throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+      if (targetSpec.enabled === false) {
+        if (closeExisting) {
+          const cur = this.live.get(sessionId)
+          if (cur !== undefined) await this.closeLive(cur)
+        }
+        throw new LlmError(`${targetSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
       }
+      if (requestedRoute !== undefined && requestedRoute !== route) {
+        const reqSpec = this.specOf(requestedRoute)
+        if (reqSpec?.enabled === false) {
+          if (closeExisting) {
+            const cur = this.live.get(sessionId)
+            if (cur !== undefined) await this.closeLive(cur)
+          }
+          throw new LlmError(`${reqSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+        }
+        if (reqSpec?.autoFailover === false || targetSpec.autoFailover === false) {
+          if (closeExisting) {
+            const cur = this.live.get(sessionId)
+            if (cur !== undefined) await this.closeLive(cur)
+          }
+          throw Object.assign(new Error('local agent failover policy changed'), {
+            code: 'LOCAL_AGENT_REROUTE',
+            disqualifiedRoute: targetSpec.autoFailover === false ? route : undefined,
+          })
+        }
+      }
+      return targetSpec
+    }
+
+    for (;;) {
+      let spec = await verifyPair(true)
       if (!preparedSecrets && supportsSecretEnv(spec) && this.deps.prepareSecretEnvForSession !== undefined) {
         preparedSecrets = true
         await this.deps.prepareSecretEnvForSession(sessionId, options.signal)
@@ -970,25 +1001,22 @@ export class LocalAgentAdapter extends LlmAdapter {
         options.signal?.throwIfAborted()
       }
       // An identity change in progress bars entry entirely: a turn begun inside
-      // the gap would ride the OLD account's CLI threads. The gate is awaited
-      // first so a re-check below covers everything it waited behind.
+      // the gap would ride the OLD account's CLI threads. Both the bound route and
+      // effective route gates are awaited first so the re-check covers everything.
+      if (requestedRoute !== undefined && requestedRoute !== route && this.hasRouteGate(requestedRoute)) {
+        await this.gateOfRoute(requestedRoute)
+        options.signal?.throwIfAborted()
+      }
       await this.gateOfRoute(route)
       options.signal?.throwIfAborted()
       await this.waitForSessionBarriers(sessionId, options.signal, { skipMaintainBarrier })
-      if (this.closingRoutes.get(route) !== undefined || this.hasRouteGate(route) || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
+      if (this.closingRoutes.get(route) !== undefined
+        || this.hasRouteGate(route)
+        || (requestedRoute !== undefined && requestedRoute !== route && this.hasRouteGate(requestedRoute))
+        || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
         continue
       }
-      spec = this.specOf(route)
-      if (spec === undefined) {
-        const existing = this.live.get(sessionId)
-        if (existing !== undefined) await this.closeLive(existing)
-        throw new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING')
-      }
-      if (spec.enabled === false) {
-        const existing = this.live.get(sessionId)
-        if (existing !== undefined) await this.closeLive(existing)
-        throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
-      }
+      spec = await verifyPair(true)
       if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
       const resolveSecrets = () => (supportsSecretEnv(spec) ? this.deps.secretEnvForSession?.(sessionId) ?? {} : {})
       const existing = this.live.get(sessionId)
@@ -1081,11 +1109,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (this.live.get(sessionId) !== undefined
           || this.closingRoutes.get(route) !== undefined
           || this.hasRouteGate(route)
+          || (requestedRoute !== undefined && requestedRoute !== route && this.hasRouteGate(requestedRoute))
           || this.hasSessionBarriers(sessionId, { skipMaintainBarrier })) {
           continue
         }
-        spec = this.specOf(route)
-        if (spec === undefined) throw new LlmError(`Unknown local agent ${route}`, 'LOCAL_AGENT_MISSING')
+        spec = await verifyPair(true)
         if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
       }
 
@@ -1525,7 +1553,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (boundRoute !== undefined) {
       const boundSpec = this.specOf(boundRoute)
       if (boundSpec?.enabled === false) return undefined
-      if (route !== boundRoute && boundSpec?.autoFailover === false) return undefined
+      if (route !== boundRoute && (boundSpec?.autoFailover === false || spec.autoFailover === false)) return undefined
       if (boundRoute !== route && this.hasRouteGate(boundRoute)) await this.gateOfRoute(boundRoute)
     }
     // Forking continues the parent's thread chain under the route's account;
@@ -1549,7 +1577,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (boundRouteNow !== undefined) {
       const boundSpecNow = this.specOf(boundRouteNow)
       if (boundSpecNow?.enabled === false) return undefined
-      if (routeNow !== boundRouteNow && boundSpecNow?.autoFailover === false) return undefined
+      if (routeNow !== boundRouteNow && (boundSpecNow?.autoFailover === false || specNow.autoFailover === false)) return undefined
     }
     if (this.isForkUnsupported(route) || liveNow?.engine?.forkSupported === false) {
       this.forkUnsupportedRoutes.add(route)
@@ -1891,6 +1919,33 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // ---------------------------------------------------------------------------
+  async resolveQuotaRouteWaiting(requestedRoute, { sessionId, exclude = new Set(), warmRoute, signal } = {}) {
+    if (typeof this.deps.resolveQuotaRoute !== 'function') return undefined
+    let resolution
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (requestedRoute !== undefined && !exclude.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
+        await this.gateOfRoute(requestedRoute)
+        signal?.throwIfAborted()
+      }
+      const requestedSpec = requestedRoute === undefined ? undefined : this.specOf(requestedRoute)
+      if (requestedSpec?.enabled === false) {
+        throw new LlmError(`${requestedSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+      }
+      resolution = this.deps.resolveQuotaRoute(requestedRoute, {
+        sessionId,
+        exclude,
+        ...(warmRoute !== undefined ? { warmRoute } : {}),
+      })
+      if (resolution?.route == null && Array.isArray(resolution?.gatedRoutes) && resolution.gatedRoutes.length > 0) {
+        await Promise.all(resolution.gatedRoutes.map(gated => this.gateOfRoute(gated)))
+        signal?.throwIfAborted()
+        continue
+      }
+      return resolution
+    }
+    return resolution
+  }
+
   async *stream(options) {
     if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
     if (options.purpose === 'session-title') {
@@ -1941,10 +1996,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       const warmRoute = existingLive !== undefined && !existingLive.dead && existingLive.engineSession !== undefined
         ? existingLive.route
         : undefined
-      resolution = this.deps.resolveQuotaRoute(requestedRoute, {
+      resolution = await this.resolveQuotaRouteWaiting(requestedRoute, {
         sessionId: String(sessionId),
         exclude: triedRoutes,
         warmRoute,
+        signal: options.signal,
       })
       if (resolution?.route && resolution.route !== requestedRoute) {
         effectiveRoute = resolution.route
@@ -1969,7 +2025,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (resolution?.route == null && resolution?.allExhausted === true) {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes), 'LOCAL_AGENT_QUOTA')
     }
-    const effectiveOptions = effectiveRoute === options.provider ? options : { ...options, provider: effectiveRoute }
+    const effectiveOptions = effectiveRoute === options.provider
+      ? options
+      : { ...options, provider: effectiveRoute, [FAILOVER_REQUESTED]: requestedRoute }
     // The cooldown generation of the route this attempt runs on, noted before any CLI
     // traffic starts. When the turn ends successfully much later, the healthy report
     // may only clear the cooldown if no fresher exhaustion evidence landed meanwhile —
@@ -1987,13 +2045,24 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     try {
-    live = await this.liveFor(effectiveOptions, undefined, {
-      checkTools: true,
-      onClaim: (target) => {
-        target.activeStreams += 1
-        claimedLive = target
-      },
-    })
+      try {
+        live = await this.liveFor(effectiveOptions, undefined, {
+          checkTools: true,
+          onClaim: (target) => {
+            target.activeStreams += 1
+            claimedLive = target
+          },
+        })
+      } catch (err) {
+        if (err?.code === 'LOCAL_AGENT_REROUTE') {
+          releaseClaim()
+          const nextTried = new Set(triedRoutes)
+          if (err.disqualifiedRoute) nextTried.add(err.disqualifiedRoute)
+          yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+          return
+        }
+        throw err
+      }
     const hadWarmEngineSession = live.engineSession !== undefined
 
     // What the request carries past the last handed message. When the marker is
@@ -2456,9 +2525,10 @@ export class LocalAgentAdapter extends LlmAdapter {
           && typeof this.deps.resolveQuotaRoute === 'function'
         ) {
           const nextTried = new Set([...triedRoutes, effectiveRoute])
-          const next = this.deps.resolveQuotaRoute(requestedRoute, {
+          const next = await this.resolveQuotaRouteWaiting(requestedRoute, {
             sessionId: String(sessionId),
             exclude: nextTried,
+            signal: options.signal,
           })
           if (next?.route && !nextTried.has(next.route)) {
             releaseClaim()
@@ -3978,20 +4048,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     const sid = String(sessionId)
     const tried = triedRoutes ?? new Set()
     const boundRoute = named ?? this.deps.boundRouteFor?.(sid)
-    if (boundRoute !== undefined && !tried.has(boundRoute) && this.hasRouteGate(boundRoute)) {
-      await this.gateOfRoute(boundRoute)
-      signal?.throwIfAborted()
-    }
-    const boundSpec = boundRoute === undefined ? undefined : this.specOf(boundRoute)
-    if (boundSpec?.enabled === false) {
-      throw new LlmError(`${boundSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
-    }
     const record = named !== undefined ? { route: named, model: namedModel } : this.live.get(sid) ?? this.deps.record(sessionId)
-    let requestedRoute = record?.route
-    if (named === undefined && boundRoute !== undefined && requestedRoute !== undefined && requestedRoute !== boundRoute && boundSpec?.autoFailover === false) {
-      requestedRoute = boundRoute
-    }
-    if (requestedRoute !== undefined && requestedRoute !== boundRoute && !tried.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
+    const requestedRoute = named !== undefined ? named : (boundRoute ?? record?.route)
+    const warmRoute = named === undefined && boundRoute !== undefined && record?.route !== undefined && record.route !== boundRoute
+      ? record.route
+      : undefined
+    if (requestedRoute !== undefined && !tried.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
       await this.gateOfRoute(requestedRoute)
       signal?.throwIfAborted()
     }
@@ -4002,7 +4064,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     let route = pinnedRoute ?? requestedRoute
     let resolution
     if (pinnedRoute === undefined && route !== undefined && typeof this.deps.resolveQuotaRoute === 'function') {
-      resolution = this.deps.resolveQuotaRoute(requestedRoute, { sessionId: sid, exclude: tried })
+      resolution = await this.resolveQuotaRouteWaiting(requestedRoute, {
+        sessionId: sid,
+        exclude: tried,
+        warmRoute,
+        signal,
+      })
       if (resolution?.route) route = resolution.route
     }
     if (resolution?.route == null && resolution?.allExhausted === true) {
@@ -4016,22 +4083,31 @@ export class LocalAgentAdapter extends LlmAdapter {
     // An identity change in progress bars even an auxiliary one-shot: it would
     // spawn a CLI against the account being replaced. Waiting is safe here —
     // unlike askModels, a side-ask never runs inside the invalidation chain.
+    if (boundRoute !== undefined && boundRoute !== route && this.hasRouteGate(boundRoute)) {
+      await this.gateOfRoute(boundRoute)
+      signal?.throwIfAborted()
+    }
     if (route !== undefined) await this.gateOfRoute(route)
     signal?.throwIfAborted()
+    spec = route === undefined ? undefined : this.specOf(route)
+    if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
+    if (spec.enabled === false) {
+      throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+    }
     const boundRouteAfter = named ?? this.deps.boundRouteFor?.(sid)
     if (boundRouteAfter !== undefined) {
       const boundSpecAfter = this.specOf(boundRouteAfter)
       if (boundSpecAfter?.enabled === false) {
         throw new LlmError(`${boundSpecAfter.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
       }
-      if (named === undefined && route !== boundRouteAfter && boundSpecAfter?.autoFailover === false) {
-        throw new LlmError(`${boundSpecAfter.name} has auto-failover disabled.`, 'LOCAL_AGENT_QUOTA')
+      if (route !== boundRouteAfter && (boundSpecAfter?.autoFailover === false || spec.autoFailover === false)) {
+        const nextTried = new Set(tried)
+        if (spec.autoFailover === false) nextTried.add(route)
+        return await this.ask(sessionId, {
+          system, prompt, signal, route: named, model: namedModel, kind, retryCliFlags,
+          [FAILOVER_TRIED]: nextTried,
+        })
       }
-    }
-    spec = route === undefined ? undefined : this.specOf(route)
-    if (spec === undefined) throw new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
-    if (spec.enabled === false) {
-      throw new LlmError(`${spec.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
     }
     // Same generation contract as the streaming path: an auxiliary ask that ends
     // successfully may only clear a cooldown when none fresher was written since
@@ -4076,7 +4152,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (!effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
           const nextTried = new Set([...tried, route])
-          const next = this.deps.resolveQuotaRoute(requestedRoute, { sessionId: String(sessionId), exclude: nextTried })
+          const next = await this.resolveQuotaRouteWaiting(requestedRoute, {
+            sessionId: String(sessionId),
+            exclude: nextTried,
+            signal: effectiveSignal,
+          })
           if (next?.route && !nextTried.has(next.route)) {
             failoverNext = { route: next.route, tried: nextTried }
           } else if (nextTried.size > 1 && typeof this.deps.formatQuotaExhausted === 'function') {

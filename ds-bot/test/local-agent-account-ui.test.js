@@ -1316,3 +1316,68 @@ test('filtering by a non-matching query keeps an account row with an open LoginP
   assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-cancel').length, 0, 'filtering must never silently cancel an active login')
   harness.unmount()
 })
+
+test('filtering out a preceding single-account CLI keeps sibling card key stable so active LoginPanel never unmounts', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [
+          // Two adjacent single-account CLIs share one outer card; Codex adds profiles so SearchInput shows.
+          { route: 'local-grok-cli', name: 'Grok CLI', version: '0.9.0', path: '/bin/grok', signIn: 'grok login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true },
+          { route: 'local-cursor-cli', name: 'Cursor CLI', version: '1.0.0', path: '/bin/cursor', signIn: 'cursor login', signedIn: false, enabled: true, autoFailover: true, supportsProfiles: false },
+          { route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/bin/codex', signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true },
+        ],
+        profiles: [
+          { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+          { id: 'team', baseRoute: 'local-codex-cli', route: 'local-codex-cli@team', name: 'Team', displayName: 'Codex CLI (Team)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/team' },
+        ],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-grok-cli', baseRoute: 'local-grok-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: [], logout: false, namedAccounts: false } },
+          { route: 'local-cursor-cli', baseRoute: 'local-cursor-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-out', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: false } },
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@team', baseRoute: 'local-codex-cli', profileId: 'team', isGlobal: false, label: 'Team', enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'device', url: 'https://cursor.com/device', userCode: 'CURS-7777', expiresAt: Date.now() + 60_000, acceptsCode: false, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open guided LoginPanel on Cursor CLI (second item inside simple:local-grok-cli card).
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush(8)
+  tree = render()
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'Cursor login panel open')
+
+  // Filter by "Codex" so Grok disappears from the shared simple card.
+  const search = find(tree, node => node.type === 'input' && node.props?.type === 'search')
+  search.props.onChange({ target: { value: 'Codex' } })
+  tree = render()
+  await flush(6)
+  tree = render()
+
+  assert.equal(textOf(tree).includes('Grok CLI'), false, 'Grok is filtered out')
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'Cursor login panel stays mounted without remounting its card')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-cancel').length, 0, 'filtering out preceding CLI never cancels Cursor login')
+  harness.unmount()
+})

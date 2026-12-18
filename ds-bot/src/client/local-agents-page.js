@@ -735,22 +735,39 @@ export function LocalAgentsPage({ run, readOnly = false }) {
           : null))
   }
 
-  // Keep original detection order: multi-account CLIs get their own grouped card,
-  // while adjacent single-account CLIs share a clean card without reordering.
+  // Partition unfiltered groups into stable outer cards first so filtering out
+  // a preceding single-account CLI never changes a sibling card's React key or
+  // unmounts an account row with an active LoginPanel.
   const orderedBlocks = []
   let simpleRun = []
   const flushSimpleRun = () => {
     if (simpleRun.length === 0) return
     const batch = simpleRun
     simpleRun = []
-    orderedBlocks.push(h('div', { key: `simple:${batch[0].agent.route}`, className: 'bt-set-card' },
-      batch.map(group => h(Fragment, { key: group.agent.route },
+    const cardKey = `simple:${batch[0].agent.route}`
+    const filteredBatch = queryTokens.length === 0
+      ? batch
+      : batch
+        .map(group => ({
+          ...group,
+          accounts: group.accounts.filter(account => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens)),
+        }))
+        .filter(group => group.accounts.length > 0)
+    if (filteredBatch.length === 0) return
+    orderedBlocks.push(h('div', { key: cardKey, className: 'bt-set-card' },
+      filteredBatch.map(group => h(Fragment, { key: group.agent.route },
         group.accounts.map(account => renderAccountRow(group, account, { grouped: false }))))))
   }
-  for (const group of visibleGroups) {
+  for (const group of groups) {
     if (group.multiAccount) {
       flushSimpleRun()
-      orderedBlocks.push(renderGroupCard(group))
+      const filteredGroup = queryTokens.length === 0
+        ? group
+        : {
+          ...group,
+          accounts: group.accounts.filter(account => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens)),
+        }
+      if (filteredGroup.accounts.length > 0) orderedBlocks.push(renderGroupCard(filteredGroup))
     } else {
       simpleRun.push(group)
     }
