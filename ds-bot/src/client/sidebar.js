@@ -91,7 +91,11 @@ let sidebarQuotaMod = null
 let sidebarQuotaPromise = null
 function loadSidebarQuota() {
   if (sidebarQuotaMod) return Promise.resolve(sidebarQuotaMod)
-  return (sidebarQuotaPromise ??= import('./sidebar-quota.js').then(mod => (sidebarQuotaMod = mod)))
+  // A failed chunk load must not latch: the next hover retries the import.
+  return (sidebarQuotaPromise ??= import('./sidebar-quota.js').then(
+    mod => (sidebarQuotaMod = mod),
+    error => { sidebarQuotaPromise = null; throw error },
+  ))
 }
 
 const QUOTA_VIEW_EMPTY = { canOpen: false, aria: null }
@@ -113,6 +117,9 @@ function SidebarQuotaBridge({ route, anchorRef, titleRef, variant, wide, apiRef,
     loadSidebarQuota().then(loaded => { if (live) setMod(loaded) }).catch(() => {})
     return () => { live = false }
   }, [mod])
+  // Unmounting drops the row's quota handlers: a Bot that switched to a
+  // non-quota engine must not keep answering pointer and focus events.
+  useEffect(() => () => { apiRef.current = QUOTA_API_EMPTY }, [apiRef])
   if (!mod) return variant === 'tile' ? h('span', { className: 'bt-la-q-meter bt-sq bt-sq-tile bt-sq-empty', 'aria-hidden': true }) : null
   return h(mod.SidebarQuotaLive, { route, anchorRef, titleRef, variant, wide, apiRef, onView })
 }
@@ -150,7 +157,11 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const quotaTitleRef = useRef('')
   const quotaApi = useRef(QUOTA_API_EMPTY)
   const [quotaView, setQuotaView] = useState(QUOTA_VIEW_EMPTY)
-  const quotaAria = quotaView.canOpen ? (quotaView.aria ?? t('Quota unavailable')) : null
+  // The bridge unmounts when a Bot leaves a quota engine and never reports back,
+  // so its last answer is stale from then on: only a row that still has a quota
+  // route may spend it on the aria label and on giving up the native title.
+  const quotaOpen = quotaRoute !== null && quotaView.canOpen
+  const quotaAria = quotaOpen ? (quotaView.aria ?? t('Quota unavailable')) : null
   const part = currentPart(bot)
   const livePreview = useSessions(list => previewOf(list, part, roster.exchangeTurns[part]))
   const preview = livePreview || roster.botTails?.[id]?.preview
@@ -219,7 +230,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   if (tile && wide) {
     return h('div', { className: 'bt-tile-wrap' }, h('button', {
       type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-      'data-bot-id': id, title: quotaView.canOpen ? undefined : quotaTitleText, onClick: () => actions.openSession(id), onContextMenu,
+      'data-bot-id': id, title: quotaOpen ? undefined : quotaTitleText, onClick: () => actions.openSession(id), onContextMenu,
       ref: quotaAnchorRef,
       onMouseEnter: quotaRoute ? () => quotaApi.current.onMouseEnter() : undefined,
       onMouseLeave: quotaRoute ? () => quotaApi.current.onMouseLeave() : undefined,
@@ -236,7 +247,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const canDropPin = wide && !tile && pinned && Boolean(onDragOverRow && onDropRow)
   return h('button', {
     type: 'button', className: 'bt-row', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
-    'data-bot-id': id, title: wide || quotaView.canOpen ? undefined : [bot.name, ...statusLines, quotaAria].filter(Boolean).join('\n'),
+    'data-bot-id': id, title: wide || quotaOpen ? undefined : [bot.name, ...statusLines, quotaAria].filter(Boolean).join('\n'),
     'data-status': wide && statusLines.length > 0 ? statusLines.join('\n') : undefined,
     'data-dragging': dragging ? 'true' : undefined,
     'data-drop-pos': dropPos || undefined,
@@ -899,14 +910,18 @@ export function TeamSidebar(props) {
   // stay on in every visible layout — not just the wide list. Only a fully
   // hidden column stops the reconcile and warm timers.
   const quotaSyncOn = mode !== 'hidden'
+  // Warming a route spawns its CLI and asks the provider for account usage, so it
+  // stays off until the user turns automatic quota checks on. The passive
+  // cachedOnly reconcile and the live session events run either way.
+  const quotaAutoWarm = roster?.prefs?.localAgentAutoQuota === true
   useEffect(() => {
     const list = JSON.parse(quotaRoutesKey)
     if (!quotaSyncOn || list.length === 0) return undefined
     let live = true
     let stop
-    import('./quota-sync.js').then(mod => { if (live) stop = mod.startSidebarQuotaSync(list) }).catch(() => {})
+    import('./quota-sync.js').then(mod => { if (live) stop = mod.startSidebarQuotaSync(list, { autoWarm: quotaAutoWarm }) }).catch(() => {})
     return () => { live = false; stop?.() }
-  }, [quotaSyncOn, quotaRoutesKey])
+  }, [quotaSyncOn, quotaRoutesKey, quotaAutoWarm])
   const updated = useSessions(list => {
     const stamps = {}
     for (const id of list.ids) {

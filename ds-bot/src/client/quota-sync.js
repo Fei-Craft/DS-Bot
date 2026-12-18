@@ -181,23 +181,27 @@ function sidebarQuotaVisible() {
   return typeof document === 'undefined' || document.visibilityState !== 'hidden'
 }
 
-export function startSidebarQuotaSync(routes, { reconcileMs = SIDEBAR_QUOTA_RECONCILE_MS, warmMs = SIDEBAR_QUOTA_WARM_MS, warmDelayMs = SIDEBAR_QUOTA_WARM_START_DELAY_MS } = {}) {
+// Warming spawns local CLI subprocesses and asks the provider for account usage,
+// so it only runs when the user turned automatic quota checks on. The passive
+// cachedOnly reconcile and the live `local-agent-quota-changed` events keep the
+// sidebar current without it.
+export function startSidebarQuotaSync(routes, { autoWarm = false, reconcileMs = SIDEBAR_QUOTA_RECONCILE_MS, warmMs = SIDEBAR_QUOTA_WARM_MS, warmDelayMs = SIDEBAR_QUOTA_WARM_START_DELAY_MS } = {}) {
   setSidebarQuotaTrackedRoutes(routes)
   let stopped = false
   const tick = (fn) => { if (!stopped && sidebarQuotaVisible()) { void Promise.resolve().then(fn).catch(() => {}) } }
   // The cachedOnly snapshot is a pure memory read and may run at once. The first
   // CLI warm is deferred until the interface is stable, never fired on snapshot arrival.
   tick(() => reconcileSidebarQuotas())
-  const warmTimer = setInterval(() => { tick(() => warmSidebarQuotas()) }, warmMs)
-  const firstWarmTimer = setTimeout(() => { tick(() => warmSidebarQuotas()) }, warmDelayMs)
+  const warmTimer = autoWarm ? setInterval(() => { tick(() => warmSidebarQuotas()) }, warmMs) : undefined
+  const firstWarmTimer = autoWarm ? setTimeout(() => { tick(() => warmSidebarQuotas()) }, warmDelayMs) : undefined
   const reconcileTimer = setInterval(() => { tick(() => reconcileSidebarQuotas()) }, reconcileMs)
   const onVisibility = () => { if (!document.hidden) tick(() => reconcileSidebarQuotas()) }
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', onVisibility)
   return () => {
     stopped = true
     clearInterval(reconcileTimer)
-    clearInterval(warmTimer)
-    clearTimeout(firstWarmTimer)
+    if (warmTimer !== undefined) clearInterval(warmTimer)
+    if (firstWarmTimer !== undefined) clearTimeout(firstWarmTimer)
     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') document.removeEventListener('visibilitychange', onVisibility)
     if (sidebarTrackedRoutes.length > 0 && sidebarTrackedRoutes.every(route => routes.includes(route))) sidebarTrackedRoutes = []
   }

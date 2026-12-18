@@ -54,10 +54,17 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
     closeDelay: HOVER_TIMING.CARD_LEAVE_MS,
     disabled: !canOpen,
     onOpen: requestOpen,
-    onClose: () => setPlace(null),
+    onClose: () => {
+      pointerInPopover.current = false
+      setPlace(null)
+    },
   })
 
+  // Escape, an outside scroll and a resize unmount the card without a
+  // mouseleave, so the pointer flag has to be cleared here as well: a stale
+  // `true` would keep every later keyboard blur from closing the card.
   const closeNow = useCallback(() => {
+    pointerInPopover.current = false
     hover.closeNow('close', { cool: false })
     setPlace(null)
   }, [hover])

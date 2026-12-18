@@ -186,7 +186,7 @@ test('sidebar quota sync reads cachedOnly first and defers the first sidebarWarm
     throw new Error(`unexpected endpoint ${request.endpoint}`)
   }
   try {
-    const stop = startSidebarQuotaSync(['local-codex-cli'], { reconcileMs: 60_000, warmMs: 300_000, warmDelayMs: 100 })
+    const stop = startSidebarQuotaSync(['local-codex-cli'], { autoWarm: true, reconcileMs: 60_000, warmMs: 300_000, warmDelayMs: 100 })
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.equal(calls[0].payload.cachedOnly, true)
     assert.deepEqual(calls[0].payload.routes, ['local-codex-cli'])
@@ -194,6 +194,30 @@ test('sidebar quota sync reads cachedOnly first and defers the first sidebarWarm
     await new Promise(resolve => setTimeout(resolve, 120))
     assert.equal(calls.some(request => request.payload.sidebarWarm === true), true, 'first warm starts after the stable timer')
     assert.equal(getSidebarQuotaState('local-codex-cli').view.groups[0].windows[0].remainingFraction, 0.66)
+    stop()
+  } finally {
+    globalThis.fetch = savedFetch
+  }
+})
+
+test('without the automatic quota preference the sidebar never asks the host to spawn a CLI', async () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const calls = []
+  const savedFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    const request = JSON.parse(init.body)
+    calls.push(request)
+    if (request.endpoint === 'local-agent-quotas' && request.payload.cachedOnly === true) {
+      return { ok: true, json: async () => ({ ok: true, value: { quotas: { 'local-codex-cli': null }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } } }) }
+    }
+    throw new Error(`unexpected endpoint ${request.endpoint}`)
+  }
+  try {
+    const stop = startSidebarQuotaSync(['local-codex-cli'], { reconcileMs: 60_000, warmMs: 300_000, warmDelayMs: 20 })
+    await new Promise(resolve => setTimeout(resolve, 80))
+    assert.ok(calls.length >= 1, 'the passive cachedOnly reconcile still runs')
+    assert.equal(calls.every(request => request.payload.cachedOnly === true), true, 'only zero-subprocess reads leave the client')
+    assert.equal(calls.some(request => request.payload.sidebarWarm === true), false, 'no warm request may fire without the opt-in')
     stop()
   } finally {
     globalThis.fetch = savedFetch
@@ -464,15 +488,33 @@ test('quota sync stays active in the rail layout and only stops when the column 
   const effects = []
   const api = await sidebarHarness((fn, deps) => effects.push({ fn, deps }))
   api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
-  const syncDepsOf = pref => {
+  const syncDepsOf = (pref, prefs) => {
     effects.length = 0
-    api.TeamSidebar(sidebarBotProps(pref))
-    const sync = effects.find(entry => Array.isArray(entry.deps) && entry.deps.length === 2 && typeof entry.deps[1] === 'string' && entry.deps[1].startsWith('["local-'))
+    api.TeamSidebar({ ...sidebarBotProps(pref), useRoster: pick => pick({ bots: [{ id: 'writer', name: 'Writer', engine: 'local-codex-cli', createdAt: 1 }], rooms: [], agents: [], byId: {}, mainBotId: null, ready: true, exchangeTurns: {}, prefs }) })
+    const sync = effects.find(entry => Array.isArray(entry.deps) && entry.deps.length === 3 && typeof entry.deps[1] === 'string' && entry.deps[1].startsWith('["local-'))
     return sync?.deps
   }
   assert.deepEqual(syncDepsOf('rail')?.[0], true, 'rail layout keeps sidebar quota sync active')
   assert.deepEqual(syncDepsOf('open')?.[0], true, 'wide layout keeps sidebar quota sync active')
   assert.deepEqual(syncDepsOf('hidden')?.[0], false, 'only a hidden column stops quota sync')
+  assert.deepEqual(syncDepsOf('open')?.[2], false, 'warming stays off until the user turns automatic quota checks on')
+  assert.deepEqual(syncDepsOf('open', { localAgentAutoQuota: true })?.[2], true, 'the explicit preference opts the sidebar into warming')
+})
+
+test('the sidebar quota sync effect keys on the route set, not on the bots array identity', async () => {
+  const effects = []
+  const api = await sidebarHarness((fn, deps) => effects.push({ fn, deps }))
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const depsOf = (bots) => {
+    effects.length = 0
+    api.TeamSidebar({ ...sidebarBotProps('open'), useRoster: pick => pick({ bots, rooms: [], agents: [], byId: {}, mainBotId: null, ready: true, exchangeTurns: {} }) })
+    return effects.find(entry => Array.isArray(entry.deps) && entry.deps.length === 3 && typeof entry.deps[1] === 'string' && entry.deps[1].startsWith('["local-'))?.deps
+  }
+  const bot = { id: 'writer', name: 'Writer', engine: 'local-codex-cli', createdAt: 1 }
+  const first = depsOf([bot])
+  assert.deepEqual(depsOf([{ ...bot }]), first, 'a new bots array with the same engines does not restart the sync')
+  const widened = depsOf([bot, { id: 'other', name: 'Other', engine: 'local-claude-code', createdAt: 2 }])
+  assert.notDeepEqual(widened, first, 'a different route set restarts the sync')
 })
 
 test('rail native title survives hover while wide canOpen hover clears the imperative truncation title', async () => {
@@ -602,54 +644,72 @@ test('the sidebar quota hover opens the shared QuotaStrip popover without a refr
   harness.unmount()
 })
 
-test('sidebarQuotaRoutesKey is stable for a new array of the same routes', async () => {
-  const code = await loadClientBundle(`
-    export { sidebarQuotaRoutesKey } from './src/client/sidebar-quota.js'
-  `)
-  const module = { exports: {} }
-  runInNewContext(code, { module, exports: module.exports, require: name => (name === 'react' ? { createElement() {}, useEffect() {}, useRef() {}, useState: v => [v, () => {}], useSyncExternalStore: (_s, g) => g() } : {}) })
-  const { sidebarQuotaRoutesKey } = module.exports
-  const a = ['local-claude-code', 'local-codex-cli']
-  const b = ['local-codex-cli', 'local-claude-code']
-  assert.equal(sidebarQuotaRoutesKey(a), sidebarQuotaRoutesKey(b))
-  assert.equal(sidebarQuotaRoutesKey(a), sidebarQuotaRoutesKey([...a]))
-  assert.notEqual(sidebarQuotaRoutesKey(a), sidebarQuotaRoutesKey(['local-codex-cli']))
-  assert.equal(sidebarQuotaRoutesKey([]), '[]')
+test('a Bot that leaves a quota engine drops the stale quota label and regains its native title', async () => {
+  const { api, hooks } = await loadQuotaSidebar()
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  api.absorbSidebarQuotaSnapshot({ quotas: { 'local-codex-cli': okView(0.5) }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } })
+  const row = quotaWalk(api.TeamSidebar(quotaBotProps(null, 'rail')), node => node.type?.name === 'BotRow')[0]
+  hooks.clear()
+  const live = await settleQuotaRow(hooks, row)
+  assert.equal(live.out.props.title, undefined, 'the popover takes the native title while the quota is live')
+  assert.ok(String(live.out.props['aria-label']).includes('5h 50%'))
+  // The same mounted row switches to a cloud model: the bridge unmounts and never
+  // reports again, so its last answer must not be spent on the row any more.
+  const call = (type, props) => (type?.type ?? type)(props)
+  hooks.reset()
+  const switched = call(row.type, { ...row.props, bot: { ...row.props.bot, engine: 'dsh' } })
+  assert.equal(quotaWalk(switched, node => node.type?.name === 'SidebarQuotaBridge').length, 0, 'no quota bridge is left')
+  assert.equal(switched.props.title, 'Writer', 'the native title comes back once no popover can open')
+  assert.equal(String(switched.props['aria-label']).includes('5h 50%'), false, 'the stale reading leaves the aria label')
 })
 
-test('useSidebarQuotaSync does not restart when the routes array identity changes', async () => {
+test('dismissing the popover without a mouseleave clears the pointer flag for later keyboard blurs', async () => {
   const code = await loadClientBundle(`
-    export { useSidebarQuotaSync } from './src/client/sidebar-quota.js'
-    export { resetSidebarQuotaStore } from './src/client/quota-store.js'
-    export { resetSidebarQuotaSync } from './src/client/quota-sync.js'
+    export { useSidebarQuotaHover } from './src/client/sidebar-quota.js'
+    export { resetSidebarQuotaStore } from './src/client/quota-store.js'\n    export { absorbSidebarQuotaSnapshot } from './src/client/quota-sync.js'
   `)
   const harness = makeStatefulReact()
   const module = { exports: {} }
-  const calls = []
-  const fetch = async (_url, init) => {
-    calls.push(JSON.parse(init.body))
-    return { ok: true, json: async () => ({ ok: true, value: { quotas: { 'local-codex-cli': null }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } } }) }
-  }
-  runInNewContext(code, {
-    module, exports: module.exports, setTimeout, clearTimeout, setInterval, clearInterval, fetch,
-    require: name => (name === 'react' ? harness.React : {}),
-  })
+  const listeners = {}
+  const win = { innerWidth: 1280, innerHeight: 800, addEventListener: (name, fn) => { listeners[name] = fn }, removeEventListener: () => {} }
+  const doc = { addEventListener: () => {}, removeEventListener: () => {}, body: {} }
+  runInNewContext(code, { module, exports: module.exports, setTimeout, clearTimeout, window: win, document: doc,
+    require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}) })
   const api = module.exports
-  api.resetSidebarQuotaStore(); api.resetSidebarQuotaSync()
-  try {
-    const Probe = ({ routes }) => { api.useSidebarQuotaSync(routes, true); return null }
-    harness.render(harness.React.createElement(Probe, { routes: ['local-codex-cli'] }))
-    await new Promise(resolve => setTimeout(resolve, 40))
-    const first = calls.length
-    assert.ok(first >= 1, 'the first mount starts a cachedOnly reconcile')
-    harness.render(harness.React.createElement(Probe, { routes: ['local-codex-cli'] }))
-    await new Promise(resolve => setTimeout(resolve, 40))
-    assert.equal(calls.length, first, 'a new array with the same routes does not restart sync')
-    harness.render(harness.React.createElement(Probe, { routes: ['local-codex-cli', 'local-claude-code'] }))
-    await new Promise(resolve => setTimeout(resolve, 40))
-    assert.ok(calls.length > first, 'a different route set restarts sync')
-  } finally {
-    harness.unmount()
-    api.resetSidebarQuotaSync()
+  api.resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const anchor = { current: { getBoundingClientRect: () => ({ left: 20, right: 260, top: 100, bottom: 154, width: 240, height: 54 }) } }
+  let latest = null
+  const Probe = () => { latest = api.useSidebarQuotaHover('local-codex-cli', anchor); return latest.popover ?? null }
+  const findPop = (node) => {
+    if (!node || typeof node !== 'object') return null
+    if (node.props?.className === 'bt-la-q-pop') return node
+    for (const child of node.children ?? []) {
+      const found = findPop(child)
+      if (found) return found
+    }
+    return null
   }
+  api.absorbSidebarQuotaSnapshot({ quotas: { 'local-codex-cli': okView(0.42) }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } })
+  harness.render(harness.React.createElement(Probe))
+  latest.onMouseEnter()
+  await new Promise(resolve => setTimeout(resolve, 480))
+  // The hover controller is a lazy chunk: one render mounts it, the next shows the place.
+  harness.render(harness.React.createElement(Probe))
+  const opened = findPop(harness.render(harness.React.createElement(Probe)))
+  assert.ok(opened, 'the pointer opened the card')
+  // The pointer is inside the card and no mouseleave will follow: a resize dismisses it.
+  opened.props.onPointerDown()
+  assert.equal(typeof listeners.resize, 'function', 'an open card listens for a viewport resize')
+  listeners.resize()
+  const dismissed = harness.render(harness.React.createElement(Probe))
+  assert.equal(JSON.stringify(dismissed).includes('bt-la-q-pop'), false, 'the resize closed the card')
+  // Keyboard focus opens it again; losing that focus has to close it.
+  latest.onFocus({ target: { matches: selector => selector === ':focus-visible' } })
+  await new Promise(resolve => setTimeout(resolve, 360))
+  const refocused = harness.render(harness.React.createElement(Probe))
+  assert.equal(JSON.stringify(refocused).includes('bt-la-q-pop'), true, 'keyboard focus opens the card again')
+  latest.onBlur({ relatedTarget: null })
+  const afterBlur = harness.render(harness.React.createElement(Probe))
+  assert.equal(JSON.stringify(afterBlur).includes('bt-la-q-pop'), false, 'a stale pointer flag must not keep the card open')
+  harness.unmount()
 })
