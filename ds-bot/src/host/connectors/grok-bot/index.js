@@ -41,6 +41,9 @@ export { GROK_BOT_TOOL_NAMES }
 const MAX_CONCURRENT_SENDS = 5
 const MAX_REPLY_CHARS = 32_000
 const MAX_PROGRESS_CHARS = 2_000
+// Single source of truth for remote-allowed `connector-connect` actions on grok-bot.
+// Secret-returning or computer-only actions (reveal/rotate callback secret, etc.) are refused.
+const REMOTE_SAFE_CONNECT_ACTIONS = new Set(['', 'add-target', 'update-target', 'test-target'])
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -935,10 +938,11 @@ export function install(rt, host) {
 
   async function connect(body = {}, { remote = false } = {}) {
     if (!isHostWritable()) throw new Error(rt.readOnly())
-    const action = typeof body.action === 'string' ? body.action.trim() : 'add-target'
-    if (remote && (action === 'reveal-callback-secret' || action === 'rotate-callback-secret')) {
+    const rawAction = typeof body.action === 'string' ? body.action.trim() : ''
+    if (remote && !REMOTE_SAFE_CONNECT_ACTIONS.has(rawAction)) {
       throw Object.assign(new Error('Callback signing secret is only available on this computer'), { code: 'bot/refused' })
     }
+    const action = rawAction || 'add-target'
     if (action === 'reveal-callback-secret') return revealCallbackSecret()
     if (action === 'rotate-callback-secret') return rotateCallbackSecret()
     if (action === 'test-target') return testTarget(body)

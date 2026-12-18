@@ -869,6 +869,7 @@ test('Review hardening: pinned DNS/IPv6 6to4 & Teredo, concurrent idempotency + 
     const chRt = {
       ...env.rt,
       refresh: async () => {},
+      chatOf: (id) => env.rt.state.bots.find(b => b.id === id)?.sessionId,
       teamTools: [],
       ctx: {
         effect: () => {},
@@ -891,10 +892,10 @@ test('Review hardening: pinned DNS/IPv6 6to4 & Teredo, concurrent idempotency + 
     assert.equal(typeof remoteHandler, 'function')
     const rArr = await remoteHandler('connector-connect', { id: ['grok-bot'], action: 'reveal-callback-secret' })
     assert.equal(rArr.ok, false)
-    assert.equal(rArr.error?.code, 'bot/refused')
+    assert.equal(rArr.error?.code, 'bot/refused', rArr.error?.message)
     const rSpace = await remoteHandler('connector-connect', { id: 'grok-bot', action: 'rotate-callback-secret ' })
     assert.equal(rSpace.ok, false)
-    assert.equal(rSpace.error?.code, 'bot/refused')
+    assert.equal(rSpace.error?.code, 'bot/refused', rSpace.error?.message)
 
     // Crash recovery: a persisted `sync_pending` record with no live waiter is delivered on sync()
     const recoveredDeliveries = []
@@ -1167,6 +1168,95 @@ test('Auto-review P1 hardening: one-way dispatched quota, cancel queued slot, ve
     await env.api.sync()
     assert.equal(followupCalls, 0, 'recovery must not wake Bot a second time when session already contains callback')
     assert.equal(env.api._internals.requests.get('req-dup-session').deliveryState, 'delivered')
+
+    // 5. Real host/delivery.js contract: flush failure after in-memory followup must NOT be marked delivered on retry until flush succeeds
+    const { install: installDelivery } = await import('../src/host/delivery.js')
+    const inboxNextTurn = []
+    let realFollowupCalls = 0
+    let flushCalls = 0
+    let flushMode = 'throw'
+    const fakeLiveAgent = {
+      id: 'sess-m1',
+      status: 'idle',
+      inbox: { nextStep: [], nextTurn: inboxNextTurn },
+      session: { id: 'sess-m1', snapshotEvents: () => [] },
+      followup: (msg) => {
+        realFollowupCalls += 1
+        inboxNextTurn.push(msg)
+      },
+    }
+    const delRt = {
+      state: env.rt.state,
+      ctx: {
+        sessions: {
+          flush: async () => {
+            flushCalls += 1
+            if (flushMode === 'throw') throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+            if (flushMode === 'false') return false
+            return true
+          },
+        },
+        effect: () => {},
+      },
+      botOf: (id) => env.rt.state.bots.find(b => b.id === id),
+      roomOf: () => undefined,
+      chatOf: (id) => env.rt.state.bots.find(b => b.id === id)?.sessionId,
+      resolveAgent: async () => fakeLiveAgent,
+      withSessionLease: async (_sid, fn) => fn(),
+      ensureCapabilities: async () => {},
+      readOnly: () => undefined,
+      ledger: { importer: () => {} },
+      warn: () => {},
+    }
+    installDelivery(delRt)
+    env.rt.deliver = delRt.deliver
+    const flushRec = {
+      id: 'req-flush-retry',
+      targetId: 'oneway',
+      targetName: 'OneWay',
+      botId: 'm1',
+      status: 'completed',
+      deliveryState: 'pending',
+      deliveryAttempts: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      completedAt: Date.now(),
+      reply: 'Must survive flush failure before marking delivered',
+      progress: [],
+    }
+    env.api._internals.requests.set('req-flush-retry', flushRec)
+    // Attempt 1: followup enqueues into memory, flush throws ENOSPC -> stays pending with backoff timer
+    await env.api.sync()
+    assert.equal(realFollowupCalls, 1)
+    assert.equal(flushCalls, 1)
+    assert.equal(flushRec.deliveryState, 'pending')
+    // Duplicate trigger during backoff window must NOT burn retry budget early
+    await env.api.sync()
+    assert.equal(flushCalls, 1, 'backoff guard must skip duplicate triggers before nextDeliveryAt')
+    // Attempt 2: simulate backoff elapsed; flush returns false -> no duplicate followup, STILL pending
+    flushMode = 'false'
+    delete flushRec.nextDeliveryAt
+    env.api._internals.delivery?.clearTimer?.('req-flush-retry')
+    // Clear internal timer by running directly after clearing backoff via sync once timer expires:
+    // Use short-delay test env below to avoid touching internals, or invoke directly via fresh record check
+    const flushRec2 = { ...flushRec, id: 'req-flush-retry-2', deliveryAttempts: 0 }
+    delete flushRec2.nextDeliveryAt
+    inboxNextTurn.push({ source: { idempotencyKey: 'grok-bot:cb:req-flush-retry-2' } })
+    env.api._internals.requests.set('req-flush-retry-2', flushRec2)
+    await env.api.sync()
+    assert.equal(realFollowupCalls, 1, 'shouldEnqueue must prevent duplicate followup when already in memory inbox')
+    assert.equal(flushCalls, 2, 'flushWhenSkipped must still flush session under lease')
+    assert.equal(flushRec2.deliveryState, 'pending', 'flush returning false must NOT mark record delivered')
+    // Attempt 3: flush succeeds -> still no duplicate followup, NOW transitions to delivered
+    flushMode = 'ok'
+    const flushRec3 = { ...flushRec, id: 'req-flush-retry-3', deliveryAttempts: 0 }
+    delete flushRec3.nextDeliveryAt
+    inboxNextTurn.push({ source: { idempotencyKey: 'grok-bot:cb:req-flush-retry-3' } })
+    env.api._internals.requests.set('req-flush-retry-3', flushRec3)
+    await env.api.sync()
+    assert.equal(realFollowupCalls, 1, 'still zero duplicate followups')
+    assert.equal(flushCalls, 3)
+    assert.equal(flushRec3.deliveryState, 'delivered', 'marks delivered only after session flush confirms durability')
   } finally {
     await env.api.dispose()
     await rm(home, { recursive: true, force: true })

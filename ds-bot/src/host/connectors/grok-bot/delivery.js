@@ -169,6 +169,17 @@ export function createDeliveryManager({
     deliveryTimers.clear()
   }
 
+  function scheduleRetryTimer(record, delayMs) {
+    if (deliveryTimers.has(record.id)) return
+    const timer = setTimeout(() => {
+      deliveryTimers.delete(record.id)
+      delete record.nextDeliveryAt
+      void attemptAsyncDelivery(record)
+    }, Math.max(0, delayMs))
+    timer.unref?.()
+    deliveryTimers.set(record.id, timer)
+  }
+
   async function attemptAsyncDelivery(record) {
     if (isDisposed() || !isHostWritable()) return false
     if (record.deliveryState !== 'pending') return true
@@ -179,7 +190,14 @@ export function createDeliveryManager({
       await store.persistNow()
       return false
     }
-    if (deliveryInFlight.has(record.id)) return false
+    // Share the backoff guard across every trigger (flushPendingDeliveries,
+    // duplicate signed callbacks with fresh webhook-ids, etc.) so retry budget
+    // is never burned early during a scheduled backoff window.
+    if (deliveryInFlight.has(record.id) || deliveryTimers.has(record.id)) return false
+    if (typeof record.nextDeliveryAt === 'number' && record.nextDeliveryAt > Date.now()) {
+      scheduleRetryTimer(record, record.nextDeliveryAt - Date.now())
+      return false
+    }
     deliveryInFlight.add(record.id)
     clearTimer(record.id)
     const myEpoch = getLifecycleEpoch()
@@ -210,6 +228,7 @@ export function createDeliveryManager({
         wake: true,
         idempotencyKey: deliveryKey,
         shouldEnqueue: (agent) => !hasDeliveredKeyInAgent(agent, deliveryKey),
+        flushWhenSkipped: true,
         onFlushSettled: ({ ok }) => {
           if (!ok || isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) return
           if (record.deliveryState === 'pending') {
@@ -261,12 +280,7 @@ export function createDeliveryManager({
       const delay = retryDelaysMs[retryIndex]
       record.nextDeliveryAt = Date.now() + delay
       await store.persistNow()
-      const timer = setTimeout(() => {
-        deliveryTimers.delete(record.id)
-        void attemptAsyncDelivery(record)
-      }, delay)
-      timer.unref?.()
-      deliveryTimers.set(record.id, timer)
+      scheduleRetryTimer(record, delay)
       return false
     } finally {
       deliveryInFlight.delete(record.id)
@@ -292,13 +306,7 @@ export function createDeliveryManager({
       // timer is already scheduled for this record.
       if (deliveryInFlight.has(record.id) || deliveryTimers.has(record.id)) continue
       if (typeof record.nextDeliveryAt === 'number' && record.nextDeliveryAt > now) {
-        const remaining = record.nextDeliveryAt - now
-        const timer = setTimeout(() => {
-          deliveryTimers.delete(record.id)
-          void attemptAsyncDelivery(record)
-        }, remaining)
-        timer.unref?.()
-        deliveryTimers.set(record.id, timer)
+        scheduleRetryTimer(record, record.nextDeliveryAt - now)
         continue
       }
       jobs.push(attemptAsyncDelivery(record))

@@ -1407,7 +1407,7 @@ export function install(rt) {
       await beginSignIn(entry.id)
       return connectorsView()
     },
-    async 'connector-disconnect'(body) {
+    async 'connector-disconnect'(body, meta = {}) {
       const entry = known(body.id)
       if (entry.id === 'x') {
         await xApi.disconnect()
@@ -1415,7 +1415,7 @@ export function install(rt) {
       }
       if (entry.id === 'grok-bot') {
         await grokBotApi.disconnect()
-        return connectorsView()
+        return connectorsView({ remote: meta?.remote === true })
       }
       await updateCredentials(entry.id, async () => {
         await endPending(entry.id)
@@ -1430,7 +1430,7 @@ export function install(rt) {
       await sync()
       return connectorsView()
     },
-    async 'connector-retry'(body) {
+    async 'connector-retry'(body, meta = {}) {
       const entry = known(body.id)
       if (entry.id === 'x') {
         await xApi.retry()
@@ -1438,7 +1438,7 @@ export function install(rt) {
       }
       if (entry.id === 'grok-bot') {
         await grokBotApi.retry()
-        return connectorsView()
+        return connectorsView({ remote: meta?.remote === true })
       }
       statuses.delete(entry.id)
       await rt.loadSecrets()

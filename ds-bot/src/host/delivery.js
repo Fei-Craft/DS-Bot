@@ -549,6 +549,7 @@ export function install(rt) {
     ledgerDispatchSeqs,
     roomMessageIdentities,
     shouldEnqueue,
+    flushWhenSkipped = false,
     onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
@@ -887,12 +888,14 @@ export function install(rt) {
             }
 
             const injectStartedAt = performance.now()
-            if (shouldEnqueue?.(agent) === false) {
+            const skipEnqueue = shouldEnqueue?.(agent) === false
+            if (skipEnqueue) {
               timings.injectMs = elapsedSince(injectStartedAt)
-              timings.flushMs = 0
-              return exchangeId
-            }
-            if (wake === false) {
+              if (!flushWhenSkipped) {
+                timings.flushMs = 0
+                return exchangeId
+              }
+            } else if (wake === false) {
               if (typeof agent.appendNote === 'function') {
                 agent.appendNote(message, { idempotencyKey: idemKey })
                 enqueued = true
@@ -903,10 +906,10 @@ export function install(rt) {
               enqueued = true
               rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
             }
-            timings.injectMs = elapsedSince(injectStartedAt)
+            if (!skipEnqueue) timings.injectMs = elapsedSince(injectStartedAt)
 
-            if (enqueued && typeof ctx.sessions?.flush === 'function') {
-              await boundedDispatchStage(
+            if ((enqueued || (skipEnqueue && flushWhenSkipped)) && typeof ctx.sessions?.flush === 'function') {
+              const flushOutcome = await boundedDispatchStage(
                 () => ctx.sessions.flush(agent.session),
                 'session flush',
                 targetSessionId,
@@ -948,6 +951,9 @@ export function install(rt) {
                   },
                 },
               )
+              if (flushWhenSkipped && flushOutcome === false) {
+                throw Object.assign(new Error('Session flush did not confirm durability.'), { code: 'session/flush-failed' })
+              }
             } else {
               timings.flushMs = 0
             }
