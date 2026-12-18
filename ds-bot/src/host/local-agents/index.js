@@ -1308,12 +1308,26 @@ export function install(rt, {
           if (agent.signedIn === true) quotaFailover.clear(agent.route)
           agent.quota = quotaProbes.peek(agent.route)
           agent.cooldown = quotaFailover.statusOf(agent.route, { quotaView: agent.quota })
+          if (agent.signedIn === true && agent.cooldown?.coolingDown !== true) {
+            unblockSameEngineBots(agent.route, {
+              includeQuota: true,
+              includeSignIn: isRouteRunnable(agent.route) && !adapter.hasRouteGate(agent.route),
+              includeDisabled: true,
+            })
+          }
         }
         for (const profile of list.profiles) {
           quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false })
           if (profile.signedIn === true) quotaFailover.clear(profile.route)
           profile.quota = quotaProbes.peek(profile.route)
           profile.cooldown = quotaFailover.statusOf(profile.route, { quotaView: profile.quota })
+          if (profile.signedIn === true && profile.cooldown?.coolingDown !== true) {
+            unblockSameEngineBots(profile.route, {
+              includeQuota: true,
+              includeSignIn: isRouteRunnable(profile.route) && !adapter.hasRouteGate(profile.route),
+              includeDisabled: true,
+            })
+          }
         }
         return list
       }
@@ -1574,8 +1588,13 @@ export function install(rt, {
             const publishCommittedProbe = () => {
               if (!configChanged && !hasCandidateSignedIn) return
               bumpRouteConfigGen(route)
-              clearProfileProbe(route)
-              if (configChanged) manager.clearIdentityCache(route)
+              if (configChanged) {
+                clearProfileProbe(route)
+                manager.clearIdentityCache(route)
+              } else {
+                profileProbes.get(route)?.signInAbort?.abort()
+                profileProbes.delete(route)
+              }
               if (hasCandidateSignedIn) {
                 profileProbes.set(route, { signedIn: candidateSignedIn, signedInAt: now() })
               }

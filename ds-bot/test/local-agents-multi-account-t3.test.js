@@ -4659,3 +4659,122 @@ test('local-agents reports disabledRoutes even when a disabled default CLI is un
   assert.equal(list.detected.some(d => d.route === 'local-codex-cli'), false, 'uninstalled CLI leaves detected[]')
   assert.ok(Array.isArray(list.disabledRoutes) && list.disabledRoutes.includes('local-codex-cli'), 'disabledRoutes still reports disabled default route when uninstalled')
 })
+
+test('backup opting out of failover before Codex beforeSend reroutes unsent message to healthy sibling C preserving staged context (R26 P1)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup B' })
+  const c = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup C' })
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'standard'
+
+  // Primary A is cooling -> failover picks B first.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: new Error('rate limit reached; try again in 30 minutes') })
+
+  let bPaused
+  let releaseBPause
+  const bPausedReady = new Promise(r => { bPaused = r })
+  const sentByRoute = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      const push = (ev) => {
+        if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+        else queue.push(ev)
+      }
+      return {
+        dead: false,
+        threadId: `thr-${route}`,
+        push,
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess, blocks, opts = {}) => {
+      if (route === b.route) {
+        bPaused()
+        await new Promise(r => { releaseBPause = r })
+      }
+      opts.beforeSend?.()
+      opts.onDispatch?.()
+      sentByRoute.push({ route, text: blocks.map(blk => blk.text).join('\n') })
+      queueMicrotask(() => {
+        sess.push({ type: 'text', text: `reply from ${route}` })
+        sess.push({ type: 'done' })
+      })
+      return `turn-${route}`
+    },
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  // Seed pending context on warm B so we also verify context survives reroute to C.
+  const warmB = await adapter.liveFor({ sessionId: 's-r26-reroute', provider: b.route, model: 'default' })
+  warmB.pendingContext.push({ id: 'ctx-r26', text: 'carried note' })
+
+  const chunks = []
+  const streamP = (async () => {
+    for await (const chunk of adapter.stream({
+      sessionId: 's-r26-reroute',
+      provider: 'local-codex-cli',
+      model: 'default',
+      messages: [{ id: 'm-1', role: 'user', content: [{ type: 'text', text: 'hello failover' }] }],
+    })) {
+      if (chunk.type === 'text-delta') chunks.push(chunk.text)
+    }
+  })()
+
+  await bPausedReady
+  // Turn off B's autoFailover before B reaches beforeSend().
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, autoFailover: false })
+  releaseBPause()
+  await streamP
+
+  assert.equal(chunks.join(''), `reply from ${c.route}`)
+  assert.equal(sentByRoute.length, 1)
+  assert.equal(sentByRoute[0].route, c.route, 'must reroute cleanly from disqualified B to healthy C')
+  assert.match(sentByRoute[0].text, /hello failover/)
+})
+
+test('re-enabling a named profile preserves its unexpired runtime cooldown (R26 P2-1)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const p = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const adapter = host.getAdapter()
+
+  adapter.deps.onQuotaExhausted(p.route, { error: new Error('rate limit reached; try again in 45 minutes') })
+  const before = (await host.rt.localAgentsEndpoint('local-agents', {})).profiles.find(x => x.route === p.route)
+  assert.equal(before?.cooldown?.coolingDown, true)
+
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { route: p.route, enabled: false })
+  const whileDisabled = (await host.rt.localAgentsEndpoint('local-agents', {})).profiles.find(x => x.route === p.route)
+  assert.equal(whileDisabled?.cooldown?.coolingDown, true)
+
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { route: p.route, enabled: true })
+  const afterReenable = (await host.rt.localAgentsEndpoint('local-agents', {})).profiles.find(x => x.route === p.route)
+  assert.equal(afterReenable?.cooldown?.coolingDown, true, 're-enabling a named profile without config/identity change must preserve unexpired cooldown')
+})
+
+test('local-agent-refresh clears cooldown and lifts LOCAL_AGENT_MISSING block on re-enabled account (R26 P2-2)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Bot', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: new Error('rate limit reached; try again in 30 minutes') })
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  host.rt.state.bots.b1.blocked = { code: 'LOCAL_AGENT_MISSING', provider: 'local-codex-cli' }
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: true })
+  assert.equal(host.rt.state.bots.b1.blocked?.code, 'LOCAL_AGENT_MISSING')
+
+  const refreshed = await host.rt.localAgentsEndpoint('local-agent-refresh', {})
+  const codex = refreshed.detected.find(d => d.route === 'local-codex-cli')
+  assert.notEqual(codex?.cooldown?.coolingDown, true)
+  assert.equal(host.rt.state.bots.b1.blocked, undefined, 'full refresh clearing cooldown must unblock LOCAL_AGENT_MISSING')
+})
