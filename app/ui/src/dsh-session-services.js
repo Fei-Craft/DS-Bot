@@ -28,8 +28,7 @@ function projectSnapshot(sources, project, equal = deepEqual) {
   }
 }
 
-function readOnlyStatus(statuses) {
-  const map = new Map(Array.from(statuses, ([id, entry]) => [id, Object.freeze({ running: Boolean(entry?.running) })]))
+function readOnlyMapView(map) {
   const view = new Proxy(map, {
     get(target, key, receiver) {
       switch (key) {
@@ -43,6 +42,21 @@ function readOnlyStatus(statuses) {
     },
   })
   return Object.freeze(view)
+}
+
+function readOnlyStatus(statuses) {
+  const map = new Map(Array.from(statuses, ([id, entry]) => [id, Object.freeze({ running: Boolean(entry?.running) })]))
+  return readOnlyMapView(map)
+}
+
+function readOnlyPendingInteractions(statuses) {
+  const map = new Map()
+  for (const [id, entry] of statuses) {
+    if (entry?.pendingInteraction !== undefined && entry.pendingInteraction !== null) {
+      map.set(id, entry.pendingInteraction)
+    }
+  }
+  return readOnlyMapView(map)
 }
 
 const arrayOf = value => Array.isArray(value) ? value : []
@@ -206,9 +220,10 @@ export function createDshSessionServices({ shown, sessions, status, roster, fetc
     props: { sessionId: id ?? undefined },
   }))
   const sessionStatus = projectSnapshot([status], readOnlyStatus, (a, b) => deepEqual([...a], [...b]))
+  const pendingInteractions = projectSnapshot([status], readOnlyPendingInteractions, (a, b) => deepEqual([...a], [...b]))
 
   return {
-    uiSession: { adapter: { current }, sessionStatus },
+    uiSession: { adapter: { current }, sessionStatus, pendingInteractions },
     sessions: { list },
     workspaces: { list: workspaceList },
     refreshWorkspaces,
