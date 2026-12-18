@@ -2,7 +2,7 @@
 // diagnostics, and normalized turn lifecycle forwarding to `dsh-adapter.js` (`coordDb`).
 import { createHash, randomUUID } from 'node:crypto'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
-import { LlmError } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS, VAULT_SHELL_TOOL } from './constants.js'
 import { cleanText } from './diagnostics.js'
@@ -626,6 +626,69 @@ export function install(rt) {
   const clearToolJobSuppression = (sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
     stoppedToolJobSessions.delete(sessionId)
+  }
+
+  const MAX_LOST_USER_PROMPTS = 64
+  const lostUserPrompts = new Map()
+  // Serializes a burned-prompt reissue in sendUser with resumeBot's replay of the
+  // same session, so the two entries cannot each mint a delivery.
+  const lostPromptRecovery = new Map()
+  // Bumped whenever a lost prompt is cleared, dismissed, or persisted by another
+  // entry while a recovery is active. resumeBot captures the number before it waits,
+  // and will not send if it moved.
+  const lostPromptEpoch = new Map()
+  const bumpLostPromptEpoch = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    if (lostPromptRecovery.has(sessionId)) {
+      lostPromptEpoch.set(sessionId, (lostPromptEpoch.get(sessionId) ?? 0) + 1)
+    } else {
+      lostPromptEpoch.delete(sessionId)
+    }
+  }
+  // rpcIds minted by the in-flight lost-prompt replay (rpcId -> sessionId). Their
+  // user/message must not bump lostPromptEpoch or clear a partial-replay tail saved
+  // back to lostUserPrompts when a later item in the same batch throws.
+  const replayingLostRpcIds = new Map()
+  const clearReplayingLostRpcIds = (sessionId) => {
+    for (const [rpcId, sid] of replayingLostRpcIds) {
+      if (sid === sessionId) replayingLostRpcIds.delete(rpcId)
+    }
+  }
+  const dropLostUserPrompt = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    lostUserPrompts.delete(sessionId)
+    clearReplayingLostRpcIds(sessionId)
+    bumpLostPromptEpoch(sessionId)
+  }
+  const withLostPromptRecovery = async (sessionId, fn) => {
+    const key = typeof sessionId === 'string' && sessionId !== '' ? sessionId : ''
+    const previous = lostPromptRecovery.get(key) ?? Promise.resolve()
+    const run = previous.catch(() => {}).then(() => fn())
+    lostPromptRecovery.set(key, run)
+    try {
+      return await run
+    } finally {
+      if (lostPromptRecovery.get(key) === run) {
+        lostPromptRecovery.delete(key)
+        lostPromptEpoch.delete(key)
+      }
+    }
+  }
+  const rememberLostUserPrompt = (sessionId, items) => {
+    if (typeof sessionId !== 'string' || sessionId === '' || !Array.isArray(items) || items.length === 0) return
+    lostUserPrompts.delete(sessionId)
+    lostUserPrompts.set(sessionId, items)
+    while (lostUserPrompts.size > MAX_LOST_USER_PROMPTS) {
+      lostUserPrompts.delete(lostUserPrompts.keys().next().value)
+    }
+  }
+  const clearLostUserPrompt = (sessionId, { unlessRpcId } = {}) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    if (unlessRpcId !== undefined) {
+      const existing = lostUserPrompts.get(sessionId)
+      if (existing?.some(item => item.rpcId === unlessRpcId)) return
+    }
+    dropLostUserPrompt(sessionId)
   }
 
   const isToolJobSuppressed = (sessionId, source, content, { consume = false } = {}) => {
@@ -1830,6 +1893,7 @@ export function install(rt) {
         }
       }
       live.delete(id)
+      dropLostUserPrompt(id)
       stoppedSubagentParents.delete(id)
       stoppedToolJobSessions.delete(id)
       stoppedJobIdsBySession.delete(id)
@@ -2176,7 +2240,15 @@ export function install(rt) {
         ? entry.at
         : undefined
       if (at !== undefined && Number.isFinite(bot.blocked.at) && bot.blocked.at > at) continue
+      const blockedSessionId = typeof bot.blocked.sessionId === 'string' && bot.blocked.sessionId !== ''
+        ? bot.blocked.sessionId
+        : undefined
+      const currentId = typeof rt.chatOf === 'function' ? rt.chatOf(botId) : undefined
       delete bot.blocked
+      if (blockedSessionId !== undefined) dropLostUserPrompt(blockedSessionId)
+      if (typeof currentId === 'string' && currentId !== '' && currentId !== blockedSessionId) {
+        dropLostUserPrompt(currentId)
+      }
       dismissed.push(botId)
     }
     if (dismissed.length > 0) await rt.save()
@@ -2558,6 +2630,82 @@ export function install(rt) {
     if (rt.greetingOut?.(bot.id) || live.get(currentId)?.turn !== undefined) return
     const blockedCode = blocked?.roomId === undefined && !HOST_BLOCKING_CODES.has(blocked?.code) ? blocked?.code : undefined
     const code = blockedCode ?? bot.failures?.[currentId]?.code
+    if (!PAUSED_CODES.has(code) && (lostUserPrompts.has(currentId) || lostPromptRecovery.has(currentId))) {
+      await withLostPromptRecovery(currentId, async () => {
+        const lost = lostUserPrompts.get(currentId)
+        if (!Array.isArray(lost) || lost.length === 0) return
+        const epoch = lostPromptEpoch.get(currentId) ?? 0
+        // Own take does not bump the epoch. dismissBlocked, a real user/message,
+        // or sendUser's clear does, and this replay must then stop.
+        lostUserPrompts.delete(currentId)
+        const stillHeld = () => (lostPromptEpoch.get(currentId) ?? 0) === epoch
+          && rt.readOnly?.() === undefined
+          && rt.botOf(bot.id) === bot
+          && rt.chatOf(bot.id) === currentId
+        const replayRpcIds = new Set()
+        const dispatchedReplayRpcIds = new Set()
+        let nextIndex = 0
+        let keptPartialTail = false
+        try {
+          await rt.ensureCapabilities?.(currentId)
+          if (!stillHeld()) return
+          const agent = await rt.resolveAgent(currentId)
+          if (!stillHeld()) return
+          const reissued = []
+          for (; nextIndex < lost.length; nextIndex += 1) {
+            if (!stillHeld()) break
+            const item = lost[nextIndex]
+            if (typeof item.rpcId === 'string' && item.rpcId !== '') {
+              const admitted = await rt.isAdmittedForSend?.({ ref: bot, sessionId: currentId, requestId: item.rpcId, callerSupplied: true })
+              if (!stillHeld()) break
+              if (admitted === true) continue
+            }
+            const freshRpcId = randomUUID()
+            replayRpcIds.add(freshRpcId)
+            replayingLostRpcIds.set(freshRpcId, currentId)
+            await Promise.resolve(agent.followup(createUserMessage({
+              content: item.content,
+              source: { kind: 'user', rpcId: freshRpcId },
+            })))
+            dispatchedReplayRpcIds.add(freshRpcId)
+            if (typeof item.rpcId === 'string' && item.rpcId !== '') {
+              rt.noteReissuedPrompt?.(currentId, item.rpcId, freshRpcId)
+              rt.noteSendPrompted?.(currentId, freshRpcId)
+              reissued.push([item.rpcId, freshRpcId])
+            }
+          }
+          const confirmedIds = new Set()
+          for (const [fromRpcId, toRpcId] of reissued) {
+            const persisted = await rt.waitForUserMessagePersisted?.(currentId, toRpcId)
+            if (persisted !== true) continue
+            const chain = rt.collectReissuedSourceIds?.(currentId, toRpcId) ?? [toRpcId]
+            if (!chain.includes(fromRpcId)) chain.push(fromRpcId)
+            for (const requestId of chain) {
+              if (typeof requestId !== 'string' || requestId === '' || confirmedIds.has(requestId)) continue
+              confirmedIds.add(requestId)
+              rt.publishFeed?.('send-confirmed', {
+                requestId,
+                sessionId: currentId,
+                chatId: bot.id,
+                recovered: true,
+              })
+            }
+          }
+        } catch (error) {
+          const remaining = lost.slice(nextIndex)
+          if (remaining.length > 0 && !lostUserPrompts.has(currentId) && stillHeld()) {
+            rememberLostUserPrompt(currentId, remaining)
+            keptPartialTail = true
+          }
+          throw error
+        } finally {
+          for (const rpcId of replayRpcIds) {
+            if (!keptPartialTail || !dispatchedReplayRpcIds.has(rpcId)) replayingLostRpcIds.delete(rpcId)
+          }
+        }
+      })
+      return
+    }
     const text = PAUSED_CODES.has(code)
       ? (pauseNote === undefined || code !== 'TURN_PAUSED_LOOP'
           ? 'Your last turn was automatically paused to prevent a runaway loop, and the user clicked Continue. Re-evaluate your approach before repeating the same tool calls, then carry on.'
@@ -2599,6 +2747,23 @@ export function install(rt) {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !rt.isBotSession(id)) return
     const source = message?.source
+    if (source?.kind === 'user' && rt.chatOwners.has(id) && Array.isArray(message?.content) && message.content.length > 0) {
+      const rpcId = typeof source.rpcId === 'string' && source.rpcId !== '' ? source.rpcId : undefined
+      if (
+        source.handoff === true
+        || source.principal !== undefined
+        || (rpcId !== undefined && (rpcId.startsWith('im:') || rpcId.startsWith('api:')))
+      ) return
+      const entry = liveOf(id)
+      const list = entry.claimedUser ??= []
+      if (rpcId === undefined || !list.some(item => item.rpcId === rpcId)) {
+        list.push({
+          rpcId,
+          content: message.content.map(block => (block !== null && typeof block === 'object' ? { ...block } : block)),
+        })
+      }
+      return
+    }
     if (source?.kind !== SOURCE_KIND) return
     if (source.coordWorkId !== undefined && (typeof source.exchangeId !== 'string' || source.exchangeId === '')) return
     const entry = liveOf(id)
@@ -2860,6 +3025,8 @@ export function install(rt) {
         entry.askedBackWork = undefined
         entry.lastAskedBackWork = undefined
         entry.claimed = []
+        entry.claimedUser = []
+        entry.replayingLostTurn = false
         entry.joined = []
         entry.later = []
         entry.retrying = false
@@ -2939,6 +3106,18 @@ export function install(rt) {
         }
         if (source !== undefined) {
           rt.clearToolHistoryRecovery?.(id, { source, messageId: event.data?.id ?? event.data?.message?.id })
+        }
+        if (source?.kind === 'user') {
+          if (Array.isArray(entry.claimedUser) && entry.claimedUser.length > 0) {
+            entry.claimedUser = source.rpcId !== undefined
+              ? entry.claimedUser.filter(item => item.rpcId !== source.rpcId)
+              : entry.claimedUser.slice(1)
+          }
+          if (typeof source.rpcId === 'string' && source.rpcId !== '' && replayingLostRpcIds.delete(source.rpcId)) {
+            entry.replayingLostTurn = true
+          } else {
+            dropLostUserPrompt(id)
+          }
         }
         if (source?.kind === SOURCE_KIND && Array.isArray(entry.claimed) && entry.claimed.length > 0) {
           if (typeof source.exchangeId === 'string' && source.exchangeId !== '') {
@@ -3278,6 +3457,8 @@ export function install(rt) {
         const joined = entry.joined ?? []
         const later = entry.later ?? []
         const claimed = entry.claimed ?? []
+        const claimedUser = entry.claimedUser ?? []
+        const replayingLostTurn = entry.replayingLostTurn === true
         const askedBackWork = entry.askedBackWork
         const texts = entry.texts.slice(entry.shown)
         const wroteText = entry.texts.length > 0
@@ -3321,6 +3502,8 @@ export function install(rt) {
         entry.askedBackWork = undefined
         entry.lastAskedBackWork = askedBackWork
         entry.claimed = []
+        entry.claimedUser = []
+        entry.replayingLostTurn = false
         entry.joined = []
         entry.later = []
         entry.since = undefined
@@ -3426,6 +3609,7 @@ export function install(rt) {
         rt.noteCutOffTurn?.(id, { withoutText: wroteNothing, premature })
         if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
         if (!suppressed && failure !== undefined) {
+          if (claimedUser.length > 0) rememberLostUserPrompt(id, claimedUser)
           const endedGuard = runawayGuards.get(id)
           endedGuard?.pendingArgs.clear()
           endedGuard?.ptcChildren.clear()
@@ -3433,6 +3617,7 @@ export function install(rt) {
           if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
+          if (!replayingLostTurn) dropLostUserPrompt(id)
           clearRunawayGuard(id)
           rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
@@ -4046,6 +4231,7 @@ export function install(rt) {
     const entry = live.get(sessionId)
     if (entry !== undefined && entry.turn === undefined && entry.carry === undefined && entry.pending === undefined && entry.pendingUserInput !== true) live.delete(sessionId)
     latestTurns.delete(sessionId)
+    dropLostUserPrompt(sessionId)
     lastRoomStreamTouch.delete(sessionId)
     stoppedSubagentParents.delete(sessionId)
     stoppedToolJobSessions.delete(sessionId)
@@ -4061,5 +4247,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

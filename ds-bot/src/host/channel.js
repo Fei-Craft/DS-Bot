@@ -1746,7 +1746,7 @@ export function install(rt) {
                 const confirmed = await confirmSendForHttp(
                   {
                     sessionId: admittedBefore.sessionId,
-                    requestId: callerRequestId,
+                    requestId: admittedBefore.requestId ?? callerRequestId,
                     durable: admittedBefore.durable === true,
                     userMessage: admittedBefore.userMessage === true,
                   },
@@ -1756,10 +1756,10 @@ export function install(rt) {
                   { remote },
                 )
                 if (isConfirmedDurableNow(confirmed)) {
-                  notifySendConfirmed(confirmed)
+                  notifySendConfirmed(confirmed, callerRequestId)
                   return ok(true)
                 }
-                return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
+                return unconfirmedSendFailure(confirmed, callerRequestId)
               }
             }
             return missingImage
@@ -1830,13 +1830,13 @@ export function install(rt) {
             disposeClaimed()
           }
           if (delivered?.deferred === true) {
-            return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: delivered.requestId ?? requestId })
+            return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: callerRequestId ?? requestId })
           }
           const confirmed = await confirmSendForHttp(delivered, requestId, body.sessionId, signal, { remote })
           if (!isConfirmedDurableNow(confirmed)) {
-            return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: confirmed.requestId })
+            return unconfirmedSendFailure(confirmed, callerRequestId ?? requestId)
           }
-          notifySendConfirmed(confirmed)
+          notifySendConfirmed(confirmed, callerRequestId)
           return ok(true)
         }
         case 'btw-delete': {
@@ -1908,7 +1908,7 @@ export function install(rt) {
           // Taking over a handoff keeps its reason, note, and call, so its card stays up.
           const asked = rt.browserChannel.holdOf(botId)
           rt.browserChannel.setHold(botId, asked?.callId !== undefined
-            ? { by: 'user', reason: asked.reason, note: asked.note, callId: asked.callId, ...(Number.isFinite(asked.at) ? { at: asked.at } : {}), ...(asked.sessionId !== undefined ? { sessionId: asked.sessionId } : {}) }
+            ? { by: 'user', reason: asked.reason, note: asked.note, callId: asked.callId, ...(typeof asked.rootCallId === 'string' && asked.rootCallId !== '' ? { rootCallId: asked.rootCallId } : {}), ...(Number.isFinite(asked.at) ? { at: asked.at } : {}), ...(asked.sessionId !== undefined ? { sessionId: asked.sessionId } : {}) }
             : { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' })
           return ok(true)
         }
@@ -2888,22 +2888,43 @@ export function install(rt) {
     return unconfirmed()
   }
 
-  function notifySendConfirmed(confirmed) {
+  function notifySendConfirmed(confirmed, callerRequestId) {
     const reqId = typeof confirmed?.requestId === 'string' && confirmed.requestId.trim() !== ''
       ? confirmed.requestId.trim()
       : ''
-    if (reqId === '') return
+    const callerId = typeof callerRequestId === 'string' && callerRequestId.trim() !== ''
+      ? callerRequestId.trim()
+      : ''
+    if (reqId === '' && callerId === '') return
     const sid = typeof confirmed?.sessionId === 'string' && confirmed.sessionId !== ''
       ? confirmed.sessionId
       : undefined
     const botId = sid ? (rt.chatOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.botId) : undefined
     const roomId = sid ? (rt.roomOwners?.get?.(sid) ?? rt.pastOwners?.get?.(sid)?.roomId) : undefined
     const chatId = botId ?? roomId
-    rt.publishFeed?.('send-confirmed', {
-      requestId: reqId,
-      ...(sid ? { sessionId: sid } : {}),
-      ...(chatId ? { chatId } : {}),
-    })
+    const emit = (id) => {
+      rt.publishFeed?.('send-confirmed', {
+        requestId: id,
+        ...(sid ? { sessionId: sid } : {}),
+        ...(chatId ? { chatId } : {}),
+      })
+    }
+    if (reqId !== '') emit(reqId)
+    if (callerId !== '' && callerId !== reqId) emit(callerId)
+  }
+
+  function unconfirmedSendFailure(confirmed, callerRequestId) {
+    if (confirmed?.turnError !== undefined) {
+      return fail(
+        confirmed.turnError.message || 'Turn failed before saving message',
+        'bot/error',
+        confirmed.turnError.code ? { turnErrorCode: confirmed.turnError.code } : {},
+      )
+    }
+    const callerId = typeof callerRequestId === 'string' && callerRequestId.trim() !== ''
+      ? callerRequestId.trim()
+      : (typeof confirmed?.requestId === 'string' && confirmed.requestId.trim() !== '' ? confirmed.requestId.trim() : undefined)
+    return fail('The message could not be confirmed saved to disk. Retry with the same requestId.', 'bot/unavailable', { requestId: callerId })
   }
 
   // Synchronous zero-await check called right before returning HTTP `ok(true)` so a
@@ -2948,7 +2969,25 @@ export function install(rt) {
       setTrace(trace, { reason: 'superseded-after-check', checkStage: 'final' })
       confirmed = { durable: false, requestId: confirmed.requestId }
     }
-    if (confirmed.durable !== true) noteUnconfirmedSend(delivered, confirmed.requestId, trace, { startedAt, budget })
+    if (confirmed.durable !== true) {
+      const deliveredSid = typeof delivered?.sessionId === 'string' && delivered.sessionId !== ''
+        ? delivered.sessionId
+        : undefined
+      const checkSid = typeof trace.sessionId === 'string' && trace.sessionId !== ''
+        ? trace.sessionId
+        : deliveredSid
+      if (checkSid !== undefined
+        && (trace.reason === 'claim-ended' || trace.reason === 'no-evidence')
+        && !isSupersededPart(checkSid)
+        && rt.isSwitchingPart?.(checkSid) !== true
+        && rt.chatOwners?.has?.(checkSid) === true) {
+        const burned = await rt.inspectBurnedPrompt?.(checkSid, confirmed.requestId)
+        if (burned?.burned === true && burned.turnError !== undefined) {
+          confirmed = { ...confirmed, turnError: burned.turnError }
+        }
+      }
+      noteUnconfirmedSend(delivered, confirmed.requestId, trace, { startedAt, budget })
+    }
     return confirmed
   }
 
@@ -3015,7 +3054,7 @@ export function install(rt) {
       await reconcileCommittedRoomRetry(admittedBefore.sessionId ?? sessionId)
       return {
         sessionId: admittedBefore.sessionId,
-        requestId,
+        requestId: admittedBefore.requestId ?? requestId,
         alreadyAdmitted: true,
         durable: admittedBefore.durable === true,
         userMessage: admittedBefore.userMessage === true,
@@ -3073,6 +3112,34 @@ export function install(rt) {
       }
     }
     await rt.ensureCapabilities(sessionId)
+    // DSH's SessionCommandController.hasPromptRequest permanently deduplicates historical
+    // inbox insertions even after a pre-user/message failure kills the claim; mint a fresh
+    // internal rpcId once `findAdmittedForSend` proved the prior attempt is dead.
+    // Room sessions keep the caller's requestId: stop/cancel tombstones and same-ID
+    // retries must stay DSH no-ops (or bot/unavailable), never a fresh prompt.
+    const canReissueBurned = callerSupplied
+      && rt.chatOwners.has(sessionId)
+      && !requestId.startsWith('im:')
+      && !requestId.startsWith('api:')
+    const issuePrompt = async () => {
+    // resumeBot may have delivered this prompt while capabilities were loading.
+    if (canReissueBurned) {
+      const admittedAgain = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
+      if (admittedAgain?.admitted === true) {
+        await reconcileCommittedRoomRetry(admittedAgain.sessionId ?? sessionId)
+        return {
+          sessionId: admittedAgain.sessionId,
+          requestId: admittedAgain.requestId ?? requestId,
+          alreadyAdmitted: true,
+          durable: admittedAgain.durable === true,
+          userMessage: admittedAgain.userMessage === true,
+        }
+      }
+    }
+    const burnedBefore = canReissueBurned
+      ? await rt.inspectBurnedPrompt?.(sessionId, requestId, { checkCold: true })
+      : undefined
+    const promptRequestId = burnedBefore?.burned === true ? randomUUID() : requestId
     // Never inject user `mode: 'steer'` into a running hidden peer delegation turn:
     // degrade cleanly to `'queue'` so foreground user input stays in the user's turn.
     const ownerBotId = rt.chatOwners.get(sessionId)
@@ -3081,10 +3148,10 @@ export function install(rt) {
     const hiddenPeerTurn = ownerBotId !== undefined && rt.isHiddenBotWorkTurn?.(ownerBotId, activeInfo) === true
     const promptMode = mode === 'steer' && !hiddenPeerTurn ? 'steer' : 'queue'
     // Linked clients choose their own idempotency key; it must not claim another channel's ID.
-    const registerOwner = ownerComposer && !requestId.startsWith('im:') && !requestId.startsWith('api:')
+    const registerOwner = ownerComposer && !promptRequestId.startsWith('im:') && !promptRequestId.startsWith('api:')
     if (registerOwner) {
       const pending = ownerPrompts.get(sessionId) ?? new Set()
-      pending.add(requestId)
+      pending.add(promptRequestId)
       ownerPrompts.set(sessionId, pending)
     }
     let accepted = false
@@ -3103,7 +3170,7 @@ export function install(rt) {
           beforePrompt?.()
           const timeZone = validPromptTimeZone(providedTimeZone)
           await ctx.sessionController.prompt({
-            requestId,
+            requestId: promptRequestId,
             sessionId,
             mode: modeToUse,
             ...(timeZone !== undefined ? { timeZone } : {}),
@@ -3118,18 +3185,25 @@ export function install(rt) {
         }
       }
       try {
-        if (!await sendPrompt(promptMode)) return { sessionId, requestId, deferred: true }
+        if (!await sendPrompt(promptMode)) return { sessionId, requestId: promptRequestId, deferred: true }
       } catch (error) {
         if (promptMode !== 'steer' || error?.code !== 'session/steer-unavailable') throw error
-        if (!await sendPrompt('queue')) return { sessionId, requestId, deferred: true }
+        if (!await sendPrompt('queue')) return { sessionId, requestId: promptRequestId, deferred: true }
       }
       rt.clearCorruptSession?.(sessionId)
       accepted = true
-      rt.noteSendPrompted?.(sessionId, requestId)
-      return { sessionId, requestId, alreadyAdmitted: false, durable: false }
+      if (promptRequestId !== requestId) rt.noteReissuedPrompt?.(sessionId, requestId, promptRequestId)
+      rt.clearLostUserPrompt?.(sessionId, { unlessRpcId: promptRequestId })
+      rt.noteSendPrompted?.(sessionId, promptRequestId)
+      return { sessionId, requestId: promptRequestId, alreadyAdmitted: false, durable: false }
     } finally {
-      if (registerOwner && !accepted) forgetOwnerPrompt(sessionId, requestId)
+      if (registerOwner && !accepted) forgetOwnerPrompt(sessionId, promptRequestId)
     }
+    }
+    if (canReissueBurned && typeof rt.withLostPromptRecovery === 'function') {
+      return rt.withLostPromptRecovery(sessionId, issuePrompt)
+    }
+    return issuePrompt()
   }
 
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
@@ -3233,7 +3307,29 @@ export function install(rt) {
     return issueReportResult === undefined ? true : { issueReportResult }
   }
 
-  Object.assign(rt, { sendUser, answerQuestion, answerView, resolveUserQuestionWait })
+  // Caller-supplied requestIds must not overlap: two retries of a burned DM
+  // key can both observe admitted:false before either records the reissue alias.
+  const inFlightCallerSends = new Map()
+  async function sendUserSerialized(args) {
+    const requestId = args?.requestId
+    const callerSupplied = args?.callerSupplied ?? requestId !== undefined
+    if (callerSupplied !== true || typeof requestId !== 'string' || requestId === '') {
+      return sendUser(args)
+    }
+    const sessionId = resolveSendTarget(args.sessionId)
+    const owner = rt.chatOwners?.get?.(sessionId) ?? rt.roomOwners?.get?.(sessionId) ?? sessionId
+    const key = `${owner}\0${requestId}`
+    const previous = inFlightCallerSends.get(key) ?? Promise.resolve()
+    const run = previous.catch(() => {}).then(() => sendUser(args))
+    inFlightCallerSends.set(key, run)
+    try {
+      return await run
+    } finally {
+      if (inFlightCallerSends.get(key) === run) inFlightCallerSends.delete(key)
+    }
+  }
+
+  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait })
 
   async function handleBinaryUpload(request) {
     const jsonRes = (payload, status = 200) => new Response(JSON.stringify(payload), {

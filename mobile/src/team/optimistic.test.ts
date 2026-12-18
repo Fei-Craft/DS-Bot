@@ -75,6 +75,24 @@ test('update-room shallow-merges the patch into that room', () => {
   assert.equal(next.rooms![1].name, 'Quiet')
 })
 
+test('update-room applies and clears the group permission without changing other rooms or members', () => {
+  const enabled = optimistic(team, 'update-room', { id: 'r1', permission: 'workspace-write' })!
+  assert.equal(enabled.rooms![0].permission, 'workspace-write')
+  const picked = optimistic(enabled, 'update-room', { id: 'r1', permission: 'read-only' })!
+  assert.equal(picked.rooms![0].permission, 'read-only')
+  assert.equal(optimistic(picked, 'update-room', { id: 'r1', name: 'Daily' })!.rooms![0].permission, 'read-only')
+  const cleared = optimistic(picked, 'update-room', { id: 'r1', permission: null })!
+  assert.equal('permission' in cleared.rooms![0], false)
+  assert.equal(cleared.rooms![1], team.rooms![1])
+  assert.equal(cleared.bots, team.bots)
+})
+
+test('update-room also clears the group permission on an empty string, as the host reads it', () => {
+  const enabled = optimistic(team, 'update-room', { id: 'r1', permission: 'workspace-write' })!
+  const cleared = optimistic(enabled, 'update-room', { id: 'r1', permission: '' })!
+  assert.equal('permission' in cleared.rooms![0], false)
+})
+
 test('unknown ids, unknown endpoints and an empty team change nothing', () => {
   assert.equal(optimistic(team, 'update-bot', { id: 'ghost', color: '#000000' }), team)
   assert.equal(optimistic(team, 'set-main', { id: 'ghost', main: true }), team)
@@ -91,7 +109,7 @@ test('a stale read keeps the guess of a write still in flight', () => {
   assert.equal(withWrites(stale, []), stale)
 })
 
-test('switching to a computer with a lower revision clears the old team and accepts the new state', async () => {
+test('the team link switches to a lower-revision computer and rolls back a rejected room permission write', async () => {
   const { registerHooks } = await import('node:module')
   let states: any[] = []
   let refs: { current: any }[] = []
@@ -106,8 +124,9 @@ test('switching to a computer with a lower revision clears the old team and acce
   const sent: { host: string; endpoint: string; payload: unknown; state?: unknown }[] = []
   const byHost: Record<string, TeamState> = {
     'host-a': { revision: 10, bots: [{ id: 'a1', name: 'Alpha' }] },
-    'host-b': { revision: 2, bots: [{ id: 'b1', name: 'Beta' }] },
+    'host-b': { revision: 2, bots: [{ id: 'b1', name: 'Beta' }], rooms: [{ id: 'r1', name: 'Group', permission: 'workspace-write' }] },
   }
+  let rejectRoomWrite: (reason: Error) => void = () => {}
 
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -202,7 +221,9 @@ test('switching to a computer with a lower revision clears the old team and acce
     },
     callBotState: async (client: { host: string }, endpoint: string, payload: unknown, state: unknown) => {
       sent.push({ host: client.host, endpoint, payload, state })
-      return { value: true, state: { ...byHost[client.host], revision: byHost[client.host].revision + 1 } }
+      if (endpoint === 'update-room') return new Promise((_resolve, reject) => { rejectRoomWrite = reject })
+      byHost[client.host] = { ...byHost[client.host], revision: byHost[client.host].revision + 1 }
+      return { value: true, state: byHost[client.host] }
     },
   }
 
@@ -246,6 +267,19 @@ test('switching to a computer with a lower revision clears the old team and acce
     const writeCall = sent.findLast(entry => entry.endpoint === 'update-bot')
     assert.equal(writeCall?.host, 'host-b')
     assert.equal((writeCall?.state as { since?: number })?.since, 2)
+
+    const clearing = onB.call('update-room', { id: 'r1', permission: null })
+    await Promise.resolve()
+    assert.equal('permission' in render(compB).team!.rooms![0], false)
+    onB.refresh()
+    await Promise.resolve()
+    assert.equal('permission' in render(compB).team!.rooms![0], false)
+    const rejected = assert.rejects(clearing, /Preset change rejected/)
+    rejectRoomWrite(new Error('Preset change rejected'))
+    await rejected
+    const rollbackPoll = sent.findLast(entry => entry.endpoint === 'state')
+    assert.equal((rollbackPoll?.payload as { since?: number } | undefined)?.since, -1)
+    assert.equal(render(compB).team?.rooms?.[0].permission, 'workspace-write')
   } finally {
     for (const effect of effects) effect?.cleanup?.()
     hooks.deregister()

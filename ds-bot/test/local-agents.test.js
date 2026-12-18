@@ -799,7 +799,7 @@ test('acp: Stop during a long tool call restores the idle timeout', async (t) =>
     t.mock.timers.tick(60_000)
     await delay(10)
   }
-  assert.ok(minutes <= 12, `closed ${minutes} minutes after Stop`)
+  assert.ok(minutes >= 45 && minutes <= 47, `closed ${minutes} minutes after Stop (expected 45m idle-session deadline)`)
   t.mock.timers.reset()
 })
 

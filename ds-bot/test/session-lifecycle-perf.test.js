@@ -897,7 +897,15 @@ test('computer/index.js restores masking on unarchive and allows fresh Agent aft
     },
   })
   ctx.tools = ctx.get('tools')
-  ctx.plugin = () => ({ await: async () => {}, dispose: async () => {} })
+  // The provider mount registers its seat on the registry, as the real provider
+  // does: ownership verification binds mountedByUs to the live fiber plus this
+  // seat name, so a mount that never registers governs nobody. The provider
+  // mount is the one carrying a config object; the registry mount carries none.
+  ctx.plugin = (module, config) => {
+    const computerUse = ctx.get('computerUse')
+    if (config !== undefined && computerUse) computerUse.providerName = 'fake-provider'
+    return { await: async () => {}, dispose: async () => {} }
+  }
 
   const rt = {
     ctx,
