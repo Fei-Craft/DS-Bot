@@ -93008,7 +93008,7 @@ function AccountMoreMenu({ account, disabled, onEditGlobal, onDuplicate, onMoveU
   if (onDuplicate) items.push({ key: "dup", label: t("Duplicate"), icon: DuplicateIcon, action: onDuplicate });
   if (onMoveUp) items.push({ key: "up", label: t("Move up"), icon: ChevronUpIcon, action: onMoveUp });
   if (onMoveDown) items.push({ key: "down", label: t("Move down"), icon: ChevronDownIcon, action: onMoveDown });
-  if (onClearCooldown && account.cooldown?.coolingDown === true) {
+  if (onClearCooldown && account.cooldown?.coolingDown === true && account.cooldown?.source !== "quota-probe") {
     items.push({ key: "reset-cd", label: t("Reset cooldown"), icon: ResetIcon, action: onClearCooldown });
   }
   if (onCopyPath && account.configDir) {
@@ -93885,7 +93885,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       },
       onToggleEnabled: !readOnly ? ((next) => toggleAccountEnabled(account, next)) : void 0,
       onRefreshAccount: !readOnly && accounts !== null ? (() => refreshSingleAccount(account)) : void 0,
-      onClearCooldown: !readOnly && account.cooldown?.coolingDown === true ? (() => clearCooldown(account)) : void 0,
+      onClearCooldown: !readOnly && account.cooldown?.coolingDown === true && account.cooldown?.source !== "quota-probe" ? (() => clearCooldown(account)) : void 0,
       onDuplicate: !readOnly && profile !== void 0 && group.canAdd ? (() => {
         setArmedRemove(null);
         openEdit(`profile:dup:${account.route}`);

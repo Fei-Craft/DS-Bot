@@ -524,7 +524,7 @@ function AccountMoreMenu({ account, disabled, onEditGlobal, onDuplicate, onMoveU
   if (onDuplicate) items.push({ key: 'dup', label: t('Duplicate'), icon: DuplicateIcon, action: onDuplicate })
   if (onMoveUp) items.push({ key: 'up', label: t('Move up'), icon: ChevronUpIcon, action: onMoveUp })
   if (onMoveDown) items.push({ key: 'down', label: t('Move down'), icon: ChevronDownIcon, action: onMoveDown })
-  if (onClearCooldown && account.cooldown?.coolingDown === true) {
+  if (onClearCooldown && account.cooldown?.coolingDown === true && account.cooldown?.source !== 'quota-probe') {
     items.push({ key: 'reset-cd', label: t('Reset cooldown'), icon: ResetIcon, action: onClearCooldown })
   }
   if (onCopyPath && account.configDir) {

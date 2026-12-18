@@ -2176,3 +2176,117 @@ test('profile-update preserves persisted windows when transactional save fails (
   assert.deepEqual(midSaveWindows[work.route], { 'gpt-5': 128000 }, 'unrelated save during update must not lose persisted windows')
   assert.deepEqual(rt.state.localAgents.windows[work.route], { 'gpt-5': 128000 }, 'failed profile-update must preserve persisted windows')
 })
+
+test('beginLogin waits for in-flight disable transaction gate and rejects instead of spawning login CLI (R12 P1-1)', async (t) => {
+  let pauseNextSave = false
+  let savePaused
+  let releaseSave
+  const saveReady = new Promise(r => { savePaused = r })
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    onSave: async () => {
+      if (pauseNextSave) {
+        pauseNextSave = false
+        savePaused()
+        await new Promise(r => { releaseSave = r })
+      }
+    },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+
+  pauseNextSave = true
+  const disableP = host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  await saveReady
+
+  // Concurrently initiate login while disable transaction holds route gate and awaits save().
+  const loginP = host.rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  await new Promise(r => setTimeout(r, 20))
+  releaseSave()
+
+  await disableP
+  await assert.rejects(loginP, /disabled/i, 'beginLogin must wait for disable transaction and reject once disabled')
+})
+
+test('ask() reroutes to healthy sibling C when failover sibling B is disabled during B.open() (R12 P1-2)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Helper', model: 'local-codex-cli/gpt-5' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Beta' })
+  const c = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Gamma' })
+  const adapter = host.getAdapter()
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  let releaseOpenB
+  let openBEntered
+  const openBReady = new Promise(r => { openBEntered = r })
+  const prompted = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async () => {
+      if (route === b.route) {
+        openBEntered()
+        await new Promise(r => { releaseOpenB = r })
+      }
+      const queue = []
+      let waiter
+      return {
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess) => {
+      prompted.push(route)
+      sess.push({ type: 'text', text: `ok-from-${route}` })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async (sess) => { sess.dead = true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  const askP = adapter.ask('s-ask-b-disabled-mid-open', { system: 'sys', prompt: 'hi' })
+  await openBReady
+
+  // Disable sibling B while B.open() is paused (closeRoute(B) aborts request.controller!).
+  const disableB = host.rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, enabled: false })
+  await new Promise(r => setTimeout(r, 20))
+  releaseOpenB()
+  await disableB
+
+  const text = await askP
+  assert.equal(text, `ok-from-${c.route}`, 'ask() must fail over cleanly to healthy sibling C')
+  assert.deepEqual(prompted, [c.route], 'disabled sibling B must never receive prompt')
+})
+
+test('AccountManager.clearIdentityCache invalidates in-flight identity probes by epoch (R12 P2-1)', async (t) => {
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  let activeDir = '/tmp/old-dir'
+  const manager = new AccountManager({
+    specForRoute: () => ({ id: 'codex-cli', baseRoute: 'local-codex-cli', name: 'Codex', profileDir: activeDir, env: { CODEX_HOME: activeDir } }),
+    executableForBase: () => undefined,
+  })
+  t.after(async () => { await manager.dispose() })
+
+  // Verify clearIdentityCache bumps epoch and clears inflight map cleanly.
+  const epochBefore = manager.identityEpochOf('local-codex-cli@work')
+  manager.identityCache.set('local-codex-cli@work', { at: Date.now(), accountLabel: 'old@example.com', plan: 'Pro' })
+  manager.clearIdentityCache('local-codex-cli@work')
+  assert.notEqual(manager.identityEpochOf('local-codex-cli@work'), epochBefore, 'route identity epoch increments on clearIdentityCache')
+  assert.equal(manager.identityCache.has('local-codex-cli@work'), false)
+
+  // Global clear also bumps global epoch so any in-flight per-route probe cannot write stale cache.
+  const epochMid = manager.identityEpochOf('local-codex-cli@work')
+  manager.clearIdentityCache()
+  assert.notEqual(manager.identityEpochOf('local-codex-cli@work'), epochMid, 'global clearIdentityCache bumps global identity epoch')
+})

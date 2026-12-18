@@ -4392,17 +4392,29 @@ export class LocalAgentAdapter extends LlmAdapter {
     let policyReroute = null
     let policyError = null
     try {
+      signal?.throwIfAborted()
       effectiveSignal.throwIfAborted()
       probeDir = this.deps.probeCwd()
-      session = await engine.open(sideId, {
-        cwd: probeDir, mcp: undefined, mode: cliMode(spec.kind, 'read-only'), preset: 'read-only', model, ephemeral: true,
-        instructions: spec.kind === 'codex' ? system : undefined,
-        system: spec.kind === 'claude' ? system : undefined,
-      }).catch(error => { throw toLlmError(error, { spec, route }) })
-      effectiveSignal.throwIfAborted()
+      let openError
+      try {
+        session = await engine.open(sideId, {
+          cwd: probeDir, mcp: undefined, mode: cliMode(spec.kind, 'read-only'), preset: 'read-only', model, ephemeral: true,
+          instructions: spec.kind === 'codex' ? system : undefined,
+          system: spec.kind === 'claude' ? system : undefined,
+        })
+      } catch (error) {
+        openError = error
+      }
+      signal?.throwIfAborted()
       // Re-verify binding, route gates, and failover eligibility synchronously
-      // after engine.open() returns and before sending any prompt so a mid-open
-      // disable, opt-out, gate, or rebind tears down the unsent session cleanly.
+      // after engine.open() settles and before sending any prompt. Distinguish
+      // caller abort (`signal`) from internal route invalidation (`request.controller`
+      // aborted by `closeRoute`) so a failover sibling B disabled mid-open reroutes
+      // cleanly to healthy sibling C instead of surfacing LOCAL_AGENT_EXIT.
+      const routeInvalidatedPrePrompt = request.controller.signal.aborted
+      if (openError !== undefined && !routeInvalidatedPrePrompt) {
+        throw toLlmError(openError, { spec, route })
+      }
       if (reboundChanged()) {
         reboundRetry = true
       } else {
@@ -4417,7 +4429,8 @@ export class LocalAgentAdapter extends LlmAdapter {
                 : `${boundSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
               'LOCAL_AGENT_MISSING',
             )
-          } else if (specNow === undefined
+          } else if (routeInvalidatedPrePrompt
+            || specNow === undefined
             || specNow.enabled === false
             || specNow.autoFailover === false
             || boundSpecNow.autoFailover === false
@@ -4433,9 +4446,12 @@ export class LocalAgentAdapter extends LlmAdapter {
           policyError = new LlmError(`${specNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
         } else if (this.hasRouteGate(route)) {
           policyReroute = new Set(tried)
+        } else if (routeInvalidatedPrePrompt) {
+          throw toLlmError(openError ?? request.controller.signal.reason ?? new LlmError(`${spec.name} closed before prompt was sent`, 'LOCAL_AGENT_EXIT'), { spec, route })
         }
       }
       if (!reboundRetry && policyReroute === null && policyError === null) {
+        effectiveSignal.throwIfAborted()
         const side = { state: 'running', pending: new Map(), spec, route }
         // A decision needs no long thinking: the least the model offers, when it lists any.
         const efforts = (this.modelCache.get(route) ?? []).find(entry => entry.id === model)?.reasoning?.efforts ?? []

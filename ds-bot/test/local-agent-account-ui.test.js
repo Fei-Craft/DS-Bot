@@ -1515,3 +1515,61 @@ test('delayed save of form A never closes a subsequently opened form B or discar
   assert.equal(survivingInput.props.value, 'Ops Unsaved Draft', 'form B unsaved draft must remain intact')
   harness.unmount()
 })
+
+test('quota-probe cooldown hides Reset action while runtime cooldown shows Reset (R12 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const futureMs = Date.now() + 12 * 60_000
+  const profiles = [
+    {
+      id: 'probed', baseRoute: 'local-codex-cli', route: 'local-codex-cli@probed', name: 'ProbedZero',
+      displayName: 'Codex CLI (ProbedZero)', available: true, signedIn: true, enabled: true, autoFailover: true,
+      configDir: '/tmp/probed',
+      cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 12 * 60_000, source: 'quota-probe' },
+    },
+    {
+      id: 'runtime', baseRoute: 'local-codex-cli', route: 'local-codex-cli@runtime', name: 'RuntimeLimit',
+      displayName: 'Codex CLI (RuntimeLimit)', available: true, signedIn: true, enabled: true, autoFailover: true,
+      configDir: '/tmp/runtime',
+      cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 12 * 60_000, source: 'runtime' },
+    },
+  ]
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: 'signed-in', cooldown: p.cooldown, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  const chips = findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd'))
+  assert.equal(chips.length, 2, 'both cooling accounts display cooldown chip')
+  const resetBtns = findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset')
+  assert.equal(resetBtns.length, 1, 'only runtime cooldown renders Reset button; quota-probe cooldown hides it')
+  harness.unmount()
+})

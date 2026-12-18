@@ -648,7 +648,9 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       onLogout: () => { if (confirmed(logoutKey)) void run(call('local-agent-logout', { route: account.route })).then((ok) => { if (ok) void reloadAfterAccountChange(account.route, { refetch: false }) }) },
       onToggleEnabled: !readOnly ? (next => toggleAccountEnabled(account, next)) : undefined,
       onRefreshAccount: !readOnly && accounts !== null ? (() => refreshSingleAccount(account)) : undefined,
-      onClearCooldown: !readOnly && account.cooldown?.coolingDown === true ? (() => clearCooldown(account)) : undefined,
+      onClearCooldown: !readOnly && account.cooldown?.coolingDown === true && account.cooldown?.source !== 'quota-probe'
+        ? (() => clearCooldown(account))
+        : undefined,
       onDuplicate: !readOnly && profile !== undefined && group.canAdd ? (() => { setArmedRemove(null); openEdit(`profile:dup:${account.route}`) }) : undefined,
       onMoveUp: !readOnly && queryTokens.length === 0 && profile !== undefined && namedIndex > 0 ? (() => moveProfile(group, profile.id, -1)) : undefined,
       onMoveDown: !readOnly && queryTokens.length === 0 && profile !== undefined && namedIndex >= 0 && namedIndex < namedCount - 1 ? (() => moveProfile(group, profile.id, 1)) : undefined,

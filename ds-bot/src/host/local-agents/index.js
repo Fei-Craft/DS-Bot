@@ -178,6 +178,30 @@ export function install(rt, {
 
   const pendingProfileAdds = new Set()
   const pendingConfigUpdates = new Set()
+  const configGates = new Map() // route -> Set<{ resolve }>
+  const gateConfigRoute = (route) => {
+    let waiters = configGates.get(route)
+    if (waiters === undefined) {
+      waiters = new Set()
+      configGates.set(route, waiters)
+    }
+    const deferred = Promise.withResolvers()
+    waiters.add(deferred)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      waiters.delete(deferred)
+      if (waiters.size === 0) configGates.delete(route)
+      deferred.resolve()
+    }
+  }
+  const hasConfigGate = route => (configGates.get(route)?.size ?? 0) > 0
+  const waitConfigGate = async (route) => {
+    const waiters = configGates.get(route)
+    if (waiters === undefined || waiters.size === 0) return
+    await Promise.all([...waiters].map(entry => entry.promise))
+  }
   const routeConfigGen = new Map()
   const bumpRouteConfigGen = (route) => {
     routeConfigGen.set(route, (routeConfigGen.get(route) ?? 0) + 1)
@@ -768,6 +792,10 @@ export function install(rt, {
       entry.signInAbort?.abort()
     }
     profileProbes.clear()
+    for (const waiters of configGates.values()) {
+      for (const entry of waiters) entry.resolve()
+    }
+    configGates.clear()
     quotaFailover.clearAll()
     registration?.()
     // The manager's verdict decides whether shutdown was clean: a login child
@@ -1332,6 +1360,7 @@ export function install(rt, {
           const enabledNow = clean.enabled !== false
           const enabledChanged = enabledNow !== prevEnabled
           const release = adapter.gateRoute(route)
+          const releaseConfigGate = gateConfigRoute(route)
           const snapshot = {
             name: entry.name,
             configDir: entry.configDir,
@@ -1467,6 +1496,7 @@ export function install(rt, {
             throw error
           } finally {
             if (blocksConcurrentProbe) pendingConfigUpdates.delete(route)
+            releaseConfigGate()
             if (typeof release === 'function') release()
           }
           if (unblockAfterRelease) {
@@ -1492,6 +1522,7 @@ export function install(rt, {
           if (entry === undefined) throw new Error('Unknown profile')
           const route = profileRoute(entry.baseRoute, entry.id)
           const release = adapter.gateRoute(route)
+          const releaseConfigGate = gateConfigRoute(route)
           pendingConfigUpdates.add(route)
           try {
             await manager.cancelLogin(route)
@@ -1570,6 +1601,7 @@ export function install(rt, {
             await rt.catalog?.({ fresh: true }).catch(() => {})
           } finally {
             pendingConfigUpdates.delete(route)
+            releaseConfigGate()
             release()
           }
           return profilesView()
@@ -1631,6 +1663,7 @@ export function install(rt, {
           const enabledNow = clean.enabled !== false
           const enabledChanged = enabledNow !== prevEnabled
           const release = adapter.gateRoute(route)
+          const releaseConfigGate = gateConfigRoute(route)
           const applyGlobal = (hasVal, val) => {
             if (hasVal) globalsMap()[route] = val
             else delete globalsMap()[route]
@@ -1675,6 +1708,7 @@ export function install(rt, {
             await rt.catalog?.({ fresh: true }).catch(() => {})
             if (enabledChanged && enabledNow) unblockAfterRelease = true
           } finally {
+            releaseConfigGate()
             if (typeof release === 'function') release()
           }
           if (unblockAfterRelease) {
@@ -1729,13 +1763,15 @@ export function install(rt, {
         } else {
           throw Object.assign(new Error(`Unknown local agent ${route}`), { code: 'bot/not-found' })
         }
+        const refreshGen = routeConfigGen.get(route) ?? 0
         manager.clearIdentityCache(route)
         const signedIn = signInStateOf(route)
         quotaProbes.invalidate(route, { dropLastGood: signedIn === false })
         if (signedIn === true) unblockSameEngineBots(route, { includeSignIn: true, includeDisabled: true })
-        const identity = signedIn === true
+        let identity = signedIn === true && !pendingConfigUpdates.has(route)
           ? await manager.readAccountIdentity(route, { force: true }).catch(() => null)
           : null
+        if ((routeConfigGen.get(route) ?? 0) !== refreshGen) identity = null
         await rt.catalog?.({ fresh: true }).catch(() => {})
         return accountViewOf(route, identity)
       }
@@ -1825,6 +1861,8 @@ export function install(rt, {
     // successfully (or a logout starts) until the invalidation has persisted,
     // so no model session ever crosses into the old account's threads.
     holdRoute: route => adapter.gateRoute(route),
+    hasConfigGate,
+    waitConfigGate,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
     warn: (...args) => rt.warn?.(...args),
     probeSignIn: checkSignIn,
