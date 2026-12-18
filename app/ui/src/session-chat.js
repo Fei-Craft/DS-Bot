@@ -1315,7 +1315,7 @@ const walkCallTree = (root) => {
   if (!root || typeof root !== 'object') return []
   const out = []
   const seen = new Set()
-  const stack = [root]
+  const stack = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root]
   while (stack.length > 0) {
     const cur = stack.pop()
     if (!cur || typeof cur !== 'object' || seen.has(cur.callId ?? cur)) continue
@@ -1325,10 +1325,48 @@ const walkCallTree = (root) => {
   }
   return out
 }
-const hasBotToolInTree = block => typeof isBotTool === 'function' && walkCallTree(block).some(cur => {
-  const name = toolName(cur)
-  return name !== '' && isBotTool(name)
-})
+// 0 = no Bot tool, 1 = computer-use calls only, 2 = includes another Bot-drawn tool.
+function classifyToolTree(block) {
+  if (!block || typeof isBotTool !== 'function') return 0
+  let kind = 0
+  for (const cur of walkCallTree(block)) {
+    const name = toolName(cur)
+    if (name !== '' && isBotTool(name)) {
+      if (name === 'cua' || name === 'cua_run_code' || name.startsWith('cua_driver_native__')) kind = 1
+      else return 2
+    }
+  }
+  return kind
+}
+const hasBotToolInTree = block => classifyToolTree(block) > 0
+
+function coalesceBotComputerRows(rows) {
+  if (!Array.isArray(rows) || rows.length < 2) return rows
+  let out = null, grp = null, silent = []
+  const flush = (at) => {
+    if (!grp) return
+    if (grp.length > 1) {
+      out ??= rows.slice(0, at - grp.length - silent.length)
+      const [first] = grp
+      out.push({ ...first, block: { callId: first.block?.callId, turn: first.turn, kind: grp.every(r => r.block?.kind === 'tool-result') ? 'tool-result' : undefined, computerGroup: grp.map(r => r.block) } })
+    } else if (out) out.push(grp[0])
+    if (out && silent.length) out.push(...silent)
+    grp = null; silent = []
+  }
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]
+    const tree = row?.kind === 'tool' ? classifyToolTree(row.block) : -1
+    if (tree === 1) {
+      if (grp && row.turn === grp[0].turn) { grp.push(row); continue }
+      flush(i); grp = [row]; continue
+    }
+    if (grp && tree === 0 && row.turn === grp[0].turn && row.block?.kind === 'tool-result') { silent.push(row); continue }
+    flush(i)
+    if (out) out.push(row)
+  }
+  flush(rows.length)
+  return out ?? rows
+}
 
 // A tool row, memoized like the message rows: the fallback closures exist only when the
 // row itself renders, so a committed tool card renders once per roster or language change
@@ -1834,7 +1872,13 @@ export function SessionTranscript({
   // a switch re-renders them in the new language, and a stream chunk never changes it.
   const lang = useUiLanguage()
   const hasChatNodeSlot = useSlotEntries(registry, CHAT_NODE_SLOT).length > 0
-  const rowParts = useMemo(() => buildSessionRowParts(log, { roster, sessionId, classic }), [log, roster, sessionId, classic])
+  const rowParts = useMemo(() => {
+    const parts = buildSessionRowParts(log, { roster, sessionId, classic })
+    if (classic) return parts
+    const committed = coalesceBotComputerRows(parts.committed)
+    const live = coalesceBotComputerRows(parts.live)
+    return committed === parts.committed && live === parts.live ? parts : { ...parts, committed, live }
+  }, [log, roster, sessionId, classic])
   const showThinking = thinkingShown(roster?.prefs)
   const resolvedUseUi = fnOr(useUi, NO_OBJECT_HOOK)
   const visit = resolvedUseUi(state => state?.visits?.[sessionId])
