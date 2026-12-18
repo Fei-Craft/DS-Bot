@@ -63,6 +63,7 @@ export class ClaudeEngine {
   constructor(route, engine, {
     findExecutable,
     onQuotaUpdate,
+    onToolRecord,
     systemFileThreshold = DEFAULT_SYSTEM_FILE_THRESHOLD,
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
@@ -73,6 +74,7 @@ export class ClaudeEngine {
     this.engine = engine
     this.findExecutable = findExecutable
     this.onQuotaUpdate = onQuotaUpdate
+    this.onToolRecord = onToolRecord
     this.systemFileThreshold = systemFileThreshold
     this.resultGraceMs = resultGraceMs
     this.resultFallbackMs = resultFallbackMs
@@ -193,6 +195,7 @@ class ClaudeSession {
     this.idWaiters = []
     this.turnCalls = new Set()
     this.pendingToolUses = new Set()
+    this.nativeToolUses = new Map()
     this.pendingPermissions = new Set()
     this.pendingHooks = new Set()
     this.awaitingToolResult = false
@@ -396,6 +399,7 @@ class ClaudeSession {
       this.dead = true
       this.settleCancel({ reset: true })
       const failure = fail(`${this.engine.engine.name} stopped reading input: ${error.message}`)
+      this.flushPendingNativeTools(this.deadDuringCancel ? 'Cancelled before completion' : failure.message)
       if (this.deadDuringCancel) failure.cancelRecovery = true
       this.rejectStart?.(failure)
       this.rejectStart = undefined
@@ -410,6 +414,7 @@ class ClaudeSession {
       this.settleCancel({ reset: true })
       this.cleanupSystemFile()
       const failure = fail(`${this.engine.engine.name} could not start: ${error.message}`)
+      this.flushPendingNativeTools(this.deadDuringCancel ? 'Cancelled before completion' : failure.message)
       if (this.deadDuringCancel) failure.cancelRecovery = true
       this.rejectStart?.(failure)
       this.rejectStart = undefined
@@ -434,6 +439,7 @@ class ClaudeSession {
       this.settleCancel({ reset: true })
       this.cleanupSystemFile()
       if (this.retired || (this.pendingPrompts === 0 && this.settledTurn)) {
+        this.flushPendingNativeTools(this.deadDuringCancel ? 'Cancelled before completion' : 'Interrupted before completion')
         for (const resolve of this.idWaiters.splice(0)) resolve(this.cliSessionId)
         return
       }
@@ -446,6 +452,7 @@ class ClaudeSession {
       this.pendingPrompts = 0
       this.running = false
       const failure = fail(`${this.engine.engine.name} exited ${signal === null ? `with code ${code}` : `on ${signal}`}`)
+      this.flushPendingNativeTools(this.deadDuringCancel ? 'Cancelled before completion' : failure.message)
       if (this.deadDuringCancel) failure.cancelRecovery = true
       this.emit({ type: 'error', error: failure })
     })
@@ -570,6 +577,14 @@ class ClaudeSession {
             // Shells, subagents and custom tools may change cwd without reporting it.
             if (!READ_TOOLS.has(block.name)) this.cwd = undefined
             const team = String(block.name ?? '').startsWith('mcp__dsbot__')
+            if (!team && typeof block.id === 'string' && block.id !== '') {
+              this.nativeToolUses.set(block.id, {
+                callId: block.id,
+                name: String(block.name ?? 'tool'),
+                arguments: block.input ?? {},
+              })
+              if (this.nativeToolUses.size > 200) this.nativeToolUses.delete(this.nativeToolUses.keys().next().value)
+            }
             // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
             // noise in the user's chat: a transient status, not an activity line.
             const meta = !team && isMetaToolCall({ name: block.name })
@@ -592,7 +607,20 @@ class ClaudeSession {
           if (block?.type === 'tool_result') {
             sawToolResult = true
             this.cancelResultTimer()
-            if (typeof block.tool_use_id === 'string') this.pendingToolUses.delete(block.tool_use_id)
+            if (typeof block.tool_use_id === 'string') {
+              this.pendingToolUses.delete(block.tool_use_id)
+              const started = this.nativeToolUses.get(block.tool_use_id)
+              if (started !== undefined) {
+                this.nativeToolUses.delete(block.tool_use_id)
+                this.engine.onToolRecord?.(this.dshSessionId, {
+                  callId: started.callId,
+                  name: started.name,
+                  arguments: started.arguments,
+                  ok: block.is_error !== true,
+                  output: claudeToolResultText(block.content),
+                })
+              }
+            }
             this.awaitingToolResult = false
             this.messageHasToolUse = false
             this.messageStopReason = null
@@ -642,8 +670,15 @@ class ClaudeSession {
             break
           }
           if (requestId !== undefined) this.pendingPermissions.add(requestId)
+          const rawToolCallId = [request.tool_use_id, request.toolUseId, event.tool_use_id]
+            .find(value => typeof value === 'string' && value.trim() !== '')
+          const toolCallId = rawToolCallId !== undefined ? rawToolCallId.trim() : undefined
+          const team = String(tool).startsWith('mcp__dsbot__')
           this.emit({
             type: 'permission', id: requestId, cwd: this.cwd,
+            ...(toolCallId !== undefined ? { toolCallId } : {}),
+            toolName: tool,
+            team,
             reply: (optionId) => {
               if (requestId !== undefined) this.pendingPermissions.delete(requestId)
               if (optionId === 'allow' && !READ_TOOLS.has(tool)) this.cwd = undefined
@@ -671,6 +706,7 @@ class ClaudeSession {
         this.cancelResultTimer()
         if (this.pendingPrompts === 0) break
         if (this.cancelledPrompts > 0) {
+          this.flushPendingNativeTools('Cancelled before completion')
           this.resetTurnState()
           this.pendingPrompts = Math.max(0, this.pendingPrompts - 1)
           this.cancelledPrompts = Math.min(this.pendingPrompts, this.cancelledPrompts - 1)
@@ -685,6 +721,7 @@ class ClaudeSession {
         // A resume of a conversation the CLI no longer has ends at once, before
         // init and with no turn.
         if (this.resumeId !== undefined && this.cliSessionId === undefined && event.is_error === true && (event.num_turns ?? 0) === 0) {
+          this.flushPendingNativeTools(`${this.engine.engine.name} no longer has this conversation`)
           this.resumeMissing = true
           this.pendingPrompts = 0
           this.settledTurn = true
@@ -701,6 +738,12 @@ class ClaudeSession {
           if (typeof size === 'number' && size > 0) this.emit({ type: 'context', size })
         }
         const observedCalls = this.turnCalls.size
+        const errorText = typeof event.result === 'string' && event.result.trim() !== ''
+          ? event.result
+          : Array.isArray(event.errors) && event.errors.length > 0
+            ? event.errors.join('; ')
+            : 'the agent failed'
+        this.flushPendingNativeTools(event.is_error === true ? errorText : 'Interrupted before completion')
         this.resetTurnState()
         this.pendingPrompts -= 1
         this.running = this.pendingPrompts > 0
@@ -709,11 +752,6 @@ class ClaudeSession {
           this.pendingPermissions.clear()
         }
         const calls = positiveInt(event.num_turns) ?? (observedCalls > 0 ? observedCalls : undefined)
-        const errorText = typeof event.result === 'string' && event.result.trim() !== ''
-          ? event.result
-          : Array.isArray(event.errors) && event.errors.length > 0
-            ? event.errors.join('; ')
-            : 'the agent failed'
         this.emit(event.is_error === true
           ? { type: 'error', error: new Error(errorText) }
           : { type: 'done', reason: 'stop', usage: usageOf(event.usage, calls) })
@@ -834,10 +872,26 @@ class ClaudeSession {
     }
   }
 
+  flushPendingNativeTools(reason = 'Interrupted before completion') {
+    if (this.nativeToolUses.size === 0) return
+    const pending = [...this.nativeToolUses.values()]
+    this.nativeToolUses.clear()
+    for (const started of pending) {
+      this.engine.onToolRecord?.(this.dshSessionId, {
+        callId: started.callId,
+        name: started.name,
+        arguments: started.arguments,
+        ok: false,
+        output: reason,
+      })
+    }
+  }
+
   resetTurnState() {
     this.cancelResultTimer()
     this.turnCalls.clear()
     this.pendingToolUses.clear()
+    this.nativeToolUses.clear()
     this.pendingHooks.clear()
     this.awaitingToolResult = false
     this.retryingApi = false
@@ -1033,6 +1087,7 @@ class ClaudeSession {
     this.cancelResultTimer()
     if (this.pendingPrompts <= this.cancelledPrompts) return
     this.cancelledPrompts = this.pendingPrompts
+    this.flushPendingNativeTools('Cancelled before completion')
     this.pendingCancel ??= Promise.withResolvers()
     for (const event of this.events.splice(0)) {
       if (event?.type === 'permission') event.reply?.(null)
@@ -1055,6 +1110,7 @@ class ClaudeSession {
   kill() {
     this.cancelResultTimer()
     this.clearMcpReconnect()
+    this.flushPendingNativeTools(this.cancelledPrompts > 0 || this.deadDuringCancel ? 'Cancelled before completion' : 'Interrupted before completion')
     this.dead = true
     this.settleCancel({ reset: true })
     this.cleanupSystemFile()
@@ -1062,6 +1118,20 @@ class ClaudeSession {
     this.child = undefined
     return this.engine.trackClosing(closeClaudeChild(child))
   }
+}
+
+function claudeToolResultText(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    const texts = []
+    for (const block of content) {
+      if (typeof block === 'string') texts.push(block)
+      else if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text)
+    }
+    if (texts.length > 0) return texts.join('\n')
+  }
+  if (content === null || content === undefined) return ''
+  try { return JSON.stringify(content) } catch { return String(content) }
 }
 
 export function claudeActivity(block) {

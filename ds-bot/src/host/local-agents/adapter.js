@@ -3044,6 +3044,23 @@ export class LocalAgentAdapter extends LlmAdapter {
         case 'idle':
           report(event)
           break
+        case 'tool-record': {
+          const name = String(event.name ?? '').trim()
+          const rawId = typeof event.callId === 'string' ? event.callId.trim() : ''
+          const isTeam = isTeamToolEvent({ team: event.team, callId: rawId, name })
+          if (!isTeam && name !== '') {
+            this.deps.rt?.recordLocalAgentTool?.(live.sessionId, {
+              callId: rawId || undefined,
+              name,
+              arguments: event.arguments,
+              files: event.files,
+              ok: event.ok !== false,
+              output: event.output,
+              time: event.time,
+            })
+          }
+          break
+        }
         case 'usage': yield addUsage(event.usage); break
         case 'call': {
           const batch = [{ name: event.name, args: event.args, dshCallId: event.dshCallId }]
@@ -3108,6 +3125,21 @@ export class LocalAgentAdapter extends LlmAdapter {
               const action = String(event.action || event.detail || 'action').trim()
               const note = `▸ Blocked in read-only mode: ${action}`
               report({ type: 'activity', text: note, failed: true })
+              const rawCallId = typeof event.toolCallId === 'string' && event.toolCallId.trim() !== ''
+                ? event.toolCallId.trim()
+                : (typeof event.id === 'string' && event.id.trim() !== '' ? event.id.trim() : '')
+              const toolName = typeof event.toolName === 'string' && event.toolName.trim() !== ''
+                ? event.toolName.trim()
+                : ''
+              if (!isTeamToolEvent({ team: event.team, callId: rawCallId, name: toolName, action })) {
+                this.deps.rt?.recordLocalAgentTool?.(live.sessionId, {
+                  callId: rawCallId || undefined,
+                  name: toolName || 'permission',
+                  arguments: { action },
+                  ok: false,
+                  output: `Blocked in read-only mode: ${action}`,
+                })
+              }
               const line = `${thinkBuf === '' || thinkBuf.endsWith('\n') ? '' : '\n'}${note}\n`
               if (thinkIndex === -1) {
                 if (textIndex !== -1) {
@@ -4381,6 +4413,18 @@ function errorText(error) {
 
 function safeJson(value) {
   try { return JSON.stringify(value) || String(value) } catch { return String(value) }
+}
+
+function isTeamToolEvent({ team, callId, name, action = '' }) {
+  const rawId = typeof callId === 'string' ? callId.trim() : ''
+  const cleanName = typeof name === 'string' ? name.trim() : ''
+  const cleanAction = typeof action === 'string' ? action.trim() : ''
+  const nameLooksTeam = cleanName !== '' && (localTeamCall(cleanName) || /^dsbot\//i.test(cleanName))
+  const actionLooksTeam = cleanName === '' && cleanAction !== ''
+    && (localTeamCall(cleanAction) || localTeamCall(cleanAction.replace(/^Run\s+/i, '')))
+  return team === true
+    || rawId.startsWith('dsbot-')
+    || (team !== false && (nameLooksTeam || actionLooksTeam))
 }
 
 const USAGE_ADDITIVE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']
