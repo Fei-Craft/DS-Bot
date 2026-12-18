@@ -32,7 +32,7 @@ export interface Bot {
   // A credential or balance failure that stops the Bot until the user fixes it (turns.js).
   blocked?: { code: string; status?: number; provider?: string; at?: number; roomId?: string; sessionId?: string }
   // The newest turn failure per part, cleared once a later turn succeeds (turns.js).
-  failures?: Record<string, { turn?: number; code?: string; message?: string; provider?: string; at?: number }>
+  failures?: Record<string, { turn?: number; code?: string; message?: string; status?: number; provider?: string; at?: number }>
   color?: string
   avatar?: { shape?: string; image?: string; imageRef?: string }
   model?: string
@@ -70,6 +70,7 @@ export interface Room {
   admin?: string
   mode?: string
   notice?: string
+  permission?: string
   named?: boolean
   sessionId?: string
   pinned?: boolean
@@ -177,6 +178,8 @@ export interface TeamState {
   mainBotIds?: string[]
   models?: { ref: string; name: string; provider?: string; providerName?: string }[]
   defaultModel?: string
+  permissions?: { options?: { value: string; name: string }[]; defaultPreset?: string } | null
+  readOnly?: string | null
   memory?: boolean
   questions?: Record<string, Question>
   views?: Record<string, ShownView>
@@ -193,7 +196,7 @@ export interface TeamState {
   }
   inbox?: { count: number; counts: Record<'decide' | 'fix' | 'suggest', number>; items: InboxItem[] } | null
   btwCards?: Record<string, { id: string; partId?: string; question?: string; answer?: string; failure?: string; status?: string }[]>
-  sideChats?: Record<string, { chatId: string; entries?: { id: string; question?: string; answer?: string; status?: string; failure?: string }[] }[]>
+  sideChats?: Record<string, { chatId: string; id?: string; updatedAt?: number; entries?: { id: string; question?: string; answer?: string; status?: string; failure?: string }[] }[]>
   capabilityStatuses?: Record<string, Record<string, CapabilityStatus> | CapabilityStatus>
   workspace?: string
   dataPath?: string

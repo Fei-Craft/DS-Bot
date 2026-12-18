@@ -1209,6 +1209,11 @@ export function install(rt) {
     // locking a resident client Session instance.
     if (!allowFollowed && (activeFollowers.get(sessionId) ?? 0) > 0) return false
     if (!force && Date.now() - (lastActiveAt.get(sessionId) ?? 0) < graceMs) return false
+    // Respect a warm local-agent CLI session's bounded idle keepalive (45m) during
+    // periodic sweeps so unfollowed tabs do not cold-restart the CLI after 5m;
+    // once the adapter's own timer closes the CLI (or on archive/force eviction),
+    // the Session unloads normally.
+    if (!force && graceMs > 0 && rt.hasWarmLocalAgentSession?.(sessionId) === true) return false
     return true
   }
 

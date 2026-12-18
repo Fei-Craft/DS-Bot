@@ -19,10 +19,21 @@ const AUTH_ERROR = /not signed in|not logged in|login required|unauthorized|auth
 const AUTH_CODE = /^(?:auth[-_]failed|unauthorized|unauthenticated|authentication[-_]failed|not[-_]logged[-_]in|local[-_]agent[-_]signin)$/i
 const TIMEOUT_ERROR = /timed out|timeout/i
 const EMPTY_MODEL_CATALOG = Symbol('empty model catalog')
+const DEFAULT_CATALOG_RETRY_DELAYS_MS = [500, 1_500]
 
 function isModelAuthError(error) {
   const upstream = [error, error?.data, error?.data?.error]
   return upstream.some(info => AUTH_ERROR.test(String(info?.message ?? info?.detail ?? '')) || AUTH_CODE.test(info?.code ?? ''))
+}
+
+function normalizeCatalogRetryDelays(catalogRetryDelaysMs, catalogRetryDelayMs) {
+  if (Array.isArray(catalogRetryDelaysMs)) {
+    return catalogRetryDelaysMs.map(ms => (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : 0))
+  }
+  if (catalogRetryDelayMs !== undefined) {
+    return [typeof catalogRetryDelayMs === 'number' && Number.isFinite(catalogRetryDelayMs) && catalogRetryDelayMs >= 0 ? catalogRetryDelayMs : 0]
+  }
+  return [...DEFAULT_CATALOG_RETRY_DELAYS_MS]
 }
 // One switch in the per-model walk gets a bounded share of the walk's total
 // budget, so a single slow answer cannot starve the models behind it (#2564).
@@ -102,7 +113,7 @@ const modeRefused = (name, preset) => Object.assign(new Error(`${name} did not s
 const openingClosed = name => Object.assign(new Error(`${name} session closed while opening`), { code: 'LOCAL_AGENT_EXIT' })
 
 export class AcpEngine {
-  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs = 500, onListedUpdate, catalog, secretEnv, secretIsolated = false } = {}) {
+  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs, catalogRetryDelaysMs, onListedUpdate, catalog, secretEnv, secretIsolated = false } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
@@ -112,7 +123,7 @@ export class AcpEngine {
     this.cancelAckTimeoutMs = cancelAckTimeoutMs
     this.closeTimeoutMs = closeTimeoutMs
     this.unloadWaitTimeoutMs = unloadWaitTimeoutMs
-    this.catalogRetryDelayMs = catalogRetryDelayMs
+    this.catalogRetryDelaysMs = normalizeCatalogRetryDelays(catalogRetryDelaysMs, catalogRetryDelayMs)
     this.onListedUpdate = onListedUpdate
     this.child = undefined
     this.peer = undefined
@@ -1152,23 +1163,37 @@ export class AcpEngine {
     try {
       if (!canRetry) return await this.openWorkerSession(dshSessionId, workerArgs, openToken, pinned)
       const retrySignal = signal === undefined ? openToken.signal : AbortSignal.any([signal, openToken.signal])
-      for (let attempt = 0; ; attempt += 1) {
-        retrySignal.throwIfAborted()
-        if (this.retired) throw openingClosed(this.engine.name)
-        try {
-          return await this.openWorkerSession(dshSessionId, workerArgs, openToken, pinned)
-        } catch (error) {
-          if (error?.[EMPTY_MODEL_CATALOG] !== true) throw error
-          // openWorkerSession already closed this worker. Drop its attach metadata
-          // before either waiting for a replacement or returning the final error.
-          if (attached) workerArgs.onAttach(undefined)
-          if (attempt > 0) throw error
+      let abortedClose
+      const abortDedicatedWorker = () => {
+        const dedicated = openToken.dedicatedWorker
+        if (dedicated !== undefined && !dedicated.retired) {
+          this.detachWorker(dedicated)
+          abortedClose = this.closeWorkerTracked(dedicated)
+        }
+      }
+      signal?.addEventListener('abort', abortDedicatedWorker, { once: true })
+      try {
+        for (let attempt = 0; ; attempt += 1) {
+          retrySignal.throwIfAborted()
+          if (this.retired) throw openingClosed(this.engine.name)
           try {
-            await delay(this.catalogRetryDelayMs, undefined, { signal: retrySignal })
-          } finally {
-            retrySignal.throwIfAborted()
+            return await this.openWorkerSession(dshSessionId, workerArgs, openToken, pinned)
+          } catch (error) {
+            if (error?.[EMPTY_MODEL_CATALOG] !== true) throw error
+            // openWorkerSession already closed this worker. Drop its attach metadata
+            // before either waiting for a replacement or returning the final error.
+            if (attached) workerArgs.onAttach(undefined)
+            if (attempt >= this.catalogRetryDelaysMs.length) throw error
+            try {
+              await delay(this.catalogRetryDelaysMs[attempt], undefined, { signal: retrySignal })
+            } finally {
+              retrySignal.throwIfAborted()
+            }
           }
         }
+      } finally {
+        signal?.removeEventListener('abort', abortDedicatedWorker)
+        if (abortedClose !== undefined) await abortedClose.catch(() => {})
       }
     } finally {
       pending.delete(openToken)
@@ -1202,7 +1227,7 @@ export class AcpEngine {
     worker.inFlight += 1
     try {
       const session = await worker.open(dshSessionId, workerOpenArgs)
-      const openAborted = openToken?.signal?.aborted === true || openToken?.forgotten === true
+      const openAborted = openToken?.signal?.aborted === true || openToken?.forgotten === true || workerOpenArgs.signal?.aborted === true
       if (openAborted || worker.retired) {
         if (worker.sessions.get(dshSessionId) === session) worker.forget(dshSessionId)
         // Skip session/close if this worker will shut down right after in finally.
@@ -1496,6 +1521,9 @@ export class AcpEngine {
         modelReply = await this.setOption(session, 'model', modelKey, { signal }).catch((error) => {
           if (signal?.aborted || peer.closeError !== undefined || this.peer === undefined || error?.code === 'LOCAL_AGENT_EXIT') throw error
           if (isModelAuthError(error)) throw error
+          if (TIMEOUT_ERROR.test(String(error?.message ?? error))) {
+            throw Object.assign(new Error(`${this.engine.name} timed out while switching to model ${modelKey}: ${error?.message ?? error}`), { code: 'LOCAL_AGENT_BUSY' })
+          }
           if (configOptionsOf(reply?.configOptions ?? [], 'model') === undefined && (reply?.models?.availableModels?.length ?? 0) === 0) {
             throw Object.assign(new Error(`${this.engine.name} model catalog is temporarily unavailable.`), { code: 'LOCAL_AGENT_BUSY', [EMPTY_MODEL_CATALOG]: true })
           }
@@ -1624,7 +1652,7 @@ export class AcpEngine {
     } catch (error) {
       if (signal?.aborted || session?._aborted === true) throw error
       // Agents from before configOptions take model or mode via the legacy request.
-      if (category === 'model' && option === undefined && !this.catalog.hasModelConfig && !isModelAuthError(error)) {
+      if (category === 'model' && option === undefined && !this.catalog.hasModelConfig && !isModelAuthError(error) && !TIMEOUT_ERROR.test(String(error?.message ?? error))) {
         await peer.request('session/set_model', { sessionId: session.acpSessionId, modelId: value }, { timeout: 15_000, onReply, signal })
         return
       }
@@ -1720,9 +1748,9 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress, onDispatch } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onDispatch })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch })
     const checkSessionActive = (expectedPeer) => {
       signal?.throwIfAborted()
       if (this.retired) {
@@ -1780,7 +1808,20 @@ export class AcpEngine {
     signal?.addEventListener('abort', onAbort, { once: true })
     session.running = true
     session.promptSeq = (session.promptSeq ?? 0) + 1
-    const reply = session.pendingPrompt = peer.request('session/prompt', { sessionId: session.acpSessionId, prompt: acpPrompt(blocks) }, { signal: turn.controller.signal, timeout: 0, onReply: () => { turn.replied = true }, onSent: onDispatch })
+    const reply = session.pendingPrompt = peer.request(
+      'session/prompt',
+      { sessionId: session.acpSessionId, prompt: acpPrompt(blocks) },
+      {
+        signal: turn.controller.signal,
+        timeout: 0,
+        onReply: () => { turn.replied = true },
+        onBeforeSend,
+        onSent: onDispatch === undefined ? undefined : () => {
+          if (turn.cancelled || signal?.aborted) return
+          onDispatch()
+        },
+      },
+    )
     reply.then(
       (result) => {
         if (turn.cancelled) return
@@ -1827,6 +1868,10 @@ export class AcpEngine {
     const turn = session?.promptTurn
     return session?.running === true && turn !== undefined && !turn.cancelled
       && (turn.openToolCalls.size > 0 || (turn.asyncSubagents?.size ?? 0) > 0)
+  }
+
+  hasPendingCancel(session) {
+    return session?.pendingPrompt !== undefined && session.promptTurn?.cancelled === true
   }
 
   // The agent's own compaction, through the command it lists for it. False when it

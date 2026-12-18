@@ -938,18 +938,61 @@ export function install(rt) {
       if (byItem.size === 0) sessionStatuses.delete(botId)
     }
   }
-  const statusFor = (botId, name) => {
-    const values = [...(sessionStatuses.get(botId)?.get(name)?.values() ?? [])]
+  const aggregateStatusValues = (values) => {
     if (values.some(status => status.state === 'error')) return values.find(status => status.state === 'error')
     if (values.some(status => status.state === 'needs-approval')) return { state: 'needs-approval' }
     if (values.some(status => status.state === 'connecting')) return { state: 'connecting' }
     return values.length > 0 ? { state: 'ready' } : undefined
   }
-  const capabilityStatusesView = () => {
-    // The returned view is shared and cached; callers must not mutate it.
-    // Store adoption and in-place attachment/pack edits need no separate notification.
+  const statusFor = (botId, name, allowedSessions) => {
+    const bySession = sessionStatuses.get(botId)?.get(name)
+    if (!bySession || bySession.size === 0) return undefined
+    if (allowedSessions === undefined) return aggregateStatusValues([...bySession.values()])
+    const values = []
+    for (const [sessionId, status] of bySession) {
+      if (allowedSessions.has(sessionId)) values.push(status)
+    }
+    return aggregateStatusValues(values)
+  }
+  const statusesForBot = (bot, lib, allowedSessions) => {
+    const statuses = {}
+    const caps = bot.capabilities
+    if (Array.isArray(caps)) {
+      for (let j = 0; j < caps.length; j += 1) {
+        const name = caps[j]
+        const item = own(lib, name)
+        if (!item) continue
+        if (item.kind !== 'pack') {
+          const status = statusFor(bot.id, name, allowedSessions)
+          if (status) statuses[name] = status
+          continue
+        }
+        const children = (item.items ?? []).map(child => statusFor(bot.id, child, allowedSessions)).filter(Boolean)
+        const status = children.find(status => status.state === 'error')
+          ?? children.find(status => status.state === 'needs-approval')
+          ?? children.find(status => status.state === 'connecting')
+          ?? children[0]
+        if (status) statuses[name] = status
+      }
+    }
+    return statuses
+  }
+  const capabilityStatusesView = (allowedSessionsByBot) => {
+    // The unfiltered view is shared and cached for the user UI; callers must not mutate it.
+    // Peer tool views pass a Map<botId, Set<sessionId>> so hidden room/task sessions never
+    // leak into another Bot's status aggregation.
     const lib = library()
     const bots = Object.values(state.bots)
+    if (allowedSessionsByBot instanceof Map) {
+      const result = {}
+      for (let i = 0; i < bots.length; i += 1) {
+        const bot = bots[i]
+        if (!allowedSessionsByBot.has(bot.id)) continue
+        const allowed = allowedSessionsByBot.get(bot.id)
+        result[bot.id] = statusesForBot(bot, lib, allowed instanceof Set ? allowed : new Set(allowed ?? []))
+      }
+      return result
+    }
     let key = `${bots.length}`
     for (let i = 0; i < bots.length; i += 1) {
       const bot = bots[i]
@@ -971,27 +1014,7 @@ export function install(rt) {
     const result = {}
     for (let i = 0; i < bots.length; i += 1) {
       const bot = bots[i]
-      const statuses = {}
-      const caps = bot.capabilities
-      if (Array.isArray(caps)) {
-        for (let j = 0; j < caps.length; j += 1) {
-          const name = caps[j]
-          const item = own(lib, name)
-          if (!item) continue
-          if (item.kind !== 'pack') {
-            const status = statusFor(bot.id, name)
-            if (status) statuses[name] = status
-            continue
-          }
-          const children = (item.items ?? []).map(child => statusFor(bot.id, child)).filter(Boolean)
-          const status = children.find(status => status.state === 'error')
-            ?? children.find(status => status.state === 'needs-approval')
-            ?? children.find(status => status.state === 'connecting')
-            ?? children[0]
-          if (status) statuses[name] = status
-        }
-      }
-      result[bot.id] = statuses
+      result[bot.id] = statusesForBot(bot, lib)
     }
     statusesKey = key
     statusesCache = result
@@ -2314,6 +2337,50 @@ export function install(rt) {
       await Promise.all(live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount)))
     }
   }, 'ds-bot: capabilities')
+  const loadedPackStatusesOf = (sessionId) => {
+    const result = new Map()
+    const entries = loaded.get(sessionId)
+    if (!entries || entries.size === 0) return result
+    const bot = botOfSession(sessionId)
+    const byItem = bot ? sessionStatuses.get(bot.id) : undefined
+    for (const [packName, leaves] of entries) {
+      if (!leaves || leaves.size === 0) {
+        result.set(packName, { state: 'ready', readyLeaves: [] })
+        continue
+      }
+      const readyLeaves = []
+      let errorStatus
+      let needsApproval = false
+      for (const leaf of leaves) {
+        const st = byItem?.get(leaf)?.get(sessionId)
+        if (st?.state === 'ready') readyLeaves.push(leaf)
+        else if (st?.state === 'error' && !errorStatus) errorStatus = st
+        else if (st?.state === 'needs-approval') needsApproval = true
+      }
+      if (readyLeaves.length === leaves.size) {
+        result.set(packName, { state: 'ready', readyLeaves })
+      } else if (readyLeaves.length > 0) {
+        const blocker = errorStatus ? 'error' : needsApproval ? 'needs-approval' : 'connecting'
+        result.set(packName, {
+          state: 'partial',
+          blocker,
+          ...(errorStatus?.error ? { error: errorStatus.error } : {}),
+          readyLeaves,
+        })
+      } else if (errorStatus) {
+        result.set(packName, {
+          state: 'error',
+          ...(errorStatus.error ? { error: errorStatus.error } : {}),
+          readyLeaves: [],
+        })
+      } else if (needsApproval) {
+        result.set(packName, { state: 'needs-approval', readyLeaves: [] })
+      } else {
+        result.set(packName, { state: 'connecting', readyLeaves: [] })
+      }
+    }
+    return result
+  }
   Object.assign(rt, {
     capabilitySave,
     capabilityDelete,
@@ -2330,5 +2397,6 @@ export function install(rt) {
     dropPack,
     hasLoadedPacks: sessionId => (loaded.get(sessionId)?.size ?? 0) > 0,
     loadedPacksOf: sessionId => new Set(loaded.get(sessionId)?.keys() ?? []),
+    loadedPackStatusesOf,
   })
 }
