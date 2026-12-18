@@ -10016,7 +10016,29 @@ export function install(rt) {
         }
         return { sessionId: lostId, recovered: false }
       }
-      const missing = isMissingSessionError(resolveError)
+      const explicitMissing = resolveError?.code === 'session/not-found'
+        || resolveError?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+        || resolveError?.name === 'SessionPersistenceNotFoundError'
+      let missing = explicitMissing
+      if (!missing && isMissingSessionError(resolveError)) {
+        // Message-only missing match (e.g. codeless startup error mentioning "session"
+        // and "not found"): verify via passive read-only lookup before replacing.
+        const controller = serviceOf(ctx, 'sessionController')
+        const persistence = serviceOf(ctx, 'sessionPersistence')
+        if (typeof controller?.events === 'function') {
+          try {
+            await controller.events({ address: { kind: 'session', sessionId: lostId }, maxMessages: 1 })
+            missing = false
+          } catch (probeError) {
+            missing = isMissingSessionError(probeError)
+          }
+        } else if (typeof persistence?.stat === 'function') {
+          const stat = await persistence.stat(lostId).catch(() => undefined)
+          missing = stat === undefined
+        } else {
+          missing = true
+        }
+      }
       let sourceCorrupt = false
       if (!missing) {
         const explicitCorrupt = resolveError?.code === 'SESSION_QUERY_CORRUPT_SESSION'

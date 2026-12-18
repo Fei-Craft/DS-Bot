@@ -96,8 +96,17 @@ export function SessionRecoveryCard({
   const [copied, setCopied] = useState(null)
   const timerRef = useRef(null)
   const copySeqRef = useRef(0)
+  const timerTokenRef = useRef(0)
   const activeSessionRef = useRef(record?.sessionId ?? null)
   const mountedRef = useRef(true)
+
+  const clearCopiedTimer = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    timerTokenRef.current += 1
+  }
 
   const status = record?.status || 'unknown'
   const repairable = record?.repairable === true
@@ -115,7 +124,7 @@ export function SessionRecoveryCard({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      if (timerRef.current !== null) clearTimeout(timerRef.current)
+      clearCopiedTimer()
     }
   }, [])
 
@@ -125,10 +134,7 @@ export function SessionRecoveryCard({
     setExpanded(false)
     setStarting(false)
     setCopied(null)
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
+    clearCopiedTimer()
   }, [record?.sessionId])
 
   useEffect(() => {
@@ -154,12 +160,19 @@ export function SessionRecoveryCard({
     const targetSessionId = record.sessionId ?? null
     const seq = ++copySeqRef.current
     void Promise.resolve(copyText(text)).then((ok) => {
-      if (ok === false || !mountedRef.current || activeSessionRef.current !== targetSessionId || copySeqRef.current !== seq) return
+      if (!mountedRef.current || activeSessionRef.current !== targetSessionId || copySeqRef.current !== seq) return
+      clearCopiedTimer()
+      if (ok === false) {
+        setCopied(null)
+        return
+      }
       setCopied({ key, text })
-      if (timerRef.current !== null) clearTimeout(timerRef.current)
+      const timerToken = timerTokenRef.current
       timerRef.current = setTimeout(() => {
         timerRef.current = null
-        if (mountedRef.current && activeSessionRef.current === targetSessionId && copySeqRef.current === seq) setCopied(null)
+        if (mountedRef.current && activeSessionRef.current === targetSessionId && timerTokenRef.current === timerToken) {
+          setCopied(null)
+        }
       }, 1500)
     })
   }

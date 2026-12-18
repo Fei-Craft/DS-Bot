@@ -741,6 +741,11 @@ test('recover-session refuses to replace a usable foreground session on unrelate
         // `unverified` quarantine record even though the persisted log on disk is valid.
         return { error: new Error('startup plugin threw SessionFormatError while booting') }
       }
+      if (resolveMode === 'startup-missing-text') {
+        // Non-persistence startup error with no explicit code whose message matches the
+        // loose `session ... not found` regex even though the session log is readable.
+        return { error: new Error('Session startup failed: plugin not found') }
+      }
       return {
         agent: {
           session: { id },
@@ -781,6 +786,14 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   assert.equal(createdSeq, 0, 'startup error on a readable log must never replace the foreground session')
   assert.equal(rt.chatOf('m1'), 's-healthy-bot')
   assert.equal(rt.corruptSessionOf('s-healthy-bot'), undefined, 'passive events success must clear the false unverified quarantine')
+
+  // 3b) Valid log + codeless startup error matching loose `session ... not found` text
+  //     must NOT bypass protection via the missing-session branch.
+  resolveMode = 'startup-missing-text'
+  const startupMissingRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(startupMissingRes.ok, false)
+  assert.equal(createdSeq, 0, 'startup error matching loose missing regex must never replace a readable session')
+  assert.equal(rt.chatOf('m1'), 's-healthy-bot')
 
   // 4) Healthy-session cleanup errors (e.g., rt.save throwing "is corrupt") must NOT fall into error classification.
   resolveMode = 'healthy'
@@ -889,4 +902,18 @@ test('SessionRecoveryCard ignores stale clipboard copy resolution after switchin
   })
   const upgradedPrimaryBtn = container.querySelector('.bt-sr-drawer-btns button:last-child')
   assert.equal(upgradedPrimaryBtn?.textContent?.trim(), 'Copy repair command', 'stale fallback check copy must not mark upgraded repair button as Copied')
+
+  // Subsequent failed copy within the 1500ms window must clear Copied cleanly (never stuck forever).
+  let copyOutcome = true
+  const flakyCopy = async () => copyOutcome
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: recordB, loading: false, copyText: flakyCopy }))
+  })
+  const flakyPrimaryBtn = container.querySelector('.bt-sr-drawer-btns button:last-child')
+  await act(async () => { flakyPrimaryBtn.click() })
+  assert.equal(flakyPrimaryBtn.textContent?.trim(), 'Copied')
+
+  copyOutcome = false
+  await act(async () => { flakyPrimaryBtn.click() })
+  assert.equal(flakyPrimaryBtn.textContent?.trim(), 'Copy repair command', 'failed second copy must clear stale Copied state')
 })
