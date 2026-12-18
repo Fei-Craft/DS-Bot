@@ -277,6 +277,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: im',
     'on agent/inbox/inserted',
     'effect ds-bot: external API gateway',
+    // repo-analysis.js: the git processes of the repository analysis runner, killed with the runtime.
+    'effect ds-bot: repo analysis git',
     'effect ds-bot: phone link',
     'on agent/inbox/discarded',
     'on agent/disposed',
