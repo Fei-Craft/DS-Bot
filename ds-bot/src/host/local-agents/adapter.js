@@ -3919,7 +3919,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     if (signal?.aborted) {
-      releaseFreshMcp()
+      if (!live.dead && live.engineSession === undefined && live.openPromise === undefined) live.scheduleIdle?.()
       signal.throwIfAborted()
     }
     const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
@@ -4016,7 +4016,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
         } catch (error) {
           if (signal?.aborted) inflight.callerAborted = true
-          releaseFreshMcp()
+          else releaseFreshMcp()
           throw error
         }
         live.claimedMcpMeta = undefined
