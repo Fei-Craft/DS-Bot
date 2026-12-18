@@ -74,8 +74,8 @@ import { APPEARANCE_PAGE_CSS } from './appearance-page.js'
 import { SHORTCUTS_PAGE_CSS } from './shortcuts-page.js'
 import { registerPluginShortcuts } from './plugin-shortcuts.js'
 import { resolveMouseShortcutEvent } from './shortcuts-model.js'
+import { attachMouseNavigation } from './mouse-navigation.js'
 import {
-  attachMouseNavigation,
   canonicalNavigationTarget,
   createSessionHistory,
   isNavigationTargetReachable,

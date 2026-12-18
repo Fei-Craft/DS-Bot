@@ -1572,7 +1572,7 @@ function renderTranscriptRows(props) {
           })
           return h(SessionEventGroupRow, { groupKey: `${sessionId}:${row.key}`, items, roster, sessionId, lang }, inner)
         }
-        case 'event': return h(SessionEventRow, { row, selfId, roster, actions, lang })
+        case 'event': return h(SessionEventRow, { row, selfId, roster, actions, lang, classic })
         case 'turn-trigger': return h(TurnTriggerRow, { row, lang })
         case 'context': return h(ContextInjectionRow, { row, lang })
         case 'turn-status': return h(TurnStatusRow, { row, lang })

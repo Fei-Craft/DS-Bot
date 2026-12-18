@@ -1115,6 +1115,8 @@ export function install(rt) {
       let enqueued = false
       await rt.deliver({
         toId: botId, role: 'secret', text, sessionId, roomId: request.roomId, work: work?.workId, idempotencyKey: key,
+        ...(request?.callId ? { callId: request.callId } : {}),
+        ...(request?.rootCallId ? { rootCallId: request.rootCallId } : {}),
         shouldEnqueue: () => (enqueued = request.answerPending === true && groupVaultSession(botId, request) === sessionId
           && (!work || db.getWork(work.workId)?.activeDeliveryKey === key)),
       })
@@ -1139,7 +1141,11 @@ export function install(rt) {
             senderAddress: 'user',
             dedupKey: key,
             bodyPreview: renderedText,
-            payload: { text, renderedText, role: 'secret', requestId: request.id, status: request.status },
+            payload: {
+              text, renderedText, role: 'secret', requestId: request.id, status: request.status,
+              ...(request.callId ? { callId: request.callId } : {}),
+              ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
+            },
           },
           wake: false,
         })
@@ -1198,6 +1204,8 @@ export function install(rt) {
         role: 'secret',
         text,
         ...(request?.id ? { idempotencyKey: `secret:${request.id}` } : {}),
+        ...(request?.callId ? { callId: request.callId } : {}),
+        ...(request?.rootCallId ? { rootCallId: request.rootCallId } : {}),
       })
       delivered = true
     } catch (error) {
@@ -1231,6 +1239,8 @@ export function install(rt) {
                 secretName: request.name,
                 requestId: request.id,
                 status: status ?? request.status,
+                ...(request.callId ? { callId: request.callId } : {}),
+                ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
               },
             },
             wake: !delivered,
@@ -2043,8 +2053,17 @@ export function install(rt) {
     return undefined
   }
   const callerOf = exec => resolveBotId(exec)
+  // A group part mid-switch is in `state.switching` only (no longer a live group owner,
+  // not yet archived), yet everything it still says belongs to that room.
+  const switchingOf = id => (typeof id === 'string' && id !== '' && state.switching != null
+    && Object.hasOwn(state.switching, id) ? state.switching[id] : undefined)
+  const switchingRoomOf = (id) => {
+    const roomId = switchingOf(id)?.roomId
+    return typeof roomId === 'string' && roomId !== '' ? roomId : undefined
+  }
   const isGroupSession = id => rt.groupOwners?.has(id) === true || rt.roomOwners?.has(id) === true
     || rt.taskOwners?.get(id)?.roomId !== undefined || rt.pastOwners?.get(id)?.roomId !== undefined
+    || switchingRoomOf(id) !== undefined
   const executionIds = exec => [exec?.agent?.id, exec?.agent?.session?.header?.id, exec?.agent?.session?.id]
   const isGroupExecution = exec => executionIds(exec).some(isGroupSession)
   const MAX_PARENT_SESSION_CACHE = 512
@@ -2075,7 +2094,13 @@ export function install(rt) {
   const matchedGroupTombstones = (botId, roomId) => groupTombstones.filter(entry =>
     botId === undefined || entry.bots.includes(botId) || entry.rooms?.includes(roomId))
   const groupRoomOf = id => rt.roomOwners?.get(id) ?? rt.groupOwners?.get(id)?.roomId
-    ?? rt.taskOwners?.get(id)?.roomId ?? rt.pastOwners?.get(id)?.roomId
+    ?? rt.taskOwners?.get(id)?.roomId ?? rt.pastOwners?.get(id)?.roomId ?? switchingRoomOf(id)
+  const groupBotOf = (id) => {
+    const botId = rt.selfOf(id)
+    if (botId !== undefined) return botId
+    const switching = switchingOf(id)?.botId
+    return typeof switching === 'string' && switching !== '' && switchingRoomOf(id) !== undefined ? switching : undefined
+  }
   const groupVaultMetadata = (botId, roomId) => [
     ...[...secrets.values()].filter(secret => botId === undefined || canUse(secret, botId)),
     ...matchedGroupTombstones(botId, roomId),
@@ -2103,10 +2128,19 @@ export function install(rt) {
       : redactor([...values, ...historical], { anonymous: true, metadata })
   }
   const groupVaultMask = (sessionId, values, earlier, options) => isGroupSession(sessionId)
-    ? vaultProjectionMask(rt.selfOf(sessionId), values, earlier, { ...options, roomId: groupRoomOf(sessionId) })
+    ? vaultProjectionMask(groupBotOf(sessionId), values, earlier, { ...options, roomId: groupRoomOf(sessionId) })
     : undefined
   const redactGroupVault = (sessionId, value, options) => {
     const mask = groupVaultMask(sessionId, undefined, undefined, options)
+    return mask === undefined ? value : redactDeep(value, mask)
+  }
+  // Masks by an already-resolved owner scope (an approval's Bot and room) rather than by
+  // what the Session indexes say now: a retired or switching part, or its subagent, may
+  // have left every group index while its text still belongs to the room.
+  const redactGroupVaultScope = ({ sessionId, botId, roomId } = {}, value, options) => {
+    if (typeof roomId !== 'string' || roomId === '') return redactGroupVault(sessionId, value, options)
+    const bot = typeof botId === 'string' && botId !== '' ? botId : (sessionId === undefined ? undefined : groupBotOf(sessionId))
+    const mask = vaultProjectionMask(bot, undefined, undefined, { ...options, roomId })
     return mask === undefined ? value : redactDeep(value, mask)
   }
   const projectGroupFile = (sessionId, file, options) => {
@@ -2119,7 +2153,7 @@ export function install(rt) {
   const redactGroupVaultArgument = (sessionId, value) => {
     if (!isGroupSession(sessionId)) return value
     if (store.locked || blocked !== undefined) return '[hidden until vault unlocks]'
-    const botId = rt.selfOf(sessionId)
+    const botId = groupBotOf(sessionId)
     const key = `${botId ?? ''}\x03${secretRequestsSignature(botId)}`
     let cached = vaultNameMaskCache.get(key)
     let names = cached !== undefined && cached.tombstones === groupTombstones ? cached.mask : undefined
@@ -2264,6 +2298,7 @@ export function install(rt) {
       const entry = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
+        ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
         sessionId: id,
         ...(roomId === undefined ? {} : { roomId }),
         name,
@@ -2640,6 +2675,7 @@ export function install(rt) {
     roomFileTextMask: () => vaultProjectionMask(undefined),
     projectGroupFile,
     redactGroupVault,
+    redactGroupVaultScope,
     redactGroupVaultArgument,
     purgeGroupTombstones: botId => mutate(async () => {
       await loadSecrets()

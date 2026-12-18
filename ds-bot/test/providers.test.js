@@ -1943,6 +1943,66 @@ test('built-in preset routes satisfy real dsh-llm-pi-ai resolution and emit expe
   assert.deepEqual(afterReset.models.find(m => m.id === 'glm-4.7')?.compat, { supportsReasoningEffort: false })
 })
 
+test('#4057: enableAdaptiveCompat writes the flag only onto the one model entry, leaf-faithful per shape', async () => {
+  // Writes that carry the adaptive switch, whether as a leaf path or inside a rewritten models array.
+  const touchesAdaptive = ([, ops]) => ops.some(op => op.path?.includes('forceAdaptiveThinking') || JSON.stringify(op.value ?? {}).includes('forceAdaptiveThinking'))
+  // A hand-declared anthropic-messages route whose models list lacks the switch: the
+  // write rewrites the effective models array wholesale (DSH merges arrays whole)
+  // with the flag on exactly the one model the endpoint proved adaptive-only — the
+  // sibling entry keeps every byte it had.
+  const route = {
+    api: 'anthropic-messages', baseURL: 'https://relay.example', apiKeyEnv: 'RELAY_API_KEY',
+    models: [
+      { id: 'opus55', reasoningEfforts: { off: null, low: 'low', high: 'high' } },
+      { id: 'sonnet5', reasoningEfforts: { off: null, low: 'low' }, contextWindow: 200000 },
+    ],
+  }
+  const { rt, writes } = dsh({ user: { providers: { relay: route } } })
+  assert.equal(await rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  const adaptiveWrites = writes.filter(touchesAdaptive)
+  assert.equal(adaptiveWrites.length, 1)
+  const [ns, ops] = adaptiveWrites[0]
+  assert.equal(ns, 'llm-pi-ai')
+  assert.deepEqual(ops, [{ op: 'set', path: ['providers', 'relay', 'models'], value: [
+    { id: 'opus55', reasoningEfforts: { off: null, low: 'low', high: 'high' }, compat: { forceAdaptiveThinking: true } },
+    { id: 'sonnet5', reasoningEfforts: { off: null, low: 'low' }, contextWindow: 200000 },
+  ] }])
+
+  // The flag already standing — on the entry, or as the route default — writes nothing.
+  const flagged = dsh({ user: { providers: { relay: { ...route, models: [{ id: 'opus55', compat: { forceAdaptiveThinking: true } }] } } } })
+  assert.equal(await flagged.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  assert.equal(flagged.writes.filter(touchesAdaptive).length, 0)
+  const routeDefault = dsh({ user: { providers: { relay: { ...route, compat: { forceAdaptiveThinking: true }, models: [{ id: 'opus55' }] } } } })
+  assert.equal(await routeDefault.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  assert.equal(routeDefault.writes.filter(touchesAdaptive).length, 0)
+
+  // A modelOverrides-backed model takes the leaf write instead: overrides merge key
+  // by key, so nothing else needs restating.
+  const overridden = dsh({ user: { providers: { moonshotai: { apiKeyEnv: 'MOONSHOTAI_API_KEY', modelOverrides: { 'kimi-k3': { reasoningEfforts: { off: null, low: 'low' } } } } } } })
+  // moonshotai is a completions catalog route: the anthropic-only switch does not apply.
+  assert.equal(await overridden.rt.enableAdaptiveCompat('moonshotai', 'kimi-k3'), true)
+  assert.equal(overridden.writes.filter(touchesAdaptive).length, 0)
+  const anthropicOverride = dsh({ user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY', modelOverrides: { 'claude-a': { reasoningEfforts: { off: null, low: 'low' } } } } } } })
+  assert.equal(await anthropicOverride.rt.enableAdaptiveCompat('anthropic', 'claude-a'), true)
+  assert.deepEqual(anthropicOverride.writes.filter(touchesAdaptive), [['llm-pi-ai', [{ op: 'set', path: ['providers', 'anthropic', 'modelOverrides', 'claude-a', 'compat', 'forceAdaptiveThinking'], value: true }]]])
+
+  // A catalog model served unchanged writes nothing and lets the step-up proceed on
+  // the catalog's own word.
+  const catalogServed = dsh({ user: { providers: { anthropic: { apiKeyEnv: 'ANTHROPIC_API_KEY' } } } })
+  assert.equal(await catalogServed.rt.enableAdaptiveCompat('anthropic', 'claude-a'), true)
+  assert.equal(catalogServed.writes.filter(touchesAdaptive).length, 0)
+
+  // A non-anthropic route never takes the write — the switch does not exist there.
+  const completions = dsh({ user: { providers: { relay: { ...route, api: 'openai-completions' } } } })
+  assert.equal(await completions.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+  assert.equal(completions.writes.filter(touchesAdaptive).length, 0)
+
+  // No settings plane at all is inapplicable, not a refusal.
+  const bare = dsh()
+  bare.rt.ctx.get = () => undefined
+  assert.equal(await bare.rt.enableAdaptiveCompat('relay', 'opus55'), true)
+})
+
 test('every built-in preset model satisfies real dsh-compaction-basic budget on model switch', async (t) => {
   const builtProfiles = {}
   for (const preset of builtinPresets()) {

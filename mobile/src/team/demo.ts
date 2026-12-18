@@ -2,7 +2,8 @@ import { useMemo, useRef, useState } from 'react'
 import { demoUsage } from './demo-usage.ts'
 import type { TeamState } from '../connection.ts'
 import { demoData } from './demo-team.ts'
-import { demoFolderListing, demoUpdateRoom } from './demo-folders.ts'
+import { demoFolderListing, demoUpdateBot, demoUpdateRoom } from './demo-folders.ts'
+import { demoSideAsk, demoSideCancel, demoSideClose, demoSideNew } from './demo-side.ts'
 import { ensureUnlock } from './gate'
 import { validateViewAnswer } from '../../../ds-bot/src/deep-view/core-lite.js'
 import type { ChatItem } from '../screens/chat/items.tsx'
@@ -11,6 +12,8 @@ import type { ChatItem } from '../screens/chat/items.tsx'
 // with exactly the shapes the real host returns (channel.js `state` view + live(),
 // parts.js `chat` pages). Only compiled in when the env var is set at bundle time.
 export const DEMO_HELLO = { api: 1, min: 1, capabilities: ['state', 'state-avatar-refs', 'avatar', 'room-avatars', 'chat', 'room-chat', 'agents', 'send', 'send-images', 'send-files', 'stage-upload-chunks', 'feed', 'feed-room', 'notices', 'questions', 'views', 'approvals', 'stop-member-work', 'memory', 'memory-edit', 'usage-summary', 'stop-chat', 'stop-agent', 'row-meta', 'chat-steps', 'link-feed', 'images', 'image-preview', 'file-download', 'file-download-chunks', 'markdown-image', 'markdown-image-preview', 'write-state'], boot: 'demo', seq: 0 }
+
+const presetsOf = (state: TeamState) => state.permissions?.options?.map(option => option.value)
 
 export function demoLink() {
   const data = useMemo(demoData, [])
@@ -330,8 +333,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'update-bot': {
         const bot = state.bots.find(b => b.id === String(body.id ?? ''))
         if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
-        const { id: _ignored, ...patch } = body as Record<string, unknown>
-        Object.assign(bot, { name: undefined, role: undefined, instructions: undefined, model: undefined, effort: undefined, color: undefined, avatar: undefined, workDir: undefined, private: undefined, permission: undefined }, patch)
+        demoUpdateBot(bot, body as Record<string, unknown>, presetsOf(state))
         state.revision += 1; touch()
         return { ok: true }
       }
@@ -366,7 +368,7 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'update-room': {
         const room = state.rooms?.find(r => r.id === String(body.id ?? ''))
         if (room === undefined) throw Object.assign(new Error('Unknown group'), { code: 'bot/not-found' })
-        demoUpdateRoom(room, body as Record<string, unknown>)
+        demoUpdateRoom(room, body as Record<string, unknown>, presetsOf(state))
         state.revision += 1; touch()
         return { ok: true }
       }
@@ -431,27 +433,24 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       }
       case 'team-workspace': return { ok: true }
       case 'side-new': {
-        const chatId = `sc-${Math.random().toString(36).slice(2, 8)}`
-        const botId = String(body.sessionId ?? '').split(':')[0] || 'b-chief'
-        ;((state.sideChats ??= {})[botId] ??= []).push({ chatId, entries: [] })
-        return { chatId }
+        const res = demoSideNew(state, body)
+        touch()
+        return res
       }
       case 'side-ask': {
-        const entry = { id: `se-${Math.random().toString(36).slice(2, 8)}`, question: String(body.text ?? ''), answer: '从目前的进展看：这一步还卡在迁移脚本上，其余都在轨。', status: 'done' }
-        const list = Object.values(state.sideChats ?? {}).flat()
-        const chat = list.find(c => c.chatId === body.chatId)
-        if (chat !== undefined) (chat.entries ??= []).push(entry)
-        return entry
+        const res = demoSideAsk(state, body)
+        touch()
+        return res
       }
       case 'side-cancel': {
-        const chat = Object.values(state.sideChats ?? {}).flat().find(c => c.chatId === body.chatId)
-        const entry = (chat?.entries ?? []).find(e => e.id === body.entryId)
-        if (entry !== undefined) entry.status = 'cancelled'
-        return { ok: true }
+        const res = demoSideCancel(state, body)
+        touch()
+        return res
       }
       case 'side-close': {
-        for (const [botId, chats] of Object.entries(state.sideChats ?? {})) state.sideChats![botId] = chats.filter(c => c.chatId !== body.chatId)
-        return { ok: true }
+        const res = demoSideClose(state, body)
+        touch()
+        return res
       }
       case 'browser-frame': {
         const hold = state.browserHolds?.[String(body.botId ?? '')]
