@@ -195,6 +195,7 @@ export function createRequestStore({
             ...(typeof item.requestFingerprint === 'string' && item.requestFingerprint !== '' ? { requestFingerprint: item.requestFingerprint } : {}),
             ...(typeof item.runUuid === 'string' && item.runUuid !== '' ? { runUuid: item.runUuid } : {}),
             ...(typeof item.dispatchPhase === 'string' && item.dispatchPhase !== '' ? { dispatchPhase: item.dispatchPhase } : {}),
+            ...(typeof item.syncToolCallId === 'string' && item.syncToolCallId !== '' ? { syncToolCallId: item.syncToolCallId } : {}),
             messagePreview: String(item.messagePreview ?? ''),
             status,
             createdAt: Number(item.createdAt) || Date.now(),
@@ -224,9 +225,10 @@ export function createRequestStore({
         }
       } catch (err) {
         if (err?.code !== 'ENOENT') {
-          // Do not mark a writable lease as cleanly loaded when disk read failed
-          // for a non-ENOENT reason; prevents overwriting unreadable state with empty maps.
-          return
+          // Never swallow non-ENOENT read/parse errors or mark the lease loaded:
+          // callers must fail instead of overwriting an unreadable ledger with empty maps.
+          loadPromise = null
+          throw err
         }
       }
       if (currentLeaseKey() !== key) return
@@ -260,6 +262,7 @@ export function createRequestStore({
       ...(rec.requestFingerprint ? { requestFingerprint: rec.requestFingerprint } : {}),
       ...(rec.runUuid ? { runUuid: rec.runUuid } : {}),
       ...(rec.dispatchPhase ? { dispatchPhase: rec.dispatchPhase } : {}),
+      ...(rec.syncToolCallId ? { syncToolCallId: rec.syncToolCallId } : {}),
       messagePreview: redact(rec.messagePreview),
       status: rec.status,
       createdAt: rec.createdAt,
@@ -292,8 +295,8 @@ export function createRequestStore({
       if (typeof rt.assertTeamWriteLease === 'function') {
         rt.assertTeamWriteLease(capturedLease)
       }
-      if (loadedLeaseKey !== null && loadedLeaseKey !== expectedLeaseKey) {
-        throw Object.assign(new Error('Grok Bot request store snapshot is stale for the active write lease.'), { code: 'ELOCKLOST' })
+      if (loadedLeaseKey !== expectedLeaseKey) {
+        throw Object.assign(new Error('Grok Bot request store snapshot is not loaded for the active write lease.'), { code: 'ELOCKLOST' })
       }
     }
     const run = persistQueue.catch(() => {}).then(async () => {

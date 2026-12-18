@@ -75058,11 +75058,12 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
   const promptCopies = (0, import_react56.useSyncExternalStore)(watchCopies, () => codeCopies.get(routinePrompt) ?? 0);
   const isEditing = editingId !== null;
   const editingTarget = isEditing ? targets.find((item) => item.id === editingId) : null;
+  const editingHasUrl = typeof editingTarget?.webhookUrl === "string" && editingTarget.webhookUrl !== "";
   const editingPrevMode = editingTarget?.authMode === "standard-webhooks" ? "standard-webhooks" : "bearer";
-  const urlChanged = isEditing && webhookUrl.trim() !== (editingTarget?.webhookUrl ?? "");
+  const urlChanged = isEditing && (editingHasUrl ? webhookUrl.trim() !== editingTarget.webhookUrl : webhookUrl.trim() !== "");
   const needsNewSecret = !isEditing || editingPrevMode !== authMode || urlChanged;
   const formOpen = !readOnly && (adding || isEditing);
-  const canSubmit = !busy && !readOnly && name.trim() !== "" && webhookUrl.trim() !== "" && (!needsNewSecret || secret.trim() !== "");
+  const canSubmit = !busy && !readOnly && name.trim() !== "" && (isEditing && !editingHasUrl ? true : webhookUrl.trim() !== "") && (!needsNewSecret || secret.trim() !== "");
   const urlDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? "");
   const portDirty = listenPort.trim() !== String(cb.listenPort ?? 17842);
   const resetForm = () => {
@@ -75105,7 +75106,7 @@ function GrokBotPanel({ connector, actions, run: run2, readOnly = false, busy = 
           action: "update-target",
           targetId: editingId,
           name: name.trim(),
-          webhookUrl: webhookUrl.trim(),
+          ...editingHasUrl || webhookUrl.trim() !== "" ? { webhookUrl: webhookUrl.trim() } : {},
           authMode,
           description: description.trim(),
           ...secret.trim() !== "" ? { secret: secret.trim() } : {}

@@ -1406,14 +1406,37 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
 
     const sendTool = env.tools.get('grok_bot_send')
 
-    // 3. P1-1: Fast callback before POST timeout commits `deliveryState = 'sync'` so recovery never double-delivers
+    // 3. P1-1: Fast callback before POST timeout stays `sync_pending` until DSH
+    //    `tool/result` is confirmed persisted in the session (no premature `sync` before flush),
+    //    and once confirmed via `tool/result`, recovery marks `sync` with zero extra Bot wakes.
     failFastCbPost = true
-    const fastRes = await sendTool.execute({ target: 'targeta', message: 'Fast sync', wait: true, timeout_seconds: 10 }, { agent: { id: 'sess-m1' } })
+    const fastRes = await sendTool.execute(
+      { target: 'targeta', message: 'Fast sync', wait: true, timeout_seconds: 10 },
+      { agent: { id: 'sess-m1' }, callId: 'call-fast-1' },
+    )
     assert.ok(fastRes.includes('Fast callback reply'))
     const fastReqId = outboundHits.at(-1).requestId
-    assert.equal(apiRef._internals.requests.get(fastReqId).deliveryState, 'sync')
+    assert.equal(apiRef._internals.requests.get(fastReqId).deliveryState, 'sync_pending')
+    // Simulate DSH having persisted `tool/result` for `call-fast-1` in the session
+    env.rt.deliver = async (opts) => {
+      const fakeAgentWithToolResult = {
+        status: 'idle',
+        inbox: { nextStep: [], nextTurn: [] },
+        session: {
+          snapshotEvents: () => [
+            { type: 'tool/result', data: { message: { source: { callId: 'call-fast-1' }, content: [{ type: 'text', text: fastRes }] } } },
+          ],
+        },
+      }
+      if (opts.shouldEnqueue?.(fakeAgentWithToolResult) === false) {
+        return 'exch-confirmed-sync'
+      }
+      deliveredAfterFast.push(opts)
+      return 'exch-async-fallback'
+    }
     await env.api.sync()
-    assert.equal(deliveredAfterFast.length, 0, 'committed sync handover must never be re-delivered asynchronously')
+    assert.equal(deliveredAfterFast.length, 0, 'persisted tool/result must confirm sync with zero duplicate Bot wakes')
+    assert.equal(apiRef._internals.requests.get(fastReqId).deliveryState, 'sync')
 
     // 4. P1-2: Removing TargetB while a 6th request is queued for a send slot prevents stale POST
     outboundHits.length = 0
@@ -1569,5 +1592,26 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     await hostA.api.dispose()
     await hostB.api.dispose()
     await rm(homeTakeover, { recursive: true, force: true })
+  }
+
+  // 8. P1: Corrupt/unreadable requests.json fails loadOnce and is NEVER overwritten by persistNow
+  const homeCorrupt = await mkdtemp(join(tmpdir(), 'dsb-grok-corrupt-'))
+  const { mkdir, writeFile: writeFileCorrupt } = await import('node:fs/promises')
+  const corruptDir = join(homeCorrupt, 'connectors', 'grok-bot')
+  const corruptFile = join(corruptDir, 'requests.json')
+  await mkdir(corruptDir, { recursive: true })
+  await writeFileCorrupt(corruptFile, '{not valid json', 'utf8')
+  const envCorrupt = createFakeEnv({
+    home: homeCorrupt,
+    config: { sendWebhook: async () => ({ ok: true, status: 200 }) },
+  })
+  try {
+    await envCorrupt.api.connect({ name: 'CorruptSafe', webhookUrl: targetAUrl, secret: keyA })
+    const sendCorrupt = envCorrupt.tools.get('grok_bot_send')
+    await assert.rejects(() => sendCorrupt.execute({ message: 'Must not overwrite' }, { agent: { id: 'sess-m1' } }))
+    assert.equal(await readFile(corruptFile, 'utf8'), '{not valid json', 'corrupt requests.json must never be overwritten')
+  } finally {
+    await envCorrupt.api.dispose()
+    await rm(homeCorrupt, { recursive: true, force: true })
   }
 })

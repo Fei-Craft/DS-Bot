@@ -274,7 +274,11 @@ export function install(rt, host) {
       if (disposed || !isHostWritable()) {
         return { httpStatus: 503, error: 'Host is read-only' }
       }
-      await store.loadOnce()
+      try {
+        await store.loadOnce()
+      } catch {
+        return { httpStatus: 503, error: 'Could not load callback state; retry later' }
+      }
       if (disposed || !isHostWritable()) {
         return { httpStatus: 503, error: 'Host is read-only' }
       }
@@ -427,7 +431,13 @@ export function install(rt, host) {
         await callbackServer.stop()
         return
       }
-      await store.loadOnce()
+      try {
+        await store.loadOnce()
+      } catch (loadErr) {
+        rt.warn?.('ds-bot: grok-bot request store load failed; pausing callback server: %s', redact(host.reason(loadErr)))
+        await callbackServer.stop()
+        return
+      }
       if (!writable()) {
         await callbackServer.stop()
         return
@@ -785,6 +795,8 @@ export function install(rt, host) {
     const target = resolveTarget(targetId)
     const secret = readTargetSecret(target)
     if (!secret) throw new Error(`Webhook credential is missing for "${target.name}"`)
+    const testLease = rt.teamWriteLease?.()
+    const testEpoch = lifecycleEpoch
     const cb = callbackConfigOf()
     const cbMode = resolveCallbackMode({ callbackConfig: cb, targetUrl: target.webhookUrl })
     const { callbackUrl } = resolvedCallbackEndpoints()
@@ -795,6 +807,30 @@ export function install(rt, host) {
       target: target.id,
       message: 'Connectivity test from DS Bot',
       ...(cbMode.reachable ? { callback: { url: callbackUrl, method: 'POST' } } : {}),
+    }
+    const assertTestStillAllowed = () => {
+      if (disposed || testEpoch !== lifecycleEpoch || !isHostWritable()) {
+        throw Object.assign(new Error('Host lost write lease before testing Grok Bot webhook.'), { code: 'ELOCKLOST', dispatchState: 'not_dispatched' })
+      }
+      if (typeof rt.assertTeamWriteLease === 'function') {
+        try {
+          rt.assertTeamWriteLease(testLease)
+        } catch (leaseError) {
+          throw Object.assign(leaseError, { dispatchState: 'not_dispatched' })
+        }
+      }
+      const liveTarget = targetsOf().find(t => t.id === target.id)
+      if (
+        !liveTarget
+        || liveTarget.webhookUrl !== target.webhookUrl
+        || normalizeAuthMode(liveTarget.authMode) !== normalizeAuthMode(target.authMode)
+        || targetSecretVersion(liveTarget) !== targetSecretVersion(target)
+      ) {
+        throw Object.assign(
+          new Error(`Grok Bot target "${target.name}" was removed or modified before test dispatch.`),
+          { code: 'grok-bot/target-changed', dispatchState: 'not_dispatched' },
+        )
+      }
     }
     const res = await trackRun(sendWebhookFn({
       webhookUrl: target.webhookUrl,
@@ -808,6 +844,7 @@ export function install(rt, host) {
       hostRedact: host.secrets?.redact,
       timeoutMs: sendTimeoutMs,
       signal: disposeController.signal,
+      beforePost: assertTestStillAllowed,
     }))
     return {
       testResult: {

@@ -169,22 +169,26 @@ export function createGrokBotTools({
     })
   }
 
-  async function commitSyncHandover(record) {
+  // Keep `deliveryState === 'sync_pending'` until DSH actually persists the
+  // `tool/result` event in the session (checked on recovery/sync under the
+  // session lease). Recording `syncToolCallId` lets recovery confirm delivery
+  // without ever marking `sync` before the tool result is durable on disk.
+  async function recordSyncToolCall(record, exec) {
+    const callId = typeof exec?.callId === 'string' && exec.callId !== ''
+      ? exec.callId
+      : (typeof exec?.toolCallId === 'string' && exec.toolCallId !== '' ? exec.toolCallId : '')
+    if (callId === '' || record.syncToolCallId === callId) return
     await store.serializeForRequest(record.id, async () => {
       if (record.deliveryState !== 'sync_pending') return
-      record.deliveryState = 'sync'
-      try {
-        await store.persistNow({ throwOnError: true })
-      } catch {
-        record.deliveryState = 'sync_pending'
-      }
+      record.syncToolCallId = callId
+      try { await store.persistNow({ throwOnError: true }) } catch { /* best-effort metadata */ }
     })
   }
 
-  async function waitForRecord(record, waitSec, signal) {
+  async function waitForRecord(record, waitSec, signal, exec) {
     if (!isActiveStatus(record.status)) {
       if (record.deliveryState === 'sync_pending') {
-        await commitSyncHandover(record)
+        await recordSyncToolCall(record, exec)
       }
       return formatStatus(record)
     }
@@ -194,7 +198,7 @@ export function createGrokBotTools({
       const outcome = await waiterHandle.promise
       if (outcome.settled && outcome.record) {
         if (outcome.record.deliveryState === 'sync_pending') {
-          await commitSyncHandover(outcome.record)
+          await recordSyncToolCall(outcome.record, exec)
         }
         return formatStatus(outcome.record)
       }
@@ -214,7 +218,7 @@ export function createGrokBotTools({
     if (wait && isActiveStatus(existing.status)) {
       const cbMode = resolveCallbackMode({ callbackConfig: callbackConfigOf(), targetUrl: target.webhookUrl })
       if (cbMode.reachable && callbackServer.status().running) {
-        return waitForRecord(existing, waitSec, combined)
+        return waitForRecord(existing, waitSec, combined, exec)
       }
     }
     if (!isActiveStatus(existing.status)) {
@@ -584,13 +588,12 @@ export function createGrokBotTools({
                 return { settled: true, text: `Canceled before dispatch.\n${formatStatus(record)}` }
               }
               if (record.status === 'completed' || record.status === 'failed') {
-                if (record.deliveryState === 'sync_pending') {
-                  record.deliveryState = 'sync'
-                  try {
-                    await store.persistNow({ throwOnError: true })
-                  } catch {
-                    record.deliveryState = 'sync_pending'
-                  }
+                const callId = typeof exec?.callId === 'string' && exec.callId !== ''
+                  ? exec.callId
+                  : (typeof exec?.toolCallId === 'string' && exec.toolCallId !== '' ? exec.toolCallId : '')
+                if (callId !== '' && record.deliveryState === 'sync_pending' && record.syncToolCallId !== callId) {
+                  record.syncToolCallId = callId
+                  try { await store.persistNow({ throwOnError: true }) } catch { /* best-effort metadata */ }
                 }
                 return { settled: true, text: formatStatus(record) }
               }
@@ -681,7 +684,7 @@ export function createGrokBotTools({
           const outcome = await waiterHandle.promise
           if (outcome.settled && outcome.record) {
             if (outcome.record.deliveryState === 'sync_pending') {
-              await commitSyncHandover(outcome.record)
+              await recordSyncToolCall(outcome.record, exec)
             }
             return formatStatus(outcome.record)
           }

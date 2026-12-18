@@ -82,11 +82,20 @@ export function formatStatusEntry(record, { secrets = [], hostRedact } = {}) {
   return lines.join('\n')
 }
 
+function extractToolResultText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter(part => part && typeof part.text === 'string')
+    .map(part => part.text)
+    .join('\n')
+}
+
 // Inspect the target agent's live inbox and persisted session events under the
 // delivery session lease so restart recovery never re-enqueues a callback that
 // was already flushed into DSH (pinned @deepseek-ai/dsh-agent ignores the second
 // options arg on agent.followup, so session evidence is the durable dedup gate).
-export function hasDeliveredKeyInAgent(agent, deliveryKey) {
+export function hasDeliveredKeyInAgent(agent, deliveryKey, { requestId = '', syncToolCallId = '', checkSyncToolResult = false } = {}) {
   if (!agent || typeof deliveryKey !== 'string' || deliveryKey === '') return false
   const matchesMsg = (msg) => msg?.source?.idempotencyKey === deliveryKey
   for (const lane of [agent.inbox?.nextStep, agent.inbox?.nextTurn]) {
@@ -103,6 +112,22 @@ export function hasDeliveredKeyInAgent(agent, deliveryKey) {
         for (const key of claimed) completedClaims.add(key)
       }
       claimed.clear()
+    } else if (checkSyncToolResult && ev?.type === 'tool/result' && !ev.data?.error) {
+      if (
+        syncToolCallId !== ''
+        && (ev.data?.message?.source?.callId === syncToolCallId || ev.data?.callId === syncToolCallId)
+      ) {
+        return true
+      }
+      if (requestId !== '') {
+        const text = extractToolResultText(ev.data?.message?.content ?? ev.data?.content)
+        if (
+          text.includes(`Request: ${requestId}`)
+          && (text.includes('Status: completed') || text.includes('Status: failed') || text.includes(`request_id="${requestId}"`))
+        ) {
+          return true
+        }
+      }
     } else if (ev?.type === 'user/message') {
       if (ev.data?.source?.idempotencyKey === deliveryKey || ev.data?.message?.source?.idempotencyKey === deliveryKey) {
         return true
@@ -183,8 +208,10 @@ export function createDeliveryManager({
 
   async function attemptAsyncDelivery(record) {
     if (isDisposed() || !isHostWritable()) return false
-    if (record.deliveryState !== 'pending') return true
+    const isSyncRecovery = record.deliveryState === 'sync_pending'
+    if (record.deliveryState !== 'pending' && !isSyncRecovery) return true
     if (record.status === 'canceled' || (replyWaiters.get(record.id)?.size ?? 0) > 0) return true
+    if (isSyncRecovery && hasActiveSyncCaller?.(record.id)) return true
     if (rt.botOf?.(record.botId) === undefined || typeof rt.deliver !== 'function') {
       record.deliveryState = 'abandoned'
       record.deliveryError = 'Originating Bot is no longer available'
@@ -221,6 +248,7 @@ export function createDeliveryManager({
       }
       const deliveryKey = `grok-bot:cb:${record.id}`
       let abortedByLifecycle = false
+      let confirmedSyncResult = false
       const deliveredId = await rt.deliver({
         toId: record.botId,
         ...routeTarget,
@@ -236,18 +264,27 @@ export function createDeliveryManager({
             || !isHostWritable()
             || record.status === 'canceled'
             || store.requests.get(record.id) !== record
+            || (isSyncRecovery && hasActiveSyncCaller?.(record.id))
           ) {
             abortedByLifecycle = true
             return 'cancel'
           }
-          return !hasDeliveredKeyInAgent(agent, deliveryKey)
+          if (hasDeliveredKeyInAgent(agent, deliveryKey, {
+            requestId: record.id,
+            syncToolCallId: record.syncToolCallId ?? '',
+            checkSyncToolResult: isSyncRecovery,
+          })) {
+            if (isSyncRecovery) confirmedSyncResult = true
+            return false
+          }
+          return true
         },
         flushWhenSkipped: true,
         onFlushSettled: ({ ok }) => {
           if (!ok || abortedByLifecycle || isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) return
-          if (record.deliveryState === 'pending') {
+          if (record.deliveryState === 'pending' || record.deliveryState === 'sync_pending') {
             clearTimer(record.id)
-            record.deliveryState = 'delivered'
+            record.deliveryState = confirmedSyncResult ? 'sync' : 'delivered'
             delete record.deliveryError
             delete record.nextDeliveryAt
             void store.persistNow().then(() => rt.notifyLive?.())
@@ -262,7 +299,7 @@ export function createDeliveryManager({
         rt.notifyLive?.()
         return false
       }
-      record.deliveryState = 'delivered'
+      record.deliveryState = confirmedSyncResult ? 'sync' : 'delivered'
       delete record.deliveryError
       delete record.nextDeliveryAt
       await store.persistNow()
@@ -316,19 +353,18 @@ export function createDeliveryManager({
           const current = store.requests.get(record.id)
           if (current !== record) return null
           if (current.status !== 'completed' && current.status !== 'failed') return null
-          // Recover replies that crashed between persisting `sync_pending` and waking
-          // a synchronous waiter: once no live waiter exists, hand off to idempotent
-          // async delivery so replies are never stranded across restarts.
-          if (
-            current.deliveryState === 'sync_pending'
-            && (replyWaiters.get(current.id)?.size ?? 0) === 0
-            && !hasActiveSyncCaller?.(current.id)
-          ) {
-            current.deliveryState = 'pending'
+          // Keep `sync_pending` intact until `attemptAsyncDelivery` checks
+          // persisted `tool/result` evidence under the target session lease:
+          // if DSH already persisted the synchronous tool result, it confirms
+          // `sync` with zero extra Bot wakes; otherwise it falls back to an
+          // idempotent async wake so a crash before `tool/result` flush never
+          // drops the reply.
+          if (current.deliveryState === 'sync_pending') {
+            if ((replyWaiters.get(current.id)?.size ?? 0) > 0 || hasActiveSyncCaller?.(current.id)) return null
             current.deliveryAttempts = current.deliveryAttempts ?? 0
-            delete current.nextDeliveryAt
+          } else if (current.deliveryState !== 'pending') {
+            return null
           }
-          if (current.deliveryState !== 'pending') return null
           if (deliveryInFlight.has(current.id) || deliveryTimers.has(current.id)) return null
           const now = Date.now()
           if (typeof current.nextDeliveryAt === 'number' && current.nextDeliveryAt > now) {

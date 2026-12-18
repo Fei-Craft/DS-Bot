@@ -668,6 +668,7 @@ export function install(rt) {
     })
 
     let enqueued = false
+    let canceledByHook = false
     const safeRole = typeof role === 'string' && role !== '' ? role : 'message'
     const elapsedSince = startedAt => Math.max(0, Math.round(performance.now() - startedAt))
     const timings = {
@@ -890,6 +891,7 @@ export function install(rt) {
             const injectStartedAt = performance.now()
             const enqueueDecision = shouldEnqueue?.(agent)
             if (enqueueDecision === 'cancel') {
+              canceledByHook = true
               timings.injectMs = elapsedSince(injectStartedAt)
               timings.flushMs = 0
               return undefined
@@ -1001,6 +1003,7 @@ export function install(rt) {
     if (enqueued && ledgerMeta !== undefined) {
       await markLedgerDelivered(ledgerMeta, targetSessionId)
     }
+    if (canceledByHook) return undefined
     return exchangeId
   }
 
