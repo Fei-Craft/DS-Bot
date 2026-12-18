@@ -1477,25 +1477,34 @@ export class LocalAgentAdapter extends LlmAdapter {
   // Synchronously mark stale sessions and abort any pre-wire turn before it can
   // send a prompt, even when an earlier secretsChanged() teardown is in flight.
   revokeStaleSecretsSync() {
-    for (const live of this.live.values()) {
-      if (live.dead || !this.hasStaleSecrets(live)) continue
-      live.secretsStale = true
-      if (live.state === 'running' && live.preDispatchAbort !== undefined && !hasWireAttempt(live) && !live.turnConfirmed) {
-        const staleError = Object.assign(
-          new LlmError('secret access changed before prompt dispatch', 'LOCAL_AGENT_EXIT'),
-          { secretsStaleRetry: true },
-        )
-        const preDispatch = live.preDispatchAbort
-        live.preDispatchAbort = undefined
-        preDispatch.abort(staleError)
-        if (live.pendingAttempt?.fromDrain === true) {
-          live.staleRecovery = { attempt: live.pendingAttempt, queue: live.queue.splice(0) }
-          live.flushedContext = undefined
+    if (this.revokingSecretsSync) {
+      this.secretsChangedPending = true
+      return
+    }
+    this.revokingSecretsSync = true
+    try {
+      for (const live of Array.from(this.live.values())) {
+        if (live.dead || !this.hasStaleSecrets(live)) continue
+        live.secretsStale = true
+        if (live.state === 'running' && live.preDispatchAbort !== undefined && !hasWireAttempt(live) && !live.turnConfirmed) {
+          const staleError = Object.assign(
+            new LlmError('secret access changed before prompt dispatch', 'LOCAL_AGENT_EXIT'),
+            { secretsStaleRetry: true },
+          )
+          const preDispatch = live.preDispatchAbort
+          live.preDispatchAbort = undefined
+          preDispatch.abort(staleError)
+          if (live.pendingAttempt?.fromDrain === true) {
+            live.staleRecovery = { attempt: live.pendingAttempt, queue: live.queue.splice(0) }
+            live.flushedContext = undefined
+          }
+          this.rollbackUnread(live, live.sessionId)
+          this.stashCarriedState(live)
+          live.pendingStaleCloseError = staleError
         }
-        this.rollbackUnread(live, live.sessionId)
-        this.stashCarriedState(live)
-        live.pendingStaleCloseError = staleError
       }
+    } finally {
+      this.revokingSecretsSync = false
     }
   }
 
@@ -1505,14 +1514,15 @@ export class LocalAgentAdapter extends LlmAdapter {
   // delivering queued turns to the stale process).
   secretsChanged() {
     if (this.disposed) return Promise.resolve()
-    this.revokeStaleSecretsSync()
     if (this.syncingSecrets) {
       this.secretsChangedPending = true
+      if (!this.revokingSecretsSync) this.revokeStaleSecretsSync()
       return this.secretsChangedPromise
     }
     this.syncingSecrets = true
     const { promise, resolve, reject } = Promise.withResolvers()
     this.secretsChangedPromise = promise
+    this.revokeStaleSecretsSync()
     void (async () => {
       try {
         do {

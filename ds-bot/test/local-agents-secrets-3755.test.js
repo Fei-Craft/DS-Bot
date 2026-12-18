@@ -3044,3 +3044,33 @@ test('R4 Auto-Review P2-1 & P2-2: openLiveSession coalesces concurrent cold open
     'toLlmError preserves secretsStaleRetry without manual caller copying',
   )
 })
+
+test('R4 Devin P0: synchronous re-entrant secretsChanged() inside secretEnvForSession() never overflows the stack', async (t) => {
+  withHostProbeEnv(t)
+  let granted = true
+  let triggerReentrant = false
+  let reentrantCalls = 0
+  let adapter
+  adapter = makeAdapter({
+    acpArgs: ['--agy-modes'],
+    secretEnvForSession: (sessionId) => {
+      if (triggerReentrant) {
+        reentrantCalls += 1
+        // Simulate secrets.js resolveEnv() synchronously reloading and notifying adapter.secretsChanged().
+        if (reentrantCalls <= 3) void adapter.secretsChanged()
+      }
+      return granted && sessionId === 's1' ? { DSH_SECRET_ENV_PROBE: 'scoped-test-value' } : {}
+    },
+  })
+  t.after(() => adapter.dispose())
+
+  const warm = JSON.parse((await collect(adapter.stream(options('s1', [user('m1', 'show-shell-env')], { provider: 'local-antigravity' })))).text)
+  assert.equal(warm.granted, true)
+  assert.equal(adapter.live.has('s1'), true)
+
+  granted = false
+  triggerReentrant = true
+  await adapter.secretsChanged()
+  assert.ok(reentrantCalls >= 1, 're-entrant notification fired during secretEnvForSession()')
+  assert.equal(adapter.live.has('s1'), false, 'stale live closed cleanly without stack overflow')
+})
