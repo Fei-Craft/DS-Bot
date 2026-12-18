@@ -3074,3 +3074,61 @@ test('R4 Devin P0: synchronous re-entrant secretsChanged() inside secretEnvForSe
   assert.ok(reentrantCalls >= 1, 're-entrant notification fired during secretEnvForSession()')
   assert.equal(adapter.live.has('s1'), false, 'stale live closed cleanly without stack overflow')
 })
+
+test('R5 P2: concurrent openLiveSession waiter refreshes authorized memory when CLI resume drops', async (t) => {
+  const previousMem = '# Your memory\nStale deleted memory'
+  const freshMem = '# Your memory\nFresh authorized memory'
+  const adapter = makeAdapter()
+  adapter.deps.freshMemoryView = () => ({ previous: previousMem, own: freshMem })
+  t.after(() => adapter.dispose())
+
+  let releaseOpen
+  let openEntered
+  const openGate = new Promise((resolve) => { openEntered = resolve })
+  const fakeEngine = {
+    open: async () => {
+      openEntered()
+      await new Promise((resolve) => { releaseOpen = resolve })
+      return {
+        threadId: 'thread-replacement',
+        resumed: false,
+        next: () => new Promise(() => {}),
+      }
+    },
+    close: async () => {},
+    closeSession: async () => {},
+    forget: () => {},
+  }
+
+  const live = adapter.createLive({
+    sessionId: 's-concurrent-resume-drop',
+    route: 'local-codex-cli',
+    spec: ENGINES['local-codex-cli'],
+    engine: fakeEngine,
+    record: { route: 'local-codex-cli', cliSessionId: 'thread-prior' },
+    effectivePreset: 'workspace-write',
+    model: 'default',
+  })
+  const sysMsg = {
+    role: 'system',
+    content: [{ type: 'text', text: `System intro\n\n${previousMem}\n` }],
+  }
+  const openOpts = { model: 'default', messages: [sysMsg] }
+
+  const p1 = adapter.openLiveSession(live, 's-concurrent-resume-drop', openOpts)
+  await openGate
+  const p2 = adapter.openLiveSession(live, 's-concurrent-resume-drop', openOpts)
+  // Let p2 finish openCwdFor/ensureMcp and attach to live.openingSession before p1 resolves.
+  await delay(20)
+  releaseOpen()
+  const [r1, r2] = await Promise.all([p1, p2])
+
+  assert.equal(r1.resumeDropped, true)
+  assert.equal(r2.resumeDropped, true)
+  assert.deepEqual(r2.freshMemory, r1.freshMemory, 'waiter receives refreshed authorized memory view')
+  assert.equal(r2.system, r1.system, 'waiter system prompt matches refreshed authorized view')
+  assert.equal(r2.instructions, r1.instructions)
+  assert.equal(r2.promptHash, r1.promptHash)
+  assert.match(r2.system, /Fresh authorized memory/)
+  assert.doesNotMatch(r2.system, /Stale deleted memory/)
+})

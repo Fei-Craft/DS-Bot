@@ -3987,7 +3987,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live.dead) {
           throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
         }
-        if (inflight.resumeDropped === true) resumeDropped = true
+        if (inflight.resumeDropped === true) {
+          resumeDropped = true
+          refreshMemory()
+        }
         continue
       }
       const inflight = { promise: undefined, callerAborted: false, resumeDropped: false }
