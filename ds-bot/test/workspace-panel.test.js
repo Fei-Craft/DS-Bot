@@ -1625,18 +1625,32 @@ test('workspace-search time-slices inside a single wide directory without skippi
   const seen = []
   let batches = 0
   let searchId = ''
-  for (let guard = 0; guard < 200; guard += 1) {
+  let searchDone = false
+  // Every resumed batch consumes at least one directory entry even when the batchMs
+  // deadline is already reached (`processed > 0` is false for the first entry), so a
+  // single wide directory of `total` entries drains in at most `total` batches. The
+  // per-batch yield still collapses to a few entries on hosts where each `realpath`/
+  // `stat` costs milliseconds (Windows CI workers under real-time AV scanning), so the
+  // iteration budget must scale with the workload — not the machine's I/O throughput —
+  // while staying finite to catch a non-terminating resume loop. `2 * total` covers the
+  // first zero-entry batch (directory read + sort inside the initial budget) with slack.
+  const batchGuard = total * 2
+  for (let guard = 0; guard < batchGuard; guard += 1) {
     const page = await rt.workspaceEndpoint(
       'search',
       searchId ? { sessionId: 'b1', searchId, batchMs: 10 } : { sessionId: 'b1', query: 'wide-', batchMs: 10 },
     )
     batches += 1
     seen.push(...page.entries.map(e => e.path))
-    if (page.done) break
+    if (page.done) {
+      searchDone = true
+      break
+    }
     assert.ok(page.searchId, 'non-final batch must return a searchId cursor')
     searchId = page.searchId
   }
 
+  assert.equal(searchDone, true, `search must complete within ${batchGuard} batches without hitting the iteration guard (saw ${seen.length}/${total} entries in ${batches} batches)`)
   assert.equal(seen.length, total, 'must return all 1500 wide-directory matches across batches')
   assert.equal(new Set(seen).size, total, 'must not duplicate entries when resuming inside a wide directory')
   assert.ok(batches >= 2, `wide directory with ${total} entries should slice across >=2 batches at batchMs=10 (got ${batches})`)

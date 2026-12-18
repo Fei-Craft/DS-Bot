@@ -1,4 +1,4 @@
-import { createElement as h, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { chatOfSession } from '../../../ds-bot/src/client/draft-keep.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
@@ -24,33 +24,9 @@ import { reconcileFailedSends, revokeUrl } from './failed-send-bar.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { queueRowText } from './queue-dock.js'
 import { createClassicSessionData } from './classic-session-data.js'
-import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
+import { ClassicPromptTrace, ClassicSessionBar, ClassicStatsFooter, useClassicTab } from './classic-session-ui.js'
 import { consumeActiveWorkspaceDrag, matchesWorkspaceDragDrop, peekActiveWorkspaceDrag } from './workspace-drag.js'
 import { readContainerSelection } from './text-selection.js'
-
-const loadClassicSessionUi = createChunkLoader(
-  () => import('./classic-session-ui.js'),
-  /\/classic-session-ui(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-)
-const LazyClassicSessionBar = createRetryableLazy(loadClassicSessionUi, m => m.ClassicSessionBar)
-const LazyClassicPromptTrace = createRetryableLazy(loadClassicSessionUi, m => m.ClassicPromptTrace)
-const LazyClassicStatsFooter = createRetryableLazy(loadClassicSessionUi, m => m.ClassicStatsFooter)
-const ClassicSessionBar = props => h(Suspense, { fallback: null }, h(LazyClassicSessionBar, props))
-const ClassicPromptTrace = props => h(Suspense, { fallback: null }, h(LazyClassicPromptTrace, props))
-const ClassicStatsFooter = props => h(Suspense, { fallback: null }, h(LazyClassicStatsFooter, props))
-
-function useClassicTab() {
-  const id = useId()
-  const [tab, setTab] = useState('conversation')
-  return {
-    id, tab, setTab,
-    panelProps: panel => ({
-      id: `${id}-panel-${panel}`,
-      role: 'tabpanel',
-      'aria-labelledby': `${id}-tab-${panel}`,
-    }),
-  }
-}
 
 const EMPTY_OBJ = Object.freeze({})
 const EMPTY_LIST = Object.freeze([])
@@ -823,7 +799,11 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       if (activeChatKeyRef.current && (keys.has(activeChatKeyRef.current) || keys.has(composerSessionId) || keys.has(activeSessionId))) {
         keys.add(activeChatKeyRef.current)
       }
-      const receipt = [{ requestId: reqId, durable: true }]
+      const receipt = [{
+        requestId: reqId,
+        durable: true,
+        ...(data.recovered === true ? { recovered: true } : {}),
+      }]
       for (const key of keys) reconcileFailedSends(key, receipt)
     })
   }, [feed, activeSessionId, composerSessionId])

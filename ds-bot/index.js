@@ -3,6 +3,7 @@
 // in one JSON file under DSH_HOME so they survive restarts without new Session event types.
 import { join } from 'node:path'
 import { installSocketTosGuard } from './src/host/socket-tos-guard.js'
+import { installH2IdleGuard } from './src/host/h2-idle-guard.js'
 import * as diagnostics from './src/host/diagnostics.js'
 import * as branding from './src/host/branding.js'
 import * as telemetry from './src/host/telemetry.js'
@@ -105,6 +106,7 @@ const MODULES = [diagnostics, branding, store, sessionRecovery, sessionLifecycle
 
 export function apply(ctx, config = {}) {
   ctx.effect(() => installSocketTosGuard(), 'ds-bot: socket type of service')
+  ctx.effect(() => installH2IdleGuard(), 'ds-bot: undici h2 idle timeout')
   return createRuntime(ctx, config)
 }
 

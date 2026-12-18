@@ -962,10 +962,39 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       requireScope(principal, 'read')
       const bot = findAuthorizedBot(principal, botId)
       const sid = rt.chatOf(bot.id)
-      const approvals = (rt.approvalsView?.() ?? []).filter(entry => entry.botId === bot.id)
+      const approvalRoomId = (entry) => {
+        if (typeof entry?.roomId === 'string' && entry.roomId !== '') return entry.roomId
+        const raw = entry?.id === undefined ? undefined : rt.approvalById?.(entry.id)
+        if (typeof raw?.roomId === 'string' && raw.roomId !== '') return raw.roomId
+        const ownerSid = entry?.ownerSessionId ?? raw?.ownerSessionId ?? entry?.sessionId
+        for (const candidateSid of [ownerSid, entry?.sessionId]) {
+          if (typeof candidateSid !== 'string' || candidateSid === '') continue
+          const roomId = rt.groupOwners?.get?.(candidateSid)?.roomId
+            ?? rt.taskOwners?.get?.(candidateSid)?.roomId
+            ?? rt.pastOwners?.get?.(candidateSid)?.roomId
+            ?? rt.own?.(state.switching, candidateSid)?.roomId
+          if (typeof roomId === 'string' && roomId !== '') return roomId
+        }
+        return undefined
+      }
+      const approvals = (rt.approvalsView?.() ?? []).filter((entry) => {
+        if (entry.botId !== bot.id) return false
+        const roomId = approvalRoomId(entry)
+        if (roomId !== undefined) return principal.canAccessRoom?.(roomId) === true
+        return true
+      })
+      const approvalSummary = (entry) => {
+        const roomId = approvalRoomId(entry)
+        const sessionId = entry.ownerSessionId ?? entry.sessionId
+        const reason = typeof entry.reason !== 'string' || entry.reason === '' ? entry.reason
+          : typeof rt.redactGroupVaultScope === 'function'
+            ? rt.redactGroupVaultScope({ sessionId, botId: entry.botId, roomId }, entry.reason)
+            : (rt.redactGroupVault?.(sessionId, entry.reason) ?? entry.reason)
+        return `${entry.tool}: ${reason}`
+      }
       const pendingActions = []
       for (const a of approvals) {
-        pendingActions.push({ kind: 'approval', actionId: a.id, sessionId: a.sessionId, summary: `${a.tool}: ${a.reason}` })
+        pendingActions.push({ kind: 'approval', actionId: a.id, sessionId: a.sessionId, summary: approvalSummary(a) })
       }
       if (sid && rt.own(state.questions, sid)) {
         const q = state.questions[sid]

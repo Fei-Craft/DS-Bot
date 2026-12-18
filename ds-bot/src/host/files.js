@@ -347,8 +347,9 @@ export async function replaceFile(temp, path, check = () => {}, { sync = false, 
 }
 
 // Keep synchronous waits short: the host cannot handle other work until they finish.
-export function replaceFileSync(temp, path) {
+export function replaceFileSync(temp, path, check = () => {}) {
   for (let attempt = 1; ; attempt += 1) {
+    check()
     try {
       return renameSync(temp, path)
     } catch (error) {
