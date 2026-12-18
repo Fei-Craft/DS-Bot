@@ -15,11 +15,13 @@ import {
   isSendConfirmed,
   pendingFailedByChat,
   reconcileFailedSends,
+  registerDraftConfirmReconciler,
   subscribeFailedSends,
   trackFailedUrls,
   trackInFlightSend,
   trackInFlightUrls,
 } from '../src/client/team-core/drafts.js'
+import { createFeedController } from '../src/client/team-core/feed.js'
 
 function withGlobals(overrides, fn) {
   const saved = new Map()
@@ -521,6 +523,78 @@ test('P1-3: finishInFlightSend with unconfirm rejects premature confirmation whe
     assert.equal(isSendConfirmed('bot-q', 'req-q'), false)
     assert.deepEqual(finishInFlightSend('bot-q', 'req-q', { succeeded: false, unconfirm: true }), { confirmed: false })
   } finally {
+    clearFailedSends()
+  }
+})
+
+test('PR #3959 P1-1: only durable send-confirmed with recovered: true clears matching not-delivered entries and signals draft reconcilers', () => {
+  clearFailedSends()
+  const reconcilerCalls = []
+  const offReconciler = registerDraftConfirmReconciler((chatKey, confirmedIds, meta) => {
+    reconcilerCalls.push({
+      chatKey,
+      confirmed: Array.from(confirmedIds),
+      recovered: Array.from(meta?.recoveredIds ?? []),
+    })
+    return false
+  })
+  try {
+    pendingFailedByChat.set('bot-r', [
+      { id: 'f-nd-1', requestId: 'req-nd-1', text: 'pre-step failed 1', items: [], phase: DELIVERY_PHASE.NOT_DELIVERED, code: 'bot/error', time: 40_000 },
+      { id: 'f-nd-2', requestId: 'req-nd-2', text: 'pre-step failed 2', items: [], phase: DELIVERY_PHASE.NOT_DELIVERED, code: 'bot/error', time: 40_100 },
+    ])
+
+    // Non-durable or queued receipts with recovered: true must NOT clear anything.
+    assert.equal(reconcileFailedSends('bot-r', [{ requestId: 'req-nd-1', recovered: true }]), false)
+    assert.equal(reconcileFailedSends('bot-r', [{ requestId: 'req-nd-1', durable: true, fromQueue: true, recovered: true }]), false)
+    assert.deepEqual(pendingFailedByChat.get('bot-r').map(e => e.id), ['f-nd-1', 'f-nd-2'])
+
+    // Normal durable receipt without recovered: true must preserve not-delivered entries and pass empty recoveredIds.
+    assert.equal(reconcileFailedSends('bot-r', [{ requestId: 'req-nd-1', durable: true }]), false)
+    assert.deepEqual(pendingFailedByChat.get('bot-r').map(e => e.id), ['f-nd-1', 'f-nd-2'])
+    assert.deepEqual(reconcilerCalls.at(-1), { chatKey: 'bot-r', confirmed: ['req-nd-1'], recovered: [] })
+
+    // Explicit recovered: true durable receipt clears exact matching not-delivered entry, leaving other entries intact.
+    assert.equal(reconcileFailedSends('bot-r', [{ requestId: 'req-nd-1', durable: true, recovered: true }]), true)
+    assert.deepEqual(pendingFailedByChat.get('bot-r').map(e => e.id), ['f-nd-2'])
+    assert.deepEqual(reconcilerCalls.at(-1), { chatKey: 'bot-r', confirmed: ['req-nd-1'], recovered: ['req-nd-1'] })
+
+    // Feed controller forwards recovered: true from live send-confirmed SSE event into reconcileFailedSends.
+    const emitted = []
+    const feedCtrl = createFeedController({
+      store: {
+        roster: { getSnapshot: () => ({ byId: { 'bot-r': { id: 'bot-r' } }, roomsById: {} }) },
+        ui: { getSnapshot: () => ({}) },
+      },
+      sessionStore: {
+        shown: { getSnapshot: () => 'bot-r' },
+        connection: { getSnapshot: () => ({ status: 'connected' }), set() {} },
+        chat: { emit: (event, data) => emitted.push([event, data]) },
+        streamingReply: new Set(),
+        lastFeedReplySeq: new Map(),
+        lastGroupNoticeSeq: new Map(),
+        editRow() {},
+        setStatus() {},
+        openTurnOf: () => 0,
+        recordClosingReply() {},
+        advanceFeedMessageCursor: () => false,
+        maxCoveredSeqOf: () => -1,
+        confirmUserMessage() {},
+      },
+      openFeed: () => () => {},
+    })
+
+    // Normal send-confirmed via feed must NOT clear f-nd-2.
+    feedCtrl.onFeed('send-confirmed', { requestId: 'req-nd-2', sessionId: 's-r', chatId: 'bot-r' })
+    assert.deepEqual(pendingFailedByChat.get('bot-r').map(e => e.id), ['f-nd-2'])
+
+    // send-confirmed with recovered: true via feed clears f-nd-2 cleanly.
+    feedCtrl.onFeed('send-confirmed', { requestId: 'req-nd-2', sessionId: 's-r', chatId: 'bot-r', recovered: true })
+    assert.equal(pendingFailedByChat.has('bot-r'), false)
+    assert.equal(emitted.at(-1)?.[0], 'send-confirmed')
+    assert.equal(emitted.at(-1)?.[1]?.recovered, true)
+  } finally {
+    offReconciler()
     clearFailedSends()
   }
 })
