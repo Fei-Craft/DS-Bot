@@ -559,7 +559,8 @@ export function install(rt, host) {
     }
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
-        reject(Object.assign(new Error('Grok Bot request was canceled.'), { code: 'grok-bot/aborted', dispatchState: 'not_dispatched' }))
+        const msg = signal.reason instanceof Error ? signal.reason.message : 'Grok Bot request was canceled.'
+        reject(Object.assign(new Error(msg), { code: 'grok-bot/aborted', dispatchState: 'not_dispatched' }))
         return
       }
       const entry = {
@@ -572,7 +573,8 @@ export function install(rt, host) {
       const onAbort = () => {
         const idx = sendWaiters.indexOf(entry)
         if (idx >= 0) sendWaiters.splice(idx, 1)
-        reject(Object.assign(new Error('Grok Bot request was canceled.'), { code: 'grok-bot/aborted', dispatchState: 'not_dispatched' }))
+        const msg = signal?.reason instanceof Error ? signal.reason.message : 'Grok Bot request was canceled.'
+        reject(Object.assign(new Error(msg), { code: 'grok-bot/aborted', dispatchState: 'not_dispatched' }))
       }
       signal?.addEventListener('abort', onAbort, { once: true })
       sendWaiters.push(entry)
@@ -858,6 +860,7 @@ export function install(rt, host) {
         || liveTarget.webhookUrl !== target.webhookUrl
         || normalizeAuthMode(liveTarget.authMode) !== normalizeAuthMode(target.authMode)
         || targetSecretVersion(liveTarget) !== targetSecretVersion(target)
+        || (liveTarget.generation ?? '') !== (target.generation ?? '')
       ) {
         throw Object.assign(
           new Error(`Grok Bot target "${target.name}" was removed or modified before test dispatch.`),
@@ -930,6 +933,7 @@ export function install(rt, host) {
             webhookUrl,
             authMode,
             secretVersion,
+            generation: randomUUID(),
             addedAt: Date.now(),
           },
         ]
@@ -1099,6 +1103,9 @@ export function install(rt, host) {
 
       if (Object.keys(patch).length > 0) {
         await savePatch(patch)
+      }
+      if (typeof body.removeTargetId === 'string' && body.removeTargetId.trim() !== '') {
+        tools.cancelQueuedForTarget?.(body.removeTargetId.trim())
       }
       if (Array.isArray(patch.offFor) && patch.offFor.length > 0) {
         abortWaitersForBots(new Set(patch.offFor))

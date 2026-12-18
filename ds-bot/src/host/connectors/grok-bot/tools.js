@@ -351,10 +351,6 @@ export function createGrokBotTools({
             settleLeader(existingCommitted)
             return formatDedupedResult({ existing: existingCommitted, idempotencyKey, target: initialTarget, wait, waitSec, exec })
           }
-          if (store.activeRequestCount() >= MAX_PENDING_REQUESTS) {
-            settleLeader(null)
-            return `Too many active Grok Bot requests (${MAX_PENDING_REQUESTS}). Wait for callbacks or cancel stale requests with grok_bot_cancel.`
-          }
 
           await host.secrets?.load?.()
           // Re-resolve the target and read its version-pinned secret synchronously
@@ -419,11 +415,18 @@ export function createGrokBotTools({
             ...(replyToken ? { replyTokenHash: hashReplyToken(replyToken), replyTokenExpiresAt } : {}),
           }
 
-          // Insert, snapshot-persist, and rollback inside the single store transaction
-          // queue so another concurrent send can never accidentally persist this
-          // uncommitted placeholder before our own write succeeds.
+          // Insert, enforce callback-waiting quota atomically (one-way sends do not
+          // participate in callback quota), snapshot-persist, and rollback inside the
+          // single store transaction queue so another concurrent send can never
+          // accidentally persist an uncommitted placeholder or slip past the quota.
+          let quotaExceeded = false
           try {
             await store.serializeForRequest(requestId, async () => {
+              store.pruneRequests()
+              if (canCallback && store.activeRequestCount() >= MAX_PENDING_REQUESTS) {
+                quotaExceeded = true
+                return
+              }
               store.requests.set(requestId, record)
               try {
                 await store.persistNow({ throwOnError: true, lease: sendLease })
@@ -435,6 +438,10 @@ export function createGrokBotTools({
           } catch (persistError) {
             settleLeader(null)
             throw new Error(redact(host.reason(persistError)))
+          }
+          if (quotaExceeded) {
+            settleLeader(null)
+            return `Too many active Grok Bot callback requests (${MAX_PENDING_REQUESTS}). Wait for callbacks, cancel stale requests with grok_bot_cancel, or disable bidirectional callbacks for one-way sends.`
           }
 
           // Now the record is durably indexed in `store.requests`; release any
@@ -522,6 +529,7 @@ export function createGrokBotTools({
               || liveTarget.webhookUrl !== target.webhookUrl
               || normalizeAuthMode(liveTarget.authMode) !== normalizeAuthMode(target.authMode)
               || (liveTarget.secretVersion ?? 1) !== (target.secretVersion ?? 1)
+              || (liveTarget.generation ?? '') !== (target.generation ?? '')
             ) {
               throw Object.assign(
                 new Error(`Grok Bot target "${target.name}" was removed, disabled, or modified before dispatch.`),
@@ -830,6 +838,16 @@ export function createGrokBotTools({
       },
     }),
   ]
+
+  tools.cancelQueuedForTarget = (targetId) => {
+    for (const [reqId, ctrl] of [...pendingDispatchControllers]) {
+      const rec = store.requests.get(reqId)
+      if (rec?.targetId === targetId) {
+        pendingDispatchControllers.delete(reqId)
+        ctrl.abort(new Error(`Grok Bot target "${targetId}" was removed before dispatch.`))
+      }
+    }
+  }
 
   return tools
 }

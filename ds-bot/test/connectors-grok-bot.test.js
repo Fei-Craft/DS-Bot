@@ -1496,13 +1496,14 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
       if (!foundB) await new Promise(resolve => setTimeout(resolve, 10))
     }
     assert.equal(foundB, true)
-    // Remove TargetB while its send is queued on acquireSendSlot
+    // Remove TargetB while its send is queued on acquireSendSlot (aborts immediately!)
+    const queuedBRejected = assert.rejects(queuedB, /removed.*before dispatch/)
     await env.api.set({ removeTargetId: 'targetb' })
     const resolvers = gateA
     gateA = null
     for (const r of resolvers) r()
     await Promise.all(fiveA)
-    await assert.rejects(queuedB, /removed, disabled, or modified before dispatch/)
+    await queuedBRejected
     assert.equal(outboundHits.filter(h => h.webhookUrl === targetBUrl).length, 0, 'removed target must never receive queued POST')
   } finally {
     await env.api.dispose()
@@ -1788,6 +1789,39 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     assert.equal(owSendHits, 1, 'in-flight one-way request must not be evicted before POST completes')
     slowOwRelease()
     await slowP
+
+    // 12. P1: One-way `unknown` stays protected from 100-item history pruning AND 500 callback-pending records do not block one-way sends
+    envPrune.api._internals.requests.set('ow-unknown-1', {
+      id: 'ow-unknown-1',
+      targetId: 'owtarget',
+      targetName: 'OwTarget',
+      botId: 'm1',
+      idempotencyKey: 'ow-unk-key',
+      status: 'unknown',
+      expectsCallback: false,
+      createdAt: Date.now() - 10_000,
+      updatedAt: Date.now() - 10_000,
+      progress: [],
+    })
+    // Fill 500 callback-pending records (exhausting callback quota)
+    for (let i = 0; i < 500; i += 1) {
+      envPrune.api._internals.requests.set(`cb-pend-${i}`, {
+        id: `cb-pend-${i}`,
+        targetId: 'owtarget',
+        targetName: 'OwTarget',
+        botId: 'm1',
+        status: 'pending',
+        expectsCallback: true,
+        createdAt: Date.now() - 5000 + i,
+        updatedAt: Date.now() - 5000 + i,
+        progress: [],
+      })
+    }
+    // One-way send still succeeds despite 500 pending callback records
+    const owWhileCbFull = await sendOw.execute({ message: 'One-way bypasses callback quota' }, { agent: { id: 'sess-m1' } })
+    assert.ok(owWhileCbFull.includes('Sent to Grok Bot'))
+    // And ow-unknown-1 was NOT pruned after >100 terminal records
+    assert.ok(envPrune.api._internals.requests.has('ow-unknown-1'), 'one-way unknown record must survive history pruning for 24h idempotency window')
   } finally {
     await envPrune.api.dispose()
     await rm(homePrune, { recursive: true, force: true })

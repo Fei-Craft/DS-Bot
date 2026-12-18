@@ -28,13 +28,15 @@ function isQuotaTrackedRecord(rec) {
   return isActiveStatus(rec?.status) && rec?.expectsCallback !== false
 }
 
-// Separate callback-waiting quota from history pruning: an in-flight one-way
-// request (`queued` or `dispatching`) does not consume callback quota, yet must
-// NEVER be evicted before its outbound POST settles (preserves idempotency_key).
+// Separate callback-waiting quota from history pruning:
+// - `activeRequestCount()` only counts callback-waiting (`expectsCallback !== false`) active records.
+// - `isPrunableRecord()` NEVER evicts in-flight (`queued`/`dispatching`) OR active (`pending`/`unknown`,
+//   including one-way `unknown` whose 24h idempotency window must not be shortened by normal traffic)
+//   OR undelivered (`pending`/`sync_pending`) records.
 function isPrunableRecord(rec) {
   if (!rec) return true
   if (rec.dispatchPhase === 'queued' || rec.dispatchPhase === 'dispatching') return false
-  if (isQuotaTrackedRecord(rec)) return false
+  if (isActiveStatus(rec.status)) return false
   if (rec.deliveryState === 'pending' || rec.deliveryState === 'sync_pending') return false
   return true
 }
