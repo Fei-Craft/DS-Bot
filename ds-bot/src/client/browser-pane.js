@@ -1243,10 +1243,10 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   useEffect(() => {
     if (pane.view === 'side' && sideChat === undefined) actions.setPanelView('details')
   }, [pane.view, sideChat])
-  // A file tab closed in another window, or one the panel never knew, folds back too.
+  // The pane lingers during its exit, even after its last document has been removed.
   useEffect(() => {
-    if (isFileApp(pane.view) && fileTab === undefined) actions.setPanelView('details')
-  }, [pane.view, fileTab])
+    if (!leaving && isFileApp(pane.view) && fileTab === undefined) actions.setPanelView('details')
+  }, [leaving, pane.view, fileTab])
   // In standalone desktop mode, close the panel if subject details, workspace tabs, and
   // browser tabs are all gone, or fold workspace back to details/browser when workspace tabs clear.
   useEffect(() => {
