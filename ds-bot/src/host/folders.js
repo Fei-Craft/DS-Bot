@@ -266,6 +266,14 @@ export function install(rt) {
           const inspected = await rt.inspectSession(id, session => policy.resolve({ session }).mode)
           if (inspected?.ok) return inspected.value
         }
+        if (typeof rt.observeSession === 'function') {
+          const observed = await rt.observeSession(id, (obs) => {
+            const proj = obs?.projections?.values?.sandboxPolicy?.mode
+            if (typeof proj === 'string') return proj
+            return obs?.header !== undefined ? policy.resolve({ session: { id, header: obs.header } }).mode : undefined
+          }, { projectionMode: 'all' }).catch(() => undefined)
+          if (typeof observed === 'string') return observed
+        }
         const entry = await rt.resolveAgent(id)
         return policy.resolve({ session: entry.session }).mode
       }))

@@ -139,7 +139,7 @@ function wrapHardenedProgram(script, programFormat) {
   ].join('\n')
   return programFormat === 'function-body'
     ? lockedBody
-    : `(async () => {\n${lockedBody}\n})()`
+    : `await (async () => {\n${lockedBody}\n})()`
 }
 
 const VIEW_COORDINATES = new Set([
@@ -692,11 +692,31 @@ export function createScriptSchedules(rt) {
 
   function buildToolBindings(agent, sessionId, isGroup, signal) {
     const toolsSvc = ctx.get?.('tools') ?? ctx.tools
-    if (toolsSvc === undefined || typeof toolsSvc.definitions !== 'function') return {}
+    const listTools = typeof toolsSvc?.definitions === 'function'
+      ? () => toolsSvc.definitions(agent)
+      : (typeof toolsSvc?.getAll === 'function' ? () => toolsSvc.getAll(agent) : undefined)
+    if (toolsSvc === undefined || listTools === undefined) return {}
+    const resolveTool = typeof toolsSvc.executable === 'function'
+      ? (name, scope, step) => toolsSvc.executable(name, scope, step)
+      : (typeof toolsSvc.get === 'function' ? (name, scope) => toolsSvc.get(name, scope) : undefined)
     const hidden = sessionId === undefined ? undefined : rt.hiddenToolsFor?.(sessionId)
-    const defs = toolsSvc.definitions(agent)
-    const hasPipeline = typeof toolsSvc.executable === 'function' && typeof ctx.waterfall === 'function'
-    const pipeline = hasPipeline ? new ToolExecutionPipeline(ctx) : null
+    const rawDefs = listTools()
+    const hasPtcContainer = Array.isArray(rawDefs) && rawDefs.some(def => def?.name === 'run_code' || def?.name === 'cua_run_code')
+    // On DSH 0.3.0 when an agent's active root is PTC (`run_code` / `cua_run_code`),
+    // `tools.getAll(agent)` exposes only the container tool. Read the agent's own
+    // scope-restricted `tools.registrations` source so scheduled check scripts still
+    // see the agent's permitted non-container tools without ever bypassing per-agent
+    // `restrict()` boundaries or expanding when no PTC root is active.
+    const useScopedRegistrations = typeof toolsSvc.definitions !== 'function'
+      && hasPtcContainer
+      && typeof toolsSvc.registrations?.getAll === 'function'
+      && typeof toolsSvc.registrations?.get === 'function'
+    const defs = useScopedRegistrations ? toolsSvc.registrations.getAll(agent) : rawDefs
+    const effectiveResolve = useScopedRegistrations
+      ? (name, scope) => toolsSvc.registrations.get(name, scope)
+      : resolveTool
+    const hasPipeline = effectiveResolve !== undefined && typeof ctx.waterfall === 'function'
+    const pipeline = hasPipeline ? new ToolExecutionPipeline(ctx, { get: effectiveResolve }) : null
     const rootCallId = `sc-run:${randomUUID()}`
     let callCount = 0
     const functions = Object.create(null)
@@ -706,7 +726,7 @@ export function createScriptSchedules(rt) {
       if (DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (isGroup && GROUP_DISALLOWED_SCRIPT_TOOLS.has(def.name)) continue
       if (hidden?.has(def.name)) continue
-      if (typeof toolsSvc.executable === 'function' && !toolsSvc.executable(def.name, agent)) continue
+      if (effectiveResolve !== undefined && !effectiveResolve(def.name, agent)) continue
       const toolName = def.name
       functions[toolName] = async (rawArgs) => scriptCheckScope.run(true, async () => {
         if (signal.aborted) throw new Error(`Check timed out or aborted before calling ${toolName}`)
@@ -922,7 +942,10 @@ export function createScriptSchedules(rt) {
         const resolved = typeof runtime.resolve === 'function' ? await runtime.resolve(spec) : spec
         const result = await scriptCheckScope.run(true, () => runtime.run(resolved))
         const durationMs = Date.now() - startedAt
-        const logs = Array.isArray(result?.logs) ? result.logs.map(String).slice(0, 50) : []
+        const rawLogs = Array.isArray(result?.output)
+          ? result.output.map(entry => (typeof entry === 'string' ? entry : (typeof entry?.text === 'string' ? entry.text : String(entry))))
+          : (Array.isArray(result?.logs) ? result.logs.map(String) : [])
+        const logs = rawLogs.slice(0, 50)
         const failure = result?.error ?? result?.failure
         if (failure !== undefined) {
           const detail = String(failure.message || failure.kind || 'Script failed').slice(0, MAX_ERROR_CHARS)

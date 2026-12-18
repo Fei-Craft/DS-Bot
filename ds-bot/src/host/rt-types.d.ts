@@ -824,6 +824,8 @@ export interface HostRuntime {
   isComputerBusy: any
   /** @owner src/host/session-recovery.js */
   isCorruptSessionError: any
+  /** @owner src/host/deepseek-services.js */
+  isDeepseekAsrDisabled: any
   /** @owner src/host/bot-tasks.js */
   isDurableProofStillValid: any
   /** @owner src/host/folders.js */

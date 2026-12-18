@@ -62,6 +62,7 @@ const FAILURES = {
   ACCOUNT_TOKEN_INVALID: 'The DeepSeek account sign-in has expired',
   RATE_LIMIT: 'Too many requests to the model',
   CONTEXT_WINDOW_EXCEEDED: 'The conversation is too long for the model',
+  IMAGE_REQUEST_TOO_LARGE: 'An image in the request is too large for the model service',
   REQUEST_TOO_LARGE: 'The request is too large for the model service',
   TOOL_HISTORY_INVALID: 'The conversation history has an incomplete tool call',
   LOCAL_AGENT_SESSION_LOST: 'The local agent session could not be resumed',
