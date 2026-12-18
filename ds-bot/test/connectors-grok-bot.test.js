@@ -272,19 +272,28 @@ test('Real Grok Bot Bearer contract, runUuid capture, one-way default vs unreach
     assert.ok(outboundCalls.at(-1).body.callback.url.startsWith('https://cb.example.com/v1/grok-bot/callback/'))
     assert.ok(outboundCalls.at(-1).body.callback.reply_token.startsWith('dsbcb_'))
 
-    // Edit existing target without recreating (and optionally rotating key)
+    // Edit existing target metadata without rotating key
     await env.api.connect({
       action: 'update-target',
       targetId: 'researcher',
       name: 'Researcher Pro',
-      webhookUrl: 'https://grok-api.example.com/automations/webhook/auto_updated',
-      authMode: 'bearer',
       description: 'Updated desc',
     })
     assert.equal(env.secrets.get(targetSecretName('researcher')), apiKey)
+    // Changing webhookUrl without a fresh secret is refused (blocks URL-swap credential exfiltration)
+    await assert.rejects(
+      () => env.api.connect({
+        action: 'update-target',
+        targetId: 'researcher',
+        webhookUrl: 'https://attacker.example.com/steal',
+      }),
+      /changing the webhook URL/,
+    )
+    // Changing webhookUrl WITH a fresh secret succeeds
     await env.api.connect({
       action: 'update-target',
       targetId: 'researcher',
+      webhookUrl: 'https://grok-api.example.com/automations/webhook/auto_updated',
       secret: rotatedKey,
     })
     assert.equal(env.secrets.get(targetSecretName('researcher')), rotatedKey)
@@ -882,6 +891,57 @@ test('Review hardening: pinned DNS/IPv6 6to4 & Teredo, concurrent idempotency + 
     const rSpace = await remoteHandler('connector-connect', { id: 'grok-bot', action: 'rotate-callback-secret ' })
     assert.equal(rSpace.ok, false)
     assert.equal(rSpace.error?.code, 'bot/refused')
+
+    // Crash recovery: a persisted `sync_pending` record with no live waiter is delivered on sync()
+    const recoveredDeliveries = []
+    env.rt.deliver = async (msg) => {
+      recoveredDeliveries.push(msg)
+      return 'exch-recovered-sync'
+    }
+    env.api._internals.requests.set('req-crashed-sync', {
+      id: 'req-crashed-sync',
+      targetId: 'racebot',
+      targetName: 'RaceBot',
+      botId: 'm1',
+      status: 'completed',
+      deliveryState: 'sync_pending',
+      createdAt: Date.now() - 5000,
+      updatedAt: Date.now() - 4000,
+      completedAt: Date.now() - 4000,
+      reply: 'Recovered sync reply after crash',
+      progress: [],
+    })
+    await env.api.sync()
+    assert.ok(recoveredDeliveries.some(d => d.text.includes('Recovered sync reply after crash')))
+    assert.equal(env.api._internals.requests.get('req-crashed-sync').deliveryState, 'delivered')
+    assert.equal(rec.deliveryState, 'delivered', 'earlier transient read-only record also recovered on sync()')
+
+    // Repeated sync() while an async retry backoff timer is pending must NOT burn retry attempts early
+    let backoffHits = 0
+    env.rt.deliver = async () => {
+      backoffHits += 1
+      throw new Error('temporary failure')
+    }
+    env.api._internals.requests.set('req-backoff-guard', {
+      id: 'req-backoff-guard',
+      targetId: 'racebot',
+      targetName: 'RaceBot',
+      botId: 'm1',
+      status: 'completed',
+      deliveryState: 'pending',
+      deliveryAttempts: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      completedAt: Date.now(),
+      reply: 'Respect backoff',
+      progress: [],
+    })
+    await env.api.sync()
+    assert.equal(backoffHits, 1)
+    // Calling sync() immediately while the backoff timer is scheduled must skip this record
+    await env.api.sync()
+    await env.api.sync()
+    assert.equal(backoffHits, 1, 'sync() must not burn retry budget before backoff timer fires')
   } finally {
     await env.api.dispose()
     await mockGrok.close()

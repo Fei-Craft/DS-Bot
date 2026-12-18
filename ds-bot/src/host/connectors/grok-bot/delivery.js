@@ -164,6 +164,7 @@ export function createDeliveryManager({
       }
       record.deliveryState = 'delivered'
       delete record.deliveryError
+      delete record.nextDeliveryAt
       await store.persistNow()
       rt.notifyLive?.()
       return true
@@ -180,6 +181,7 @@ export function createDeliveryManager({
       if (retryIndex >= retryDelaysMs.length) {
         // Only transition to terminal `failed` after all retry attempts are truly exhausted.
         record.deliveryState = 'failed'
+        delete record.nextDeliveryAt
         await store.persistNow()
         rt.notifyLive?.()
         return false
@@ -189,8 +191,9 @@ export function createDeliveryManager({
       if (!isHostWritable()) {
         return false
       }
-      await store.persistNow()
       const delay = retryDelaysMs[retryIndex]
+      record.nextDeliveryAt = Date.now() + delay
+      await store.persistNow()
       const timer = setTimeout(() => {
         deliveryTimers.delete(record.id)
         void attemptAsyncDelivery(record)
@@ -205,11 +208,33 @@ export function createDeliveryManager({
 
   function flushPendingDeliveries() {
     if (isDisposed() || !isHostWritable()) return Promise.resolve()
+    const now = Date.now()
     const jobs = []
     for (const record of store.requests.values()) {
-      if (record.deliveryState === 'pending' && (record.status === 'completed' || record.status === 'failed')) {
-        jobs.push(attemptAsyncDelivery(record))
+      if (record.status !== 'completed' && record.status !== 'failed') continue
+      // Recover replies that crashed between persisting `sync_pending` and waking
+      // a synchronous waiter: once no live waiter exists, hand off to idempotent
+      // async delivery so replies are never stranded across restarts.
+      if (record.deliveryState === 'sync_pending' && (replyWaiters.get(record.id)?.size ?? 0) === 0) {
+        record.deliveryState = 'pending'
+        record.deliveryAttempts = record.deliveryAttempts ?? 0
+        delete record.nextDeliveryAt
       }
+      if (record.deliveryState !== 'pending') continue
+      // Never burn retry budget early while an in-flight delivery or backoff
+      // timer is already scheduled for this record.
+      if (deliveryInFlight.has(record.id) || deliveryTimers.has(record.id)) continue
+      if (typeof record.nextDeliveryAt === 'number' && record.nextDeliveryAt > now) {
+        const remaining = record.nextDeliveryAt - now
+        const timer = setTimeout(() => {
+          deliveryTimers.delete(record.id)
+          void attemptAsyncDelivery(record)
+        }, remaining)
+        timer.unref?.()
+        deliveryTimers.set(record.id, timer)
+        continue
+      }
+      jobs.push(attemptAsyncDelivery(record))
     }
     return jobs.length > 0 ? Promise.allSettled(jobs) : Promise.resolve()
   }

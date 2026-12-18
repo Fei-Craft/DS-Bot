@@ -484,7 +484,8 @@ function GrokBotPanel({ connector, actions, run, readOnly = false, busy = false 
   const isEditing = editingId !== null
   const editingTarget = isEditing ? targets.find(item => item.id === editingId) : null
   const editingPrevMode = editingTarget?.authMode === 'standard-webhooks' ? 'standard-webhooks' : 'bearer'
-  const needsNewSecret = !isEditing || editingPrevMode !== authMode
+  const urlChanged = isEditing && webhookUrl.trim() !== (editingTarget?.webhookUrl ?? '')
+  const needsNewSecret = !isEditing || editingPrevMode !== authMode || urlChanged
   const formOpen = !readOnly && (adding || isEditing)
   const canSubmit = !busy && !readOnly && name.trim() !== '' && webhookUrl.trim() !== '' && (!needsNewSecret || secret.trim() !== '')
   const urlDirty = publicBaseUrl.trim() !== (cb.publicBaseUrl ?? '')

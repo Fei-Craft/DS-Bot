@@ -259,7 +259,12 @@ export function install(rt, host) {
         return { status: record.status, ignored: true }
       }
       if (record.status === 'completed' || record.status === 'failed') {
-        if (record.deliveryState === 'pending') {
+        if (record.deliveryState === 'pending' || (record.deliveryState === 'sync_pending' && !hasWaiters(requestId))) {
+          if (record.deliveryState === 'sync_pending') {
+            record.deliveryState = 'pending'
+            record.deliveryAttempts = 0
+            await store.persistNow()
+          }
           triggerAsyncRecord = record
         }
         return { status: record.status, duplicate: true }
@@ -311,7 +316,11 @@ export function install(rt, host) {
       delete record.replyTokenExpiresAt
 
       if (hasWaiters(requestId)) {
-        record.deliveryState = 'sync'
+        // Two-phase sync handover: persist as recoverable `sync_pending` BEFORE
+        // waking waiters; the waiter marks final `sync` once it actually returns
+        // the tool result. If the process crashes in between, startup recovery
+        // converts `sync_pending` (with no live waiters) into idempotent async delivery.
+        record.deliveryState = terminalStatus === 'canceled' ? 'sync' : 'sync_pending'
         const errResp = await persistOrRollback()
         if (errResp) return errResp
         const woken = wakeWaiters(requestId, { settled: true, record })
@@ -854,6 +863,14 @@ export function install(rt, host) {
       const prev = existing[idx]
       const prevMode = normalizeAuthMode(prev.authMode)
       const nextMode = authMode !== undefined ? authMode : prevMode
+      const urlChanged = webhookUrl !== undefined && webhookUrl !== prev.webhookUrl
+      if (urlChanged && rawSecret === '') {
+        throw new Error(
+          nextMode === 'standard-webhooks'
+            ? 'Paste the webhook signing secret again when changing the webhook URL'
+            : 'Paste the webhook API key again when changing the webhook URL',
+        )
+      }
       if (nextMode !== prevMode && rawSecret === '') {
         throw new Error(
           nextMode === 'standard-webhooks'

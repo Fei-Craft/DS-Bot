@@ -171,6 +171,10 @@ export function createGrokBotTools({
     const waiterHandle = registerWaiter(record.id, waitSec, signal)
     const outcome = await waiterHandle.promise
     if (outcome.settled && outcome.record) {
+      if (outcome.record.deliveryState === 'sync_pending') {
+        outcome.record.deliveryState = 'sync'
+        void store.persistNow()
+      }
       return formatStatus(outcome.record)
     }
     if (outcome.aborted) {
@@ -533,6 +537,10 @@ export function createGrokBotTools({
 
           const outcome = await waiterHandle.promise
           if (outcome.settled && outcome.record) {
+            if (outcome.record.deliveryState === 'sync_pending') {
+              outcome.record.deliveryState = 'sync'
+              void store.persistNow()
+            }
             return formatStatus(outcome.record)
           }
           if (outcome.aborted) {

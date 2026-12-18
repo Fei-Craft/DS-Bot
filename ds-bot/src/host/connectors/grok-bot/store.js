@@ -107,7 +107,7 @@ export function createRequestStore({
     }
     const terminalIds = []
     for (const [id, rec] of requests) {
-      if (!isActiveStatus(rec.status) && rec.deliveryState !== 'pending') {
+      if (!isActiveStatus(rec.status) && rec.deliveryState !== 'pending' && rec.deliveryState !== 'sync_pending') {
         terminalIds.push(id)
       }
     }
@@ -173,6 +173,7 @@ export function createRequestStore({
             ...(typeof item.authenticatedVia === 'string' ? { authenticatedVia: item.authenticatedVia } : {}),
             ...(typeof item.deliveryState === 'string' ? { deliveryState: item.deliveryState } : {}),
             ...(typeof item.deliveryAttempts === 'number' ? { deliveryAttempts: item.deliveryAttempts } : {}),
+            ...(typeof item.nextDeliveryAt === 'number' ? { nextDeliveryAt: item.nextDeliveryAt } : {}),
             ...(typeof item.deliveryError === 'string' ? { deliveryError: item.deliveryError } : {}),
           })
         }
@@ -222,6 +223,7 @@ export function createRequestStore({
       ...(typeof rec.authenticatedVia === 'string' ? { authenticatedVia: rec.authenticatedVia } : {}),
       ...(typeof rec.deliveryState === 'string' ? { deliveryState: rec.deliveryState } : {}),
       ...(typeof rec.deliveryAttempts === 'number' ? { deliveryAttempts: rec.deliveryAttempts } : {}),
+      ...(typeof rec.nextDeliveryAt === 'number' ? { nextDeliveryAt: rec.nextDeliveryAt } : {}),
       ...(typeof rec.deliveryError === 'string' ? { deliveryError: redact(rec.deliveryError) } : {}),
     }
   }
