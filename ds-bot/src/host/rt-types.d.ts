@@ -330,6 +330,8 @@ export interface HostRuntime {
   clearGroupPresented: any
   /** @owner src/host/im/index.js */
   clearImOrigin: any
+  /** @owner src/host/turns.js */
+  clearLostUserPrompt: any
   /** @owner src/host/parts.js */
   clearPartSwitchBackoff: any
   /** @owner src/host/providers.js */
@@ -366,6 +368,8 @@ export interface HostRuntime {
   codeModeDeltaFor: any
   /** @owner src/host/bot-code-mode.js */
   codeModeFor: any
+  /** @owner src/host/bot-tasks.js */
+  collectReissuedSourceIds: any
   /** @owner src/host/computer/index.js */
   computerEndpoint: any
   /** @owner src/host/computer/index.js */
@@ -796,6 +800,8 @@ export interface HostRuntime {
   indexAgents: any
   /** @owner src/host/schedules.js */
   inScheduledCheck: any
+  /** @owner src/host/bot-tasks.js */
+  inspectBurnedPrompt: any
   /** @owner src/host/session-recovery.js */
   inspectCorruptSession: any
   /** @owner src/host/session-pool.js */
@@ -832,6 +838,8 @@ export interface HostRuntime {
   isDeepseekAsrDisabled: any
   /** @owner src/host/bot-tasks.js */
   isDurableProofStillValid: any
+  /** @owner src/host/models.js */
+  isEffortReplayDiscard: any
   /** @owner src/host/folders.js */
   isFolder: any
   /** @owner src/host/permissions.js */
@@ -1078,6 +1086,8 @@ export interface HostRuntime {
   notePendingDelivery: any
   /** @owner src/host/models.js */
   noteProviderStreamDispatch: any
+  /** @owner src/host/bot-tasks.js */
+  noteReissuedPrompt: any
   /** @owner src/host/bot-tasks.js */
   noteRoomLedgerRpcDurable: any
   /** @owner src/host/room-reports.js */
@@ -1872,6 +1882,8 @@ export interface HostRuntime {
   waitForRestore: any
   /** @owner src/host/handoffs.js */
   waitForResultPrunes: any
+  /** @owner src/host/bot-tasks.js */
+  waitForUserMessagePersisted: any
   /** @owner src/host/handoffs.js */
   waitingView: any
   /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
@@ -1890,6 +1902,8 @@ export interface HostRuntime {
   wasReplyDelivered: any
   /** @owner src/host/local-agents/index.js */
   withLocalAgentWorkspaceModels: any
+  /** @owner src/host/turns.js */
+  withLostPromptRecovery: any
   /** @owner src/host/groups.js */
   withoutLocalRoomRetryEchoes: any
   /** @owner src/host/im/index.js */

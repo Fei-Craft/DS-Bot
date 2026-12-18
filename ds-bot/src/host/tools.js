@@ -1810,6 +1810,7 @@ export function install(rt) {
       done: { type: 'boolean', description: 'true ticks the item, false unticks it; defaults to true (action "check")' },
     },
     output,
+    isConcurrencySafe: args => args?.action === 'list',
     async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
@@ -3675,6 +3676,7 @@ export function install(rt) {
     description: 'List shared MCP servers, skills, and packs, plus the capabilities attached to you.',
     parameters: {},
     output,
+    isConcurrencySafe: () => true,
     async execute(_args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)

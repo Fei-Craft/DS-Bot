@@ -823,7 +823,11 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
       if (activeChatKeyRef.current && (keys.has(activeChatKeyRef.current) || keys.has(composerSessionId) || keys.has(activeSessionId))) {
         keys.add(activeChatKeyRef.current)
       }
-      const receipt = [{ requestId: reqId, durable: true }]
+      const receipt = [{
+        requestId: reqId,
+        durable: true,
+        ...(data.recovered === true ? { recovered: true } : {}),
+      }]
       for (const key of keys) reconcileFailedSends(key, receipt)
     })
   }, [feed, activeSessionId, composerSessionId])
