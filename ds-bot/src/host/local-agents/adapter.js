@@ -175,6 +175,28 @@ const GROUP_NO_SECRET_ENV_RULE = '\n- Shell environment injection for DS Bot Sec
 const hasSecretEnv = secrets => secrets !== undefined && secrets !== null && Object.keys(secrets).length > 0
 const usesSharedAcpPeer = live => live?.spec?.kind === 'acp' && !live.spec?.sessionPerProcess && !hasSecretEnv(live.secrets)
 
+// A human steer can leave the original Bot trigger attached to the live turn.
+function canGuardPass(rt, id) {
+  const entry = rt?.live?.get?.(id)
+  const info = entry?.info
+  return info?.kind === SOURCE_KIND && info.audience !== 'user' && entry.userInput !== true
+    && !rt.groupOwners?.has?.(id) && !rt.taskOwners?.has?.(id)
+    && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request'].includes(info.role)
+}
+
+// A sentinel alone is inconclusive: ordinary prose can still follow it.
+// Hold only a possible prefix, even when the role or tag spans ACP notices.
+function passBoundary(text) {
+  const start = /^\s*([[【]\s*pass\s*[\]】])\s*(user[^\S\r\n]*[\r\n]\s*)?/i.exec(text)
+  const tail = start && text.slice(start[0].length)
+  if (start && /^<USER_REQUEST>(?=[\s>]|$)/i.test(tail)) return { action: 'truncate', sentinel: start[1] }
+  if (text.length > 64) return { action: 'flush' }
+  const partial = start
+    ? '<USER_REQUEST>'.startsWith(tail.toUpperCase()) || (!start[2] && /^(?:u|us|use|user\s*)$/i.test(tail))
+    : /^\s*(?:[[【]\s*(?:p|pa|pas|pass\s*)?)?$/i.test(text)
+  return { action: partial ? 'hold' : 'flush' }
+}
+
 // A title request never reaches the CLI.
 const TITLE_ARRAY_PREFIX = 'Generate the session title from this JSON array of human messages:'
 const TITLE_OBJECT_PREFIX = 'Update the session title from this JSON object:'
@@ -1473,9 +1495,14 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   // The turn under way ends: the CLI stops, and a call it waits on gets an answer.
   stopTurn(live, reason) {
+    live.queue.length = 0
+    return this.cancelPrompt(live, reason)
+  }
+
+  // Cancelling one CLI prompt must not discard input queued for a later prompt.
+  cancelPrompt(live, reason) {
     live.state = 'idle'
     live.stopped = true
-    live.queue.length = 0
     // Refuse late loopback calls the cancelled turn fires before it notices the
     // stop: the tool result and the cancel travel on different channels, so
     // anything the CLI posts in between belongs to the dead turn, never the
@@ -3199,6 +3226,18 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (options.signal?.aborted) onAbort()
     else options.signal?.addEventListener('abort', onAbort)
     const report = payload => this.deps.rt?.noteLocalAgentEvent?.(live.sessionId, payload)
+    let passPrefix = live.spec?.kind === 'acp' ? '' : undefined
+    const emitText = function* (event) {
+      report(event)
+      if (event.text.trim() !== '' && live.autoRefused?.length > 0) live.textAfterAutoRefusal = true
+      if (textIndex === -1) {
+        if (thinkIndex !== -1) { yield { type: 'block-end', index: thinkIndex, block: { type: 'reasoning', text: thinkBuf } }; thinkIndex = -1; thinkBuf = '' }
+        yield { type: 'block-start', index: index++, blockType: 'text' }
+        textIndex = index - 1
+      }
+      textBuf += event.text
+      yield { type: 'text-delta', index: textIndex, text: event.text }
+    }
     const reopenOrAbort = async (queuedItems, opts) => {
       if (options.signal?.aborted) {
         this.stashQueuedContext(live.sessionId, queuedItems)
@@ -3249,18 +3288,39 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       // A finished turn's leftovers must not answer the turn this stream reads.
       if (event.type !== 'permission' && event.type !== 'call' && event.turnId !== undefined && live.turnTag !== undefined && event.turnId !== live.turnTag) continue
+      // Usage and status updates do not end a text block.
+      if (passPrefix && ['thought', 'activity', 'call', 'permission', 'done', 'error'].includes(event.type)) {
+        yield* emitText({ type: 'text', text: passPrefix })
+        passPrefix = undefined
+      }
       switch (event.type) {
         case 'text': {
-          report(event)
-          if (event.text.trim() !== '' && live.autoRefused?.length > 0) live.textAfterAutoRefusal = true
-          if (textIndex === -1) {
-            if (thinkIndex !== -1) { yield { type: 'block-end', index: thinkIndex, block: { type: 'reasoning', text: thinkBuf } }; thinkIndex = -1; thinkBuf = '' }
-            yield { type: 'block-start', index: index++, blockType: 'text' }
-            textIndex = index - 1
+          if (passPrefix === undefined) {
+            yield* emitText(event)
+            break
           }
-          textBuf += event.text
-          yield { type: 'text-delta', index: textIndex, text: event.text }
-          break
+          const text = passPrefix + event.text
+          const { action, sentinel } = canGuardPass(this.deps.rt, live.sessionId) ? passBoundary(text) : { action: 'flush' }
+          if (action === 'hold') {
+            passPrefix = text
+            break
+          }
+          passPrefix = undefined
+          if (action === 'flush') {
+            yield* emitText({ ...event, text })
+            break
+          }
+          // ACP suppresses done after cancel. Settle the clean sentinel here,
+          // before any part of the forged request reaches the host or the UI.
+          live.mute = true
+          live.continuation = undefined
+          this.cancelPrompt(live, 'unexpected continuation after [PASS]')
+          this.flushContext(live)
+          this.deps.rt.warn?.('ds-bot: truncated continuation after [PASS] (session=%s, dropped=%d)', live.sessionId, text.length - sentinel.length)
+          yield* emitText({ type: 'text', text: sentinel })
+          yield* closeBlocks()
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
         }
         case 'thought':
         case 'activity': {
