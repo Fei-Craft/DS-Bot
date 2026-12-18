@@ -1408,7 +1408,9 @@ export function openOsPath(target, action, isDirectory, opts = {}) {
         child.unref?.()
         finishOk()
       }, settleMs)
-      timer.unref?.()
+      // Keep the settle/timeout timer referenced until finishOk/finishErr clears it:
+      // unref'ing it lets Node 22 drain the event loop before settleMs fires when
+      // spawnFn is mocked or the child handle is not keeping the loop alive.
     })
   })
 }

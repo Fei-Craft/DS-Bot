@@ -30,7 +30,7 @@ import { lookOf } from './mark.js'
 import { TeamSidebar, YouAvatar, AccountLauncher, FooterAccount, BrandMark, BrandName, BotReturn, SIDEBAR_CSS, RETURN_CSS, holdShellShortcuts } from './sidebar.js'
 import { installSettingsShell, SETTINGS_SHELL_CSS } from './settings-shell.js'
 import { frameLayout, DSH_NARROW } from './frame-layout.js'
-import { installFrameWatch } from './frame-watch.js'
+import { hasOpenDshDrawer, installFrameWatch } from './frame-watch.js'
 import { HeaderPill } from './header.js'
 import { watchAgentTerminals } from './agent-terminals.js'
 import { ComposerPlus, ComposerVoice, DraftKeeper, menuIcons } from './composer.js'
@@ -54,6 +54,7 @@ import { FailureCell, TURN_ERROR_CSS } from './turn-error.js'
 import { coversConversation, Overlays } from './overlays.js'
 import { BROWSER_CSS } from './browser-pane.js'
 import { SECRET_CSS } from './secret-card.js'
+import { SESSION_RECOVERY_CSS } from './session-recovery-card.js'
 import { CONNECTOR_CSS } from './connectors.js'
 import { CONNECTORS_PAGE_CSS } from './connectors-page.js'
 import { PROVIDERS_CSS } from './providers-page.js'
@@ -773,8 +774,12 @@ export function apply(ctx) {
         }
         writeMode(mode)
         surface.set(state => ({ ...state, mode }))
-        if (mode === 'agent' && window.innerWidth >= DSH_NARROW && frame.getSnapshot().collapsed) ctx.layout.toggleSidebar()
+        if (mode === 'agent' && window.innerWidth >= DSH_NARROW && frame.getSnapshot().collapsed === true) ctx.layout.toggleSidebar()
         if (mode !== 'bot') return
+        // Must check and close an open DSH narrow drawer BEFORE selectPanel(null): upstream
+        // selectPanel(null) mutates narrowExpanded=false synchronously before React flushes
+        // [data-sidebar-collapsed], so reversing the order would toggle the drawer back open.
+        if (hasOpenDshDrawer()) ctx.layout.toggleSidebar()
         if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null)
         ensureBotHome()
       },
@@ -872,7 +877,7 @@ export function apply(ctx) {
         const navigation = ctx.get('pluginNavigation')
         if (navigation !== undefined) return { navigate: () => navigation.openBundle(VOICE_BUNDLE) }
         const speech = ctx.get('remote.speech')
-        return speech === undefined || providerId === undefined ? null : { prepare: () => requestPreparation(speech, providerId) }
+        return speech === undefined || typeof providerId !== 'string' || providerId.trim() === '' ? null : { prepare: () => requestPreparation(speech, providerId) }
       },
       closingReply: (sessionId, turn) => {
         try {
@@ -965,7 +970,7 @@ export function apply(ctx) {
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: botId => actions.computerAllowForeground(botId),
   }), 'ds-bot: computer bridge')
-  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame, sidebarPref, settingsShellHeld } })
+  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, mergedSessionStatus: sessionStatus.source } })
   // Since DSH 0.2.1-alpha.3 user text is drawn by rules and a content factory, not the
   // primitives' text projection; the user's bubble draws with either (user-message.js).
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === 'function'
@@ -1113,11 +1118,19 @@ export function apply(ctx) {
   // forward their own `actions` prop or store onto a shadowed entry, clobbering
   // `inject().actions` (#2278). Pinning DS Bot's action bag on each registered
   // component guarantees our views keep DS Bot's `actions` across the slot boundary.
+  const resolveSessionStatusHook = (props) => (
+    sessionStatus.hasActiveSource() && typeof props.useMergedSessionStatus === 'function'
+      ? props.useMergedSessionStatus
+      : props.useSessionStatus
+  )
   const pinnedComponents = new WeakMap()
   const pinActions = (Comp) => {
     let Bound = pinnedComponents.get(Comp)
     if (Bound === undefined) {
-      Bound = props => h(Comp, { ...props, actions })
+      Bound = (props) => {
+        const useSessionStatus = resolveSessionStatusHook(props)
+        return h(Comp, { ...props, ...(useSessionStatus !== undefined ? { useSessionStatus } : {}), actions })
+      }
       Bound.displayName = `DsBot(${Comp.displayName || Comp.name || 'Slot'})`
       pinnedComponents.set(Comp, Bound)
     }
@@ -1131,7 +1144,8 @@ export function apply(ctx) {
       sidebarMounts += 1
       return () => { sidebarMounts -= 1 }
     }, [])
-    return h(TeamSidebar, { ...props, actions })
+    const useSessionStatus = resolveSessionStatusHook(props)
+    return h(TeamSidebar, { ...props, ...(useSessionStatus !== undefined ? { useSessionStatus } : {}), actions })
   }
   SidebarSeat.displayName = 'DsBot(TeamSidebar)'
   pinnedComponents.set(SidebarSeat, SidebarSeat)
@@ -1205,7 +1219,7 @@ export function apply(ctx) {
     [DSH_SHELL_CSS, 'dsh-shell'],
     [SIDEBAR_CSS, 'sidebar'],
     [INBOX_CSS, 'inbox'],
-    [SECRET_CSS + CONNECTOR_CSS + CONNECTORS_PAGE_CSS + PROVIDERS_CSS, 'secrets'],
+    [SECRET_CSS + SESSION_RECOVERY_CSS + CONNECTOR_CSS + CONNECTORS_PAGE_CSS + PROVIDERS_CSS, 'secrets'],
     [LEARNING_CSS, 'learning'],
     [AGENT_PRESET_CSS, 'agent-presets'],
     [MODEL_CSS + FOLDER_CSS + PERMISSION_CSS + BOT_SETTINGS_CSS + BOT_MODELS_CSS + AGENT_CARDS_CSS + GROUP_SETTINGS_CSS + AVATAR_LIBRARY_CSS, 'models'],

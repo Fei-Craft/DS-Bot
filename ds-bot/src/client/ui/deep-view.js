@@ -273,6 +273,7 @@ export function DeepViewRow({
   onToggle = null,
   hasBody = false,
   showChevron = true,
+  collapsible = true,
   tone = undefined,
   className = '',
   headClassName = '',
@@ -300,7 +301,7 @@ export function DeepViewRow({
         type: 'button',
         className: headClassName ? `dsb-tool-head ${headClassName}` : 'dsb-tool-head',
         title: headTitle,
-        'aria-expanded': hasBody ? expanded : undefined,
+        'aria-expanded': hasBody && collapsible ? expanded : undefined,
         onClick: onToggle,
         ...headDataAttrs,
       }, ...headContent)

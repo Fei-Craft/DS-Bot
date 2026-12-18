@@ -216,6 +216,9 @@ export function installPluginManagerBridge(rt, api) {
   }
 
   async function requestPluginApproval(exec, bot, details) {
+    if (exec.signal?.aborted) {
+      throw new Error('The approval was cancelled, so nothing changed.')
+    }
     const approval = ctx.get?.('approval')
     if (approval === undefined || typeof rt.requestActionApproval !== 'function' || exec.agent?.session === undefined) {
       throw new Error('This plugin change needs the user\'s approval, and there is no way to ask here, so nothing changed. The user can make this change in Settings → Plugins.')

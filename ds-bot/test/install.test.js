@@ -100,6 +100,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/disposed',
     'on workspace/session-archived',
     'effect ds-bot: session pool',
+    'on workspace/session-archived',
+    'effect ds-bot: delivery',
     'effect ds-bot: privacy cache',
     'on tools/execute',
     'on session-manager/session-deleted',
