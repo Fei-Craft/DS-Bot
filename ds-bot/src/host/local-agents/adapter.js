@@ -2191,6 +2191,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           continue
         }
       }
+      if (resolution?.parkedPrimary === true) {
+        throw this.parkedRouteError(requestedRoute)
+      }
       if (resolution?.route == null
         && Array.isArray(resolution?.parkedRoutes)
         && resolution.parkedRoutes.length > 0

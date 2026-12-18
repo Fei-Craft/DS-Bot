@@ -1023,7 +1023,12 @@ export function install(rt, {
     adapter.invalidateStaleRoutes()
     applyRoutes()
     if (strippedThisAdopt.length > 0 && rt.readOnly?.() === undefined) {
-      void rt.save?.().then(() => {
+      const leaseState = captureWriteLease()
+      void rt.save?.({
+        required: true,
+        ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
+      }).then((result) => {
+        if (result?.skipped !== undefined) return
         for (const [route, sid, staleCliId] of strippedThisAdopt) {
           const staleMap = pendingStaleAdoptedSessions.get(route)
           if (staleMap?.get(sid) === staleCliId) {
@@ -2220,17 +2225,43 @@ export function install(rt, {
       ? outcome.targetSessions
       : (hasEpochChanged() && outcome?.baselineSessions instanceof Map ? outcome.baselineSessions : null))
     const currentEffectiveSignedIn = () => (hasEpochChanged() ? undefined : outcome?.signedIn)
-    const isOutdatedAfterAdoption = () => {
+    const configChangedAfterAdoption = () => {
       if (!hasEpochChanged()) return false
-      if (outcome.expectedConfigFingerprint !== undefined) {
-        const specNow = adapter.specOf(route)
-        if (specNow === undefined || manager.fingerprintOf(specNow) !== outcome.expectedConfigFingerprint) return true
-      }
-      const targets = currentScopedTargets()
-      if (targets !== null && !hasMatchingRouteSessions(route, targets)) return true
-      return false
+      if (outcome.expectedConfigFingerprint === undefined) return false
+      const specNow = adapter.specOf(route)
+      return specNow === undefined || manager.fingerprintOf(specNow) !== outcome.expectedConfigFingerprint
     }
-    if (isOutdatedAfterAdoption()) return
+    const noSessionsToDeleteAfterAdoption = () => {
+      if (!hasEpochChanged()) return false
+      const targets = currentScopedTargets()
+      return targets !== null && !hasMatchingRouteSessions(route, targets)
+    }
+    const refreshLiveSignInOnly = async () => {
+      manager.clearIdentityCache(route)
+      const split = splitProfileRoute(route)
+      if (split !== null) {
+        profileProbes.get(route)?.signInAbort?.abort()
+        profileProbes.delete(route)
+        const entry = store().profiles.find(profile => profile?.baseRoute === split.baseRoute && profile?.id === split.profileId)
+        if (entry !== undefined) await probeProfileSignIn(entry, { force: true }).catch(() => {})
+      } else {
+        const entry = found.get(route)
+        if (entry !== undefined) {
+          entry.signInEpoch = ++nextProbeEpoch
+          entry.signInAbort?.abort()
+          delete entry.signInProbe
+          delete entry.signInAbort
+          delete entry.signedIn
+          delete entry.signedInAt
+          await probeEntrySignIn(entry, { force: true }).catch(() => {})
+        }
+      }
+    }
+    if (configChangedAfterAdoption()) return
+    if (noSessionsToDeleteAfterAdoption()) {
+      await refreshLiveSignInOnly()
+      return
+    }
     const leaseState = captureWriteLease()
     const readOnlyReason = rt.readOnly?.()
     if (readOnlyReason !== undefined) {
@@ -2246,7 +2277,11 @@ export function install(rt, {
     // rollback-written record — carrying the old account's cliSessionId —
     // behind (Hiro P1-3).
     await adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
-    if (isOutdatedAfterAdoption()) return
+    if (configChangedAfterAdoption()) return
+    if (noSessionsToDeleteAfterAdoption()) {
+      await refreshLiveSignInOnly()
+      return
+    }
     const scopedTargets = currentScopedTargets()
     const capturedTargets = scopedTargets ?? (hasEpochChanged() ? preCloseTargets : snapshotRouteSessions(route))
     const effectiveSignedIn = currentEffectiveSignedIn()
@@ -2276,10 +2311,13 @@ export function install(rt, {
         if (typeof effectiveSignedIn === 'boolean') {
           entry.signedIn = effectiveSignedIn
           entry.signedInAt = now()
+        } else {
+          await probeEntrySignIn(entry, { force: true }).catch(() => {})
         }
       }
     }
-    if (isOutdatedAfterAdoption()) return
+    if (configChangedAfterAdoption()) return
+    if (noSessionsToDeleteAfterAdoption()) return
     try {
       assertWriteLease(leaseState)
       // The invalidation is not done until the dropped sessions are durably on

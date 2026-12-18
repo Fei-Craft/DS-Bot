@@ -5931,3 +5931,200 @@ test('failover triggered by signed-out primary emits sign-in wording instead of 
   assert.equal(/reached quota/i.test(switched.text), false, `signed-out failover must not claim reached quota: ${switched.text}`)
   assert.match(switched.text, /not signed in/i)
 })
+
+test('skipped cleanup save after lock reclaim retains pending stale adopted session until actually written (R34 P1-1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r34-skip-save-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dirA = join(home, 'dir-a')
+  const dirB = join(home, 'dir-b')
+  let onAdoptedCb
+  let isReadOnly = true
+  let skipNextSave = true
+  let diskState = {
+    bots: {},
+    rooms: {},
+    agents: {},
+    localAgents: {
+      custom: [],
+      profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirB }],
+      retiredProfiles: [],
+      globals: {},
+      sessions: { 's-a': { route: 'local-codex-cli@work', cliSessionId: 'thread-a' } },
+      windows: {},
+    },
+  }
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-a': { route: 'local-codex-cli@work', cliSessionId: 'thread-a' } },
+        windows: {},
+      },
+    },
+    readOnly: () => (isReadOnly ? 'locked' : undefined),
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {
+      if (skipNextSave) {
+        skipNextSave = false
+        return { skipped: 'read-only-transition' }
+      }
+      diskState = structuredClone(rt.state)
+      return { ok: true }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // Read-only adopt dirA -> dirB.
+  Object.assign(rt.state, structuredClone(diskState))
+  onAdoptedCb()
+
+  // Reclaim write lock, first save returns { skipped } -> must NOT prune pending stale triple.
+  isReadOnly = false
+  Object.assign(rt.state, structuredClone(diskState))
+  onAdoptedCb()
+  await new Promise(r => setTimeout(r, 15))
+  assert.equal(diskState.localAgents.sessions['s-a']?.cliSessionId, 'thread-a', 'skipped save did not update disk yet')
+
+  // Next reload of diskState still strips thread-a and persists deletion cleanly.
+  Object.assign(rt.state, structuredClone(diskState))
+  onAdoptedCb()
+  await new Promise(r => setTimeout(r, 15))
+  assert.equal(rt.state.localAgents.sessions['s-a'], undefined, 'skipped save must not lose pending stale cleanup')
+  assert.equal(diskState.localAgents.sessions['s-a'], undefined, 'second writable save persists deletion')
+})
+
+test('first login completing after unrelated adoption refreshes cached signedIn=false to true even with zero old sessions (R34 P1-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r34-first-login-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let onAdoptedCb
+  let signedInNow = false
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  const fakeBin = join(home, 'codex-first-login.mjs')
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  writeFileSync(fakeBin, '#!/usr/bin/env node\nconsole.log("https://auth.openai.com/device"); setTimeout(() => process.exit(0), 100);\n')
+  chmodSync(fakeBin, 0o755)
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => signedInNow,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+
+  const before = await rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(before.detected.find(d => d.route === 'local-codex-cli')?.signedIn, false)
+
+  await rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  // Unrelated adoption while login is in flight, and CLI now authenticates.
+  rt.state.rooms.r1 = { id: 'r1', name: 'Other' }
+  onAdoptedCb()
+  signedInNow = true
+
+  for (let i = 0; i < 40; i += 1) {
+    const st = await rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+    if (st.state === 'complete' || st.state === 'failed') break
+    await new Promise(r => setTimeout(r, 25))
+  }
+  const after = await rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(after.detected.find(d => d.route === 'local-codex-cli')?.signedIn, true, 'verified login after unrelated adoption must refresh stale signedIn=false cache')
+})
+
+test('parked primary route fails fast without returning backup B or emitting false failover status notice (R34 P2)', async (t) => {
+  const statusEvents = []
+  let failSave = false
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async (_path, _check, opts) => Boolean(opts?.extraEnv?.CODEX_HOME),
+    onSave: async () => { if (failSave) throw new Error('disk full') },
+  })
+  host.rt.noteLocalAgentEvent = (_sid, ev) => statusEvents.push(ev)
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Healthy Backup' })
+  const adapter = host.getAdapter()
+
+  // Park primary A via failed logout cleanup.
+  failSave = true
+  await assert.rejects(
+    host.rt.localAgentsEndpoint('local-agent-logout', { route: 'local-codex-cli' }),
+    /cleanup could not be saved/i,
+  )
+  failSave = false
+
+  // Selector must refuse to route around a parked primary.
+  const selected = adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-r34-parked' })
+  assert.equal(selected.route, null)
+  assert.equal(selected.parkedPrimary, true)
+
+  // stream() must fail fast with LOCAL_AGENT_EXIT and emit zero failover switch notices.
+  await assert.rejects(async () => {
+    for await (const chunk of adapter.stream({
+      sessionId: 's-r34-parked',
+      provider: 'local-codex-cli',
+      model: 'default',
+      messages: [{ id: 'm-1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })) { void chunk }
+  }, err => err?.code === 'LOCAL_AGENT_EXIT')
+  assert.equal(statusEvents.length, 0, 'parked primary must not emit a false Switched to Backup notice')
+})

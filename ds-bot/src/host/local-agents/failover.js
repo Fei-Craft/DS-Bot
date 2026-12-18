@@ -379,6 +379,21 @@ export class QuotaFailoverPool {
     const healthy = eligible.filter(entry => entry.cooldown === null)
     const requestedEntry = poolEntries.find(entry => entry.route === requestedRoute)
 
+    if (requestedEntry?.parked === true) {
+      const signedInPool = poolEntries.filter(entry => entry.signedIn !== false).map(entry => entry.route)
+      return {
+        route: null,
+        switched: false,
+        allExhausted: false,
+        parkedPrimary: true,
+        parkedRoutes: [requestedRoute],
+        poolSize: unique.length,
+        signedInPool,
+        earliestResetAt: null,
+        fromCooldown: requestedEntry.cooldown ?? null,
+      }
+    }
+
     if (healthy.length === 0) {
       // Any non-excluded candidate currently under a transient route gate (e.g. an
       // in-progress login finishing or a config save completing) may become usable
