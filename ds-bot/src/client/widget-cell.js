@@ -250,7 +250,12 @@ export function WidgetCell({ sessionId, callId, args, done, isError, roster, act
     return h('div', { ref: cellRef, className: 'bt-q-inline' },
       h(SettledView, { title: shown.title, view: shown.view, closed, sessionId }))
   }
-  return h('div', { ref: cellRef, className: 'bt-q-inline' }, h(BlueprintCard, { title: shown.title, view: shown.view, sessionId }))
+  return h(TranscriptView, { cellRef, title: shown.title, view: shown.view, sessionId })
+}
+
+export function TranscriptView({ cellRef, title, view, sessionId }) {
+  if (view === null || typeof view !== 'object' || Array.isArray(view)) return h(CellEmpty)
+  return h('div', { ref: cellRef, className: 'bt-q-inline' }, h(BlueprintCard, { title, view, sessionId }))
 }
 
 export function ClosedView({ title, view, closed, sessionId }) {
@@ -313,7 +318,7 @@ export function AnsweredView({ node }) {
   if (view === null || typeof view !== 'object' || view.view === undefined) return h(CellEmpty)
   const answers = Array.isArray(payload.answers) ? payload.answers : []
   const answer = answers.find(entry => entry?.id === view.id) ?? answers[0] ?? null
-  return h('div', { className: 'bt-q-inline' }, h(SettledView, { id: view.id, title: view.title ?? '', view: view.view, answer }))
+  return h('div', { className: 'bt-q-inline' }, h(SettledView, { id: view.id, title: view.title ?? '', view: view.view, answer, sessionId: data.sessionId }))
 }
 
 export function AnsweredReply({ node }) {

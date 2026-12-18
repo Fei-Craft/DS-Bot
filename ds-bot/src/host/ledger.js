@@ -2297,11 +2297,28 @@ export function install(rt) {
     // True only when `record` is present in `book` and confirmed persisted on disk.
     isPersisted: (book, record) => {
       if (!record || typeof record !== 'object') return false
+      // A known-unpersisted record (queued append, rolled-back append, read-only append,
+      // pending import) answers from memory without opening the book or checking the lease.
+      if (unpersisted.has(record)) return false
       const entry = open(book)
       if (entry.pendingImport !== undefined) return false
-      if (unpersisted.has(record)) return false
       if (Number.isInteger(record.seq)) return entry.bySeq.get(record.seq) === record
       return entry.records.includes(record)
+    },
+    // Reuses one `open(book)` result (which resolves the current write-lease/lock state and
+    // the entry's `pendingImport` state) for a single synchronous scan. Each returned check
+    // is O(1) in-memory (`unpersisted` WeakSet plus the same `bySeq`/`records` identity
+    // comparison as `isPersisted`) and never opens the book or stats the lock again.
+    // Do not carry the returned predicate across an `await`: appends and settlements can
+    // change persistence in the next synchronous frame.
+    persistedSnapshot: (book) => {
+      const entry = open(book)
+      const importable = entry.pendingImport === undefined
+      return (record) => {
+        if (!importable || !record || typeof record !== 'object' || unpersisted.has(record)) return false
+        if (Number.isInteger(record.seq)) return entry.bySeq.get(record.seq) === record
+        return entry.records.includes(record)
+      }
     },
     persistedGen: book => persistedGen.get(book) ?? 0,
     drop,
