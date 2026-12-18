@@ -1072,3 +1072,68 @@ test('P1 merge regression (resume.js): SQLite restart recovery delivers pending 
   assert.deepEqual(delivered.flatMap(m => m.content.filter(b => b.type === 'file').map(b => b.attachment)), [attachment], 'recovered child reply must preserve file attachments')
   assert.doesNotMatch(combined, /Belongs to Chief work, not Writer/, 'work owned by another Bot must not leak here')
 })
+
+test('uncommitted coordWorkId claim, settleEffortReplay, and permanent session release retire pendingDirectBySession while idle-unload preserves it', async (t) => {
+  const host = await startHost(t, { team: makeTeam() })
+
+  await host.rt.deliver({
+    fromId: 'a',
+    toId: 'b',
+    sessionId: 'dm-b',
+    role: 'request',
+    exchangeId: 'ex-coord-pre-um',
+    coordWorkId: 'w-coord-pre-um',
+    text: 'do work',
+  })
+  const coordMsg = host.agents.get('dm-b').calls.at(-1)[1]
+  assert.deepEqual(host.rt.unreadOf('dm-b').map(item => item.exchangeId), ['ex-coord-pre-um'])
+  host.emit('dm-b', 'turn/start', { turn: 1 })
+  for (const listener of host.ctx.listeners.get('agent/inbox/claimed') ?? []) {
+    listener({ agent: host.agents.get('dm-b'), message: coordMsg, turn: 1 })
+  }
+  host.emit('dm-b', 'turn/end', {
+    turn: 1,
+    reason: { kind: 'error', error: { code: 'MODEL_SWITCH_COMPACTION_FAILED', message: 'Compaction failed' } },
+  })
+  assert.deepEqual(host.rt.unreadOf('dm-b'), [], 'coordWorkId delivery failing before user/message must retire pendingDirectBySession')
+
+  await host.rt.deliver({
+    fromId: 'a',
+    toId: 'b',
+    sessionId: 'dm-b',
+    role: 'request',
+    exchangeId: 'ex-replay-coord',
+    coordWorkId: 'w-replay-coord',
+    text: 'replay me',
+  })
+  const replayMsg = host.agents.get('dm-b').calls.at(-1)[1]
+  assert.deepEqual(host.rt.unreadOf('dm-b').map(item => item.exchangeId), ['ex-replay-coord'])
+  host.rt.settleEffortReplay('dm-b', 2, [replayMsg.source], new Error('replay cancelled'))
+  assert.deepEqual(host.rt.unreadOf('dm-b'), [], 'settleEffortReplay must retire pendingDirectBySession unconditionally')
+
+  await host.rt.deliver({
+    fromId: 'a',
+    toId: 'c',
+    sessionId: 'dm-c',
+    role: 'kickoff',
+    exchangeId: 'ex-release-check',
+    text: 'hello',
+  })
+  assert.deepEqual(host.rt.unreadOf('dm-c').map(item => item.exchangeId), ['ex-release-check'])
+  host.rt.releaseSession('dm-c', { reason: 'idle-unload', force: true })
+  assert.deepEqual(host.rt.unreadOf('dm-c').map(item => item.exchangeId), ['ex-release-check'], 'idle-unload must not drop pending deliveries')
+  host.rt.releaseSession('dm-c', { reason: 'archived', force: true })
+  assert.deepEqual(host.rt.unreadOf('dm-c'), [], 'permanent session release must drop pending deliveries')
+
+  await host.rt.deliver({
+    fromId: 'a',
+    toId: 'b',
+    sessionId: 'dm-b',
+    role: 'kickoff',
+    exchangeId: 'ex-bot-deleted',
+    text: 'hello again',
+  })
+  assert.deepEqual(host.rt.unreadOf('dm-b').map(item => item.exchangeId), ['ex-bot-deleted'])
+  await host.rt.releaseBot('b', ['dm-b'])
+  assert.deepEqual(host.rt.unreadOf('dm-b'), [], 'releaseBot must clear pending deliveries for released sessions')
+})

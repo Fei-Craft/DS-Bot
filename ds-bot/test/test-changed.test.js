@@ -450,7 +450,7 @@ describe('test-changed dependency graph and selection', () => {
     }
     const css = selectAffectedTests([{ path: 'app/ui/src/app.css' }], { pluginRoot: PLUGIN_ROOT, graph })
     assert.equal(css.mode, 'selected')
-    assert.deepEqual(css.tests, ['test/style-debt.test.js'])
+    assert.deepEqual(css.tests, ['test/style-debt.test.js', 'test/transcript-polish.test.js'])
     for (const path of ['cloud-auth/schema.sql', 'cloud-auth/wrangler.example.jsonc', 'cloud-auth/README.md']) {
       const result = selectAffectedTests([{ path }], { pluginRoot: PLUGIN_ROOT, graph })
       assert.equal(result.mode, 'selected', path)
