@@ -92,10 +92,13 @@ test('the thinking level of the picked model goes to the group and every member;
   ])
 })
 
-test('the picker keeps saying what a pick does once the group runs on a model', () => {
-  const { tree } = picker({ room: { ...room, model: 'official/flash' } })
+test('the picker keeps its group-wide scope cue inline once the group runs on a model', () => {
+  const { tree, menu } = picker({ room: { ...room, model: 'official/flash' } })
   const hint = walk(tree).find(node => node.props?.className === 'bt-gm-hint')
-  assert.deepEqual(plain(hint?.props.children), ["Change every member's model"])
+  assert.equal(hint, undefined)
+  const scope = walk(menu.props.leading).find(node => node.props?.className === 'bt-gm-scope')
+  assert.deepEqual(plain(scope?.props.children), ['All'])
+  assert.equal(menu.props.label, "Change every member's model")
 })
 
 // `EffortBar` hands back the save it started and queues its next stop behind it, so a pick

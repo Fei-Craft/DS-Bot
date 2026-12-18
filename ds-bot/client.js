@@ -69054,12 +69054,14 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick: onPick2, onPi
     chooseEffort: (effort) => onPickEffort ? onPickEffort(effort) : run2(actions.updateBot(bot.id, { effort: effort ?? null }))
   };
 }
-var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen, onClick, unsetLabel, label }) => {
+var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen, onClick, unsetLabel, label, leading }) => {
   const { shown, models: models2, withEfforts, effortLabel, inherited, local, current: current2 } = picker;
   const emptyLabel = label ?? unsetLabel ?? t("Choose a model");
   const accessibleName = label !== void 0 ? `${label}: ${shown?.name ?? t("none")}` : unsetLabel !== void 0 ? `${picker.bot.name}: ${shown?.name ?? unsetLabel}` : t("Model: {model}", { model: shown?.name ?? t("none") });
   if (compact2) {
     const sub2 = withEfforts && effortLabel !== void 0 ? effortLabel : null;
+    const shownTitle = shown ? sub2 ? `${shown.name} · ${sub2}` : shown.name : "";
+    const title = label !== void 0 ? shownTitle ? `${label} · ${shownTitle}` : label : shownTitle || emptyLabel;
     return (0, import_react44.createElement)(
       "button",
       {
@@ -69070,11 +69072,12 @@ var modelTrigger = (picker, { wide, compact: compact2, disabled, button, isOpen,
         "aria-haspopup": "menu",
         "aria-expanded": isOpen,
         "aria-label": accessibleName,
-        title: shown ? sub2 ? `${shown.name} · ${sub2}` : shown.name : emptyLabel,
+        title,
         "data-missing": shown !== void 0 && !shown.served && models2.length > 0 ? "" : void 0,
         "data-empty": !shown || void 0,
         onClick
       },
+      leading ?? (local ? (0, import_react44.createElement)(AgentLogo, { route: routeOf(current2), name: shown?.provider ?? "", size: 14, className: "bt-model-cli-logo" }) : null),
       (0, import_react44.createElement)("span", { className: "bt-model-name" }, shown?.name ?? emptyLabel),
       sub2 ? (0, import_react44.createElement)("span", { className: "bt-model-compact-effort" }, sub2) : null,
       (0, import_react44.createElement)(Caret)
@@ -69193,7 +69196,7 @@ var modelMenuLabel = (bot) => t("Model for {name}", { name: bot.name });
 function ModelMenu(props) {
   return props.inline ? (0, import_react44.createElement)(InlineModelMenu, props) : (0, import_react44.createElement)(PopupModelMenu, props);
 }
-function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick: onPick2, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, label, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
+function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact: compact2 = false, disabled = false, align = "right", onPick: onPick2, onPickEffort, withEfforts = true, fallbackModel, unsetLabel, label, leading, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick: onPick2, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen });
   const { manage, hasEfforts } = picker;
@@ -69245,7 +69248,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
   return (0, import_react44.createElement)(
     import_react44.Fragment,
     null,
-    modelTrigger(picker, { wide, compact: compact2, disabled, button, isOpen, onClick: toggle, unsetLabel, label }),
+    modelTrigger(picker, { wide, compact: compact2, disabled, button, isOpen, onClick: toggle, unsetLabel, label, leading }),
     shownPlace ? (0, import_react_dom7.createPortal)((0, import_react44.createElement)(
       "div",
       { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, "data-wide": wide || void 0, role: "menu", "aria-label": label ?? modelMenuLabel(bot), style: shownPlace, "data-leaving": leaving || void 0 },
@@ -69543,10 +69546,13 @@ function SignInHost({ entry, actions, leaving = false, standardProps = {} }) {
 }
 var MODEL_CSS = `
 .bt-model-trigger{display:inline-flex;align-items:center;gap:8px;box-sizing:border-box;max-width:100%;min-width:0;height:auto;min-height:32px;padding:4px 8px 4px 10px;border:0;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease}
-.bt-model-trigger:hover,.bt-model-trigger[aria-expanded=true]{background:var(--bt-active)}
+.bt-model-trigger:hover:not(:disabled),.bt-model-trigger[aria-expanded=true]{background:var(--bt-active)}
+.bt-model-trigger:disabled{opacity:.5;cursor:default}
 .bt-model-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .bt-model-trigger[data-missing] .bt-model-provider{color:var(--bt-danger)}
 .bt-model-trigger-compact{min-height:28px;padding:3px 8px;gap:6px}
+.bt-model-trigger-compact[data-empty] .bt-model-name{color:var(--bt-ink-3);font-weight:400}
+.bt-model-trigger-compact[data-missing] .bt-model-name{color:var(--bt-danger)}
 .bt-model-compact-effort{flex:none;font-size:11px;line-height:14px;color:var(--bt-ink-3)}
 .bt-model-trigger[data-wide]{display:flex;flex:0 1 auto;width:auto;min-width:min(200px,100%);max-width:min(340px,100%);height:34px;min-height:34px;box-sizing:border-box;padding:0 10px 0 12px;justify-content:space-between;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-hover);font-size:13px;font-weight:450;outline:none}
 :is(.bt-drawer-model,.bt-field) .bt-model-trigger[data-wide]{width:100%;max-width:100%}
@@ -117886,12 +117892,16 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
       }
     });
   };
+  const hasFailure = (results ?? []).some((entry) => entry.status === "failed");
+  const leading = (0, import_react135.createElement)(
+    import_react135.Fragment,
+    null,
+    busy ? (0, import_react135.createElement)("span", { className: "bt-model-spin bt-gm-spin", "aria-hidden": true }) : (0, import_react135.createElement)("span", { className: "bt-gm-ico", "aria-hidden": true }, (0, import_react135.createElement)(SwitchIcon)),
+    room2.model ? (0, import_react135.createElement)("span", { className: "bt-gm-scope" }, t("All")) : null
+  );
   return (0, import_react135.createElement)(
     "div",
     { className: "bt-gm" },
-    // Once the group runs on a model the trigger shows only that model's name, so the
-    // meaning of a pick stays on screen above it.
-    room2.model ? (0, import_react135.createElement)("div", { className: "bt-gm-hint" }, t("Change every member's model")) : null,
     (0, import_react135.createElement)(ModelMenu, {
       bot: { id: room2.id, name: room2.name, model: room2.model, effort: room2.effort },
       roster,
@@ -117899,23 +117909,46 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
       compact: true,
       disabled: readOnly || busy,
       label: t("Change every member's model"),
+      leading,
       onPick: (ref) => {
         apply2(ref)?.catch(() => {
         });
       },
       onPickEffort: (effort) => apply2(room2.model, effort === void 0 ? null : effort)
     }),
-    results === null ? null : (0, import_react135.createElement)("div", { className: "bt-gm-status", role: "status" }, groupChangeLine(results))
+    results === null ? null : (0, import_react135.createElement)("div", { className: "bt-gm-status", role: "status", "data-tone": hasFailure ? "danger" : void 0 }, groupChangeLine(results))
   );
 }
 var GROUP_MODEL_CSS = `
-.bt-gm{display:flex;flex-direction:column;gap:4px;min-width:0;margin-bottom:6px}
-.bt-gm-hint{font-size:11px;line-height:14px;color:var(--bt-ink-3)}
-.bt-gm .bt-model-trigger-compact{width:100%}
-.bt-gm .bt-model-trigger-compact .bt-model-name{flex:1 1 auto}
-.bt-gm-status{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
-.bt-member-model{display:flex;min-width:0;padding:0 8px 6px 50px}
-.bt-member-model .bt-model-trigger{flex:1 1 auto;width:100%;max-width:100%;min-height:28px}
+.bt-gm{display:flex;flex-direction:column;gap:6px;min-width:0;margin-bottom:8px}
+.bt-gm .bt-model-trigger-compact{width:100%;height:36px;min-height:36px;padding:0 10px 0 11px;gap:8px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-sizing:border-box;transition:background-color .12s ease,border-color .12s ease,color .12s ease}
+.bt-gm .bt-model-trigger-compact:hover:not(:disabled){background:var(--bt-hover)}
+.bt-gm .bt-model-trigger-compact[aria-expanded=true]{background:var(--bt-active)}
+.bt-gm .bt-model-trigger-compact:focus-visible{outline:none;border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-gm .bt-model-trigger-compact .bt-model-name{flex:1 1 auto;font-size:13px;line-height:18px;font-weight:500}
+.bt-gm .bt-model-trigger-compact[data-empty] .bt-model-name{color:var(--bt-ink-2);font-weight:400}
+.bt-gm .bt-model-trigger-compact .bt-model-compact-effort{font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-gm .bt-model-trigger-compact .bt-model-caret{width:12px;height:12px;color:var(--bt-ink-3)}
+.bt-gm-ico{flex:none;width:15px;height:15px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3);transition:color .12s ease}
+.bt-gm-ico svg{width:14px;height:14px}
+.bt-gm .bt-model-trigger-compact:hover:not(:disabled) .bt-gm-ico,.bt-gm .bt-model-trigger-compact[aria-expanded=true] .bt-gm-ico{color:var(--bt-ink-2)}
+.bt-gm-spin{width:14px;height:14px}
+.bt-gm-scope{flex:none;font-size:11px;line-height:16px;font-weight:500;padding:0 5px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);white-space:nowrap}
+.bt-gm-status{font-size:12px;line-height:16px;color:var(--bt-ink-3);padding:0 2px;text-wrap:pretty;overflow-wrap:anywhere}
+.bt-gm-status[data-tone=danger]{color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 8%,transparent);border-radius:8px;padding:6px 10px}
+.bt-member-with-model .bt-member-row{min-height:40px}
+.bt-member-with-model .bt-member-open{padding:6px 0 2px}
+.bt-member-model{display:flex;align-items:center;min-width:0;margin-top:-2px;padding:0 8px 4px 44px}
+.bt-member-model .bt-model-trigger-compact{flex:0 1 auto;width:auto;max-width:100%;min-height:28px;padding:2px 6px;gap:5px;border-radius:6px;background:transparent;color:var(--bt-ink-2);transition:background-color .12s ease,color .12s ease}
+.bt-member-model .bt-model-trigger-compact:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-member-model .bt-model-trigger-compact[aria-expanded=true]{background:var(--bt-active);color:var(--bt-ink)}
+.bt-member-model .bt-model-trigger-compact .bt-model-name{flex:0 1 auto;min-width:0;font-size:12px;line-height:16px;font-weight:400;color:inherit}
+.bt-member-model .bt-model-trigger-compact[data-empty] .bt-model-name{color:var(--bt-ink-3)}
+.bt-member-model .bt-model-trigger-compact[data-missing] .bt-model-name{color:var(--bt-danger)}
+.bt-member-model .bt-model-trigger-compact .bt-model-compact-effort{font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-member-model .bt-model-trigger-compact .bt-model-caret{width:11px;height:11px;opacity:.65}
+.bt-member-model .bt-model-trigger-compact:hover:not(:disabled) .bt-model-caret,.bt-member-model .bt-model-trigger-compact[aria-expanded=true] .bt-model-caret{opacity:1;color:var(--bt-ink-2)}
+.bt-member-model .bt-model-cli-logo{width:14px;height:14px;border-radius:4px}
 `;
 
 // src/client/group-delegations.js
@@ -118228,7 +118261,7 @@ function MemberRow({ member, entry, room: room2, roster, actions, run: run2 }) {
   const label = activity ? t("View {name}’s group activity", { name: member.name }) : t("Open {name}'s chat", { name: member.name });
   return (0, import_react137.createElement)(
     "div",
-    { role: "listitem", className: "bt-member" },
+    { role: "listitem", className: "bt-member bt-member-with-model" },
     (0, import_react137.createElement)(
       "div",
       { className: "bt-member-row" },
@@ -118256,7 +118289,7 @@ function MemberRow({ member, entry, room: room2, roster, actions, run: run2 }) {
     (0, import_react137.createElement)(
       "div",
       { className: "bt-member-model" },
-      (0, import_react137.createElement)(ModelMenu, { bot: member, roster, actions, run: run2, disabled: Boolean(roster?.readOnly) })
+      (0, import_react137.createElement)(ModelMenu, { bot: member, roster, actions, run: run2, compact: true, disabled: Boolean(roster?.readOnly) })
     ),
     (0, import_react137.createElement)(MemberApprovals, { entry, bot: member, actions, readOnly: Boolean(roster?.readOnly) })
   );

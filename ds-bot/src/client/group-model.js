@@ -1,7 +1,8 @@
 // The model picker of a group chat's member panel: one pick moves every member and the
 // group's own Session together, and the Thinking level of the picked model then applies
 // to all of them. `ModelMenu` draws the picker; this only decides what a pick writes.
-import { createElement as h, useRef, useState } from 'react'
+import { createElement as h, Fragment, useRef, useState } from 'react'
+import { SwitchIcon } from './icons.js'
 import { ModelMenu } from './model-menu.js'
 import { resultLine, summaryLine } from './bot-model-batch.js'
 import { runGroupModelChange } from './group-model-batch.js'
@@ -81,27 +82,53 @@ export function GroupModelPicker({ room, members, roster, actions }) {
       }
     })
   }
+  const hasFailure = (results ?? []).some(entry => entry.status === 'failed')
+  const leading = h(Fragment, null,
+    busy
+      ? h('span', { className: 'bt-model-spin bt-gm-spin', 'aria-hidden': true })
+      : h('span', { className: 'bt-gm-ico', 'aria-hidden': true }, h(SwitchIcon)),
+    room.model ? h('span', { className: 'bt-gm-scope' }, t('All')) : null)
   return h('div', { className: 'bt-gm' },
-    // Once the group runs on a model the trigger shows only that model's name, so the
-    // meaning of a pick stays on screen above it.
-    room.model ? h('div', { className: 'bt-gm-hint' }, t("Change every member's model")) : null,
     h(ModelMenu, {
       bot: { id: room.id, name: room.name, model: room.model, effort: room.effort },
       roster, actions,
       compact: true, disabled: readOnly || busy,
       label: t("Change every member's model"),
+      leading,
       onPick: (ref) => { apply(ref)?.catch(() => {}) },
       onPickEffort: effort => apply(room.model, effort === undefined ? null : effort),
     }),
-    results === null ? null : h('div', { className: 'bt-gm-status', role: 'status' }, groupChangeLine(results)))
+    results === null ? null : h('div', { className: 'bt-gm-status', role: 'status', 'data-tone': hasFailure ? 'danger' : undefined }, groupChangeLine(results)))
 }
 
 export const GROUP_MODEL_CSS = `
-.bt-gm{display:flex;flex-direction:column;gap:4px;min-width:0;margin-bottom:6px}
-.bt-gm-hint{font-size:11px;line-height:14px;color:var(--bt-ink-3)}
-.bt-gm .bt-model-trigger-compact{width:100%}
-.bt-gm .bt-model-trigger-compact .bt-model-name{flex:1 1 auto}
-.bt-gm-status{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
-.bt-member-model{display:flex;min-width:0;padding:0 8px 6px 50px}
-.bt-member-model .bt-model-trigger{flex:1 1 auto;width:100%;max-width:100%;min-height:28px}
+.bt-gm{display:flex;flex-direction:column;gap:6px;min-width:0;margin-bottom:8px}
+.bt-gm .bt-model-trigger-compact{width:100%;height:36px;min-height:36px;padding:0 10px 0 11px;gap:8px;border:.5px solid var(--bt-line-2);border-radius:10px;background:var(--bt-card);box-sizing:border-box;transition:background-color .12s ease,border-color .12s ease,color .12s ease}
+.bt-gm .bt-model-trigger-compact:hover:not(:disabled){background:var(--bt-hover)}
+.bt-gm .bt-model-trigger-compact[aria-expanded=true]{background:var(--bt-active)}
+.bt-gm .bt-model-trigger-compact:focus-visible{outline:none;border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-gm .bt-model-trigger-compact .bt-model-name{flex:1 1 auto;font-size:13px;line-height:18px;font-weight:500}
+.bt-gm .bt-model-trigger-compact[data-empty] .bt-model-name{color:var(--bt-ink-2);font-weight:400}
+.bt-gm .bt-model-trigger-compact .bt-model-compact-effort{font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-gm .bt-model-trigger-compact .bt-model-caret{width:12px;height:12px;color:var(--bt-ink-3)}
+.bt-gm-ico{flex:none;width:15px;height:15px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-ink-3);transition:color .12s ease}
+.bt-gm-ico svg{width:14px;height:14px}
+.bt-gm .bt-model-trigger-compact:hover:not(:disabled) .bt-gm-ico,.bt-gm .bt-model-trigger-compact[aria-expanded=true] .bt-gm-ico{color:var(--bt-ink-2)}
+.bt-gm-spin{width:14px;height:14px}
+.bt-gm-scope{flex:none;font-size:11px;line-height:16px;font-weight:500;padding:0 5px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);white-space:nowrap}
+.bt-gm-status{font-size:12px;line-height:16px;color:var(--bt-ink-3);padding:0 2px;text-wrap:pretty;overflow-wrap:anywhere}
+.bt-gm-status[data-tone=danger]{color:var(--bt-danger);background:color-mix(in srgb,var(--bt-danger) 8%,transparent);border-radius:8px;padding:6px 10px}
+.bt-member-with-model .bt-member-row{min-height:40px}
+.bt-member-with-model .bt-member-open{padding:6px 0 2px}
+.bt-member-model{display:flex;align-items:center;min-width:0;margin-top:-2px;padding:0 8px 4px 44px}
+.bt-member-model .bt-model-trigger-compact{flex:0 1 auto;width:auto;max-width:100%;min-height:28px;padding:2px 6px;gap:5px;border-radius:6px;background:transparent;color:var(--bt-ink-2);transition:background-color .12s ease,color .12s ease}
+.bt-member-model .bt-model-trigger-compact:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
+.bt-member-model .bt-model-trigger-compact[aria-expanded=true]{background:var(--bt-active);color:var(--bt-ink)}
+.bt-member-model .bt-model-trigger-compact .bt-model-name{flex:0 1 auto;min-width:0;font-size:12px;line-height:16px;font-weight:400;color:inherit}
+.bt-member-model .bt-model-trigger-compact[data-empty] .bt-model-name{color:var(--bt-ink-3)}
+.bt-member-model .bt-model-trigger-compact[data-missing] .bt-model-name{color:var(--bt-danger)}
+.bt-member-model .bt-model-trigger-compact .bt-model-compact-effort{font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-member-model .bt-model-trigger-compact .bt-model-caret{width:11px;height:11px;opacity:.65}
+.bt-member-model .bt-model-trigger-compact:hover:not(:disabled) .bt-model-caret,.bt-member-model .bt-model-trigger-compact[aria-expanded=true] .bt-model-caret{opacity:1;color:var(--bt-ink-2)}
+.bt-member-model .bt-model-cli-logo{width:14px;height:14px;border-radius:4px}
 `

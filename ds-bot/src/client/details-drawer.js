@@ -172,7 +172,7 @@ function MemberRow({ member, entry, room, roster, actions, run }) {
   const activeHere = entry?.here === true || entry?.approvals.some(item => item.roomId === room.id) || entry?.computerAsks.length > 0
   const activity = activeHere && actions.openGroupActivity
   const label = activity ? t('View {name}’s group activity', { name: member.name }) : t("Open {name}'s chat", { name: member.name })
-  return h('div', { role: 'listitem', className: 'bt-member' },
+  return h('div', { role: 'listitem', className: 'bt-member bt-member-with-model' },
     h('div', { className: 'bt-member-row' },
       h('button', { type: 'button', className: 'bt-member-open', title: label, onClick: () => {
         if (activity) activity(room.id, member.id, entry.doing?.since, entry.doing?.switching === true)
@@ -186,7 +186,7 @@ function MemberRow({ member, entry, room, roster, actions, run }) {
           h(MemberState, { entry, bot: member, room, roster }))),
       h(StopMemberWork, { entry, bot: member, room, actions })),
     h('div', { className: 'bt-member-model' },
-      h(ModelMenu, { bot: member, roster, actions, run, disabled: Boolean(roster?.readOnly) })),
+      h(ModelMenu, { bot: member, roster, actions, run, compact: true, disabled: Boolean(roster?.readOnly) })),
     h(MemberApprovals, { entry, bot: member, actions, readOnly: Boolean(roster?.readOnly) }))
 }
 
