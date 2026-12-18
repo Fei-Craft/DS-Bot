@@ -285,7 +285,10 @@ export function install(rt, host) {
         return { status: record.status, ignored: true }
       }
       if (record.status === 'completed' || record.status === 'failed') {
-        if (record.deliveryState === 'pending' || (record.deliveryState === 'sync_pending' && !hasWaiters(requestId))) {
+        if (
+          record.deliveryState === 'pending'
+          || (record.deliveryState === 'sync_pending' && !hasWaiters(requestId) && !hasActiveSyncCaller(requestId))
+        ) {
           if (record.deliveryState === 'sync_pending') {
             record.deliveryState = 'pending'
             record.deliveryAttempts = 0
@@ -319,18 +322,25 @@ export function install(rt, host) {
         }
       }
 
-      store.incrementReceivedCount()
-      record.updatedAt = receivedAt
-      record.authenticatedVia = authenticatedVia
-
       if (status === 'progress') {
         const text = clampText(redact(reply || error || 'Working…'), MAX_PROGRESS_CHARS)
+        const lastProgress = record.progress?.[record.progress.length - 1]
+        if (lastProgress?.text === text) {
+          return { status: 'progress', duplicate: true }
+        }
+        store.incrementReceivedCount()
+        record.updatedAt = receivedAt
+        record.authenticatedVia = authenticatedVia
         record.progress = [...(record.progress ?? []), { at: receivedAt, text }].slice(-MAX_PROGRESS_ENTRIES)
         const errResp = await persistOrRollback()
         if (errResp) return errResp
         rt.notifyLive?.()
         return { status: 'progress' }
       }
+
+      store.incrementReceivedCount()
+      record.updatedAt = receivedAt
+      record.authenticatedVia = authenticatedVia
 
       const terminalStatus = status === 'failed' ? 'failed' : (status === 'canceled' ? 'canceled' : 'completed')
       record.status = terminalStatus
@@ -957,6 +967,9 @@ export function install(rt, host) {
     const rawAction = typeof body.action === 'string' ? body.action.trim() : ''
     if (remote && !REMOTE_SAFE_CONNECT_ACTIONS.has(rawAction)) {
       throw Object.assign(new Error('Callback signing secret is only available on this computer'), { code: 'bot/refused' })
+    }
+    if (remote && body.callback !== undefined) {
+      throw Object.assign(new Error('Callback receiver settings can only be changed on this computer'), { code: 'bot/refused' })
     }
     const action = rawAction || 'add-target'
     if (action === 'reveal-callback-secret') return revealCallbackSecret()

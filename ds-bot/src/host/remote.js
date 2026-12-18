@@ -137,7 +137,7 @@ export async function* feedEvents(subscribe, signal, stopSignal) {
   }
 }
 
-function stripRemoteLive(value) {
+export function stripRemoteLive(value) {
   if (!value || typeof value !== 'object') return value
   let next = value
   if (Object.hasOwn(next, 'userQuestions') || Object.hasOwn(next, 'sessionQueues')) {
@@ -158,6 +158,27 @@ function stripRemoteLive(value) {
         approvals: next.work.approvals.map(entry => (entry && Object.hasOwn(entry, 'alwaysAllow')
           ? (({ alwaysAllow: _, ...rest }) => rest)(entry)
           : entry)),
+      },
+    }
+  }
+  if (Array.isArray(next.connectors?.connectors) && next.connectors.connectors.some(row => row?.id === 'grok-bot' && Array.isArray(row.grokBot?.targets) && row.grokBot.targets.some(t => t && Object.hasOwn(t, 'webhookUrl')))) {
+    next = {
+      ...next,
+      connectors: {
+        ...next.connectors,
+        connectors: next.connectors.connectors.map(row => (
+          row?.id === 'grok-bot' && Array.isArray(row.grokBot?.targets)
+            ? {
+              ...row,
+              grokBot: {
+                ...row.grokBot,
+                targets: row.grokBot.targets.map(t => (t && Object.hasOwn(t, 'webhookUrl')
+                  ? (({ webhookUrl: _, ...rest }) => rest)(t)
+                  : t)),
+              },
+            }
+            : row
+        )),
       },
     }
   }

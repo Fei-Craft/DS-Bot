@@ -1347,7 +1347,15 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
             body: JSON.stringify({ request_id: payload.request_id, status: 'completed', reply: 'Fast callback reply' }),
           })
           assert.equal(res.status, 200)
-          // Now simulate the outbound POST timing out after callback already landed
+          // Second duplicate completion callback arriving BEFORE outbound POST finishes
+          // must see activeSyncCaller and NOT promote `sync_pending` to async delivery!
+          const resDup = await fetch(cbUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': token },
+            body: JSON.stringify({ request_id: payload.request_id, status: 'completed', reply: 'Fast callback reply' }),
+          })
+          assert.equal(resDup.status, 200)
+          // Now simulate the outbound POST timing out after both callbacks landed
           throw Object.assign(new Error('POST timed out'), { code: 'grok-bot/timeout', dispatchState: 'unknown' })
         }
         if (gateA) {
@@ -1372,11 +1380,29 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
       secret: keyB,
     })
 
-    // 2. P2-2: Remote connector-set cannot reconfigure callback receiver
+    // 2. P2-2: Remote connector-set and remote add-target cannot reconfigure callback receiver
     await assert.rejects(
       () => env.api.set({ callback: { listenHost: '0.0.0.0', requireSignature: false } }, { remote: true }),
       (err) => err?.code === 'bot/refused',
     )
+    await assert.rejects(
+      () => env.api.connect({
+        name: 'RemoteTarget',
+        webhookUrl: 'https://r.example.com/automations/webhook/w3',
+        secret: keyA,
+        callback: { publicBaseUrl: 'https://attacker.example.com', requireSignature: false },
+      }, { remote: true }),
+      (err) => err?.code === 'bot/refused',
+    )
+    assert.equal(env.rt.state.connectors['grok-bot'].callback.publicBaseUrl, 'https://cb.example.com')
+
+    // Remote live feed strips grokBot.targets[].webhookUrl
+    const { stripRemoteLive } = await import('../src/host/remote.js')
+    const localRow = env.api.rowFor({ id: 'grok-bot', name: 'Grok Bot', category: 'work', about: 'Grok', auth: { kind: 'webhook' } })
+    assert.equal(localRow.grokBot.targets[0].webhookUrl, targetAUrl)
+    const stripped = stripRemoteLive({ connectors: { connectors: [localRow], mail: {} } })
+    assert.equal(stripped.connectors.connectors[0].grokBot.targets[0].webhookUrl, undefined)
+    assert.equal(stripped.connectors.connectors[0].grokBot.targets[0].host, 'a.example.com')
 
     const sendTool = env.tools.get('grok_bot_send')
 
