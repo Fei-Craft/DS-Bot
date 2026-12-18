@@ -697,10 +697,37 @@ export class AccountManager {
     return cancelledAny
   }
 
+  cancelStaleLeaseLogins() {
+    if (typeof this.deps.assertWriteLease !== 'function') return
+    const staleRoutes = new Set()
+    for (const waiters of this.pendingBegins.values()) {
+      for (const token of waiters) {
+        try {
+          this.deps.assertWriteLease(token.writeLease)
+        } catch (error) {
+          if (token.leaseLost === undefined) token.leaseLost = error
+          token.wake?.()
+        }
+      }
+    }
+    for (const [route, run] of this.runs) {
+      if (TERMINAL_STATES.has(run.state) || run.done || run.cancelled === true) continue
+      try {
+        this.deps.assertWriteLease(run.writeLease)
+      } catch {
+        staleRoutes.add(route)
+      }
+    }
+    for (const route of staleRoutes) {
+      void this.cancelLogin(route, { cancelPending: false }).catch(() => {})
+    }
+  }
+
   async beginLogin(route) {
     if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
     if (typeof route !== 'string' || route.trim() === '') throw Object.assign(new Error('A local agent route is required'), { code: 'bot/invalid' })
     const clean = route.trim()
+    const writeLease = this.deps.captureWriteLease?.()
     // Register the cancellable begin token synchronously BEFORE any await
     // (including initial CLI scan in resolveRoute) so a user cancel while
     // scan() or config gate is pending always prevents CLI spawn.
@@ -709,7 +736,7 @@ export class AccountManager {
       set = new Set()
       this.pendingBegins.set(clean, set)
     }
-    const token = { cancelled: false, wake: undefined }
+    const token = { cancelled: false, leaseLost: undefined, wake: undefined, writeLease }
     set.add(token)
     try {
       await Promise.race([
@@ -718,9 +745,12 @@ export class AccountManager {
       ])
       token.wake = undefined
       if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+      if (token.leaseLost !== undefined) throw token.leaseLost
       if (token.cancelled) return { route: clean, state: 'cancelled' }
+      this.deps.assertWriteLease?.(writeLease)
       for (;;) {
         while (this.deps.hasConfigGate?.(clean)) {
+          if (token.leaseLost !== undefined) throw token.leaseLost
           if (token.cancelled) return { route: clean, state: 'cancelled' }
           await Promise.race([
             Promise.resolve(this.deps.waitConfigGate?.(clean)),
@@ -728,10 +758,14 @@ export class AccountManager {
           ])
           token.wake = undefined
           if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+          if (token.leaseLost !== undefined) throw token.leaseLost
           if (token.cancelled) return { route: clean, state: 'cancelled' }
+          this.deps.assertWriteLease?.(writeLease)
         }
         const outcome = await this.withLock(clean, async () => {
+          if (token.leaseLost !== undefined) throw token.leaseLost
           if (token.cancelled) return { snapshot: { route: clean, state: 'cancelled' } }
+          this.deps.assertWriteLease?.(writeLease)
           const existing = this.runs.get(clean)
           if (existing !== undefined && !TERMINAL_STATES.has(existing.state)) {
             return { snapshot: this.snapshotOf(existing) }
@@ -748,7 +782,9 @@ export class AccountManager {
               )
             }
           }
+          if (token.leaseLost !== undefined) throw token.leaseLost
           if (token.cancelled) return { snapshot: { route: clean, state: 'cancelled' } }
+          this.deps.assertWriteLease?.(writeLease)
           // Re-check config mutation gate synchronously after acquiring the per-route
           // lock and settling any prior run: if a disable/update/remove transaction
           // now holds the gate, yield this lock (so cancelLogin never deadlocks) and
@@ -804,12 +840,14 @@ export class AccountManager {
             }
           }
           if (spec.socketDir !== undefined) ensureSecureSocketDir(spec.socketDir)
+          this.deps.assertWriteLease?.(writeLease)
           const run = {
             id: `login-${++this.nextRunId}`,
             route: clean,
             spec,
             configFingerprint: this.fingerprintOf(spec),
             stateEpoch: this.deps.stateEpoch?.(),
+            writeLease,
             sessionTracker: this.deps.trackRouteSessions?.(clean) ?? null,
             baselineSessions: this.deps.snapshotRouteSessions?.(clean),
             adapter,
@@ -1475,6 +1513,7 @@ export class AccountManager {
       if (run.child === undefined || run.child.exitCode != null || run.child.signalCode != null) {
         throw Object.assign(new Error('The login process is no longer running'), { code: 'bot/invalid' })
       }
+      this.deps.assertWriteLease?.(run.writeLease)
       try {
         run.child.stdin.write(`${code.trim()}${run.usesPty ? '\r' : '\n'}`)
       } catch {
@@ -1499,16 +1538,20 @@ export class AccountManager {
     if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
     if (typeof route !== 'string' || route.trim() === '') throw Object.assign(new Error('A local agent route is required'), { code: 'bot/invalid' })
     const cleanInput = route.trim()
+    const writeLease = this.deps.captureWriteLease?.()
     this.cancelPendingBegins(cleanInput)
     const { route: clean } = await this.resolveRoute(cleanInput)
+    this.deps.assertWriteLease?.(writeLease)
     this.cancelPendingBegins(clean)
     for (;;) {
       while (this.deps.hasConfigGate?.(clean)) {
         await this.deps.waitConfigGate?.(clean)
         if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+        this.deps.assertWriteLease?.(writeLease)
       }
       const outcome = await this.withLock(clean, async () => {
         this.cancelPendingBegins(clean)
+        this.deps.assertWriteLease?.(writeLease)
         if (this.deps.hasConfigGate?.(clean)) {
           return { retryGate: true }
         }
@@ -1536,6 +1579,7 @@ export class AccountManager {
           if (this.deps.hasConfigGate?.(clean)) {
             return { retryGate: true }
           }
+          this.deps.assertWriteLease?.(writeLease)
           const spec = this.deps.specForRoute(clean)
           if (spec === undefined) throw Object.assign(new Error(`Unknown local agent ${clean}`), { code: 'bot/not-found' })
           const adapter = this.adapterFor(spec)

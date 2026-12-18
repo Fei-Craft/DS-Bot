@@ -3663,10 +3663,16 @@ test('maintain() on failover sibling B aborts before work() if bound A is disabl
 })
 
 test('invalidateRouteIdentity fails closed on read-only host instead of skipping save and reporting success (R20 P1-3)', async (t) => {
+  let flipReadOnlyOnProbe = false
+  let readOnlyReason
   const host = makeHost(t, {
     executables: { codex: '/fake/bin/codex' },
-    probeSignIn: async () => false,
+    probeSignIn: async () => {
+      if (flipReadOnlyOnProbe) readOnlyReason = 'another host holds the write lock'
+      return false
+    },
   })
+  host.rt.readOnly = () => readOnlyReason
   await host.rt.localAgentsEndpoint('local-agents', {})
   host.rt.state.localAgents.sessions['s-ro-clean'] = {
     route: 'local-codex-cli',
@@ -3674,7 +3680,7 @@ test('invalidateRouteIdentity fails closed on read-only host instead of skipping
     cwd: host.home,
     model: 'default',
   }
-  host.rt.readOnly = () => 'another host holds the write lock'
+  flipReadOnlyOnProbe = true
   await assert.rejects(
     host.rt.localAgentsEndpoint('local-agent-logout', { route: 'local-codex-cli' }),
     /cleanup could not be saved/i,
@@ -6304,4 +6310,265 @@ test('re-login completing after unrelated adoption with zero old sessions clears
   assert.equal(afterSel.route, 'local-codex-cli', 're-login after unrelated adoption must clear stale cooldown')
   assert.equal(afterSel.allExhausted, false)
   assert.equal(rt.state.bots.b1.blocked, undefined, 'blocked bot should be unblocked once fresh account clears cooldown')
+})
+
+test('login and logout reject without touching credentials when host loses write lease while waiting on scan, and lease loss cancels active logins (R36 P1-1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r36-lease-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  let readOnlyReason
+  let leaseEpoch = 1
+  let onAdoptedCb
+  let releaseScan
+  let scanGate = new Promise(resolve => { releaseScan = resolve })
+  let spawnCount = 0
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+    },
+    readOnly: () => readOnlyReason,
+    teamWriteLease: () => leaseEpoch,
+    assertTeamWriteLease: (captured) => {
+      if (captured !== leaseEpoch) throw Object.assign(new Error('write lease lost'), { code: 'ELOCKLOST' })
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  const fakeBin = join(home, 'codex-lease-probe.mjs')
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  writeFileSync(fakeBin, '#!/usr/bin/env node\nconsole.log("https://auth.openai.com/device"); setInterval(() => {}, 1000);\n')
+  chmodSync(fakeBin, 0o755)
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    refreshSearchDirs: async () => { await scanGate },
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => false,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+
+  // 1) beginLogin accepted while writable, pauses on scan, host loses write lease -> must reject and never spawn CLI.
+  const loginPromise = rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  await new Promise(r => setTimeout(r, 15))
+  readOnlyReason = 'locked-by-host-b'
+  leaseEpoch = 2
+  releaseScan()
+  await assert.rejects(loginPromise, err => err?.code === 'bot/read-only' || err?.code === 'ELOCKLOST')
+  const statusAfterLost = await rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+  assert.equal(statusAfterLost.state, 'idle', 'no login process may have spawned after write lease was lost')
+
+  // 2) Active login running when host loses write lease and adopts -> cancelled cleanly.
+  readOnlyReason = undefined
+  scanGate = Promise.resolve()
+  const started = await rt.localAgentsEndpoint('local-agent-login-begin', { route: 'local-codex-cli' })
+  assert.ok(started.state === 'starting' || started.state === 'awaiting_browser' || started.state === 'awaiting_code')
+  readOnlyReason = 'locked-by-host-b'
+  leaseEpoch = 3
+  onAdoptedCb()
+  for (let i = 0; i < 40; i += 1) {
+    const st = await rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+    if (st.state === 'cancelled') break
+    await new Promise(r => setTimeout(r, 25))
+  }
+  const statusAfterAdopt = await rt.localAgentsEndpoint('local-agent-login-status', { route: 'local-codex-cli' })
+  assert.equal(statusAfterAdopt.state, 'cancelled', 'active login must cancel when host loses write lease')
+  void spawnCount
+})
+
+test('runtime LOCAL_AGENT_SIGNIN invalidates stale sign-in cache and fails over to healthy sibling on stream() and ask(), without replaying after partial output (R36 P1-2)', async (t) => {
+  const statusEvents = []
+  const openedRoutes = []
+  let failPartial = false
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async () => true,
+  })
+  host.rt.noteLocalAgentEvent = (_sid, ev) => statusEvents.push(ev)
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Healthy Backup' })
+  const backupRoute = added.route
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'workspace-write'
+  adapter.deps.cwdFor = async () => host.home
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async (sid) => {
+      openedRoutes.push({ sid, route })
+      const events = []
+      const waiters = []
+      const push = ev => (waiters.length > 0 ? waiters.shift()(ev) : events.push(ev))
+      return {
+        acpSessionId: `${route}-cli-1`,
+        resumed: false,
+        dead: false,
+        push,
+        next: () => (events.length > 0 ? Promise.resolve(events.shift()) : new Promise(r => waiters.push(r))),
+      }
+    },
+    prompt: async (sess) => {
+      if (sess.acpSessionId.startsWith('local-codex-cli-')) {
+        if (failPartial) sess.push({ type: 'text', text: 'partial ' })
+        sess.push({ type: 'error', error: { message: 'token expired' } })
+        return
+      }
+      sess.push({ type: 'text', text: `reply-from-${backupRoute}` })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async (sess) => { sess.dead = true },
+    close: async () => {},
+    forget() {},
+    abortSession() {},
+  })
+
+  // 1) stream() with no prior output: A hits runtime token expired -> invalidates A's stale signedIn and fails over to B.
+  let text = ''
+  for await (const chunk of adapter.stream({
+    sessionId: 's-r36-signin',
+    provider: 'local-codex-cli',
+    model: 'default',
+    messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+  })) {
+    if (chunk.type === 'text-delta') text += chunk.text
+  }
+  assert.equal(text, `reply-from-${backupRoute}`)
+  assert.equal(statusEvents.some(e => /is not signed in/i.test(e.text ?? '')), true, 'failover notice must report sign-in cause, not quota')
+  const listAfter = await host.rt.localAgentsEndpoint('local-agents', {})
+  assert.equal(listAfter.detected.find(d => d.route === 'local-codex-cli')?.signedIn, false, 'stale signedIn cache must be invalidated')
+
+  // 2) ask() also fails over cleanly when primary hits runtime token expired.
+  // Restore primary signedIn=true to test reactive failover on ask().
+  await host.rt.localAgentsEndpoint('local-agent-account-refresh', { route: 'local-codex-cli' })
+  openedRoutes.length = 0
+  const askReply = await adapter.ask('s-r36-ask', {
+    route: 'local-codex-cli',
+    model: 'default',
+    system: 'sys',
+    prompt: 'check',
+  })
+  assert.equal(askReply, `reply-from-${backupRoute}`)
+  assert.deepEqual(openedRoutes.map(x => x.route), ['local-codex-cli', backupRoute])
+
+  // 3) stream() after partial output must NOT replay on backup, but arms next turn and marks primary signed out.
+  await host.rt.localAgentsEndpoint('local-agent-account-refresh', { route: 'local-codex-cli' })
+  failPartial = true
+  openedRoutes.length = 0
+  const partials = []
+  await assert.rejects(async () => {
+    for await (const chunk of adapter.stream({
+      sessionId: 's-r36-partial',
+      provider: 'local-codex-cli',
+      model: 'default',
+      messages: [{ id: 'p1', role: 'user', content: [{ type: 'text', text: 'go' }] }],
+    })) {
+      if (chunk.type === 'text-delta') partials.push(chunk.text)
+    }
+  }, err => err?.code === 'LOCAL_AGENT_SIGNIN')
+  assert.deepEqual(partials, ['partial '])
+  assert.deepEqual(openedRoutes.map(x => x.route), ['local-codex-cli'], 'must not replay on backup after partial output')
+  // Next turn proactively uses backup because primary was invalidated.
+  failPartial = false
+  let nextText = ''
+  for await (const chunk of adapter.stream({
+    sessionId: 's-r36-partial',
+    provider: 'local-codex-cli',
+    model: 'default',
+    messages: [
+      { id: 'p1', role: 'user', content: [{ type: 'text', text: 'go' }] },
+      { id: 'p2', role: 'user', content: [{ type: 'text', text: 'continue' }] },
+    ],
+  })) {
+    if (chunk.type === 'text-delta') nextText += chunk.text
+  }
+  assert.equal(nextText, `reply-from-${backupRoute}`)
+})
+
+test('signed-out sole account refreshed after quota cooldown reports LOCAL_AGENT_SIGNIN rather than LOCAL_AGENT_QUOTA (R36 P2-1)', async (t) => {
+  let signedInNow = true
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async () => signedInNow,
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+
+  // Sole account hits runtime quota cooldown.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 30m.' } })
+  assert.equal(adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-1' }).allExhausted, true)
+
+  // Account is signed out externally and refreshed.
+  signedInNow = false
+  const refreshed = await host.rt.localAgentsEndpoint('local-agent-account-refresh', { route: 'local-codex-cli' })
+  assert.equal(refreshed.loginState, 'signed-out')
+  assert.equal(refreshed.cooldown, null, 'signed-out account should not retain stale runtime cooldown')
+
+  const sel = adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-1' })
+  assert.equal(sel.signInRequired, true)
+  assert.equal(sel.allExhausted, false)
+  assert.equal(sel.earliestResetAt, null)
+
+  await assert.rejects(async () => {
+    for await (const chunk of adapter.stream({
+      sessionId: 's-1',
+      provider: 'local-codex-cli',
+      model: 'default',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })) { void chunk }
+  }, err => err?.code === 'LOCAL_AGENT_SIGNIN')
+})
+
+test('clearing runtime cooldown or running full refresh keeps an active warm failover session on backup B while cold sessions recover to A (R36 P2-2)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async () => true,
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Warm Backup' })
+  const backupRoute = added.route
+  const adapter = host.getAdapter()
+
+  // Primary A hits quota -> session s-warm fails over to B.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 20m.' } })
+  const sel1 = adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-warm' })
+  assert.equal(sel1.route, backupRoute)
+  adapter.deps.onQuotaFailover({
+    sessionId: 's-warm',
+    requestedRoute: 'local-codex-cli',
+    fromRoute: 'local-codex-cli',
+    toRoute: backupRoute,
+    reason: 'quota',
+  })
+
+  // 1) Resetting A's runtime cooldown keeps warm session s-warm on B, while cold session s-cold uses A.
+  await host.rt.localAgentsEndpoint('local-agent-cooldown-clear', { route: 'local-codex-cli' })
+  const warmAfterClear = adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-warm', warmRoute: backupRoute })
+  assert.equal(warmAfterClear.route, backupRoute, 'clearing cooldown must not churn an active warm backup session back to A')
+  assert.equal(warmAfterClear.sticky, true)
+  const coldAfterClear = adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-cold' })
+  assert.equal(coldAfterClear.route, 'local-codex-cli', 'cold session recovers immediately to A')
+
+  // 2) Full refresh also preserves warm backup session affinity.
+  await host.rt.localAgentsEndpoint('local-agent-refresh', {})
+  const warmAfterRefresh = adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-warm', warmRoute: backupRoute })
+  assert.equal(warmAfterRefresh.route, backupRoute, 'full refresh must not churn an active warm backup session back to A')
+  assert.equal(warmAfterRefresh.sticky, true)
 })

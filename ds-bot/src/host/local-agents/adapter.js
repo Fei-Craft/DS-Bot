@@ -194,6 +194,7 @@ const FAILOVER_ROUTE = Symbol('failover route')
 const FAILOVER_TRIED = Symbol('failover tried')
 const FAILOVER_REQUESTED = Symbol('failover requested')
 const QUOTA_REPORTED = Symbol('quota reported')
+const SIGNIN_REPORTED = Symbol('signin reported')
 // Marks MCP startup errors caused specifically by the owning live session/route closing,
 // distinguishing them from unrelated OS bind/listen errors (e.g. EADDRINUSE).
 const MCP_ROUTE_CLOSED = Symbol('mcp route closed')
@@ -3032,12 +3033,18 @@ export class LocalAgentAdapter extends LlmAdapter {
       throw error
     }
     } catch (error) {
-      const llmError = live !== undefined ? toLlmError(error, live) : error
-      if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
-        if (llmError[QUOTA_REPORTED] !== true) {
+      const llmError = toLlmError(error, live ?? { spec: this.specOf(effectiveRoute), route: effectiveRoute })
+      const isQuotaError = llmError?.code === 'LOCAL_AGENT_QUOTA'
+      const isSignInError = llmError?.code === 'LOCAL_AGENT_SIGNIN'
+      if (isQuotaError || isSignInError) {
+        if (isQuotaError && llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
           this.deps.onQuotaExhausted?.(effectiveRoute, { error: llmError })
+        } else if (isSignInError && llmError[SIGNIN_REPORTED] !== true) {
+          llmError[SIGNIN_REPORTED] = true
+          this.deps.onSignInRequired?.(effectiveRoute, { error: llmError })
         }
+        const failoverReason = isSignInError ? 'sign-in' : 'quota'
         if (
           !yieldedFromDrain
           && (live?.pending?.size ?? 0) === 0
@@ -3060,7 +3067,8 @@ export class LocalAgentAdapter extends LlmAdapter {
               fromRoute: effectiveRoute,
               toRoute: next.route,
               error: llmError,
-              fromCooldown: next.fromCooldown,
+              fromCooldown: isSignInError ? null : next.fromCooldown,
+              reason: failoverReason,
               proactive: false,
             })
             yield* this.stream({
@@ -3071,7 +3079,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             })
             return
           }
-          if (nextTried.size > 1 && typeof this.deps.formatQuotaExhausted === 'function') {
+          if (isQuotaError && nextTried.size > 1 && typeof this.deps.formatQuotaExhausted === 'function') {
             const enriched = this.deps.formatQuotaExhausted(requestedRoute, {
               triedRoutes: nextTried,
               error: llmError,
@@ -3092,6 +3100,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               fromRoute: effectiveRoute,
               toRoute: standby.route,
               error: llmError,
+              reason: failoverReason,
               armedForNextTurn: true,
             })
           }
@@ -5054,10 +5063,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         // ephemeral session, then rethrow policyError or reroute cleanly below.
       } else {
       const llmError = toLlmError(error, { spec, route })
-      if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
-        if (llmError[QUOTA_REPORTED] !== true) {
+      const isQuotaError = llmError?.code === 'LOCAL_AGENT_QUOTA'
+      const isSignInError = llmError?.code === 'LOCAL_AGENT_SIGNIN'
+      if (isQuotaError || isSignInError) {
+        if (isQuotaError && llmError[QUOTA_REPORTED] !== true) {
           llmError[QUOTA_REPORTED] = true
           this.deps.onQuotaExhausted?.(route, { error: llmError })
+        } else if (isSignInError && llmError[SIGNIN_REPORTED] !== true) {
+          llmError[SIGNIN_REPORTED] = true
+          this.deps.onSignInRequired?.(route, { error: llmError })
         }
         if (!effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
           const nextTried = new Set([...tried, route])
@@ -5067,21 +5081,22 @@ export class LocalAgentAdapter extends LlmAdapter {
             next = await this.resolveQuotaRouteWaiting(requestedRoute, {
               sessionId: String(sessionId),
               exclude: nextTried,
+              ephemeral: true,
               signal: effectiveSignal,
             })
           } catch (err) {
             resolveError = err
           }
           if (!effectiveSignal.aborted && reboundChanged()) {
-            // Bot binding changed while waiting on quota failover: clean up this
+            // Bot binding changed while waiting on failover: clean up this
             // request in `finally` and re-resolve cleanly from the new binding
-            // instead of surfacing the stale engine's quota error.
+            // instead of surfacing the stale engine's error.
             reboundRetry = true
           } else if (resolveError !== undefined) {
             throw resolveError
           } else if (next?.route && !nextTried.has(next.route)) {
             failoverNext = { route: next.route, tried: nextTried }
-          } else if (nextTried.size > 1 && typeof this.deps.formatQuotaExhausted === 'function') {
+          } else if (isQuotaError && nextTried.size > 1 && typeof this.deps.formatQuotaExhausted === 'function') {
             const enriched = this.deps.formatQuotaExhausted(requestedRoute, { triedRoutes: nextTried, error: llmError })
             if (typeof enriched === 'string' && enriched !== '') {
               throw new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })

@@ -238,6 +238,15 @@ export class QuotaFailoverPool {
     return false
   }
 
+  // Resets runtime cooldown state without erasing active warm-failover session
+  // affinity (used by manual cooldown reset and refresh probes so an in-progress
+  // conversation stays on its warm backup CLI until the session closes).
+  clearCooldown(route) {
+    if (typeof route !== 'string' || route === '') return
+    this.cooldowns.delete(route)
+    this.history.delete(route)
+  }
+
   clear(route) {
     if (typeof route !== 'string' || route === '') return
     this.cooldowns.delete(route)
@@ -418,15 +427,18 @@ export class QuotaFailoverPool {
       }
       let earliestResetAt = null
       for (const entry of poolEntries) {
+        if (entry.signedIn === false || entry.parked === true) continue
         if (entry.cooldown?.cooldownUntil !== undefined && entry.cooldown.cooldownUntil !== null) {
           if (earliestResetAt === null || entry.cooldown.cooldownUntil < earliestResetAt) {
             earliestResetAt = entry.cooldown.cooldownUntil
           }
         }
       }
-      const fromCooldown = requestedEntry?.cooldown ?? null
+      const fromCooldown = requestedEntry?.signedIn === false || requestedEntry?.parked === true
+        ? null
+        : (requestedEntry?.cooldown ?? null)
       const hasQuotaEvidence = fromCooldown !== null || earliestResetAt !== null
-      if (!hasQuotaEvidence && requestedEntry?.signedIn === false && parkedRoutes.length === 0) {
+      if (!hasQuotaEvidence && (requestedEntry?.signedIn === false || signedInPool.length === 0) && parkedRoutes.length === 0) {
         return {
           route: null,
           switched: false,
@@ -503,11 +515,11 @@ export class QuotaFailoverPool {
     // Requested route is cooling down or excluded. Keep sticky affinity on an active
     // healthy failover sibling if one exists for the current requested route.
     const stickyRoute = validatedWarmRoute ?? activeSessionFailover?.activeRoute
-    const switchReason = requestedEntry?.cooldown != null
-      ? 'quota'
-      : (requestedEntry?.signedIn === false
-          ? 'sign-in'
-          : (requestedEntry?.parked === true || requestedEntry?.gated === true ? 'unavailable' : 'quota'))
+    const switchReason = requestedEntry?.signedIn === false
+      ? 'sign-in'
+      : (requestedEntry?.parked === true || requestedEntry?.gated === true
+          ? 'unavailable'
+          : 'quota')
     if (stickyRoute !== undefined && stickyRoute !== requestedRoute) {
       const stickyEntry = healthy.find(entry => entry.route === stickyRoute)
       if (stickyEntry !== undefined) {

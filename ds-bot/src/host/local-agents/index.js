@@ -650,6 +650,27 @@ export function install(rt, {
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
     },
+    onSignInRequired: (route) => {
+      if (disposed || typeof route !== 'string' || route === '') return
+      const split = splitProfileRoute(route)
+      if (split !== null) {
+        profileProbes.get(route)?.signInAbort?.abort()
+        profileProbes.set(route, { signedIn: false, signedInAt: now() })
+      } else {
+        const entry = found.get(route)
+        if (entry !== undefined) {
+          entry.signInEpoch = ++nextProbeEpoch
+          entry.signInAbort?.abort()
+          delete entry.signInProbe
+          delete entry.signInAbort
+          entry.signedIn = false
+          entry.signedInAt = now()
+        }
+      }
+      manager?.clearIdentityCache(route)
+      quotaProbes.invalidate(route, { dropLastGood: true })
+      quotaFailover.clearCooldown(route)
+    },
     onQuotaHealthy: (route, { generation } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
       quotaFailover.markHealthy(route, { generation })
@@ -671,10 +692,12 @@ export function install(rt, {
         ? Math.max(0, fromCooldown.cooldownUntil - now())
         : 0
       const cooldownNote = cooldownMs > 0 ? `, cooldown ${formatCooldownRemaining(cooldownMs)}` : ''
-      const isQuotaReason = reason === 'quota' || fromCooldown != null || error != null
-      const reasonText = isQuotaReason
-        ? `reached quota${cooldownNote}`
-        : (reason === 'sign-in' ? 'is not signed in' : 'is unavailable')
+      const effectiveReason = reason ?? (fromCooldown != null || error?.code === 'LOCAL_AGENT_QUOTA'
+        ? 'quota'
+        : (error?.code === 'LOCAL_AGENT_SIGNIN' ? 'sign-in' : 'quota'))
+      const reasonText = effectiveReason === 'sign-in'
+        ? 'is not signed in'
+        : (effectiveReason === 'unavailable' ? 'is unavailable' : `reached quota${cooldownNote}`)
       const statusText = armedForNextTurn
         ? `${fromName} ${reasonText}; next turn will automatically switch to ${toName}`
         : `Switched to ${toName} (${fromName} ${reasonText})`
@@ -686,6 +709,7 @@ export function install(rt, {
       const candidates = sameEngineCandidates(requestedRoute)
       let earliestResetAt = null
       for (const candidate of candidates) {
+        if (signInStateOf(candidate) === false || isRouteParked(candidate)) continue
         const active = quotaFailover.cooldownOf(candidate, { quotaView: quotaProbes.peek(candidate) })
         if (active?.cooldownUntil !== undefined && active.cooldownUntil !== null) {
           if (earliestResetAt === null || active.cooldownUntil < earliestResetAt) earliestResetAt = active.cooldownUntil
@@ -1020,6 +1044,7 @@ export function install(rt, {
       }
     }
     knownRouteSessions = snapshotAllRouteSessions()
+    manager?.cancelStaleLeaseLogins?.()
     adapter.invalidateStaleRoutes()
     applyRoutes()
     if (strippedThisAdopt.length > 0 && rt.readOnly?.() === undefined) {
@@ -1459,7 +1484,7 @@ export function install(rt, {
         const list = await freshList({ forceSignIn: true, forceVersion: true })
         for (const agent of list.detected) {
           quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false })
-          if (agent.signedIn === true) quotaFailover.clear(agent.route)
+          if (agent.signedIn === true || agent.signedIn === false) quotaFailover.clearCooldown(agent.route)
           agent.quota = quotaProbes.peek(agent.route)
           agent.cooldown = quotaFailover.statusOf(agent.route, { quotaView: agent.quota })
           if (agent.signedIn === true && agent.cooldown?.coolingDown !== true) {
@@ -1472,7 +1497,7 @@ export function install(rt, {
         }
         for (const profile of list.profiles) {
           quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false })
-          if (profile.signedIn === true) quotaFailover.clear(profile.route)
+          if (profile.signedIn === true || profile.signedIn === false) quotaFailover.clearCooldown(profile.route)
           profile.quota = quotaProbes.peek(profile.route)
           profile.cooldown = quotaFailover.statusOf(profile.route, { quotaView: profile.quota })
           if (profile.signedIn === true && profile.cooldown?.coolingDown !== true) {
@@ -2166,6 +2191,7 @@ export function install(rt, {
         manager.clearIdentityCache(route)
         const signedIn = signInStateOf(route)
         quotaProbes.invalidate(route, { dropLastGood: signedIn === false })
+        if (signedIn === false) quotaFailover.clearCooldown(route)
         if (signedIn === true) {
           unblockSameEngineBots(route, {
             includeQuota: isRouteRunnable(route),
@@ -2186,8 +2212,9 @@ export function install(rt, {
           throw Object.assign(new Error(`Unknown local agent ${route}`), { code: 'bot/not-found' })
         }
         // Only clear runtime cooldowns; never drop quota-probe readings that reflect
-        // real exhausted quota windows reported by the provider.
-        quotaFailover.clear(route)
+        // real exhausted quota windows reported by the provider, and preserve warm
+        // failover session affinity so an active backup conversation is not churned.
+        quotaFailover.clearCooldown(route)
         const remainingCooldown = quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) })
         const cleared = remainingCooldown?.coolingDown !== true
         if (cleared) unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true })
@@ -2385,6 +2412,20 @@ export function install(rt, {
     onRouteParked: route => adapter.notifyRouteParked(route),
     onLoginComplete: route => unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true }),
     stateEpoch: () => adoptionEpoch,
+    captureWriteLease: () => {
+      const readOnly = rt.readOnly?.()
+      if (readOnly !== undefined) {
+        throw Object.assign(new Error(`This host is read-only: ${readOnly}`), { code: 'bot/read-only' })
+      }
+      return captureWriteLease()
+    },
+    assertWriteLease: (captured) => {
+      const readOnly = rt.readOnly?.()
+      if (readOnly !== undefined) {
+        throw Object.assign(new Error(`This host is read-only: ${readOnly}`), { code: 'bot/read-only' })
+      }
+      if (captured !== undefined) assertWriteLease(captured)
+    },
     snapshotRouteSessions,
     trackRouteSessions,
     hasMatchingRouteSessions,
