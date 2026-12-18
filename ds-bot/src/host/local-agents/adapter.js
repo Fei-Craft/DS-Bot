@@ -286,6 +286,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.carriedSessionState = new Map() // sessionId -> { orphanedPending?: Map, pendingContext?: Array }
     this.forkUnsupportedRoutes = new Set()
     this.syncingSecrets = false
+    this.revokingSecretsSync = false
     this.secretsChangedPending = false
     this.secretsChangedPromise = undefined
     this.disposed = false
@@ -2725,7 +2726,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       // that window is silently lost (#1170). Queue the input instead; the drain
       // sends it as the next prompt when the turn closes, inside the same step —
       // the design's own fallback for a CLI that cannot take the steer.
-      if (live.secretsStale || live.engine.steerDropsInput?.(live.engineSession) === true) {
+      if (this.hasStaleSecrets(live) || live.engine.steerDropsInput?.(live.engineSession) === true) {
+        if (this.hasStaleSecrets(live)) live.secretsStale = true
         live.queue.push({ blocks, ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}) })
         return Promise.resolve()
       }
@@ -3466,15 +3468,14 @@ export class LocalAgentAdapter extends LlmAdapter {
             llmError[QUOTA_REPORTED] = true
             this.deps.onQuotaExhausted?.(live.route, { error: llmError })
           }
-          const staleRecovery = live.staleRecovery ?? (live.pendingAttempt?.fromDrain === true
-            ? { attempt: live.pendingAttempt, queue: live.queue.splice(0) }
-            : undefined)
+          const staleAttempt = live.staleRecovery?.attempt ?? (live.pendingAttempt?.fromDrain === true ? live.pendingAttempt : undefined)
+          const stashedStaleQueue = live.staleRecovery?.queue
           live.staleRecovery = undefined
           live.pendingAttempt = undefined
           if (
             llmError.secretsStaleRetry === true
             && !hasWireAttempt(live)
-            && staleRecovery !== undefined
+            && staleAttempt !== undefined
             && (live.closeFailure === undefined || live.closeFailure.error?.secretsStaleRetry === true)
             && !options.signal?.aborted
             && !this.closingRoutes.has(live.route)
@@ -3484,20 +3485,24 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.flushedContext = undefined
             this.rollbackUnread(live, live.sessionId)
             this.stashCarriedState(live)
-            await (live._closeLivePromise ?? this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false })).catch(() => {})
             const queuedItems = [
               {
-                blocks: staleRecovery.attempt.blocks,
-                ...(staleRecovery.attempt.flushedContext !== undefined && staleRecovery.attempt.flushedContext.length > 0 ? { flushedContext: staleRecovery.attempt.flushedContext } : {}),
-                ...(staleRecovery.attempt.delivery !== undefined ? { delivery: staleRecovery.attempt.delivery } : {}),
+                blocks: staleAttempt.blocks,
+                ...(staleAttempt.flushedContext !== undefined && staleAttempt.flushedContext.length > 0 ? { flushedContext: staleAttempt.flushedContext } : {}),
+                ...(staleAttempt.delivery !== undefined ? { delivery: staleAttempt.delivery } : {}),
               },
-              ...staleRecovery.queue,
+              ...(stashedStaleQueue ?? []),
+              ...live.queue.splice(0),
             ]
-            if (!(await reopenOrAbort(queuedItems, { onReplaceLive, preserveReadOnlyRetry: staleRecovery.attempt.preserveReadOnlyRetry === true }))) {
+            await (live._closeLivePromise ?? this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false })).catch(() => {})
+            if (!(await reopenOrAbort(queuedItems, { onReplaceLive, preserveReadOnlyRetry: staleAttempt.preserveReadOnlyRetry === true }))) {
               yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'the turn was stopped' } } }
               return
             }
             break
+          }
+          if (stashedStaleQueue !== undefined && stashedStaleQueue.length > 0) {
+            live.queue.unshift(...stashedStaleQueue)
           }
           if (live.secretsStale) {
             this.rollbackUnread(live, live.sessionId)
@@ -3975,7 +3980,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (refreshMemoryBeforeOpen) refreshMemory()
     const switchOnResumeLost = this.deps.switchOnResumeLost?.(sessionId) === true
     let resumeDropped = false
-    while (live.engineSession === undefined) {
+    while (live.engineSession === undefined || live.openingSession !== undefined) {
       if (live.openingSession !== undefined) {
         const inflight = live.openingSession
         try {

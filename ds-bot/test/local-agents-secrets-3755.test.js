@@ -3131,4 +3131,54 @@ test('R5 P2: concurrent openLiveSession waiter refreshes authorized memory when 
   assert.equal(r2.promptHash, r1.promptHash)
   assert.match(r2.system, /Fresh authorized memory/)
   assert.doesNotMatch(r2.system, /Stale deleted memory/)
+
+  // Even when a concurrent waiter enters the loop after engineSession is assigned but while
+  // openingSession is still active, it must await openingSession and receive resumeDropped + refreshed memory.
+  live.engineSession = { threadId: 'thread-replacement', resumed: false, next: () => new Promise(() => {}) }
+  const barrier = Promise.withResolvers()
+  live.openingSession = { promise: barrier.promise, callerAborted: false, resumeDropped: false }
+  const p3 = adapter.openLiveSession(live, 's-concurrent-resume-drop', openOpts)
+  await delay(20)
+  live.openingSession.resumeDropped = true
+  live.openingSession = undefined
+  barrier.resolve()
+  const r3 = await p3
+  assert.equal(r3.resumeDropped, true, 'waiter after early engineSession publish still awaits openingSession barrier')
+  assert.match(r3.system, /Fresh authorized memory/)
+  assert.doesNotMatch(r3.system, /Stale deleted memory/)
+})
+
+test('R6 P2: sendInput checks hasStaleSecrets live before steering and preserves queue on rejected stale retry', async (t) => {
+  let granted = true
+  const adapter = makeAdapter({
+    secretEnvForSession: sessionId => (granted && sessionId === 's-steer-stale' ? { DSH_SECRET_ENV_PROBE: 'v1' } : {}),
+  })
+  t.after(() => adapter.dispose())
+  assert.equal(adapter.revokingSecretsSync, false, 'revokingSecretsSync is initialized in constructor')
+
+  let steered = 0
+  const live = adapter.createLive({
+    sessionId: 's-steer-stale',
+    route: 'local-claude-code',
+    spec: ENGINES['local-claude-code'],
+    engine: {
+      canSteer: () => true,
+      steer: () => { steered += 1 },
+      close: async () => {},
+      closeSession: async () => {},
+      forget: () => {},
+    },
+    secrets: { DSH_SECRET_ENV_PROBE: 'v1' },
+    record: undefined,
+    effectivePreset: 'workspace-write',
+    model: 'default',
+  })
+  live.state = 'running'
+  live.engineSession = {}
+  // Revoke secret in store WITHOUT calling secretsChanged() yet.
+  granted = false
+  await adapter.sendInput(live, 'new input after revoke', undefined, undefined, undefined, undefined)
+  assert.equal(steered, 0, 'sendInput must not steer a process whose secrets are already stale')
+  assert.equal(live.secretsStale, true)
+  assert.equal(live.queue.length, 1)
 })
