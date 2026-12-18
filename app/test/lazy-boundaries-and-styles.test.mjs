@@ -1366,3 +1366,87 @@ test('classic sidebar list scrollbar auto-hides when idle and reveals on scroll 
   assert.match(classicSidebar, /useAutoHideScrollbar/)
   assert.match(classicSidebar, /onScroll:\s*onListScroll/)
 })
+
+test('session-attachments-lazy recovers on Retry without reloading window after initial chunk load failure', async () => {
+  const React = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { installMiniDom } = await import('./mini-dom.mjs')
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  let attempts = 0
+  globalThis.__TEST_LOAD_SESSION_ATTACHMENTS__ = () => {
+    attempts += 1
+    if (attempts === 1) return Promise.reject(new Error('Failed to fetch session-attachments chunk'))
+    return Promise.resolve({
+      UserAttachments: ({ attachments }) => React.createElement('div', { className: 'recovered-attachments' }, `ok:${attachments.length}`),
+      AssistantImages: () => React.createElement('div', { className: 'recovered-images' }, 'img'),
+      loadAttachmentImage: async () => 'blob:ok',
+    })
+  }
+  const src = readFileSync(new URL('../ui/src/lazy-client/session-attachments-lazy.js', import.meta.url), 'utf8')
+    .replace("() => import('../session-attachments.js')", '() => globalThis.__TEST_LOAD_SESSION_ATTACHMENTS__()')
+  const built = await build({
+    stdin: { contents: src, resolveDir: `${appDir}/ui/src/lazy-client`, loader: 'js' },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'stub-dsh-primitives',
+      setup(bundler) {
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives', namespace: 'stub' }))
+        bundler.onResolve({ filter: /deep-view-blueprint\.js$/ }, () => ({ path: 'dv', namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, (args) => {
+          if (args.path === 'dv') {
+            return { contents: 'export const BlueprintCard = ({ children }) => children ?? null;', loader: 'js' }
+          }
+          return { contents: 'export const writeClipboard = async () => true; export const MarkdownText = () => null;', loader: 'js' }
+        })
+      },
+    }],
+  })
+  const mod = { exports: {} }
+  runInNewContext(built.outputFiles[0].text, {
+    module: mod,
+    exports: mod.exports,
+    require: (id) => { if (id === 'react') return React; throw new Error(`unexpected require: ${id}`) },
+    window: globalThis.window,
+    document: globalThis.document,
+    navigator: globalThis.navigator,
+    console,
+    setTimeout,
+    clearTimeout,
+    Promise,
+    globalThis,
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const origErr = console.error
+  console.error = () => {}
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(mod.exports.UserAttachments, { attachments: [{ type: 'file', attachment: { name: 'a.txt' } }] }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(attempts, 1)
+    const retryBtn = container.querySelector('button')
+    assert.ok(retryBtn, 'initial chunk failure renders compact error boundary with Retry button')
+
+    await React.act(async () => {
+      clickEl(retryBtn)
+      await new Promise(r => setTimeout(r, 20))
+    })
+    assert.equal(attempts, 2)
+    assert.equal(container.querySelector('.recovered-attachments')?.textContent, 'ok:1', 'Retry resets lazy boundary and renders recovered attachments without reloading window')
+  } finally {
+    console.error = origErr
+    delete globalThis.__TEST_LOAD_SESSION_ATTACHMENTS__
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
