@@ -239,4 +239,30 @@ test('openGroupActivity opens the right panel on the activity view, follows part
   actions.closePanel()
   assert.equal(ui.getSnapshot().details, null)
   assert.equal(ui.getSnapshot().groupActivity, null)
+
+  // Toggling Details closed (after switching back to the Details tab) clears leaked groupActivity.
+  actions.openGroupActivity('room-1', 'bot-1', 10001, false)
+  actions.setPanelView('details')
+  assert.equal(ui.getSnapshot().groupActivity?.botId, 'bot-1')
+  actions.toggleDetails('room-1-part-1')
+  assert.equal(ui.getSnapshot().details, null)
+  assert.equal(ui.getSnapshot().groupActivity, null)
+
+  // Toggling Details to a different subject also clears groupActivity.
+  actions.openGroupActivity('room-1', 'bot-1', 10002, false)
+  actions.toggleDetails('bot-1')
+  assert.equal(ui.getSnapshot().details, 'bot-1')
+  assert.equal(ui.getSnapshot().groupActivity, null)
+
+  // closeOverlay preserves an open activity tab when dismissing an unrelated overlay (keepPanel),
+  // and clears it when dismissing the panel itself.
+  actions.openGroupActivity('room-1', 'bot-1', 10003, false)
+  ui.set(state => ({ ...state, inbox: true }))
+  actions.closeOverlay()
+  assert.equal(ui.getSnapshot().inbox, false)
+  assert.equal(ui.getSnapshot().details, 'room-1-part-1')
+  assert.equal(ui.getSnapshot().groupActivity?.botId, 'bot-1')
+  actions.closeOverlay()
+  assert.equal(ui.getSnapshot().details, null)
+  assert.equal(ui.getSnapshot().groupActivity, null)
 })

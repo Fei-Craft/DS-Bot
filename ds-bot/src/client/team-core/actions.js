@@ -178,7 +178,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         // A folded panel is open but not shown: its opener then means "show it"
         // (the column yields it room), not "close it".
         if (details === null && panelFolded?.('details') === true) return { ...state, renaming: false, tab: null, details: id, view: 'details', panelYield: true }
-        return { ...state, renaming: false, tab: null, details, view: 'details', ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}), ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}) }
+        return {
+          ...state,
+          renaming: false,
+          tab: null,
+          details,
+          view: 'details',
+          ...(details === null || !sameSubject ? { groupActivity: null } : {}),
+          ...(details !== null ? { panelYield: yieldTo(state, 'details') } : {}),
+          ...(details === null && state.rightPanel !== undefined ? { rightPanel: null } : {}),
+        }
       })
     },
     // The open panel follows the main view; a subject with no browser (a group
@@ -210,7 +219,13 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         return { ...state, details: id, view, task: null, groupActivity: null, renaming: false, tab: null }
       })
     },
-    showDetails: (id, tab = null) => { ui.set(state => ({ ...state, inbox: false, details: id, view: 'details', renaming: false, tab, panelYield: yieldTo(state, 'details') })) },
+    showDetails: (id, tab = null) => {
+      ui.set((state) => {
+        const snap = roster.getSnapshot()
+        const sameSubject = state.details !== null && subjectOf(snap, state.details) === subjectOf(snap, id)
+        return { ...state, inbox: false, details: id, view: 'details', renaming: false, tab, ...(sameSubject ? {} : { groupActivity: null }), panelYield: yieldTo(state, 'details') }
+      })
+    },
     // Opening the conversation would move focus to its composer and blur the name field.
     renameBot: (id) => { ui.set(state => ({ ...state, details: id, view: 'details', renaming: true, tab: null, panelYield: yieldTo(state, 'details') })) },
     openSettings,
@@ -384,7 +399,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           newChatSection: null,
           exchange: null,
           inbox: false,
-          groupActivity: null,
+          groupActivity: keepPanel ? state.groupActivity : null,
           details: keepPanel ? state.details : null,
           ...(keepPanel || state.rightPanel === undefined ? {} : { rightPanel: null }),
         }

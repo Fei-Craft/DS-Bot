@@ -89,6 +89,11 @@ export function closeActiveSurface({
       else actions?.closePanel?.()
       return true
     }
+    if (uiSnap.view === 'activity') {
+      if (typeof actions?.closeGroupActivity === 'function') actions.closeGroupActivity()
+      else actions?.closePanel?.()
+      return true
+    }
     if (uiSnap.view === 'browser') {
       const ownerId = browserOwnerOf(uiSnap, rosterSnap, surfaceMode)
       const activeTab = ownerId ? browserTabsSnap?.[ownerId]?.active : null

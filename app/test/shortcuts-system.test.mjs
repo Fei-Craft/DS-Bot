@@ -589,7 +589,8 @@ test('resolveActiveModal ranks releaseNotes above settings so shortcuts do not l
   const uiSnap = { settings: { page: 'about' }, releaseNotes: { mode: 'manual', current: '0.3.10' } }
   assert.equal(resolveActiveModal(uiSnap, null), 'dialog')
   assert.equal(resolveActiveModal({ settings: { page: 'about' }, releaseNotes: null }, null), 'settings')
-  assert.equal(resolveActiveModal({ groupActivity: { roomId: 'room', botId: 'bot' } }, null), 'dialog')
+  // Group activity renders inside the non-modal right sidebar panel, so it never blocks global shortcuts.
+  assert.equal(resolveActiveModal({ groupActivity: { roomId: 'room', botId: 'bot' } }, null), null)
 
   // Cmd+, (settings toggle) must be blocked when releaseNotes is open over Settings.
   const hit = matchGlobalShortcut(
@@ -648,6 +649,7 @@ test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, bro
   const actions = {
     closeWorkspaceTab: tab => calls.push(['closeWorkspaceTab', tab]),
     closeSideChat: side => calls.push(['closeSideChat', side]),
+    closeGroupActivity: () => calls.push(['closeGroupActivity']),
     browserCloseTab: (owner, tab) => calls.push(['browserCloseTab', owner, tab]),
     browserCommand: (tab, cmd) => calls.push(['browserCommand', tab, cmd]),
     closePanel: () => calls.push(['closePanel']),
@@ -710,10 +712,15 @@ test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, bro
     ['browserCloseTab', 'classic', 'tab-classic'],
   ])
 
-  // 7. Side chat and details right-panel views close cleanly.
+  // 7. Side chat, group activity tab, and details right-panel views close cleanly.
   calls.length = 0
   assert.equal(closeActiveSurface({
     uiSnap: { details: 'bot-1', view: 'side', side: 'side-1' },
+    actions,
+    closeTopOverlay: () => false,
+  }), true)
+  assert.equal(closeActiveSurface({
+    uiSnap: { details: 'room-1', view: 'activity', groupActivity: { roomId: 'room-1', botId: 'bot-1' } },
     actions,
     closeTopOverlay: () => false,
   }), true)
@@ -722,7 +729,7 @@ test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, bro
     actions,
     closeTopOverlay: () => false,
   }), true)
-  assert.deepEqual(calls, [['closeSideChat', 'side-1'], ['closePanel']])
+  assert.deepEqual(calls, [['closeSideChat', 'side-1'], ['closeGroupActivity'], ['closePanel']])
 
   // 8. Lazy uiSnap modal fallback closes settings even if its overlay hook has not mounted yet.
   calls.length = 0

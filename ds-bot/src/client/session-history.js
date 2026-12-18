@@ -82,7 +82,6 @@ export function isSessionNavigationBlocked({
     || ui.settings
     || ui.newChat
     || ui.exchange
-    || ui.groupActivity
     || ui.voice
     || ui.signIn
   )) {
