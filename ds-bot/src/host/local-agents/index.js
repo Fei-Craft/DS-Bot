@@ -1386,9 +1386,6 @@ export function install(rt, {
             if (configChanged) {
               bumpRouteConfigGen(route)
               quotaProbes.invalidate(route, { dropLastGood: true })
-              dropPersistedWindows(route)
-              adapter.dropWindows(route)
-              rt.contextRuntime?.clearWindowCache?.()
               await adapter.closeRoute(route, 'the local agent configuration changed', { code: 'LOCAL_AGENT_EXIT' })
               if (enabledNow) {
                 candidateSignedIn = await probeCandidateProfileSignIn(candidateEntry)
@@ -1413,11 +1410,21 @@ export function install(rt, {
                 profileProbes.set(route, { signedIn: candidateSignedIn, signedInAt: now() })
               }
             }
+            const applyCommittedChanges = () => {
+              applyNextEntry(entry)
+              if (configChanged) dropPersistedWindows(route)
+              if (dirChanged) clearRouteSessions(route)
+              publishCommittedProbe()
+            }
             let committed = false
             await rt.save({
               required: true,
               stage: () => {
                 applyNextEntry(entry)
+                const windows = store().windows
+                const hadWindow = configChanged && safeWindowKey(route) && Object.hasOwn(windows, route)
+                const prevWindow = hadWindow ? windows[route] : undefined
+                if (hadWindow) delete windows[route]
                 const removedSessions = []
                 if (dirChanged) {
                   const sessions = store().sessions
@@ -1430,6 +1437,9 @@ export function install(rt, {
                 }
                 return () => {
                   restoreEntry(entry)
+                  if (hadWindow && !Object.hasOwn(windows, route)) {
+                    windows[route] = prevWindow
+                  }
                   if (removedSessions.length > 0) {
                     const sessions = store().sessions
                     for (const [sid, rec] of removedSessions) {
@@ -1439,16 +1449,14 @@ export function install(rt, {
                 }
               },
               commit: () => {
-                applyNextEntry(entry)
-                if (dirChanged) clearRouteSessions(route)
-                publishCommittedProbe()
+                applyCommittedChanges()
                 committed = true
               },
             })
-            if (!committed) {
-              applyNextEntry(entry)
-              if (dirChanged) clearRouteSessions(route)
-              publishCommittedProbe()
+            if (!committed) applyCommittedChanges()
+            if (configChanged) {
+              adapter.dropWindows(route)
+              rt.contextRuntime?.clearWindowCache?.()
             }
             if (enabledChanged) applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})

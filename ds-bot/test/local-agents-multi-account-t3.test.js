@@ -1978,3 +1978,201 @@ test('local-agent-profile-remove isolates uncommitted deletion via stage/commit 
   assert.equal(rt.state.localAgents.retiredProfiles.includes(work.route), false, 'failed remove does not retire route')
   assert.equal(rt.state.localAgents.sessions.sWork.route, work.route, 'failed remove preserves session record')
 })
+
+test('ask() rejects without sending prompt to failover sibling B when bound A is disabled during B.open() (R11 P1-1)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Helper', model: 'local-codex-cli/gpt-5' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const work = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const adapter = host.getAdapter()
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  let releaseOpenB
+  let openBEntered
+  const openBReady = new Promise(r => { openBEntered = r })
+  let promptCalledOnB = false
+  let closeSessionCalledOnB = false
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async () => {
+      assert.equal(route, work.route)
+      openBEntered()
+      await new Promise(r => { releaseOpenB = r })
+      return { dead: false, next: () => new Promise(() => {}) }
+    },
+    prompt: async () => { promptCalledOnB = true },
+    closeSession: async () => { closeSessionCalledOnB = true },
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+
+  const askP = adapter.ask('s-ask-disable-mid-open', { system: 'sys', prompt: 'hi' })
+  await openBReady
+
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  releaseOpenB()
+
+  await assert.rejects(askP, err => err?.code === 'LOCAL_AGENT_MISSING')
+  assert.equal(promptCalledOnB, false, 'failover sibling B must never receive ask() prompt after primary A was disabled')
+  assert.equal(closeSessionCalledOnB, true, 'unsent ephemeral session on B must be closed cleanly')
+})
+
+test('stream() gate retry preserves consumed orphanedPending tool results instead of dropping them (R11 P1-2)', async (t) => {
+  const host = makeHost(t, { executables: { codex: '/fake/bin/codex' } })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'read-only'
+  adapter.ensureMcp = async () => ({ url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} })
+
+  // Seed an idle live session with a previously handed message and an orphaned pending tool call.
+  const sid = 's-orphan-gate'
+  const promptedTexts = []
+  adapter.deps.spawnEngine = () => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      return {
+        threadId: 't-orphan',
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess, blocks) => {
+      const text = Array.isArray(blocks) ? blocks.map(b => b.text ?? '').join('\n') : String(blocks)
+      promptedTexts.push(text)
+      sess.push({ type: 'text', text: 'tool-resumed' })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async (sess) => { sess.dead = true; return true },
+    canSteer: () => false,
+    forget: () => {},
+    close: async () => {},
+    abortSession: () => {},
+  })
+  const live = await adapter.liveFor({ sessionId: sid, provider: 'local-codex-cli', model: 'default' })
+  live.handed = 'm-user-1'
+  live.orphanedPending = new Map([['tc-1', { name: 'read_file' }]])
+
+  // Pause openCwdFor once so we can acquire a route gate after orphanedPending was consumed.
+  const origOpenCwdFor = adapter.openCwdFor.bind(adapter)
+  let pausedOnce = false
+  let releaseCwd
+  let cwdPaused
+  const cwdReady = new Promise(r => { cwdPaused = r })
+  adapter.openCwdFor = async (...args) => {
+    if (!pausedOnce) {
+      pausedOnce = true
+      cwdPaused()
+      await new Promise(r => { releaseCwd = r })
+    }
+    return await origOpenCwdFor(...args)
+  }
+
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  const streamP = drain(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: sid,
+    messages: [
+      { id: 'm-user-1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+      { id: 'm-tool-1', role: 'tool', toolCallId: 'tc-1', content: [{ type: 'text', text: 'SECRET_TOOL_RESULT_42' }] },
+    ],
+  }))
+  await cwdReady
+
+  // Acquire gate on the route before resuming openCwdFor -> forces pre-open reroute retry!
+  const releaseGate = adapter.gateRoute('local-codex-cli')
+  releaseCwd()
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(live.handed, 'm-user-1', 'cursor must not advance past tool result before delivery')
+  releaseGate()
+
+  const chunks = await streamP
+  assert.equal(promptedTexts.length, 1, 'CLI must receive the settled tool result after gate retry')
+  assert.match(promptedTexts[0], /SECRET_TOOL_RESULT_42/, 'settled tool result payload must survive gate reroute')
+  assert.ok(chunks.some(c => c.type === 'text-delta' && c.text === 'tool-resumed'))
+  assert.equal(live.handed, 'm-tool-1', 'cursor advances only after delivery')
+})
+
+test('profile-update preserves persisted windows when transactional save fails (R11 P2-1)', async (t) => {
+  let midSaveWindows = null
+  let rejectRequiredSave = false
+  const home = mkdtempSync(join(tmpdir(), 'dsb-la-win-tx-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  let adapter
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: { bots: {}, rooms: {}, agents: {} },
+    teamTools: [],
+    save: async (opts) => {
+      if (opts?.stage) {
+        const rev = opts.stage()
+        rev?.()
+        if (rejectRequiredSave) {
+          rejectRequiredSave = false
+          throw new Error('disk full')
+        }
+        opts.commit?.()
+      } else {
+        midSaveWindows = structuredClone(rt.state.localAgents.windows)
+      }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  rt.state.localAgents.windows[work.route] = { 'gpt-5': 128000 }
+
+  const origCloseRoute = adapter.closeRoute.bind(adapter)
+  adapter.closeRoute = async (...args) => {
+    await rt.save()
+    return await origCloseRoute(...args)
+  }
+  rejectRequiredSave = true
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-update', { route: work.route, env: { FOO: 'bar' } }),
+    /disk full/,
+  )
+  assert.deepEqual(midSaveWindows[work.route], { 'gpt-5': 128000 }, 'unrelated save during update must not lose persisted windows')
+  assert.deepEqual(rt.state.localAgents.windows[work.route], { 'gpt-5': 128000 }, 'failed profile-update must preserve persisted windows')
+})

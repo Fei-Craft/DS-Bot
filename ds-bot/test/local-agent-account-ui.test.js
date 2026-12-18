@@ -1442,3 +1442,76 @@ test('filtering by a non-matching query keeps an account row with an unsaved edi
   assert.equal(textOf(tree).includes('No matching accounts.'), false, 'empty-state notice must not render while pinned edit form is visible')
   harness.unmount()
 })
+
+test('delayed save of form A never closes a subsequently opened form B or discards B draft (R11 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let resolveUpdateA
+  const profiles = [
+    { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+    { id: 'ops', baseRoute: 'local-codex-cli', route: 'local-codex-cli@ops', name: 'Ops', displayName: 'Codex CLI (Ops)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/ops' },
+  ]
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-update') {
+      return await new Promise(resolve => { resolveUpdateA = () => resolve(profiles[0]) })
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open Edit on Work (first named Edit button -> index 0), click Save (in-flight).
+  const editBtns1 = findAll(tree, node => node.type === 'button' && textOf(node) === 'Edit')
+  assert.equal(editBtns1.length, 2)
+  editBtns1[0].props.onClick()
+  tree = render()
+  buttonByText(tree, 'Save').props.onClick()
+  await flush(2)
+  tree = render()
+
+  // While Work save is pending, open Edit on Ops (only remaining Edit button) and type a draft.
+  const editBtns2 = findAll(tree, node => node.type === 'button' && textOf(node) === 'Edit')
+  assert.equal(editBtns2.length, 1)
+  editBtns2[0].props.onClick()
+  tree = render()
+  const opsForm = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  const opsNameInput = find(opsForm, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  opsNameInput.props.onChange({ target: { value: 'Ops Unsaved Draft' } })
+  tree = render()
+
+  // Resolve Work's delayed save response: Ops form and draft must remain mounted!
+  resolveUpdateA()
+  await flush(10)
+  tree = render()
+  const survivingInput = find(tree, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  assert.ok(survivingInput, 'delayed save of A must not close form B')
+  assert.equal(survivingInput.props.value, 'Ops Unsaved Draft', 'form B unsaved draft must remain intact')
+  harness.unmount()
+})

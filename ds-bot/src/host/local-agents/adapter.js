@@ -2291,10 +2291,16 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       return null
     }
+    const rerouteOptions = nextTried => ({
+      ...options,
+      [FAILOVER_ROUTE]: undefined,
+      [FAILOVER_TRIED]: nextTried,
+      ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
+    })
     const afterCwdVerdict = checkBeforeOpenSync()
     if (afterCwdVerdict.action !== 'ok') {
       const nextTried = await handlePreOpenCheck(afterCwdVerdict)
-      yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+      yield* this.stream(rerouteOptions(nextTried))
       return
     }
     let mcp
@@ -2309,7 +2315,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         const afterMcpErrVerdict = checkBeforeOpenSync()
         if (afterMcpErrVerdict.action !== 'ok') {
           const nextTried = await handlePreOpenCheck(afterMcpErrVerdict)
-          yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+          yield* this.stream(rerouteOptions(nextTried))
           return
         }
       }
@@ -2318,7 +2324,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const afterMcpVerdict = checkBeforeOpenSync()
     if (afterMcpVerdict.action !== 'ok') {
       const nextTried = await handlePreOpenCheck(afterMcpVerdict)
-      yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+      yield* this.stream(rerouteOptions(nextTried))
       return
     }
     const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
@@ -2389,7 +2395,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const preOpenVerdict = checkBeforeOpenSync()
       if (preOpenVerdict.action !== 'ok') {
         const nextTried = await handlePreOpenCheck(preOpenVerdict)
-        yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+        yield* this.stream(rerouteOptions(nextTried))
         return
       }
       const isForkOpen = live.forkFrom === true && priorCliId !== undefined
@@ -2427,7 +2433,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       } catch (openErr) {
         if (openErr?.code === 'LOCAL_AGENT_PREOPEN' && openErr.verdict !== undefined) {
           const nextTried = await handlePreOpenCheck(openErr.verdict)
-          yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+          yield* this.stream(rerouteOptions(nextTried))
           return
         }
         throw openErr
@@ -2565,7 +2571,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const preSendVerdict = checkBeforeOpenSync()
       if (preSendVerdict.action !== 'ok') {
         const nextTried = await handlePreOpenCheck(preSendVerdict)
-        yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+        yield* this.stream(rerouteOptions(nextTried))
         return
       }
     }
@@ -4383,6 +4389,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     let retry = false
     let failoverNext
     let reboundRetry = false
+    let policyReroute = null
+    let policyError = null
     try {
       effectiveSignal.throwIfAborted()
       probeDir = this.deps.probeCwd()
@@ -4392,17 +4400,54 @@ export class LocalAgentAdapter extends LlmAdapter {
         system: spec.kind === 'claude' ? system : undefined,
       }).catch(error => { throw toLlmError(error, { spec, route }) })
       effectiveSignal.throwIfAborted()
-      const side = { state: 'running', pending: new Map(), spec, route }
-      // A decision needs no long thinking: the least the model offers, when it lists any.
-      const efforts = (this.modelCache.get(route) ?? []).find(entry => entry.id === model)?.reasoning?.efforts ?? []
-      const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id
-      // An ACP prompt resolves only when its turn ends, and its events wait in the
-      // queue; a prompt the CLI refuses ends the request at once.
-      const refused = Promise.resolve(engine.prompt(session, [{ type: 'text', text: spec.kind === 'acp' ? `${system}\n\n${prompt}` : prompt }], { signal: effectiveSignal, effort }))
-        .then(() => new Promise(() => {}), error => ({ type: 'error', error }))
-      const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
-      this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
-      return this.meter({ sessionId, route, model }, result, kind).text
+      // Re-verify binding, route gates, and failover eligibility synchronously
+      // after engine.open() returns and before sending any prompt so a mid-open
+      // disable, opt-out, gate, or rebind tears down the unsent session cleanly.
+      if (reboundChanged()) {
+        reboundRetry = true
+      } else {
+        const boundNow = named ?? this.deps.boundRouteFor?.(sid)
+        const specNow = this.specOf(route)
+        if (boundNow !== undefined && route !== boundNow) {
+          const boundSpecNow = this.specOf(boundNow)
+          if (boundSpecNow === undefined || boundSpecNow.enabled === false) {
+            policyError = new LlmError(
+              boundSpecNow === undefined
+                ? `Unknown local agent ${boundNow}`
+                : `${boundSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+              'LOCAL_AGENT_MISSING',
+            )
+          } else if (specNow === undefined
+            || specNow.enabled === false
+            || specNow.autoFailover === false
+            || boundSpecNow.autoFailover === false
+            || this.hasRouteGate(route)
+            || this.hasRouteGate(boundNow)) {
+            const nextTried = new Set(tried)
+            if (specNow === undefined || specNow.enabled === false || specNow.autoFailover === false) nextTried.add(route)
+            policyReroute = nextTried
+          }
+        } else if (specNow === undefined) {
+          policyError = new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
+        } else if (specNow.enabled === false) {
+          policyError = new LlmError(`${specNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
+        } else if (this.hasRouteGate(route)) {
+          policyReroute = new Set(tried)
+        }
+      }
+      if (!reboundRetry && policyReroute === null && policyError === null) {
+        const side = { state: 'running', pending: new Map(), spec, route }
+        // A decision needs no long thinking: the least the model offers, when it lists any.
+        const efforts = (this.modelCache.get(route) ?? []).find(entry => entry.id === model)?.reasoning?.efforts ?? []
+        const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id
+        // An ACP prompt resolves only when its turn ends, and its events wait in the
+        // queue; a prompt the CLI refuses ends the request at once.
+        const refused = Promise.resolve(engine.prompt(session, [{ type: 'text', text: spec.kind === 'acp' ? `${system}\n\n${prompt}` : prompt }], { signal: effectiveSignal, effort }))
+          .then(() => new Promise(() => {}), error => ({ type: 'error', error }))
+        const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
+        this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
+        return this.meter({ sessionId, route, model }, result, kind).text
+      }
     } catch (error) {
       const llmError = toLlmError(error, { spec, route })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
@@ -4461,8 +4506,17 @@ export class LocalAgentAdapter extends LlmAdapter {
         request.done.resolve()
       }
     }
+    if (policyError !== null) {
+      throw policyError
+    }
     if (reboundRetry) {
       return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+    }
+    if (policyReroute !== null) {
+      return await this.ask(sessionId, {
+        system, prompt, signal, route: named, model: namedModel, kind, retryCliFlags,
+        [FAILOVER_TRIED]: policyReroute,
+      })
     }
     if (failoverNext !== undefined) {
       if (reboundChanged()) {

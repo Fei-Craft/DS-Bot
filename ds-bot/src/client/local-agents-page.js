@@ -382,7 +382,17 @@ function matchesAccountQuery(group, account, tokens) {
 export function LocalAgentsPage({ run, readOnly = false }) {
   const [view, setView] = useState(null)
   // null | 'new' | 'profile:new' | 'profile:new:<baseRoute>' | 'profile:dup:<route>' | 'profile:<route>' | 'global:<route>' | custom.id
-  const [editing, setEditing] = useState(null)
+  const [editSession, setEditSession] = useState(null)
+  const editTokenRef = useRef(0)
+  const editing = editSession?.key ?? null
+  const activeEditToken = editSession?.token ?? 0
+  const openEdit = (key) => {
+    const token = ++editTokenRef.current
+    setEditSession({ key, token })
+  }
+  const closeEditFor = token => () => {
+    setEditSession(current => (current?.token === token ? null : current))
+  }
   const [armedRemove, setArmedRemove] = useState(null) // custom.id | 'profile:' + route | 'logout:' + route
   const [failed, setFailed] = useState(false)
   const [loginOpenRoutes, setLoginOpenRoutes] = useState(() => new Set())
@@ -605,7 +615,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
         initial: profile,
         detected: [group.agent],
         canLoginByRoute,
-        close: () => setEditing(null),
+        close: closeEditFor(activeEditToken),
         submit: payload => call('local-agent-profile-update', payload).then(() => reloadAfterAccountChange(account.route)),
       })
     }
@@ -613,7 +623,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       return h(GlobalAccountForm, {
         key: globalEditKey,
         account,
-        close: () => setEditing(null),
+        close: closeEditFor(activeEditToken),
         submit: payload => call('local-agent-global-update', payload).then(() => reloadAfterAccountChange(account.route)),
       })
     }
@@ -633,13 +643,13 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       onAutoLoginConsumed: () => setAutoLoginRoute(prev => (prev === account.route ? null : prev)),
       armedRemove: key !== null && armedRemove === key,
       armedLogout: armedRemove === logoutKey,
-      onEdit: !readOnly ? () => { setArmedRemove(null); setEditing(key ?? globalEditKey) } : undefined,
+      onEdit: !readOnly ? () => { setArmedRemove(null); openEdit(key ?? globalEditKey) } : undefined,
       onRemove: key !== null ? () => { if (confirmed(key)) void run(call('local-agent-profile-remove', { route: account.route })).then((ok) => { if (ok) void reloadAfterAccountChange(account.route, { refetch: false }) }) } : undefined,
       onLogout: () => { if (confirmed(logoutKey)) void run(call('local-agent-logout', { route: account.route })).then((ok) => { if (ok) void reloadAfterAccountChange(account.route, { refetch: false }) }) },
       onToggleEnabled: !readOnly ? (next => toggleAccountEnabled(account, next)) : undefined,
       onRefreshAccount: !readOnly && accounts !== null ? (() => refreshSingleAccount(account)) : undefined,
       onClearCooldown: !readOnly && account.cooldown?.coolingDown === true ? (() => clearCooldown(account)) : undefined,
-      onDuplicate: !readOnly && profile !== undefined && group.canAdd ? (() => { setArmedRemove(null); setEditing(`profile:dup:${account.route}`) }) : undefined,
+      onDuplicate: !readOnly && profile !== undefined && group.canAdd ? (() => { setArmedRemove(null); openEdit(`profile:dup:${account.route}`) }) : undefined,
       onMoveUp: !readOnly && queryTokens.length === 0 && profile !== undefined && namedIndex > 0 ? (() => moveProfile(group, profile.id, -1)) : undefined,
       onMoveDown: !readOnly && queryTokens.length === 0 && profile !== undefined && namedIndex >= 0 && namedIndex < namedCount - 1 ? (() => moveProfile(group, profile.id, 1)) : undefined,
       onBlurRemove: () => { disarm(key); disarm(logoutKey) },
@@ -693,7 +703,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
             className: 'bt-soft bt-soft-sm bt-with-icon',
             disabled: readOnly,
             'aria-label': t('Add account'),
-            onClick: () => { if (!readOnly) { setArmedRemove(null); setEditing(addKey) } },
+            onClick: () => { if (!readOnly) { setArmedRemove(null); openEdit(addKey) } },
           }, h(PlusIcon), t('Add account'))
           : null),
       h('div', { className: 'bt-la-group-body' },
@@ -709,7 +719,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
             presetBaseRoute: group.agent.route,
             detected: addableAgents,
             canLoginByRoute,
-            close: () => setEditing(null),
+            close: closeEditFor(activeEditToken),
             submit: handleProfileAdd,
           })
           : null,
@@ -720,7 +730,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
             presetBaseRoute: group.agent.route,
             detected: addableAgents,
             canLoginByRoute,
-            close: () => setEditing(null),
+            close: closeEditFor(activeEditToken),
             submit: handleProfileAdd,
           })
           : null))
@@ -781,7 +791,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
               className: 'bt-soft bt-soft-sm bt-with-icon',
               disabled: readOnly,
               'aria-label': t('Add account'),
-              onClick: () => { if (!readOnly) { setArmedRemove(null); setEditing('profile:new') } },
+              onClick: () => { if (!readOnly) { setArmedRemove(null); openEdit('profile:new') } },
             }, h(PlusIcon), t('Add account'))
             : null,
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: refresh }, t('Refresh')))),
@@ -806,7 +816,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
             key: 'profile:new',
             detected: addableAgents,
             canLoginByRoute,
-            close: () => setEditing(null),
+            close: closeEditFor(activeEditToken),
             submit: handleProfileAdd,
           }))
         : null,
@@ -824,19 +834,19 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     h('section', { key: 'custom', className: 'bt-set-section' },
       h('div', { className: 'bt-la-sec-head' },
         h('h3', null, t('Custom agents')),
-        editing === 'new' ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', disabled: readOnly, 'aria-label': t('Add agent'), 'data-tour': 'la-add', onClick: () => { if (!readOnly) { setArmedRemove(null); setEditing('new') } } }, h(PlusIcon), t('Add agent'))),
+        editing === 'new' ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', disabled: readOnly, 'aria-label': t('Add agent'), 'data-tour': 'la-add', onClick: () => { if (!readOnly) { setArmedRemove(null); openEdit('new') } } }, h(PlusIcon), t('Add agent'))),
       h('div', { className: 'bt-set-card' },
         view.custom.length === 0 && editing !== 'new'
           ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No custom agents yet.')))
           : null,
         view.custom.map(agent => (editing === agent.id && !readOnly
-          ? h(AgentForm, { key: agent.id, initial: agent, close: () => setEditing(null), submit: payload => call('local-agent-update', { id: agent.id, ...payload }).then(() => load('local-agents')) })
+          ? h(AgentForm, { key: agent.id, initial: agent, close: closeEditFor(activeEditToken), submit: payload => call('local-agent-update', { id: agent.id, ...payload }).then(() => load('local-agents')) })
           : h(CustomAgentRow, {
             key: agent.id,
             agent,
             readOnly,
             armed: armedRemove === agent.id,
-            onEdit: () => { if (!readOnly) { setArmedRemove(null); setEditing(agent.id) } },
+            onEdit: () => { if (!readOnly) { setArmedRemove(null); openEdit(agent.id) } },
             onRemove: () => {
               if (readOnly) return
               if (armedRemove !== agent.id) { setArmedRemove(agent.id); return }
@@ -846,7 +856,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
             onBlurRemove: () => { if (armedRemove === agent.id) setArmedRemove(null) },
           }))),
         editing === 'new'
-          ? h(AgentForm, { key: 'new', close: () => setEditing(null), submit: payload => call('local-agent-add', payload).then(() => load('local-agents')) })
+          ? h(AgentForm, { key: 'new', close: closeEditFor(activeEditToken), submit: payload => call('local-agent-add', payload).then(() => load('local-agents')) })
           : null)),
   ]
 }

@@ -93617,7 +93617,17 @@ function matchesAccountQuery(group, account, tokens) {
 }
 function LocalAgentsPage({ run: run2, readOnly = false }) {
   const [view, setView] = (0, import_react87.useState)(null);
-  const [editing, setEditing] = (0, import_react87.useState)(null);
+  const [editSession, setEditSession] = (0, import_react87.useState)(null);
+  const editTokenRef = (0, import_react87.useRef)(0);
+  const editing = editSession?.key ?? null;
+  const activeEditToken = editSession?.token ?? 0;
+  const openEdit = (key) => {
+    const token = ++editTokenRef.current;
+    setEditSession({ key, token });
+  };
+  const closeEditFor = (token) => () => {
+    setEditSession((current2) => current2?.token === token ? null : current2);
+  };
   const [armedRemove, setArmedRemove] = (0, import_react87.useState)(null);
   const [failed, setFailed] = (0, import_react87.useState)(false);
   const [loginOpenRoutes, setLoginOpenRoutes] = (0, import_react87.useState)(() => /* @__PURE__ */ new Set());
@@ -93833,7 +93843,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
         initial: profile,
         detected: [group.agent],
         canLoginByRoute,
-        close: () => setEditing(null),
+        close: closeEditFor(activeEditToken),
         submit: (payload) => call("local-agent-profile-update", payload).then(() => reloadAfterAccountChange(account.route))
       });
     }
@@ -93841,7 +93851,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       return (0, import_react87.createElement)(GlobalAccountForm, {
         key: globalEditKey,
         account,
-        close: () => setEditing(null),
+        close: closeEditFor(activeEditToken),
         submit: (payload) => call("local-agent-global-update", payload).then(() => reloadAfterAccountChange(account.route))
       });
     }
@@ -93861,7 +93871,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       armedLogout: armedRemove === logoutKey,
       onEdit: !readOnly ? () => {
         setArmedRemove(null);
-        setEditing(key ?? globalEditKey);
+        openEdit(key ?? globalEditKey);
       } : void 0,
       onRemove: key !== null ? () => {
         if (confirmed(key)) void run2(call("local-agent-profile-remove", { route: account.route })).then((ok) => {
@@ -93878,7 +93888,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
       onClearCooldown: !readOnly && account.cooldown?.coolingDown === true ? (() => clearCooldown(account)) : void 0,
       onDuplicate: !readOnly && profile !== void 0 && group.canAdd ? (() => {
         setArmedRemove(null);
-        setEditing(`profile:dup:${account.route}`);
+        openEdit(`profile:dup:${account.route}`);
       }) : void 0,
       onMoveUp: !readOnly && queryTokens.length === 0 && profile !== void 0 && namedIndex > 0 ? (() => moveProfile(group, profile.id, -1)) : void 0,
       onMoveDown: !readOnly && queryTokens.length === 0 && profile !== void 0 && namedIndex >= 0 && namedIndex < namedCount - 1 ? (() => moveProfile(group, profile.id, 1)) : void 0,
@@ -93943,7 +93953,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           onClick: () => {
             if (!readOnly) {
               setArmedRemove(null);
-              setEditing(addKey);
+              openEdit(addKey);
             }
           }
         }, (0, import_react87.createElement)(PlusIcon), t("Add account")) : null
@@ -93960,7 +93970,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           presetBaseRoute: group.agent.route,
           detected: addableAgents,
           canLoginByRoute,
-          close: () => setEditing(null),
+          close: closeEditFor(activeEditToken),
           submit: handleProfileAdd
         }) : null,
         dupMatch && !readOnly && group.canAdd ? (0, import_react87.createElement)(ProfileForm, {
@@ -93969,7 +93979,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           presetBaseRoute: group.agent.route,
           detected: addableAgents,
           canLoginByRoute,
-          close: () => setEditing(null),
+          close: closeEditFor(activeEditToken),
           submit: handleProfileAdd
         }) : null
       )
@@ -94031,7 +94041,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
             onClick: () => {
               if (!readOnly) {
                 setArmedRemove(null);
-                setEditing("profile:new");
+                openEdit("profile:new");
               }
             }
           }, (0, import_react87.createElement)(PlusIcon), t("Add account")) : null,
@@ -94062,7 +94072,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           key: "profile:new",
           detected: addableAgents,
           canLoginByRoute,
-          close: () => setEditing(null),
+          close: closeEditFor(activeEditToken),
           submit: handleProfileAdd
         })
       ) : null,
@@ -94088,7 +94098,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
         editing === "new" ? null : (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm bt-with-icon", disabled: readOnly, "aria-label": t("Add agent"), "data-tour": "la-add", onClick: () => {
           if (!readOnly) {
             setArmedRemove(null);
-            setEditing("new");
+            openEdit("new");
           }
         } }, (0, import_react87.createElement)(PlusIcon), t("Add agent"))
       ),
@@ -94096,7 +94106,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
         "div",
         { className: "bt-set-card" },
         view.custom.length === 0 && editing !== "new" ? (0, import_react87.createElement)("div", { className: "bt-set-row" }, (0, import_react87.createElement)("span", { className: "bt-set-hint" }, t("No custom agents yet."))) : null,
-        view.custom.map((agent) => editing === agent.id && !readOnly ? (0, import_react87.createElement)(AgentForm, { key: agent.id, initial: agent, close: () => setEditing(null), submit: (payload) => call("local-agent-update", { id: agent.id, ...payload }).then(() => load("local-agents")) }) : (0, import_react87.createElement)(CustomAgentRow, {
+        view.custom.map((agent) => editing === agent.id && !readOnly ? (0, import_react87.createElement)(AgentForm, { key: agent.id, initial: agent, close: closeEditFor(activeEditToken), submit: (payload) => call("local-agent-update", { id: agent.id, ...payload }).then(() => load("local-agents")) }) : (0, import_react87.createElement)(CustomAgentRow, {
           key: agent.id,
           agent,
           readOnly,
@@ -94104,7 +94114,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           onEdit: () => {
             if (!readOnly) {
               setArmedRemove(null);
-              setEditing(agent.id);
+              openEdit(agent.id);
             }
           },
           onRemove: () => {
@@ -94120,7 +94130,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
             if (armedRemove === agent.id) setArmedRemove(null);
           }
         })),
-        editing === "new" ? (0, import_react87.createElement)(AgentForm, { key: "new", close: () => setEditing(null), submit: (payload) => call("local-agent-add", payload).then(() => load("local-agents")) }) : null
+        editing === "new" ? (0, import_react87.createElement)(AgentForm, { key: "new", close: closeEditFor(activeEditToken), submit: (payload) => call("local-agent-add", payload).then(() => load("local-agents")) }) : null
       )
     )
   ];
