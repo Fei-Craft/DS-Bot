@@ -100555,7 +100555,9 @@ var toGemini = (models2, levels = GEMINI_LEVELS) => Array.isArray(models2) ? mod
 }) : models2;
 var MASK_BY_CSS2 = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("-webkit-text-security", "disc");
 var translated = (promise) => Promise.resolve(promise).catch((failure) => {
-  throw new Error(hostText(failure?.message ?? String(failure)));
+  const error = new Error(hostText(failure?.message ?? String(failure)));
+  if (failure?.code) error.code = failure.code;
+  throw error;
 });
 function draftSummary(draft) {
   const selected = draft.rows.filter((row) => row.selected);
@@ -100690,16 +100692,18 @@ function ProvidersPage({ actions, roster, Section: Section2 }) {
   const live2 = (0, import_react100.useRef)(true);
   const reads = (0, import_react100.useRef)(0);
   const writes = (0, import_react100.useRef)(0);
+  const landed = (0, import_react100.useRef)(false);
   const read = (quiet2) => {
     const ticket = ++reads.current;
     return translated(actions.providers()).then((next) => {
       if (!live2.current || ticket !== reads.current) return;
+      landed.current = true;
       setView(next);
       setError("");
       setRefreshError("");
     }, (failure) => {
       if (!live2.current || ticket !== reads.current) return;
-      if (quiet2) setRefreshError(failure.message);
+      if (quiet2 && landed.current) setRefreshError(failure.message);
       else setError(failure.message);
     });
   };
@@ -101194,6 +101198,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       void actions.refreshModels?.();
     } catch (failure) {
       if (live2.current) setSaveError(failure?.message ?? String(failure));
+      if (live2.current && kind === "provider" && failure?.code === "bot/stale") void load(true, true);
     } finally {
       busy.current = false;
       if (live2.current) setSaving(false);

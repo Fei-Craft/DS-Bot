@@ -155,7 +155,13 @@ const toGemini = (models, levels = GEMINI_LEVELS) => (Array.isArray(models) ? mo
 const MASK_BY_CSS = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc')
 
 // A failure in the interface language; the page's error line shows it.
-export const translated = promise => Promise.resolve(promise).catch((failure) => { throw new Error(hostText(failure?.message ?? String(failure))) })
+// The host's text is what the user reads; the refusal code rides along so a caller can
+// tell a stale revision from any other failure.
+export const translated = promise => Promise.resolve(promise).catch((failure) => {
+  const error = new Error(hostText(failure?.message ?? String(failure)))
+  if (failure?.code) error.code = failure.code
+  throw error
+})
 
 // A model list edit as rows: `existing` was served before, `selected` stays after.
 function draftSummary(draft) {
@@ -289,17 +295,21 @@ export function ProvidersPage({ actions, roster, Section }) {
   const live = useRef(true)
   const reads = useRef(0)
   const writes = useRef(0)
+  const landed = useRef(false)
   // Only the newest read lands; a quiet one leaves the list it was refreshing in place.
   const read = (quiet) => {
     const ticket = ++reads.current
     return translated(actions.providers()).then((next) => {
       if (!live.current || ticket !== reads.current) return
+      landed.current = true
       setView(next)
       setError('')
       setRefreshError('')
     }, (failure) => {
       if (!live.current || ticket !== reads.current) return
-      if (quiet) setRefreshError(failure.message)
+      // Nothing has landed yet: the skeleton would hide this failure for good, so it
+      // takes the place of the list instead of the quiet notice beside it.
+      if (quiet && landed.current) setRefreshError(failure.message)
       else setError(failure.message)
     })
   }
@@ -743,6 +753,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
       void actions.refreshModels?.()
     } catch (failure) {
       if (live.current) setSaveError(failure?.message ?? String(failure))
+      // The host refused a stale revision: read the provider again so the next save
+      // carries the current one, instead of failing the same way until the page is reopened.
+      if (live.current && kind === 'provider' && failure?.code === 'bot/stale') void load(true, true)
     } finally {
       busy.current = false
       if (live.current) setSaving(false)

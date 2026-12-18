@@ -150,6 +150,17 @@ const catalogProtocolLookup = id => (
 // model refresh which must infer the same effective `{ baseURL, api }` the page uses.
 export const catalogProtocol = catalogProtocolLookup
 
+// A subscription plan route: its sign-in flow owns the endpoint, the local relay and the
+// model list, so neither the page nor the background refresh may list it as a gateway.
+export const isPlanRoute = entry => entry?.provider === CHATGPT_PROVIDER || entry?.provider === XAI_PLAN_PROVIDER
+
+// The model ids a route's user layer holds right now, as the sync record's manual hooks
+// take them: what a hand save drops from this list is what automatic refresh must not
+// bring back, whether or not a round has already built a baseline.
+const storedIds = layer => (Array.isArray(layer?.models) ? layer.models : [])
+  .map(model => (typeof model === 'string' ? model : model?.id))
+  .filter(id => typeof id === 'string' && id !== '')
+
 // The reference DSH's own Models page derives for a route's key, so a provider added
 // here and one added there read the same key.
 export const keyRefFor = provider => `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
@@ -2041,10 +2052,12 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     // a schema check), and a refused save then leaves the stored key as it was. A key
     // step that fails after it still drops the catalog, and the page reads the provider
     // again.
+    let wrote = false
     try {
       if (ops.length > 0) {
         try {
           await settings.mutate(entry.settingsNs, ops, section?.revision)
+          wrote = true
         } catch (error) {
           if (error?.code === 'SETTINGS_CONFLICT' || error?.code === 'settings/conflict') throw stale()
           throw error
@@ -2054,7 +2067,10 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       if (newKey !== undefined) await credentials.set(newKey.ref, newKey.value)
     } finally {
       if (ops.length > 0 || dropRef !== undefined || newKey !== undefined) rt.dropCatalog()
-      if (ops.length > 0) {
+      // Only a settings write that landed may move the sync record: a refused save left
+      // the route as it was, so recording its endpoint or model list as the user's
+      // choice would drop a baseline or exclude models nobody removed.
+      if (wrote) {
         rt.contextRuntime?.clearWindowCache?.()
         rt.contextRuntime?.clearLearnedCeiling?.(provider)
         // An endpoint or protocol change makes the sync baseline of the old route
@@ -2063,7 +2079,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         // A model list saved by hand decides what automatic refresh may never bring
         // back, same as the refresh page's own save.
         else if (patch.models !== undefined && patch.models !== null) {
-          rt.modelSyncRecordManual?.(provider, cleaned.models?.map(model => model.id) ?? [])
+          rt.modelSyncRecordManual?.(provider, cleaned.models?.map(model => model.id) ?? [], storedIds(user))
         }
       }
     }
@@ -2133,7 +2149,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     await settings.mutate(PI_AI, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
     // A hand-picked model list decides what automatic refresh may never bring back:
     // the ids it drops go on the route's exclusion record, the ones it keeps come off.
-    rt.modelSyncRecordManual?.(provider, models.map(model => model.id))
+    rt.modelSyncRecordManual?.(provider, models.map(model => model.id), storedIds(profileOf(entry, map, 'user')))
     rt.dropCatalog()
     rt.contextRuntime?.clearWindowCache?.()
     rt.contextRuntime?.clearLearnedCeiling?.(provider)

@@ -185,13 +185,20 @@ test('disposing the host clears the timer and aborts an in-flight discovery with
 test('turning the switch off mid-flight drops the late answer, and later rounds do nothing', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const pending = deferred()
-  const host = makeHost({ discover: async () => pending.promise })
+  // A route that already has a baseline: a late answer would otherwise be written.
+  const host = makeHost({
+    providerSync: { magpie: { identity: routeIdentity({ provider: 'magpie', declared: true }, customRoute.providers.magpie), baseline: { a: { contextWindow: 100 } }, excluded: [], added: [] } },
+    discover: async () => pending.promise,
+  })
   t.mock.timers.tick(1000)
   await flush()
+  const record = structuredClone(host.state.providerSync)
   host.state.prefs.autoRefreshModels = false
   pending.box.resolve([{ id: 'a', contextWindow: 999 }, { id: 'b' }])
   await flush()
   assert.deepEqual(host.mutations, [])
+  assert.deepEqual(host.saves, [])
+  assert.deepEqual(host.state.providerSync, record)
   assert.deepEqual(host.models().map(model => model.id), ['a'])
   t.mock.timers.tick(5000)
   await flush()
@@ -299,23 +306,28 @@ test('a sibling write earns one retry with the latest revision; a change to this
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const sync = { magpie: { identity: routeIdentity({ provider: 'magpie', declared: true }, customRoute.providers.magpie), baseline: { a: { contextWindow: 100 } }, excluded: [], added: [] } }
   let attempts = 0
+  const expectedRevisions = []
   const sibling = makeHost({
     providerSync: sync,
     discover: async () => [{ id: 'a', contextWindow: 200 }, { id: 'b' }],
     mutate: async ({ ops, expected, apply, bump }) => {
       attempts += 1
+      expectedRevisions.push(expected)
       if (attempts === 1) {
         bump() // a sibling provider's save moved the settings revision
         throw Object.assign(new Error('conflict'), { code: 'SETTINGS_CONFLICT' })
       }
       apply()
       sibling.mutations.push(ops)
-      assert.equal(expected, 1, 'the retry writes with the revision read after the conflict')
     },
   })
   t.mock.timers.tick(1000)
   await flush()
   assert.equal(attempts, 2, 'exactly one retry')
+  // Checked here, not inside the injected mutate: a failed assertion in there would be
+  // swallowed by the round's own catch and only logged as a warning.
+  assert.deepEqual(expectedRevisions, [0, 1], 'the retry writes with the revision read after the conflict')
+  assert.deepEqual(sibling.warnings, [], 'nothing was swallowed as a refresh failure')
   assert.deepEqual(sibling.models().map(model => model.id), ['a', 'b'])
   assert.equal(sibling.models()[0].contextWindow, 200)
   sibling.dispose()

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createRuntime } from '../index.js'
+import { routeIdentity } from '../src/host/model-refresh.js'
 import { fakeContext } from './fake-ctx.js'
 
 // The full plugin host: a temp team file, the real store/channel/models modules, and a
@@ -245,6 +246,14 @@ test('an in-flight round is dropped when the user turns the switch off', async t
     user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: customModels } } },
     discover: async () => pending.promise,
   })
+  // A route that already has a baseline: a late answer would otherwise be written.
+  rt.state.providerSync = {
+    magpie: {
+      identity: routeIdentity({ provider: 'magpie', declared: true }, { baseURL: 'https://gw.example.com/v1', api: 'openai-completions' }),
+      baseline: { a: { contextWindow: 100 } }, excluded: [], added: [],
+    },
+  }
+  const record = structuredClone(rt.state.providerSync)
   const round = rt.modelRefreshRound()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(settings.mutations.length, 0)
@@ -252,7 +261,39 @@ test('an in-flight round is dropped when the user turns the switch off', async t
   pending.resolve(rows({ id: 'a', contextWindow: 999 }, 'b'))
   await round
   assert.equal(settings.mutations.length, 0, 'the late answer was dropped')
+  assert.deepEqual(rt.state.providerSync, record, 'and nothing was recorded for it')
   assert.deepEqual(settings.value().user.providers.magpie.models, customModels)
+})
+
+test('a model dropped by hand before the first round is not readmitted later', async t => {
+  const { rt, settings } = await startHost(t, {
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] } } },
+    discover: async () => rows('a', 'b'),
+  })
+  // The user drops c by hand before any round has run: no record exists yet.
+  await rt.saveProviderModels({ provider: 'magpie', models: [{ id: 'a' }, { id: 'b' }] })
+  assert.deepEqual(rt.state.providerSync.magpie.excluded, ['c'])
+  await rt.modelRefreshRound()
+  assert.deepEqual(rt.state.providerSync.magpie.excluded, ['c'], 'the first round keeps the hand removal')
+  rt.config.modelRefresh.discover = async () => rows('a', 'b', 'c')
+  await rt.modelRefreshRound()
+  assert.deepEqual(settings.value().user.providers.magpie.models.map(model => model.id), ['a', 'b'])
+})
+
+test('a settings write the host refuses leaves the sync record alone', async t => {
+  const { rt } = await startHost(t, {
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a' }, { id: 'b' }] } } },
+    discover: async () => rows('a', 'b'),
+    settingsExtra: (ns, ops) => {
+      if (ops.some(op => op.path?.at(-1) === 'baseURL')) throw Object.assign(new Error('settings conflict'), { code: 'SETTINGS_CONFLICT' })
+    },
+  })
+  await rt.modelRefreshRound()
+  const record = structuredClone(rt.state.providerSync.magpie)
+  assert.notEqual(record, undefined)
+  // The endpoint change is refused, so the route never moved: its baseline must stay.
+  await assert.rejects(() => rt.saveProvider({ provider: 'magpie', patch: { baseURL: 'https://other.example.com/v1' } }))
+  assert.deepEqual(rt.state.providerSync.magpie, record)
 })
 
 test('a read-only host never refreshes, even with the preference on', async t => {

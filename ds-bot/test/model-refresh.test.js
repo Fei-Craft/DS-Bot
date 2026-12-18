@@ -151,7 +151,17 @@ test('a hand-saved list turns removals into exclusions and re-adds lift them', (
   // Re-adding b by hand lifts its exclusion again.
   const readded = recordManualModels(next, ['a', 'b'])
   assert.deepEqual(readded.excluded, ['c'])
-  assert.ok(!readded.added.includes('b') || readded.added.length >= 0)
+  assert.deepEqual(readded.added, [])
+})
+
+test('a hand removal before any round has run is remembered as an exclusion', () => {
+  // No record exists yet: the ids the route held before the save are the only evidence
+  // of what the user dropped.
+  const next = recordManualModels(undefined, ['a', 'b'], ['a', 'b', 'c'])
+  assert.deepEqual(next.excluded, ['c'])
+  assert.deepEqual(next.added, [])
+  // Re-adding it by hand lifts the exclusion again.
+  assert.deepEqual(recordManualModels(next, ['a', 'b', 'c'], ['a', 'b']).excluded, [])
 })
 
 // --- route eligibility -----------------------------------------------------
@@ -365,12 +375,60 @@ test('a catalog route pointed at a custom endpoint is asked live, not from the b
   assert.equal(seen[0]?.baseURL, 'https://gw.example.com/v1')
 })
 
-test('an overridden route never materializes and pure catalog routes are left alone', async () => {
+test('an overridden route and a route without a materialized list are left alone', async () => {
+  const seen = []
   const { rt, mutations } = host({
-    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a' }], modelOverrides: { a: { contextWindow: 5 } } } } },
+    user: {
+      providers: {
+        magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a' }], modelOverrides: { a: { contextWindow: 5 } } },
+        // A catalog route whose user layer stores only its key reference: nothing to merge.
+        openrouter: { apiKeyEnv: 'OPENROUTER_API_KEY' },
+      },
+    },
+    base: { providers: { openrouter: { displayName: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', api: 'openai-completions' } } },
+    discover: async request => { seen.push(request); return [{ id: 'a' }] },
   })
   await rt.modelRefreshRound()
+  assert.deepEqual(seen, [])
   assert.deepEqual(mutations, [])
+})
+
+test('a subscription plan route is never listed by the background refresh', async () => {
+  const seen = []
+  const { rt, mutations, state } = host({
+    user: {
+      providers: {
+        'openai-chatgpt': { displayName: 'ChatGPT Plan', api: 'openai-responses', baseURL: 'http://127.0.0.1:51234/v1', apiKeyEnv: 'OPENAI_CHATGPT_API_KEY', models: [{ id: 'gpt-5' }] },
+        'xai-plan': { displayName: 'SpaceXSI Plan', api: 'openai-responses', baseURL: 'http://127.0.0.1:51235/v1', apiKeyEnv: 'XAI_PLAN_API_KEY', models: [{ id: 'grok-4.3' }] },
+      },
+    },
+    discover: async request => { seen.push(request); return [{ id: 'grok-2-image-1212' }] },
+  })
+  await rt.modelRefreshRound()
+  assert.deepEqual(seen, [], 'the local plan relays are never asked')
+  assert.deepEqual(mutations, [])
+  assert.deepEqual(state.providerSync, {})
+  // The eligibility rule itself, without a host around it.
+  const plan = { provider: 'openai-chatgpt', settingsNs: 'llm-pi-ai', declared: true }
+  assert.equal(refreshableRoute(plan, { baseURL: 'http://127.0.0.1:51234/v1', api: 'openai-responses' }, { models: [] }), false)
+  assert.equal(refreshableRoute({ ...plan, provider: 'xai-plan' }, { baseURL: 'http://127.0.0.1:51235/v1', api: 'openai-responses' }, { models: [] }), false)
+})
+
+test('a model dropped by hand before the first round stays out once the gateway serves it', async () => {
+  let served = [{ id: 'a' }, { id: 'b' }]
+  const { rt, state, mutations, pi } = host({
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', models: [{ id: 'a' }, { id: 'b' }] } } },
+    discover: async () => served,
+  })
+  // The user adds the route and drops c by hand before any round has run.
+  rt.modelSyncRecordManual('magpie', ['a', 'b'], ['a', 'b', 'c'])
+  assert.deepEqual(state.providerSync.magpie.excluded, ['c'])
+  await rt.modelRefreshRound()
+  assert.deepEqual(mutations, [], 'the first round only builds the baseline')
+  assert.deepEqual(state.providerSync.magpie.excluded, ['c'], 'the first round keeps the hand removal')
+  served = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+  await rt.modelRefreshRound()
+  assert.deepEqual(pi().user.providers.magpie.models.map(model => model.id), ['a', 'b'])
 })
 
 test('a manual exclusion persists on a writable host and survives the adopt wipe', async () => {
@@ -388,11 +446,16 @@ test('a manual exclusion persists on a writable host and survives the adopt wipe
   rt.modelSyncRecordManual('magpie', ['a'])
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(saves.length, counted)
-  // Invalidating a route without a record writes nothing either.
+  // Invalidating a route that has a record drops it and persists the change.
   rt.modelSyncInvalidate('magpie')
   await new Promise(resolve => setImmediate(resolve))
   assert.ok(saves.length > counted, 'the invalidation is persisted')
   assert.equal(state.providerSync.magpie, undefined)
+  // A provider with no record at all writes nothing.
+  const settled = saves.length
+  rt.modelSyncInvalidate('never-configured')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(saves.length, settled)
 })
 
 test('no model of any Bot is ever written by a round', async () => {

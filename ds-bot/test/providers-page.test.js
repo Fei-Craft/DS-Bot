@@ -1792,3 +1792,61 @@ test('Discard on a provider that changed reads it again instead of restoring the
   assert.equal(byClass('bt-pv-savebar')[0].props['data-leaving'], '')
   assert.doesNotMatch(saveBar(), /This provider changed/)
 })
+
+test('a quiet re-read that fails before anything landed shows the failure instead of the skeleton', async () => {
+  instances = new Map()
+  let reads = 0
+  let release
+  const actions = {
+    providers: async () => {
+      reads += 1
+      // The first read is still on its way when the catalog moves under it.
+      if (reads === 1) return new Promise((resolve) => { release = () => resolve({ available: true, addable: [], protocols: [], providers: [] }) })
+      throw new Error('the host went away')
+    },
+    setPrefs: async () => ({}),
+    openSettings() {},
+  }
+  const show = (modelsKey) => { root = react.createElement(ProvidersPage, { actions, roster: keyedRoster(modelsKey), Section: listSection }); return render() }
+  const shown = () => all().find(node => node.props?.['data-error'] === '' && /the host went away/.test(textOf(node)))
+  show('k1')
+  await settle()
+  assert.equal(reads, 1)
+  show('k2')
+  await settle()
+  assert.equal(reads, 2)
+  // Nothing had landed, so the quiet failure takes the place of the list instead of
+  // leaving the page on its skeleton with no way out.
+  assert.ok(shown(), 'the failed read is shown')
+  release()
+  await settle()
+  assert.ok(shown(), 'the late first answer does not replace the failure')
+})
+
+test('a save the host refuses as stale reads the provider again, so the next save carries the new revision', async () => {
+  let revision = 900
+  const saved = []
+  const calls = await open('provider:relay', {
+    roster: keyedRoster('k1'),
+    detail: () => ({ ...relayDetail(), revision }),
+    acts: {
+      saveProvider: async (body) => {
+        saved.push(structuredClone(body))
+        if (body.revision === 900) throw Object.assign(new Error('The provider settings changed in another window; open the provider again and retry'), { code: 'bot/stale' })
+        return { ...relayDetail(), revision }
+      },
+    },
+  })
+  type(input('Endpoint'), 'https://typed.example')
+  // The host moves on before the save lands.
+  revision = 901
+  click('Save')
+  await settle()
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].revision, 900)
+  assert.equal(calls.detail.length, 2, 'the refusal reads the provider again')
+  click('Save')
+  await settle()
+  assert.equal(saved.length, 2)
+  assert.equal(saved[1].revision, 901, 'the retry carries the revision the host has now')
+})

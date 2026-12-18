@@ -10,7 +10,7 @@
 // gateway only while it still matches the last synced baseline — a value the user
 // (or the original add flow) set differently is a customization and stays.
 
-import { catalogProtocol, resolveStoredKey } from './providers.js'
+import { catalogProtocol, isPlanRoute, resolveStoredKey } from './providers.js'
 
 export const REFRESH_INTERVAL_MS = 30 * 60 * 1000
 const FIRST_DELAY_MS = 60 * 1000
@@ -64,6 +64,10 @@ export function routeIdentity(entry, profile) {
 // read-only or base-only routes never join.
 export function refreshableRoute(entry, profile, userLayer) {
   if (entry?.settingsNs !== 'llm-pi-ai') return false
+  // A subscription plan route points at its own local relay and lists what the plan
+  // signed in for: its sign-in flow owns that list, and the relay forwards the upstream
+  // listing unfiltered, so a generic endpoint round must never join it.
+  if (isPlanRoute(entry)) return false
   if (profile === undefined || userLayer === undefined) return false
   if (typeof profile.baseURL !== 'string' || profile.baseURL === '') return false
   return LISTABLE.has(effectiveApi(entry, profile))
@@ -206,12 +210,14 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false 
 // Manual edits the user makes on the provider pages keep the sync record honest:
 // - a hand-saved model list turns removals into exclusions and re-adds lift them;
 // - an endpoint or protocol change, or the route being rebuilt, invalidates the baseline.
-export function recordManualModels(record, keptIds) {
+export function recordManualModels(record, keptIds, previousIds = []) {
   const kept = new Set(keptIds)
   const baseline = record?.baseline ?? {}
   const excluded = new Set(record?.excluded ?? [])
   const added = new Set(record?.added ?? [])
-  for (const id of Object.keys(baseline)) {
+  // Ids the route held before this save count as known even when no round has built a
+  // baseline yet: a model dropped by hand before the first refresh must stay dropped.
+  for (const id of new Set([...Object.keys(baseline), ...previousIds])) {
     if (!kept.has(id)) {
       excluded.add(id)
       added.delete(id)
@@ -391,8 +397,9 @@ export function install(rt) {
         baseline: merged.baseline,
         // The exclusion list binds to the endpoint it was curated against: a rebuilt or
         // retargeted route starts without it, so the old gateway's removals never press
-        // down on a same-named model of the new one.
-        excluded: sameRoute ? [...(record?.excluded ?? [])] : [],
+        // down on a same-named model of the new one. A record no round has bound to a
+        // route shape yet (a hand save before the first refresh) keeps its removals.
+        excluded: sameRoute || !record?.identity ? [...(record?.excluded ?? [])] : [],
         added: merged.added,
       }
 
@@ -471,11 +478,13 @@ export function install(rt) {
       rt.warn?.('ds-bot: the model sync record could not be saved: %s', error?.code ?? error?.message ?? error)
     })
   }
-  rt.modelSyncRecordManual = (provider, keptIds) => {
+  rt.modelSyncRecordManual = (provider, keptIds, previousIds = []) => {
     const table = syncTable()
     const current = table[provider]
-    if (current === undefined) return
-    const next = recordManualModels(current, keptIds)
+    const next = recordManualModels(current, keptIds, previousIds)
+    // A route no round has touched yet gets a record only when this save dropped
+    // something: an empty one would say nothing and cost a team file write.
+    if (current === undefined && next.excluded.length === 0) return
     if (sameValue(next, current)) return
     table[provider] = next
     persistManual()
