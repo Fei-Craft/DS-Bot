@@ -787,3 +787,236 @@ test('waitingGroups merges all unmapped urgent kinds into a single Other tile an
     { kind: 'other', count: 3, label: 'Other' },
   ])
 })
+
+test('singular English copy uses 1 Bot / 1 Bot also working while Chinese keeps natural spacing', () => {
+  const oneWaiting = baseTeam({
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'approval:a1', kind: 'approval', group: 'decide', ref: 'a1', at: 1_700_000_005_000, botId: 'b1', tool: 'run_command', text: 'deploy' }],
+    },
+  })
+  const waitEn = reduceLiveActivity(oneWaiting, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(waitEn.payload.waitBotsText, '1 Bot')
+  const waitZh = reduceLiveActivity(oneWaiting, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'zh',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(waitZh.payload.waitBotsText, '1 个 Bot')
+
+  const twoRunning = baseTeam({
+    work: {
+      bots: {
+        b1: { tool: 'web_search', target: 'docs' },
+        b2: { tool: 'run_command', said: 'Running tests' },
+      },
+      rooms: {},
+      agents: {},
+      approvals: [],
+      waiting: {},
+      turns: { s1: 1_700_000_001_000, s2: 1_700_000_002_000 },
+    },
+  })
+  const runEn = reduceLiveActivity(twoRunning, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(runEn.payload.othersText, '1 Bot also working')
+  const runZh = reduceLiveActivity(twoRunning, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'zh',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(runZh.payload.othersText, '还有 1 个 Bot 也在跑')
+})
+
+test('step rail resets when a new turn starts without an idle poll in between', () => {
+  const turn1 = baseTeam({
+    work: {
+      bots: { b1: { tool: 'write_file', target: 'a.ts' } },
+      rooms: {},
+      agents: {},
+      approvals: [],
+      waiting: {},
+      turns: { s1: 1_700_000_001_000 },
+    },
+  })
+  const first = reduceLiveActivity(turn1, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_002_000,
+  })
+  assert.deepEqual(first.payload.steps, ['write'])
+
+  // Same turn transitions stage: appends cleanly.
+  const turn1Step2 = baseTeam({
+    work: {
+      bots: { b1: { tool: 'run_command', said: 'npm test' } },
+      rooms: {},
+      agents: {},
+      approvals: [],
+      waiting: {},
+      turns: { s1: 1_700_000_001_000 },
+    },
+  })
+  const second = reduceLiveActivity(turn1Step2, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    prevSnapshot: first.nextSnapshot,
+    nowMs: 1_700_000_003_000,
+  })
+  assert.deepEqual(second.payload.steps, ['write', 'command'])
+
+  // New turn starts (different sinceMs) with no idle poll in between: previous steps must reset.
+  const turn2 = baseTeam({
+    work: {
+      bots: { b1: { tool: 'web_search', target: 'swift' } },
+      rooms: {},
+      agents: {},
+      approvals: [],
+      waiting: {},
+      turns: { s1: 1_700_000_009_000 },
+    },
+  })
+  const third = reduceLiveActivity(turn2, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    prevSnapshot: second.nextSnapshot,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.deepEqual(third.payload.steps, ['search'])
+})
+
+test('group step rail preserves steps across speaker changes in the same round and resets on a new round', () => {
+  const round1Speaker1 = baseTeam({
+    work: {
+      bots: {},
+      rooms: {
+        r1: [
+          { botId: 'b1', tool: 'write_file', target: 'a.ts', speaking: true, since: 1_700_000_001_000 } as never,
+          { botId: 'b2', tool: 'web_search', target: 'docs', since: 1_700_000_002_000 } as never,
+        ],
+      },
+      agents: {},
+      approvals: [],
+      waiting: {},
+      turns: { sr1: 1_700_000_000_500 },
+    },
+  })
+  const first = reduceLiveActivity(round1Speaker1, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_003_000,
+  })
+  assert.deepEqual(first.payload.steps, ['write'])
+
+  // First Bot finishes while second Bot is still working in the same round: sinceMs changes, roundSinceMs does not.
+  const round1Speaker2 = baseTeam({
+    work: {
+      bots: {},
+      rooms: {
+        r1: [
+          { botId: 'b2', tool: 'web_search', target: 'docs', speaking: true, since: 1_700_000_002_000 } as never,
+        ],
+      },
+      agents: {},
+      approvals: [],
+      waiting: {},
+      turns: { sr1: 1_700_000_000_500 },
+    },
+  })
+  const second = reduceLiveActivity(round1Speaker2, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    prevSnapshot: first.nextSnapshot,
+    nowMs: 1_700_000_005_000,
+  })
+  assert.deepEqual(second.payload.steps, ['write', 'search'])
+
+  // New group round starts without an idle snapshot: roundSinceMs changes so steps reset.
+  const round2 = baseTeam({
+    work: {
+      bots: {},
+      rooms: {
+        r1: [
+          { botId: 'b1', tool: 'run_command', said: 'npm test', speaking: true, since: 1_700_000_010_000 } as never,
+        ],
+      },
+      agents: {},
+      approvals: [],
+      waiting: {},
+      turns: { sr1: 1_700_000_010_000 },
+    },
+  })
+  const third = reduceLiveActivity(round2, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    prevSnapshot: second.nextSnapshot,
+    nowMs: 1_700_000_011_000,
+  })
+  assert.deepEqual(third.payload.steps, ['command'])
+})
+
+test('leadName deduplication requires a word boundary for ASCII Bot names', () => {
+  const shortBotTeam = baseTeam({
+    bots: [{ id: 'b1', name: 'Al', sessionId: 's1', avatar: { shape: 'whale' } }],
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'approval:a1', kind: 'approval', group: 'decide', ref: 'a1', at: 1_700_000_005_000, botId: 'b1', tool: 'run_command', text: 'Allow deploy' }],
+    },
+  })
+  const kept = reduceLiveActivity(shortBotTeam, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(kept.payload.leadName, 'Al')
+  assert.equal(kept.payload.leadText, 'Allow deploy')
+
+  const prefixed = baseTeam({
+    bots: [{ id: 'b1', name: 'Al', sessionId: 's1', avatar: { shape: 'whale' } }],
+    inbox: {
+      count: 1,
+      counts: { decide: 1, fix: 0, suggest: 0 },
+      items: [{ id: 'question:q1', kind: 'question', group: 'decide', ref: 'q1', at: 1_700_000_005_000, botId: 'b1', text: 'Al wants to deploy?' }],
+    },
+  })
+  const deduped = reduceLiveActivity(prefixed, {
+    hostId: 'h1',
+    prefs: DEFAULT_PREFS,
+    locale: 'en',
+    isForeground: false,
+    nowMs: 1_700_000_010_000,
+  })
+  assert.equal(deduped.payload.leadName, undefined)
+  assert.equal(deduped.payload.leadText, 'Al wants to deploy?')
+})

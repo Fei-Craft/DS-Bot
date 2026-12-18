@@ -456,9 +456,10 @@ const MOBILE_ZH: Record<string, string> = {
   'Completed': '已完成',
   'Sending a message': '发送消息',
   'waiting for you': '项等你处理',
+  '1 Bot': '1 个 Bot',
+  '1 Bot also working': '还有 1 个 Bot 也在跑',
   '{count} Bots also working': '还有 {count} 个 Bot 也在跑',
   'Stuck': '卡住',
-  'Other': '其它',
 }
 
 const systemZh = (): boolean => {

@@ -2434,3 +2434,185 @@ test('R8 P1 (migrateOwnChatTail race): an in-flight cold fillTail started during
   assert.equal(persisted.preview, 'Carry this preview')
   assert.equal(persisted.carried, true)
 })
+
+test('dispose during post-rename tail cleanup does not clobber the persisted revision (#4213)', { skip: process.platform === 'win32' }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-tail-dispose-race-'))
+  let host1
+  let host2
+  let releaseClose
+  let restoreOpen
+  // Single ordered teardown so a mid-test failure always unblocks closeGate and restores
+  // fsPromises.open BEFORE awaiting host1.dispose() and removing home.
+  t.after(async () => {
+    try {
+      releaseClose?.()
+      restoreOpen?.()
+    } finally {
+      try {
+        await host2?.dispose()
+      } finally {
+        try {
+          await host1?.dispose()
+        } finally {
+          rmSync(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
+        }
+      }
+    }
+  })
+
+  const bots = { b1: { id: 'b1', sessionId: 's1', name: 'Alpha', segments: [] } }
+  const revisions = { s1: 'rev-msg' }
+  const history = { s1: [botEvent(1, 'Initial', 1000, 1)] }
+  host1 = makeHost({ home, bots, history, revisions })
+
+  host1.rt.chatTail('s1')
+  await waitFor(() => host1.rt.chatTail('s1'))
+  const tailPath = join(home, 'chat-tails', 'b1.json')
+  await waitFor(() => existsSync(tailPath))
+
+  const session = { id: 's1' }
+  host1.ctx.sessions = {
+    async flush(target) {
+      if (target === session) revisions.s1 = 'rev-turn-end'
+      return true
+    },
+  }
+  for (const fn of host1.ctx.listeners.get('session/event') ?? []) {
+    fn(session, botEvent(2, 'Reply before turn/end', 2000, 2))
+  }
+  await waitFor(() => JSON.parse(readFileSync(tailPath, 'utf8')).preview === 'Reply before turn/end')
+
+  // Pause the dir handle's close() after `turn/end` renames the updated tail file
+  // onto disk so disposeChatTails() runs while persistTail() is still in its post-rename cleanup.
+  let closePaused = false
+  const closeGate = new Promise(resolve => { releaseClose = resolve })
+  const realOpen = fsPromises.open
+  fsPromises.open = async (...args) => {
+    const handle = await realOpen(...args)
+    const realClose = handle.close.bind(handle)
+    handle.close = async () => {
+      if (!closePaused && existsSync(tailPath)) {
+        try {
+          if (JSON.parse(readFileSync(tailPath, 'utf8')).revision === 'rev-turn-end') {
+            closePaused = true
+            await closeGate
+          }
+        } catch { /* ignore transient parse */ }
+      }
+      return realClose()
+    }
+    return handle
+  }
+  syncBuiltinESMExports()
+  restoreOpen = () => {
+    fsPromises.open = realOpen
+    syncBuiltinESMExports()
+  }
+
+  for (const fn of host1.ctx.listeners.get('session/event') ?? []) {
+    fn(session, { type: 'turn/end', seq: 3, time: 2010, data: { turn: 2 } })
+  }
+  assert.equal(await waitFor(() => closePaused), true, 'expected post-rename guard.close() to pause')
+
+  const inoBeforeDispose = statSync(tailPath).ino
+  const disposing = host1.dispose()
+  releaseClose()
+  await disposing
+  restoreOpen()
+
+  assert.equal(statSync(tailPath).ino, inoBeforeDispose, 'disposeChatTails() must not redundantly rewrite the already-renamed tail file')
+  assert.equal(JSON.parse(readFileSync(tailPath, 'utf8')).revision, 'rev-turn-end')
+
+  host2 = makeHost({ home, bots, history, revisions: { s1: 'rev-turn-end' } })
+  assert.equal(host2.rt.chatTail('s1')?.preview, 'Reply before turn/end')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(host2.pageCalls, 0)
+})
+
+test('dispose while writeTailTemp is awaiting close preserves the already-resolved revision (#4213)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-tail-dispose-temp-'))
+  let host1
+  let host2
+  let releaseClose
+  let restoreOpen
+  t.after(async () => {
+    try {
+      releaseClose?.()
+      restoreOpen?.()
+    } finally {
+      try {
+        await host2?.dispose()
+      } finally {
+        try {
+          await host1?.dispose()
+        } finally {
+          rmSync(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
+        }
+      }
+    }
+  })
+
+  const bots = { b1: { id: 'b1', sessionId: 's1', name: 'Alpha', segments: [] } }
+  const revisions = { s1: 'rev-msg' }
+  const history = { s1: [botEvent(1, 'Initial', 1000, 1)] }
+  host1 = makeHost({ home, bots, history, revisions })
+
+  host1.rt.chatTail('s1')
+  await waitFor(() => host1.rt.chatTail('s1'))
+  const tailPath = join(home, 'chat-tails', 'b1.json')
+  await waitFor(() => existsSync(tailPath))
+
+  const session = { id: 's1' }
+  host1.ctx.sessions = {
+    async flush(target) {
+      if (target === session) revisions.s1 = 'rev-turn-end'
+      return true
+    },
+  }
+  for (const fn of host1.ctx.listeners.get('session/event') ?? []) {
+    fn(session, botEvent(2, 'Reply before turn/end', 2000, 2))
+  }
+  await waitFor(() => JSON.parse(readFileSync(tailPath, 'utf8')).preview === 'Reply before turn/end')
+
+  // Pause the temp-file handle close() after statSessionRevision() resolved 'rev-turn-end'
+  // (works on both POSIX and Windows), then trigger synchronous shutdown flush.
+  let closePaused = false
+  const closeGate = new Promise(resolve => { releaseClose = resolve })
+  const realOpen = fsPromises.open
+  fsPromises.open = async (path, ...args) => {
+    const handle = await realOpen(path, ...args)
+    if (String(path).endsWith('.tmp')) {
+      const realClose = handle.close.bind(handle)
+      handle.close = async () => {
+        if (!closePaused && revisions.s1 === 'rev-turn-end') {
+          closePaused = true
+          await closeGate
+        }
+        return realClose()
+      }
+    }
+    return handle
+  }
+  syncBuiltinESMExports()
+  restoreOpen = () => {
+    fsPromises.open = realOpen
+    syncBuiltinESMExports()
+  }
+
+  for (const fn of host1.ctx.listeners.get('session/event') ?? []) {
+    fn(session, { type: 'turn/end', seq: 3, time: 2010, data: { turn: 2 } })
+  }
+  assert.equal(await waitFor(() => closePaused), true, 'expected writeTailTemp handle.close() to pause')
+
+  const disposing = host1.dispose()
+  releaseClose()
+  await disposing
+  restoreOpen()
+
+  assert.equal(JSON.parse(readFileSync(tailPath, 'utf8')).revision, 'rev-turn-end')
+
+  host2 = makeHost({ home, bots, history, revisions: { s1: 'rev-turn-end' } })
+  assert.equal(host2.rt.chatTail('s1')?.preview, 'Reply before turn/end')
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(host2.pageCalls, 0)
+})
