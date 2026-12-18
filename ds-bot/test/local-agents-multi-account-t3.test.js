@@ -7819,3 +7819,86 @@ test('stream re-checks requestedRoute gate after liveFor before resolving ask_us
   assert.equal(pendingResolvedWith, null, 'aborted gated turn must never have resolved pending ask_user callback')
   assert.equal(realLive.pending.has('call-ask-1'), true)
 })
+
+test('dispose retries transient failed cleanup for shutdown-terminated login without route hold and returns settled:true on retry success (R44 P1 & P2)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r44-dispose-retry-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync, existsSync } = await import('node:fs')
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+
+  // Case 1 (R44 P1): Re-login CLI exits AFTER dispose() starts (no route hold acquired);
+  // first cleanup save fails transiently, second succeeds -> dispose MUST retry and clear old session!
+  {
+    const started = join(home, 'login-running')
+    const fakeBin = join(home, 'codex-hang-relogin.sh')
+    writeFileSync(fakeBin, `#!/bin/sh\ntouch ${JSON.stringify(started)}\nexec sleep 10\n`)
+    chmodSync(fakeBin, 0o755)
+    const sessions = new Map([['s-r44-1', 'cli-r44-1']])
+    let attempts = 0
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => true,
+      holdRoute: () => () => {},
+      snapshotRouteSessions: () => new Map(sessions),
+      invalidateRoute: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('transient write failure')
+        sessions.clear()
+      },
+    })
+    await mgr.beginLogin('local-codex-cli')
+    for (let i = 0; i < 200 && !existsSync(started); i += 1) {
+      await new Promise(r => setTimeout(r, 20))
+    }
+    assert.equal(existsSync(started), true)
+    const res = await mgr.dispose()
+    assert.equal(attempts, 2, 'shutdown-triggered login cleanup failing once must be retried even without a route hold')
+    assert.equal(sessions.size, 0, 'old CLI session must be cleared after retry succeeds')
+    assert.equal(res.settled, true, 'dispose must report settled:true once retry clears the failed cleanup')
+    assert.equal(res.remaining, 0)
+  }
+
+  // Case 2 (R44 P2): Login exits 0 BEFORE dispose(), first cleanup save pauses -> dispose() starts ->
+  // first save fails transiently -> retry succeeds -> dispose MUST report settled:true, remaining:0!
+  {
+    const fakeBin = join(home, 'codex-exit0.sh')
+    writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n')
+    chmodSync(fakeBin, 0o755)
+    const firstEntered = Promise.withResolvers()
+    const firstGate = Promise.withResolvers()
+    const sessions = new Map([['s-r44-2', 'cli-r44-2']])
+    let attempts = 0
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => true,
+      holdRoute: () => () => {},
+      snapshotRouteSessions: () => new Map(sessions),
+      invalidateRoute: async () => {
+        attempts += 1
+        if (attempts === 1) {
+          firstEntered.resolve()
+          await firstGate.promise
+          throw new Error('transient first save failure')
+        }
+        sessions.clear()
+      },
+    })
+    await mgr.beginLogin('local-codex-cli')
+    await firstEntered.promise
+    const disposeP = mgr.dispose()
+    firstGate.resolve()
+    const res = await disposeP
+    assert.equal(attempts, 2)
+    assert.equal(sessions.size, 0)
+    assert.equal(res.settled, true, 'successful shutdown retry must clear prior cleanupFailed accounting')
+    assert.equal(res.remaining, 0)
+  }
+})

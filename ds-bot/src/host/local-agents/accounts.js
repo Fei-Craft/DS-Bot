@@ -555,13 +555,14 @@ export class AccountManager {
       }
     }
     const deadline = this.now() + 8_000
-    let remaining = 0
+    let unsettledProcs = 0
+    const failedCleanupRoutes = new Set()
     // eslint-disable-next-line no-useless-spread -- the copy is load-bearing: close handlers shrink the live set while the awaits settle.
     for (const child of [...this.children]) {
       const left = Math.max(0, deadline - this.now())
       const settled = left === 0 ? false : await this.awaitChildSettled(child, left)
       if (settled) this.children.delete(child)
-      else remaining += 1
+      else unsettledProcs += 1
     }
     for (const op of activeLogoutSnapshot) {
       const left = Math.max(0, deadline - this.now())
@@ -572,14 +573,15 @@ export class AccountManager {
           timer = setTimeout(() => resolve(false), left)
         }),
       ]).finally(() => { clearTimeout(timer) })
-      if (!settled || op.cleanupFailed === true) remaining += 1
+      if (!settled) unsettledProcs += 1
+      if (op.cleanupFailed === true) failedCleanupRoutes.add(op.route)
       if (op.child !== undefined && (process.platform !== 'win32' ? processGroupAlive(op.child.pid) : (op.child.exitCode == null && op.child.signalCode == null))) {
         try { terminateChild(op.child, { processGroup }) } catch {}
         const leftChild = Math.max(0, deadline - this.now())
         const childDown = leftChild === 0 ? false : await this.awaitChildSettled(op.child, leftChild)
         if (!childDown) {
           this.children.add(op.child)
-          if (settled && op.cleanupFailed !== true) remaining += 1
+          if (settled) unsettledProcs += 1
         }
       }
     }
@@ -605,14 +607,14 @@ export class AccountManager {
           clearTimeout(timer)
         })
         run.settleCounted = true
-        if (!landed || run.cleanupFailed === true || run.settleError !== undefined) remaining += 1
+        if (!landed || run.settleError !== undefined) unsettledProcs += 1
+        if (run.cleanupFailed === true) failedCleanupRoutes.add(run.route)
       }
     }
-    // Retry any previously parked session cleanups (e.g. a logout or login
-    // whose earlier invalidation save failed transiently) before store.js
-    // releases the state lock. Any route that still cannot be healed counts
-    // as unsettled so shutdown never falsely reports clean while stale CLI
-    // sessions remain on disk.
+    // Retry any pending session cleanups (from earlier failed saves or shutdown-
+    // triggered runs whose first save failed transiently) before store.js
+    // releases the state lock. A successful retry clears the route from
+    // failedCleanupRoutes; any route that still cannot persist remains counted.
     for (const route of [...this.pendingReleases.keys()]) {
       const left = Math.max(0, deadline - this.now())
       let timer
@@ -624,13 +626,18 @@ export class AccountManager {
       ]).finally(() => {
         clearTimeout(timer)
       })
-      if (!healed || this.pendingReleases.has(route)) remaining += 1
+      if (healed && !this.pendingReleases.has(route)) {
+        failedCleanupRoutes.delete(route)
+      } else {
+        failedCleanupRoutes.add(route)
+      }
     }
     for (const run of this.runs.values()) {
       clearTimeout(run.timer)
       if (!run.done) this.finishRun(run, { state: 'cancelled' })
     }
     this.runs.clear()
+    const remaining = unsettledProcs + failedCleanupRoutes.size
     // Honest bookkeeping: children that could not be proven dead STAY in the
     // set — disposal never reports a clean shutdown it does not have. The
     // result tells the host exactly what is still unaccounted for.
@@ -1309,14 +1316,13 @@ export class AccountManager {
       }
     }
     const parkHold = (targetSessions) => {
-      if (run.releaseHold !== undefined) {
-        this.deferRelease(run.route, run.releaseHold, {
-          expectedConfigFingerprint: run.configFingerprint,
-          expectedStateEpoch: run.stateEpoch,
-          targetSessions,
-        })
-        run.releaseHold = undefined
-      }
+      const release = run.releaseHold
+      run.releaseHold = undefined
+      this.deferRelease(run.route, release, {
+        expectedConfigFingerprint: run.configFingerprint,
+        expectedStateEpoch: run.stateEpoch,
+        targetSessions,
+      })
     }
     let completedVerified = false
     try {
@@ -1550,14 +1556,13 @@ export class AccountManager {
   // then the route stays closed to new model sessions: failing closed, not
   // deadlocked — the next login or logout attempt is the retry path.
   deferRelease(route, release, meta = {}) {
-    if (typeof release !== 'function') return
     let pending = this.pendingReleases.get(route)
     if (pending === undefined) {
       pending = []
       this.pendingReleases.set(route, pending)
     }
     pending.push({
-      release,
+      release: typeof release === 'function' ? release : undefined,
       expectedConfigFingerprint: meta.expectedConfigFingerprint,
       expectedStateEpoch: meta.expectedStateEpoch,
       targetSessions: meta.targetSessions instanceof Map ? new Map(meta.targetSessions) : undefined,
@@ -1820,14 +1825,13 @@ export class AccountManager {
           const startStateEpoch = this.deps.stateEpoch?.()
           const startSessions = this.deps.snapshotRouteSessions?.(clean)
           const parkLogoutGate = (targetSessions = startSessions) => {
-            if (release !== undefined) {
-              this.deferRelease(clean, release, {
-                expectedConfigFingerprint: startFingerprint,
-                expectedStateEpoch: startStateEpoch,
-                targetSessions,
-              })
-              release = undefined
-            }
+            const held = release
+            release = undefined
+            this.deferRelease(clean, held, {
+              expectedConfigFingerprint: startFingerprint,
+              expectedStateEpoch: startStateEpoch,
+              targetSessions,
+            })
           }
           const runLogoutInvalidation = async (signedInHint) => {
             this.statusCache.delete(clean)
