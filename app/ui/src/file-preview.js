@@ -15,6 +15,7 @@ import { MiddleEllipsis, Switch } from '../../../ds-bot/src/client/ui/controls.j
 import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popover.js'
 import { renderTokenList, useHighlightedLines } from './code-highlight.js'
 import { prepareHtmlPreview } from './html-preview.js'
+import { previewQuoteSource } from './preview-quote.js'
 import { createRetryableLazy } from './retryable-lazy.js'
 
 const MAX_TABLE_ROWS = 500
@@ -1230,7 +1231,7 @@ function PdfPreview({ file, onQuote }) {
     if (selection?.url !== blobUrl) return
     const { text, first, last } = selection
     const location = first === last ? `Page ${first}` : `Pages ${first}–${last}`
-    onQuote({ text, source: file.path || file.name, location })
+    onQuote({ text, source: previewQuoteSource(file), location })
   }
   const isScaled = zoom !== null && zoom !== 100
   const scale = isScaled ? zoom / 100 : 1

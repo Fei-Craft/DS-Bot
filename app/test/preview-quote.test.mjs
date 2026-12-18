@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { pdfPreviewSelection, previewQuoteFile } from '../ui/src/preview-quote.js'
+import { pdfPreviewSelection, previewQuoteFile, previewQuoteSource } from '../ui/src/preview-quote.js'
 
 test('preview quotes travel as a plain-text attachment with source and location', async () => {
   const { file, text } = previewQuoteFile({
@@ -22,6 +23,23 @@ test('empty selections are not attached', () => {
 test('web quote names use the hostname and keep location out of the filename path', () => {
   const { file } = previewQuoteFile({ text: 'excerpt', source: 'https://example.test/docs', location: 'One/Two' })
   assert.equal(file.name, 'example.test - One-Two.txt')
+})
+
+test('an outside-workspace preview quotes by file name, never by the host path', () => {
+  const outside = { name: 'q4.docx', path: '/Users/alice/finance/q4.docx', outsideWorkspace: true }
+  assert.equal(previewQuoteSource(outside), 'q4.docx')
+  const { text } = previewQuoteFile({ text: 'excerpt', source: previewQuoteSource(outside), location: 'Page 1' })
+  assert.equal(text, 'Source: q4.docx (Page 1)\n\nexcerpt')
+  assert.equal(previewQuoteSource({ name: 'report.pdf', path: 'reports/report.pdf' }), 'reports/report.pdf')
+  assert.equal(previewQuoteSource({ name: 'report.pdf' }), 'report.pdf')
+})
+
+test('the app page CSP lets the PDF worker compile its WebAssembly image decoders', () => {
+  const html = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8')
+  const scriptSrc = html.match(/\bscript-src\s+([^;"]+)/)?.[1].trim().split(/\s+/) ?? []
+  assert.ok(scriptSrc.includes("'self'"))
+  assert.ok(scriptSrc.includes("'wasm-unsafe-eval'"), 'script-src must allow WebAssembly compilation')
+  assert.ok(!scriptSrc.includes("'unsafe-eval'"), 'only WebAssembly compilation is allowed, not eval')
 })
 
 test('PDF selections resolve the page range and reject a range crossing out of the preview', () => {

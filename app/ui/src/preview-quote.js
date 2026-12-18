@@ -11,6 +11,14 @@ function quoteFilename(source, location) {
   return `${stem}${suffix ? ` - ${suffix}` : ''}.txt`
 }
 
+// An outside-workspace preview carries the host's absolute path in `file.path`; quoting it
+// would copy the user's name and directory layout into an attachment the composer card hides.
+export function previewQuoteSource(file) {
+  const name = typeof file?.name === 'string' ? file.name : ''
+  if (file?.outsideWorkspace === true) return name
+  return (typeof file?.path === 'string' && file.path) || name
+}
+
 export function previewQuoteFile(excerpt) {
   const { text, source, location: rawLocation } = excerpt ?? {}
   if (typeof text !== 'string' || !text.trim() || typeof source !== 'string' || !source.trim()) return null
