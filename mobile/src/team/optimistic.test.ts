@@ -37,6 +37,37 @@ test('update-bot replaces the whole avatar object', () => {
   assert.deepEqual(next.bots[0].avatar, { shape: 'moon' })
 })
 
+test('update-bot strips changeEngine, clears blocked on model change, and updates engine', () => {
+  const blockedTeam: TeamState = {
+    ...team,
+    bots: [
+      { ...team.bots[0], model: 'local-antigravity/gemini-4-neon', engine: 'local-antigravity', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-antigravity' } },
+      team.bots[1],
+    ],
+  }
+  const toBuiltIn = optimistic(blockedTeam, 'update-bot', {
+    id: 'b1',
+    model: 'deepseek-official/deepseek-chat',
+    effort: null,
+    changeEngine: true,
+    avatar: null,
+  })!
+  assert.equal(toBuiltIn.bots[0].model, 'deepseek-official/deepseek-chat')
+  assert.equal('changeEngine' in toBuiltIn.bots[0], false)
+  assert.equal('blocked' in toBuiltIn.bots[0], false)
+  assert.equal('engine' in toBuiltIn.bots[0], false)
+  assert.equal('effort' in toBuiltIn.bots[0], false)
+  assert.equal('avatar' in toBuiltIn.bots[0], false)
+
+  const toCodex = optimistic(toBuiltIn, 'update-bot', {
+    id: 'b1',
+    model: 'local-codex-cli/gpt-5.4',
+    effort: null,
+    changeEngine: true,
+  })!
+  assert.equal(toCodex.bots[0].engine, 'local-codex-cli')
+})
+
 test('set-main adds and removes in mainBotIds and keeps mainBotId', () => {
   const added = optimistic(team, 'set-main', { id: 'b2', main: true })!
   assert.deepEqual(added.mainBotIds, ['b1', 'b2'])

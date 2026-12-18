@@ -1,6 +1,19 @@
 import ActivityKit
 import Foundation
 
+/// One tile of the waiting breakdown in the Dynamic Island. The label is localized by the app.
+public struct DsBotWaitGroup: Codable, Hashable {
+  public var kind: String
+  public var count: Int
+  public var label: String
+
+  public init(kind: String, count: Int, label: String) {
+    self.kind = kind
+    self.count = count
+    self.label = label
+  }
+}
+
 /// Shared ActivityKit model compiled into both the DS Bot app target and the DSBotLiveActivity widget extension.
 @available(iOS 16.2, *)
 public struct DsBotLiveAttributes: ActivityAttributes {
@@ -33,6 +46,26 @@ public struct DsBotLiveAttributes: ActivityAttributes {
     public var eventId: String
     /// Localized fallback shown when a running activity becomes stale after background suspension.
     public var staleLabel: String
+    /// Coarse action kind for the island stage badge (thinking, search, command, ...).
+    public var stage: String?
+    /// Human wording for the stage badge; the island never shows a raw tool name.
+    public var stageLabel: String?
+    /// Recent action kinds for the island's step rail, oldest first.
+    public var steps: [String]?
+    /// Waiting breakdown by request kind (at most four tiles; the last may aggregate "other").
+    public var waitGroups: [DsBotWaitGroup]?
+    /// Localized suffix after the large waiting count (e.g. "项等你处理").
+    public var waitSuffix: String?
+    /// Localized "5 个 Bot" header note for waiting items.
+    public var waitBotsText: String?
+    /// Name of the most urgent waiting target.
+    public var leadName: String?
+    /// Short human line for the most urgent waiting request (never a raw tool name).
+    public var leadText: String?
+    /// Localized footer note naming the other active turns (e.g. "还有 1 个 Bot 也在跑").
+    public var othersText: String?
+    /// Hex ink for the Bot's avatar shape (its own color), nil for rooms/agents.
+    public var avatarColor: String?
 
     public init(
       kind: String,
@@ -48,7 +81,17 @@ public struct DsBotLiveAttributes: ActivityAttributes {
       preview: Bool = true,
       deepLink: String = "dsbot://open?kind=needs",
       eventId: String = "",
-      staleLabel: String = "Paused"
+      staleLabel: String = "Paused",
+      stage: String? = nil,
+      stageLabel: String? = nil,
+      steps: [String]? = nil,
+      waitGroups: [DsBotWaitGroup]? = nil,
+      waitSuffix: String? = nil,
+      waitBotsText: String? = nil,
+      leadName: String? = nil,
+      leadText: String? = nil,
+      othersText: String? = nil,
+      avatarColor: String? = nil
     ) {
       self.kind = kind
       self.title = title
@@ -64,6 +107,16 @@ public struct DsBotLiveAttributes: ActivityAttributes {
       self.deepLink = deepLink
       self.eventId = eventId
       self.staleLabel = staleLabel
+      self.stage = stage
+      self.stageLabel = stageLabel
+      self.steps = steps
+      self.waitGroups = waitGroups
+      self.waitSuffix = waitSuffix
+      self.waitBotsText = waitBotsText
+      self.leadName = leadName
+      self.leadText = leadText
+      self.othersText = othersText
+      self.avatarColor = avatarColor
     }
 
     // Separate running vs waiting so waiting cards never turn into dim paused UI after 150s.
