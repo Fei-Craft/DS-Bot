@@ -1,6 +1,11 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  'Image too large for {provider}. Send a smaller image or switch models.': '画像が {provider} の上限を超えています。小さい画像を送信するかモデルを切り替えてください。',
+  'Sign in to DeepSeek to use cloud speech recognition': 'クラウド音声認識を使うには DeepSeek にサインインしてください',
+  'Session is busy. Try again shortly.': 'セッションが処理中です。しばらくしてから再試行してください。',
+  'Session is open in another window': 'セッションは別のウィンドウで開かれています',
+  'Could not load session feedback': 'セッションのフィードバックを読み込めませんでした',
   'Install Grok CLI': 'Grok CLI をインストール',
   'Downloading Grok CLI…': 'Grok CLI をダウンロード中…',
   'Downloading Grok CLI… {percent}%': 'Grok CLI をダウンロード中… {percent}%',

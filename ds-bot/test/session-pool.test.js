@@ -206,7 +206,7 @@ async function createRealDshHost(t, {
     },
   })
   if (workingDirectory) await root.plugin(WorkingDirectory)
-  await root.plugin(SessionController, { nativeOpen: false })
+  await root.plugin(SessionController)
 
   // Spy on underlying DSH ApiSessionAgentController prototype methods before DS Bot
   // installs its own-property wrappers on the controller instance: team Sessions

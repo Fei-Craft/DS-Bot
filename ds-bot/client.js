@@ -49,6 +49,11 @@ var ZH, HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
+      "Image too large for {provider}. Send a smaller image or switch models.": "图片超出 {provider} 限制。请发送更小的图片或切换模型。",
+      "Sign in to DeepSeek to use cloud speech recognition": "请登录 DeepSeek 账号以使用云端语音识别",
+      "Session is busy. Try again shortly.": "当前会话正在运行中，请稍后再试。",
+      "Session is open in another window": "该会话已在其他窗口打开",
+      "Could not load session feedback": "无法加载会话反馈",
       "Install Grok CLI": "安装 Grok CLI",
       "Downloading Grok CLI…": "正在下载 Grok CLI…",
       "Downloading Grok CLI… {percent}%": "正在下载 Grok CLI… {percent}%",
@@ -4191,6 +4196,11 @@ var JA, HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
+      "Image too large for {provider}. Send a smaller image or switch models.": "画像が {provider} の上限を超えています。小さい画像を送信するかモデルを切り替えてください。",
+      "Sign in to DeepSeek to use cloud speech recognition": "クラウド音声認識を使うには DeepSeek にサインインしてください",
+      "Session is busy. Try again shortly.": "セッションが処理中です。しばらくしてから再試行してください。",
+      "Session is open in another window": "セッションは別のウィンドウで開かれています",
+      "Could not load session feedback": "セッションのフィードバックを読み込めませんでした",
       "Install Grok CLI": "Grok CLI をインストール",
       "Downloading Grok CLI…": "Grok CLI をダウンロード中…",
       "Downloading Grok CLI… {percent}%": "Grok CLI をダウンロード中… {percent}%",
@@ -8770,6 +8780,11 @@ var KO, HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
+      "Image too large for {provider}. Send a smaller image or switch models.": "이미지가 {provider} 제한을 초과했습니다. 더 작은 이미지를 보내거나 모델을 변경하세요.",
+      "Sign in to DeepSeek to use cloud speech recognition": "클라우드 음성 인식을 사용하려면 DeepSeek에 로그인하세요",
+      "Session is busy. Try again shortly.": "세션이 사용 중입니다. 잠시 후 다시 시도하세요.",
+      "Session is open in another window": "세션이 다른 창에서 열려 있습니다",
+      "Could not load session feedback": "세션 피드백을 불러올 수 없습니다",
       "Install Grok CLI": "Grok CLI 설치",
       "Downloading Grok CLI…": "Grok CLI 다운로드 중…",
       "Downloading Grok CLI… {percent}%": "Grok CLI 다운로드 중… {percent}%",
@@ -13394,6 +13409,11 @@ var ES, HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
+      "Image too large for {provider}. Send a smaller image or switch models.": "La imagen es demasiado grande para {provider}. Envía una más pequeña o cambia de modelo.",
+      "Sign in to DeepSeek to use cloud speech recognition": "Inicia sesión en DeepSeek para usar el reconocimiento de voz en la nube",
+      "Session is busy. Try again shortly.": "La sesión está ocupada. Inténtalo de nuevo en un momento.",
+      "Session is open in another window": "La sesión está abierta en otra ventana",
+      "Could not load session feedback": "No se pudieron cargar los comentarios de la sesión",
       "Install Grok CLI": "Instalar Grok CLI",
       "Downloading Grok CLI…": "Descargando Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Descargando Grok CLI… {percent}%",
@@ -18018,6 +18038,11 @@ var FR, HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
+      "Image too large for {provider}. Send a smaller image or switch models.": "Image trop volumineuse pour {provider}. Envoyez une image plus petite ou changez de modèle.",
+      "Sign in to DeepSeek to use cloud speech recognition": "Connectez-vous à DeepSeek pour utiliser la reconnaissance vocale cloud",
+      "Session is busy. Try again shortly.": "La session est occupée. Réessayez dans un instant.",
+      "Session is open in another window": "La session est ouverte dans une autre fenêtre",
+      "Could not load session feedback": "Impossible de charger les retours de la session",
       "Install Grok CLI": "Installer Grok CLI",
       "Downloading Grok CLI…": "Téléchargement de Grok CLI…",
       "Downloading Grok CLI… {percent}%": "Téléchargement de Grok CLI… {percent}%",
@@ -22597,6 +22622,11 @@ var DE, HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
+      "Image too large for {provider}. Send a smaller image or switch models.": "Bild ist zu groß für {provider}. Sende ein kleineres Bild oder wechsle das Modell.",
+      "Sign in to DeepSeek to use cloud speech recognition": "Melde dich bei DeepSeek an, um die Cloud-Spracherkennung zu nutzen",
+      "Session is busy. Try again shortly.": "Die Sitzung ist beschäftigt. Versuche es gleich noch einmal.",
+      "Session is open in another window": "Die Sitzung ist in einem anderen Fenster geöffnet",
+      "Could not load session feedback": "Sitzungsfeedback konnte nicht geladen werden",
       "Install Grok CLI": "Grok CLI installieren",
       "Downloading Grok CLI…": "Grok CLI wird heruntergeladen…",
       "Downloading Grok CLI… {percent}%": "Grok CLI wird heruntergeladen… {percent}%",
@@ -28986,6 +29016,7 @@ var FAILURES = {
   ACCOUNT_TOKEN_INVALID: "The DeepSeek account sign-in has expired",
   RATE_LIMIT: "Too many requests to the model",
   CONTEXT_WINDOW_EXCEEDED: "The conversation is too long for the model",
+  IMAGE_REQUEST_TOO_LARGE: "An image in the request is too large for the model service",
   REQUEST_TOO_LARGE: "The request is too large for the model service",
   TOOL_HISTORY_INVALID: "The conversation history has an incomplete tool call",
   LOCAL_AGENT_SESSION_LOST: "The local agent session could not be resumed",
@@ -49501,12 +49532,12 @@ html[data-bt-collapsing] ${SHELL_FRAME}${SHELL_SIDEBAR}{transition:none!importan
 .bt-bubble [class*="_markdown"] :not(pre)>code{line-height:1;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 [data-chat-flow] [class*="_bubble"] :is(img,video){max-width:100%;height:auto}
 [class*="_centerCol"]{transition:margin-right ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
-.bt-settings-icon>[data-slot="settings.section.icon"]>svg{display:block!important}
-.bt-dsh-section>[data-slot]>*>h2:first-child,.bt-dsh-section>[data-slot]>*>:first-child>h2:first-child{display:none}
-.bt-dsh-item>[data-slot]>*{padding-left:16px;padding-right:16px;border-bottom-width:0}
-.bt-dsh-item>[data-slot]>.bt-set-row{padding:12px 16px}
-.bt-dsh-item:has(>[data-slot]:empty){display:none}
-.bt-dsh-item[data-item=appearance]>[data-slot]>*>:first-child{display:none}
+.bt-settings-icon>[data-slot="settings.section.icon"]>svg,.bt-settings-icon>[data-slot="settings.section.icon"]>[data-slot-item]>svg{display:block!important}
+.bt-dsh-section>[data-slot]>:not([data-slot-item])>h2:first-child,.bt-dsh-section>[data-slot]>[data-slot-item]>*>h2:first-child,.bt-dsh-section>[data-slot]>:not([data-slot-item])>:first-child>h2:first-child,.bt-dsh-section>[data-slot]>[data-slot-item]>*>:first-child>h2:first-child{display:none}
+.bt-dsh-item>[data-slot]>:not([data-slot-item]),.bt-dsh-item>[data-slot]>[data-slot-item]>*{padding-left:16px;padding-right:16px;border-bottom-width:0}
+.bt-dsh-item>[data-slot]>.bt-set-row,.bt-dsh-item>[data-slot]>[data-slot-item]>.bt-set-row{padding:12px 16px}
+.bt-dsh-item:has(>[data-slot]:empty),.bt-dsh-item:has(>[data-slot]>[data-slot-item]):not(:has(>[data-slot]>:not([data-slot-item]),>[data-slot]>[data-slot-item]:not(:empty))){display:none}
+.bt-dsh-item[data-item=appearance]>[data-slot]>:not([data-slot-item])>:first-child,.bt-dsh-item[data-item=appearance]>[data-slot]>[data-slot-item]>*>:first-child{display:none}
 [class*="_newSession"],nav[class*="_panelList"],[class*="_logoRow"]>[class*="_brand"],[class*="_logoRow"]:not(:has([class*="_toggle"])){display:none!important}
 html:not([data-windows-titlebar]) :not([class*="_collapsed"])>[class*="_logoRow"]{display:none!important}
 html[data-windows-titlebar] :not([class*="_collapsed"])>[class*="_logoRow"]{height:0!important;margin:0!important}
@@ -49526,12 +49557,12 @@ html[data-platform=darwin] .bt-side-top button{-webkit-app-region:no-drag}
 [class*="_logoRow"]>[class*="_toggle"],[class*="_topStrip"]>[class*="_toggle"],[data-shell-leading],[data-sidebar-opener]{display:none!important}
 [class*="_footArea"]{grid-template-columns:auto minmax(0,1fr);grid-auto-flow:row dense;align-items:center;gap:4px 9px;padding:8px 6px 6px!important}
 html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"])>[class*="_footArea"]{display:grid!important}
-[class*="_footArea"]>[class*="_footerActions"],[class*="_footArea"]>[class*="_footerActions"]>div{display:contents!important}
-[class*="_footArea"]>[class*="_footerActions"]>div>*{grid-column:1/-1}
+[class*="_footArea"]>[class*="_footerActions"],[class*="_footArea"]>[class*="_footerActions"]>div,[class*="_footArea"]>[class*="_footerActions"]>div>[data-slot-item]{display:contents!important}
+[class*="_footArea"]>[class*="_footerActions"]>div>*:not([data-slot-item]),[class*="_footArea"]>[class*="_footerActions"]>div>[data-slot-item]>*{grid-column:1/-1}
 [class*="_footArea"]>[class*="_settingsArea"]{grid-column:1;order:1;width:auto!important}
 [class*="_footArea"] button[aria-label="Settings"]{width:auto!important;padding:0!important;background:none!important;border-radius:50%!important;height:auto!important}
 [class*="_footArea"]:has(.bt-foot-account){grid-template-columns:auto minmax(0,1fr) auto;column-gap:6px}
-[class*="_footArea"]>[class*="_footerActions"]>div>.bt-foot-account{grid-column:1;order:1;display:inline-flex}
+[class*="_footArea"]>[class*="_footerActions"]>div>.bt-foot-account,[class*="_footArea"]>[class*="_footerActions"]>div>[data-slot-item]>.bt-foot-account{grid-column:1;order:1;display:inline-flex}
 [class*="_footArea"]:has(.bt-foot-account)>[class*="_settingsArea"]{grid-column:3}
 [class*="_footArea"]:has(.bt-foot-account)>[class*="_settingsArea"] button[class*="_trigger"] [class*="_label"]{display:none!important}
 /* Keep each plugin's own row when an open right column leaves the collapsed sidebar visible. */
@@ -49566,11 +49597,11 @@ html.dsh-native-mobile-active header[class*="_header"]:has(.bt-head)::before,hea
 html.dsh-native-mobile-active header[class*="_header"]:has(.bt-head)>[class*="_headerLeading"],header[class*="_header"][data-dsh-mobile-header]:has(.bt-head)>[class*="_headerLeading"]{top:calc(10px + env(safe-area-inset-top,0px))}
 html[data-platform=darwin] header[class*="_header"]:has(.bt-head) .bt-head{pointer-events:auto;-webkit-app-region:drag}
 html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,input,textarea,select,[role=button],[role=menuitem],[role=menu],[contenteditable=true]){-webkit-app-region:no-drag}
-[data-slot="main.conversation"]>[class*="_root"]>[class*="_body"]{--dsh-chat-content-width:min(960px,100%);--bt-chat-w:min(960px,100%)}
+[data-slot="main.conversation"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-factory="conversation.content"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-item]>[class*="_root"]>[class*="_body"]{--dsh-chat-content-width:min(960px,100%);--bt-chat-w:min(960px,100%)}
 @property --dsh-conversation-column-width{syntax:"*";inherits:false}
 @property --dsh-chat-user-width{syntax:"*";inherits:false}
 [data-turn-tail]>:not([data-slot="conversation.chat.turnTail"]){display:none!important}
-[class*="_flowItem"][data-chat-flow-kind="turn-tail"]:not(:has([data-slot="conversation.chat.turnTail"]:not(:empty))){display:none!important}
+[class*="_flowItem"][data-chat-flow-kind="turn-tail"]:not(:has([data-slot="conversation.chat.turnTail"]:not(:empty))),[class*="_flowItem"][data-chat-flow-kind="turn-tail"]:has([data-slot="conversation.chat.turnTail"]>[data-slot-item]):not(:has([data-slot="conversation.chat.turnTail"]>:not([data-slot-item]),[data-slot="conversation.chat.turnTail"]>[data-slot-item]:not(:empty))){display:none!important}
 [data-content-phase=hero] [class*="_scrollBody"]{justify-content:flex-end!important}
 [data-content-phase=hero] [class*="_composerHero"]{align-self:stretch!important;width:auto!important;padding-bottom:0!important}
 [data-content-phase=hero] [class*="_composerHero"]>[class$="_root"],[data-content-phase=hero] [class*="_heroWorkspaceRow"]{display:none!important}
@@ -49578,7 +49609,7 @@ html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,i
 [class*="_scroll"]:has(> [class*="_column"]){padding:calc(60px + env(safe-area-inset-top,0px)) calc(11px + env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px))!important}
 body[data-bt-goal] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(90px + env(safe-area-inset-top,0px))!important}
 body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(120px + env(safe-area-inset-top,0px))!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] *),[data-composer-card]:has([data-composer-input] br + *),[data-composer-card]:has([data-composer-input] > :nth-child(2)){border-radius:18px!important}
+[data-composer-card]:has(> [data-slot="conversation.input.attachments"] :not([data-slot-item])),[data-composer-card]:has([data-composer-input] br + *),[data-composer-card]:has([data-composer-input] > :nth-child(2)){border-radius:18px!important}
 [class*="_root"]:has(> [data-composer-card]){padding:0 11px 13px 16px!important}
 [class*="_root"]:has(> [data-composer-card])>[data-composer-card]{max-width:min(992px,100%)!important}
 @media (max-width:${DSH_NARROW - 1}px) and (pointer:coarse){
@@ -49588,10 +49619,10 @@ body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:
 [data-composer-card] [class*="_tools"]{order:1!important;flex:none!important;align-self:flex-end!important;margin:0!important}
 [data-composer-card]>[data-input-scroll]{order:2!important;flex:1 1 0!important;min-width:0!important;padding:0 8px!important;margin:0!important;box-sizing:border-box}
 [data-composer-card] [class*="_trailing"]{order:3!important;flex:none!important;align-self:flex-end!important;margin:0!important}
-[data-composer-card]>[data-slot="conversation.input.attachments"]>[class*="_rail"]{order:0!important;flex:0 0 100%!important;margin:0!important;padding:2px 8px 6px!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"])>[data-input-scroll]{order:1!important;flex:0 0 100%!important;margin:0 0 6px!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"]) [class*="_tools"]{order:2!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"]) [class*="_trailing"]{margin-left:auto!important}
+[data-composer-card]>[data-slot="conversation.input.attachments"]>[class*="_rail"],[data-composer-card]>[data-slot="conversation.input.attachments"]>[data-slot-item]>[class*="_rail"]{order:0!important;flex:0 0 100%!important;margin:0!important;padding:2px 8px 6px!important}
+[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"], > [data-slot="conversation.input.attachments"] > [data-slot-item] > [class*="_rail"])>[data-input-scroll]{order:1!important;flex:0 0 100%!important;margin:0 0 6px!important}
+[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"], > [data-slot="conversation.input.attachments"] > [data-slot-item] > [class*="_rail"]) [class*="_tools"]{order:2!important}
+[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"], > [data-slot="conversation.input.attachments"] > [data-slot-item] > [class*="_rail"]) [class*="_trailing"]{margin-left:auto!important}
 @media (max-width:600px), (max-width:${DSH_NARROW - 1}px) and (max-height:500px) and (pointer:coarse){
 [data-composer-card]>[data-input-scroll]{order:1!important;flex:0 0 100%!important;margin:0 0 6px!important}
 [data-composer-card] [class*="_tools"]{order:2!important}
@@ -49604,7 +49635,7 @@ body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:
 [data-composer-card] button[class*="_add"]{display:none!important}
 [data-composer-card] [class*="_tools"]{gap:0!important}
 [data-composer-card] [class*="_modes"]:empty{display:none!important}
-[data-composer-card] [class*="_activity"]:not(:has([data-slot] > *)){display:none!important}
+[data-composer-card] [class*="_activity"]:not(:has([data-slot] > :not([data-slot-item]), [data-slot] > [data-slot-item] > *)){display:none!important}
 [data-composer-card] [class*="_trailing"]{gap:8px!important}
 [data-composer-card] [class*="_standardControls"]{align-items:center!important;gap:8px!important}
 [data-composer-card] button[class*="_primary"]{width:28px!important;height:28px!important;background:var(--bt-accent)!important;color:var(--bt-accent-ink)!important;border-radius:50%!important;transition:background-color .15s ease,${spring(SPRING_TAP, "scale")};animation:bt-icon-swap ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
@@ -51947,7 +51978,7 @@ function PendingAppAccess({ ask, actions, inline, readOnly = false }) {
     onPointerDownCapture: keep
   });
 }
-var ACTION_NAMES = { click: "Click", doubleClick: "Double click", rightClick: "Right click", drag: "Drag", typeText: "Type", pressKey: "Key", hotkey: "Hotkey", scroll: "Scroll", screenshot: "Screenshot", getScreenSize: "Screen size", getCapabilities: "Capabilities", listApps: "List apps", listWindows: "List windows", getState: "State", getAccessibilityTree: "Accessibility tree", launchApp: "Launch", killApp: "Kill", bringToFront: "Bring to front", invokeMenu: "Menu", setValue: "Set value", getWindowState: "Window state", verifyState: "Verify state" };
+var ACTION_NAMES = { click: "Click", doubleClick: "Double click", rightClick: "Right click", drag: "Drag", mouseMove: "Move mouse", toggleMouse: "Mouse button", typeText: "Type", pressKey: "Key", sendKeyEvent: "Key event", hotkey: "Hotkey", scroll: "Scroll", screenshot: "Screenshot", getScreenSize: "Screen size", getCapabilities: "Capabilities", getActionSchema: "Action schema", listApps: "List apps", listWindows: "List windows", getState: "State", getAccessibilityTree: "Accessibility tree", launchApp: "Launch", killApp: "Kill", bringToFront: "Bring to front", invokeMenu: "Menu", setValue: "Set value", getWindowState: "Window state", verifyState: "Verify state", cua_run_code: "Run computer script" };
 var actionName = (method) => {
   const known = ACTION_NAMES[method];
   if (known !== void 0) return known;
@@ -69045,23 +69076,32 @@ function setupChoices(actions) {
     custom ? [t("Open settings to set up a custom model"), () => custom()] : null
   ].filter(Boolean);
 }
-function DeepSeekSignIn({ useUi, actions }) {
+function DeepSeekSignIn({ useUi, actions, ...standardProps }) {
   const open = useUi((state) => state.signIn);
   const [shown, leaving] = useLinger(open, 160);
   const entry = shown ? actions.signInEntry?.() : null;
   if (!entry) return null;
-  return (0, import_react43.createElement)(SignInHost, { key: shown, entry, actions, leaving });
+  return (0, import_react43.createElement)(SignInHost, { key: shown, entry, actions, leaving, standardProps });
 }
 function makeSourceHook(source) {
   return function useBoundSource(selector) {
     return (0, import_react43.useSyncExternalStore)(source.subscribe, () => selector(source.getSnapshot()));
   };
 }
-function SignInHost({ entry, actions, leaving = false }) {
+var useFallbackSignInTheme = (sel) => {
+  const id = typeof document !== "undefined" && document.body?.hasAttribute?.("data-ds-dark-theme") ? "dark" : "light";
+  const snap = { active: { id, colorScheme: id }, preference: id };
+  return typeof sel === "function" ? sel(snap) : snap;
+};
+function SignInHost({ entry, actions, leaving = false, standardProps = {} }) {
   const [ops] = (0, import_react43.useState)(() => entry.inject?.() ?? {});
   const close = () => actions.closeSignIn();
-  const [hooks] = (0, import_react43.useState)(() => ({ useAccount: makeSourceHook(ops.hooks.account), useTheme: makeSourceHook(ops.hooks.theme) }));
+  const [hooks] = (0, import_react43.useState)(() => ({
+    ...ops.hooks?.account ? { useAccount: makeSourceHook(ops.hooks.account) } : {},
+    useTheme: ops.hooks?.theme ? makeSourceHook(ops.hooks.theme) : standardProps.useTheme ?? useFallbackSignInTheme
+  }));
   return (0, import_react43.createElement)(entry.component, {
+    ...standardProps,
     ...ops,
     ...hooks,
     leaving,
@@ -75603,6 +75643,8 @@ function failureText(code, { name, provider, status }) {
       return t("DeepSeek Harness stopped before this turn finished.");
     case "CONTEXT_WINDOW_EXCEEDED":
       return t("This conversation no longer fits in the context window. Start a new part to continue.");
+    case "IMAGE_REQUEST_TOO_LARGE":
+      return t("Image too large for {provider}. Send a smaller image or switch models.", { provider });
     case REQUEST_TOO_LARGE:
       return status === void 0 ? t("This request is too large for {provider}. Start a new part or send less content.", { provider }) : t("{provider} rejected this request because it is too large ({status}). Start a new part or send less content.", { provider, status });
     case TOOL_HISTORY_INVALID:
@@ -75687,6 +75729,7 @@ function fixesFor(code, { canSignIn, official, topUp, onAccount = false }) {
     case "INVALID_REPLAY_STATE":
       return ["new-part"];
     case "CONTEXT_WINDOW_EXCEEDED":
+    case "IMAGE_REQUEST_TOO_LARGE":
     case REQUEST_TOO_LARGE:
       return ["new-part", "model"];
     case "INVALID_CONFIG":
@@ -80026,6 +80069,7 @@ function groupFailureHint(code) {
       return t("Top up the account or switch its model.");
     case "CONTEXT_WINDOW_EXCEEDED":
       return t("Switch to a larger-context model or start a new part.");
+    case "IMAGE_REQUEST_TOO_LARGE":
     case "REQUEST_TOO_LARGE":
       return t("Send less content or switch its model.");
     case "TOOL_HISTORY_INVALID":
@@ -80367,7 +80411,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     })
   );
 }
-var isComputerCall = (name) => name === "cua" || name?.startsWith("cua_driver_native__") === true;
+var isComputerCall = (name) => name === "cua" || name === "cua_run_code" || name?.startsWith("cua_driver_native__") === true;
 var DRAWN = /* @__PURE__ */ new Set(["message_bot", "delegate_work", "ask_back", "answer_work", "cancel_work", "note_bot", "stop_bot", "create_bot", "update_bot", "group_relay", "create_group", "update_group", "delete_group", "post_to_group", "ask_user", "request_secret", "request_connector", "mail_send", "ask_user_question", "show_view", "browser_handoff", "computer_handoff", "read_group_chat", "bot_remember", "bot_forget", "remember", "forget", "open_canvas", "open_reader", "wait_for_script"]);
 var CARDS = /* @__PURE__ */ new Set(["ask_user", "request_secret", "request_connector", "mail_send", "show_view", "browser_handoff", "computer_handoff"]);
 var isBotTool = (name) => DRAWN.has(name) || isComputerCall(name);
@@ -94037,7 +94081,9 @@ var DESKTOP_UNSUPPORTED_UI_BUNDLES = /* @__PURE__ */ new Set([
   "@deepseek-ai/dsh-experimental-liveshare",
   "@deepseek-ai/dsh-experimental-forge-bundle",
   "@deepseek-ai/dsh-personalized-recommendations",
-  "@deepseek-ai/dsh-deepseek-chat-import"
+  "@deepseek-ai/dsh-deepseek-chat-import",
+  "@deepseek-ai/dsh-read-aloud-bundle",
+  "@deepseek-ai/dsh-session-auto-resume"
 ]);
 var OFFICIAL_SUBAGENT_BUNDLE_RE = /^@deepseek-ai\/dsh-(?:experimental-)?subagent(?:$|-)/i;
 function isBlockedEngineBundle(name, { desktop = false, enabled = false } = {}) {
@@ -98762,6 +98808,7 @@ function ModelForm({ row, detail, mode, disabled, canDelete, taken, focusContext
       if (family === "deepseek" && !next.includes("image")) {
         delete updated.imagePixelBudget;
         delete updated.imageMaxBytes;
+        delete updated.imageTargetBytes;
       }
       onChange(updated);
     }
@@ -99469,10 +99516,11 @@ var ENDPOINT_HINTS = {
 var ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 var GEMINI = "google-generative-ai";
 var GEMINI_LEVELS = ["minimal", "low", "medium", "high"];
-var toGemini = (models2) => Array.isArray(models2) ? models2.map((model) => {
+var geminiLevelsOf = (detail) => Array.isArray(detail?.models?.geminiLevels) && detail.models.geminiLevels.length > 0 ? detail.models.geminiLevels : GEMINI_LEVELS;
+var toGemini = (models2, levels = GEMINI_LEVELS) => Array.isArray(models2) ? models2.map((model) => {
   const efforts = model?.reasoningEfforts;
   if (!efforts || typeof efforts !== "object") return model;
-  const kept = GEMINI_LEVELS.filter((level) => Object.hasOwn(efforts, level));
+  const kept = levels.filter((level) => Object.hasOwn(efforts, level));
   const { reasoningEfforts: _old, ...rest } = model;
   return kept.length > 0 ? { ...rest, reasoningEfforts: Object.fromEntries(kept.map((level) => [level, level])) } : rest;
 }) : models2;
@@ -99932,7 +99980,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
           next.baseURL = detail.baseURL.byApi[patch2.api];
         }
       }
-      if (patch2.api === GEMINI && current2.api !== GEMINI) next.models = toGemini(next.models);
+      if (patch2.api === GEMINI && current2.api !== GEMINI) next.models = toGemini(next.models, geminiLevelsOf(detail));
       if (detail) {
         const { key: _key, ...kept } = next;
         lruSet(drafts, memoryKey, { base: JSON.stringify(base), draft: kept }, MAX_PROVIDER_DRAFTS);
@@ -100297,7 +100345,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
             ...detail.models,
             listable: effectiveListable,
             levelsOnly: isGemini,
-            reasoningLevels: isGemini ? (detail.models?.reasoningLevels ?? []).filter((level) => GEMINI_LEVELS.includes(level)) : detail.models?.reasoningLevels
+            reasoningLevels: isGemini ? (detail.models?.reasoningLevels ?? []).filter((level) => geminiLevelsOf(detail).includes(level)) : detail.models?.reasoningLevels
           }
         },
         draft,
@@ -103618,7 +103666,7 @@ var hasSection = (dsh, id) => (dsh?.sections ?? []).some((row) => row.id === id)
 var dshItem = (dsh, id) => (0, import_react104.createElement)(
   "div",
   { key: id, className: "bt-dsh-item", "data-item": id },
-  dsh.preferences && PREFERENCE_ITEMS.has(id) ? (0, import_react104.createElement)(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot("settings.general.item", { SelectMenu }, { only: id })
+  dsh.preferences && PREFERENCE_ITEMS.has(id) ? (0, import_react104.createElement)(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot(dsh.items?.find((row) => row.id === id)?.slot ?? "settings.general.item", { SelectMenu }, { only: id })
 );
 var PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, "bot-models": LayersIcon, "local-agents": TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, "deepseek-services": WaveIcon, browser: GlobeIcon, "web-search": SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon };
 var MEMORY_SIZES = [
@@ -105161,6 +105209,34 @@ function SettingsDialog({ page, id, roster, actions: hostActions, useUpdate, lea
 
 // src/shared/release-notes-generated.js
 var RELEASE_NOTES = [
+  {
+    "version": "0.4.13",
+    "date": "2026-12-15",
+    "notes": {
+      "zh": {
+        "items": [
+          "设置页搜索支持直达具体设置项，跳转后自动高亮定位",
+          "在飞书等聊天工具中发送表格时排版更清晰完整",
+          "修复任务投递中断后长期显示运行中无法结束的问题",
+          "修复跨 Bot 投递地址失效时误发到主私聊窗口的问题",
+          "修复重启后历史会话找不到原工作文件夹的问题",
+          "优化云端登录状态刷新，减少偶发登录报错"
+        ],
+        "intro": "设置搜索更精准，修复表格展示、任务卡住与历史目录问题。"
+      },
+      "en": {
+        "items": [
+          "Settings search now jumps directly to individual options with a highlight",
+          "Tables sent to Feishu and other IM channels now render cleanly",
+          "Fixed delegated tasks staying stuck in a running state after a failed delivery",
+          "Fixed cross-Bot messages falling back to the main DM when a target address is stale",
+          "Fixed older chats losing track of their original working folder after a restart",
+          "Improved cloud sign-in token refresh to reduce transient login errors"
+        ],
+        "intro": "Smarter Settings search, clearer IM tables, and stability fixes."
+      }
+    }
+  },
   {
     "version": "0.4.12",
     "date": "2026-12-12",
@@ -107198,6 +107274,19 @@ function createConnectionFeedback(onChange, {
 
 // src/client/host-service.js
 var EMPTY_SESSION_STATUS = /* @__PURE__ */ new Map();
+var EMPTY_PENDING_INTERACTIONS = /* @__PURE__ */ new Map();
+function mergeSessionStatusAndPending(statusMap, pendingMap) {
+  if (!pendingMap || pendingMap.size === 0) return statusMap ?? EMPTY_SESSION_STATUS;
+  const base = statusMap ?? EMPTY_SESSION_STATUS;
+  const merged = new Map(base);
+  for (const [sessionId, entry] of pendingMap) {
+    const interaction = entry?.pendingInteraction ?? (entry?.kind ? entry : void 0);
+    if (interaction === void 0) continue;
+    const existing = merged.get(sessionId);
+    merged.set(sessionId, { ...existing ?? { running: false }, pendingInteraction: interaction });
+  }
+  return merged;
+}
 function hasContextProperty(ctx, name) {
   const props = ctx?.reflect?.props;
   return Boolean(props && Object.prototype.hasOwnProperty.call(props, name));
@@ -107220,14 +107309,37 @@ function callServiceMethod(ctx, serviceName, methodName, ...args) {
 function createSessionStatusSource(ctx) {
   const uiSession = ctx.uiSession;
   const listeners6 = /* @__PURE__ */ new Set();
+  const pendingListeners = /* @__PURE__ */ new Set();
   let disposed = false;
   let active = null;
   let unsubActive = null;
   let dottedSource = null;
   let fallbackSource = null;
+  let activePending = null;
+  let unsubPending = null;
+  let dottedPending = null;
+  let fallbackPending = null;
+  let cachedStatusRef;
+  let cachedPendingRef;
+  let cachedMerged = EMPTY_SESSION_STATUS;
   const emit = () => {
     if (disposed) return;
-    for (const listener of Array.from(listeners6)) listener();
+    for (const listener of Array.from(listeners6)) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  };
+  const emitPending = () => {
+    if (disposed) return;
+    for (const listener of Array.from(pendingListeners)) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+    emit();
   };
   const rebind = () => {
     if (disposed) return;
@@ -107240,6 +107352,18 @@ function createSessionStatusSource(ctx) {
       unsubActive = active.subscribe(emit);
     }
     emit();
+  };
+  const rebindPending = () => {
+    if (disposed) return;
+    const next = dottedPending ?? fallbackPending ?? null;
+    if (next === activePending) return;
+    unsubPending?.();
+    unsubPending = null;
+    activePending = next;
+    if (activePending && typeof activePending.subscribe === "function") {
+      unsubPending = activePending.subscribe(emitPending);
+    }
+    emitPending();
   };
   const dottedFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.sessionStatus"], (scope) => {
     scope.effect(() => {
@@ -107254,6 +107378,19 @@ function createSessionStatusSource(ctx) {
       };
     }, "ds-bot: uiSession.sessionStatus");
   }) : null;
+  const pendingFiber = typeof ctx.inject === "function" ? ctx.inject(["uiSession.pendingInteractions"], (scope) => {
+    scope.effect(() => {
+      if (disposed) return () => {
+      };
+      const pending = scope["uiSession.pendingInteractions"];
+      dottedPending = pending && typeof pending.getSnapshot === "function" ? pending : null;
+      rebindPending();
+      return () => {
+        dottedPending = null;
+        rebindPending();
+      };
+    }, "ds-bot: uiSession.pendingInteractions");
+  }) : null;
   if (!hasContextProperty(ctx, "uiSession.sessionStatus")) {
     const direct = uiSession?.sessionStatus;
     if (direct && typeof direct.getSnapshot === "function") {
@@ -107261,15 +107398,44 @@ function createSessionStatusSource(ctx) {
       rebind();
     }
   }
+  if (!hasContextProperty(ctx, "uiSession.pendingInteractions")) {
+    const directPending = uiSession?.pendingInteractions;
+    if (directPending && typeof directPending.getSnapshot === "function") {
+      fallbackPending = directPending;
+      rebindPending();
+    }
+  }
+  const getMergedSnapshot = () => {
+    if (disposed) return EMPTY_SESSION_STATUS;
+    const statusMap = active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS;
+    const pendingMap = activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS;
+    if (statusMap === cachedStatusRef && pendingMap === cachedPendingRef) return cachedMerged;
+    cachedStatusRef = statusMap;
+    cachedPendingRef = pendingMap;
+    cachedMerged = mergeSessionStatusAndPending(statusMap, pendingMap);
+    return cachedMerged;
+  };
   return {
+    hasActiveSource: () => !disposed && (active !== null || activePending !== null),
     source: {
-      getSnapshot: () => disposed ? EMPTY_SESSION_STATUS : active?.getSnapshot?.() ?? EMPTY_SESSION_STATUS,
+      getSnapshot: getMergedSnapshot,
       subscribe: (listener) => {
         if (disposed) return () => {
         };
         listeners6.add(listener);
         return () => {
           listeners6.delete(listener);
+        };
+      }
+    },
+    pendingInteractions: {
+      getSnapshot: () => disposed ? EMPTY_PENDING_INTERACTIONS : activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS,
+      subscribe: (listener) => {
+        if (disposed) return () => {
+        };
+        pendingListeners.add(listener);
+        return () => {
+          pendingListeners.delete(listener);
         };
       }
     },
@@ -107281,8 +107447,18 @@ function createSessionStatusSource(ctx) {
       active = null;
       dottedSource = null;
       fallbackSource = null;
+      unsubPending?.();
+      unsubPending = null;
+      activePending = null;
+      dottedPending = null;
+      fallbackPending = null;
+      cachedStatusRef = void 0;
+      cachedPendingRef = void 0;
+      cachedMerged = EMPTY_SESSION_STATUS;
       listeners6.clear();
+      pendingListeners.clear();
       dottedFiber?.dispose?.();
+      pendingFiber?.dispose?.();
     }
   };
 }
@@ -107292,8 +107468,17 @@ var import_react109 = require("react");
 var import_react_dom20 = require("react-dom");
 init_i18n();
 var SETTINGS_ROW_CLASS = "bt-settings-row bt-host-triggerRow";
+var GENERAL_ITEM_SLOTS = [
+  "settings.general.item",
+  "settings.general.group.display.item",
+  "settings.general.group.interaction.item",
+  "settings.general.group.notifications.item",
+  "settings.general.group.data.item",
+  "settings.general.group.updates.item"
+];
 var SETTINGS_CHILDREN = {
   "settings.launcher": { kind: "single", scope: "root" },
+  "settings.notice": { kind: "single", scope: "root" },
   "settings.trigger": { kind: "single", scope: "root" },
   "settings.header": { kind: "single", scope: "root" },
   "settings.action": { kind: "list", scope: "root" },
@@ -107301,7 +107486,8 @@ var SETTINGS_CHILDREN = {
   "settings.section": { kind: "list", scope: "root" },
   "settings.section.icon": { kind: "list", scope: "root", inline: true },
   "settings.onboarding": { kind: "list", scope: "root" },
-  "settings.general.item": { kind: "list", scope: "root" }
+  "settings.general.group": { kind: "list", scope: "root" },
+  ...Object.fromEntries(GENERAL_ITEM_SLOTS.map((name) => [name, { kind: "list", scope: "root" }]))
 };
 var SKIPPED_STEPS = /* @__PURE__ */ new Set(["welcome-notice"]);
 var DIALOG_EXIT_MS = 160;
@@ -107525,13 +107711,14 @@ function SettingsShell(props) {
   (0, import_react109.useEffect)(() => showing ? actions.holdSettingsLook?.() : void 0, [showing]);
   (0, import_react109.useLayoutEffect)(() => holdSeat?.(), []);
   const open = settings !== null && settings !== void 0;
-  const openSettings = () => actions?.openSettings?.("overview");
+  const openSettings = (sectionId) => actions?.openSettings?.(typeof sectionId === "string" && sectionId !== "" ? sectionId : "overview");
   return (0, import_react109.createElement)(
     import_react109.Fragment,
     null,
     (0, import_react109.createElement)(
       "div",
       { className: SETTINGS_ROW_CLASS, "data-rail": wide ? void 0 : "" },
+      wide ? renderSlot("settings.notice", { openSettings }) : null,
       renderSlot("settings.launcher", {
         wide,
         settingsOpen: open,
@@ -107873,7 +108060,27 @@ function installSettingsShell(ctx, { face, actions, ui, held }) {
     })
   };
   const sections = ledgerSource(slots, locale, "settings.section", sectionRows);
-  const items = ledgerSource(slots, locale, "settings.general.item", itemRows);
+  const itemSources = GENERAL_ITEM_SLOTS.map((name) => ledgerSource(slots, locale, name, (entries3) => itemRows(entries3).map((row) => ({ ...row, slot: name }))));
+  let itemSnapshots = [];
+  let itemList = [];
+  const items = {
+    getSnapshot() {
+      const snapshots = itemSources.map((source) => source.getSnapshot());
+      if (snapshots.some((rows2, i) => rows2 !== itemSnapshots[i])) {
+        itemSnapshots = snapshots;
+        const named = /* @__PURE__ */ new Map();
+        for (const row of snapshots.flat()) if (row.id !== "") named.set(row.id, row);
+        itemList = [...named.values()].sort(byOrder);
+      }
+      return itemList;
+    },
+    subscribe(listener) {
+      const offs = itemSources.map((source) => source.subscribe(listener));
+      return () => {
+        for (const off of offs) off();
+      };
+    }
+  };
   const steps = ledgerSource(slots, locale, "settings.onboarding", stepRows);
   const seat = seatHold(held);
   const resolveActions = (incoming) => {
@@ -107984,17 +108191,31 @@ function installSettingsShell(ctx, { face, actions, ui, held }) {
       }, HostReleasePrompt)), "ds-bot: host release prompt");
     }),
     // Notifications are this window's own switches, so the row registers without a form.
-    ctx.effect(() => slots.inject("settings.general.item", () => slots.register({
-      name: "settings.general.item",
-      id: "notifications",
-      order: 5
-    }, NotificationsRow)), "ds-bot: notifications row"),
+    // Register reactively on both legacy `settings.general.item` (DSH 0.2.2) and the 0.3.0
+    // group slot instead of snapshotting `slots.spec(...)` once: native 0.2.2 / 0.3.0 shells
+    // each declare only their own generation's slot, while DS Bot's shell (`items`) and
+    // desktop bridge (`useDshSettingsBridge`) deduplicate by `id` in `GENERAL_ITEM_SLOTS` order.
+    ctx.effect(() => {
+      const offs = [];
+      try {
+        for (const name of ["settings.general.item", "settings.general.group.notifications.item"]) {
+          offs.push(slots.inject(name, () => slots.register({
+            name,
+            id: "notifications",
+            order: 5
+          }, NotificationsRow)));
+        }
+      } catch (error) {
+        for (const off of offs.reverse()) off();
+        throw error;
+      }
+      return () => {
+        for (const off of offs.reverse()) off();
+      };
+    }, "ds-bot: notifications row"),
     ctx.inject(["configForms"], (scope) => {
-      scope.effect(() => slots.inject("settings.general.item", () => slots.register({
-        name: "settings.general.item",
-        id: "developer-tools",
-        order: 15,
-        inject: () => ({
+      scope.effect(() => {
+        const injectDev = () => ({
           hooks: { developerTools: scope.configForms.developerTools.enabled },
           setEnabled: async (enabled) => {
             const form = scope.configForms.get("ui-settings");
@@ -108005,8 +108226,25 @@ function installSettingsShell(ctx, { face, actions, ui, held }) {
               callServiceMethod(ctx, "productAnalytics", "track", "code_work_view_toggle", { is_enabled: enabled }, timestamp);
             }
           }
-        })
-      }, DeveloperToolsRow)), "ds-bot: code work view row");
+        });
+        const offs = [];
+        try {
+          for (const name of ["settings.general.item", "settings.general.group.display.item"]) {
+            offs.push(slots.inject(name, () => slots.register({
+              name,
+              id: "developer-tools",
+              order: 15,
+              inject: injectDev
+            }, DeveloperToolsRow)));
+          }
+        } catch (error) {
+          for (const off of offs.reverse()) off();
+          throw error;
+        }
+        return () => {
+          for (const off of offs.reverse()) off();
+        };
+      }, "ds-bot: code work view row");
     }),
     ctx.inject(["remote", "remote.settings", "configForms"], (scope) => {
       if (!scope.remote.$host?.isLoopback) return;
@@ -110347,11 +110585,25 @@ var steerQueued = async (session, steerBatch) => {
 // src/client/speech.js
 var VOICE_BUNDLE = "@deepseek-ai/dsh-experimental-voice-input-bundle";
 var USABLE = /* @__PURE__ */ new Set(["ready", "standby", "waking"]);
-async function speechCatalog(speech) {
+function selectedSpeechProvider(catalog, options = void 0) {
+  const providers = Array.isArray(catalog?.providers) ? catalog.providers : [];
+  const allowDeepseek = options?.allowDeepseekAsr !== false;
+  const allowed2 = (provider) => typeof provider?.id === "string" && provider.id.trim() !== "" && (allowDeepseek || provider.id.trim() !== "deepseek-asr");
+  const rawId = typeof catalog?.selection?.providerId === "string" ? catalog.selection.providerId.trim() : "";
+  const isAuto = catalog?.selection?.mode === "auto";
+  if (rawId !== "") {
+    const exact = providers.find((item) => item?.id === rawId);
+    if (exact !== void 0 && allowed2(exact)) return exact;
+    if (!isAuto) return void 0;
+  }
+  const candidates = providers.filter(allowed2);
+  return candidates.find((item) => item.preparation === void 0 || USABLE.has(item.preparation?.phase)) ?? candidates[0];
+}
+async function speechCatalog(speech, options = void 0) {
   const result = await speech.catalog();
   if (!result?.ok) throw new Error(result?.error?.message ?? "Speech catalog failed");
   const catalog = result.value;
-  const provider = catalog.providers.find((item) => item.id === catalog.selection.providerId);
+  const provider = selectedSpeechProvider(catalog, options);
   return { catalog, usable: provider !== void 0 && (provider.preparation === void 0 || USABLE.has(provider.preparation.phase)) };
 }
 async function requestPreparation(speech, providerId) {
@@ -110362,14 +110614,18 @@ async function requestPreparation(speech, providerId) {
     return false;
   }
 }
-function preparationStep(catalog) {
-  const provider = catalog.providers.find((item) => item.id === catalog.selection.providerId);
+function preparationStep(catalog, options = void 0) {
+  const provider = selectedSpeechProvider(catalog, options);
   if (provider === void 0) return { state: "done", failed: false };
   const { preparation } = provider;
   if (preparation === void 0) return { state: "usable" };
   if (USABLE.has(preparation.phase)) return { state: "usable" };
-  if (preparation.phase === "failed" || preparation.phase === "cancelled" || preparation.phase === "unprepared") {
-    return { state: "done", failed: preparation.phase === "failed" };
+  if (preparation.phase === "failed" || preparation.phase === "cancelled" || preparation.phase === "unprepared" || preparation.phase === "unavailable") {
+    return {
+      state: "done",
+      failed: preparation.phase === "failed",
+      ...preparation.phase === "unavailable" && typeof preparation.reason === "string" ? { reason: preparation.reason } : {}
+    };
   }
   const pct = preparation.phase === "downloading" && preparation.totalBytes ? Math.floor(preparation.completedBytes / preparation.totalBytes * 100) : void 0;
   return { state: "waiting", pct };
@@ -110480,9 +110736,25 @@ async function openCapture() {
     }
   };
 }
-async function transcribeWave(speech, catalog, wave2, signal) {
+var DEEPSEEK_ASR_DISABLED_MESSAGE = "DeepSeek speech recognition is off in DS Bot settings.";
+async function transcribeWave(speech, catalog, wave2, signal, options = void 0) {
   if (wave2.byteLength > catalog.maxAudioBytes) throw captureError("too-long");
-  const result = await speech.transcribe({ audioBase64: base64Of(wave2), ...catalog.selection }, signal);
+  const sel = catalog.selection ?? {};
+  const rawId = typeof sel.providerId === "string" ? sel.providerId.trim() : "";
+  const isAuto = sel.mode === "auto";
+  const language2 = (typeof sel.language === "string" ? sel.language.trim() : "") || void 0;
+  let providerId = rawId || void 0;
+  if (options?.allowDeepseekAsr === false) {
+    if (isAuto || !providerId) {
+      const picked = selectedSpeechProvider(catalog, options);
+      providerId = picked && (picked.preparation === void 0 || USABLE.has(picked.preparation?.phase)) ? picked.id.trim() : void 0;
+    }
+    if (!providerId || providerId === "deepseek-asr") {
+      throw Object.assign(new Error(DEEPSEEK_ASR_DISABLED_MESSAGE), { kind: "service" });
+    }
+  }
+  const request2 = { audioBase64: base64Of(wave2), ...providerId ? { providerId } : {}, ...language2 ? { language: language2 } : {} };
+  const result = await speech.transcribe(request2, signal);
   if (!result?.ok) throw Object.assign(new Error(result?.error?.message ?? "Transcription failed"), { kind: "service" });
   return String(result.value?.text ?? "").trim();
 }
@@ -110618,6 +110890,7 @@ function formatDictationTime(seconds) {
 }
 function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster((state) => sendsOnEnter(state.prefs));
+  const allowDeepseekAsr = useRoster((state) => state.prefs?.deepseekServices?.asr !== false);
   const composerRoot = (0, import_react117.useRef)(null);
   (0, import_react117.useEffect)(() => {
     syncHostAncestors(composerRoot.current);
@@ -110743,7 +111016,7 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     );
     void cap.finish(maxSec).then(async (wave2) => {
       if (!wave2 || ctl.signal.aborted || !mounted2.current) return;
-      const text = await transcribeWave(speech, cat, wave2, ctl.signal);
+      const text = await transcribeWave(speech, cat, wave2, ctl.signal, { allowDeepseekAsr });
       if (text && inputActions && !ctl.signal.aborted && mounted2.current) {
         const at3 = inputActions.captureInsertion();
         const area = composerRoot.current?.closest?.("[data-bt-composer]")?.querySelector?.("textarea");
@@ -110794,7 +111067,7 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     }
     const gen = ++hostGen.current;
     setHostBusy(true);
-    void speechCatalog(speech).then(async ({ catalog, usable }) => {
+    void speechCatalog(speech, { allowDeepseekAsr }).then(async ({ catalog, usable }) => {
       if (!mounted2.current || hostGen.current !== gen) return;
       if (!usable) {
         if (browserDictationUsable()) {
@@ -112011,6 +112284,7 @@ function makeTailContext({
     connection: hBag.useConnection ?? NO_CONN_HOOK,
     ui: hBag.useUi ?? NO_OBJ_HOOK,
     sessionStatus: hBag.useSessionStatus ?? NO_MAP_HOOK,
+    pendingInteractions: hBag.usePendingInteractions ?? NO_MAP_HOOK,
     sessions: hBag.useSessions ?? NO_SESSIONS_HOOK,
     userQuestions: NO_LIST_HOOK
   };
@@ -112161,8 +112435,11 @@ function RequestTail({ ctx, entries: entries3, className = "" }) {
 
 // src/client/plugin-tail.js
 var import_react120 = require("react");
+var interactionFromEntry = (entry) => entry?.pendingInteraction ?? (entry?.kind ? entry : void 0);
 function InteractionTail({ ctx }) {
-  const raw = ctx.use.sessionStatus((map) => map?.get?.(ctx.sessionId)?.pendingInteraction) ?? ctx.pendingInteraction;
+  const fromPending = ctx.use.pendingInteractions((map) => interactionFromEntry(map?.get?.(ctx.sessionId)));
+  const fromStatus = ctx.use.sessionStatus((map) => interactionFromEntry(map?.get?.(ctx.sessionId)));
+  const raw = fromPending ?? fromStatus ?? ctx.pendingInteraction;
   const apv = interactionApprovalOf(raw);
   const drawn = ctx.use.cards((state) => apv ? isApprovalDrawnInSession(state, ctx.sessionId, apv) : false);
   const botName = ctx.use.roster((r) => ctx.botId ? r?.byId?.[ctx.botId]?.name ?? r?.byId?.[ctx.sessionId]?.name ?? "" : "");
@@ -112284,6 +112561,7 @@ function PluginTail({
   useWork,
   useUi,
   useSessionStatus,
+  usePendingInteractions,
   useSessions,
   pendingInteraction = null
 }) {
@@ -112308,6 +112586,7 @@ function PluginTail({
       useWork,
       useUi,
       useSessionStatus,
+      usePendingInteractions,
       useSessions
     }
   });
@@ -114807,7 +115086,7 @@ var VOICE_LABELS = {
   unsupported: "Voice chat is not available in this browser"
 };
 var CAPTURE_NOTES = { blocked: "Microphone access is blocked", unavailable: "Voice chat is not available in this browser", "too-long": "That was too long to recognize", service: "Couldn't reach the speech service" };
-async function transcribeUtterance({ speech, catalog, capture, isCurrent, ctl, submit, resume, fail: fail2 }) {
+async function transcribeUtterance({ speech, catalog, capture, isCurrent, ctl, submit, resume, fail: fail2, allowDeepseekAsr }) {
   const controller = new AbortController();
   try {
     const wave2 = await capture.finish(catalog.maxDurationSeconds);
@@ -114816,7 +115095,7 @@ async function transcribeUtterance({ speech, catalog, capture, isCurrent, ctl, s
       return;
     }
     ctl.current = controller;
-    const text = await transcribeWave(speech, catalog, wave2, controller.signal);
+    const text = await transcribeWave(speech, catalog, wave2, controller.signal, { allowDeepseekAsr });
     if (!isCurrent() || controller.signal.aborted) return;
     if (text) submit(text);
     else resume();
@@ -114961,10 +115240,11 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     const timer3 = setTimeout(() => setNote(""), 2600);
     return () => clearTimeout(timer3);
   }, [note]);
+  const allowDeepseekAsr = roster?.prefs?.deepseekServices?.asr !== false;
   (0, import_react129.useEffect)(() => {
     if (!speech) return void 0;
     let live2 = true;
-    speechCatalog(speech).then(({ catalog: next, usable }) => {
+    speechCatalog(speech, { allowDeepseekAsr }).then(({ catalog: next, usable }) => {
       if (!live2) return;
       setCatalog(next);
       setPhase(usable ? "listening" : "setup");
@@ -114974,7 +115254,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     return () => {
       live2 = false;
     };
-  }, [speech]);
+  }, [speech, allowDeepseekAsr]);
   const listen = phase === "listening";
   (0, import_react129.useEffect)(() => {
     if (speech || !listen || dictation.listening) return void 0;
@@ -115019,6 +115299,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
         speech,
         catalog,
         capture: current2,
+        allowDeepseekAsr: roster?.prefs?.deepseekServices?.asr !== false,
         isCurrent: () => turn.current === own,
         ctl: transcribeCtl,
         submit,
@@ -115145,10 +115426,10 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     let timer3;
     const tick = async () => {
       try {
-        const { catalog: next } = await speechCatalog(speech);
+        const { catalog: next } = await speechCatalog(speech, { allowDeepseekAsr });
         if (stopped) return;
         setCatalog(next);
-        const step = preparationStep(next);
+        const step = preparationStep(next, { allowDeepseekAsr });
         if (step.state === "usable") {
           setPhase("listening");
           return;
@@ -115156,6 +115437,8 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
         if (step.state === "done") {
           setPhase("setup");
           if (step.failed) setNote(t("Couldn't prepare voice input"));
+          else if (step.reason === "sign-in-required") setNote(t("Sign in to DeepSeek to use cloud speech recognition"));
+          else if (typeof step.reason === "string" && step.reason !== "") setNote(hostText(step.reason));
           return;
         }
         setNote(step.pct === void 0 ? "" : t("Downloading the speech model… {pct}%", { pct: step.pct }));
@@ -115172,8 +115455,9 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
       stopped = true;
       clearTimeout(timer3);
     };
-  }, [phase, speech]);
-  const openSetup = phase === "setup" ? actions.voiceSetup(catalog?.selection?.providerId) : null;
+  }, [phase, speech, allowDeepseekAsr]);
+  const setupProviderId = selectedSpeechProvider(catalog, { allowDeepseekAsr })?.id;
+  const openSetup = phase === "setup" ? actions.voiceSetup(setupProviderId) : null;
   const startSetup = () => {
     if (openSetup?.navigate) {
       close();
@@ -123647,7 +123931,7 @@ ${rules.join("\n")}` : rules.join("\n");
         const navigation = ctx.get("pluginNavigation");
         if (navigation !== void 0) return { navigate: () => navigation.openBundle(VOICE_BUNDLE) };
         const speech = ctx.get("remote.speech");
-        return speech === void 0 || providerId === void 0 ? null : { prepare: () => requestPreparation(speech, providerId) };
+        return speech === void 0 || typeof providerId !== "string" || providerId.trim() === "" ? null : { prepare: () => requestPreparation(speech, providerId) };
       },
       closingReply: (sessionId, turn) => {
         try {
@@ -123740,7 +124024,7 @@ ${rules.join("\n")}` : rules.join("\n");
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: (botId) => actions.computerAllowForeground(botId)
   }), "ds-bot: computer bridge");
-  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld } });
+  const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, mergedSessionStatus: sessionStatus.source } });
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === "function";
   ctx.effect(() => installCommandActions(ctx, { roster, actions }), "ds-bot: bot command actions");
   ctx.inject(["shortcuts"], (scope) => {
@@ -123881,11 +124165,15 @@ ${rules.join("\n")}` : rules.join("\n");
       };
     }, "ds-bot: one right panel");
   });
+  const resolveSessionStatusHook = (props) => sessionStatus.hasActiveSource() && typeof props.useMergedSessionStatus === "function" ? props.useMergedSessionStatus : props.useSessionStatus;
   const pinnedComponents = /* @__PURE__ */ new WeakMap();
   const pinActions = (Comp) => {
     let Bound = pinnedComponents.get(Comp);
     if (Bound === void 0) {
-      Bound = (props) => (0, import_react145.createElement)(Comp, { ...props, actions });
+      Bound = (props) => {
+        const useSessionStatus = resolveSessionStatusHook(props);
+        return (0, import_react145.createElement)(Comp, { ...props, ...useSessionStatus !== void 0 ? { useSessionStatus } : {}, actions });
+      };
       Bound.displayName = `DsBot(${Comp.displayName || Comp.name || "Slot"})`;
       pinnedComponents.set(Comp, Bound);
     }
@@ -123899,7 +124187,8 @@ ${rules.join("\n")}` : rules.join("\n");
         sidebarMounts -= 1;
       };
     }, []);
-    return (0, import_react145.createElement)(TeamSidebar, { ...props, actions });
+    const useSessionStatus = resolveSessionStatusHook(props);
+    return (0, import_react145.createElement)(TeamSidebar, { ...props, ...useSessionStatus !== void 0 ? { useSessionStatus } : {}, actions });
   };
   SidebarSeat.displayName = "DsBot(TeamSidebar)";
   pinnedComponents.set(SidebarSeat, SidebarSeat);

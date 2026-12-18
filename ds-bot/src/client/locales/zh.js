@@ -1,6 +1,11 @@
 // Simplified Chinese (zh) localization for DS Bot client and host messages.
 
 export const ZH = {
+  'Image too large for {provider}. Send a smaller image or switch models.': '图片超出 {provider} 限制。请发送更小的图片或切换模型。',
+  'Sign in to DeepSeek to use cloud speech recognition': '请登录 DeepSeek 账号以使用云端语音识别',
+  'Session is busy. Try again shortly.': '当前会话正在运行中，请稍后再试。',
+  'Session is open in another window': '该会话已在其他窗口打开',
+  'Could not load session feedback': '无法加载会话反馈',
   'Install Grok CLI': '安装 Grok CLI',
   'Downloading Grok CLI…': '正在下载 Grok CLI…',
   'Downloading Grok CLI… {percent}%': '正在下载 Grok CLI… {percent}%',

@@ -226,6 +226,8 @@ async function createRealAgentRig(t, { streamHandler, team = makeTeam(), hasDshC
 
   root.llm.registerAdapter(['test'], new TestAdapter())
   await mountAgentLoopTestHarness(root)
+  // Participate in DSH `sessions.flush()` durability checkpoints so persisted note acks complete on the real ReactLoopAgent rig.
+  root.on('session/flush', () => {})
 
   const agents = new Map()
   let nextCreated = 0
