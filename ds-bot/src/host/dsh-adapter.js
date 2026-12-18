@@ -445,7 +445,7 @@ export function install(rt) {
   ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
     const source = message?.source
     if (!agent?.session || !Number.isInteger(turn)
-      || (source?.coordWorkId === undefined && !(source?.kind === 'user' && source.rpcId !== undefined && rt.roomOf?.(agent.id)))) return
+      || (source?.coordWorkId === undefined && !(source?.kind === 'user' && source.rpcId !== undefined))) return
     const batch = claimedInputs.get(agent.session)
     if (batch?.turn === turn) batch.messages.push(message)
     else claimedInputs.set(agent.session, { agent, turn, messages: [message] })
