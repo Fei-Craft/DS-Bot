@@ -573,13 +573,16 @@ export class CodexEngine {
     }
   }
 
-  async prompt(thread, blocks, { signal, effort, onBeforeSend, onDispatch } = {}) {
+  async prompt(thread, blocks, { signal, effort, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
     await this.waitForInterrupt(thread, signal)
     const peer = await this.ensure()
     signal?.throwIfAborted()
     if (thread.dead === true || thread.forgotten === true) {
       throw Object.assign(new Error(`${this.engine.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
     }
+    beforeDispatch?.(true)
     thread.awaitingFirstPrompt = false
     const startReleased = Promise.withResolvers()
     const start = { aborted: false, promise: undefined, waitPromise: undefined, release: () => startReleased.resolve() }

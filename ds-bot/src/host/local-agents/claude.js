@@ -996,7 +996,9 @@ class ClaudeSession {
     signal?.throwIfAborted()
   }
 
-  async prompt(blocks, { signal, onBeforeSend, onDispatch } = {}) {
+  async prompt(blocks, { signal, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+    signal?.throwIfAborted()
+    beforeDispatch?.()
     await this.waitForCancel(signal)
     if (this.dead || this.retired) {
       throw Object.assign(
@@ -1005,6 +1007,7 @@ class ClaudeSession {
       )
     }
     signal?.throwIfAborted()
+    beforeDispatch?.(true)
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
     } else {

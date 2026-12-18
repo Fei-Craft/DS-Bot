@@ -1748,11 +1748,12 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch })
     const checkSessionActive = (expectedPeer) => {
       signal?.throwIfAborted()
+      beforeDispatch?.()
       if (this.retired) {
         throw Object.assign(new Error(`${this.engine.name} worker is closed`), { code: 'LOCAL_AGENT_EXIT' })
       }
@@ -1766,6 +1767,7 @@ export class AcpEngine {
     }
     // ACP notices have no turn id. Give cancellation a bounded grace period
     // before accepting notices for another prompt on the same session.
+    checkSessionActive()
     await this.waitForPrompt(session, signal)
     checkSessionActive()
     const peer = await this.ensure()
@@ -1793,6 +1795,7 @@ export class AcpEngine {
     if (!this.modeHeld(session)) throw modeRefused(this.engine.name, session.requiredPreset())
     if (peer.closeError !== undefined) throw peer.closeError
     signal?.throwIfAborted()
+    beforeDispatch?.(true)
     const turn = session.promptTurn = {
       cancelled: false,
       controller: new AbortController(),

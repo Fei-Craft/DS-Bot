@@ -174,6 +174,9 @@ const NO_SECRET_ENV_RULE = '\n- Shell environment injection for DS Bot Secrets (
 const GROUP_NO_SECRET_ENV_RULE = '\n- Shell environment injection for DS Bot Secrets ($DSH_SECRET_* / $DSH_SECRET_FILE_*) is unavailable for local agents in group sessions; use them in your own chat instead.'
 const hasSecretEnv = secrets => secrets !== undefined && secrets !== null && Object.keys(secrets).length > 0
 const usesSharedAcpPeer = live => live?.spec?.kind === 'acp' && !live.spec?.sessionPerProcess && !hasSecretEnv(live.secrets)
+const hasWireAttempt = live => live.dispatched
+  || (live.spec.kind === 'acp' && (live.engineSession?.promptSeq ?? 0) > (live.startPromptSeq ?? 0))
+  || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
 
 // A title request never reaches the CLI.
 const TITLE_ARRAY_PREFIX = 'Generate the session title from this JSON array of human messages:'
@@ -238,6 +241,8 @@ const RESUME_RETRIED = Symbol('resume retried')
 // Marks the one reconnect of a warm ACP worker that died before confirming a turn.
 const EXIT_RETRIED = Symbol('exit retried')
 const EXIT_ORPHANED = Symbol('exit orphaned')
+// Bounds automatic retries when secrets change before a turn hits the wire.
+const SECRETS_RETRIED = Symbol('secrets retried')
 // Carries cross-account quota failover state across recursive stream/ask attempts.
 const FAILOVER_ROUTE = Symbol('failover route')
 const FAILOVER_TRIED = Symbol('failover tried')
@@ -281,6 +286,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.carriedSessionState = new Map() // sessionId -> { orphanedPending?: Map, pendingContext?: Array }
     this.forkUnsupportedRoutes = new Set()
     this.syncingSecrets = false
+    this.revokingSecretsSync = false
     this.secretsChangedPending = false
     this.secretsChangedPromise = undefined
     this.disposed = false
@@ -395,7 +401,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // the secret-env merge legitimately reshape that one.
       const spec = this.specOf(route)
       const baked = this.engineSpecs.get(route)
-      if (spec === undefined || baked === undefined || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})) {
+      if (spec === undefined || baked === undefined || baked.command !== spec.command || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})) {
         this.engines.delete(route)
         this.engineSpecs.delete(route)
         void driver.close?.().catch(() => {})
@@ -407,7 +413,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (spec === undefined) throw new LlmError(`Unknown local agent ${route}`, 'NO_ADAPTER')
       driver = this.deps.spawnEngine(spec.kind, route, spec)
       this.engines.set(route, driver)
-      this.engineSpecs.set(route, { args: spec.args ?? [], env: spec.env ?? {} })
+      this.engineSpecs.set(route, { command: spec.command, args: spec.args ?? [], env: spec.env ?? {} })
     }
     return driver
   }
@@ -660,7 +666,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // or env changes, or when a profile is removed) so subsequent turns spawn fresh.
   // Any session with an in-flight turn or waiting reader fails explicitly so an
   // interrupted reply is never reported as completed and unread markers roll back.
-  async closeRoute(route, reason = 'the local agent configuration changed', { code = 'LOCAL_AGENT_EXIT' } = {}) {
+  async closeRoute(route, reason = 'the local agent configuration changed', { code = 'LOCAL_AGENT_EXIT', preservePendingCalls = false } = {}) {
     const cancelError = new LlmError(reason, code)
     const cancelRouteMaintains = () => {
       for (const [sessionKey, queue] of this.maintainingSessions) {
@@ -670,46 +676,76 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
       }
     }
-    cancelRouteMaintains()
-    const prev = this.closingRoutes.get(route)
-    const run = (async () => {
-      if (prev !== undefined) await prev.catch(() => {})
+    const revokeRouteState = () => {
       cancelRouteMaintains()
       this.dropModelCache(route)
       this.dropWindows(route)
       const matching = [...this.live.values()].filter(live => live.route === route)
-      for (const live of matching) {
-        this.carriedSessionState.delete(String(live.sessionId))
+      // Synchronously revoke dispatch eligibility and detach every matching live
+      // before any closeLive runs engineInUse() or awaits worker exit, so a slow
+      // teardown on one worker cannot leave sibling sessions open on the old spec.
+      const prepared = matching.map((live) => {
+        if (preservePendingCalls) {
+          this.stashCarriedState(live)
+        } else {
+          this.carriedSessionState.delete(String(live.sessionId))
+        }
+        live.secretsStale = true
         const active = !live.started || live.state !== 'idle' || live.waiters.length > 0 || live.pending.size > 0 || live.queue.length > 0 || live.activeStreams > 0
         const error = active
           ? new LlmError(`${live.spec.name} stopped: ${reason}.`, code)
           : undefined
+        if (error !== undefined && live.closeFailure === undefined) {
+          live.closeFailure = { type: 'error', error }
+        }
+        if (this.live.get(String(live.sessionId)) === live) this.live.delete(String(live.sessionId))
+        return { live, error }
+      })
+      const waits = []
+      for (const { live, error } of prepared) {
         if (error === undefined) this.stopTurn(live, reason)
-        await this.closeLive(live, { idle: true, forceCloseMcp: true, error }).catch(() => {})
+        waits.push(this.closeLive(live, { idle: true, forceCloseMcp: true, error }))
       }
-      for (const sessionKey of this.carriedSessionState.keys()) {
-        if (this.deps.record(sessionKey)?.route === route) this.carriedSessionState.delete(sessionKey)
+      if (!preservePendingCalls) {
+        for (const sessionKey of this.carriedSessionState.keys()) {
+          if (this.deps.record(sessionKey)?.route === route) this.carriedSessionState.delete(sessionKey)
+        }
       }
       const routeRequests = [...this.sideRequests].filter(request => request.route === route)
       for (const request of routeRequests) {
         request.controller.abort(new LlmError(reason, code))
       }
-      if (routeRequests.length > 0) {
-        await Promise.all([...new Set(routeRequests.map(request => request.engine))].map(engine => engine.close?.().catch(() => {})))
-        await Promise.all(routeRequests.map(request => request.done.promise))
-      }
+      const routeEngines = new Set(routeRequests.map(request => request.engine).filter(Boolean))
       const engine = this.engines.get(route)
       if (engine !== undefined) {
         this.engines.delete(route)
         this.engineSpecs.delete(route)
-        await engine.close?.().catch(() => {})
+        routeEngines.add(engine)
       }
-    })()
-    this.closingRoutes.set(route, run)
+      for (const targetEngine of routeEngines) {
+        const closing = targetEngine.close?.()
+        if (closing !== undefined) waits.push(closing)
+      }
+      for (const request of routeRequests) {
+        waits.push(request.done.promise)
+      }
+      return waits
+    }
+    const prev = this.closingRoutes.get(route)
+    const deferred = Promise.withResolvers()
+    this.closingRoutes.set(route, deferred.promise)
     try {
-      await run
+      const firstWaits = revokeRouteState()
+      const firstSettled = firstWaits.length > 0 ? Promise.allSettled(firstWaits) : undefined
+      if (prev !== undefined) await prev.catch(() => {})
+      if (firstSettled !== undefined) await firstSettled
+      if (prev !== undefined) {
+        const secondWaits = revokeRouteState()
+        if (secondWaits.length > 0) await Promise.allSettled(secondWaits)
+      }
     } finally {
-      if (this.closingRoutes.get(route) === run) this.closingRoutes.delete(route)
+      if (this.closingRoutes.get(route) === deferred.promise) this.closingRoutes.delete(route)
+      deferred.resolve()
     }
   }
 
@@ -856,6 +892,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       turnConfirmed: true,
       dispatched: true,
       startPromptSeq: 0,
+      preDispatchAbort: undefined,
+      pendingAttempt: undefined,
+      staleRecovery: undefined,
       handedRolledBack: false,
       idle: undefined,
       cwd: record?.cwd,
@@ -944,10 +983,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     live.push = (event) => {
       if (live.dead) return
-      const canConfirm = live.dispatched
-        || (live.spec.kind === 'acp' && (live.engineSession?.promptSeq ?? 0) > (live.startPromptSeq ?? 0))
-        || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
+      const canConfirm = hasWireAttempt(live)
       if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
+        live.preDispatchAbort = undefined
+        live.pendingAttempt = undefined
         const hadFlushed = live.flushedContext !== undefined
         live.turnConfirmed = true
         live.flushedContext = undefined
@@ -1087,7 +1126,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           && toolSignature(this.deps.toolsFor?.(options, sessionId)) !== servedSig
         const currentPreset = resolvePreset()
         const envOrArgsChanged = existing.secretsStale === true
+          || supportsSecretEnv(existing.spec) !== supportsSecretEnv(spec)
           || !isDeepStrictEqual(existing.secrets, resolveSecrets())
+          || existing.spec?.command !== spec.command
           || !isDeepStrictEqual(existing.spec?.env ?? {}, spec.env ?? {})
           || !isDeepStrictEqual(existing.spec?.args ?? [], spec.args ?? [])
         if (!envOrArgsChanged) {
@@ -1328,6 +1369,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.pendingMcp = undefined
         pendingMcp.close()
       }
+      if (live.preDispatchAbort !== undefined) {
+        const preDispatch = live.preDispatchAbort
+        live.preDispatchAbort = undefined
+        preDispatch.abort(error ?? new LlmError(`${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'))
+      }
       if (error !== undefined) {
         live.closeFailure = { type: 'error', error }
         void this.stopTurn(live, error.message)
@@ -1475,6 +1521,14 @@ export class LocalAgentAdapter extends LlmAdapter {
   stopTurn(live, reason) {
     live.state = 'idle'
     live.stopped = true
+    if (live.preDispatchAbort !== undefined) {
+      const preDispatch = live.preDispatchAbort
+      live.preDispatchAbort = undefined
+      preDispatch.abort(new LlmError(reason, 'LOCAL_AGENT_EXIT'))
+    }
+    if (live.closeFailure?.error?.secretsStaleRetry !== true) {
+      live.pendingAttempt = undefined
+    }
     live.queue.length = 0
     // Refuse late loopback calls the cancelled turn fires before it notices the
     // stop: the tool result and the cancel travel on different channels, so
@@ -1526,6 +1580,50 @@ export class LocalAgentAdapter extends LlmAdapter {
     return undefined
   }
 
+  hasStaleSecrets(live) {
+    if (live.secretsStale === true) return true
+    const currentSpec = this.specOf(live.route)
+    if (currentSpec === undefined) return true
+    if (!supportsSecretEnv(live.spec) && !supportsSecretEnv(currentSpec)) return false
+    if (supportsSecretEnv(live.spec) !== supportsSecretEnv(currentSpec)) return true
+    const next = supportsSecretEnv(currentSpec) ? (this.deps.secretEnvForSession?.(live.sessionId) ?? {}) : {}
+    return !isDeepStrictEqual(live.secrets, next)
+  }
+
+  // Synchronously mark stale sessions and abort any pre-wire turn before it can
+  // send a prompt, even when an earlier secretsChanged() teardown is in flight.
+  revokeStaleSecretsSync() {
+    if (this.revokingSecretsSync) {
+      this.secretsChangedPending = true
+      return
+    }
+    this.revokingSecretsSync = true
+    try {
+      for (const live of Array.from(this.live.values())) {
+        if (live.dead || !this.hasStaleSecrets(live)) continue
+        live.secretsStale = true
+        if (live.state === 'running' && live.preDispatchAbort !== undefined && !hasWireAttempt(live) && !live.turnConfirmed) {
+          const staleError = Object.assign(
+            new LlmError('secret access changed before prompt dispatch', 'LOCAL_AGENT_EXIT'),
+            { secretsStaleRetry: true },
+          )
+          const preDispatch = live.preDispatchAbort
+          live.preDispatchAbort = undefined
+          preDispatch.abort(staleError)
+          if (live.pendingAttempt?.fromDrain === true) {
+            live.staleRecovery = { attempt: live.pendingAttempt, queue: live.queue.splice(0) }
+            live.flushedContext = undefined
+          }
+          this.rollbackUnread(live, live.sessionId)
+          this.stashCarriedState(live)
+          live.pendingStaleCloseError = staleError
+        }
+      }
+    } finally {
+      this.revokingSecretsSync = false
+    }
+  }
+
   // Close idle and suspended CLI sessions whose secret environment changed so
   // revoked or rotated values do not linger in a live process. Active running
   // turns are marked stale and recycled immediately upon completion (never
@@ -1534,22 +1632,27 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (this.disposed) return Promise.resolve()
     if (this.syncingSecrets) {
       this.secretsChangedPending = true
+      if (!this.revokingSecretsSync) this.revokeStaleSecretsSync()
       return this.secretsChangedPromise
     }
     this.syncingSecrets = true
     const { promise, resolve, reject } = Promise.withResolvers()
     this.secretsChangedPromise = promise
+    this.revokeStaleSecretsSync()
     void (async () => {
       try {
         do {
           this.secretsChangedPending = false
+          this.revokeStaleSecretsSync()
           const closing = []
           for (const live of Array.from(this.live.values())) {
-            if (live.dead || !supportsSecretEnv(live.spec)) continue
-            const next = this.deps.secretEnvForSession?.(live.sessionId) ?? {}
-            if (isDeepStrictEqual(live.secrets, next)) continue
+            if (live.dead || !this.hasStaleSecrets(live)) continue
             live.secretsStale = true
-            if (live.state === 'idle' && live.pending.size === 0) {
+            if (live.pendingStaleCloseError !== undefined) {
+              const staleError = live.pendingStaleCloseError
+              live.pendingStaleCloseError = undefined
+              closing.push(this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false, error: staleError }).catch(() => {}))
+            } else if (live.state === 'idle' && live.pending.size === 0) {
               closing.push(this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {}))
             } else if (live.state === 'suspended' || (live.state === 'idle' && live.activeStreams === 0)) {
               this.stashCarriedState(live)
@@ -1771,6 +1874,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       restoreContext()
       live.contextDirty = false
       this.deps.saveRecord(sessionId, this.recordOf(live))
+    } else if (live.turnConfirmed === false && Array.isArray(live.flushedContext) && live.flushedContext.length > 0) {
+      restoreContext()
     }
   }
 
@@ -2229,177 +2334,18 @@ export class LocalAgentAdapter extends LlmAdapter {
       return
     }
 
-    const rawSystem = messages.filter(message => message.role === 'system').map(message => textOf(message.content)).join('\n').trim()
     const hasMemoryDelta = messages.some(message => message.source?.kind === OWN_MEMORY_SOURCE || message.source?.kind === MEMORY_UPDATE_SOURCE || message.source?.kind === GROUP_MEMORY_SOURCE)
-    const cwd = live.engineSession === undefined
-      ? await this.openCwdFor(live, sessionId)
-      : live.cwd ?? await this.deps.cwdFor(sessionId)
-    live.cwd = cwd
-    const mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
-    const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
-    const extraDirsSig = JSON.stringify(extraDirs)
-    // Claude Code takes extra workspace roots as `--add-dir` spawn flags, so when a
-    // user changes them between turns, recycle an idle process so the next resume
-    // picks up the new directories.
-    if (live.engineSession !== undefined && live.spec.kind === 'claude' && live.state === 'idle' && live.extraDirsSig !== extraDirsSig) {
-      const stale = live.engineSession
-      live.engineSession = undefined
-      live.pumpToken = undefined
-      live.events.length = 0
-      await live.engine.closeSession?.(stale).catch(() => {})
-      live.engine.forget?.(sessionId)
-    }
-
-    if (live.engineSession === undefined && live.forkFrom === true && (live.engine.forkSupported === false || this.isForkUnsupported(live.route))) {
-      // Another task already discovered this CLI rejects `--fork-session`:
-      // convert this staged deferred fork directly to a fresh session with its
-      // retained fallbackContext instead of throwing in engine.open().
-      live.forkFrom = false
-      live.cliSessionId = undefined
-      live.handed = undefined
-      live.promptHash = undefined
-      if (typeof live.forkFallbackContext === 'string' && live.forkFallbackContext !== '') {
-        live.applyForkFallback = true
-      }
-      live.contextDirty = false
-      this.deps.saveRecord(sessionId, this.recordOf(live))
-    }
-    const priorCliId = live.cliSessionId
-    const freshCli = priorCliId === undefined
-    let freshMemory
-    let memoryRefreshed = false
-    let appliedMemory = { system: rawSystem, note: '' }
-    // The bridge rules join only the instructions an ACP session will read inside
-    // its own prompt: every other kind passes the team's words verbatim through
-    // its native channel, and the hash below always describes what that channel sent.
-    const withScope = text => this.scopeSystem(live, sessionId, text)
-    let system = withScope(rawSystem)
-    let promptHash = system === '' ? undefined : createHash('sha256').update(system).digest('hex')
-    let instructions = system === '' ? undefined : system
-    const refreshMemory = () => {
-      if (memoryRefreshed) return
-      memoryRefreshed = true
-      freshMemory = this.deps.freshMemoryView?.(sessionId)
-      if (freshMemory === undefined) return
-      appliedMemory = applyFreshMemory(rawSystem, freshMemory)
-      system = withScope(appliedMemory.system)
-      instructions = system === '' ? undefined : system
-      promptHash = system === '' ? undefined : createHash('sha256').update(system).digest('hex')
-    }
-    // When starting a fresh CLI session that replays history with memory changes
-    // (including Claude's post-resumeMissing retry), refresh the authorized memory
-    // snapshot before open() so deleted entries never resurrect from an old prompt.
-    if ((fresh || options[RESUME_RETRIED] === true) && (options[RESUME_RETRIED] === true || hasMemoryDelta)) {
-      refreshMemory()
-    }
-    const switchOnResumeLost = this.deps.switchOnResumeLost?.(sessionId) === true
+    const { freshCli, resumeDropped, system, instructions, promptHash, freshMemory, appliedMemory, switchOnResumeLost } = await this.openLiveSession(live, sessionId, effectiveOptions, {
+      allowFork: true,
+      signal: live.spec.kind === 'acp' && live.spec.sessionPerProcess === true ? options.signal : undefined,
+      // When starting a fresh CLI session that replays history with memory changes
+      // (including Claude's post-resumeMissing retry), refresh the authorized memory
+      // snapshot before open() so deleted entries never resurrect from an old prompt.
+      refreshMemoryBeforeOpen: (fresh || options[RESUME_RETRIED] === true) && (options[RESUME_RETRIED] === true || hasMemoryDelta),
+    })
     const forkFallback = live.applyForkFallback === true && typeof live.forkFallbackContext === 'string' && live.forkFallbackContext !== ''
       ? live.forkFallbackContext
       : undefined
-    let resumeDropped = false
-    if (live.engineSession === undefined) {
-      const isForkOpen = live.forkFrom === true && priorCliId !== undefined
-      await this.openEngineSession(live, sessionId, permissionArgs => ({
-        cwd,
-        extraDirs,
-        mcp,
-        resumeId: priorCliId,
-        forkSession: isForkOpen,
-        resumeOnly: switchOnResumeLost && priorCliId !== undefined && !isForkOpen,
-        ...permissionArgs,
-        model: options.model,
-        defaultEffort: live.defaultEffort,
-        effort: live.effort,
-        // Codex carries the team instructions as developer config on a new
-        // thread (including when thread/resume falls back to thread/start, where
-        // the callback refreshes memory before thread/start sends startup config;
-        // thread/resume itself ignores `instructions`); Claude gets them
-        // appended at spawn; ACP reads them in the first prompt below.
-        instructions: live.spec.kind === 'codex'
-          ? () => {
-              if (!freshCli) refreshMemory()
-              return instructions
-            }
-          : undefined,
-        system: live.spec.kind === 'claude' ? instructions : undefined,
-      }), {
-        signal: live.spec.kind === 'acp' && live.spec.sessionPerProcess === true ? options.signal : undefined,
-        onOpenError: async (error) => {
-          if (live.spec.kind === 'codex' || error?.code === 'LOCAL_AGENT_SESSION_LOST') await this.closeLive(live)
-        },
-      })
-      live.extraDirsSig = extraDirsSig
-      if (live.dead || live.engineSession === undefined) {
-        throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
-      }
-      live.claimedMcpMeta = undefined
-      live.pendingAttachMeta = undefined
-      // A resumed CLI reports its id only with `system/init`: keep the saved one
-      // in the meantime, or a resume that fails would erase it. When DS Bot owns
-      // the Bot part, a lost CLI session escalates to a formal `runtime-lost` part
-      // switch instead of silently replaying inside the same part.
-      const reportedId = live.engineSession.acpSessionId ?? live.engineSession.threadId ?? live.engineSession.cliSessionId
-      if (!freshCli && !isForkOpen && (live.engineSession.resumed === false || (reportedId !== undefined && reportedId !== priorCliId))) {
-        if (switchOnResumeLost) {
-          const opened = live.engineSession
-          live.engineSession = undefined
-          await live.engine.closeSession?.(opened).catch(() => {})
-          live.engine.forget?.(sessionId, { expectedSession: opened })
-          await this.closeLive(live)
-          throw new LlmError('the saved local agent session could not be resumed', 'LOCAL_AGENT_SESSION_LOST')
-        }
-        resumeDropped = true
-        live.context = live.context?.size === undefined ? undefined : { size: live.context.size }
-        live.compactions = 0
-        live.promptHash = undefined
-        refreshMemory()
-        this.deps.onCompaction?.(sessionId, { compactions: 0, kind: live.spec.kind, reason: 'resume-dropped' })
-        this.deps.rt?.warn?.('local-agents: %s did not resume session %s for %s (opened %s); replaying conversation history', live.spec.kind, priorCliId, sessionId, reportedId ?? 'new')
-      }
-      if (reportedId !== undefined) {
-        live.cliSessionId = reportedId
-        if (isForkOpen) live.forkFrom = false
-      }
-      if (live.spec.kind === 'acp') {
-        if (live.engineSession.defaultEffort !== undefined) live.defaultEffort = live.engineSession.defaultEffort
-        live.effort = live.engineSession.effort
-      }
-      const discovered = live.engine.discoveredModels?.(live.engineSession)
-      if (Array.isArray(discovered) && discovered.length > 0) this.recordDiscoveredModels(live.route, discovered, {
-        cwd: live.cwd, liveModel: live.engineSession.liveModel,
-      })
-      live.started = true
-      // The session's events feed this Session's queue: a call from any engine
-      // kind reaches drain() through live.next().
-      const session = live.engineSession
-      const token = live.pumpToken = {}
-      void (async () => {
-        while (live.pumpToken === token && !live.dead) {
-          const event = await session.next()
-          if (live.pumpToken === token && !live.dead) live.push(event)
-        }
-      })()
-      if (live.spec.kind === 'claude' && instructions !== undefined) live.promptHash = promptHash
-      else if (live.spec.kind === 'codex' && (freshCli || resumeDropped) && instructions !== undefined) live.promptHash = promptHash
-      live.contextDirty = false
-      this.deps.saveRecord(sessionId, this.recordOf(live, { cwd, model: options.model }))
-      // Claude reports its session id with `system/init`, after start() resolved:
-      // the record above has no id yet, so persist it when it lands or the next
-      // host has nothing to resume and the conversation starts over.
-      const pendingId = session.whenSessionId?.()
-      if (pendingId !== undefined) {
-        void pendingId.then((id) => {
-          if (id === undefined || live.dead) return
-          live.turnConfirmed = true
-          live.flushedContext = undefined
-          live.cliSessionId = id
-          live.forkFrom = false
-          if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
-          live.contextDirty = false
-          this.deps.saveRecord(sessionId, this.recordOf(live, { cliSessionId: id, cwd, model: options.model }))
-        })
-      }
-    }
 
     const startedFreshCli = freshCli || resumeDropped
     const needsReplay = fresh || resumeDropped
@@ -2470,6 +2416,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       const answer = settled.map(entry => `${entry.name} → ${entry.text === '' ? (entry.isError ? 'failed' : 'no result') : entry.text}`).join('\n')
       settledText = `The calls that were waiting on the user are settled:\n\n${answer}\n\nContinue from where the turn stopped.`
     }
+    if (live.turnConfirmed === true && live.state === 'idle') {
+      delete live.handedBefore
+      delete live.promptHashBefore
+    }
     if (settledText !== '' && !canSteer) {
       // The turn this answer belongs to is over: it needs a turn of its own, in the same
       // prompt as whatever else this call brought — runtime context, a further user
@@ -2519,10 +2469,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     } else {
       const prevPromptHash = live.promptHash
       live.promptHash = nextPromptHash
-      const handedOnWire = live.dispatched
-        || live.turnConfirmed
-        || (live.spec.kind === 'acp' && (live.engineSession?.promptSeq ?? 0) > (live.startPromptSeq ?? 0))
-        || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
+      const handedOnWire = hasWireAttempt(live) || live.turnConfirmed
       if (last !== undefined && live.closeFailure === undefined && (!options.signal?.aborted || handedOnWire)) {
         this.markHanded(live, last.id, nextPromptHash ?? promptHash, prevPromptHash)
       }
@@ -2551,6 +2498,25 @@ export class LocalAgentAdapter extends LlmAdapter {
       // The caller sees the failure now: a start that died before accepting its
       // prompt must not count as delivered, in case the host retries or restarts next.
       this.rollbackUnread(live, sessionId)
+      if (
+        error?.secretsStaleRetry === true
+        && !yieldedFromDrain
+        && live.pending.size === 0
+        && (live.closeFailure === undefined || live.closeFailure.error?.secretsStaleRetry === true)
+        && !options.signal?.aborted
+        && !this.closingRoutes.has(effectiveRoute)
+        && (options[SECRETS_RETRIED] ?? 0) < 2
+      ) {
+        releaseClaim()
+        await (live._closeLivePromise ?? this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false })).catch(() => {})
+        yield* this.stream({
+          ...options,
+          ...(effectiveRoute === requestedRoute ? {} : { [FAILOVER_ROUTE]: effectiveRoute }),
+          [SECRETS_RETRIED]: (options[SECRETS_RETRIED] ?? 0) + 1,
+          ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
+        })
+        return
+      }
       if (
         (live.spec.kind === 'acp' || error?.cancelRecovery === true)
         && hadWarmEngineSession
@@ -2708,7 +2674,8 @@ export class LocalAgentAdapter extends LlmAdapter {
   // started, or the prompt is away. The caller waits for it before reading the CLI,
   // so a steer that fails after the finished turn's `done` arrived still gets a turn
   // of its own instead of being read as this turn's end (#1513).
-  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false, onInterruptPending } = {}) {
+  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false, onInterruptPending, fromDrain = false, delivery, recoveryBlocks } = {}) {
+    if (live.dead || signal?.aborted) return Promise.resolve()
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const steerInput = typeof input === 'string' ? input : blocks
     live.mute = false
@@ -2751,7 +2718,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
           onInterruptPending?.('interrupted by user')
           if (combinedContext.length > 0) live.flushedContext = combinedContext
-          return this.startTurn(live, combinedBlocks, signal, effort, { onDispatch })
+          return this.startTurn(live, combinedBlocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
         }
         live.queue.push({ blocks, ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}) })
         return Promise.resolve()
@@ -2760,7 +2727,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       // that window is silently lost (#1170). Queue the input instead; the drain
       // sends it as the next prompt when the turn closes, inside the same step —
       // the design's own fallback for a CLI that cannot take the steer.
-      if (live.engine.steerDropsInput?.(live.engineSession) === true) {
+      if (this.hasStaleSecrets(live) || live.engine.steerDropsInput?.(live.engineSession) === true) {
+        if (this.hasStaleSecrets(live)) live.secretsStale = true
         live.queue.push({ blocks, ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}) })
         return Promise.resolve()
       }
@@ -2773,14 +2741,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (live.engine.canSteer?.(live.engineSession) === false) {
         this.discardTurnOutput(live)
         live.continuation = undefined
-        return this.startTurn(live, body, signal, effort, { onDispatch })
+        return this.startTurn(live, body, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
       }
       // The turn's id has to be known before the stream reads the CLI, or the finished
       // turn's own `done` would be read as this turn's end.
       const recover = () => {
         this.discardTurnOutput(live)
         live.continuation = undefined
-        return this.startTurn(live, body, signal, effort, { onDispatch })
+        return this.startTurn(live, body, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
       }
       try {
         live.turnConfirmed = false
@@ -2807,7 +2775,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.clearCancelledEvents(live)
     }
     if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
-    return this.startTurn(live, hadDeferred ? body : blocks, signal, effort, { onDispatch })
+    return this.startTurn(live, hadDeferred ? body : blocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
   }
 
   discardTurnOutput(live) {
@@ -2816,13 +2784,33 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Codex resolves on acceptance; ACP resolves only when the entire turn ends.
-  startTurn(live, input, signal, effort, { preserveReadOnlyRetry = false, onDispatch } = {}) {
+  startTurn(live, input, signal, effort, { preserveReadOnlyRetry = false, onDispatch, fromDrain = false, delivery, recoveryBlocks } = {}) {
     if (live.dead || signal?.aborted) return Promise.resolve()
+    const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+    const attemptBlocks = recoveryBlocks ?? blocks
+    if (this.disposed || this.closingRoutes.has(live.route)) {
+      live.push({
+        type: 'error',
+        error: live.closeFailure?.error ?? new LlmError(`${live.spec.name} stopped: the local agent configuration changed.`, 'LOCAL_AGENT_EXIT'),
+      })
+      return Promise.resolve()
+    }
+    if (this.hasStaleSecrets(live)) {
+      live.secretsStale = true
+      live.state = 'running'
+      live.turnConfirmed = false
+      live.dispatched = false
+      live.pendingAttempt = { blocks: attemptBlocks, flushedContext: live.flushedContext, preserveReadOnlyRetry, fromDrain, delivery }
+      live.push({
+        type: 'error',
+        error: Object.assign(new LlmError('secret access changed before prompt dispatch', 'LOCAL_AGENT_EXIT'), { secretsStaleRetry: true }),
+      })
+      return Promise.resolve()
+    }
     if (live.stopped) {
       this.discardTurnOutput(live)
       live.stopped = false
     }
-    const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     live.state = 'running'
     live.turnConfirmed = false
     live.dispatched = false
@@ -2838,6 +2826,37 @@ export class LocalAgentAdapter extends LlmAdapter {
     live.turnTag = undefined
     const turnToken = Symbol('turn')
     live.activeTurnToken = turnToken
+    const preDispatch = new AbortController()
+    live.preDispatchAbort = preDispatch
+    live.staleRecovery = undefined
+    const attempt = { blocks: attemptBlocks, flushedContext: live.flushedContext, preserveReadOnlyRetry, fromDrain, delivery }
+    live.pendingAttempt = attempt
+    const promptSignal = signal === undefined ? preDispatch.signal : AbortSignal.any([signal, preDispatch.signal])
+    const beforeDispatch = (commit = false) => {
+      if (this.disposed) {
+        throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
+      }
+      if (this.closingRoutes.has(live.route)) {
+        throw live.closeFailure?.error ?? new LlmError(`${live.spec.name} stopped: the local agent configuration changed.`, 'LOCAL_AGENT_EXIT')
+      }
+      if (this.specOf(live.route) === undefined) {
+        throw live.closeFailure?.error ?? new LlmError(`${live.spec.name} is no longer configured.`, 'LOCAL_AGENT_MISSING')
+      }
+      if (live.dead) {
+        throw live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT')
+      }
+      if (this.hasStaleSecrets(live)) {
+        live.secretsStale = true
+        throw Object.assign(
+          new LlmError('secret access changed before prompt dispatch', 'LOCAL_AGENT_EXIT'),
+          { secretsStaleRetry: true },
+        )
+      }
+      if (commit) {
+        if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
+        if (live.pendingAttempt === attempt) live.pendingAttempt = undefined
+      }
+    }
     try {
       const openBeforeSend = () => {
         if (live.dead || live.stopped || signal?.aborted || live.activeTurnToken !== turnToken) return
@@ -2851,18 +2870,23 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       const markDispatched = () => {
         if (live.dead || live.stopped || signal?.aborted || live.activeTurnToken !== turnToken) return
+        if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
+        if (live.pendingAttempt === attempt) live.pendingAttempt = undefined
         live.dispatched = true
         onDispatch?.()
       }
       const promptOpts = {
-        signal,
+        signal: promptSignal,
         effort,
         onProgress: live.scheduleIdle,
         onBeforeSend: openBeforeSend,
         onDispatch: markDispatched,
+        beforeDispatch,
       }
       const started = Promise.resolve(live.engine.prompt(live.engineSession, blocks, promptOpts))
         .then((turnId) => {
+          if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
+          if (live.pendingAttempt === attempt) live.pendingAttempt = undefined
           if (live.spec.kind === 'codex') {
             if (live.dead || live.stopped || signal?.aborted || live.activeTurnToken !== turnToken) return
             const hadFlushed = live.flushedContext !== undefined
@@ -2876,9 +2900,23 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
           }
         })
-        .catch(error => { if (!signal?.aborted) live.push({ type: 'error', error }) })
+        .catch((error) => {
+          if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
+          if (signal?.aborted) return
+          if (preDispatch.signal.aborted && !hasWireAttempt(live)) {
+            const staleError = preDispatch.signal.reason instanceof Error
+              ? preDispatch.signal.reason
+              : Object.assign(new LlmError('secret access changed before prompt dispatch', 'LOCAL_AGENT_EXIT'), { secretsStaleRetry: true })
+            live.push({ type: 'error', error: staleError })
+            return
+          }
+          if (error?.secretsStaleRetry !== true) live.pendingAttempt = undefined
+          live.push({ type: 'error', error })
+        })
       return live.spec.kind === 'acp' ? Promise.resolve() : started
     } catch (error) {
+      if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
+      if (error?.secretsStaleRetry !== true) live.pendingAttempt = undefined
       live.push({ type: 'error', error })
       return Promise.resolve()
     }
@@ -2930,121 +2968,23 @@ export class LocalAgentAdapter extends LlmAdapter {
   async reopenStaleLive(sessionId, options, queuedItems, { onReplaceLive, preserveReadOnlyRetry = false } = {}) {
     let freshLive
     let sendAttempted = false
+    const clearIdleDispatch = (target) => {
+      if (target?.state === 'idle') {
+        target.dispatched = false
+        target.turnConfirmed = false
+      }
+    }
     try {
       options.signal?.throwIfAborted()
-      freshLive = await this.liveFor(options, undefined, {
-        checkTools: true,
-        onClaim: (target) => {
-          onReplaceLive?.(target)
-        },
+      freshLive = await this.liveFor(options, undefined, { checkTools: true, onClaim: target => onReplaceLive?.(target) })
+      clearIdleDispatch(freshLive)
+      options.signal?.throwIfAborted()
+      const { freshCli, resumeDropped, instructions, promptHash } = await this.openLiveSession(freshLive, sessionId, options, {
+        signal: options.signal,
+        resumeDroppedLog: 'local-agents: %s did not resume session %s for %s (opened %s); continuing queued input on fresh session',
       })
-      if (freshLive.state === 'idle') {
-        freshLive.dispatched = false
-        freshLive.turnConfirmed = false
-      }
-      options.signal?.throwIfAborted()
-      const messages = options.messages ?? []
-      const rawSystem = messages.filter(message => message.role === 'system').map(message => textOf(message.content)).join('\n').trim()
-      const cwd = freshLive.engineSession === undefined
-        ? await this.openCwdFor(freshLive, sessionId, options.signal)
-        : freshLive.cwd ?? await this.openCwdFor(freshLive, sessionId, options.signal)
-      freshLive.cwd = cwd
-      options.signal?.throwIfAborted()
-      const mcp = await this.ensureMcp(freshLive, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
-      options.signal?.throwIfAborted()
-      const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
-      const extraDirsSig = JSON.stringify(extraDirs)
-      const priorCliId = freshLive.cliSessionId
-      const freshCli = priorCliId === undefined
-      const system = this.scopeSystem(freshLive, sessionId, rawSystem)
-      const instructions = system === '' ? undefined : system
-      const promptHash = system === '' ? undefined : createHash('sha256').update(system).digest('hex')
-      const switchOnResumeLost = this.deps.switchOnResumeLost?.(sessionId) === true
-      let resumeDropped = false
-      if (freshLive.engineSession === undefined) {
-        await this.openEngineSession(freshLive, sessionId, permissionArgs => ({
-          cwd,
-          extraDirs,
-          mcp,
-          resumeId: priorCliId,
-          forkSession: false,
-          resumeOnly: switchOnResumeLost && priorCliId !== undefined,
-          ...permissionArgs,
-          model: options.model,
-          defaultEffort: freshLive.defaultEffort,
-          effort: freshLive.effort,
-          instructions: freshLive.spec.kind === 'codex' ? () => instructions : undefined,
-          system: freshLive.spec.kind === 'claude' ? instructions : undefined,
-        }), {
-          signal: options.signal,
-          onOpenError: async (error) => {
-            if (freshLive.spec.kind === 'codex' || error?.code === 'LOCAL_AGENT_SESSION_LOST') await this.closeLive(freshLive)
-          },
-        })
-        freshLive.extraDirsSig = extraDirsSig
-        if (freshLive.dead || freshLive.engineSession === undefined) {
-          throw toLlmError(freshLive.closeFailure?.error ?? new LlmError(`${freshLive.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), freshLive)
-        }
-        freshLive.claimedMcpMeta = undefined
-        freshLive.pendingAttachMeta = undefined
-        const reportedId = freshLive.engineSession.acpSessionId ?? freshLive.engineSession.threadId ?? freshLive.engineSession.cliSessionId
-        if (!freshCli && (freshLive.engineSession.resumed === false || (reportedId !== undefined && reportedId !== priorCliId))) {
-          if (switchOnResumeLost) {
-            const opened = freshLive.engineSession
-            freshLive.engineSession = undefined
-            await freshLive.engine.closeSession?.(opened).catch(() => {})
-            freshLive.engine.forget?.(sessionId, { expectedSession: opened })
-            await this.closeLive(freshLive)
-            throw new LlmError('the saved local agent session could not be resumed', 'LOCAL_AGENT_SESSION_LOST')
-          }
-          resumeDropped = true
-          freshLive.context = freshLive.context?.size === undefined ? undefined : { size: freshLive.context.size }
-          freshLive.compactions = 0
-          freshLive.promptHash = undefined
-          this.deps.onCompaction?.(sessionId, { compactions: 0, kind: freshLive.spec.kind, reason: 'resume-dropped' })
-          this.deps.rt?.warn?.('local-agents: %s did not resume session %s for %s (opened %s); continuing queued input on fresh session', freshLive.spec.kind, priorCliId, sessionId, reportedId ?? 'new')
-        }
-        if (reportedId !== undefined) freshLive.cliSessionId = reportedId
-        if (freshLive.spec.kind === 'acp') {
-          if (freshLive.engineSession.defaultEffort !== undefined) freshLive.defaultEffort = freshLive.engineSession.defaultEffort
-          freshLive.effort = freshLive.engineSession.effort
-        }
-        const discovered = freshLive.engine.discoveredModels?.(freshLive.engineSession)
-        if (Array.isArray(discovered) && discovered.length > 0) {
-          this.recordDiscoveredModels(freshLive.route, discovered, { cwd: freshLive.cwd, liveModel: freshLive.engineSession.liveModel })
-        }
-        freshLive.started = true
-        const session = freshLive.engineSession
-        const token = freshLive.pumpToken = {}
-        void (async () => {
-          while (freshLive.pumpToken === token && !freshLive.dead) {
-            const event = await session.next()
-            if (freshLive.pumpToken === token && !freshLive.dead) freshLive.push(event)
-          }
-        })()
-        if (freshLive.spec.kind === 'claude' && instructions !== undefined) freshLive.promptHash = promptHash
-        else if (freshLive.spec.kind === 'codex' && (freshCli || resumeDropped) && instructions !== undefined) freshLive.promptHash = promptHash
-        freshLive.contextDirty = false
-        this.deps.saveRecord(sessionId, this.recordOf(freshLive, { cwd, model: options.model }))
-        const pendingId = session.whenSessionId?.()
-        if (pendingId !== undefined) {
-          void pendingId.then((id) => {
-            if (id === undefined || freshLive.dead) return
-            freshLive.turnConfirmed = true
-            freshLive.flushedContext = undefined
-            freshLive.cliSessionId = id
-            freshLive.forkFrom = false
-            if (freshLive.applyForkFallback !== true) freshLive.forkFallbackContext = undefined
-            freshLive.contextDirty = false
-            this.deps.saveRecord(sessionId, this.recordOf(freshLive, { cliSessionId: id, cwd, model: options.model }))
-          })
-        }
-      }
       if (options.signal?.aborted) {
-        if (freshLive.state === 'idle') {
-          freshLive.dispatched = false
-          freshLive.turnConfirmed = false
-        }
+        clearIdleDispatch(freshLive)
         this.stashQueuedContext(sessionId, queuedItems, freshLive)
         if (freshLive.secretsStale) {
           this.stashCarriedState(freshLive)
@@ -3067,11 +3007,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       if (preserveReadOnlyRetry) freshLive.readOnlyContinued = true
       sendAttempted = true
-      await this.sendInput(freshLive, firstBlocks, options.signal, options.reasoningEffort, undefined, first.flushedContext)
-      const handedOnWire = freshLive.dispatched
-        || freshLive.turnConfirmed
-        || (freshLive.spec.kind === 'acp' && (freshLive.engineSession?.promptSeq ?? 0) > (freshLive.startPromptSeq ?? 0))
-        || (freshLive.spec.kind === 'codex' && (freshLive.engineSession?.pendingStart !== undefined || freshLive.engineSession?.turnId !== undefined))
+      await this.sendInput(freshLive, firstBlocks, options.signal, options.reasoningEffort, undefined, first.flushedContext, { fromDrain: true, delivery: first.delivery, recoveryBlocks: first.blocks })
+      const handedOnWire = hasWireAttempt(freshLive) || freshLive.turnConfirmed
       const startedTurn = freshLive.state === 'running' && freshLive.closeFailure === undefined && (!options.signal?.aborted || handedOnWire)
       if (startedTurn) {
         if (rest.length > 0) freshLive.queue.push(...rest)
@@ -3084,10 +3021,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           this.deps.saveRecord(freshLive.sessionId, this.recordOf(freshLive))
         }
       } else {
-        if (freshLive.state === 'idle') {
-          freshLive.dispatched = false
-          freshLive.turnConfirmed = false
-        }
+        clearIdleDispatch(freshLive)
         freshLive.flushedContext = undefined
         this.stashQueuedContext(sessionId, queuedItems, freshLive)
       }
@@ -3095,10 +3029,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     } catch (error) {
       if (options.signal?.aborted) {
         if (freshLive !== undefined) {
-          if (freshLive.state === 'idle') {
-            freshLive.dispatched = false
-            freshLive.turnConfirmed = false
-          }
+          clearIdleDispatch(freshLive)
           if (!sendAttempted) this.stashQueuedContext(sessionId, queuedItems, freshLive)
           this.stashCarriedState(freshLive)
           await this.closeLive(freshLive, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {})
@@ -3211,9 +3142,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           reopened.autoRefused = []
           reopened.textAfterAutoRefusal = false
           reopened.readOnlyContinued = false
-          const wireAttempted = reopened.dispatched
-            || (reopened.spec.kind === 'acp' && (reopened.engineSession?.promptSeq ?? 0) > (reopened.startPromptSeq ?? 0))
-            || (reopened.spec.kind === 'codex' && (reopened.engineSession?.pendingStart !== undefined || reopened.engineSession?.turnId !== undefined))
+          const wireAttempted = hasWireAttempt(reopened)
           if (!wireAttempted && !reopened.turnConfirmed) this.rollbackUnread(reopened, reopened.sessionId)
           if (reopened.state !== 'idle' || reopened.queue.length > 0 || reopened.pending.size > 0) {
             this.stopTurn(reopened, 'the turn was stopped')
@@ -3226,6 +3155,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       return true
     }
+    let staleReopenRetries = 0
     try {
     for (;;) {
       const next = this.take(live)
@@ -3236,9 +3166,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.autoRefused = []
         live.textAfterAutoRefusal = false
         live.readOnlyContinued = false
-        const wireAttempted = live.dispatched
-          || (live.spec.kind === 'acp' && (live.engineSession?.promptSeq ?? 0) > (live.startPromptSeq ?? 0))
-          || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
+        const wireAttempted = hasWireAttempt(live)
         if (!wireAttempted && !live.turnConfirmed) this.rollbackUnread(live, live.sessionId)
         this.stopTurn(live, 'the turn was stopped')
         if (live.secretsStale) {
@@ -3436,7 +3364,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             }
             if (staged.length > 0) live.flushedContext = staged
             this.discardTurnOutput(live)
-            await this.startTurn(live, body, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: live.readOnlyContinued === true })
+            await this.startTurn(live, body, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: live.readOnlyContinued === true, fromDrain: true })
             break
           }
           live.continuation = undefined
@@ -3467,7 +3395,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             this.discardTurnOutput(live)
             live.readOnlyContinued = true
             live.textAfterAutoRefusal = false
-            await this.startTurn(live, body, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: true })
+            await this.startTurn(live, body, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: true, fromDrain: true })
             break
           }
           live.autoRefused = []
@@ -3521,7 +3449,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           // inside the same drain (ACP takes one prompt at a time).
           const next = live.queue.shift()
           if (next !== undefined) {
-            this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext)
+            this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext, { fromDrain: true, delivery: next.delivery })
             if (next.delivery !== undefined) {
               const prevPromptHash = live.promptHash
               live.promptHash = next.delivery.promptHash ?? live.promptHash
@@ -3544,13 +3472,49 @@ export class LocalAgentAdapter extends LlmAdapter {
             llmError[QUOTA_REPORTED] = true
             this.deps.onQuotaExhausted?.(live.route, { error: llmError })
           }
+          const staleAttempt = live.staleRecovery?.attempt ?? (live.pendingAttempt?.fromDrain === true ? live.pendingAttempt : undefined)
+          const stashedStaleQueue = live.staleRecovery?.queue
+          live.staleRecovery = undefined
+          live.pendingAttempt = undefined
+          if (
+            llmError.secretsStaleRetry === true
+            && !hasWireAttempt(live)
+            && staleAttempt !== undefined
+            && (live.closeFailure === undefined || live.closeFailure.error?.secretsStaleRetry === true)
+            && !options.signal?.aborted
+            && !this.closingRoutes.has(live.route)
+            && staleReopenRetries < 2
+          ) {
+            staleReopenRetries += 1
+            live.flushedContext = undefined
+            this.rollbackUnread(live, live.sessionId)
+            this.stashCarriedState(live)
+            const queuedItems = [
+              {
+                blocks: staleAttempt.blocks,
+                ...(staleAttempt.flushedContext !== undefined && staleAttempt.flushedContext.length > 0 ? { flushedContext: staleAttempt.flushedContext } : {}),
+                ...(staleAttempt.delivery !== undefined ? { delivery: staleAttempt.delivery } : {}),
+              },
+              ...(stashedStaleQueue ?? []),
+              ...live.queue.splice(0),
+            ]
+            await (live._closeLivePromise ?? this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false })).catch(() => {})
+            if (!(await reopenOrAbort(queuedItems, { onReplaceLive, preserveReadOnlyRetry: staleAttempt.preserveReadOnlyRetry === true }))) {
+              yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'the turn was stopped' } } }
+              return
+            }
+            break
+          }
+          if (stashedStaleQueue !== undefined && stashedStaleQueue.length > 0) {
+            live.queue.unshift(...stashedStaleQueue)
+          }
           if (live.secretsStale) {
             this.rollbackUnread(live, live.sessionId)
+            this.stashCarriedState(live)
             if (live.pending.size > 0) {
-              this.stashCarriedState(live)
               this.stopTurn(live, 'secret access changed for this conversation')
             }
-            await this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false }).catch(() => {})
+            await (live._closeLivePromise ?? this.closeLive(live, { idle: true, releaseMcp: true, retainOnUnloadFailure: false })).catch(() => {})
           } else {
             live.scheduleIdle?.()
           }
@@ -3573,6 +3537,10 @@ export class LocalAgentAdapter extends LlmAdapter {
   async compact(sessionId, signal) {
     return this.maintain(sessionId, signal, async (live, effectiveSignal) => {
       effectiveSignal?.throwIfAborted()
+      if (this.hasStaleSecrets(live)) {
+        live.secretsStale = true
+        return 'unsupported'
+      }
       live.state = 'running'
       // Devin says "Context compacted" after the compaction ends, when no prompt runs.
       live.mute = true
@@ -3796,7 +3764,8 @@ export class LocalAgentAdapter extends LlmAdapter {
           throwIfCancelled()
           return result
         } catch (error) {
-          if (entry.cancelError === undefined && !this.disposed && !effectiveSignal.aborted && retriesLeft > 0 && live.engineSession?.cliFlagUnsupported === true) {
+          if (entry.cancelError === undefined && !this.disposed && !effectiveSignal.aborted && retriesLeft > 0
+            && (live.engineSession?.cliFlagUnsupported === true || error?.secretsStaleRetry === true)) {
             retry = true
           } else {
             throwIfCancelled()
@@ -3902,6 +3871,239 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
+  startEventPump(live) {
+    // The session's events feed this Session's queue: a call from any engine
+    // kind reaches drain() through live.next().
+    const session = live.engineSession
+    const token = live.pumpToken = {}
+    void (async () => {
+      while (live.pumpToken === token && !live.dead) {
+        const event = await session.next()
+        if (live.pumpToken === token && !live.dead) live.push(event)
+      }
+    })()
+    return session
+  }
+
+  buildSessionOpenOptions(live, opts) {
+    const {
+      cwd, extraDirs, mcp, resumeId, forkSession, resumeOnly = false,
+      model, codexInstructions, claudeSystem, expectedPeer, expectedRetainedEntry,
+    } = opts
+    const defaultEffort = Object.hasOwn(opts, 'defaultEffort') ? opts.defaultEffort : live.defaultEffort
+    return permissionArgs => ({
+      cwd, extraDirs, mcp, resumeId, resumeOnly,
+      ...(forkSession === undefined ? {} : { forkSession }),
+      ...(expectedPeer === undefined ? {} : { expectedPeer }),
+      ...(expectedRetainedEntry === undefined ? {} : { expectedRetainedEntry }),
+      ...permissionArgs,
+      model, defaultEffort, effort: live.effort,
+      // Codex carries the team instructions as developer config on a new
+      // thread (including when thread/resume falls back to thread/start, where
+      // the callback refreshes memory before thread/start sends startup config;
+      // thread/resume itself ignores `instructions`); Claude gets them
+      // appended at spawn; ACP reads them in the first prompt.
+      ...(codexInstructions !== undefined || claudeSystem !== undefined ? {
+        instructions: live.spec.kind === 'codex' ? codexInstructions : undefined,
+        system: live.spec.kind === 'claude' ? claudeSystem : undefined,
+      } : {}),
+    })
+  }
+
+  // Prepares cwd, loopback MCP, extraDirs, and scoped system instructions, then
+  // opens `live.engineSession` when not already active. Shared by `stream()` and
+  // `reopenStaleLive()` so both paths assemble identical open/resume/MCP state.
+  async openLiveSession(live, sessionId, options, { allowFork = false, refreshMemoryBeforeOpen = false, signal, resumeDroppedLog = 'local-agents: %s did not resume session %s for %s (opened %s); replaying conversation history' } = {}) {
+    const messages = options.messages ?? []
+    const rawSystem = messages.filter(message => message.role === 'system').map(message => textOf(message.content)).join('\n').trim()
+    const cwd = live.engineSession === undefined
+      ? await this.openCwdFor(live, sessionId, signal)
+      : live.cwd ?? await this.openCwdFor(live, sessionId, signal)
+    live.cwd = cwd
+    signal?.throwIfAborted()
+    const hadMcpBefore = live.mcp !== undefined || live.mcpInitPromise !== undefined
+    const mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
+    const createdFreshMcp = !hadMcpBefore && live.claimedMcpMeta === undefined && live.mcp === mcp
+    const releaseFreshMcp = () => {
+      if (!createdFreshMcp || live.dead || live.openPromise !== undefined) return
+      if (live.mcp === mcp && live.engineSession === undefined && live.pendingAttachMeta === undefined && live.claimedMcpMeta === undefined) {
+        live.mcp = undefined
+        mcp.close()
+      }
+    }
+    if (signal?.aborted) {
+      if (!live.dead && live.engineSession === undefined && live.openPromise === undefined) live.scheduleIdle?.()
+      signal.throwIfAborted()
+    }
+    const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
+    const extraDirsSig = JSON.stringify(extraDirs)
+    // Claude Code takes extra workspace roots as `--add-dir` spawn flags, so when a
+    // user changes them between turns, recycle an idle process so the next resume
+    // picks up the new directories.
+    if (live.engineSession !== undefined && live.spec.kind === 'claude' && live.state === 'idle' && live.extraDirsSig !== extraDirsSig) {
+      const stale = live.engineSession
+      live.engineSession = undefined
+      live.pumpToken = undefined
+      live.events.length = 0
+      await live.engine.closeSession?.(stale).catch(() => {})
+      live.engine.forget?.(sessionId)
+    }
+
+    if (allowFork && live.engineSession === undefined && live.forkFrom === true && (live.engine.forkSupported === false || this.isForkUnsupported(live.route))) {
+      // Another task already discovered this CLI rejects `--fork-session`:
+      // convert this staged deferred fork directly to a fresh session with its
+      // retained fallbackContext instead of throwing in engine.open().
+      live.forkFrom = false
+      live.cliSessionId = undefined
+      live.handed = undefined
+      live.promptHash = undefined
+      if (typeof live.forkFallbackContext === 'string' && live.forkFallbackContext !== '') {
+        live.applyForkFallback = true
+      }
+      live.contextDirty = false
+      this.deps.saveRecord(sessionId, this.recordOf(live))
+    }
+    const priorCliId = live.cliSessionId
+    const freshCli = priorCliId === undefined
+    let freshMemory
+    let memoryRefreshed = false
+    let appliedMemory = { system: rawSystem, note: '' }
+    // The bridge rules join only the instructions an ACP session will read inside
+    // its own prompt: every other kind passes the team's words verbatim through
+    // its native channel, and the hash below always describes what that channel sent.
+    const withScope = text => this.scopeSystem(live, sessionId, text)
+    let system = withScope(rawSystem)
+    let promptHash = system === '' ? undefined : createHash('sha256').update(system).digest('hex')
+    let instructions = system === '' ? undefined : system
+    const refreshMemory = () => {
+      if (memoryRefreshed) return
+      memoryRefreshed = true
+      freshMemory = this.deps.freshMemoryView?.(sessionId)
+      if (freshMemory === undefined) return
+      appliedMemory = applyFreshMemory(rawSystem, freshMemory)
+      system = withScope(appliedMemory.system)
+      instructions = system === '' ? undefined : system
+      promptHash = system === '' ? undefined : createHash('sha256').update(system).digest('hex')
+    }
+    if (refreshMemoryBeforeOpen) refreshMemory()
+    const switchOnResumeLost = this.deps.switchOnResumeLost?.(sessionId) === true
+    let resumeDropped = false
+    while (live.engineSession === undefined || live.openingSession !== undefined) {
+      if (live.openingSession !== undefined) {
+        const inflight = live.openingSession
+        try {
+          await (signal === undefined ? inflight.promise : awaitPromiseOrAbort(inflight.promise, signal))
+        } catch (error) {
+          signal?.throwIfAborted()
+          if (!inflight.callerAborted) throw error
+        }
+        if (live.dead) {
+          throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
+        }
+        if (inflight.resumeDropped === true) {
+          resumeDropped = true
+          refreshMemory()
+        }
+        continue
+      }
+      const inflight = { promise: undefined, callerAborted: false, resumeDropped: false }
+      const isForkOpen = allowFork && live.forkFrom === true && priorCliId !== undefined
+      const opener = (async () => {
+        try {
+          await this.openEngineSession(live, sessionId, this.buildSessionOpenOptions(live, {
+            cwd, extraDirs, mcp, resumeId: priorCliId, forkSession: isForkOpen,
+            resumeOnly: switchOnResumeLost && priorCliId !== undefined && !isForkOpen,
+            model: options.model,
+            codexInstructions: () => { if (!freshCli) refreshMemory(); return instructions },
+            claudeSystem: instructions,
+          }), {
+            ...(signal === undefined ? {} : { signal }),
+            onOpenError: async (error) => {
+              if (live.spec.kind === 'codex' || error?.code === 'LOCAL_AGENT_SESSION_LOST') await this.closeLive(live)
+              else releaseFreshMcp()
+            },
+          })
+          live.extraDirsSig = extraDirsSig
+          if (live.dead || live.engineSession === undefined) {
+            throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
+          }
+        } catch (error) {
+          if (signal?.aborted) inflight.callerAborted = true
+          else releaseFreshMcp()
+          throw error
+        }
+        live.claimedMcpMeta = undefined
+        live.pendingAttachMeta = undefined
+        // A resumed CLI reports its id only with `system/init`: keep the saved one
+        // in the meantime, or a resume that fails would erase it. When DS Bot owns
+        // the Bot part, a lost CLI session escalates to a formal `runtime-lost` part
+        // switch instead of silently replaying inside the same part.
+        const reportedId = live.engineSession.acpSessionId ?? live.engineSession.threadId ?? live.engineSession.cliSessionId
+        if (!freshCli && !isForkOpen && (live.engineSession.resumed === false || (reportedId !== undefined && reportedId !== priorCliId))) {
+          if (switchOnResumeLost) {
+            const opened = live.engineSession
+            live.engineSession = undefined
+            await live.engine.closeSession?.(opened).catch(() => {})
+            live.engine.forget?.(sessionId, { expectedSession: opened })
+            await this.closeLive(live)
+            throw new LlmError('the saved local agent session could not be resumed', 'LOCAL_AGENT_SESSION_LOST')
+          }
+          resumeDropped = true
+          inflight.resumeDropped = true
+          live.context = live.context?.size === undefined ? undefined : { size: live.context.size }
+          live.compactions = 0
+          live.promptHash = undefined
+          refreshMemory()
+          this.deps.onCompaction?.(sessionId, { compactions: 0, kind: live.spec.kind, reason: 'resume-dropped' })
+          this.deps.rt?.warn?.(resumeDroppedLog, live.spec.kind, priorCliId, sessionId, reportedId ?? 'new')
+        }
+        if (reportedId !== undefined) {
+          live.cliSessionId = reportedId
+          if (isForkOpen) live.forkFrom = false
+        }
+        if (live.spec.kind === 'acp') {
+          if (live.engineSession.defaultEffort !== undefined) live.defaultEffort = live.engineSession.defaultEffort
+          live.effort = live.engineSession.effort
+        }
+        const discovered = live.engine.discoveredModels?.(live.engineSession)
+        if (Array.isArray(discovered) && discovered.length > 0) {
+          this.recordDiscoveredModels(live.route, discovered, { cwd: live.cwd, liveModel: live.engineSession.liveModel })
+        }
+        live.started = true
+        const session = this.startEventPump(live)
+        if (live.spec.kind === 'claude' && instructions !== undefined) live.promptHash = promptHash
+        else if (live.spec.kind === 'codex' && (freshCli || resumeDropped) && instructions !== undefined) live.promptHash = promptHash
+        live.contextDirty = false
+        this.deps.saveRecord(sessionId, this.recordOf(live, { cwd, model: options.model }))
+        // Claude reports its session id with `system/init`, after start() resolved:
+        // the record above has no id yet, so persist it when it lands or the next
+        // host has nothing to resume and the conversation starts over.
+        const pendingId = session.whenSessionId?.()
+        if (pendingId !== undefined) {
+          void pendingId.then((id) => {
+            if (id === undefined || live.dead) return
+            live.turnConfirmed = true
+            live.flushedContext = undefined
+            live.cliSessionId = id
+            live.forkFrom = false
+            if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
+            live.contextDirty = false
+            this.deps.saveRecord(sessionId, this.recordOf(live, { cliSessionId: id, cwd, model: options.model }))
+          })
+        }
+      })()
+      inflight.promise = opener
+      live.openingSession = inflight
+      try {
+        await opener
+      } finally {
+        if (live.openingSession === inflight) live.openingSession = undefined
+      }
+      break
+    }
+    return { freshCli, resumeDropped, system, instructions, promptHash, freshMemory, appliedMemory, switchOnResumeLost }
+  }
+
   // Opens `live.engineSession` with the latest effective permissions and re-checks
   // both `live.dead` and preset/review after `engine.open()` returns so a mid-open
   // downgrade never launches or runs with stale policy.
@@ -3912,7 +4114,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (!live.dead && live.engineSession === undefined && live.openPromise === undefined) live.scheduleIdle?.()
         signal.throwIfAborted()
       }
-      if (live.dead) {
+      if (live.dead || this.closingRoutes.has(live.route)) {
         throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed before opening.`, 'LOCAL_AGENT_EXIT'), live)
       }
       // Re-read effective permissions right before opening so a downgrade
@@ -3989,7 +4191,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         throw toLlmError(error, live)
       }
       clearOpenPromise()
-      if (live.dead) {
+      if (live.dead || this.closingRoutes.has(live.route)) {
         if (live._closeLiveAwaitsOpen) {
           await live._closeLivePromise?.catch(() => {})
         } else {
@@ -4054,18 +4256,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     live.cwd = cwd
     const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
     const extraDirsSig = JSON.stringify(extraDirs)
-    await this.openEngineSession(live, sessionId, permissionArgs => ({
-      cwd,
-      extraDirs,
-      mcp: undefined,
-      resumeId: priorCliId,
-      resumeOnly: true,
-      ...(expectedPeer === undefined ? {} : { expectedPeer }),
-      ...(expectedRetainedEntry === undefined ? {} : { expectedRetainedEntry }),
-      ...permissionArgs,
-      model: live.model,
+    await this.openEngineSession(live, sessionId, this.buildSessionOpenOptions(live, {
+      cwd, extraDirs, mcp: undefined, resumeId: priorCliId, resumeOnly: true,
+      expectedPeer, expectedRetainedEntry, model: live.model,
       defaultEffort: live.record === undefined || live.record.model === live.model ? live.defaultEffort : undefined,
-      effort: live.effort,
     }), { signal })
     signal?.throwIfAborted()
     live.extraDirsSig = extraDirsSig
@@ -4084,14 +4278,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (live.engineSession.defaultEffort !== undefined) live.defaultEffort = live.engineSession.defaultEffort
       live.effort = live.engineSession.effort
     }
-    const session = live.engineSession
-    const token = live.pumpToken = {}
-    void (async () => {
-      while (live.pumpToken === token && !live.dead) {
-        const event = await session.next()
-        if (live.pumpToken === token && !live.dead) live.push(event)
-      }
-    })()
+    this.startEventPump(live)
   }
 
   // The next event of a live session, as a wait that can be given up: a wait left
@@ -4572,6 +4759,7 @@ function toLlmError(error, live) {
   if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
     llmError.providerRetryAfterMs = retryAfterMs
   }
+  if (error?.secretsStaleRetry === true) llmError.secretsStaleRetry = true
   return llmError
 }
 
