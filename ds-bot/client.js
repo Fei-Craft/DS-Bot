@@ -3426,7 +3426,8 @@ var init_zh = __esm({
       "Context usage: {pct}%": "上下文占用：{pct}%",
       "Context usage": "上下文占用",
       "Context": "上下文",
-      "Free": "剩余"
+      "Free": "剩余",
+      "Reading session history timed out. Try again.": "读取会话历史超时，请重试。"
     };
     HOST_ERRORS = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "这些外观设置只能在电脑上修改：$1"],
@@ -8071,7 +8072,8 @@ var init_ja = __esm({
       "Task": "タスク",
       "Title": "タイトル",
       "Owner": "担当",
-      "Plugin": "プラグイン"
+      "Plugin": "プラグイン",
+      "Reading session history timed out. Try again.": "セッション履歴の読み込みがタイムアウトしました。もう一度お試しください。"
     };
     HOST_ERRORS_JA = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],
@@ -12722,7 +12724,8 @@ var init_ko = __esm({
       "Task": "작업",
       "Title": "제목",
       "Owner": "담당자",
-      "Plugin": "플러그인"
+      "Plugin": "플러그인",
+      "Reading session history timed out. Try again.": "세션 기록을 읽는 중 시간이 초과되었습니다. 다시 시도해 주세요."
     };
     HOST_ERRORS_KO = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],
@@ -17374,7 +17377,8 @@ var init_es = __esm({
       "Task": "Tarea",
       "Title": "Título",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Reading session history timed out. Try again.": "Se agotó el tiempo al leer el historial de la sesión. Inténtalo de nuevo."
     };
     HOST_ERRORS_ES = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],
@@ -21982,7 +21986,8 @@ var init_fr = __esm({
       "Task": "Tâche",
       "Title": "Titre",
       "Owner": "Responsable",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Reading session history timed out. Try again.": "Délai dépassé lors de la lecture de l’historique de session. Réessayez."
     };
     HOST_ERRORS_FR = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],
@@ -26633,7 +26638,8 @@ var init_de = __esm({
       "Task": "Aufgabe",
       "Title": "Titel",
       "Owner": "Zuständig",
-      "Plugin": "Plugin"
+      "Plugin": "Plugin",
+      "Reading session history timed out. Try again.": "Zeitüberschreitung beim Lesen des Sitzungsverlaufs. Bitte erneut versuchen."
     };
     HOST_ERRORS_DE = [
       [/^These appearance fields can only be changed on this computer: (.+)$/, "Diese Darstellungseinstellungen können nur auf diesem Computer geändert werden: $1"],
@@ -27632,14 +27638,15 @@ function presetText(key) {
   return typeof value === "string" && value !== key ? value : void 0;
 }
 function hostText(message) {
+  const normalized2 = message === "session observation was aborted" ? "Reading session history timed out. Try again." : message;
   const lang = resolveLangKey(language());
-  if (lang === "en") return message;
+  if (lang === "en") return normalized2;
   const pack = loadedPacks.get(lang);
-  if (pack?.dict && Object.hasOwn(pack.dict, message)) return t(message);
+  if (pack?.dict && Object.hasOwn(pack.dict, normalized2)) return t(normalized2);
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
-    if (pattern.test(message)) return message.replace(pattern, template);
+    if (pattern.test(normalized2)) return normalized2.replace(pattern, template);
   }
-  return message;
+  return normalized2;
 }
 function language() {
   const active = service?.getLocale?.().active;
@@ -40006,6 +40013,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
         sessionId: partFor(sessionId),
         text,
         requestId: request2.requestId,
+        ...options.fresh === true ? { fresh: true } : {},
         ...options.mode === "steer" || options.mode === "queue" ? { mode: options.mode } : {},
         ...options.images?.length ? { images: options.images } : {},
         ...options.files?.length ? { files: options.files } : {}
@@ -40024,7 +40032,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
           }
           if (!updateSendRequest(request2, error) || explicitRequestId) throw error;
           try {
-            return await dispatch({ ...payload, requestId: request2.requestId });
+            const { fresh: _fresh, ...retryPayload } = payload;
+            return await dispatch({ ...retryPayload, requestId: request2.requestId });
           } catch (retryError) {
             if (deliveryPhaseOf(retryError) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
               request2.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN;

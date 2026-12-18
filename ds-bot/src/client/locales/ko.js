@@ -3889,6 +3889,7 @@ export const KO = {
   "Title": "제목",
   "Owner": "담당자",
   "Plugin": "플러그인",
+  "Reading session history timed out. Try again.": "세션 기록을 읽는 중 시간이 초과되었습니다. 다시 시도해 주세요.",
 }
 
 export const HOST_ERRORS_KO = [

@@ -469,6 +469,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         sessionId: partFor(sessionId),
         text,
         requestId: request.requestId,
+        ...(options.fresh === true ? { fresh: true } : {}),
         ...(options.mode === 'steer' || options.mode === 'queue' ? { mode: options.mode } : {}),
         ...(options.images?.length ? { images: options.images } : {}),
         ...(options.files?.length ? { files: options.files } : {}),
@@ -487,7 +488,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           }
           if (!updateSendRequest(request, error) || explicitRequestId) throw error
           try {
-            return await dispatch({ ...payload, requestId: request.requestId })
+            const { fresh: _fresh, ...retryPayload } = payload
+            return await dispatch({ ...retryPayload, requestId: request.requestId })
           } catch (retryError) {
             if (deliveryPhaseOf(retryError) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
               request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN

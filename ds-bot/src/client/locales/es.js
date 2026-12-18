@@ -3889,6 +3889,7 @@ export const ES = {
   "Title": "Título",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Reading session history timed out. Try again.": "Se agotó el tiempo al leer el historial de la sesión. Inténtalo de nuevo.",
 }
 
 export const HOST_ERRORS_ES = [

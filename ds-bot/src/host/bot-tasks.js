@@ -1204,7 +1204,7 @@ export function install(rt) {
     return undefined
   }
 
-  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, targetOnly = false } = {}) => {
+  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, freshAttempt = false, targetOnly = false, includeMemberSegments = false } = {}) => {
     if (requestId === undefined) return { admitted: false }
     const owner = logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref)
     const ownerKey = ownerKeyOf(owner)
@@ -1331,13 +1331,30 @@ export function install(rt) {
           addCandidate(typeof part === 'string' ? part : part?.sessionId, true, scoped)
         }
       }
-      if (room?.segments !== null && typeof room?.segments === 'object') {
-        const segLists = Array.isArray(room.segments) ? [room.segments] : Object.values(room.segments)
-        for (const list of segLists) {
+      // `room.segments` is keyed by member botId (`{ [botId]: Segment[] }`) and stores each
+      // member's private group-working segments, never room-level user `source.rpcId`s.
+      // Ordinary room sends skip member segments; IM stale card-action receipt lookups opt in
+      // via `includeMemberSegments: true` because answers to a group member's question card are
+      // recorded on that member's group session (and move to `room.segments[botId]` on rotation).
+      if (Array.isArray(room?.segments)) {
+        for (const seg of [...room.segments].reverse().slice(0, 4)) {
+          addCandidate(seg?.sessionId, true, scoped)
+        }
+      } else if (includeMemberSegments && room?.segments !== null && typeof room?.segments === 'object') {
+        if (room?.sessions !== null && typeof room?.sessions === 'object') {
+          for (const memberSid of Object.values(room.sessions)) {
+            addCandidate(memberSid, false, scoped)
+          }
+        }
+        for (const list of Object.values(room.segments)) {
           if (!Array.isArray(list)) continue
           for (const seg of [...list].reverse().slice(0, 4)) {
             addCandidate(seg?.sessionId, true, scoped)
           }
+        }
+      } else if (includeMemberSegments && room?.sessions !== null && typeof room?.sessions === 'object') {
+        for (const memberSid of Object.values(room.sessions)) {
+          addCandidate(memberSid, false, scoped)
         }
       }
     }
@@ -1425,11 +1442,13 @@ export function install(rt) {
     const resolveReissuedHit = async () => {
       const alias = resolveReissuedRpcId(ownerKey, sessionId, requestId)
       if (alias === undefined || alias === requestId) return undefined
-      const hit = await findAdmittedForSend({ ref, refs, sessionId, requestId: alias, callerSupplied, targetOnly })
+      const hit = await findAdmittedForSend({ ref, refs, sessionId, requestId: alias, callerSupplied, targetOnly, includeMemberSegments })
       if (hit?.admitted === true) return { ...hit, requestId: hit.requestId ?? alias }
       return undefined
     }
-    if (!callerSupplied || coldCandidates.length === 0) {
+    const isApiRequest = typeof requestId === 'string' && requestId.startsWith('api:')
+    const skipColdScan = !callerSupplied || (freshAttempt === true && !isImRequest && !isApiRequest)
+    if (skipColdScan || coldCandidates.length === 0) {
       return pendingLedgerHit ?? (await resolveReissuedHit()) ?? { admitted: false }
     }
     let readFailure

@@ -3856,6 +3856,7 @@ export const FR = {
   "Title": "Titre",
   "Owner": "Responsable",
   "Plugin": "Plugin",
+  "Reading session history timed out. Try again.": "Délai dépassé lors de la lecture de l’historique de session. Réessayez.",
 }
 
 export const HOST_ERRORS_FR = [

@@ -13,7 +13,7 @@ import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, MAX_USAGE_MODEL_COLORS,
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
 import { listClassicSubagents, readClassicTrace } from './classic-session.js'
-import { errorCode } from './errors.js'
+import { SESSION_OBSERVATION_ABORT_MESSAGE, errorCode, isSessionObservationAbort } from './errors.js'
 import { windowError } from './session-follow.js'
 import { createStagedUploads } from './staged-uploads.js'
 import { createChannelRegistry } from './channel-registry.js'
@@ -1808,6 +1808,7 @@ export function install(rt) {
               sessionId: body.sessionId,
               requestId,
               callerSupplied: callerRequestId !== undefined,
+              freshAttempt: body.fresh === true && callerRequestId !== undefined,
               ownerComposer: meta?.ownerComposer === true,
               mode,
               ...(rawTimeZone !== '' ? { timeZone: rawTimeZone } : {}),
@@ -2246,15 +2247,24 @@ export function install(rt) {
         return fail(REMOTE_CORRUPT_SESSION_MESSAGE, 'bot/session-corrupt', {})
       }
       const code = errorCode(error)
-      const message = error?.message ?? String(error)
+      const observationAborted = isSessionObservationAbort(error)
+      const rawMessage = error?.message ?? String(error)
+      const message = observationAborted ? SESSION_OBSERVATION_ABORT_MESSAGE : rawMessage
       const details = error?.details && typeof error.details === 'object' ? error.details : {}
       if (code === 'bot/internal') {
         rt.noteFailure?.({
           source: 'api',
-          text: `${endpoint}: ${message}`,
+          text: `${endpoint}: ${rawMessage}`,
           errorName: typeof error?.name === 'string' && error.name !== '' ? error.name : undefined,
           code: error?.code ?? error?.name,
           stack: error?.stack,
+        })
+      } else if (observationAborted) {
+        rt.noteFailure?.({
+          level: 'warn',
+          source: 'api',
+          text: `${endpoint}: ${rawMessage}`,
+          code: 'SESSION_QUERY_ABORTED',
         })
       }
       return fail(message, code, details)
@@ -3036,7 +3046,7 @@ export function install(rt) {
     }
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, mode = 'queue', ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
@@ -3049,7 +3059,7 @@ export function install(rt) {
       if (liveRoomAgent !== undefined) rt.pruneCommittedRoomInbox?.(roomId, liveRoomAgent)
       await rt.recoverPendingRoomLedgerDispatches?.(roomId, liveRoomAgent)
     }
-    const admittedBefore = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
+    const admittedBefore = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied, freshAttempt })
     if (admittedBefore?.admitted === true) {
       await reconcileCommittedRoomRetry(admittedBefore.sessionId ?? sessionId)
       return {
@@ -3124,7 +3134,7 @@ export function install(rt) {
     const issuePrompt = async () => {
     // resumeBot may have delivered this prompt while capabilities were loading.
     if (canReissueBurned) {
-      const admittedAgain = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied })
+      const admittedAgain = await rt.findAdmittedForSend?.({ ref, sessionId, requestId, callerSupplied, freshAttempt })
       if (admittedAgain?.admitted === true) {
         await reconcileCommittedRoomRetry(admittedAgain.sessionId ?? sessionId)
         return {

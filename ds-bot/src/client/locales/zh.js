@@ -3372,6 +3372,7 @@ export const ZH = {
   "Context usage": "上下文占用",
   "Context": "上下文",
   "Free": "剩余",
+  "Reading session history timed out. Try again.": "读取会话历史超时，请重试。",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

@@ -358,14 +358,17 @@ export function presetText(key) {
 
 // A message from the host, in the interface language.
 export function hostText(message) {
+  const normalized = message === 'session observation was aborted'
+    ? 'Reading session history timed out. Try again.'
+    : message
   const lang = resolveLangKey(language())
-  if (lang === 'en') return message
+  if (lang === 'en') return normalized
   const pack = loadedPacks.get(lang)
-  if (pack?.dict && Object.hasOwn(pack.dict, message)) return t(message)
+  if (pack?.dict && Object.hasOwn(pack.dict, normalized)) return t(normalized)
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
-    if (pattern.test(message)) return message.replace(pattern, template)
+    if (pattern.test(normalized)) return normalized.replace(pattern, template)
   }
-  return message
+  return normalized
 }
 
 // The active DSH language tag, for dates and times.
