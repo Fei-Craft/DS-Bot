@@ -245,6 +245,9 @@ export function install(rt) {
   const ocrFailed = new Map()
   const checkedSessions = new WeakSet()
   const sessionsWithImages = new Set()
+  // The turn (`turn/start` seq) of the last request seen per session, so the first model
+  // step of a new turn can be told from its later steps.
+  const lastRequestTurn = new Map()
   let closed = false
 
   const noteOcrFailed = (id) => {
@@ -485,7 +488,7 @@ export function install(rt) {
         if (block?.type === 'image' && !block.offloaded) images.set(String(block.attachment.attachmentId), block.attachment)
       }
     }
-    const retryIds = new Set(pending.flatMap(({ blocks, previous }) => previous === undefined
+    const retryIds = new Set(pending.flatMap(({ blocks, previous, retry }) => (retry === true || previous === undefined)
       ? blocks.filter(block => !block.offloaded).map(block => String(block.attachment.attachmentId)) : []))
     const readings = new Map(await Promise.all([...images].map(async ([id, attachment]) =>
       [id, await imageReading(attachment, sessionId, retryIds.has(id))])))
@@ -519,6 +522,9 @@ export function install(rt) {
       .map(message => [message.id, message]))
     const unread = new Set(delivered)
     const floor = Number.isInteger(session.baseSeq) && session.baseSeq > 0 ? session.baseSeq : 0
+    const turnStart = typeof session.id === 'string' ? lastTurnStart(session) : undefined
+    const firstStep = turnStart !== undefined && lastRequestTurn.get(session.id) !== turnStart
+    if (turnStart !== undefined) lastRequestTurn.set(session.id, turnStart)
     for (let seq = session.seq - 1; seq >= floor && unread.size > 0; seq -= 1) {
       const event = session.eventAt(seq)
       for (const result of imageInputResults(event)) {
@@ -534,7 +540,17 @@ export function install(rt) {
       const blocks = derived.content.filter(block => block?.type === 'image')
         .map(block => block.offloaded || liveIds.has(String(block.attachment.attachmentId))
           ? block : { ...block, offloaded: true })
-      messages.push({ seq, blocks, previous: latest.get(seq) })
+      const previous = latest.get(seq)
+      messages.push({
+        seq,
+        blocks,
+        previous,
+        // A new turn is the user asking again, so its first model step reads a live image
+        // whose last outcome was `failed` once more, past the cooldown. Later steps of the
+        // same turn keep the cooldown, so one failing image is not read again and again.
+        retry: firstStep && seq < turnStart
+          && previous?.some((outcome, index) => outcome === 'failed' && blocks[index]?.offloaded !== true) === true,
+      })
     }
     return messages.reverse()
   }
@@ -681,13 +697,30 @@ export function install(rt) {
   ctx.on('agent/disposed', ({ agent }) => {
     if (agent?.session) checkedSessions.delete(agent.session)
     const id = agent?.session?.id ?? agent?.id
-    if (typeof id === 'string') sessionsWithImages.delete(id)
+    if (typeof id === 'string') {
+      sessionsWithImages.delete(id)
+      lastRequestTurn.delete(id)
+    }
   })
   rt.onSessionReleased?.((id, { agent } = {}) => {
     const session = agent?.session ?? ctx.get?.('sessions')?.get?.(id)
     if (session) checkedSessions.delete(session)
     sessionsWithImages.delete(id)
+    lastRequestTurn.delete(id)
   })
+
+  // The seq of the `turn/start` this request belongs to, or undefined when it is out of
+  // reach: without it a request is never taken for the first step of a new turn.
+  const lastTurnStart = (session) => {
+    if (typeof session?.eventAt !== 'function') return undefined
+    const latest = (session.seq ?? 0) - 1
+    if (!Number.isInteger(latest) || latest < 0) return undefined
+    const floor = Math.max(0, latest - 199)
+    for (let seq = latest; seq >= floor; seq -= 1) {
+      if (session.eventAt(seq)?.type === 'turn/start') return seq
+    }
+    return undefined
+  }
 
   const lastTurnEnd = (session) => {
     if (typeof session?.eventAt !== 'function') return undefined

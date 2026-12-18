@@ -262,6 +262,82 @@ test('an offloaded image keeps the outcome the last request recorded for it', as
   await stream(session.deriveMessages().map(message => ({ ...message })))
   assert.deepEqual(outcomes().filter(result => result.seq === never.seq), [])
 })
+test('the first step of a new turn retries a failed image of an earlier turn, and only once', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-images-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const session = Session.create('dm')
+  const image = { type: 'image', attachment: { attachmentId: 'sha256:cooldown-1234567890', name: 'cooldown.png' } }
+  const hooks = new Map()
+  let visionCalls = 0
+  let failing = true
+  const ctx = {
+    on: (name, fn) => hooks.set(name, fn),
+    get: name => name === 'sessions' ? new Map([[session.id, session]])
+      : name === 'attachments' ? { imageHostPath: () => '/read-only/cooldown.png' } : undefined,
+    llm: {
+      resolveModelInfo: async (_provider, model) => ({ inputModalities: model === 'vision' ? ['text', 'image'] : ['text'] }),
+      async *stream() {},
+    },
+  }
+  const rt = {
+    ctx, config: {}, home, warn: () => {},
+    chatOwners: new Map([[session.id, 'bot']]),
+    isBotSession: () => true,
+    roomOf: () => undefined,
+    load: async () => {},
+    catalog: async () => [{ ref: 'mock/vision', input: ['image'] }],
+    defaultRef: () => undefined,
+    ownRequest: () => false,
+    tagUsage: messages => messages,
+    assembleLlm: async () => {
+      visionCalls += 1
+      return failing
+        ? { finish: { kind: 'error', failure: { message: 'offline' } } }
+        : { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: 'A red banner.' }] }
+    },
+  }
+  imagesInstall(rt)
+  const outcomes = () => Array.from({ length: session.seq }, (_, seq) => session.eventAt(seq)).flatMap(imageInputResults)
+  const stream = async () => {
+    const options = { sessionId: session.id, provider: 'mock', model: 'text', messages: session.deriveMessages().map(message => ({ ...message })) }
+    await Array.fromAsync(hooks.get('llm/stream')(options, async function* () {}))
+  }
+  const follow = (turn) => {
+    session.append('turn/start', { turn })
+    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'again ' + turn }] }), { surfaceOp: 'append' })
+  }
+
+  session.append('turn/start', { turn: 1 })
+  const sent = session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [image] }), { surfaceOp: 'append' })
+  await stream()
+  assert.equal(visionCalls, 1)
+  assert.deepEqual(outcomes(), [{ seq: sent.seq, outcomes: ['failed'] }])
+  // A later step of the same turn keeps the cooldown.
+  await stream()
+  assert.equal(visionCalls, 1)
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // No new upload: the first step of the next turn reads the failed image again at once,
+  // well inside OCR_RETRY_MS, and a later step of that turn does not.
+  follow(2)
+  await stream()
+  assert.equal(visionCalls, 2)
+  assert.deepEqual(outcomes(), [{ seq: sent.seq, outcomes: ['failed'] }])
+  await stream()
+  assert.equal(visionCalls, 2)
+  session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+  // The turn after that retries once more, and the reading now reaches the bubble.
+  failing = false
+  follow(3)
+  await stream()
+  assert.equal(visionCalls, 3)
+  assert.deepEqual(outcomes(), [
+    { seq: sent.seq, outcomes: ['failed'] },
+    { seq: sent.seq, outcomes: ['described'] },
+  ])
+  session.append('turn/end', { turn: 3, reason: { kind: 'completed' } })
+})
 test('offloadTargets selects live images from prior user and tool messages', () => {
   const events = [
     { type: 'user/message' },
