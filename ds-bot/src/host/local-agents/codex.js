@@ -483,9 +483,10 @@ export class CodexEngine {
   // Forks an existing Codex thread via `thread/fork` (Codex app-server v2) so a
   // background task can inherit the parent thread's working context natively.
   // Caches `forkSupported = false` if an older Codex returns JSON-RPC -32601.
-  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral } = {}) {
+  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral, beforeFork } = {}) {
     if (this.forkSupported === false || typeof sourceThreadId !== 'string' || sourceThreadId === '') return undefined
     const peer = await this.ensure()
+    if (typeof beforeFork === 'function' && beforeFork() !== true) return undefined
     const params = {
       threadId: sourceThreadId,
       ...(cwd ? { cwd } : {}),

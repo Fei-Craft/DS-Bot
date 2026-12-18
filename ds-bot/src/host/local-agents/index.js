@@ -1496,15 +1496,9 @@ export function install(rt, {
                 candidateSignedIn = await probeCandidateProfileSignIn(candidateEntry)
                 hasCandidateSignedIn = true
               }
-            } else if (enabledChanged) {
-              if (!enabledNow) {
-                bumpRouteConfigGen(route)
-                await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_MISSING' })
-                quotaProbes.invalidate(route)
-              } else {
-                candidateSignedIn = await probeCandidateProfileSignIn(candidateEntry)
-                hasCandidateSignedIn = true
-              }
+            } else if (enabledChanged && enabledNow) {
+              candidateSignedIn = await probeCandidateProfileSignIn(candidateEntry)
+              hasCandidateSignedIn = true
             }
             assertWriteLease(leaseState)
             const publishCommittedProbe = () => {
@@ -1565,6 +1559,11 @@ export function install(rt, {
             if (!committed) {
               assertWriteLease(leaseState)
               applyCommittedChanges()
+            }
+            if (!configChanged && enabledChanged && !enabledNow) {
+              bumpRouteConfigGen(route)
+              await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_MISSING' })
+              quotaProbes.invalidate(route)
             }
             if (configChanged) {
               adapter.dropWindows(route)
@@ -1787,11 +1786,7 @@ export function install(rt, {
               )
             }
             assertWriteLease(leaseState)
-            if (enabledChanged && !enabledNow) {
-              bumpRouteConfigGen(route)
-              await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_MISSING' })
-              quotaProbes.invalidate(route)
-            } else if (enabledChanged && enabledNow) {
+            if (enabledChanged && enabledNow) {
               await probeEntrySignIn(found.get(route), { force: true })
             }
             assertWriteLease(leaseState)
@@ -1815,6 +1810,11 @@ export function install(rt, {
             if (!committed) {
               assertWriteLease(leaseState)
               applyGlobal(hasNext, clean)
+            }
+            if (enabledChanged && !enabledNow) {
+              bumpRouteConfigGen(route)
+              await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_MISSING' })
+              quotaProbes.invalidate(route)
             }
             applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})

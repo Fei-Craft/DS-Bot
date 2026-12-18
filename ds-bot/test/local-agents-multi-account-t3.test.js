@@ -1444,7 +1444,7 @@ test('implicit ask() rebinds cleanly if Bot switches engines during gate wait, a
   }
   rejectNextRequiredSave = true
   await assert.rejects(
-    rt.localAgentsEndpoint('local-agent-profile-update', { route: work.route, enabled: false }),
+    rt.localAgentsEndpoint('local-agent-profile-update', { route: work.route, enabled: false, env: { TMP_FLAG: '1' } }),
     /required save failed/,
   )
   assert.equal(capturedSnapshotDuringMidSave.profiles[0].enabled, undefined, 'unrelated save never observed uncommitted disable')
@@ -4236,4 +4236,166 @@ test('disabling active account uses LOCAL_AGENT_MISSING and signed-out no-failov
   }
   await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
   assert.equal(closedWithCode, 'LOCAL_AGENT_MISSING', 'disabling an account must close active turns with LOCAL_AGENT_MISSING')
+})
+
+test('unrelated state adoption does not interrupt an active local-agent turn or recycle unchanged engine (R24 P1-1)', async (t) => {
+  let onAdoptedCb
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r24-adopt-noop-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  let adapter
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-active': { route: 'local-codex-cli', cliSessionId: 'cli-keep-1' } },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => { if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() } },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+  adapter.deps.presetFor = () => 'standard'
+  let engineClosed = 0
+  adapter.deps.spawnEngine = () => ({
+    open: async () => ({ dead: false, next: () => new Promise(() => {}) }),
+    closeSession: async () => {},
+    close: async () => { engineClosed += 1 },
+  })
+
+  const live = await adapter.liveFor({ sessionId: 's-active', provider: 'local-codex-cli', model: 'default' })
+  live.cliSessionId = 'cli-keep-1'
+  live.state = 'running'
+
+  // Unrelated state adoption (e.g. another room/bot changed): same route config & same cliSessionId.
+  rt.state.rooms.r1 = { id: 'r1', name: 'Other Room' }
+  onAdoptedCb()
+  await new Promise(r => setTimeout(r, 20))
+
+  assert.equal(live.dead, false, 'unrelated state adoption must not kill an active turn')
+  assert.equal(live.configInvalidated, undefined, 'unchanged route must not be flagged configInvalidated')
+  assert.equal(engineClosed, 0, 'unchanged cached engine must not be closed on unrelated adoption')
+})
+
+test('failed save when disabling an account does not interrupt an active turn (R24 P1-2)', async (t) => {
+  let failSave = false
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    onSave: async () => { if (failSave) throw new Error('disk full') },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  let closeCalled = 0
+  const origCloseRoute = adapter.closeRoute.bind(adapter)
+  adapter.closeRoute = async (...args) => {
+    closeCalled += 1
+    return origCloseRoute(...args)
+  }
+
+  failSave = true
+  await assert.rejects(
+    host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false }),
+    /disk full/,
+  )
+  assert.equal(closeCalled, 0, 'failed disable save must not close the route or interrupt active turns')
+  assert.equal(host.rt.isLocalAgentEnabled('local-codex-cli'), true, 'account stays enabled after failed disable save')
+})
+
+test('maintain() rejects cross-engine Bot rebind before work() and forkSession() passes beforeFork gate check (R24 P1-3 & P2-1)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex', claude: '/fake/bin/claude' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Bot', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+  host.rt.state.localAgents.sessions['s-r24-maint'] = {
+    route: b.route,
+    cliSessionId: 'cli-b-24',
+    cwd: host.home,
+    model: 'default',
+  }
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'standard'
+  let openEntered
+  let releaseOpen
+  const openReady = new Promise(r => { openEntered = r })
+  let forkRpcCalls = 0
+  let forkEnsureEntered
+  let releaseForkEnsure
+  const forkEnsureReady = new Promise(r => { forkEnsureEntered = r })
+  adapter.deps.spawnEngine = () => ({
+    open: async () => {
+      openEntered()
+      await new Promise(r => { releaseOpen = r })
+      return { dead: false, next: () => new Promise(() => {}) }
+    },
+    fork: async (_src, _to, opts = {}) => {
+      forkEnsureEntered()
+      await new Promise(r => { releaseForkEnsure = r })
+      if (typeof opts.beforeFork === 'function' && opts.beforeFork() !== true) return undefined
+      forkRpcCalls += 1
+      return { cliSessionId: 'should-not-fork' }
+    },
+    closeSession: async () => {},
+    close: async () => {},
+  })
+
+  // R24 P1-3: cross-engine rebind to Claude while B's openFor() is paused must prevent work().
+  let workCalled = false
+  const maintP = adapter.maintain('s-r24-maint', undefined, async () => { workCalled = true })
+  await openReady
+  host.rt.state.bots.b1.model = 'local-claude-code/default'
+  releaseOpen()
+  await assert.rejects(maintP, err => err?.code === 'LOCAL_AGENT_EXIT')
+  assert.equal(workCalled, false, 'cross-engine rebind must prevent maintain work() on old engine')
+
+  // R24 P2-1: gating bound A during Codex fork ensure() stops fork before RPC.
+  host.rt.state.bots.b1.model = 'local-codex-cli/default'
+  const forkP = adapter.forkSession('s-r24-maint', 's-r24-fork-dst', { cwd: host.home })
+  await forkEnsureReady
+  const releaseGate = adapter.gateRoute('local-codex-cli')
+  t.after(() => releaseGate())
+  releaseForkEnsure()
+  const forked = await forkP
+  assert.equal(forked, undefined, 'gated bound route during ensure() must decline native fork')
+  assert.equal(forkRpcCalls, 0, 'beforeFork must prevent thread/fork RPC after bound route gates')
 })

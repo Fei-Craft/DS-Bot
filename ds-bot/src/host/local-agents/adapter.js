@@ -354,7 +354,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // the secret-env merge legitimately reshape that one.
       const spec = this.specOf(route)
       const baked = this.engineSpecs.get(route)
-      if (spec === undefined || baked === undefined || !isDeepStrictEqual(baked.args ?? [], spec.args ?? []) || !isDeepStrictEqual(baked.env ?? {}, spec.env ?? {})) {
+      if (spec === undefined || baked === undefined || specConfigChanged(baked, spec)) {
         this.engines.delete(route)
         this.engineSpecs.delete(route)
         void driver.close?.().catch(() => {})
@@ -366,7 +366,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (spec === undefined) throw new LlmError(`Unknown local agent ${route}`, 'NO_ADAPTER')
       driver = this.deps.spawnEngine(spec.kind, route, spec)
       this.engines.set(route, driver)
-      this.engineSpecs.set(route, { args: spec.args ?? [], env: spec.env ?? {} })
+      this.engineSpecs.set(route, {
+        kind: spec.kind,
+        command: spec.command,
+        profileDir: spec.profileDir,
+        socketDir: spec.socketDir,
+        args: spec.args ?? [],
+        env: spec.env ?? {},
+      })
     }
     return driver
   }
@@ -1762,6 +1769,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         mode,
         model: resolvedModel,
         review: this.deps.reviewFor?.(toId) === true,
+        beforeFork: () => {
+          const state = checkForkSync()
+          return state !== null && state.retry === undefined
+        },
       })
       if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
       if (!forked?.cliSessionId) return undefined
@@ -4011,6 +4022,11 @@ export class LocalAgentAdapter extends LlmAdapter {
               )
             }
             if (this.isRouteParked(route)) throw this.parkedRouteError(route)
+            const sourceBase = specNow.baseRoute ?? route
+            const boundBase = boundSpec.baseRoute ?? boundRoute
+            if (sourceBase !== boundBase) {
+              throw new LlmError('the Bot switched to a different local agent engine', 'LOCAL_AGENT_EXIT')
+            }
             if (boundSpec.autoFailover === false || specNow.autoFailover === false) {
               throw new LlmError(`${specNow.name} is unavailable for failover`, 'LOCAL_AGENT_EXIT')
             }
