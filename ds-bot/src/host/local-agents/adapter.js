@@ -217,6 +217,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.modelEpochs = new Map() // route -> monotonic epoch for modelCache writes
     this.closingRoutes = new Map() // route -> in-flight closeRoute promise
     this.routeGates = new Map() // route -> [{gate, release}] identity-change holds
+    this.routeParkWaiters = new Map() // route -> Set<() => void> woken if a transient gate parks
     this.closingSessions = new Map() // sessionId -> Set<Promise> of in-flight closeSession/closeLive barriers
     this.maintainingSessions = new Map() // sessionId -> Array<{ promise, route, isolated, controller, cancelError, cancel }> FIFO queue
     this.windows = new Map()   // route\0model -> the window the CLI reported for it
@@ -694,10 +695,46 @@ export class LocalAgentAdapter extends LlmAdapter {
     return entry.release
   }
 
+  isRouteParked(route) {
+    return this.deps.isRouteParked?.(route) === true
+  }
+
+  parkedRouteError(route) {
+    const name = this.specOf(route)?.name ?? route ?? 'This local agent account'
+    return new LlmError(
+      `${name} is waiting for a previous account cleanup to finish saving. Retry sign-in or update the account in Settings → Local agents.`,
+      'LOCAL_AGENT_EXIT',
+    )
+  }
+
+  notifyRouteParked(route) {
+    const waiters = this.routeParkWaiters.get(route)
+    if (waiters === undefined) return
+    this.routeParkWaiters.delete(route)
+    for (const wake of waiters) {
+      try { wake() } catch {}
+    }
+  }
+
   async gateOfRoute(route) {
+    if (this.isRouteParked(route)) return
     const waiters = this.routeGates.get(route)
     if (waiters === undefined || waiters.length === 0) return
-    await Promise.all(waiters.map(entry => entry.gate)).catch(() => {})
+    let wake
+    const parked = new Promise((resolve) => { wake = resolve })
+    let set = this.routeParkWaiters.get(route)
+    if (set === undefined) this.routeParkWaiters.set(route, set = new Set())
+    set.add(wake)
+    try {
+      if (this.isRouteParked(route)) return
+      await Promise.race([
+        Promise.all(waiters.map(entry => entry.gate)).catch(() => {}),
+        parked,
+      ])
+    } finally {
+      set.delete(wake)
+      if (set.size === 0) this.routeParkWaiters.delete(route)
+    }
   }
 
   hasRouteGate(route) {
@@ -1019,6 +1056,18 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (closing !== undefined) {
         await closing.catch(() => {})
         options.signal?.throwIfAborted()
+      }
+      if (this.isRouteParked(route)) {
+        if (requestedRoute !== undefined && requestedRoute !== route) {
+          throw Object.assign(new Error('local agent failover route parked'), {
+            code: 'LOCAL_AGENT_REROUTE',
+            disqualifiedRoute: route,
+          })
+        }
+        throw this.parkedRouteError(route)
+      }
+      if (requestedRoute !== undefined && requestedRoute !== route && this.isRouteParked(requestedRoute)) {
+        throw this.parkedRouteError(requestedRoute)
       }
       // An identity change in progress bars entry entirely: a turn begun inside
       // the gap would ride the OLD account's CLI threads. Both the bound route and
@@ -1602,6 +1651,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     const checkForkSync = () => {
       const state = verifyForkReady()
       if (state === null) return null
+      if (this.isRouteParked(route)) return null
+      if (state.boundRouteNow !== undefined && state.boundRouteNow !== route && this.isRouteParked(state.boundRouteNow)) return null
       const gates = []
       if (this.hasRouteGate(route)) gates.push(this.gateOfRoute(route))
       if (state.boundRouteNow !== undefined && state.boundRouteNow !== route && this.hasRouteGate(state.boundRouteNow)) {
@@ -1991,8 +2042,9 @@ export class LocalAgentAdapter extends LlmAdapter {
   // ---------------------------------------------------------------------------
   async waitAnyGate(routes, signal) {
     signal?.throwIfAborted()
-    const waiters = routes.filter(r => this.hasRouteGate(r)).map(r => this.gateOfRoute(r))
-    if (waiters.length === 0) return
+    const active = routes.filter(r => this.hasRouteGate(r) && !this.isRouteParked(r))
+    if (active.length === 0) return
+    const waiters = active.map(r => this.gateOfRoute(r))
     if (signal === undefined) {
       await Promise.race(waiters)
       return
@@ -2011,10 +2063,9 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   async resolveQuotaRouteWaiting(requestedRoute, { sessionId, exclude = new Set(), warmRoute, signal } = {}) {
     if (typeof this.deps.resolveQuotaRoute !== 'function') return undefined
-    const isParked = route => this.deps.isRouteParked?.(route) === true
     for (;;) {
       signal?.throwIfAborted()
-      if (requestedRoute !== undefined && !exclude.has(requestedRoute) && this.hasRouteGate(requestedRoute) && !isParked(requestedRoute)) {
+      if (requestedRoute !== undefined && !exclude.has(requestedRoute) && this.hasRouteGate(requestedRoute) && !this.isRouteParked(requestedRoute)) {
         await this.waitAnyGate([requestedRoute], signal)
         continue
       }
@@ -2028,7 +2079,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         ...(warmRoute !== undefined ? { warmRoute } : {}),
       })
       if (resolution?.route == null && Array.isArray(resolution?.gatedRoutes) && resolution.gatedRoutes.length > 0) {
-        const active = resolution.gatedRoutes.filter(gated => this.hasRouteGate(gated) && !isParked(gated))
+        const active = resolution.gatedRoutes.filter(gated => this.hasRouteGate(gated) && !this.isRouteParked(gated))
         if (active.length > 0) {
           await this.waitAnyGate(active, signal)
           continue
@@ -2039,11 +2090,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         && resolution.parkedRoutes.length > 0
         && resolution.fromCooldown == null
         && resolution.earliestResetAt == null) {
-        const target = requestedSpec?.name ?? requestedRoute ?? 'This local agent account'
-        throw new LlmError(
-          `${target} is waiting for a previous account cleanup to finish saving. Retry sign-in or update the account in Settings → Local agents.`,
-          'LOCAL_AGENT_EXIT',
-        )
+        throw this.parkedRouteError(requestedRoute)
       }
       return resolution
     }
@@ -2084,7 +2131,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (sessionId === undefined) throw new LlmError('a local agent request needs a session', 'INVALID_REQUEST')
     const requestedRoute = options.provider
     const triedRoutes = options[FAILOVER_TRIED] ?? new Set()
-    while (requestedRoute !== undefined && !triedRoutes.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
+    while (requestedRoute !== undefined && !triedRoutes.has(requestedRoute) && this.hasRouteGate(requestedRoute) && !this.isRouteParked(requestedRoute)) {
       await this.waitAnyGate([requestedRoute], options.signal)
       options.signal?.throwIfAborted()
     }
@@ -2954,17 +3001,24 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.continuation = undefined
         return this.startTurn(live, body, signal, effort, { onDispatch })
       }
+      const checkBeforeSend = () => {
+        try {
+          live.beforeSend?.()
+        } catch (err) {
+          live.sendBlocked = true
+          throw err
+        }
+      }
       try {
-        live.beforeSend?.()
+        checkBeforeSend()
       } catch (error) {
-        live.sendBlocked = true
         live.push({ type: 'error', error })
         return Promise.resolve()
       }
       try {
         live.turnConfirmed = false
         live.dispatched = false
-        return Promise.resolve(live.engine.steer?.(live.engineSession, steerInput))
+        return Promise.resolve(live.engine.steer?.(live.engineSession, steerInput, { signal, beforeSend: checkBeforeSend }))
           .then(() => {
             live.dispatched = true
             onDispatch?.()
@@ -2975,8 +3029,18 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.contextDirty = false
           this.deps.saveRecord(live.sessionId, this.recordOf(live))
         }
-          }, recover)
-      } catch {
+          }, (error) => {
+            if (live.sendBlocked === true) {
+              if (!signal?.aborted) live.push({ type: 'error', error })
+              return
+            }
+            return recover()
+          })
+      } catch (error) {
+        if (live.sendBlocked === true) {
+          if (!signal?.aborted) live.push({ type: 'error', error })
+          return Promise.resolve()
+        }
         return recover()
       }
     }
@@ -3854,7 +3918,63 @@ export class LocalAgentAdapter extends LlmAdapter {
 
         const route = live?.route ?? latestRecord?.route
         entry.route = route
-        const spec = route === undefined ? undefined : this.specOf(route)
+        const verifyMaintainRouteSync = () => {
+          if (route === undefined) {
+            throw new LlmError('this conversation has no session of its local agent yet', 'LOCAL_AGENT_ERROR')
+          }
+          const boundRoute = this.deps.boundRouteFor?.(key)
+          const specNow = this.specOf(route)
+          if (boundRoute !== undefined && boundRoute !== route) {
+            const boundSpec = this.specOf(boundRoute)
+            if (boundSpec === undefined || boundSpec.enabled === false) {
+              throw new LlmError(
+                boundSpec === undefined
+                  ? `Unknown local agent ${boundRoute}`
+                  : `${boundSpec.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+                'LOCAL_AGENT_MISSING',
+              )
+            }
+            if (this.isRouteParked(boundRoute)) throw this.parkedRouteError(boundRoute)
+            if (specNow === undefined || specNow.enabled === false) {
+              throw new LlmError(
+                specNow === undefined
+                  ? `Unknown local agent ${route}`
+                  : `${specNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+                'LOCAL_AGENT_MISSING',
+              )
+            }
+            if (this.isRouteParked(route)) throw this.parkedRouteError(route)
+            if (boundSpec.autoFailover === false || specNow.autoFailover === false) {
+              throw new LlmError(`${specNow.name} is unavailable for failover`, 'LOCAL_AGENT_EXIT')
+            }
+            return { specNow, boundRoute }
+          }
+          if (specNow === undefined || specNow.enabled === false) {
+            throw new LlmError(
+              specNow === undefined
+                ? `Unknown local agent ${route}`
+                : `${specNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+              'LOCAL_AGENT_MISSING',
+            )
+          }
+          if (this.isRouteParked(route)) throw this.parkedRouteError(route)
+          return { specNow, boundRoute }
+        }
+        const waitMaintainRouteReady = async () => {
+          for (;;) {
+            throwIfCancelled()
+            const { specNow, boundRoute } = verifyMaintainRouteSync()
+            const gates = []
+            if (this.hasRouteGate(route)) gates.push(route)
+            if (boundRoute !== undefined && boundRoute !== route && this.hasRouteGate(boundRoute)) gates.push(boundRoute)
+            if (gates.length > 0) {
+              await this.waitAnyGate(gates, effectiveSignal)
+              continue
+            }
+            return specNow
+          }
+        }
+        let spec = await waitMaintainRouteReady()
         const isSharedAcp = live !== undefined ? usesSharedAcpPeer(live) : (spec?.kind === 'acp' && !spec.sessionPerProcess)
         const isCold = live === undefined || live.engineSession === undefined || live.engineSession.dead === true
         if (isCold && effectiveCliSessionId === undefined) {
@@ -3882,7 +4002,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         let maintenanceRecord
         if (isSharedAcp && isCold) {
           targetCwd = await this.openCwdFor(live ?? { cwd: latestRecord?.cwd }, key, effectiveSignal)
-          throwIfCancelled()
+          spec = await waitMaintainRouteReady()
           maintenanceRecord = buildMaintenanceRecord(targetCwd)
           sharedEngine = this.engine(route)
           const pinned = sharedEngine.retainedMcpEntry?.(key, { cwd: targetCwd, cliSessionId: effectiveCliSessionId })
@@ -3892,7 +4012,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             if (live !== undefined && (live.engineSession === undefined || live.engineSession.dead === true)) {
               await this.closeLive(live, { idle: true }).catch(() => {})
             }
-            throwIfCancelled()
+            spec = await waitMaintainRouteReady()
             return await this.maintainIsolatedAcp(key, {
               route,
               spec,
@@ -4411,7 +4531,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       ? record.route
       : undefined
     const reboundChanged = () => named === undefined && this.deps.boundRouteFor?.(sid) !== boundRoute
-    if (requestedRoute !== undefined && !tried.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
+    if (requestedRoute !== undefined && !tried.has(requestedRoute) && this.hasRouteGate(requestedRoute) && !this.isRouteParked(requestedRoute)) {
       await this.waitAnyGate([requestedRoute], signal)
       signal?.throwIfAborted()
       if (reboundChanged()) {

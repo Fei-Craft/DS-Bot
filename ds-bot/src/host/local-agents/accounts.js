@@ -1141,6 +1141,7 @@ export class AccountManager {
         run.releaseHold = undefined
         if (typeof release === 'function') release()
       }
+      let completedVerified = false
       try {
         // Verify what the CLI persisted with the same probe the inventory
         // uses. Only a definitive signed-out answer contradicts exit 0 — file
@@ -1207,9 +1208,11 @@ export class AccountManager {
         this.finishRun(run, { state: 'completed', verified: probe })
         this.statusCache.delete(run.route)
         this.clearIdentityCache(run.route)
+        completedVerified = true
         return
       } finally {
         releaseHold()
+        if (completedVerified) this.deps.onLoginComplete?.(run.route)
       }
     }
     // Failure details never echo the CLI raw: lines were captured trimmed and
@@ -1286,6 +1289,7 @@ export class AccountManager {
       this.pendingReleases.set(route, pending)
     }
     pending.push(release)
+    this.deps.onRouteParked?.(route)
   }
 
   isRouteParked(route) {

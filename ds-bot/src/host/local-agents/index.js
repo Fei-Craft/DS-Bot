@@ -1383,6 +1383,7 @@ export function install(rt, {
           const prevDir = entry.configDir ?? defaultProfileDir(rt.home, entry.baseRoute, entry.id)
           const prevEnv = JSON.stringify(entry.env ?? {})
           const prevEnabled = entry.enabled !== false
+          const prevAutoFailover = entry.autoFailover !== false
           const nextConfigDir = body?.configDir === undefined ? entry.configDir : body.configDir
           const nextEnv = body?.env === undefined ? entry.env : body.env
           const nextEnabled = body?.enabled === undefined ? entry.enabled : (body.enabled === false ? false : undefined)
@@ -1403,6 +1404,8 @@ export function install(rt, {
           const configChanged = dirChanged || JSON.stringify(clean.env ?? {}) !== prevEnv
           const enabledNow = clean.enabled !== false
           const enabledChanged = enabledNow !== prevEnabled
+          const autoFailoverNow = clean.autoFailover !== false
+          const autoFailoverEnabled = !prevAutoFailover && autoFailoverNow
           const release = adapter.gateRoute(route)
           const releaseConfigGate = gateConfigRoute(route)
           const snapshot = {
@@ -1541,7 +1544,7 @@ export function install(rt, {
             }
             if (enabledChanged) applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})
-            if (enabledChanged && enabledNow) unblockAfterRelease = true
+            if ((enabledChanged && enabledNow) || (autoFailoverEnabled && enabledNow)) unblockAfterRelease = true
           } catch (error) {
             if (store().profiles.includes(entry)) restoreEntry(entry)
             if (enabledChanged) applyRoutes()
@@ -1562,8 +1565,8 @@ export function install(rt, {
             })
             if (runnable?.route != null && isRouteRunnable(runnable.route)) {
               unblockSameEngineBots(route, {
-                includeQuota: signedInNow !== false,
-                includeDisabled: true,
+                includeQuota: autoFailoverEnabled || signedInNow !== false,
+                includeDisabled: enabledChanged && enabledNow,
               })
             }
           }
@@ -1724,6 +1727,7 @@ export function install(rt, {
           const prevEntry = ownOf(globalsMap(), route)
           const prevHad = Object.hasOwn(globalsMap(), route)
           const prevEnabled = prevEntry?.enabled !== false
+          const prevAutoFailover = prevEntry?.autoFailover !== false
           const merged = {
             name: body?.name === undefined ? prevEntry?.name : body.name,
             enabled: body?.enabled === undefined ? prevEntry?.enabled : body.enabled,
@@ -1732,6 +1736,8 @@ export function install(rt, {
           const clean = validateGlobalConfig(route, merged)
           const enabledNow = clean.enabled !== false
           const enabledChanged = enabledNow !== prevEnabled
+          const autoFailoverNow = clean.autoFailover !== false
+          const autoFailoverEnabled = !prevAutoFailover && autoFailoverNow
           const release = adapter.gateRoute(route)
           const releaseConfigGate = gateConfigRoute(route)
           const applyGlobal = (hasVal, val) => {
@@ -1784,7 +1790,7 @@ export function install(rt, {
             }
             applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})
-            if (enabledChanged && enabledNow) unblockAfterRelease = true
+            if ((enabledChanged && enabledNow) || (autoFailoverEnabled && enabledNow)) unblockAfterRelease = true
           } finally {
             releaseConfigGate()
             if (typeof release === 'function') release()
@@ -1800,8 +1806,8 @@ export function install(rt, {
             })
             if (runnable?.route != null && isRouteRunnable(runnable.route)) {
               unblockSameEngineBots(route, {
-                includeQuota: signedInNow !== false,
-                includeDisabled: true,
+                includeQuota: autoFailoverEnabled || signedInNow !== false,
+                includeDisabled: enabledChanged && enabledNow,
               })
             }
           }
@@ -1941,7 +1947,7 @@ export function install(rt, {
     // never publish `complete` or release the route gate while the in-memory
     // teardown could still be rolled back by a crash (Hiro round-2 P1-2).
     if (rt.readOnly?.() === undefined) await rt.save()
-    if (outcome?.signedIn === true) unblockSameEngineBots(route, { includeSignIn: true, includeDisabled: true })
+    if (outcome?.signedIn === true) unblockSameEngineBots(route, { includeQuota: false, includeSignIn: true, includeDisabled: true })
   }
 
   manager = new AccountManager({
@@ -1954,6 +1960,8 @@ export function install(rt, {
     // successfully (or a logout starts) until the invalidation has persisted,
     // so no model session ever crosses into the old account's threads.
     holdRoute: route => adapter.gateRoute(route),
+    onRouteParked: route => adapter.notifyRouteParked(route),
+    onLoginComplete: route => unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true }),
     hasConfigGate,
     waitConfigGate,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
@@ -2236,6 +2244,7 @@ export function install(rt, {
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
     isLocalAgentAvailable: route => registeredRoutes.has(route),
+    isLocalAgentEnabled: route => isRouteEnabled(route),
     isLocalAgentInstalled(route) {
       const spec = registeredRoutes.has(route) ? adapter.specOf(route) : undefined
       return spec !== undefined && findEngineExecutable(spec, locateExecutable) !== undefined

@@ -139,8 +139,8 @@ export class ClaudeEngine {
       && session.pendingHooks.size === 0
   }
 
-  steer(session, input) {
-    return session.steer(input)
+  steer(session, input, options) {
+    return session.steer(input, options)
   }
 
   cancel(session) {
@@ -1018,8 +1018,8 @@ class ClaudeSession {
     if (!this.dead) onDispatch?.()
   }
 
-  steer(input) {
-    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }])
+  steer(input, options) {
+    return this.prompt(Array.isArray(input) ? input : [{ type: 'text', text: input }], options)
   }
 
   // `/compact` in stream-json runs the CLI's own compaction and ends with a result.

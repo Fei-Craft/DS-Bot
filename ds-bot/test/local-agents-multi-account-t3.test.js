@@ -3317,3 +3317,244 @@ test('parked failed-invalidation gate on backup B does not stall primary A quota
     err => err?.code === 'LOCAL_AGENT_EXIT' && /cleanup/i.test(err?.message ?? ''),
   )
 })
+
+test('cold-start shared ACP maintain() refuses disabled account without spawning isolated worker (R19 P1-1)', async (t) => {
+  const host = makeHost(t, {
+    executables: { gemini: '/fake/bin/gemini' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Gem', model: 'local-gemini-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  host.rt.state.localAgents.sessions['s-gem-maint'] = {
+    route: 'local-gemini-cli',
+    cliSessionId: 'gem-cli-1',
+    cwd: host.home,
+    model: 'default',
+  }
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-gemini-cli', enabled: false })
+  const adapter = host.getAdapter()
+  let isolatedSpawned = 0
+  adapter.deps.spawnEngine = () => ({
+    retainedMcpEntry: () => undefined,
+    spawnIsolatedWorker: () => {
+      isolatedSpawned += 1
+      throw new Error('should not spawn isolated worker for disabled route')
+    },
+    close: async () => {},
+  })
+  let workCalled = false
+  await assert.rejects(
+    adapter.maintain('s-gem-maint', undefined, async () => { workCalled = true }),
+    err => err?.code === 'LOCAL_AGENT_MISSING',
+  )
+  assert.equal(isolatedSpawned, 0, 'disabled ACP account must never spawn isolated maintenance worker')
+  assert.equal(workCalled, false, 'maintenance callback must not run on disabled account')
+})
+
+test('parked gate on primary route fails fast in stream(), ask(), forkSession(), and wakes mid-wait transitions (R19 P1-2)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Cod', model: 'local-codex-cli/default' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  const releaseGate = adapter.gateRoute('local-codex-cli')
+  t.after(() => releaseGate())
+  let parked = true
+  adapter.deps.isRouteParked = route => parked && route === 'local-codex-cli'
+
+  const drain = async (iter) => { const out = []; for await (const chunk of iter) out.push(chunk); return out }
+  const ctrl1 = new AbortController()
+  const t1 = setTimeout(() => ctrl1.abort(new Error('stream hung on parked gate')), 400)
+  try {
+    await assert.rejects(
+      drain(adapter.stream({
+        provider: 'local-codex-cli',
+        model: 'default',
+        sessionId: 's-parked-stream',
+        signal: ctrl1.signal,
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      })),
+      err => err?.code === 'LOCAL_AGENT_EXIT' && /cleanup/i.test(err?.message ?? ''),
+    )
+  } finally {
+    clearTimeout(t1)
+  }
+
+  const ctrl2 = new AbortController()
+  const t2 = setTimeout(() => ctrl2.abort(new Error('ask hung on parked gate')), 400)
+  try {
+    await assert.rejects(
+      adapter.ask('s-parked-stream', { system: 'sys', prompt: 'hi', signal: ctrl2.signal }),
+      err => err?.code === 'LOCAL_AGENT_EXIT' && /cleanup/i.test(err?.message ?? ''),
+    )
+  } finally {
+    clearTimeout(t2)
+  }
+
+  host.rt.state.localAgents.sessions['s-fork-src'] = {
+    route: 'local-codex-cli',
+    cliSessionId: 'cli-fork-1',
+    cwd: host.home,
+    model: 'default',
+  }
+  const forked = await adapter.forkSession('s-fork-src', 's-fork-dst', { cwd: host.home })
+  assert.equal(forked, undefined, 'forkSession must decline immediately instead of hanging on parked gate')
+
+  // Transient gate transitioning to parked mid-wait must wake stream() immediately.
+  parked = false
+  const ctrl3 = new AbortController()
+  const t3 = setTimeout(() => ctrl3.abort(new Error('stream hung after gate transitioned to parked')), 500)
+  try {
+    const waitingStream = drain(adapter.stream({
+      provider: 'local-codex-cli',
+      model: 'default',
+      sessionId: 's-parked-transition',
+      signal: ctrl3.signal,
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    }))
+    await new Promise(r => setTimeout(r, 20))
+    parked = true
+    adapter.notifyRouteParked('local-codex-cli')
+    await assert.rejects(
+      waitingStream,
+      err => err?.code === 'LOCAL_AGENT_EXIT' && /cleanup/i.test(err?.message ?? ''),
+    )
+  } finally {
+    clearTimeout(t3)
+  }
+})
+
+test('Claude steer() forwards beforeSend and blocks wire write + markHanded when bound route gates mid-steer (R19 P1-3)', async (t) => {
+  const host = makeHost(t, {
+    executables: { claude: '/fake/bin/claude' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Cla', model: 'local-claude-code/default' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-claude-code', name: 'Backup' })
+  const adapter = host.getAdapter()
+  adapter.deps.presetFor = () => 'standard'
+  adapter.deps.onQuotaExhausted('local-claude-code', { error: { message: 'Resets in 10m' } })
+
+  let steerWaitEntered
+  let releaseSteerWait
+  const steerWaitReady = new Promise(r => { steerWaitEntered = r })
+  let steerWireWrites = 0
+  let activeSession
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    canSteer: () => true,
+    steerDropsInput: () => false,
+    open: async () => {
+      const queue = []
+      let waiter
+      activeSession = {
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+      return activeSession
+    },
+    prompt: async () => {
+      assert.equal(route, b.route)
+    },
+    steer: async (sess, _input, opts = {}) => {
+      steerWaitEntered()
+      await new Promise(r => { releaseSteerWait = r })
+      opts.beforeSend?.()
+      steerWireWrites += 1
+      sess.push({ type: 'text', text: 'steered' })
+      sess.push({ type: 'done' })
+    },
+    close: async () => {},
+  })
+
+  const sid = 's-claude-steer-r19'
+  const live = await adapter.liveFor({ sessionId: sid, provider: b.route, model: 'default' })
+  live.cliSessionId = 'claude-sess-1'
+  live.engineSession = await live.engine.open()
+  live.state = 'running'
+  live.handed = 'm-1'
+  live.cwd = host.home
+  live.mcp = { url: 'http://127.0.0.1:0/mcp', token: 't', close: () => {}, detach: () => {}, rebind: () => {} }
+  const token = live.pumpToken = {}
+  void (async () => {
+    while (live.pumpToken === token && !live.dead) {
+      const ev = await live.engineSession.next()
+      if (live.pumpToken === token && !live.dead) live.push(ev)
+    }
+  })()
+
+  const drain = async (iter) => { const out = []; for await (const chunk of iter) out.push(chunk); return out }
+  const steerStream = drain(adapter.stream({
+    provider: 'local-claude-code',
+    model: 'default',
+    sessionId: sid,
+    messages: [
+      { id: 'm-1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+      { id: 'm-2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'mid-turn steer' }] },
+    ],
+  }))
+  await steerWaitReady
+  const releaseGateA = adapter.gateRoute('local-claude-code')
+  t.after(() => releaseGateA())
+  releaseSteerWait()
+
+  await assert.rejects(steerStream, err => err?.code === 'LOCAL_AGENT_EXIT')
+  assert.equal(steerWireWrites, 0, 'blocked steer must not write to backup CLI')
+  assert.equal(live.handed, 'm-1', 'blocked steer must not advance handed marker to m-2')
+  void activeSession
+})
+
+test('enabling autoFailover and disabled-route binding guard work cleanly (R19 P1-4 & P2-1)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: {
+        b1: {
+          id: 'b1',
+          name: 'BlockedBot',
+          model: 'local-codex-cli/default',
+          blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli', message: 'Quota exhausted' },
+        },
+      },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const b = await host.rt.localAgentsEndpoint('local-agent-profile-add', {
+    baseRoute: 'local-codex-cli',
+    name: 'Backup',
+    autoFailover: false,
+  })
+  const adapter = host.getAdapter()
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  // Enabling autoFailover on healthy signed-in backup B must lift primary A's quota block.
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { route: b.route, autoFailover: true })
+  assert.equal(host.rt.state.bots.b1.blocked, undefined, 'turning on backup autoFailover must unblock quota-blocked same-engine Bot')
+
+  // Disabling a route still referenced by b1 keeps isLocalAgentAvailable true for repair,
+  // while isLocalAgentEnabled becomes false so new Bot bindings refuse it.
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  assert.equal(host.rt.isLocalAgentAvailable('local-codex-cli'), true, 'existing Bot route stays registered for repair')
+  assert.equal(host.rt.isLocalAgentEnabled('local-codex-cli'), false, 'disabled route reports isLocalAgentEnabled=false for new bindings')
+})

@@ -89553,6 +89553,14 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [role, setRole] = (0, import_react81.useState)("");
   const [instructions, setInstructions] = (0, import_react81.useState)("");
   const local = mode === "local";
+  (0, import_react81.useEffect)(() => {
+    if (!local || !localAgents.known || localAgents.scanning || agentModel === "") return;
+    const selectedRoute = routeOf(agentModel);
+    if (!localAgents.agents.some((agent) => agent.route === selectedRoute)) {
+      setAgentModel("");
+      setAgentEffort(void 0);
+    }
+  }, [local, localAgents.known, localAgents.scanning, localAgents.agents, agentModel]);
   const chosen = local ? agentModel : model;
   const chosenEffort = local ? agentEffort : effort;
   useEscape(onBack);

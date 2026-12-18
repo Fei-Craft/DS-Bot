@@ -907,6 +907,7 @@ export function install(rt) {
   // a CLI. Its CLI is asked only when DS Bot does not know the model yet.
   async function resolveLocalModel(ref, scope) {
     const { provider, model } = splitRef(ref)
+    if (rt.isLocalAgentEnabled?.(provider) === false) throw new Error(`Model ${ref} is not available: its local agent account is disabled`)
     if (rt.isLocalAgentAvailable?.(provider) === false) throw new Error(`Model ${ref} is not available: its local agent route is not registered`)
     const service = llm()
     if (service === undefined) throw new Error('DS Bot is shutting down')
