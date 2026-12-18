@@ -94,6 +94,8 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
   const cssText = readFileSync(join(distDir, 'assets', eagerCss[0]), 'utf8')
   assert.match(cssText, /\.bt-leftcol/, 'build-time extracted ds-bot sidebar CSS must live in static index.css')
   assert.match(cssText, /\.bt-bubble/, 'build-time extracted ds-bot conversation CSS must live in static index.css')
+  assert.match(cssText, /\.bt-gm-status/, 'build-time extracted group model picker CSS must live in static index.css')
+  assert.match(cssText, /\.bt-member-model/, 'build-time extracted per-member model row CSS must live in static index.css')
 
   const allAssets = readdirSync(join(distDir, 'assets'))
   for (const prefix of ['settings-', 'right-panel-', 'browser-pane-', 'live-', 'model-menu-', 'secret-card-', 'connectors-', 'goal-', 'member-status-', 'widget-cell-', 'computer-', 'learning-card-', 'questions-', 'approval-tail-', 'agent-badge-', 'image-lightbox-', 'queue-dock-', 'failed-send-bar-', 'side-app-card-', 'reload-recovery-', 'classic-session-ui-', 'feedback-', 'text-annotation-', 'turn-error-', 'btw-', 'speech-', 'tool-card-', 'deepseek-account-modal-', 'notification-watcher-', 'dsh-session-services-']) {
