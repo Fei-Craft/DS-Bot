@@ -6,9 +6,10 @@ import { Elapsed, Shimmer, workPhrase } from './cells.js'
 import { SPRING_TAP, spring } from './motion.js'
 import { AppAccessCard, ToolApprovalCard } from './approval-card.js'
 import { IslandPanel, IslandPod, useIslandExit } from './ui/island.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
 import { OPEN, STATUS_KEY, taskUrgency } from './task-board.js'
 import { memberWorkCount, roomApprovals } from './member-model.js'
+import { DeepView } from './ui/deep-view.js'
 export { memberWorkCount, roomApprovals }
 
 // -------------------------------------------------------------------------
@@ -145,6 +146,44 @@ export function memberWorkIslandModel({ sessionId, roster, work = NO_WORK, compu
     ariaLabel: `${doing}${groups.length > 1 ? ` +${groups.length - 1}` : ''}`,
     faces: [],
   }
+}
+
+function PartSwitchPauseCard({ owner, partId, failure, readOnly, actions }) {
+  const [busy, setBusy] = useState(false)
+  return h(DeepView, {
+    title: owner.name,
+    detail: hostText(failure.message),
+    buttons: readOnly ? [] : [{
+      key: 'continue',
+      label: t('Continue'),
+      variant: 'primary',
+      disabled: busy,
+      onClick() {
+        if (busy) return
+        setBusy(true)
+        void Promise.resolve().then(() => actions.resume(owner.id, partId))
+          .catch(error => actions.reportError?.(error, 'part-switch-pause'))
+          .finally(() => setBusy(false))
+      },
+    }],
+  })
+}
+
+export function PartSwitchPauseIslandPod({ pauses, readOnly, open, onToggle, actions }) {
+  const [first] = pauses
+  if (!first) return null
+  const label = [first.owner.name, hostText(first.failure.message)].filter(Boolean).join(' · ')
+  return h(IslandPod, {
+    dotTone: 'star',
+    label,
+    count: pauses.length > 1 ? pauses.length : null,
+    open,
+    onClick: onToggle,
+    barAttrs: { 'aria-label': label },
+    panel: h(IslandPanel, { label },
+      pauses.map(({ owner, partId, failure }) =>
+        h(PartSwitchPauseCard, { key: `${partId}:${failure.at}`, owner, partId, failure, readOnly, actions }))),
+  })
 }
 
 // Live member / cross-group work pod rendered inside the top Dynamic Island.

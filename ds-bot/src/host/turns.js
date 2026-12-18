@@ -10,6 +10,7 @@ import { absoluteLinks } from './links.js'
 import { splitRef, stripReasoning, textOf } from './text.js'
 import { threadCurrentOfPart } from './threads.js'
 import { viaOf } from '../shared/im-platforms.js'
+import { TURN_PAUSED_PART_SWITCH } from '../shared/failure-recovery.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { localTeamCall } from './local-agents/engines.js'
 import { reminderText } from './schedules.js'
@@ -2037,14 +2038,14 @@ export function install(rt) {
 
   const rememberFailure = (id, turn, failure, session) => {
     const bot = rt.botOf(rt.selfOf(id))
-    if (bot === undefined || turn === undefined) return
+    if (bot === undefined || turn === undefined || rt.isPrecommitPaused?.(id)) return
     const provider = session?.requestHeader?.()?.config?.provider
     const message = failure.message ? cleanText(failure.message, { redact: rt.redactSecrets }).slice(0, 500) : ''
     const failures = bot.failures ??= {}
     const prev = failures[id]
     const consecutive = prev !== undefined && prev.turn !== turn ? (prev.consecutive ?? 1) + 1 : (prev?.consecutive ?? 1)
     failures[id] = { turn, ...failure, message, consecutive, ...(provider ? { provider } : {}), at: Date.now() }
-    const keys = Object.keys(failures)
+    const keys = Object.keys(failures).filter(key => failures[key].code !== TURN_PAUSED_PART_SWITCH)
     if (keys.length > 6) {
       for (const key of keys.sort((a, b) => (failures[a].at ?? 0) - (failures[b].at ?? 0)).slice(0, keys.length - 6)) delete failures[key]
     }
@@ -2058,7 +2059,7 @@ export function install(rt) {
   }
   const forgetFailure = (id) => {
     const bot = rt.botOf(rt.selfOf(id))
-    if (bot?.failures?.[id] === undefined) return
+    if (bot?.failures?.[id] === undefined || rt.isPrecommitPaused?.(id)) return
     delete bot.failures[id]
     if (Object.keys(bot.failures).length === 0) delete bot.failures
     void rt.save().catch(() => {})
@@ -2410,8 +2411,14 @@ export function install(rt) {
   // The repair card's Retry. A greeting that failed goes out again; otherwise the Bot
   // answers the user's last message, which is not sent again. A greeting on its way, or
   // a turn under way in the Bot's chat, answers already: a turn on top answers twice.
-  async function resumeBot(bot, { sessionId, roomId } = {}) {
+  async function resumeBot(bot, target = {}) {
+    const { sessionId, roomId } = typeof target === 'string' ? { sessionId: target } : target
+    if (sessionId !== undefined && roomId === undefined && rt.isPrecommitPaused?.(sessionId)) {
+      await rt.recoverNewPart(bot.id, sessionId)
+      return
+    }
     if (rt.readOnly?.() !== undefined) return
+    if (typeof target === 'string') return
     const currentId = rt.chatOf(bot.id)
     const blocked = bot.blocked
     const targetId = sessionId ?? (roomId === undefined || roomId === blocked?.roomId ? blocked?.sessionId : undefined)
@@ -2466,6 +2473,10 @@ export function install(rt) {
         if (targetId === undefined || blocked?.sessionId === targetId) unblockBot(bot, blocked?.sessionId, targetRoom)
         return
       }
+      if (rt.isPrecommitPaused?.(memberSession)) {
+        await rt.recoverNewPart(bot.id, memberSession)
+        return
+      }
       const partRecovery = await rt.retryStalledPartSwitches?.({ botId: bot.id, roomId: targetRoom, sessionId: memberSession })
       const liveAfterRecovery = checkLiveGroupMember(memberSession)
       if (liveAfterRecovery === undefined) return
@@ -2492,7 +2503,10 @@ export function install(rt) {
       return
     }
     if (sessionId !== undefined && sessionId !== currentId) return
-    const partRecovery = await rt.retryStalledPartSwitches?.({ botId: bot.id, sessionId: currentId })
+    // A pre-commit paused own-chat move is recovered by the Continue path below; do not
+    // wait on an in-flight heldBack archive through retryStalledPartSwitches first.
+    const precommitPaused = rt.isPrecommitPaused?.(currentId) === true
+    const partRecovery = precommitPaused ? undefined : await rt.retryStalledPartSwitches?.({ botId: bot.id, sessionId: currentId })
     if (rt.readOnly?.() !== undefined || rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== currentId) return
     if (partRecovery?.attempted === true) {
       const dmBlockedByOther = blocked?.roomId === undefined && blocked?.code !== undefined && !HOST_BLOCKING_CODES.has(blocked.code)
@@ -2514,7 +2528,7 @@ export function install(rt) {
     // (#3003). Read it before the guard clears, then reset the counters for the retry.
     const pauseNote = runawayGuards.get(currentId)?.pauseNote
     clearRunawayGuard(currentId)
-    rt.clearAutoSwitchChain?.(currentId)
+    if (rt.clearAutoSwitchChain?.(currentId, { retryPrecommit: true })) await rt.save()
     rt.clearPartSwitchBackoff?.(currentId)
     rt.clearToolHistoryRecovery?.(currentId)
     if (await rt.releaseKickoff(bot)) return
@@ -3348,7 +3362,7 @@ export function install(rt) {
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           clearRunawayGuard(id)
-          rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
+          rt.clearAutoSwitchChain?.(id, { completed: reason?.kind === 'completed', turn, respectHandoffTurn: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
           unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)

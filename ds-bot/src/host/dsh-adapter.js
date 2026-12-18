@@ -6343,6 +6343,7 @@ export function install(rt) {
       markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
       return { adopted: true, woken: false }
     }
+    if (rt.isPrecommitPaused?.(sessionId)) return { adopted: true, woken: false }
 
     let wakeEnqueued = false
     beginWorkDispatch(work.workId)
@@ -6367,6 +6368,7 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return { adopted: false, woken: false }
       }
+      if (rt.isPrecommitPaused?.(sessionId)) return { adopted: true, woken: false }
       if (agent.status === 'running') {
         if (!snapshotStillMatches() || activeClaims.get(sessionId) !== claimRecord) {
           releaseClaimRecord(sessionId, claimRecord)

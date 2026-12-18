@@ -14,6 +14,8 @@ const { outputFiles } = await build({
       "export { stackReplies } from './src/shared/group-replies.js'",
       "export { QuestionTail, SettledQuestion } from './src/client/questions.js'",
       "export { SecretTail } from './src/client/secret-card.js'",
+      "export { PartSwitchPauseIslandPod } from './src/client/member-status.js'",
+      "export { partSwitchPauses } from './src/client/team-core/roster.js'",
       "export { countCards } from './src/client/sources.js'",
       "export { DetailsDrawer } from './src/client/details-drawer.js'",
       "export { installLocale } from './src/client/i18n.js'",
@@ -74,7 +76,7 @@ runInNewContext(outputFiles[0].text, {
     throw new Error(`Unexpected platform module ${name}`)
   },
 })
-const { ToolCell, TriggerCell, ProfileUpdateCell, ChatRows, callTree, stackReplies, CellEmpty, Bubbles, QuestionTail, SettledQuestion, SecretTail, countCards, ViewMenuList, WidgetView, ViewTail, SettledView, AnsweredView, ClosedView, makeTailContext } = module.exports
+const { PartSwitchPauseIslandPod, partSwitchPauses, ToolCell, TriggerCell, ProfileUpdateCell, ChatRows, callTree, stackReplies, CellEmpty, Bubbles, QuestionTail, SettledQuestion, SecretTail, countCards, ViewMenuList, WidgetView, ViewTail, SettledView, AnsweredView, ClosedView, makeTailContext } = module.exports
 const { DetailsDrawer, installLocale } = module.exports
 
 // Runs the effects collected since the last render; returns the cleanups.
@@ -1586,6 +1588,57 @@ test('a group post trigger and ChatRows earlier part pass openFile through to pr
   earlierLinks[0].props.onClick()
   await Promise.resolve()
   assert.deepEqual(opened, ['/work/plan.pdf', '/work/old.pdf'])
+})
+
+
+test('#3259: persisted group part pause renders without a turn/error row and continues the selected part', async () => {
+  const bot = { id: 'b', name: 'Writer', failures: {
+    'member-part': { code: 'TURN_PAUSED_PART_SWITCH', message: 'disk full', at: 1 },
+    'other-part': { code: 'TURN_PAUSED_PART_SWITCH', message: 'another scope', at: 2 },
+  } }
+  const resumed = []
+  const roster = {
+    byId: { b: bot },
+    roomsById: { room: { members: ['b'], parts: ['member-part'] } },
+  }
+  const render = (readOnly) => expand(PartSwitchPauseIslandPod({
+    pauses: partSwitchPauses(roster, 'room'),
+    open: true,
+    readOnly,
+    actions: { resume: (...args) => resumed.push(args) },
+  }))
+  const content = render(false)
+  assert.match(text(content), /disk full/)
+  assert.doesNotMatch(text(content), /another scope/)
+  const button = findAll(content, entry => entry.type === 'button').find(entry => text(entry) === 'Continue')
+  assert.ok(button)
+  button.props.onClick()
+  await Promise.resolve()
+  assert.deepEqual(resumed, [['b', 'member-part']])
+  assert.equal(findAll(render(true), entry => entry.type === 'button').length, 0)
+  effects = []
+})
+
+test('#3259: the Dynamic Island shows only the selected private part pause', async () => {
+  const failure = { code: 'TURN_PAUSED_PART_SWITCH', message: 'persisted part pause', at: 1 }
+  const resumed = []
+  const actions = { resume: (ownerId, partId) => resumed.push([ownerId, partId]) }
+  const render = failures => expand(PartSwitchPauseIslandPod({
+    pauses: partSwitchPauses({ byId: { 'part-b': { id: 'b', name: 'Writer', failures } }, roomsById: {} }, 'part-b'),
+    open: true,
+    actions,
+  }))
+  const continueButtons = card => findAll(card, entry => entry.type === 'button' && text(entry) === 'Continue')
+  assert.equal(render({ 'other-part': failure }), null)
+  const partOnly = render({ 'part-b': failure, 'other-part': failure })
+  assert.match(text(partOnly), /persisted part pause/)
+  const buttons = continueButtons(partOnly)
+  assert.equal(buttons.length, 1)
+  buttons[0].props.onClick()
+  await Promise.resolve()
+  assert.deepEqual(resumed, [['b', 'part-b']])
+  assert.equal(render({}), null)
+  effects = []
 })
 
 test('#3204: only a profile update gets a visible event in the passive context cell', () => {

@@ -46,6 +46,19 @@ function sectionNames(assembly) {
   return (assembly?.sections ?? []).map(section => section.name)
 }
 
+test('#3226: real prompt assembly keeps an empty identity unless the preset replaces it', async (t) => {
+  const ctx = await mountPrompt({ identity: false })
+  t.after(() => ctx.fiber.dispose())
+  ctx.systemPrompt.section({ name: BOT_IDENTITY, order: 640, text: () => '' })
+  const ordinary = await mountPersona(ctx, { prefix: 'Ordinary preset', complete: false })
+  const minimal = await mountPersona(ctx, { prefix: 'Complete preset', complete: true })
+  t.after(() => ordinary.scope.dispose())
+  t.after(() => minimal.scope.dispose())
+  const kept = await ctx.systemPrompt.assemble({ scope: ordinary.key })
+  assert.equal(kept.sections.find(section => section.name === BOT_IDENTITY)?.text, '')
+  assert.equal(sectionNames(await ctx.systemPrompt.assemble({ scope: minimal.key })).includes(BOT_IDENTITY), false)
+})
+
 test('a scoped complete persona drops bot-identity; a scoped ordinary persona keeps it', async (t) => {
   const ctx = await mountPrompt()
   t.after(() => ctx.fiber.dispose())
