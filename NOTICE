@@ -322,6 +322,10 @@ of its owner: Playwright (Microsoft, official SVG mark from playwright.dev,
 Apache-2.0) and Chrome (Google). DS Bot is not affiliated with or endorsed by
 these owners.
 
+Connector vendor marks (ds-bot/src/client/connector-marks.js)
+Grok Bot mark follows the official Grok Bot application icon (trademark of
+SpaceXAI). DS Bot is not affiliated with or endorsed by SpaceXAI.
+
 Browser logos (ds-bot/src/client/browser-marks.js)
 The browser marks identify browsers installed on the user's machine for cookie
 import. Each is a trademark of its owner: Chrome and Chromium (Google), Edge

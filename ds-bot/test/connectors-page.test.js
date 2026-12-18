@@ -865,3 +865,212 @@ test('X connector tile opens dual-mode detail view supporting both Grok CLI mana
   await flush()
   assert.deepEqual(structuredClone(connectCalls.at(-1)), { id: 'x', body: { mode: 'api', bearerToken: 'AAAA-DEMO-TOKEN' } })
 })
+
+test('Grok Bot tile opens webhook target setup and supports edit, Bearer auth, and bidirectional callback controls', async () => {
+  const connectCalls = []
+  const setCalls = []
+  const grokBotOff = {
+    id: 'grok-bot',
+    name: 'Grok Bot',
+    category: 'work',
+    about: 'Run Grok Bot webhook routines',
+    auth: { kind: 'webhook' },
+    bridged: true,
+    state: 'off',
+    offFor: [],
+    tools: 0,
+    grokBot: {
+      targets: [],
+      callback: {
+        enabled: false,
+        mode: 'off',
+        reachable: false,
+        running: false,
+        listenHost: '127.0.0.1',
+        listenPort: 17842,
+        boundPort: null,
+        publicBaseUrl: '',
+        callbackUrl: 'http://127.0.0.1:17842/v1/grok-bot/callback',
+        localCallbackUrl: 'http://127.0.0.1:17842/v1/grok-bot/callback',
+        requireSignature: false,
+        hasSecret: false,
+        pendingCount: 0,
+        receivedCount: 0,
+      },
+      routinePrompt: 'Send POST back to payload.callback.url',
+      recentRequests: [],
+    },
+  }
+  const actions = {
+    connectorConnect: (id, body) => {
+      connectCalls.push({ id, body })
+      if (body?.action === 'test-target') return Promise.resolve({ testResult: { ok: true, targetId: body.targetId, status: 200, runUuid: 'run-abc12345' } })
+      if (body?.action === 'reveal-callback-secret') return Promise.resolve({ callbackSecret: 'whsec_test_cb' })
+      return Promise.resolve({ connectors: [] })
+    },
+    connectorSet: (id, patch) => { setCalls.push({ id, patch }); return Promise.resolve({ connectors: [] }) },
+    connectorDisconnect: () => Promise.resolve({ connectors: [] }),
+    connectorRetry: () => Promise.resolve({ connectors: [] }),
+  }
+  slots.length = 0
+  renderPage({ roster: { connectors: { connectors: [grokBotOff], mail: { accounts: [], google: false } } }, actions })
+  const tile = collect(n => n.props?.className === 'bt-app' && flatten(n).includes('Grok Bot'))[0]
+  assert.ok(tile, 'Grok Bot tile rendered')
+  const tileConnectBtn = (() => {
+    let found = null
+    const walk = (node) => {
+      if (!node || typeof node !== 'object') return
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (node.type === 'button' && flatten(node).join('') === 'Connect') found = node
+      walk(node.props?.children)
+    }
+    walk(tile)
+    return found
+  })()
+  assert.ok(tileConnectBtn, 'Grok Bot tile Connect button')
+  tileConnectBtn.props.onClick()
+  await flush()
+  // Secondary options (Description, Auth mode) stay folded until expanded.
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Description (optional)').length, 0)
+  assert.equal(collect(n => n.type === 'button' && flatten(n).join('') === 'Standard Webhooks').length, 0)
+  const demoKey = ['demo', 'key', '1'].join('-')
+  fill('Grok Bot name', 'Researcher')
+  fill('Webhook URL', 'https://api.example.com/automations/webhook/demo')
+  fill('Webhook API key', demoKey)
+  click('Connect')
+  await flush()
+  assert.deepEqual(structuredClone(connectCalls.at(-1)), {
+    id: 'grok-bot',
+    body: {
+      name: 'Researcher',
+      webhookUrl: 'https://api.example.com/automations/webhook/demo',
+      authMode: 'bearer',
+      secret: demoKey,
+    },
+  })
+
+  // Render ready state with unreachable local callback (no publicBaseUrl yet) and requireSignature=false:
+  // No slug badge, no recent debug feed, Advanced folded by default, and short unreachable hint shown.
+  const grokBotUnreachable = {
+    ...grokBotOff,
+    state: 'ready',
+    account: 'Researcher',
+    tools: 4,
+    grokBot: {
+      ...grokBotOff.grokBot,
+      targets: [{
+        id: 'researcher',
+        name: 'Researcher',
+        description: 'X research',
+        webhookUrl: 'https://api.example.com/automations/webhook/demo',
+        authMode: 'bearer',
+        host: 'api.example.com',
+        hasSecret: true,
+      }],
+      callback: {
+        ...grokBotOff.grokBot.callback,
+        enabled: true,
+        mode: 'unreachable',
+        reachable: false,
+        running: true,
+        boundPort: 17842,
+        requireSignature: false,
+      },
+      recentRequests: [{ id: 'req-1234', targetId: 'researcher', targetName: 'Researcher', status: 'completed', runUuid: 'run-abc12345', replyPreview: 'Done!' }],
+    },
+  }
+  props = { connector: grokBotUnreachable, actions }
+  slots.length = 0
+  render(ConnectorRow)
+  const unreachableText = flatten(concrete).join(' ')
+  assert.ok(unreachableText.includes('Researcher'))
+  assert.equal(collect(n => n.props?.className === 'bt-tag').length, 0, 'no redundant slug or status badges')
+  assert.ok(unreachableText.includes('Requires a public https:// URL'))
+  assert.ok(!unreachableText.includes('Copy routine prompt'), 'routine prompt hidden while callback is unreachable')
+  assert.ok(!unreachableText.includes('Local receiver'), 'advanced local receiver folded by default')
+  assert.ok(!unreachableText.includes('Copy callback secret'), 'HMAC secret buttons must stay hidden when requireSignature is false')
+  assert.ok(!unreachableText.includes('Recent callbacks'), 'debug callback feed omitted from settings panel')
+
+  // Expanding Advanced reveals Local receiver and Callback port.
+  click('Advanced')
+  await flush()
+  assert.ok(flatten(concrete).join(' ').includes('Local receiver'))
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Callback port').length, 1)
+
+  // Edit existing target flow (target with description opens More options automatically)
+  click('Edit')
+  await flush()
+  assert.equal(collect(n => n.type === 'input' && n.props?.['aria-label'] === 'Description (optional)').length, 1)
+  fill('Grok Bot name', 'Researcher Pro')
+  click('Save')
+  await flush()
+  assert.deepEqual(structuredClone(connectCalls.at(-1)), {
+    id: 'grok-bot',
+    body: {
+      action: 'update-target',
+      targetId: 'researcher',
+      name: 'Researcher Pro',
+      webhookUrl: 'https://api.example.com/automations/webhook/demo',
+      authMode: 'bearer',
+      description: 'X research',
+    },
+  })
+
+  // Test target surfaces HTTP status + runUuid
+  click('Test')
+  await flush()
+  assert.deepEqual(structuredClone(connectCalls.at(-1)), { id: 'grok-bot', body: { action: 'test-target', targetId: 'researcher' } })
+  assert.ok(flatten(concrete).join(' ').includes('run-abc1'))
+
+  // Render ready state with public https:// callback + requireSignature=true
+  const grokBotReady = {
+    ...grokBotUnreachable,
+    grokBot: {
+      ...grokBotUnreachable.grokBot,
+      callback: {
+        ...grokBotUnreachable.grokBot.callback,
+        mode: 'public-https',
+        reachable: true,
+        publicBaseUrl: 'https://cb.example.com',
+        callbackUrl: 'https://cb.example.com/v1/grok-bot/callback',
+        requireSignature: true,
+        hasSecret: true,
+      },
+    },
+  }
+  props = { connector: grokBotReady, actions }
+  slots.length = 0
+  render(ConnectorRow)
+  assert.ok(flatten(concrete).join(' ').includes('https://cb.example.com/v1/grok-bot/callback'))
+  click('Copy callback secret')
+  await flush()
+  assert.deepEqual(structuredClone(connectCalls.at(-1)), { id: 'grok-bot', body: { action: 'reveal-callback-secret' } })
+  fill('Public callback URL', 'https://cb2.example.com')
+  click('Save')
+  await flush()
+  assert.deepEqual(structuredClone(setCalls.at(-1)), {
+    id: 'grok-bot',
+    patch: { callback: { publicBaseUrl: 'https://cb2.example.com', listenPort: 17842 } },
+  })
+
+  // Clipboard write rejection shows an explicit failure notice instead of "Rotated and copied"
+  const origWrite = clipboard.writeText
+  clipboard.writeText = () => Promise.reject(new Error('denied'))
+  try {
+    actions.connectorConnect = (id, body) => {
+      connectCalls.push({ id, body })
+      return Promise.resolve({ callbackSecret: 'whsec_rotated_fail' })
+    }
+    click('Rotate secret')
+    await flush()
+    await flush()
+    const renderedText = flatten(concrete).join(' ')
+    assert.ok(renderedText.includes('Secret rotated, but clipboard copy failed'))
+    assert.ok(!renderedText.includes('Rotated and copied'))
+    click('Copy')
+    await flush()
+    assert.ok(flatten(concrete).join(' ').includes('Could not copy to clipboard'))
+  } finally {
+    clipboard.writeText = origWrite
+  }
+})

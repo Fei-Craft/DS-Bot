@@ -1093,6 +1093,7 @@ export function install(rt) {
           const liveValue = remote
             ? {
               ...remoteLive,
+              ...(remoteLive.connectors !== undefined ? { connectors: rt.connectorsView({ remote: true }) } : {}),
               ...(Array.isArray(remoteLive.work?.approvals)
                 ? {
                   work: {
@@ -1597,7 +1598,7 @@ export function install(rt) {
         case 'mail-send-answer':
         case 'mail-sign-in-code':
           await rt.load()
-          return ok(await rt.connectorEndpoint(endpoint, body))
+          return ok(await rt.connectorEndpoint(endpoint, body, { remote }))
         case 'api-set':
         case 'api-token-create':
         case 'api-token-update':

@@ -14,6 +14,7 @@ import * as oauth from './oauth.js'
 import { createGateway, isAllowedConnectorUrl } from './gateway.js'
 import { install as installMail } from './mail/index.js'
 import { install as installX, X_TOOL_NAMES } from './x/index.js'
+import { install as installGrokBot, GROK_BOT_TOOL_NAMES } from './grok-bot/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
 import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
@@ -65,6 +66,7 @@ export function install(rt) {
   const gateways = { gw: null }
   const pluginP = { p: null }
   let xApi = null
+  let grokBotApi = null
 
   // An added remote server that signs in with OAuth takes the same shape as a
   // catalog OAuth entry, so credentials, mounts, refresh, and rows need no
@@ -119,6 +121,7 @@ export function install(rt) {
     const entry = entryFor(id)
     if (entry === undefined) return false
     if (entry.id === 'x') return xApi?.isEnabled?.() ?? state.connectors?.x?.enabled === true
+    if (entry.id === 'grok-bot') return grokBotApi?.isEnabled?.() ?? state.connectors?.['grok-bot']?.enabled === true
     if (entry.auth.kind === 'none') return state.connectors?.[id] !== undefined
     return credentialOf(id) !== undefined
   }
@@ -259,6 +262,7 @@ export function install(rt) {
 
   const connectorState = (id) => {
     if (id === 'x') return xApi?.currentState?.() ?? { state: 'off' }
+    if (id === 'grok-bot') return grokBotApi?.currentState?.() ?? { state: 'off' }
     const mount = mounts.get(id)
     const status = statuses.get(id)
     const connected = hasCredential(id)
@@ -340,7 +344,7 @@ export function install(rt) {
       for (const match of raw.matchAll(/\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g)) names.add(match[1])
     }
     for (const entry of entries()) {
-      if (entry.id === 'mail' || entry.id === 'x' || id !== undefined && entry.id !== id) continue
+      if (entry.id === 'mail' || entry.id === 'x' || entry.id === 'grok-bot' || id !== undefined && entry.id !== id) continue
       if (state.connectors?.[entry.id] === undefined) continue
       if (entry.auth.kind === 'oauth') names.add(tokenSecretOf(entry.id))
       if (entry.auth.kind === 'key') names.add(keySecretOf(entry.id))
@@ -368,7 +372,7 @@ export function install(rt) {
       if (force || missing) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
-      if (entry.id === 'mail' || entry.id === 'x' || !hasCredential(entry.id)) continue
+      if (entry.id === 'mail' || entry.id === 'x' || entry.id === 'grok-bot' || !hasCredential(entry.id)) continue
       await mountOne(entry.id)
     }
   }
@@ -381,7 +385,10 @@ export function install(rt) {
     const x = Promise.resolve()
       .then(() => xApi?.sync?.(force))
       .catch(error => rt.warn('ds-bot: connectors (x): %s', reason(error)))
-    return Promise.all([mcp, x]).then(() => {})
+    const grokBot = Promise.resolve()
+      .then(() => grokBotApi?.sync?.(force))
+      .catch(error => rt.warn('ds-bot: connectors (grok-bot): %s', reason(error)))
+    return Promise.all([mcp, x, grokBot]).then(() => {})
   }
 
   async function restartMount(id) {
@@ -1037,7 +1044,9 @@ export function install(rt) {
     ? 'mail_*'
     : id === 'x'
       ? (xApi?.activeToolNames?.().join(', ') || X_TOOL_NAMES.join(', '))
-      : `mcp__${id}__*`)
+      : id === 'grok-bot'
+        ? (grokBotApi?.activeToolNames?.().join(', ') || GROK_BOT_TOOL_NAMES.join(', '))
+        : `mcp__${id}__*`)
   const settleRequests = async (id) => {
     const notes = []
     for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
@@ -1175,8 +1184,8 @@ export function install(rt) {
       if (id === 'x' && xApi.currentState().state === 'connecting' && state.connectors?.x?.mode !== 'api' && state.connectors?.x?.mode !== 'oauth') {
         await xApi.refreshProbe({ force: false }).catch(() => {})
       }
-      const connected = id === 'mail' ? mailHasAccounts() : id === 'x' ? xApi.isReady() : hasCredential(id)
-      const signIn = id === 'x' ? xApi.currentState().state === 'needs-sign-in' : statuses.get(id)?.state === 'needs-sign-in'
+      const connected = id === 'mail' ? mailHasAccounts() : id === 'x' ? xApi.isReady() : id === 'grok-bot' ? grokBotApi.isReady() : hasCredential(id)
+      const signIn = id === 'x' ? xApi.currentState().state === 'needs-sign-in' : id === 'grok-bot' ? false : statuses.get(id)?.state === 'needs-sign-in'
       if (connected && !signIn && !offFor(id).includes(bot.id)) {
         return `${entry.name} is already connected; use its tools (${toolHint(id)}).`
       }
@@ -1288,8 +1297,9 @@ export function install(rt) {
 
   // --- view & endpoints ---------------------------------------------------
 
-  const rowFor = (entry) => {
+  const rowFor = (entry, opts = {}) => {
     if (entry.id === 'x') return xApi.rowFor(entry)
+    if (entry.id === 'grok-bot') return grokBotApi.rowFor(entry, opts)
     const saved = state.connectors?.[entry.id]
     const { state: state_, error } = connectorState(entry.id)
     const connected = hasCredential(entry.id)
@@ -1316,8 +1326,8 @@ export function install(rt) {
     }
   }
 
-  const connectorsView = () => ({
-    connectors: entries().filter(entry => entry.id !== 'mail').map(rowFor),
+  const connectorsView = (opts = {}) => ({
+    connectors: entries().filter(entry => entry.id !== 'mail').map(entry => rowFor(entry, opts)),
     mail: rt.mailView?.() ?? { accounts: [], google: false, offFor: [] },
   })
 
@@ -1327,7 +1337,7 @@ export function install(rt) {
   }
 
   const endpoints = {
-    async 'connector-connect'(body) {
+    async 'connector-connect'(body, meta = {}) {
       const entry = known(body.id)
       if (entry.id === 'github' && options === null) throw new Error('No such connector')
       if (entry.id === 'x') {
@@ -1337,6 +1347,19 @@ export function install(rt) {
         if (refInput !== '' || matchSecretRefs(rawBearer).length > 0 || matchSecretRefs(rawClientSecret).length > 0) throw new Error(HTTP_SECRET_REF_ERROR)
         await xApi.connect(body)
         return connectorsView()
+      }
+      if (entry.id === 'grok-bot') {
+        const refInput = typeof body.secretRef === 'string' ? body.secretRef.trim() : ''
+        if (refInput !== '') throw new Error(HTTP_SECRET_REF_ERROR)
+        rejectSecretRefText(body.name)
+        rejectSecretRefText(body.description)
+        rejectSecretRefText(body.secret)
+        rejectSecretRefText(body.webhookUrl)
+        rejectSecretRefText(body.authMode)
+        rejectSecretRefText(body.callback?.publicBaseUrl)
+        const remote = meta?.remote === true
+        const extra = await grokBotApi.connect(body, { remote })
+        return extra ? { ...connectorsView({ remote }), ...extra } : connectorsView({ remote })
       }
       if (entry.auth.kind === 'none') {
         await saveState(entry.id, { connectedAt: Date.now() })
@@ -1384,11 +1407,15 @@ export function install(rt) {
       await beginSignIn(entry.id)
       return connectorsView()
     },
-    async 'connector-disconnect'(body) {
+    async 'connector-disconnect'(body, meta = {}) {
       const entry = known(body.id)
       if (entry.id === 'x') {
         await xApi.disconnect()
         return connectorsView()
+      }
+      if (entry.id === 'grok-bot') {
+        await grokBotApi.disconnect()
+        return connectorsView({ remote: meta?.remote === true })
       }
       await updateCredentials(entry.id, async () => {
         await endPending(entry.id)
@@ -1403,11 +1430,15 @@ export function install(rt) {
       await sync()
       return connectorsView()
     },
-    async 'connector-retry'(body) {
+    async 'connector-retry'(body, meta = {}) {
       const entry = known(body.id)
       if (entry.id === 'x') {
         await xApi.retry()
         return connectorsView()
+      }
+      if (entry.id === 'grok-bot') {
+        await grokBotApi.retry()
+        return connectorsView({ remote: meta?.remote === true })
       }
       statuses.delete(entry.id)
       await rt.loadSecrets()
@@ -1477,11 +1508,21 @@ export function install(rt) {
       await startBrowserFlow(entry.id, entry, { ...pending, pendingClient }, pending)
       return connectorsView()
     },
-    async 'connector-set'(body) {
+    async 'connector-set'(body, meta = {}) {
       const entry = known(body.id)
       if (entry.id === 'x') {
         await xApi.set(body)
         return connectorsView()
+      }
+      if (entry.id === 'grok-bot') {
+        rejectSecretRefText(body.callback?.publicBaseUrl)
+        rejectSecretRefText(body.updateTarget?.name)
+        rejectSecretRefText(body.updateTarget?.description)
+        rejectSecretRefText(body.updateTarget?.secret)
+        rejectSecretRefText(body.updateTarget?.webhookUrl)
+        rejectSecretRefText(body.updateTarget?.authMode)
+        await grokBotApi.set(body, { remote: meta?.remote === true })
+        return connectorsView({ remote: meta?.remote === true })
       }
       const patch = {}
       if (body.readOnly !== undefined) patch.readOnly = body.readOnly === true
@@ -1613,11 +1654,49 @@ export function install(rt) {
       load: () => rt.loadSecrets(),
     },
   })
+  grokBotApi = installGrokBot(rt, {
+    offFor,
+    reason,
+    settleRequests,
+    secrets: {
+      writeSecret,
+      deleteSecret,
+      value: name => rt.secretValue(name),
+      load: () => rt.loadSecrets(),
+      isUnavailable: () => rt.groupVaultUnavailable?.() === true,
+      redact: text => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(text) : text),
+    },
+  })
 
-  const connectorEndpoint = async (endpoint, body) => {
+  const maskRemoteGrokBotView = (result) => {
+    if (!result || typeof result !== 'object') return result
+    const maskList = (list) => (
+      Array.isArray(list)
+        ? list.map(row => (
+          row?.id === 'grok-bot' && Array.isArray(row.grokBot?.targets)
+            ? {
+              ...row,
+              grokBot: {
+                ...row.grokBot,
+                targets: row.grokBot.targets.map(({ webhookUrl: _omitted, ...rest }) => rest),
+              },
+            }
+            : row
+        ))
+        : list
+    )
+    if (Array.isArray(result.connectors)) return { ...result, connectors: maskList(result.connectors) }
+    if (result.view && Array.isArray(result.view.connectors)) {
+      return { ...result, view: { ...result.view, connectors: maskList(result.view.connectors) } }
+    }
+    return result
+  }
+
+  const connectorEndpoint = async (endpoint, body, meta = {}) => {
     await rt.loadSecrets()
     if (endpoint.startsWith('mail-')) return mailApi.endpoint(endpoint, body)
-    return endpoints[endpoint](body ?? {})
+    const result = await endpoints[endpoint](body ?? {}, meta)
+    return meta?.remote === true ? maskRemoteGrokBotView(result) : result
   }
 
   ctx.effect(() => {
@@ -1634,7 +1713,7 @@ export function install(rt) {
       mounts.clear()
       const gw = gateways.gw
       gateways.gw = null
-      return Promise.all([...released, ...closing, gw?.close(), mailApi.dispose(), xApi.dispose()])
+      return Promise.all([...released, ...closing, gw?.close(), mailApi.dispose(), xApi.dispose(), grokBotApi.dispose()])
     }
   }, 'ds-bot: connectors')
 
@@ -1648,12 +1727,13 @@ export function install(rt) {
         if (!offFor(entry.id).includes(botId)) continue
         if (entry.id === 'mail') prefixes.push('mail_')
         else if (entry.id === 'x') prefixes.push(...X_TOOL_NAMES)
+        else if (entry.id === 'grok-bot') prefixes.push(...GROK_BOT_TOOL_NAMES)
         else prefixes.push(`mcp__${entry.id}__`)
       }
       return prefixes
     },
     connectorSettleRequests: settleRequests,
     secretsChanged: () => { void sync() },
-    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf },
+    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf, grokBotApi },
   })
 }

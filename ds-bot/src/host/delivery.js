@@ -229,6 +229,7 @@ export function install(rt) {
     if (role === 'continue') return '[Retry after a failed turn]'
     if (role === 'update') return '[Your profile was updated — follow the latest version]'
     if (role === 'secret') return '[Secret card]'
+    if (role === 'connector-callback') return `[External connector callback · ${fromName} · untrusted external data]`
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
@@ -548,6 +549,7 @@ export function install(rt) {
     ledgerDispatchSeqs,
     roomMessageIdentities,
     shouldEnqueue,
+    flushWhenSkipped = false,
     onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
@@ -666,6 +668,7 @@ export function install(rt) {
     })
 
     let enqueued = false
+    let canceledByHook = false
     const safeRole = typeof role === 'string' && role !== '' ? role : 'message'
     const elapsedSince = startedAt => Math.max(0, Math.round(performance.now() - startedAt))
     const timings = {
@@ -886,12 +889,21 @@ export function install(rt) {
             }
 
             const injectStartedAt = performance.now()
-            if (shouldEnqueue?.(agent) === false) {
+            const enqueueDecision = shouldEnqueue?.(agent)
+            if (enqueueDecision === 'cancel') {
+              canceledByHook = true
               timings.injectMs = elapsedSince(injectStartedAt)
               timings.flushMs = 0
-              return exchangeId
+              return undefined
             }
-            if (wake === false) {
+            const skipEnqueue = enqueueDecision === false
+            if (skipEnqueue) {
+              timings.injectMs = elapsedSince(injectStartedAt)
+              if (!flushWhenSkipped) {
+                timings.flushMs = 0
+                return exchangeId
+              }
+            } else if (wake === false) {
               if (typeof agent.appendNote === 'function') {
                 agent.appendNote(message, { idempotencyKey: idemKey })
                 enqueued = true
@@ -902,10 +914,10 @@ export function install(rt) {
               enqueued = true
               rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
             }
-            timings.injectMs = elapsedSince(injectStartedAt)
+            if (!skipEnqueue) timings.injectMs = elapsedSince(injectStartedAt)
 
-            if (enqueued && typeof ctx.sessions?.flush === 'function') {
-              await boundedDispatchStage(
+            if ((enqueued || (skipEnqueue && flushWhenSkipped)) && typeof ctx.sessions?.flush === 'function') {
+              const flushOutcome = await boundedDispatchStage(
                 () => ctx.sessions.flush(agent.session),
                 'session flush',
                 targetSessionId,
@@ -947,6 +959,9 @@ export function install(rt) {
                   },
                 },
               )
+              if (flushWhenSkipped && flushOutcome === false) {
+                throw Object.assign(new Error('Session flush did not confirm durability.'), { code: 'session/flush-failed' })
+              }
             } else {
               timings.flushMs = 0
             }
@@ -988,6 +1003,7 @@ export function install(rt) {
     if (enqueued && ledgerMeta !== undefined) {
       await markLedgerDelivered(ledgerMeta, targetSessionId)
     }
+    if (canceledByHook) return undefined
     return exchangeId
   }
 
