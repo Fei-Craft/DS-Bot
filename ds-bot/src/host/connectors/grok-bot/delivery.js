@@ -391,9 +391,11 @@ export function createDeliveryManager({
 
   // After a synchronous `wait=true` tool call returns, verify whether DSH has
   // persisted the `tool/result` event and settle `sync_pending -> sync` so
-  // completed synchronous records participate in normal terminal pruning without
-  // ever waking the Bot early if DSH is still writing the turn.
-  function scheduleSyncConfirmation(requestId, delayMs = 2_000) {
+  // completed synchronous records participate in normal terminal pruning.
+  // If the originating turn is still running, retry confirmation briefly; once
+  // the turn stops/ends without a successful `tool/result`, fall back to the
+  // idempotent async delivery path (which re-checks `tool/result` under lease).
+  function scheduleSyncConfirmation(requestId, delayMs = 2_000, attempt = 0) {
     if (isDisposed() || !isHostWritable() || syncConfirmTimers.has(requestId)) return
     const myEpoch = getLifecycleEpoch()
     const timer = setTimeout(() => {
@@ -404,20 +406,35 @@ export function createDeliveryManager({
       if (!rec || rec.deliveryState !== 'sync_pending') return
       const sid = rec.sessionId || rt.chatOf?.(rec.botId)
       const liveAgent = sid ? rt.ctx?.get?.('agents')?.get?.(sid) : undefined
-      if (!liveAgent) return
+      if (!liveAgent) {
+        // No live agent object (e.g. session unloaded/stopped): let async
+        // recovery resolve the session under lease and confirm or deliver.
+        void attemptAsyncDelivery(rec)
+        return
+      }
       const deliveryKey = `grok-bot:cb:${rec.id}`
       if (!hasDeliveredKeyInAgent(liveAgent, deliveryKey, {
         requestId: rec.id,
         syncToolCallId: rec.syncToolCallId ?? '',
         checkSyncToolResult: true,
       })) {
+        if (liveAgent.status === 'running' && attempt < 5) {
+          scheduleSyncConfirmation(requestId, delayMs, attempt + 1)
+          return
+        }
+        // Turn ended or was stopped without a successful `tool/result`: fall back
+        // to idempotent async delivery (which re-checks session evidence under lease).
+        void attemptAsyncDelivery(rec)
         return
       }
       void (async () => {
         try {
           if (typeof rt.ctx?.sessions?.flush === 'function' && liveAgent.session !== undefined) {
             const flushed = await rt.ctx.sessions.flush(liveAgent.session)
-            if (flushed === false) return
+            if (flushed === false) {
+              void attemptAsyncDelivery(rec)
+              return
+            }
           }
           if (isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) return
           await store.serializeForRequest(rec.id, async () => {
@@ -429,7 +446,7 @@ export function createDeliveryManager({
           })
           rt.notifyLive?.()
         } catch {
-          // Leave `sync_pending` intact for recovery on next sync/restart.
+          void attemptAsyncDelivery(rec)
         }
       })()
     }, delayMs)

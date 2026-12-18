@@ -401,6 +401,7 @@ export function createGrokBotTools({
             ...(idempotencyKey !== '' ? { idempotencyKey, requestFingerprint: fingerprint } : {}),
             messagePreview: message.slice(0, 140),
             status: 'pending',
+            expectsCallback: canCallback,
             dispatchPhase: 'queued',
             createdAt: now,
             updatedAt: now,

@@ -23,6 +23,10 @@ export function isActiveStatus(status) {
   return status === 'pending' || status === 'unknown'
 }
 
+function isQuotaTrackedRecord(rec) {
+  return isActiveStatus(rec?.status) && rec?.expectsCallback !== false
+}
+
 export function fingerprintRequest({ targetId, message, extraContext }) {
   const payload = JSON.stringify({
     targetId: String(targetId ?? ''),
@@ -120,7 +124,7 @@ export function createRequestStore({
     }
     const terminalIds = []
     for (const [id, rec] of requests) {
-      if (!isActiveStatus(rec.status) && rec.deliveryState !== 'pending' && rec.deliveryState !== 'sync_pending') {
+      if (!isQuotaTrackedRecord(rec) && rec.deliveryState !== 'pending' && rec.deliveryState !== 'sync_pending') {
         terminalIds.push(id)
       }
     }
@@ -134,7 +138,7 @@ export function createRequestStore({
   function activeRequestCount() {
     let count = 0
     for (const rec of requests.values()) {
-      if (isActiveStatus(rec.status)) count += 1
+      if (isQuotaTrackedRecord(rec)) count += 1
     }
     return count
   }
@@ -196,6 +200,7 @@ export function createRequestStore({
             ...(typeof item.runUuid === 'string' && item.runUuid !== '' ? { runUuid: item.runUuid } : {}),
             ...(typeof item.dispatchPhase === 'string' && item.dispatchPhase !== '' ? { dispatchPhase: item.dispatchPhase } : {}),
             ...(typeof item.syncToolCallId === 'string' && item.syncToolCallId !== '' ? { syncToolCallId: item.syncToolCallId } : {}),
+            ...(typeof item.expectsCallback === 'boolean' ? { expectsCallback: item.expectsCallback } : {}),
             messagePreview: String(item.messagePreview ?? ''),
             status,
             createdAt: Number(item.createdAt) || Date.now(),
@@ -263,6 +268,7 @@ export function createRequestStore({
       ...(rec.runUuid ? { runUuid: rec.runUuid } : {}),
       ...(rec.dispatchPhase ? { dispatchPhase: rec.dispatchPhase } : {}),
       ...(rec.syncToolCallId ? { syncToolCallId: rec.syncToolCallId } : {}),
+      ...(typeof rec.expectsCallback === 'boolean' ? { expectsCallback: rec.expectsCallback } : {}),
       messagePreview: redact(rec.messagePreview),
       status: rec.status,
       createdAt: rec.createdAt,

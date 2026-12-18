@@ -1451,6 +1451,31 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     assert.equal(deliveredAfterFast.length, 0, 'fresh signed retry after persisted tool/result must confirm sync with zero duplicate Bot wakes')
     assert.equal(apiRef._internals.requests.get(fastReqId).deliveryState, 'sync')
 
+    // 3b. P1: If the turn stopped WITHOUT a successful `tool/result`, confirmation timer auto-falls back to async delivery
+    failFastCbPost = true
+    const stoppedDeliveries = []
+    env.rt.deliver = async (opts) => {
+      const stoppedAgent = { status: 'idle', inbox: { nextStep: [], nextTurn: [] }, session: { snapshotEvents: () => [] } }
+      if (opts.shouldEnqueue?.(stoppedAgent) === false) return 'exch-unexpected-skip'
+      stoppedDeliveries.push(opts)
+      return 'exch-stopped-fallback'
+    }
+    env.rt.ctx = {
+      get: (k) => (k === 'agents' ? new Map([['sess-m1', { status: 'idle', inbox: { nextStep: [], nextTurn: [] }, session: { snapshotEvents: () => [] } }]]) : undefined),
+    }
+    await sendTool.execute(
+      { target: 'targeta', message: 'Stopped turn sync', wait: true, timeout_seconds: 10 },
+      { agent: { id: 'sess-m1' }, callId: 'call-stopped-turn' },
+    )
+    const stoppedReqId = outboundHits.at(-1).requestId
+    assert.equal(apiRef._internals.requests.get(stoppedReqId).deliveryState, 'sync_pending')
+    for (let i = 0; i < 60 && stoppedDeliveries.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(stoppedDeliveries.length, 1, 'stopped turn without tool/result must auto-fallback to async delivery')
+    assert.equal(apiRef._internals.requests.get(stoppedReqId).deliveryState, 'delivered')
+    delete env.rt.ctx
+
     // 4. P1-2: Removing TargetB while a 6th request is queued for a send slot prevents stale POST
     outboundHits.length = 0
     gateA = []
