@@ -3,12 +3,13 @@
 // and the child environment hygiene. Everything here is a pure function with
 // injected filesystem seams; no real desktop install is touched.
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   WORKBUDDY_PACKAGE_PIN,
+  ensureOverlay,
   findDesktopInstall,
   findHarnessInstall,
   nodeVersionOutOfWindow,
@@ -36,9 +37,9 @@ test('the runtime window is 22.15 through 24.x, nothing else', () => {
   assert.equal(nodeVersionOutOfWindow({ major: 26, minor: 10, patch: 0 }), 'newer')
 })
 
-test('a configured runtime outside the window is refused with guidance', () => {
+test('a configured runtime outside the window is refused with guidance', async () => {
   const abs = process.platform === 'win32' ? 'C:\\tools\\node.exe' : '/opt/node/bin/node'
-  const result = resolveNodeRuntime({
+  const result = await resolveNodeRuntime({
     override: abs,
     env: {},
     versionOf: () => ({ major: 26, minor: 10, patch: 0 }),
@@ -49,9 +50,9 @@ test('a configured runtime outside the window is refused with guidance', () => {
   assert.match(result.error, /DSH_WORKBUDDY_NODE/)
 })
 
-test('a configured runtime inside the window is accepted, electron flagged', () => {
+test('a configured runtime inside the window is accepted, electron flagged', async () => {
   const abs = process.platform === 'win32' ? 'C:\\tools\\electron.exe' : '/opt/node/electron'
-  const result = resolveNodeRuntime({
+  const result = await resolveNodeRuntime({
     override: abs,
     env: {},
     versionOf: () => ({ major: 22, minor: 17, patch: 0 }),
@@ -61,13 +62,13 @@ test('a configured runtime inside the window is accepted, electron flagged', () 
   assert.equal(result.source, 'configured')
 })
 
-test('a non-absolute runtime override is refused', () => {
-  const result = resolveNodeRuntime({ override: 'node', env: {}, versionOf: () => undefined })
+test('a non-absolute runtime override is refused', async () => {
+  const result = await resolveNodeRuntime({ override: 'node', env: {}, versionOf: () => undefined })
   assert.match(result.error ?? '', /absolute path/)
 })
 
-test('the host runtime is used when it sits inside the window', () => {
-  const result = resolveNodeRuntime({
+test('the host runtime is used when it sits inside the window', async () => {
+  const result = await resolveNodeRuntime({
     env: {},
     probe: () => ({ file: '/host/node', envPrefix: {}, version: { major: 22, minor: 18, patch: 0 }, source: 'host-node' }),
   })
@@ -75,8 +76,8 @@ test('the host runtime is used when it sits inside the window', () => {
   assert.equal(result.source, 'host-node')
 })
 
-test('without any candidate the error names the requirement', () => {
-  const result = resolveNodeRuntime({ env: {}, probe: () => undefined })
+test('without any candidate the error names the requirement', async () => {
+  const result = await resolveNodeRuntime({ env: {}, probe: () => undefined })
   assert.ok(result.error !== undefined)
   assert.match(result.error, /Node 22\.15–24\.x/)
 })
@@ -159,8 +160,8 @@ test('validateOverlay rejects incomplete identity', () => {
   }), undefined)
 })
 
-test('resolveHarnessSetup reports the first missing piece as a stage error', () => {
-  const missingPackage = resolveHarnessSetup('workbuddy-desktop', {
+test('resolveHarnessSetup reports the first missing piece as a stage error', async () => {
+  const missingPackage = await resolveHarnessSetup('workbuddy-desktop', {
     env: {},
     configDir: join(tmpdir(), 'dsb-cfg-x'),
     probe: () => ({ file: '/host/node', envPrefix: {}, version: { major: 22, minor: 17, patch: 0 }, source: 'host-node' }),
@@ -173,7 +174,7 @@ test('resolveHarnessSetup reports the first missing piece as a stage error', () 
   assert.match(missingPackage.error ?? '', /never|not installed|not found/i)
 })
 
-test('resolveHarnessSetup refuses when no desktop or overlay is available', () => {
+test('resolveHarnessSetup refuses when no desktop or overlay is available', async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsb-wb-inst-'))
   try {
     const packageRoot = join(root, 'node_modules', '@tencent-ai', 'agent-harness')
@@ -182,7 +183,7 @@ test('resolveHarnessSetup refuses when no desktop or overlay is available', () =
     writeFileSync(join(packageRoot, 'lib', 'server', 'public.js'), '')
     writeFileSync(join(packageRoot, 'lib', 'transport', 'stdio.js'), '')
     writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({ version: WORKBUDDY_PACKAGE_PIN }))
-    const result = resolveHarnessSetup('workbuddy-desktop', {
+    const result = await resolveHarnessSetup('workbuddy-desktop', {
       env: {},
       configDir: join(tmpdir(), 'dsb-cfg-x'),
       packageOverride: root,
@@ -283,7 +284,7 @@ test('probeHarnessRoute finds a servable route end to end', async () => {
   try {
     const { harnessRoot, desktopRoot } = syntheticInstall(root)
     const { probeHarnessRoute } = await import('../src/host/local-agents/workbuddy.js')
-    const probe = probeHarnessRoute('workbuddy-desktop', {
+    const probe = await probeHarnessRoute('workbuddy-desktop', {
       env: { DSH_WORKBUDDY_HARNESS: harnessRoot },
       probe: hostProbe22,
       roots: [desktopRoot],
@@ -303,12 +304,12 @@ test('probeHarnessRoute is undefined when any piece is missing, without writing 
   try {
     const { probeHarnessRoute } = await import('../src/host/local-agents/workbuddy.js')
     // Nothing installed at all.
-    assert.equal(probeHarnessRoute('workbuddy-desktop', { env: {}, managedDir: managed, probe: hostProbe22, roots: [] }), undefined)
+    assert.equal(await probeHarnessRoute('workbuddy-desktop', { env: {}, managedDir: managed, probe: hostProbe22, roots: [] }), undefined)
     // Package present but desktop missing.
     const { harnessRoot } = syntheticInstall(root)
-    assert.equal(probeHarnessRoute('workbuddy-desktop', { env: { DSH_WORKBUDDY_HARNESS: harnessRoot }, managedDir: managed, probe: hostProbe22, roots: [] }), undefined)
+    assert.equal(await probeHarnessRoute('workbuddy-desktop', { env: { DSH_WORKBUDDY_HARNESS: harnessRoot }, managedDir: managed, probe: hostProbe22, roots: [] }), undefined)
     // Runtime outside the window: refused even when everything else resolves.
-    assert.equal(probeHarnessRoute('workbuddy-desktop', {
+    assert.equal(await probeHarnessRoute('workbuddy-desktop', {
       env: { DSH_WORKBUDDY_HARNESS: harnessRoot },
       managedDir: managed,
       probe: () => undefined,
@@ -323,9 +324,9 @@ test('probeHarnessRoute is undefined when any piece is missing, without writing 
   }
 })
 
-test('a configured runtime override probes its version synchronously', () => {
+test('a configured runtime override reports the version its executable probes', async () => {
   const abs = process.execPath
-  const result = resolveNodeRuntime({ override: abs, env: {} })
+  const result = await resolveNodeRuntime({ override: abs, env: {} })
   const version = parseNodeVersionLine(process.versions.node)
   if (nodeVersionOutOfWindow(version) === undefined) {
     assert.deepEqual(result.version, version)
@@ -335,16 +336,66 @@ test('a configured runtime override probes its version synchronously', () => {
   }
 })
 
-test('a user-supplied overlay must be absolute and valid', async () => {
-  const { ensureOverlay } = await import('../src/host/local-agents/workbuddy.js')
+test('a user-supplied overlay must be absolute and valid', () => {
   const relative = ensureOverlay('workbuddy-desktop', { env: { DSH_WORKBUDDY_CN_OVERLAY: 'overlay.json' } })
   assert.match(relative.error ?? '', /absolute path/)
-  const file = join(mkdtempSync(join(tmpdir(), 'dsb-wb-ovl-')), 'overlay.json')
-  writeFileSync(file, JSON.stringify({ schemaVersion: 1, kind: 'overlay', productName: 'WorkBuddy', applicationName: 'WorkBuddy', productVersion: '1', networkEnvironment: 'public', deploymentType: 'saas' }))
-  const supplied = ensureOverlay('workbuddy-desktop', { env: { DSH_WORKBUDDY_CN_OVERLAY: file } })
-  assert.equal(supplied.error, undefined)
-  assert.equal(supplied.source, 'configured')
-  assert.equal(supplied.path, file)
-  const wrongEdition = ensureOverlay('workbuddy-desktop-ai', { env: { DSH_WORKBUDDY_AI_OVERLAY: file } })
-  assert.match(wrongEdition.error ?? '', /applicationName must be "workbuddy-ai"/)
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-wb-ovl-'))
+  try {
+    const file = join(dir, 'overlay.json')
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, kind: 'overlay', productName: 'WorkBuddy', applicationName: 'WorkBuddy', productVersion: '1', networkEnvironment: 'public', deploymentType: 'saas' }))
+    const supplied = ensureOverlay('workbuddy-desktop', { env: { DSH_WORKBUDDY_CN_OVERLAY: file } })
+    assert.equal(supplied.error, undefined)
+    assert.equal(supplied.source, 'configured')
+    assert.equal(supplied.path, file)
+    const wrongEdition = ensureOverlay('workbuddy-desktop-ai', { env: { DSH_WORKBUDDY_AI_OVERLAY: file } })
+    assert.match(wrongEdition.error ?? '', /applicationName must be "workbuddy-ai"/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the managed overlay cleanup keeps the other product and removes only its own stale copies', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dsb-wb-desk-'))
+  const managed = mkdtempSync(join(tmpdir(), 'dsb-wb-mng-'))
+  try {
+    const cliDir = join(base, 'WorkBuddy', 'versions', '5.12.3', 'resources', 'app.asar.unpacked', 'cli')
+    mkdirSync(cliDir, { recursive: true })
+    writeFileSync(join(cliDir, 'product.json'), JSON.stringify({
+      productName: 'WorkBuddy', applicationName: 'WorkBuddy', productVersion: '5.12.3',
+      networkEnvironment: 'public', deploymentType: 'saas',
+    }))
+    const targetDir = join(managed, 'workbuddy')
+    mkdirSync(targetDir, { recursive: true })
+    // workbuddy-desktop is a prefix of workbuddy-desktop-ai: the international
+    // product's own overlay must survive the Chinese product's cleanup.
+    const aiCopy = join(targetDir, 'workbuddy-desktop-ai-5.12.3-0123456789abcdef.overlay.json')
+    const staleCn = join(targetDir, 'workbuddy-desktop-5.12.0-fedcba9876543210.overlay.json')
+    writeFileSync(aiCopy, '{}')
+    writeFileSync(staleCn, '{}')
+    const install = { install: join(base, 'WorkBuddy'), version: '5.12.3', productJson: join(cliDir, 'product.json') }
+    const result = ensureOverlay('workbuddy-desktop', { env: {}, managedDir: managed, install })
+    assert.equal(result.error, undefined)
+    assert.equal(existsSync(aiCopy), true, 'the other product keeps its managed overlay')
+    assert.equal(existsSync(staleCn), false, "this product's own stale copy is still removed")
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+    rmSync(managed, { recursive: true, force: true })
+  }
+})
+
+test('the child environment gets its own temp dir, loopback proxy exemption and host version', () => {
+  const env = workbuddyChildEnv({
+    PATH: '/usr/bin',
+    HTTP_PROXY: 'http://proxy.invalid:8080',
+    NO_PROXY: 'example.com',
+  }, { configDir: '/profile/config', tempDir: '/profile/tmp', hostVersion: '9.9.9' })
+  assert.equal(env.TMPDIR, '/profile/tmp', 'macOS and Linux read TMPDIR first')
+  assert.equal(env.DSH_VERSION, '9.9.9')
+  // Windows carries one effective spelling, POSIX carries both.
+  const exempt = [env.NO_PROXY, env.no_proxy].filter(value => typeof value === 'string').join(' ')
+  assert.match(exempt, /example\.com/, 'the existing exclusion survives')
+  assert.match(exempt, /127\.0\.0\.1/)
+  assert.match(exempt, /localhost/)
+  assert.match(exempt, /::1/)
+  assert.equal(workbuddyChildEnv({ PATH: '/usr/bin' }, { configDir: '/profile/config', tempDir: '/profile/tmp', hostVersion: '' }).DSH_VERSION, undefined)
 })

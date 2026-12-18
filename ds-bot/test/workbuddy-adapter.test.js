@@ -6,11 +6,11 @@
 // workbuddy-harness.test.js.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -20,6 +20,20 @@ import { WorkbuddyHarnessEngine } from '../src/host/local-agents/workbuddy-harne
 import { ENGINES } from '../src/host/local-agents/engines.js'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/fake-workbuddy-harness.mjs', import.meta.url))
+
+// Every temp dir the adapter creates is removed once the file's tests are
+// done; the children that could still hold one are killed by finish() first.
+const tempDirs = []
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+after(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
 
 function harnessSpec() {
   const spec = ENGINES['local-workbuddy-desktop']
@@ -41,8 +55,8 @@ function makeAdapter(ctx, records = {}, { fixtureArgs = [], ...deps } = {}) {
           runtime: { file: process.execPath, envPrefix: {} },
           install: { packageRoot: 'unused' },
           overlay: { path: 'unused', overlay: { applicationName: 'WorkBuddy', productName: 'WorkBuddy' } },
-          configDir: mkdtempSync(join(tmpdir(), 'dsb-wba-cfg-')),
-          tempDir: mkdtempSync(join(tmpdir(), 'dsb-wba-tmp-')),
+          configDir: tempDir('dsb-wba-cfg-'),
+          tempDir: tempDir('dsb-wba-tmp-'),
         },
         spawnChild: (file, args, options) => {
           const child = spawn(process.execPath, [FIXTURE, ...fixtureArgs], { ...options, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -54,8 +68,8 @@ function makeAdapter(ctx, records = {}, { fixtureArgs = [], ...deps } = {}) {
     record: sessionId => records[sessionId],
     saveRecord: (sessionId, record) => { records[sessionId] = record },
     presetFor: () => 'workspace-write',
-    cwdFor: async () => mkdtempSync(join(tmpdir(), 'dsb-wba-cwd-')),
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-wba-probe-')),
+    cwdFor: async () => tempDir('dsb-wba-cwd-'),
+    probeCwd: () => tempDir('dsb-wba-probe-'),
     toolsFor: () => [],
     ...deps,
   })
@@ -100,17 +114,18 @@ const texts = agent => agent.session.snapshotEvents()
 const recorded = file => readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line))
 
 test('the adapter drives the harness with the wire contract the route promises', async (t) => {
-  const record = join(mkdtempSync(join(tmpdir(), 'dsb-wba-rec-')), 'traffic.jsonl')
-  const { ctx, agent, adapter } = await boot({ fixtureArgs: ['--record', record] })
+  const record = join(tempDir('dsb-wba-rec-'), 'traffic.jsonl')
+  const { ctx, agent, adapter } = await boot({ fixtureArgs: ['--strict-initialized', '--record', record] })
   t.after(() => finish(ctx, adapter))
   const idle = waitForIdle(ctx, agent)
   await send(agent, 'wire check')
   await idle
 
   const frames = recorded(record)
-  // The fixture gates session/new on the initialized notification, so a
-  // recorded session/new already proves the full handshake went out; what the
-  // log pins down is the wire contract of each call.
+  // --strict-initialized makes the fixture refuse session/new until the
+  // `initialized` notification arrived, so a recorded session/new proves the
+  // whole handshake went out. The fixture logs every inbound method before it
+  // answers, so a method the driver must never send would show up here too.
   const newSession = frames.find(frame => frame.method === 'session/new')
   assert.ok(newSession !== undefined, `session/new must reach the harness: ${frames.map(f => f.method).join(',')}`)
   assert.ok(isAbsolute(newSession.params.cwd), `cwd must be absolute, got ${newSession.params.cwd}`)

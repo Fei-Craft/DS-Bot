@@ -9,11 +9,25 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WorkbuddyHarnessEngine } from '../src/host/local-agents/workbuddy-harness.js'
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/fake-workbuddy-harness.mjs', import.meta.url))
+
+// Every temp dir this file creates is removed once its tests are done; the
+// children that could still hold one are killed by closeEngine() first.
+const tempDirs = []
+const tempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+after(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
 
 // An engine whose child is the fixture instead of the production child host.
 // Everything downstream of the spawn — framing, handshake, session lifecycle —
@@ -30,8 +44,8 @@ function makeEngine({ fixtureArgs = [], spec = {}, deps = {} } = {}) {
       runtime: { file: process.execPath, envPrefix: {} },
       install: { packageRoot: 'unused' },
       overlay: { path: 'unused', overlay: { applicationName: 'WorkBuddy', productName: 'WorkBuddy' } },
-      configDir: mkdtempSync(join(tmpdir(), 'dsb-wb-cfg-')),
-      tempDir: mkdtempSync(join(tmpdir(), 'dsb-wb-tmp-')),
+      configDir: tempDir('dsb-wb-cfg-'),
+      tempDir: tempDir('dsb-wb-tmp-'),
       ...(deps.setup ?? {}),
     },
     spawnChild: (file, args, options) => {
@@ -80,7 +94,7 @@ test('initialize rejects a protocol that is not Harness v1', async () => {
 })
 
 test('a missing child executable rejects startup instead of crashing the host', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dsb-wb-missing-'))
+  const dir = tempDir('dsb-wb-missing-')
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const engine = makeEngine()
   t.after(() => closeEngine(engine))
@@ -89,9 +103,12 @@ test('a missing child executable rejects startup instead of crashing the host', 
 })
 
 test('session/new parses configOptions and applies the preset mode', async () => {
-  const engine = makeEngine()
+  // The fake session starts in bypass, so the driver has to switch it to the
+  // read-only preset's mode through session/set_config_option for the open to
+  // succeed at all.
+  const engine = makeEngine({ fixtureArgs: ['--initial-mode=bypass'] })
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'read-only', requiredPreset: () => 'read-only', signal: undefined })
     assert.ok(typeof session.acpSessionId === 'string' && session.acpSessionId.startsWith('wb-'))
     assert.equal(session.modesAdvertised, true)
@@ -116,7 +133,7 @@ test('session/new parses configOptions and applies the preset mode', async () =>
 test('a required preset the agent cannot hold fails open', async () => {
   const engine = makeEngine({ fixtureArgs: ['--unknown-modes'] })
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     await assert.rejects(
       engine.open('s1', { cwd, preset: 'read-only', requiredPreset: () => 'read-only' }),
       error => error?.code === 'LOCAL_AGENT_MODE',
@@ -130,7 +147,7 @@ test('a required preset the agent cannot hold fails open', async () => {
 test('a custom-typed mode surface fails closed instead of being guessed', async () => {
   const engine = makeEngine({ fixtureArgs: ['--wrong-mode-type'] })
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     await assert.rejects(
       engine.open('s1', { cwd, preset: 'read-only', requiredPreset: () => 'read-only' }),
       error => error?.code === 'LOCAL_AGENT_MODE',
@@ -144,7 +161,7 @@ test('a custom-typed mode surface fails closed instead of being guessed', async 
 test('prompt resolves at the terminal idle, after chunks arrived in order', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     const order = []
     const reader = (async () => {
@@ -174,7 +191,7 @@ test('prompt resolves at the terminal idle, after chunks arrived in order', asyn
 test('turn usage arrives with done as one snapshot, never summed frames', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     const reader = (async () => {
       const events = []
@@ -201,7 +218,7 @@ test('turn usage arrives with done as one snapshot, never summed frames', async 
 test('permission requests bridge to approval events and answer the agent', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     const reader = (async () => {
       const events = []
@@ -233,7 +250,7 @@ test('elicitation is answered with an explicit cancel', async () => {
   const elicitations = []
   const engine = makeEngine({ deps: { onElicitation: params => elicitations.push(params) } })
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     const reader = (async () => {
       const events = []
@@ -260,7 +277,7 @@ test('elicitation is answered with an explicit cancel', async () => {
 test('a requires_action state never settles the turn; only terminal idle does', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     const reader = (async () => {
       const events = []
@@ -287,10 +304,10 @@ test('a requires_action state never settles the turn; only terminal idle does', 
 })
 
 test('a crash after the ACK ends the turn in error and the prompt is never resent', async () => {
-  const markerDir = mkdtempSync(join(tmpdir(), 'dsb-wb-crash-'))
+  const markerDir = tempDir('dsb-wb-crash-')
   const engine = makeEngine({ fixtureArgs: ['--crash-after-ack-once', join(markerDir, 'once')] })
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     const reader = (async () => {
       const events = []
@@ -318,7 +335,7 @@ test('a crash after the ACK ends the turn in error and the prompt is never resen
 test('cancel settles the turn through terminal idle cancelled', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     const events = []
     const reader = (async () => {
@@ -348,7 +365,7 @@ test('cancel settles the turn through terminal idle cancelled', async () => {
 test('resume uses session/resume without replayFrom', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const first = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     const cliId = first.acpSessionId
     await engine.closeSession(first, { forget: true })
@@ -364,7 +381,7 @@ test('resume uses session/resume without replayFrom', async () => {
 test('a lost session falls back to a fresh one unless resumeOnly', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined, resumeId: 'wb-never-existed' })
     assert.notEqual(session.acpSessionId, 'wb-never-existed')
     assert.equal(session.resumed, false)
@@ -381,10 +398,11 @@ test('a lost session falls back to a fresh one unless resumeOnly', async () => {
 test('the loopback MCP is offered as http mcpServers in session/new', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const mcp = { url: 'http://127.0.0.1:9/mcp', token: 'tok' }
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined, mcp })
     assert.equal(session.mcpAttached, true)
+    assert.equal(engine.caps.mcpMode, 'http', 'the loopback server was offered over http, not stdio')
     rmSync(cwd, { recursive: true, force: true })
   } finally {
     await closeEngine(engine)
@@ -392,10 +410,10 @@ test('the loopback MCP is offered as http mcpServers in session/new', async () =
 })
 
 test('http MCP rejection falls back to stdio, never silently to none', async () => {
-  const recordPath = join(mkdtempSync(join(tmpdir(), 'dsb-wb-rec-')), 'record.jsonl')
+  const recordPath = join(tempDir('dsb-wb-rec-'), 'record.jsonl')
   const engine = makeEngine({ fixtureArgs: ['--reject-http-mcp', '--record', recordPath] })
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const mcp = { url: 'http://127.0.0.1:9/mcp', token: 'tok' }
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined, mcp })
     // The fixture accepted the retry over stdio (it only rejects http):
@@ -420,7 +438,7 @@ test('http MCP rejection falls back to stdio, never silently to none', async () 
 test('listModels reads the model config of a throwaway session', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const models = await engine.listModels({ cwd })
     assert.deepEqual(models.map(model => model.id), ['fake/model-large', 'fake/model-small'])
     rmSync(cwd, { recursive: true, force: true })
@@ -432,10 +450,110 @@ test('listModels reads the model config of a throwaway session', async () => {
 test('a pinned model is switched at open and verified', async () => {
   const engine = makeEngine()
   try {
-    const cwd = mkdtempSync(join(tmpdir(), 'dsb-wb-cwd-'))
+    const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined, model: 'fake/model-small' })
     assert.equal(session.liveModel, 'fake/model-small')
     rmSync(cwd, { recursive: true, force: true })
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('the engine serves again after close() with a fresh child', async () => {
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    await engine.close({ forceKillAfterMs: 200 })
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const events = []
+    const reader = (async () => {
+      for (;;) {
+        const event = await session.next()
+        events.push(event)
+        if (event.type === 'done' || event.type === 'error') return
+      }
+    })()
+    await engine.prompt(session, [{ type: 'text', text: 'after the close' }], {})
+    await reader
+    const texts = events.filter(event => event.type === 'text').map(event => event.text).join('')
+    assert.match(texts, /ok: after the close/)
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('a pinned model the agent does not list fails open and leaves no session behind', async () => {
+  const recordPath = join(tempDir('dsb-wb-rec-'), 'record.jsonl')
+  const engine = makeEngine({ fixtureArgs: ['--record', recordPath] })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    await assert.rejects(
+      engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined, model: 'fake/model-absent' }),
+      error => error?.code === 'LOCAL_AGENT_MODEL',
+    )
+    assert.equal(engine.sessions.has('s1'), false, 'the rejected open leaves no session in the engine')
+    const record = readFileSync(recordPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.ok(record.some(entry => entry.method === 'session/close'), 'the agent side session is closed, not left running')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('a pinned model fails open when the agent lists no model at all', async () => {
+  const engine = makeEngine({ fixtureArgs: ['--no-model-config'] })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    await assert.rejects(
+      engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined, model: 'fake/model-small' }),
+      error => error?.code === 'LOCAL_AGENT_MODEL',
+    )
+    assert.equal(engine.sessions.has('s1'), false, 'the rejected open leaves no session in the engine')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('a cancel that is never acknowledged isolates the session and fails the next prompt', async () => {
+  const engine = makeEngine({ fixtureArgs: ['--no-cancel-ack'], deps: { cancelAckTimeoutMs: 200 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    // The first turn hangs and the fake swallows session/cancel, so the driver
+    // never sees the terminal idle that would release the session.
+    const wedged = engine.prompt(session, [{ type: 'text', text: 'hang forever' }], {}).catch(() => {})
+    await delay(80)
+    engine.cancel(session)
+    await assert.rejects(
+      engine.prompt(session, [{ type: 'text', text: 'second turn' }], {}),
+      error => error?.code === 'LOCAL_AGENT_EXIT',
+    )
+    assert.equal(session.dead, true, 'a wedged cancelled turn isolates the session')
+    void wedged
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('a turn that loses its required preset mid-turn is cancelled and reports the mode error', async () => {
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'read-only', requiredPreset: () => 'read-only' })
+    const events = []
+    const reader = (async () => {
+      for (;;) {
+        const event = await session.next()
+        events.push(event)
+        if (event.type === 'done' || event.type === 'error') return
+      }
+    })()
+    await engine.prompt(session, [{ type: 'text', text: 'lose-preset mid turn' }], {})
+    await reader
+    const error = events.find(event => event.type === 'error')
+    assert.ok(error !== undefined, `expected an error event in ${events.map(event => event.type)}`)
+    assert.equal(error.error.code, 'LOCAL_AGENT_MODE')
+    assert.equal(events.some(event => event.type === 'done'), false, 'a turn stopped for the mode never reports done')
   } finally {
     await closeEngine(engine)
   }

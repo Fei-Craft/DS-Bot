@@ -31,6 +31,7 @@
 //   --crash-after-ack-once=<file>      exit(1) after ACKing the next prompt once
 //   --exit-after-turn                  exit(0) after a turn settles idle
 //   --no-cancel-ack                    session/cancel never settles the turn
+//   --initial-mode=<value>             sessions start in this mode, not in plan
 //   --slow-ack=<ms>                    delay the prompt ACK
 //   --state-file=<path>                persist sessions across restarts
 //   --record <path>                    append every session/mcp inbound call as JSONL
@@ -41,6 +42,7 @@
 //   "elicitation-form"          -> elicitation/create (mode form) mid-turn
 //   "elicitation-url"           -> elicitation/create (mode url) mid-turn
 //   "hang"                      -> never settles until session/cancel
+//   "lose-preset"              -> config_option_update moves mode away, then hangs
 //   "requires-action-then-idle" -> running → requires_action → idle end_turn
 //   "max-tokens"                -> settles idle with stopReason max_tokens
 //   otherwise                   -> a thought chunk, one tool call, "ok"
@@ -84,8 +86,8 @@ const exitAfterTurn = has('--exit-after-turn')
 const noCancelAck = has('--no-cancel-ack')
 const slowAckMs = Number(argValue('--slow-ack') ?? 0)
 const stateFile = argValue('--state-file')
-const recordAt = argv.indexOf('--record')
-const recordPath = recordAt === -1 ? undefined : argv[recordAt + 1]
+const recordPath = argValue('--record')
+const initialMode = argValue('--initial-mode')
 const record = (method, params) => {
   if (recordPath !== undefined) appendFileSync(recordPath, `${JSON.stringify({ method, params, pid: process.pid })}\n`)
 }
@@ -102,7 +104,12 @@ let authenticated = authAuthenticated
 if (stateFile) {
   try {
     for (const [key, value] of Object.entries(JSON.parse(readFileSync(stateFile, 'utf8')))) sessions.set(key, value)
-    nextId = sessions.size
+    // A restored id must never be handed out again: continue after the largest
+    // numeric suffix in the state file, not after the session count.
+    for (const key of sessions.keys()) {
+      const numeric = /^wb-(\d+)$/.exec(key)
+      if (numeric !== null) nextId = Math.max(nextId, Number(numeric[1]))
+    }
   } catch {}
 }
 const saveSessions = () => {
@@ -254,6 +261,14 @@ async function runTurn(session, prompt) {
     session.hanging = true
     return
   }
+  if (text.includes('lose-preset')) {
+    // The agent widens the session's own mode while the turn is still running;
+    // the driver has to stop the turn instead of running on wider.
+    session.mode = 'bypass'
+    update(sessionId, { sessionUpdate: 'config_option_update', configOptions: configOptionsFor(session) })
+    session.hanging = true
+    return
+  }
   if (text.includes('requires-action-then-idle')) {
     update(sessionId, { sessionUpdate: 'state_update', state: 'requires_action' })
     setTimeout(() => finish('required action resolved'), 40)
@@ -276,10 +291,13 @@ async function runTurn(session, prompt) {
         { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
       ],
     })
+    // The engine answers { outcome: { outcome, optionId } }; a bare string or
+    // a missing optionId must not be mistaken for a selection.
     const outcome = answer?.result?.outcome
-    if (outcome === 'cancelled') { settleIdle(session, 'cancelled'); return }
-    if (outcome?.outcome !== 'selected' || outcome.optionId.startsWith('reject')) { finish('denied'); return }
-    finish(`allowed via ${outcome.optionId}`)
+    if (outcome?.outcome === 'cancelled') { settleIdle(session, 'cancelled'); return }
+    const optionId = outcome?.outcome === 'selected' && typeof outcome.optionId === 'string' ? outcome.optionId : undefined
+    if (optionId === undefined || optionId.startsWith('reject')) { finish('denied'); return }
+    finish(`allowed via ${optionId}`)
     return
   }
   if (text.includes('elicitation-form')) {
@@ -373,6 +391,10 @@ process.stdin.on('data', (chunk) => {
       continue
     }
     const { id, method, params = {} } = message
+    // Every inbound call is recorded before it is dispatched, so a method the
+    // driver must never send shows up in the log even when this fake answers
+    // it with "method not found".
+    if (typeof method === 'string') record(method, params)
     switch (method) {
       case 'initialize': {
         initCount += 1
@@ -396,15 +418,12 @@ process.stdin.on('data', (chunk) => {
         sawInitialized = true
         break
       case 'product/read':
-        record('product/read', params)
         reply(id, productReadResult())
         break
       case 'auth/status':
-        record('auth/status', params)
         reply(id, { authenticated })
         break
       case 'auth/login': {
-        record('auth/login', params)
         if (loginFails) { fail(id, 'login failed: user aborted', -32603); break }
         if (loginNeverCompletes) break
         const complete = () => { authenticated = true; reply(id, {}) }
@@ -425,12 +444,10 @@ process.stdin.on('data', (chunk) => {
         break
       }
       case 'auth/logout':
-        record('auth/logout', params)
         authenticated = false
         reply(id, {})
         break
       case 'session/new': {
-        record('session/new', params)
         if (strictInitialized && !sawInitialized) { fail(id, 'ACP v2 Agent profile is not initialized', -32002); break }
         if (!isAbsolute(String(params.cwd ?? ''))) { fail(id, 'Invalid params: cwd must be absolute', -32602); break }
         const servers = params.mcpServers ?? []
@@ -438,7 +455,7 @@ process.stdin.on('data', (chunk) => {
         if (rejectHttpMcp && servers.some(entry => entry.type === 'http')) { fail(id, 'Invalid params: http mcp unsupported'); break }
         const badStdio = servers.find(server => server.command !== undefined && !isAbsolute(server.command))
         if (badStdio !== undefined) { fail(id, 'Invalid params: stdio mcp command must be absolute', -32602); break }
-        const session = { id: `wb-${++nextId}`, cwd: params.cwd, mode: 'plan', sandbox: 'workspace-write', model: 'fake/model-large', thoughtLevel: 'medium' }
+        const session = { id: `wb-${++nextId}`, cwd: params.cwd, mode: initialMode ?? 'plan', sandbox: 'workspace-write', model: 'fake/model-large', thoughtLevel: 'medium' }
         attachMcp(session, servers)
         sessions.set(session.id, session)
         saveSessions()
@@ -446,7 +463,6 @@ process.stdin.on('data', (chunk) => {
         break
       }
       case 'session/resume': {
-        record('session/resume', params)
         if (crashResume) {
           process.stderr.write('fatal: database locked while resuming session\n')
           process.exit(1)
@@ -476,7 +492,6 @@ process.stdin.on('data', (chunk) => {
         break
       }
       case 'session/list': {
-        record('session/list', params)
         reply(id, {
           sessions: [...sessions.values()].map(session => ({
             sessionId: session.id, cwd: session.cwd, title: null, updatedAt: null,
@@ -485,7 +500,6 @@ process.stdin.on('data', (chunk) => {
         break
       }
       case 'session/fork': {
-        record('session/fork', params)
         const source = sessions.get(params.sessionId)
         if (source === undefined) { fail(id, 'session not found', -32000); break }
         const forked = { ...source, id: `wb-${++nextId}`, mcp: source.mcp }
@@ -495,7 +509,6 @@ process.stdin.on('data', (chunk) => {
         break
       }
       case 'session/close': {
-        record('session/close', params)
         const finishClose = () => {
           if (noSessionClose) return
           if (failSessionClose) { fail(id, 'session/close failed', -32603); return }
@@ -513,7 +526,6 @@ process.stdin.on('data', (chunk) => {
         break
       }
       case 'session/delete': {
-        record('session/delete', params)
         if (!sessions.delete(params.sessionId)) { fail(id, 'session not found', -32000); break }
         saveSessions()
         reply(id, {})
@@ -549,7 +561,6 @@ process.stdin.on('data', (chunk) => {
         const session = sessions.get(params.sessionId)
         if (session === undefined) { fail(id, 'session not found', -32000); break }
         if (session.closed) { fail(id, 'session has no active attachment', -32602); break }
-        record('session/prompt', { ...params, mode: session.mode })
         const messageId = `msg-${++nextMessage}`
         // ACK only: acceptance, never the turn's outcome. Events follow as
         // session/update notifications; idle+stopReason settles the turn.
