@@ -68102,7 +68102,21 @@ var import_react42 = require("react");
 init_i18n();
 var MenuCaret = () => (0, import_react42.createElement)("svg", { className: "bt-model-caret", width: 12, height: 12, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react42.createElement)("path", { d: "M5.5 8l4.5 4.5L14.5 8" }));
 var localModelLabel = (model) => model.id === "default" && isLocalRoute(model.ref) ? t("CLI default") : model.name;
-function useLocalAgents(wanted) {
+function localAgentsInvalidationKey(roster) {
+  if (!roster || typeof roster !== "object") return "";
+  const rev = roster.revision ?? "";
+  const seen = /* @__PURE__ */ new Set();
+  const parts = [];
+  for (const model of Array.isArray(roster.models) ? roster.models : []) {
+    if (!isLocalRoute(model?.ref)) continue;
+    const entry = `${routeOf(model.ref)}:${model.providerName ?? ""}`;
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    parts.push(entry);
+  }
+  return `${rev}#${parts.join("|")}`;
+}
+function useLocalAgents(wanted, invalidationKey = "") {
   const [view, setView] = (0, import_react42.useState)(null);
   const [accounts, setAccounts] = (0, import_react42.useState)(null);
   const [scanning, setScanning] = (0, import_react42.useState)(false);
@@ -68131,7 +68145,7 @@ function useLocalAgents(wanted) {
     return () => {
       genRef.current += 1;
     };
-  }, [wanted]);
+  }, [wanted, invalidationKey]);
   const richByRoute = /* @__PURE__ */ new Map();
   for (const item of Array.isArray(accounts) ? accounts : accounts?.accounts ?? []) {
     const route = item?.route ?? (item?.profileId ? `${item.baseRoute}@${item.profileId}` : item?.baseRoute);
@@ -68924,7 +68938,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const [opening, setOpening] = (0, import_react43.useState)(0);
   const [query, setQuery] = (0, import_react43.useState)("");
   const [tab, setTab] = (0, import_react43.useState)(() => local ? "local" : "model");
-  const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
+  const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local", localAgentsInvalidationKey(roster));
   const reasoning = useEfforts(served, withEfforts ? current2 : void 0, actions, opening);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;
   const currentEffort = picked ?? reasoning?.defaultEffort;
@@ -89567,7 +89581,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const fileRef = (0, import_react81.useRef)(null);
   const dialogRef = (0, import_react81.useRef)(null);
   const portalRef = inline ? void 0 : dialogRef;
-  const localAgents = useLocalAgents(mode === "local");
+  const localAgents = useLocalAgents(mode === "local", localAgentsInvalidationKey(roster));
   const [reading, readModels] = useAgentModels(actions);
   const [role, setRole] = (0, import_react81.useState)("");
   const [instructions, setInstructions] = (0, import_react81.useState)("");

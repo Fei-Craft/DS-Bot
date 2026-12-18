@@ -6572,3 +6572,201 @@ test('clearing runtime cooldown or running full refresh keeps an active warm fai
   assert.equal(warmAfterRefresh.route, backupRoute, 'full refresh must not churn an active warm backup session back to A')
   assert.equal(warmAfterRefresh.sticky, true)
 })
+
+test('post-adoption stale CLI session flush waits past store.js adopting barrier and persists deletion to disk without needing another adoption (R37 P1-1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r37-adopt-flush-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dirA = join(home, 'dir-a')
+  const dirB = join(home, 'dir-b')
+  let onAdoptedCb
+  let adopting = false
+  let diskState = {
+    bots: {},
+    rooms: {},
+    agents: {},
+    localAgents: {
+      custom: [],
+      profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirB }],
+      retiredProfiles: [],
+      globals: {},
+      sessions: { 's-a': { route: 'local-codex-cli@work', cliSessionId: 'thread-a' } },
+      windows: {},
+    },
+  }
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-a': { route: 'local-codex-cli@work', cliSessionId: 'thread-a' } },
+        windows: {},
+      },
+    },
+    readOnly: () => undefined,
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts = {}) => {
+      if (adopting && opts.required) {
+        throw Object.assign(new Error('adopting in progress'), { code: 'ELOCKLOST' })
+      }
+      const undo = opts.stage?.()
+      const snapshot = structuredClone(rt.state)
+      undo?.()
+      diskState = snapshot
+      opts.commit?.()
+      return { ok: true }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // Simulate real store.js reclaimHeld(): `adopting` is true synchronously during onAdopted(),
+  // then clears right after onAdopted() returns.
+  adopting = true
+  Object.assign(rt.state, structuredClone(diskState))
+  onAdoptedCb()
+  adopting = false
+
+  // Deferred post-adoption flush must persist deletion to disk automatically without a second adoption.
+  for (let i = 0; i < 30; i += 1) {
+    if (diskState.localAgents.sessions['s-a'] === undefined) break
+    await new Promise(r => setTimeout(r, 15))
+  }
+  assert.equal(rt.state.localAgents.sessions['s-a'], undefined)
+  assert.equal(diskState.localAgents.sessions['s-a'], undefined, 'deferred flush must persist stale session cleanup to disk after adopting ends')
+})
+
+test('losing write lease aborts an in-flight logout subprocess before it can mutate credentials (R37 P1-2)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r37-logout-abort-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const markerFile = join(home, 'logout-wrote-creds')
+  const { writeFileSync, chmodSync, existsSync } = await import('node:fs')
+  const fakeBin = join(home, 'codex-slow-logout.mjs')
+  // Waits 400ms before mutating credentials so lease loss can abort it beforehand.
+  writeFileSync(fakeBin, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs'
+if (process.argv.includes('logout')) {
+  setTimeout(() => { writeFileSync(${JSON.stringify(markerFile)}, 'mutated'); process.exit(0) }, 400)
+} else {
+  process.exit(0)
+}
+`)
+  chmodSync(fakeBin, 0o755)
+  let readOnlyReason
+  let leaseEpoch = 1
+  let onAdoptedCb
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+    },
+    readOnly: () => readOnlyReason,
+    teamWriteLease: () => leaseEpoch,
+    assertTeamWriteLease: (captured) => {
+      if (captured !== leaseEpoch) throw Object.assign(new Error('write lease lost'), { code: 'ELOCKLOST' })
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async () => {},
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  const logoutPromise = rt.localAgentsEndpoint('local-agent-logout', { route: 'local-codex-cli' })
+  await new Promise(r => setTimeout(r, 60))
+  readOnlyReason = 'locked-by-host-b'
+  leaseEpoch = 2
+  onAdoptedCb()
+
+  await assert.rejects(logoutPromise, err => err?.code === 'bot/read-only' || err?.code === 'ELOCKLOST')
+  await new Promise(r => setTimeout(r, 450))
+  assert.equal(existsSync(markerFile), false, 'aborted logout subprocess must not mutate credentials after lease loss')
+})
+
+test('explicit ephemeral ask() on another route does not erase main conversation warm failover affinity (R37 P2-1)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    probeSignIn: async () => true,
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Warm Backup' })
+  const backupRoute = added.route
+  const adapter = host.getAdapter()
+
+  // Main conversation s-main fails over from A to B, then A recovers.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 20m.' } })
+  adapter.deps.onQuotaFailover({
+    sessionId: 's-main',
+    requestedRoute: 'local-codex-cli',
+    fromRoute: 'local-codex-cli',
+    toRoute: backupRoute,
+    reason: 'quota',
+  })
+  await host.rt.localAgentsEndpoint('local-agent-cooldown-clear', { route: 'local-codex-cli' })
+
+  // An ephemeral ask() explicitly targeting B using the same sessionId must NOT wipe A->B warm affinity.
+  const askSel = adapter.deps.resolveQuotaRoute(backupRoute, { sessionId: 's-main', ephemeral: true })
+  assert.equal(askSel.route, backupRoute)
+
+  // Next main conversation turn with warm B must stay warm on B instead of jumping back to A.
+  const mainSel = adapter.deps.resolveQuotaRoute('local-codex-cli', { sessionId: 's-main', warmRoute: backupRoute })
+  assert.equal(mainSel.route, backupRoute, 'ephemeral ask must not delete main session warm failover binding')
+  assert.equal(mainSel.sticky, true)
+})

@@ -23,7 +23,7 @@ async function load() {
 async function loadPage() {
   const code = await loadClientBundle(`
     export { LocalAgentsPage } from './src/client/local-agents-page.js'
-    export { LocalAgentMenuList, CliList, useLocalAgents, mergeLocalAgents } from './src/client/agent-cards.js'
+    export { LocalAgentMenuList, CliList, localAgentsInvalidationKey, useLocalAgents, mergeLocalAgents } from './src/client/agent-cards.js'
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -2342,5 +2342,50 @@ test('first Remove click re-fetches references so newly bound Bots warn before c
   const removeCalls = calls.filter(c => c.endpoint === 'local-agent-profile-remove')
   assert.equal(removeCalls.length, 1)
   assert.deepEqual(removeCalls[0].payload.expectedRefs, { bots: 1, rooms: 0, classic: 0, archived: 0 })
+  harness.unmount()
+})
+
+test('open useLocalAgents menu re-fetches when roster revision or catalog changes so disabled/renamed accounts update live (R37 P2-2)', async (t) => {
+  const { harness, useLocalAgents, localAgentsInvalidationKey } = await loadPage()
+  let round = 0
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      round += 1
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: round === 1 ? 'Codex CLI' : 'Codex Primary', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: round === 1,
+        }],
+        disabledRoutes: round === 1 ? [] : ['local-codex-cli@work'],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') return { accounts: [], generatedAt: Date.now() }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  let latest = null
+  const Probe = ({ roster }) => {
+    latest = useLocalAgents(true, localAgentsInvalidationKey(roster))
+    return null
+  }
+  const r1 = { revision: 1, models: [{ ref: 'local-codex-cli/default', providerName: 'Codex CLI' }, { ref: 'local-codex-cli@work/default', providerName: 'Codex CLI (Work)' }] }
+  harness.render(harness.React.createElement(Probe, { roster: r1 }))
+  await flush(6)
+  harness.render(harness.React.createElement(Probe, { roster: r1 }))
+  assert.deepEqual(latest.agents.map(a => `${a.route}:${a.name}`), ['local-codex-cli:Codex CLI', 'local-codex-cli@work:Codex CLI (Work)'])
+
+  // Another client disables Work and renames Default -> roster.revision bumps while menu stays open.
+  const r2 = { revision: 2, models: [{ ref: 'local-codex-cli/default', providerName: 'Codex Primary' }] }
+  harness.render(harness.React.createElement(Probe, { roster: r2 }))
+  await flush(6)
+  harness.render(harness.React.createElement(Probe, { roster: r2 }))
+  assert.equal(calls.filter(c => c.endpoint === 'local-agents').length, 2, 'open menu must re-fetch on roster revision change')
+  assert.deepEqual(latest.agents.map(a => `${a.route}:${a.name}`), ['local-codex-cli:Codex Primary'])
+  assert.equal(latest.disabledRoutes.has('local-codex-cli@work'), true)
   harness.unmount()
 })

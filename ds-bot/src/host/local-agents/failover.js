@@ -471,7 +471,7 @@ export class QuotaFailoverPool {
     // same CLI must never keep routing turns or auxiliary asks to the old account.
     const hasSessionId = typeof sessionId === 'string' && sessionId !== ''
     const sessionFailover = hasSessionId ? this.sessionRoutes.get(sessionId) : undefined
-    if (sessionFailover !== undefined && sessionFailover.requestedRoute !== requestedRoute) {
+    if (sessionFailover !== undefined && sessionFailover.requestedRoute !== requestedRoute && !ephemeral) {
       this.sessionRoutes.delete(sessionId)
     }
     const activeSessionFailover = sessionFailover !== undefined && sessionFailover.requestedRoute === requestedRoute

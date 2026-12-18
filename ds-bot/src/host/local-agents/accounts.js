@@ -521,6 +521,7 @@ export class AccountManager {
     this.identityEpoch = new Map() // route -> number
     this.globalIdentityEpoch = 0
     this.children = new Set()    // live login child processes, for host dispose
+    this.activeLogouts = new Set() // live logout subprocesses, for lease-loss abort and host dispose
     this.invalidationChains = new Map() // route -> in-flight invalidation promise chain
     this.pendingReleases = new Map() // route -> route-gate releases parked on failed cleanups
     this.pendingBegins = new Map() // route -> Set<{ cancelled, wake }>
@@ -545,6 +546,9 @@ export class AccountManager {
         terminateChild(child, { processGroup })
       } catch {}
     }
+    for (const op of this.activeLogouts) {
+      try { op.controller.abort() } catch {}
+    }
     const deadline = this.now() + 8_000
     let remaining = 0
     // eslint-disable-next-line no-useless-spread -- the copy is load-bearing: close handlers shrink the live set while the awaits settle.
@@ -553,6 +557,17 @@ export class AccountManager {
       const settled = left === 0 ? false : await this.awaitChildSettled(child, left)
       if (settled) this.children.delete(child)
       else remaining += 1
+    }
+    for (const op of [...this.activeLogouts]) {
+      const left = Math.max(0, deadline - this.now())
+      let timer
+      const settled = left === 0 ? false : await Promise.race([
+        op.done.then(() => true, () => true),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), left)
+        }),
+      ]).finally(() => { clearTimeout(timer) })
+      if (!settled) remaining += 1
     }
     // A close-started settlement — probe, invalidation, persistence — still in
     // flight is as unproven as a live process: the host does not report a
@@ -720,6 +735,13 @@ export class AccountManager {
     }
     for (const route of staleRoutes) {
       void this.cancelLogin(route, { cancelPending: false }).catch(() => {})
+    }
+    for (const op of this.activeLogouts) {
+      try {
+        this.deps.assertWriteLease(op.writeLease)
+      } catch {
+        try { op.controller.abort() } catch {}
+      }
     }
   }
 
@@ -1595,15 +1617,32 @@ export class AccountManager {
           const startStateEpoch = this.deps.stateEpoch?.()
           const startSessions = this.deps.snapshotRouteSessions?.(clean)
           if (fileLogout) {
+            this.deps.assertWriteLease?.(writeLease)
             removeAntigravityProfileTokens(spec.profileDir)
           } else {
             if (spec.socketDir !== undefined) ensureSecureSocketDir(spec.socketDir)
             const launch = launchOf(executable, args)
-            result = await runProbeCommand(launch.file, launch.args, {
-              env: cleanEnv(spec.env ?? {}),
-              timeoutMs: 15_000,
-              spawnOptions: { ...launch.options, windowsHide: true },
-            })
+            this.deps.assertWriteLease?.(writeLease)
+            const logoutController = new AbortController()
+            const logoutDone = Promise.withResolvers()
+            const logoutOp = { route: clean, writeLease, controller: logoutController, done: logoutDone.promise }
+            this.activeLogouts.add(logoutOp)
+            try {
+              result = await runProbeCommand(launch.file, launch.args, {
+                env: cleanEnv(spec.env ?? {}),
+                timeoutMs: 15_000,
+                signal: logoutController.signal,
+                spawnOptions: { ...launch.options, windowsHide: true },
+              })
+            } finally {
+              this.activeLogouts.delete(logoutOp)
+              logoutDone.resolve()
+            }
+            if (result.aborted) {
+              if (this.disposed) throw Object.assign(new Error('the account manager is disposed'), { code: 'bot/invalid' })
+              this.deps.assertWriteLease?.(writeLease)
+              throw Object.assign(new Error(`${spec.name} logout was cancelled`), { code: 'bot/invalid' })
+            }
             if (result.timedOut) {
               throw Object.assign(new Error(`${spec.name} logout timed out`), { code: 'bot/invalid' })
             }

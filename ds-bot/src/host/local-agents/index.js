@@ -967,6 +967,96 @@ export function install(rt, {
     prevSecretsChanged?.()
     if (!disposed) void adapter.secretsChanged?.().catch(() => {})
   }
+  let staleFlushTimer
+  let staleFlushInFlight = false
+  const schedulePendingStaleFlush = (delayMs = 0) => {
+    if (disposed || pendingStaleAdoptedSessions.size === 0) return
+    if (staleFlushTimer !== undefined) {
+      if (delayMs > 0) return
+      clearTimeout(staleFlushTimer)
+      staleFlushTimer = undefined
+    }
+    staleFlushTimer = setTimeout(() => {
+      staleFlushTimer = undefined
+      void flushPendingStaleAdoptedSessions()
+    }, delayMs)
+    staleFlushTimer.unref?.()
+  }
+  const flushPendingStaleAdoptedSessions = async () => {
+    if (disposed || staleFlushInFlight || pendingStaleAdoptedSessions.size === 0) return
+    if (rt.readOnly?.() !== undefined) return
+    staleFlushInFlight = true
+    try {
+      const leaseState = captureWriteLease()
+      const toFlush = []
+      for (const [route, staleMap] of pendingStaleAdoptedSessions) {
+        for (const [sid, staleCliId] of staleMap) toFlush.push([route, sid, staleCliId])
+      }
+      if (toFlush.length === 0) return
+      let committed = false
+      const result = await rt.save?.({
+        required: true,
+        ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
+        stage: () => {
+          assertWriteLease(leaseState)
+          const sessions = store().sessions
+          const removed = []
+          for (const [route, sid, staleCliId] of toFlush) {
+            const rec = sessions[sid]
+            if (rec !== undefined && rec.route === route && rec.cliSessionId === staleCliId) {
+              removed.push([sid, rec])
+              delete sessions[sid]
+            }
+          }
+          return () => {
+            for (const [sid, rec] of removed) {
+              if (!Object.hasOwn(sessions, sid)) sessions[sid] = rec
+            }
+          }
+        },
+        commit: () => {
+          assertWriteLease(leaseState)
+          const sessions = store().sessions
+          for (const [route, sid, staleCliId] of toFlush) {
+            const rec = sessions[sid]
+            if (rec !== undefined && rec.route === route && rec.cliSessionId === staleCliId) {
+              delete sessions[sid]
+            }
+          }
+          committed = true
+        },
+      })
+      if (result?.skipped !== undefined) {
+        if (!disposed && rt.readOnly?.() === undefined) schedulePendingStaleFlush(50)
+        return
+      }
+      if (!committed) {
+        const sessions = store().sessions
+        for (const [route, sid, staleCliId] of toFlush) {
+          const rec = sessions[sid]
+          if (rec !== undefined && rec.route === route && rec.cliSessionId === staleCliId) {
+            delete sessions[sid]
+          }
+        }
+      }
+      for (const [route, sid, staleCliId] of toFlush) {
+        const staleMap = pendingStaleAdoptedSessions.get(route)
+        if (staleMap?.get(sid) === staleCliId) {
+          staleMap.delete(sid)
+          if (staleMap.size === 0) pendingStaleAdoptedSessions.delete(route)
+        }
+      }
+    } catch {
+      if (!disposed && pendingStaleAdoptedSessions.size > 0 && rt.readOnly?.() === undefined) {
+        schedulePendingStaleFlush(50)
+      }
+    } finally {
+      staleFlushInFlight = false
+      if (!disposed && pendingStaleAdoptedSessions.size > 0 && rt.readOnly?.() === undefined && staleFlushTimer === undefined) {
+        schedulePendingStaleFlush(50)
+      }
+    }
+  }
   const offAdopted = rt.onAdopted?.(() => {
     adoptionEpoch += 1
     adapter.dropWindows()
@@ -975,6 +1065,7 @@ export function install(rt, {
     const prevSessionsByRoute = knownRouteSessions
     const nextSignatures = snapshotRouteSignatures()
     adoptedRouteSignatures = nextSignatures
+    let routesChangedOnAdopt = false
     const clearSignInProbeOnly = (route) => {
       const pState = profileProbes.get(route)
       if (pState !== undefined) {
@@ -1014,6 +1105,7 @@ export function install(rt, {
         }
       }
       if (identityChanged) {
+        routesChangedOnAdopt = true
         bumpRouteConfigGen(route)
         if (profileProbes.has(route)) clearProfileProbe(route)
         clearSignInProbeOnly(route)
@@ -1021,12 +1113,12 @@ export function install(rt, {
         quotaProbes.invalidate(route, { dropLastGood: true })
         quotaFailover.clear(route)
       } else if (enabledChanged) {
+        routesChangedOnAdopt = true
         bumpRouteConfigGen(route)
         clearSignInProbeOnly(route)
         quotaProbes.invalidate(route, { dropLastGood: false })
       }
     }
-    const strippedThisAdopt = []
     if (pendingStaleAdoptedSessions.size > 0) {
       const sessions = store().sessions
       for (const [route, staleMap] of [...pendingStaleAdoptedSessions.entries()]) {
@@ -1034,7 +1126,6 @@ export function install(rt, {
           const rec = sessions[sid]
           if (rec !== undefined && rec.route === route && rec.cliSessionId === staleCliId) {
             delete sessions[sid]
-            strippedThisAdopt.push([route, sid, staleCliId])
           } else {
             // Already deleted or replaced by a fresher cliSessionId / route on disk.
             staleMap.delete(sid)
@@ -1047,27 +1138,21 @@ export function install(rt, {
     manager?.cancelStaleLeaseLogins?.()
     adapter.invalidateStaleRoutes()
     applyRoutes()
-    if (strippedThisAdopt.length > 0 && rt.readOnly?.() === undefined) {
-      const leaseState = captureWriteLease()
-      void rt.save?.({
-        required: true,
-        ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
-      }).then((result) => {
-        if (result?.skipped !== undefined) return
-        for (const [route, sid, staleCliId] of strippedThisAdopt) {
-          const staleMap = pendingStaleAdoptedSessions.get(route)
-          if (staleMap?.get(sid) === staleCliId) {
-            staleMap.delete(sid)
-            if (staleMap.size === 0) pendingStaleAdoptedSessions.delete(route)
-          }
-        }
-      }).catch(() => {})
+    if (routesChangedOnAdopt) {
+      void rt.catalog?.({ fresh: true }).catch(() => {})
+    }
+    if (pendingStaleAdoptedSessions.size > 0 && rt.readOnly?.() === undefined) {
+      // Defer past store.js's active `adopting` barrier so `save({ required: true, lease })`
+      // acquires the post-adoption write lease and retries cleanly if transiently busy.
+      schedulePendingStaleFlush(0)
     }
   })
   // The callback returns the disposer: running adapter.dispose() inside the
   // setup would leave the adapter disposed from the moment it installs.
   ctx.effect(() => async () => {
     disposed = true
+    clearTimeout(staleFlushTimer)
+    staleFlushTimer = undefined
     offAdopted?.()
     for (const entry of found.values()) {
       entry.versionAbort?.abort()

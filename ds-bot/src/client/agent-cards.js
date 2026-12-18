@@ -12,8 +12,26 @@ const MenuCaret = () => h('svg', { className: 'bt-model-caret', width: 12, heigh
 
 const localModelLabel = model => (model.id === 'default' && isLocalRoute(model.ref) ? t('CLI default') : model.name)
 
+// Stable invalidation key derived from live roster revision + local-agent catalog entries
+// so open model pickers immediately reload when another client or external adoption
+// disables, renames, adds, or removes a local-agent account.
+export function localAgentsInvalidationKey(roster) {
+  if (!roster || typeof roster !== 'object') return ''
+  const rev = roster.revision ?? ''
+  const seen = new Set()
+  const parts = []
+  for (const model of Array.isArray(roster.models) ? roster.models : []) {
+    if (!isLocalRoute(model?.ref)) continue
+    const entry = `${routeOf(model.ref)}:${model.providerName ?? ''}`
+    if (seen.has(entry)) continue
+    seen.add(entry)
+    parts.push(entry)
+  }
+  return `${rev}#${parts.join('|')}`
+}
+
 // The CLIs found on this machine and the custom agents, read when the list is about to show.
-export function useLocalAgents(wanted) {
+export function useLocalAgents(wanted, invalidationKey = '') {
   const [view, setView] = useState(null)
   const [accounts, setAccounts] = useState(null)
   const [scanning, setScanning] = useState(false)
@@ -37,7 +55,7 @@ export function useLocalAgents(wanted) {
   useEffect(() => {
     if (wanted) void load('local-agents')
     return () => { genRef.current += 1 }
-  }, [wanted])
+  }, [wanted, invalidationKey])
   const richByRoute = new Map()
   for (const item of (Array.isArray(accounts) ? accounts : (accounts?.accounts ?? []))) {
     const route = item?.route ?? (item?.profileId ? `${item.baseRoute}@${item.profileId}` : item?.baseRoute)
