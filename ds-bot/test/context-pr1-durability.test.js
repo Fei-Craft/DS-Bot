@@ -459,6 +459,222 @@ for (const scoped of ['round', 'pinned activity']) {
   })
 }
 
+test('real DSH effortReplay finishEffortReplay preserves failure when inbox.remove emits agent/inbox/discarded', { timeout: 8_000 }, async (t) => {
+  const { root, rt, agent, agents } = await bootRealDshBot(t, {
+    withReasoning: false,
+    rooms: { room: { id: 'room', name: 'Team', members: ['m1'], sessions: { m1: 'member' }, log: [], seen: {}, seq: 0 } },
+    onTurn: async () => ({ text: 'unexpected reply' }),
+  })
+  const route = { provider: 'mock', model: 'm' }
+  const { agent: member } = await agents.create({ sessionId: 'member', agentOptions: route, meta: { cwd: agent.session.header.cwd } })
+  const exchangeId = 'effort-finish-discard-failure'
+  const resolved = []
+  const failed = []
+  const settledUnadmitted = []
+  const finishedLate = []
+  const discardObservations = []
+  rt.roomWaiters.set(exchangeId, {
+    sessionId: member.id,
+    touch() {},
+    say() {},
+    resolve: value => resolved.push(value),
+    fail: value => failed.push(value),
+  })
+  const origSettle = rt.settleUnadmittedRoomCall
+  const origFinish = rt.finishLateRoomExchange
+  rt.settleUnadmittedRoomCall = (...args) => {
+    settledUnadmitted.push(args)
+    return origSettle?.(...args)
+  }
+  rt.finishLateRoomExchange = (...args) => {
+    finishedLate.push(args)
+    return origFinish?.(...args)
+  }
+  root.on('agent/inbox/discarded', ({ agent: a, message }) => {
+    if (a?.id === member.id) {
+      discardObservations.push({ id: message?.id, guarded: rt.isEffortReplayDiscard(message?.id) })
+    }
+  })
+  // Simulate redrive failing while the restored input is still in inbox so finishEffortReplay
+  // itself calls agent.inbox.remove(message.id) with `failure` and triggers synchronous discard.
+  rt.redriveInbox = () => { throw new Error('redrive failed') }
+  t.after(() => {
+    rt.settleUnadmittedRoomCall = origSettle
+    rt.finishLateRoomExchange = origFinish
+  })
+
+  member.model.select({ ...route, reasoningEffort: 'high' })
+  const message = createUserMessage({
+    content: [{ type: 'text', text: 'preserve replay failure' }],
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'room', roomId: 'room', exchangeId, work: 'rw-finish-fail', idempotencyKey: 'key-finish-fail' },
+  })
+  member.followup(message)
+
+  assert.equal(await waitFor(() => failed.length > 0 || resolved.length > 0), true, 'waiter must settle')
+  await member.whenIdle()
+  assert.deepEqual(resolved, [], 'bot-tasks must not swallow the replay failure into resolve(null)')
+  assert.equal(failed.length, 1, 'waiter must fail exactly once')
+  assert.equal(failed[0]?.code, 'UNSUPPORTED_REASONING_EFFORT')
+  assert.deepEqual(settledUnadmitted, [], 'bot-tasks must not double-settle through settleUnadmittedRoomCall')
+  assert.deepEqual(finishedLate, [], 'bot-tasks must not call finishLateRoomExchange for waiter-owned replay')
+  assert.deepEqual(discardObservations, [{ id: message.id, guarded: true }], 'agent.inbox.remove must emit agent/inbox/discarded under isEffortReplayDiscard')
+  assert.equal(rt.isEffortReplayDiscard(message.id), false, 'discard guard must clean up after finishEffortReplay')
+  assert.deepEqual(member.inbox.nextTurn, [])
+})
+
+test('real DSH effortReplay cancelEffortReplay holds flush barrier across synchronous agent/inbox/discarded', { timeout: 8_000 }, async (t) => {
+  const { root, rt, agent, agents } = await bootRealDshBot(t, {
+    withReasoning: false,
+    withPersistence: true,
+    rooms: { room: { id: 'room', name: 'Team', members: ['m1'], sessions: { m1: 'member' }, log: [], seen: {}, seq: 0 } },
+    onTurn: async () => ({ text: 'unexpected reply' }),
+  })
+  const route = { provider: 'mock', model: 'm' }
+  const { agent: member } = await agents.create({ sessionId: 'member', agentOptions: route, meta: { cwd: agent.session.header.cwd } })
+  const exchangeId = 'effort-cancel-flush-barrier'
+  const terminals = []
+  const settledUnadmitted = []
+  rt.roomWaiters.set(exchangeId, {
+    sessionId: member.id,
+    touch() {},
+    say() {},
+    resolve: value => terminals.push({ kind: 'resolve', value }),
+    fail: value => terminals.push({ kind: 'fail', value }),
+  })
+  const origSettle = rt.settleUnadmittedRoomCall
+  rt.settleUnadmittedRoomCall = (...args) => {
+    settledUnadmitted.push(args)
+    return origSettle?.(...args)
+  }
+  const saving = Promise.withResolvers()
+  const releaseSave = Promise.withResolvers()
+  const save = rt.save
+  let pausedSave = false
+  rt.save = async (...args) => {
+    if (!pausedSave && rt.state.sessionModelSelections?.member?.requested?.model === route.model) {
+      pausedSave = true
+      saving.resolve()
+      await releaseSave.promise
+    }
+    return save(...args)
+  }
+  const flushStarted = Promise.withResolvers()
+  const allowFlush = Promise.withResolvers()
+  let gateFlush = false
+  const origFlush = root.sessions.flush.bind(root.sessions)
+  root.sessions.flush = async (session, ...args) => {
+    if (gateFlush && session === member.session) {
+      gateFlush = false
+      flushStarted.resolve()
+      await allowFlush.promise
+    }
+    return origFlush(session, ...args)
+  }
+  t.after(() => {
+    releaseSave.resolve()
+    allowFlush.resolve()
+    rt.settleUnadmittedRoomCall = origSettle
+  })
+
+  member.model.select({ ...route, reasoningEffort: 'high' })
+  const message = createUserMessage({
+    content: [{ type: 'text', text: 'hold flush barrier on cancel' }],
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'room', roomId: 'room', exchangeId, work: 'rw-cancel-barrier', idempotencyKey: 'key-cancel-barrier' },
+  })
+  member.followup(message)
+
+  await saving.promise
+  await member.whenIdle()
+  assert.deepEqual(member.inbox.nextTurn.map(item => item.id), [message.id])
+
+  gateFlush = true
+  const completion = rt.cancelEffortReplay(member.id, { exchangeId })
+  assert.ok(completion && typeof completion.then === 'function', 'cancelEffortReplay must await flush before settling')
+  await flushStarted.promise
+  assert.deepEqual(terminals, [], 'bot-tasks must not breach the sessions.flush barrier during synchronous inbox discard')
+  assert.equal(rt.roomWaiters.has(exchangeId), true, 'roomWaiter must remain registered until flush completes')
+
+  allowFlush.resolve()
+  assert.equal(await completion, true)
+  releaseSave.resolve()
+  await member.whenIdle()
+
+  assert.deepEqual(terminals, [{ kind: 'resolve', value: null }], 'waiter must settle exactly once after flush')
+  assert.deepEqual(settledUnadmitted, [], 'bot-tasks must not double-settle cancelled replay')
+  assert.equal(rt.isEffortReplayDiscard(message.id), false)
+})
+
+test('real DSH external member.cancel during effortReplay settles live room_call once without double-settlement', { timeout: 8_000 }, async (t) => {
+  const { rt, agent, agents } = await bootRealDshBot(t, {
+    withReasoning: false,
+    rooms: { room: { id: 'room', name: 'Team', members: ['m1'], sessions: { m1: 'member' }, log: [], seen: {}, seq: 0 } },
+    onTurn: async () => ({ text: 'unexpected reply' }),
+  })
+  const route = { provider: 'mock', model: 'm' }
+  const { agent: member } = await agents.create({ sessionId: 'member', agentOptions: route, meta: { cwd: agent.session.header.cwd } })
+  const exchangeId = 'effort-external-cancel-once'
+  const terminals = []
+  const settledUnadmitted = []
+  const finishedLate = []
+  rt.roomWaiters.set(exchangeId, {
+    sessionId: member.id,
+    touch() {},
+    say() {},
+    resolve: value => terminals.push(value),
+    fail: value => terminals.push(value),
+  })
+  const origSettle = rt.settleUnadmittedRoomCall
+  const origFinish = rt.finishLateRoomExchange
+  rt.settleUnadmittedRoomCall = (...args) => {
+    settledUnadmitted.push(args)
+    return origSettle?.(...args)
+  }
+  rt.finishLateRoomExchange = (...args) => {
+    finishedLate.push(args)
+    return origFinish?.(...args)
+  }
+  const saving = Promise.withResolvers()
+  const releaseSave = Promise.withResolvers()
+  const save = rt.save
+  let pausedSave = false
+  rt.save = async (...args) => {
+    if (!pausedSave && rt.state.sessionModelSelections?.member?.requested?.model === route.model) {
+      pausedSave = true
+      saving.resolve()
+      await releaseSave.promise
+    }
+    return save(...args)
+  }
+  t.after(() => {
+    releaseSave.resolve()
+    rt.settleUnadmittedRoomCall = origSettle
+    rt.finishLateRoomExchange = origFinish
+  })
+
+  member.model.select({ ...route, reasoningEffort: 'high' })
+  const message = createUserMessage({
+    content: [{ type: 'text', text: 'cancel externally during replay' }],
+    source: { kind: SOURCE_KIND, form: 'relay', role: 'room', roomId: 'room', exchangeId, work: 'rw-ext-cancel', idempotencyKey: 'key-ext-cancel' },
+  })
+  member.followup(message)
+
+  await saving.promise
+  await member.whenIdle()
+  assert.deepEqual(member.inbox.nextTurn.map(item => item.id), [message.id])
+
+  member.cancel({ kind: 'user' })
+  assert.equal(rt.isEffortReplayDiscard(message.id), true, 'external cancel must hold discard guard for the synchronous event dispatch')
+  await Promise.resolve()
+  assert.equal(rt.isEffortReplayDiscard(message.id), false, 'external cancel discard guard must clear in a microtask')
+
+  releaseSave.resolve()
+  await member.whenIdle()
+
+  assert.deepEqual(terminals, [null], 'live roomWaiter must settle exactly once')
+  assert.deepEqual(settledUnadmitted, [], 'bot-tasks must not fall through to settleUnadmittedRoomCall after models settles the waiter')
+  assert.deepEqual(finishedLate, [], 'bot-tasks must not call finishLateRoomExchange after models settles the waiter')
+})
+
 // -----------------------------------------------------------------------------
 // B1: Cache-safe pruning order — skip pruning before steward when it cannot drop
 //     below check line so writeNote runs on the unmutated KV prefix cache.

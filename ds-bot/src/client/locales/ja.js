@@ -2508,6 +2508,7 @@ export const JA = {
   "Loading the provider…": "プロバイダーを読み込み中…",
   "Could not load the provider": "プロバイダーを読み込めませんでした",
   "The provider package is not installed": "プロバイダーパッケージがインストールされていません",
+  "Built-in computer use is turned off": "内蔵のコンピュータ操作はオフです",
   "Install it in this DSH": "この DSH にインストール",
   "Run {command}, then restart DSH.": "{command} を実行してから DSH を再起動してください。",
   "Copy command": "コマンドをコピー",

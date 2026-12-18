@@ -147,6 +147,10 @@ export class ClaudeEngine {
     session.cancel()
   }
 
+  hasPendingCancel(session) {
+    return session !== undefined && (session.pendingCancel !== undefined || (session.cancelledPrompts ?? 0) > 0)
+  }
+
   compact(session) {
     return session.compact()
   }

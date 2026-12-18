@@ -752,6 +752,15 @@ export class CodexEngine {
     return this.cancelTurnId(thread, turnId)
   }
 
+  hasPendingCancel(thread) {
+    return thread !== undefined && (
+      thread.pendingInterrupt !== undefined
+      || thread.interruptFailed === true
+      || thread.pendingStart?.aborted === true
+      || thread.compactionCancel !== undefined
+    )
+  }
+
   // The adapter stopped reading this thread: a later open starts a new queue, or
   // the pump that waits on this one would swallow its first event.
   forget(dshSessionId) {
