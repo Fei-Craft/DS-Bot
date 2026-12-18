@@ -475,6 +475,19 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'avatar-import': return { ok: true }
       case 'avatar-delete': return { ok: true }
       case 'set-flags': return { ok: true }
+      case 'section-save': {
+        const index = state.sections?.findIndex(entry => entry.id === String(body.id ?? '')) ?? -1
+        if (index < 0) throw Object.assign(new Error('Unknown section'), { code: 'bot/not-found' })
+        // Replace the section and the list: the screen memoizes on team.sections.
+        const section = { ...state.sections![index] }
+        if (typeof body.collapsed === 'boolean') {
+          if (body.collapsed) section.collapsed = true
+          else delete section.collapsed
+        }
+        state.sections = state.sections!.map((entry, at) => at === index ? section : entry)
+        touch()
+        return section
+      }
       case 'stop-member-work': {
         const roomId = String(body.roomId ?? '')
         const list = state.work?.rooms?.[roomId]

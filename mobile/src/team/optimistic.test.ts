@@ -102,6 +102,18 @@ test('unknown ids, unknown endpoints and an empty team change nothing', () => {
   assert.equal(optimistic(null, 'update-bot', { id: 'b1' }), null)
 })
 
+test('section-save folds and unfolds that section at once', () => {
+  const base: TeamState = { ...team, sections: [{ id: 's1', name: 'Launch', color: 'blue' }, { id: 's2', name: 'Other' }] }
+  const folded = optimistic(base, 'section-save', { id: 's1', collapsed: true })!
+  assert.equal(folded.sections![0].collapsed, true)
+  assert.equal(folded.sections![1].collapsed, undefined)
+  assert.equal(base.sections![0].collapsed, undefined)
+  const open = optimistic(folded, 'section-save', { id: 's1', collapsed: false })!
+  assert.equal('collapsed' in open.sections![0], false)
+  assert.equal(optimistic(base, 'section-save', { id: 'ghost', collapsed: true }), base)
+  assert.equal(optimistic(base, 'section-save', { id: 's1' }), base)
+})
+
 test('a stale read keeps the guess of a write still in flight', () => {
   const stale = { ...team, bots: [{ ...team.bots[0], permission: 'workspace-write' }, team.bots[1]] }
   const next = withWrites(stale, [{ endpoint: 'update-bot', payload: { id: 'b1', permission: 'read-only' } }])

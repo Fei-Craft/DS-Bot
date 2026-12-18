@@ -4,7 +4,7 @@ import type { Bot, Room, TeamState } from '../connection.ts'
 // remote edit feels instant. Only the writes the screens fire often are
 // mirrored here; anything else (or an unknown id) returns the same object.
 // The reply's state, or a full reload after a failure, always wins afterwards.
-export const OPTIMISTIC = new Set(['update-bot', 'set-main', 'bot-capability', 'update-room'])
+export const OPTIMISTIC = new Set(['update-bot', 'set-main', 'bot-capability', 'update-room', 'section-save'])
 
 export function optimistic(team: TeamState | null, endpoint: string, payload: Record<string, unknown>): TeamState | null {
   if (team === null) return null
@@ -53,6 +53,17 @@ export function optimistic(team: TeamState | null, endpoint: string, payload: Re
       if (patch.permission === null || patch.permission === '') delete room.permission
       next[index] = room
       return { ...team, rooms: next }
+    }
+    case 'section-save': {
+      if (typeof payload.collapsed !== 'boolean' || !Array.isArray(team.sections)) return team
+      const index = team.sections.findIndex(section => section.id === payload.id)
+      if (index === -1) return team
+      const sections = [...team.sections]
+      const section = { ...sections[index] }
+      if (payload.collapsed) section.collapsed = true
+      else delete section.collapsed
+      sections[index] = section
+      return { ...team, sections }
     }
     default:
       return team

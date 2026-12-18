@@ -23,6 +23,8 @@ export const BROWSER_ALLOWED = new Set([
   // Bot and group management
   'create-bot', 'update-bot', 'duplicate-bot', 'delete-bot', 'set-main',
   'create-room', 'update-room', 'delete-room',
+  // Sidebar section fold state
+  'section-save',
   // Folders, workspace, schedules, and memory
   'folders', 'folder-list', 'folder-mkdir', 'team-workspace',
   'schedules', 'schedule-create', 'schedule-delete', 'schedule-pause',
