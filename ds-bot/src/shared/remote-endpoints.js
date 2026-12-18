@@ -84,6 +84,15 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'side-app-preview',
   'side-app-opened',
   'side-app-bytes',
+  // Repository analysis runs git in this computer's own working folders and answers
+  // from its history, so it stays with the window that owns those folders.
+  'repo-analysis-repos',
+  'repo-analysis-report',
+  'repo-analysis-map',
+  'repo-analysis-file',
+  'repo-analysis-person',
+  'repo-analysis-search',
+  'repo-analysis-tech',
   // Enables the host's DSH schedule plugin via pluginManager; engine plugin changes stay on this computer.
   'schedule-enable',
   // Dry-runs an arbitrary unsaved draft check script; stays on this computer.
