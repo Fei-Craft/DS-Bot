@@ -3369,7 +3369,7 @@ export function install(rt) {
       const agent = await rt.resolveAgent(sessionId)
       agent.followup(createUserMessage({
         content: [{ type: 'text', text: handoffReplyText(hold, settled) }],
-        source: { kind: REPLY_KIND, callId: hold.callId ?? hold.id, outcome: 'answered' },
+        source: { kind: REPLY_KIND, callId: hold.callId ?? hold.id, ...(typeof hold.rootCallId === 'string' && hold.rootCallId !== '' ? { rootCallId: hold.rootCallId } : {}), outcome: 'answered' },
       }))
       await ctx.sessions.flush(agent.session)
     } catch (error) {
@@ -3399,6 +3399,7 @@ export function install(rt) {
       at: Number.isFinite(hold?.at) ? hold.at : Date.now(),
       ...(fromBot ? { fromBot: true } : {}),
       ...(hold?.callId !== undefined ? { callId: hold.callId } : {}),
+      ...(typeof hold?.rootCallId === 'string' && hold.rootCallId !== '' ? { rootCallId: hold.rootCallId } : {}),
     })
     rt.inboxChanged?.()
     return true
@@ -3442,12 +3443,14 @@ export function install(rt) {
       if (!enabled() || pendingGlobalDisableCount > 0 || effectiveLevelOf(bot) === 'off') return 'Computer use is off for you.'
       if (rt.taskOwners?.has(sessionId)) return 'Background tasks cannot hand the computer to the user. Report back to your own chat so it can ask the user to take over.'
       const callId = rt.chatOwners.get(sessionId) === bot.id && typeof exec.callId === 'string' ? exec.callId : undefined
+      const rootCallId = callId !== undefined && typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? exec.rootCallId : undefined
       holds.set(bot.id, {
         id: randomUUID(),
         by: 'bot', fromBot: true, surface: 'computer',
         reason: HANDOFF_REASONS.includes(args.reason) ? args.reason : 'other',
         note: String(args.note ?? '').slice(0, 500),
         ...(callId !== undefined ? { callId } : {}),
+        ...(rootCallId !== undefined ? { rootCallId } : {}),
         at: Date.now(),
       })
       const ctl = controlOf(bot.id)

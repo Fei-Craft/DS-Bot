@@ -3543,3 +3543,133 @@ test('recordDirectDeliveryAttempt excludes kind=note rows when stamping waking b
   assert.equal(rows.find(r => r.seq === noteB.seq)?.dshIdempotencyKey, null, 'unscoped note B must NOT receive waking batch dsh_idempotency_key')
   assert.equal(rows.find(r => r.seq === wakingReq.seq)?.dshIdempotencyKey, 'wake-batch-key-1', 'waking request must still receive waking batch dsh_idempotency_key')
 })
+
+test('exactSeq delivery rotated via rotateDeliveryKey never falls back to ackInboxWaking in reconcileDeliveryStatus', (t) => {
+  const { db, path: dbPath } = makeDb(t)
+
+  // Case 1: seq=1 raised last_delivered_seq=1 without being consumed; seq=2 is delivered via exactSeq=2,
+  // then rotated via rotateDeliveryKey, then reconciled after crash.
+  const work = db.createWork({ workId: 'w-exact-rotate', botId: 'botA', kind: 'task', sessionId: 'sess-exact-rotate' }).work
+  const msg1 = db.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'plain 1', wake: true }).message
+  assert.equal(msg1.seq, 1)
+  const claim1 = db.claimReady({ workId: work.workId })
+  db.beginDeliveryAttempt({ workId: work.workId, claimToken: claim1.claimToken, throughSeq: 1, sessionId: 'sess-exact-rotate' })
+  db.reconcileDeliveryStatus({ workId: work.workId, deliveryStatus: { status: 'not_found', consumed: false } })
+  assert.equal(db.getWork(work.workId).lastDeliveredSeq, 1)
+  assert.equal(db.getWork(work.workId).lastConsumedSeq, 0)
+
+  const msg2 = db.receiveMessage({
+    workId: work.workId,
+    kind: 'request',
+    bodyPreview: 'secret receipt',
+    payload: { role: 'secret', callId: 'call-1', text: 'secret granted' },
+    wake: true,
+  }).message
+  assert.equal(msg2.seq, 2)
+
+  const claim2 = db.claimReady({ workId: work.workId })
+  const { deliveryKey: key1 } = db.beginDeliveryAttempt({
+    workId: work.workId,
+    claimToken: claim2.claimToken,
+    throughSeq: 0,
+    exactSeq: 2,
+    sessionId: 'sess-exact-rotate',
+  })
+  assert.equal(db.listInbox(work.workId).find(r => r.seq === 2)?.dshIdempotencyKey, key1)
+
+  const rotated = db.rotateDeliveryKey({
+    workId: work.workId,
+    claimToken: claim2.claimToken,
+    expectedDeliveryKey: key1,
+    nextDeliveryKey: 'coord:w-exact-rotate:rotated-key2',
+  })
+  assert.equal(rotated.rotated, true)
+  assert.equal(
+    db.listInbox(work.workId).find(r => r.seq === 2)?.dshIdempotencyKey,
+    'coord:w-exact-rotate:rotated-key2',
+    'rotateDeliveryKey must sync inbox.dsh_idempotency_key for activeDelivery.exactSeq',
+  )
+
+  const rec1 = db.reconcileDeliveryStatus({
+    workId: work.workId,
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: 'coord:w-exact-rotate:rotated-key2' },
+    autoSettle: true,
+  })
+  assert.equal(rec1.action, 'requeue', 'work with unread seq=1 must requeue rather than settle')
+  const rows1 = db.listInbox(work.workId)
+  assert.notEqual(rows1.find(r => r.seq === 2)?.readAt, null, 'exactSeq=2 must be acknowledged')
+  assert.equal(rows1.find(r => r.seq === 1)?.readAt, null, 'unconsumed plain seq=1 must remain unread')
+  assert.equal(db.getWork(work.workId).lastConsumedSeq, 0, 'last_consumed_seq must stay 0 while seq=1 is unread')
+
+  // Case 2: activeDelivery.exactSeq matches deliveryKey even when inbox.dsh_idempotency_key is stale/missing
+  // (e.g. crash recovery on a DB written before rotateDeliveryKey synced inbox rows).
+  const work2 = db.createWork({ workId: 'w-exact-stale-key', botId: 'botA', kind: 'task', sessionId: 'sess-exact-stale' }).work
+  db.receiveMessage({ workId: work2.workId, kind: 'request', bodyPreview: 'plain 1', wake: true })
+  const c2a = db.claimReady({ workId: work2.workId })
+  db.beginDeliveryAttempt({ workId: work2.workId, claimToken: c2a.claimToken, throughSeq: 1, sessionId: 'sess-exact-stale' })
+  db.reconcileDeliveryStatus({ workId: work2.workId, deliveryStatus: { status: 'not_found', consumed: false } })
+  db.receiveMessage({
+    workId: work2.workId,
+    kind: 'request',
+    bodyPreview: 'secret receipt 2',
+    payload: { role: 'secret', callId: 'call-2', text: 'secret granted' },
+    wake: true,
+  })
+  const c2b = db.claimReady({ workId: work2.workId })
+  const { deliveryKey: key2 } = db.beginDeliveryAttempt({
+    workId: work2.workId,
+    claimToken: c2b.claimToken,
+    throughSeq: 0,
+    exactSeq: 2,
+    sessionId: 'sess-exact-stale',
+  })
+  // Simulate pre-fix rotated key where inbox.dsh_idempotency_key still holds the old key.
+  const rawDb = new DatabaseSync(dbPath)
+  try {
+    rawDb.prepare('UPDATE inbox SET dsh_idempotency_key = ? WHERE work_id = ? AND seq = 2').run('stale-old-key', work2.workId)
+  } finally {
+    rawDb.close()
+  }
+  const rec2 = db.reconcileDeliveryStatus({
+    workId: work2.workId,
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: key2 },
+    autoSettle: true,
+  })
+  assert.equal(rec2.action, 'requeue')
+  const rows2 = db.listInbox(work2.workId)
+  assert.notEqual(rows2.find(r => r.seq === 2)?.readAt, null, 'resolvedExactSeq from activeDelivery must ack seq=2')
+  assert.equal(rows2.find(r => r.seq === 1)?.readAt, null, 'must never fall back to ackInboxWaking(last_delivered_seq=1)')
+  assert.equal(db.getWork(work2.workId).lastConsumedSeq, 0)
+
+  // Case 3: explicit deliveryStatus.exactSeq with no keyed row match must ack only exactSeq and never sweep seq<=bound.
+  const work3 = db.createWork({ workId: 'w-exact-explicit', botId: 'botA', kind: 'task', sessionId: 'sess-exact-explicit' }).work
+  db.receiveMessage({ workId: work3.workId, kind: 'request', bodyPreview: 'plain 1', wake: true })
+  const c3a = db.claimReady({ workId: work3.workId })
+  db.beginDeliveryAttempt({ workId: work3.workId, claimToken: c3a.claimToken, throughSeq: 1, sessionId: 'sess-exact-explicit' })
+  db.reconcileDeliveryStatus({ workId: work3.workId, deliveryStatus: { status: 'not_found', consumed: false } })
+  db.receiveMessage({
+    workId: work3.workId,
+    kind: 'request',
+    bodyPreview: 'secret receipt 3',
+    payload: { role: 'secret', callId: 'call-3', text: 'secret granted' },
+    wake: true,
+  })
+  const c3b = db.claimReady({ workId: work3.workId })
+  db.beginDeliveryAttempt({
+    workId: work3.workId,
+    claimToken: c3b.claimToken,
+    throughSeq: 0,
+    exactSeq: 2,
+    sessionId: 'sess-exact-explicit',
+  })
+  const rec3 = db.reconcileDeliveryStatus({
+    workId: work3.workId,
+    deliveryStatus: { status: 'completed', consumed: true, idempotencyKey: 'coord:unmatched-explicit-key', exactSeq: 2 },
+    autoSettle: true,
+  })
+  assert.equal(rec3.action, 'requeue')
+  const rows3 = db.listInbox(work3.workId)
+  assert.notEqual(rows3.find(r => r.seq === 2)?.readAt, null, 'explicit deliveryStatus.exactSeq=2 must be acknowledged')
+  assert.equal(rows3.find(r => r.seq === 1)?.readAt, null, 'explicit deliveryStatus.exactSeq must never ack seq=1')
+  assert.equal(db.getWork(work3.workId).lastConsumedSeq, 0)
+})

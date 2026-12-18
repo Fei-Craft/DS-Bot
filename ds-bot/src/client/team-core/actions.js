@@ -464,7 +464,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       const explicitRequestId = typeof options.requestId === 'string' && options.requestId.trim() !== ''
         ? options.requestId.trim()
         : undefined
+      const generatedFresh = options.request === undefined && explicitRequestId === undefined
       const request = options.request ?? { requestId: explicitRequestId ?? newSendRequestId() }
+      const freshFirstAttempt = options.fresh === true || generatedFresh
       const payload = {
         sessionId: partFor(sessionId),
         text,
@@ -480,7 +482,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       }
       const send = async () => {
         try {
-          return await dispatch(payload)
+          return await dispatch(freshFirstAttempt ? { ...payload, fresh: true } : payload)
         } catch (error) {
           if (deliveryPhaseOf(error) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
             request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN

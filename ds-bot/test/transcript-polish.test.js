@@ -262,7 +262,7 @@ test('FailureCell and GroupFailureEvent render ×N badge with visual-only count 
     const zhSettled = renderCell(true)
     const zhBadge = walk(zhSettled, n => typeof n.type === 'string' && n.props?.className === 'bt-fail-count')[0]
     assertBadge(zhBadge, '×3', '连续出现 3 次')
-    assert.match(textOf(zhSettled), /本地代理需要先登录才能运行/)
+    assert.match(textOf(zhSettled), /本地 Agent 需要先登录才能运行/)
   } finally {
     resetLocale()
   }
