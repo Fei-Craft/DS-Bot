@@ -32,7 +32,7 @@ async function withDom(run) {
   }
 }
 
-const styleOf = document => () => document.querySelector('style[data-dsh-bot="chat-room"]').sheet.cssRules[0].style
+const styleOf = document => () => document.querySelector('style[data-dsh-bot="chat-room"]').sheet.cssRules[0].style // Legacy style-owner attribute.
 
 test('the workbench share survives every later write to the column margin', async () => {
   await withDom(({ chatRoom, document }) => {
