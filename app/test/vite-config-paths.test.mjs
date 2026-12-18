@@ -43,6 +43,7 @@ async function loadViteConfigUnderWin32() {
     ['mafs', 'file:///C:/repo/app/node_modules/mafs/build/index.js'],
     ['maplibre-gl', 'file:///C:/repo/app/node_modules/maplibre-gl/dist/maplibre-gl.js'],
     ['@deepseek-ai/dsh-client-ui-primitives', 'file:///C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-primitives/dist/index.js'],
+    ['@deepseek-ai/dsh-client-ui-slots', 'file:///C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-slots/dist/index.js'],
   ])
   const esbuildCalls = []
   runInNewContext(result.outputFiles[0].text, {
@@ -112,9 +113,11 @@ test('vite.config.js emits POSIX forward-slash IDs under Windows path.win32 + fi
     // Settings lazy entry & pages
     { source: './settings-entry.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/settings-entry-lazy.js' },
     { source: './settings-pages.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/settings-pages-lazy.js' },
-    // DSH real primitives entry
+    // DSH real primitives & slots entries
     { source: './dsh-client-primitives-entry.js', importers: uiImporters, expected: 'C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-primitives/dist/index.js' },
     { source: 'C:\\repo\\app\\ui\\src\\dsh-client-primitives-entry.js', importers: uiImporters, expected: 'C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-primitives/dist/index.js' },
+    { source: './dsh-client-slots-entry.js', importers: uiImporters, expected: 'C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-slots/dist/index.js' },
+    { source: 'C:\\repo\\app\\ui\\src\\dsh-client-slots-entry.js', importers: uiImporters, expected: 'C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-slots/dist/index.js' },
     // Shimmed imports inside @deepseek-ai/dsh-client-ui-primitives
     { source: 'clsx', importers: dshPrimImporters, expected: 'C:/repo/app/ui/src/dsh-primitives-shims.js' },
     { source: '@shikijs/langs/python', importers: dshPrimImporters, expected: 'C:/repo/app/ui/src/dsh-primitives-shims.js' },

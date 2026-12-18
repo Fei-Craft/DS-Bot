@@ -8,6 +8,7 @@
 // All routes require the Host session cookie and strictly confine file reads to each plugin's real root.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -52,6 +53,28 @@ const ALLOWED_PLUGIN_MIME = {
 }
 
 const CORE_PACKAGES = new Set(['ds-bot', '@deepseek-ai/ds-bot', 'dsbot-engine', '@deepseek-ai/dsh-base'])
+const BUILTIN_DSH_SEED_PACKAGES = new Set([
+  '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-slots',
+])
+const engineRequire = createRequire(import.meta.url)
+
+/**
+ * Resolve the static `lib/` directory of a built-in DSH client runtime seed package
+ * so DSH 0.3.0 split language chunks (`client.<lang>.js`) and KaTeX font assets under
+ * `lib/assets/**` can be served over `/api/ui-plugins/files/<encodedPkg>/...` without
+ * exposing `package.json`, `src/`, or `.map` files.
+ */
+export function resolveBuiltinSeedLibDir(pkgName, resolvePkg = (spec) => engineRequire.resolve(spec)) {
+  if (!BUILTIN_DSH_SEED_PACKAGES.has(pkgName)) return null
+  try {
+    const pkgJson = resolvePkg(`${pkgName}/package.json`)
+    const libDir = join(dirname(pkgJson), 'lib')
+    return existsSync(libDir) ? libDir : null
+  } catch {
+    return null
+  }
+}
 const OFFICIAL_DSH_PACKAGE_RE = /^@deepseek-ai\/(?:dsh-|cordis(?:$|[-/]))/i
 const BARE_PACKAGE_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
 
@@ -996,7 +1019,7 @@ export function createUiPluginConsentHandler({ getSnapshot, grantConsent }) {
  * Create the authenticated Fetch handler for `/api/ui-plugins/manifest`, `/api/ui-plugins/consent`,
  * and `/api/ui-plugins/files/*`.
  */
-export function createUiPluginsResource({ getSnapshot, authorizeRequest, grantConsent = null }) {
+export function createUiPluginsResource({ getSnapshot, authorizeRequest, grantConsent = null, resolveSeedDir = resolveBuiltinSeedLibDir }) {
   const handleConsent = createUiPluginConsentHandler({ getSnapshot, grantConsent })
   return async (request, peer) => {
     const url = new URL(request.url)
@@ -1073,7 +1096,9 @@ export function createUiPluginsResource({ getSnapshot, authorizeRequest, grantCo
 
     const snapshot = await getSnapshot({ refresh: false })
     const rootEntry = snapshot.roots.get(pluginId)
-    const rootDir = typeof rootEntry === 'string' ? rootEntry : rootEntry?.rootDir
+    const rootDir = typeof rootEntry === 'string'
+      ? rootEntry
+      : (rootEntry?.rootDir ?? (typeof resolveSeedDir === 'function' ? resolveSeedDir(pluginId) : null))
     if (!rootDir) {
       return new Response(null, { status: 404, headers: SECURITY_HEADERS })
     }
