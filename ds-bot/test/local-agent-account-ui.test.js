@@ -2715,3 +2715,88 @@ test('UsageQuotasCard evicts pre-synced warmClientQuotas cache on first mount wh
     harness.unmount()
   }
 })
+
+test('AccountMoreMenu restores focus to trigger button on in-place actions and yields focus on form actions (R49 P2-3)', async (t) => {
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  globalThis.window = {
+    innerWidth: 1200,
+    innerHeight: 800,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  globalThis.document = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  t.after(() => {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+  })
+
+  const { harness, AccountRow } = await load()
+  let focusCalls = 0
+  let copied = 0
+  let edited = 0
+  const prevClipboard = globalThis.navigator?.clipboard
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async () => { copied += 1 } } },
+  })
+  t.after(() => {
+    if (prevClipboard !== undefined) {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: prevClipboard } })
+    }
+  })
+  const triggerNode = {
+    getBoundingClientRect: () => ({ left: 400, right: 428, top: 120, bottom: 148, width: 28, height: 28 }),
+    focus: () => { focusCalls += 1 },
+    contains: () => false,
+  }
+  const account = {
+    route: 'local-codex-cli',
+    baseRoute: 'local-codex-cli',
+    isGlobal: true,
+    name: 'Codex CLI',
+    title: 'Codex CLI',
+    enabled: true,
+    signedIn: true,
+    configDir: '/tmp/codex-home',
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, {
+    account,
+    onEdit: () => { edited += 1 },
+  }))
+
+  let tree = render()
+  const moreBtn = find(tree, node => node.type === 'button' && node.props?.['aria-haspopup'] === 'menu')
+  assert.ok(moreBtn, 'more menu trigger must render')
+  if (typeof moreBtn.props.ref === 'function') moreBtn.props.ref(triggerNode)
+  else if (moreBtn.props.ref && 'current' in moreBtn.props.ref) moreBtn.props.ref.current = triggerNode
+
+  // Open menu and activate in-place action "Copy config folder" -> focus must return to trigger button.
+  moreBtn.props.onClick({ stopPropagation() {} })
+  tree = render()
+  tree = render()
+  const copyItem = find(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && textOf(node).includes('Copy config folder'))
+  assert.ok(copyItem, 'Copy config folder menuitem must render')
+  copyItem.props.onClick({ stopPropagation() {} })
+  await flush(4)
+  tree = render()
+  assert.equal(copied, 1)
+  assert.equal(focusCalls, 1, 'in-place menu action must restore focus to trigger button')
+
+  // Open menu again and activate "Edit" (opens autoFocus form) -> must not steal focus back to trigger.
+  const moreBtn2 = find(tree, node => node.type === 'button' && node.props?.['aria-haspopup'] === 'menu')
+  moreBtn2.props.onClick({ stopPropagation() {} })
+  tree = render()
+  tree = render()
+  const editItem = find(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && textOf(node).includes('Edit'))
+  assert.ok(editItem, 'Edit menuitem must render')
+  editItem.props.onClick({ stopPropagation() {} })
+  tree = render()
+  assert.equal(edited, 1)
+  assert.equal(focusCalls, 1, 'form-opening menu action must not pull focus away from the form')
+  harness.unmount()
+})

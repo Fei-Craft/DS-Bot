@@ -685,7 +685,7 @@ export function install(rt, {
       quotaFailover.markHealthy(route, { generation })
     },
     quotaEpochOf: route => quotaFailover.generationOf(route),
-    onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, error, reason, armedForNextTurn }) => {
+    onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, error, reason, armedForNextTurn, silent = false }) => {
       if (disposed) return
       const fromName = adapter.providerInfo(fromRoute)?.name ?? fromRoute
       const toName = adapter.providerInfo(toRoute)?.name ?? toRoute
@@ -697,6 +697,7 @@ export function install(rt, {
           cooldownUntil: fromCooldown?.cooldownUntil ?? null,
         })
       }
+      if (silent) return
       const cooldownMs = fromCooldown?.cooldownUntil !== undefined && fromCooldown.cooldownUntil !== null
         ? Math.max(0, fromCooldown.cooldownUntil - now())
         : 0
@@ -1587,28 +1588,33 @@ export function install(rt, {
         await rt.catalog?.({ fresh: true })
         const list = await freshList({ forceSignIn: true, forceVersion: true })
         for (const agent of list.detected) {
-          quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false })
-          // Runtime cooldown clearing (`local-agent-cooldown-clear`) is computer-only;
-          // a paired remote device refreshing CLI status must not wipe host cooldowns.
-          if (!remote && (agent.signedIn === true || agent.signedIn === false)) quotaFailover.clearCooldown(agent.route)
+          // Quota probe invalidation and runtime cooldown clearing are computer-only;
+          // a paired remote device refreshing CLI status must not wipe cached quota
+          // exhaustion or unblock quota-blocked Bots.
+          if (!remote) {
+            quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false })
+            if (agent.signedIn === true || agent.signedIn === false) quotaFailover.clearCooldown(agent.route)
+          }
           agent.quota = quotaProbes.peek(agent.route)
           agent.cooldown = quotaFailover.statusOf(agent.route, { quotaView: agent.quota })
           if (agent.signedIn === true && agent.cooldown?.coolingDown !== true) {
             unblockSameEngineBots(agent.route, {
-              includeQuota: true,
+              includeQuota: !remote,
               includeSignIn: isRouteRunnable(agent.route) && !adapter.hasRouteGate(agent.route),
               includeDisabled: true,
             })
           }
         }
         for (const profile of list.profiles) {
-          quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false })
-          if (!remote && (profile.signedIn === true || profile.signedIn === false)) quotaFailover.clearCooldown(profile.route)
+          if (!remote) {
+            quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false })
+            if (profile.signedIn === true || profile.signedIn === false) quotaFailover.clearCooldown(profile.route)
+          }
           profile.quota = quotaProbes.peek(profile.route)
           profile.cooldown = quotaFailover.statusOf(profile.route, { quotaView: profile.quota })
           if (profile.signedIn === true && profile.cooldown?.coolingDown !== true) {
             unblockSameEngineBots(profile.route, {
-              includeQuota: true,
+              includeQuota: !remote,
               includeSignIn: isRouteRunnable(profile.route) && !adapter.hasRouteGate(profile.route),
               includeDisabled: true,
             })

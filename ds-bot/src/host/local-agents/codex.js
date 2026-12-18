@@ -483,29 +483,50 @@ export class CodexEngine {
   // Forks an existing Codex thread via `thread/fork` (Codex app-server v2) so a
   // background task can inherit the parent thread's working context natively.
   // Caches `forkSupported = false` if an older Codex returns JSON-RPC -32601.
-  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral, beforeFork } = {}) {
+  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral, beforeFork, beforeForkSync } = {}) {
     if (this.forkSupported === false || typeof sourceThreadId !== 'string' || sourceThreadId === '') return undefined
-    const peer = await this.ensure()
-    if (typeof beforeFork === 'function' && (await beforeFork()) !== true) return undefined
-    if (this.peer !== peer) return undefined
-    const params = {
-      threadId: sourceThreadId,
-      ...(cwd ? { cwd } : {}),
-      ...(model && model !== 'default' ? { model } : {}),
-      ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' && !review ? 'never' : 'on-request' } : {}),
-      ...teamMcpConfig(mcp),
-      ...(instructions ? { developerInstructions: instructions } : {}),
-      ...(ephemeral ? { ephemeral: true } : {}),
-    }
-    try {
-      const reply = await peer.request('thread/fork', params, { timeout: 60_000 })
-      const forkedId = reply?.thread?.id ?? reply?.threadId
-      if (typeof forkedId !== 'string' || forkedId === '') return undefined
-      this.forkSupported = true
-      return { cliSessionId: forkedId }
-    } catch (error) {
-      if (error?.code === -32601) this.forkSupported = false
-      return undefined
+    for (;;) {
+      const peer = await this.ensure()
+      if (typeof beforeFork === 'function' && (await beforeFork()) !== true) return undefined
+      if (this.peer !== peer) return undefined
+      const params = {
+        threadId: sourceThreadId,
+        ...(cwd ? { cwd } : {}),
+        ...(model && model !== 'default' ? { model } : {}),
+        ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' && !review ? 'never' : 'on-request' } : {}),
+        ...teamMcpConfig(mcp),
+        ...(instructions ? { developerInstructions: instructions } : {}),
+        ...(ephemeral ? { ephemeral: true } : {}),
+      }
+      let retryGates
+      try {
+        const reply = await peer.request('thread/fork', params, {
+          timeout: 60_000,
+          onBeforeSend: typeof beforeForkSync === 'function'
+            ? () => {
+              if (this.peer !== peer) throw Object.assign(new Error('peer changed'), { code: 'FORK_ABORTED' })
+              const state = beforeForkSync()
+              if (state === null) throw Object.assign(new Error('fork blocked'), { code: 'FORK_ABORTED' })
+              if (state?.retry !== undefined) {
+                retryGates = state.retry
+                throw Object.assign(new Error('fork gated'), { code: 'FORK_RETRY' })
+              }
+            }
+            : undefined,
+        })
+        const forkedId = reply?.thread?.id ?? reply?.threadId
+        if (typeof forkedId !== 'string' || forkedId === '') return undefined
+        this.forkSupported = true
+        return { cliSessionId: forkedId }
+      } catch (error) {
+        if (error?.code === 'FORK_RETRY' && retryGates !== undefined) {
+          await Promise.all(retryGates)
+          continue
+        }
+        if (error?.code === 'FORK_ABORTED') return undefined
+        if (error?.code === -32601) this.forkSupported = false
+        return undefined
+      }
     }
   }
 

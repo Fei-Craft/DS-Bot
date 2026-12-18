@@ -514,14 +514,15 @@ function AccountMoreMenuTrigger({ items, disabled }) {
         event.stopPropagation()
         menu.close()
         item.action()
+        if (item.restoreFocus !== false) menu.button.current?.focus?.()
       },
     }, h(item.icon), h('span', { className: 'bt-menu-label' }, item.label)))))
 }
 
 function AccountMoreMenu({ account, disabled, onEditGlobal, onDuplicate, onMoveUp, onMoveDown, onClearCooldown, onCopyPath }) {
   const items = []
-  if (onEditGlobal) items.push({ key: 'edit', label: t('Edit'), icon: PencilIcon, action: onEditGlobal })
-  if (onDuplicate) items.push({ key: 'dup', label: t('Duplicate'), icon: DuplicateIcon, action: onDuplicate })
+  if (onEditGlobal) items.push({ key: 'edit', label: t('Edit'), icon: PencilIcon, action: onEditGlobal, restoreFocus: false })
+  if (onDuplicate) items.push({ key: 'dup', label: t('Duplicate'), icon: DuplicateIcon, action: onDuplicate, restoreFocus: false })
   if (onMoveUp) items.push({ key: 'up', label: t('Move up'), icon: ChevronUpIcon, action: onMoveUp })
   if (onMoveDown) items.push({ key: 'down', label: t('Move down'), icon: ChevronDownIcon, action: onMoveDown })
   if (onClearCooldown && account.cooldown?.coolingDown === true && account.cooldown?.source !== 'quota-probe') {

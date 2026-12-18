@@ -943,6 +943,17 @@ export class LocalAgentAdapter extends LlmAdapter {
     // failover account replays history instead of failing to resume another
     // account's CLI session id.
     const sameRouteRecord = record?.route === undefined || record.route === route ? record : undefined
+    // If a child session was natively forked on a failover sibling B, and before
+    // its first turn runs B becomes unavailable (or affinity was lost across
+    // restart) so it lands on A/C instead, carry its retained fallback summary
+    // so turn 1 never silently loses inherited parent context.
+    const crossRouteForkFallback = sameRouteRecord === undefined
+      && record?.route !== undefined
+      && record.route !== route
+      && typeof record.forkFallbackContext === 'string'
+      && record.forkFallbackContext !== ''
+      ? record.forkFallbackContext
+      : undefined
     const pendingContext = Array.isArray(record?.pendingContext)
       ? record.pendingContext.filter(entry => !isDshOnlyContext(entry.kind ?? entry.key)).map(entry => ({ ...entry }))
       : []
@@ -996,7 +1007,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       model,
       preset: effectivePreset,
       forkFrom: sameRouteRecord?.forkFrom === true,
-      forkFallbackContext: typeof sameRouteRecord?.forkFallbackContext === 'string' && sameRouteRecord.forkFallbackContext !== '' ? sameRouteRecord.forkFallbackContext : undefined,
+      forkedRoute: sameRouteRecord?.forkedRoute === true,
+      forkFallbackContext: crossRouteForkFallback
+        ?? (typeof sameRouteRecord?.forkFallbackContext === 'string' && sameRouteRecord.forkFallbackContext !== '' ? sameRouteRecord.forkFallbackContext : undefined),
+      ...(crossRouteForkFallback !== undefined ? { applyForkFallback: true } : {}),
       // What the CLI reported of its own context ({used, size, stale}) and how often
       // it condensed in this Session; the parts module decides with them.
       context: sameRouteRecord?.context,
@@ -1083,9 +1097,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         || (live.spec.kind === 'codex' && (live.engineSession?.pendingStart !== undefined || live.engineSession?.turnId !== undefined))
       if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
         const hadFlushed = live.flushedContext !== undefined
+        const hadForkMeta = live.forkedRoute === true || (live.applyForkFallback !== true && live.forkFallbackContext !== undefined)
         live.turnConfirmed = true
         live.flushedContext = undefined
-        if (hadFlushed) {
+        live.forkedRoute = false
+        if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
+        if (hadFlushed || hadForkMeta) {
           this.persistLiveRecord(live)
         }
       }
@@ -1418,6 +1435,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       ...(live.defaultEffort === undefined ? {} : { defaultEffort: live.defaultEffort }),
       ...(live.effort === undefined ? {} : { effort: live.effort }),
       ...(live.forkFrom === true ? { forkFrom: true } : {}),
+      ...(live.forkedRoute === true ? { forkedRoute: true } : {}),
       ...(typeof live.forkFallbackContext === 'string' && live.forkFallbackContext !== '' ? { forkFallbackContext: live.forkFallbackContext } : {}),
       ...(live.context === undefined ? {} : { context: live.context }),
       ...(live.compactions > 0 ? { compactions: live.compactions } : {}),
@@ -1932,6 +1950,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       break
     }
     const resolvedModel = model ?? liveNow?.model ?? recordNow?.model
+    const trimmedFallback = typeof fallbackContext === 'string' ? fallbackContext.trim() : ''
     if (specNow.kind === 'codex') {
       // Prefer the live parent session's existing Codex app-server so we neither spawn
       // an extra persistent child process nor miss un-flushed in-memory thread state.
@@ -1958,14 +1977,16 @@ export class LocalAgentAdapter extends LlmAdapter {
             return true
           }
         },
+        beforeForkSync: () => checkForkSync(),
       })
       if (engine.forkSupported === false) this.forkUnsupportedRoutes.add(route)
       if (!forked?.cliSessionId) return undefined
       // Final verification before saving the forked record: wait out transient
       // config-save gates without re-sending the RPC, and decline parked or
       // invalidated state.
+      let afterFork
       for (;;) {
-        const afterFork = checkForkSync()
+        afterFork = checkForkSync()
         if (afterFork === null) return undefined
         if (afterFork.retry !== undefined) {
           await Promise.all(afterFork.retry)
@@ -1976,10 +1997,21 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.deps.saveRecord(toId, {
         route,
         cliSessionId: forked.cliSessionId,
+        forkedRoute: true,
+        ...(trimmedFallback !== '' ? { forkFallbackContext: trimmedFallback } : {}),
         cwd: resolvedCwd,
         model: resolvedModel,
         compactions: 0,
       })
+      if (afterFork.boundRouteNow !== undefined && route !== afterFork.boundRouteNow) {
+        this.deps.onQuotaFailover?.({
+          sessionId: String(toId),
+          requestedRoute: afterFork.boundRouteNow,
+          fromRoute: afterFork.boundRouteNow,
+          toRoute: route,
+          silent: true,
+        })
+      }
       return forked
     }
     if (specNow.kind === 'claude') {
@@ -1987,16 +2019,26 @@ export class LocalAgentAdapter extends LlmAdapter {
       // receiving a fresh `cliSessionId` on `system/init`. Retain optional `fallbackContext`
       // only until init succeeds so if `--fork-session` is rejected, we fall back to a
       // fresh CLI session with parent context instead of failing or resuming the parent.
-      const trimmedFallback = typeof fallbackContext === 'string' ? fallbackContext.trim() : ''
+      const boundNow = this.deps.boundRouteFor?.(fromId)
       this.deps.saveRecord(toId, {
         route,
         cliSessionId: sourceCliId,
         forkFrom: true,
+        forkedRoute: true,
         ...(trimmedFallback !== '' ? { forkFallbackContext: trimmedFallback } : {}),
         cwd: resolvedCwd,
         model: resolvedModel,
         compactions: 0,
       })
+      if (boundNow !== undefined && boundNow !== null && route !== boundNow) {
+        this.deps.onQuotaFailover?.({
+          sessionId: String(toId),
+          requestedRoute: boundNow,
+          fromRoute: boundNow,
+          toRoute: route,
+          silent: true,
+        })
+      }
       return { cliSessionId: sourceCliId, deferred: true }
     }
     return undefined
@@ -2421,9 +2463,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     let resolution
     if (options[FAILOVER_ROUTE] === undefined && typeof this.deps.resolveQuotaRoute === 'function') {
       const existingLive = this.live.get(String(sessionId))
+      const storedRecord = existingLive === undefined ? this.deps.record?.(sessionId) : undefined
       const warmRoute = existingLive !== undefined && !existingLive.dead && existingLive.engineSession !== undefined
         ? existingLive.route
-        : undefined
+        : (storedRecord?.forkedRoute === true && storedRecord.route !== undefined && storedRecord.route !== requestedRoute && typeof storedRecord.cliSessionId === 'string' && storedRecord.cliSessionId !== ''
+          ? storedRecord.route
+          : undefined)
       resolution = await this.resolveQuotaRouteWaiting(requestedRoute, {
         sessionId: String(sessionId),
         exclude: triedRoutes,
@@ -2933,6 +2978,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.flushedContext = undefined
           live.cliSessionId = id
           live.forkFrom = false
+          live.forkedRoute = false
           if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
           this.persistLiveRecord(live, { cliSessionId: id, cwd, model: options.model })
         })
@@ -2976,8 +3022,12 @@ export class LocalAgentAdapter extends LlmAdapter {
           includeSystem: live.spec.kind === 'acp',
         })
       : await renderDelta(contextText, remaining, resolveImage)
-    if (forkFallback !== undefined) {
-      promptBlocks = mergeTextBlocks([{ type: 'text', text: forkFallback }, ...promptBlocks])
+    const effectiveForkFallback = forkFallback
+      ?? (resumeDropped && typeof live.forkFallbackContext === 'string' && live.forkFallbackContext !== ''
+        ? live.forkFallbackContext
+        : undefined)
+    if (effectiveForkFallback !== undefined) {
+      promptBlocks = mergeTextBlocks([{ type: 'text', text: effectiveForkFallback }, ...promptBlocks])
       live.applyForkFallback = false
       live.forkFallbackContext = undefined
     }
@@ -3510,9 +3560,12 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.dispatched = true
             onDispatch?.()
             const hadFlushed = live.flushedContext !== undefined
+            const hadForkMeta = live.forkedRoute === true || (live.applyForkFallback !== true && live.forkFallbackContext !== undefined)
             live.turnConfirmed = true
             live.flushedContext = undefined
-            if (hadFlushed) {
+            live.forkedRoute = false
+            if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
+            if (hadFlushed || hadForkMeta) {
               this.persistLiveRecord(live)
             }
           }, (error) => {
@@ -3610,11 +3663,14 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (live.spec.kind === 'codex') {
             if (live.dead || live.stopped || signal?.aborted || live.activeTurnToken !== turnToken) return
             const hadFlushed = live.flushedContext !== undefined
+            const hadForkMeta = live.forkedRoute === true || (live.applyForkFallback !== true && live.forkFallbackContext !== undefined)
             live.turnConfirmed = true
             live.dispatched = true
             live.flushedContext = undefined
+            live.forkedRoute = false
+            if (live.applyForkFallback !== true) live.forkFallbackContext = undefined
             if (turnId !== undefined) live.turnTag = turnId
-            if (hadFlushed) {
+            if (hadFlushed || hadForkMeta) {
               this.persistLiveRecord(live)
             }
           }
@@ -3781,6 +3837,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             freshLive.flushedContext = undefined
             freshLive.cliSessionId = id
             freshLive.forkFrom = false
+            freshLive.forkedRoute = false
             if (freshLive.applyForkFallback !== true) freshLive.forkFallbackContext = undefined
             this.persistLiveRecord(freshLive, { cliSessionId: id, cwd, model: options.model })
           })
@@ -5738,21 +5795,18 @@ function toLlmError(error, live) {
     error: error?.data?.error ?? error?.error,
   })
   const inputBlocked = !rateLimitOrQuota && !overflow && localFailure === INPUT_CONTENT_BLOCKED
-  const repairedCode = repairCode(upstreamCode, inputBlocked)
-    ?? repairCode(error?.code, inputBlocked)
-    ?? repairCode(upstreamType, inputBlocked)
   const code = error?.code === 'NO_ADAPTER' ? 'LOCAL_AGENT_MISSING'
-    : inputBlocked && (repairedCode === undefined || repairedCode === INPUT_CONTENT_BLOCKED) ? INPUT_CONTENT_BLOCKED
-      : repairedCode !== undefined ? repairedCode
-        : status === 401 ? 'LOCAL_AGENT_SIGNIN'
-          : upstreamCode !== undefined ? upstreamCode
-            : (
-              /not signed in|not logged in|login required|unauthorized|unauthenticated|re-?authenticate|token (?:has )?expired|authentication|auth failed/i.test(text) ? 'LOCAL_AGENT_SIGNIN'
-                : rateLimitOrQuota ? 'LOCAL_AGENT_QUOTA'
-                  : overflow ? 'CONTEXT_WINDOW_EXCEEDED'
-                    : overload ? 'LOCAL_AGENT_BUSY'
-                      : /exited|spawn|ENOENT/i.test(text) ? 'LOCAL_AGENT_EXIT'
-                        : nonEmptyString(error?.code) ? error.code : 'LOCAL_AGENT_ERROR')
+    : upstreamCode !== undefined ? repairCode(upstreamCode, inputBlocked) ?? upstreamCode
+      : repairCode(upstreamType, inputBlocked)
+        ?? repairCode(error?.code, inputBlocked)
+        ?? (
+          status === 401 ? 'LOCAL_AGENT_SIGNIN'
+            : /not signed in|not logged in|login required|unauthorized|unauthenticated|re-?authenticate|token (?:has )?expired|authentication|auth failed/i.test(text) ? 'LOCAL_AGENT_SIGNIN'
+              : rateLimitOrQuota ? 'LOCAL_AGENT_QUOTA'
+                : overflow ? 'CONTEXT_WINDOW_EXCEEDED'
+                  : overload ? 'LOCAL_AGENT_BUSY'
+                    : /exited|spawn|ENOENT/i.test(text) ? 'LOCAL_AGENT_EXIT'
+                      : nonEmptyString(error?.code) ? error.code : 'LOCAL_AGENT_ERROR')
   const genericRequest = /^(?:invalid_request(?:_error)?|bad_request|http_400)$/i.test(code)
   const normalized = code === 'LOCAL_AGENT_ERROR' && localFailure === 'LOCAL_AGENT_BUSY' ? localFailure
     : inputBlocked && (code === 'LOCAL_AGENT_ERROR' || genericRequest) ? INPUT_CONTENT_BLOCKED : code

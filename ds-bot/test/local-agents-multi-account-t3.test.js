@@ -8675,3 +8675,242 @@ test('remote local-agent-refresh does not clear runtime cooldowns or unblock quo
   )
   assert.equal(bot.blocked, undefined, 'local local-agent-refresh must unblock quota-blocked bots')
 })
+
+test('explicit upstream data.code takes precedence over outer auth/rate-limit codes in toLlmError (R49 P1-1)', async (t) => {
+  const { JsonRpcPeer } = await import('../src/host/local-agents/jsonrpc.js')
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+  const adapter = host.getAdapter()
+  const sessionId = 's-r49-upstream-code'
+  const bot = { id: 'bot-r49-upstream', sessionId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => (sid === sessionId ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+
+  for (const outerCode of ['auth_failed', 'rate_limit_exceeded']) {
+    let sentOnBackup = 0
+    adapter.deps.spawnEngine = (_kind, route) => {
+      const peer = new JsonRpcPeer(req => peer.handleLine(JSON.stringify({
+        jsonrpc: '2.0',
+        id: req.id,
+        error: { code: outerCode, message: 'Internal error', data: { code: 'upstream_failure', detail: 'gateway error' } },
+      })))
+      return {
+        open: async () => ({
+          dead: false,
+          next: () => new Promise(() => {}),
+        }),
+        prompt: async () => {
+          if (route === added.route) sentOnBackup += 1
+          return peer.request('turn/start', {})
+        },
+        closeSession: async () => {},
+        close: async () => {},
+      }
+    }
+    const err = await (async () => {
+      try {
+        for await (const ev of adapter.stream({
+          provider: 'local-codex-cli',
+          model: 'default',
+          sessionId,
+          messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        })) { void ev }
+      } catch (caught) {
+        return caught
+      }
+      return null
+    })()
+    assert.equal(err?.code, 'upstream_failure', `outer ${outerCode} must not override explicit data.code=upstream_failure`)
+    assert.equal(sentOnBackup, 0, `outer ${outerCode} with data.code=upstream_failure must not trigger failover`)
+    const list = await host.rt.localAgentsEndpoint('local-agents', {})
+    const primary = list.detected.find(d => d.route === 'local-codex-cli')
+    assert.equal(primary?.cooldown?.coolingDown ?? false, false, `outer ${outerCode} with upstream_failure must not cool down primary`)
+    assert.equal(primary?.signedIn, true, `outer ${outerCode} with upstream_failure must not mark primary signed out`)
+  }
+})
+
+test('forked child session on failover sibling B runs turn 1 on B even after A recovers, and injects fallbackContext if B becomes unusable (R49 P1-2)', async (t) => {
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'BackupB' })
+  const routeB = added.route
+  const adapter = host.getAdapter()
+
+  const parentId = 's-r49-parent'
+  const childKeepB = 's-r49-child-b'
+  const childFallbackA = 's-r49-child-a'
+  const bot = { id: 'bot-r49-fork', sessionId: parentId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => ([parentId, childKeepB, childFallbackA].includes(sid) ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+
+  // Parent failed over A -> B, then A recovered (cooldown cleared), while parent stays on B.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+  adapter.deps.onQuotaFailover({ sessionId: parentId, requestedRoute: 'local-codex-cli', fromRoute: 'local-codex-cli', toRoute: routeB })
+  await host.rt.localAgentsEndpoint('local-agent-cooldown-clear', { route: 'local-codex-cli' })
+  host.rt.state.localAgents.sessions[parentId] = { route: routeB, cliSessionId: 'cli-B-parent', cwd: process.cwd(), model: 'default' }
+
+  const opened = []
+  const prompted = []
+  adapter.deps.spawnEngine = (_kind, route) => {
+    return {
+      forkSupported: true,
+      fork: async (_src, toId, { beforeFork }) => {
+        if (beforeFork && !(await beforeFork())) return undefined
+        return { cliSessionId: `cli-B-fork-${toId}` }
+      },
+      open: async (_sid, opts = {}) => {
+        opened.push({ route, resume: opts.resumeId })
+        const q = []
+        const w = []
+        return {
+          threadId: opts.resumeId ?? `fresh-${route}`,
+          dead: false,
+          push(ev) { if (w.length) w.shift()(ev); else q.push(ev) },
+          next() { return q.length ? Promise.resolve(q.shift()) : new Promise(r => w.push(r)) },
+        }
+      },
+      prompt: async (session, blocks) => {
+        prompted.push({ route, threadId: session.threadId, text: blocks.map(b => b.text ?? '').join('\n') })
+        queueMicrotask(() => {
+          session.push({ type: 'text', text: 'ok' })
+          session.push({ type: 'done' })
+        })
+        return 'turn-1'
+      },
+      closeSession: async () => {},
+      close: async () => {},
+    }
+  }
+
+  // Case 1: B is still healthy when child runs turn 1 -> must run on B and resume cli-B-forked.
+  const fork1 = await adapter.forkSession(parentId, childKeepB, {
+    cwd: process.cwd(),
+    fallbackContext: 'PARENT_SUMMARY_KEEP_B',
+  })
+  assert.equal(fork1?.cliSessionId, `cli-B-fork-${childKeepB}`)
+  for await (const ev of adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: childKeepB,
+    messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'do task 1' }] }],
+  })) { void ev }
+  assert.equal(opened[0]?.route, routeB, 'child turn 1 must stay on forked route B even after A recovered')
+  assert.equal(opened[0]?.resume, `cli-B-fork-${childKeepB}`, 'child turn 1 must resume forked CLI session on B')
+  assert.equal(prompted[0]?.text.includes('PARENT_SUMMARY_KEEP_B'), false, 'native resume on B should not duplicate fallback summary')
+
+  // Case 2: B becomes disabled before child 2 runs turn 1 -> must fall back to A AND prepend fallbackContext.
+  const fork2 = await adapter.forkSession(parentId, childFallbackA, {
+    cwd: process.cwd(),
+    fallbackContext: 'PARENT_SUMMARY_FALLBACK_A',
+  })
+  assert.equal(fork2?.cliSessionId, `cli-B-fork-${childFallbackA}`)
+  await host.rt.localAgentsEndpoint('local-agent-profile-update', { baseRoute: 'local-codex-cli', id: added.id, enabled: false })
+  for await (const ev of adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: childFallbackA,
+    messages: [{ id: 'm2', role: 'user', content: [{ type: 'text', text: 'do task 2' }] }],
+  })) { void ev }
+  assert.equal(opened[1]?.route, 'local-codex-cli', 'child 2 must fall back to A when B is disabled')
+  assert.equal(opened[1]?.resume, undefined, 'child 2 on A must not try to resume B cliSessionId')
+  assert.match(prompted[1]?.text ?? '', /PARENT_SUMMARY_FALLBACK_A/, 'child 2 falling back from B to A must receive fallbackContext')
+})
+
+test('remote local-agent-refresh preserves passive quota-probe cooldown and failover routing (R49 P2-1)', async (t) => {
+  const { install: installChannel } = await import('../src/host/channel.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const origQuota = ENGINES['local-codex-cli'].quota
+  ENGINES['local-codex-cli'].quota = {
+    probe: async () => ({
+      status: 'ok',
+      groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0, resetAt: Date.now() + 3600_000 }] }],
+    }),
+  }
+  t.after(() => { ENGINES['local-codex-cli'].quota = origQuota })
+
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+  const adapter = host.getAdapter()
+  const bot = {
+    id: 'bot-r49-passive',
+    sessionId: 's-r49-passive',
+    model: 'local-codex-cli/default',
+    blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli' },
+  }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.load = async () => {}
+  host.rt.refresh = async () => {}
+  host.rt.readOnly = () => undefined
+  host.rt.chatOf = id => (id === bot.id ? bot.sessionId : undefined)
+  host.rt.phoneServe = () => {}
+  host.rt.ctx.connection = { fetch: { register: () => () => {} } }
+  host.rt.state.groups ??= {}
+  host.rt.state.prefs ??= {}
+  installChannel(host.rt)
+
+  // Seed passive quota-probe exhaustion (remainingFraction=0, future resetAt, no runtime cooldown).
+  await host.rt.localAgentsEndpoint('local-agent-quota', { route: 'local-codex-cli', refresh: true })
+  assert.equal(adapter.deps.resolveQuotaRoute('local-codex-cli').route, added.route)
+
+  // Remote refresh must preserve passive quota-probe cooldown, failover target, and Bot quota block.
+  const remoteRes = await host.rt.channelCall('local-agent-refresh', {}, undefined, true)
+  assert.equal(remoteRes.ok, true)
+  assert.equal(remoteRes.value.detected.find(d => d.route === 'local-codex-cli')?.cooldown?.coolingDown, true)
+  assert.equal(adapter.deps.resolveQuotaRoute('local-codex-cli').route, added.route, 'remote refresh must not erase passive quota-probe cooldown')
+  assert.equal(bot.blocked?.code, 'LOCAL_AGENT_QUOTA', 'remote refresh must not unblock quota-blocked Bot')
+})
+
+test('CodexEngine.fork guards thread/fork synchronously inside JsonRpcPeer onBeforeSend against late microtask gates (R49 P2-2)', async (t) => {
+  const { CodexEngine } = await import('../src/host/local-agents/codex.js')
+  const { JsonRpcPeer } = await import('../src/host/local-agents/jsonrpc.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const adapter = host.getAdapter()
+  const sessionId = 's-r49-onbeforesend'
+  const bot = { id: 'bot-r49-sync', sessionId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => (sid === sessionId ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+  host.rt.state.localAgents.sessions[sessionId] = { route: 'local-codex-cli', cliSessionId: 'thr-r49-src', cwd: process.cwd(), model: 'default' }
+
+  const written = []
+  let releaseLateGate = null
+  let armLateGateOnce = true
+  const engine = new CodexEngine(ENGINES['local-codex-cli'], () => '/usr/bin/codex', {})
+  const peer = new JsonRpcPeer((msg) => {
+    written.push(msg)
+    assert.equal(adapter.hasRouteGate('local-codex-cli'), false, 'thread/fork must NEVER write to stdin while route gate is held')
+    peer.handleLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'thr-r49-forked' } } }))
+  })
+  const origRequest = peer.request.bind(peer)
+  peer.request = (method, params, opts) => {
+    // Simulate a microtask acquiring a transient gate AFTER `await beforeFork()` resolved
+    // and immediately before `peer.request()` writes to stdin.
+    if (method === 'thread/fork' && armLateGateOnce) {
+      armLateGateOnce = false
+      releaseLateGate = adapter.gateRoute('local-codex-cli')
+      setTimeout(() => releaseLateGate(), 20)
+    }
+    return origRequest(method, params, opts)
+  }
+  engine.ensure = async () => {
+    engine.peer = peer
+    return peer
+  }
+  adapter.deps.spawnEngine = () => engine
+
+  const forked = await adapter.forkSession(sessionId, 's-r49-dst', { cwd: process.cwd() })
+  assert.equal(forked?.cliSessionId, 'thr-r49-forked')
+  assert.equal(written.length, 1, 'thread/fork must retry once after late transient gate releases and write exactly once')
+})
