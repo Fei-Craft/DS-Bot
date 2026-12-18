@@ -6,7 +6,7 @@
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { compactSessionRows, transcriptOf, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
-import { contentText, isHiddenTurn, reminderPrompts, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
+import { contentText, isHiddenTurn, isScheduleChangeText, reminderPrompts, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
 export { compactSessionRows }
 import { turnActivity, turnReasoning } from '../../../ds-bot/src/client/turn-reasoning.js'
 import { contentParts, viaOf } from '../../../ds-bot/src/client/user-message.js'
@@ -279,6 +279,7 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
   }
   if (source.kind === 'schedule') {
     const fullText = contentText(content)
+    if (isScheduleChangeText(fullText)) return null
     const prompts = reminderPrompts(fullText)
     return {
       kind: 'event',
@@ -440,9 +441,13 @@ const hiddenTurn = (roster, sessionId, turn) => (roster?.exchangeTurns && sessio
 
 const isBareHandoffSource = source => source?.kind === 'bot' && source.handoff === true && source.resume !== true
 
-const isRealTurnOverrideSource = (source) => {
+const isRealTurnOverrideSource = (source, content) => {
   if (!source || typeof source !== 'object') return false
-  if (source.kind === 'user' || source.kind === 'user-question-reply' || source.kind === 'schedule') return true
+  if (source.kind === 'schedule') {
+    const text = Array.isArray(content) ? contentText(content) : (typeof content === 'string' ? content : '')
+    return !isScheduleChangeText(text)
+  }
+  if (source.kind === 'user' || source.kind === 'user-question-reply') return true
   return source.kind === 'bot' && !isBareHandoffSource(source) && source.silent !== true
     && !/^(?:task-handoff|note|cancelled|stopped)$/.test(source.role || '')
 }
@@ -541,7 +546,7 @@ function bareHandoffStateOf(events) {
         if (isHiddenBotInputSource(source)) pendingHiddenBot = true
         if (isHumanInputSource(source) && pendingHumanIdx === undefined) pendingHumanIdx = eventIndex
         if (isBareHandoffSource(source)) { if (!pBare) pBare = 1 }
-        else if (isRealTurnOverrideSource(source)) { pBare = 2; pBot = isBot ? (pBot || 1) : 2 }
+        else if (isRealTurnOverrideSource(source, event.data?.content)) { pBare = 2; pBot = isBot ? (pBot || 1) : 2 }
         continue
       }
       if (source?.kind === 'bot') seenBotTurns.add(turn)
@@ -552,7 +557,7 @@ function bareHandoffStateOf(events) {
       }
       recordPair(turn)
       if (isBareHandoffSource(source)) setFlag(bare, overridden, turn, true)
-      else if (isRealTurnOverrideSource(source)) {
+      else if (isRealTurnOverrideSource(source, event.data?.content)) {
         setFlag(bare, overridden, turn, false)
         setFlag(botTurns, nonBotTurns, turn, isBot)
       }
