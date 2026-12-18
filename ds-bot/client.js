@@ -81885,6 +81885,10 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     if (!room2 || !roomSpeakersKey) return [];
     return roomSpeakers(room2, { rooms: { [room2.id]: JSON.parse(roomSpeakersKey) } }, roster);
   }, [room2, roomSpeakersKey, roster]);
+  const roomRoundIdle = useWork?.((work) => {
+    if (room2 === void 0 || !Array.isArray(work?.activeRooms)) return false;
+    return !work.activeRooms.includes(room2.id);
+  }) ?? false;
   const waitingLocal = localNote?.waiting === true;
   const liveKey = useLive2((state) => {
     const bucket = state[sessionId];
@@ -81912,7 +81916,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const tools = entries3.filter((entry) => !entry.text).sort((a, b2) => a.at - b2.at);
   const relaying = tools.some((entry) => entry.relay);
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused });
-  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
+  const fgVisible = rowVisible({ running: running && !(roomRoundIdle && activeSpeakers.length === 0), streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
   const visible = moveAt !== 0 || fgVisible;
   const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : inputAt > (selected?.at ?? 0) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };
   const [shown, setShown] = (0, import_react66.useState)(null);

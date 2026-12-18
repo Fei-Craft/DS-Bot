@@ -831,11 +831,22 @@ test('ActivityIndicator renders clickable per-speaker rows in group chats, prese
     state = {
       running: true,
       live: { r1: { relay1: { relay: true, state: 'orbit', at: startedAt } } },
-      work: { turns: { r1: startedAt }, rooms: { r1: [{ botId: 'b1', speaking: true, since: startedAt }] } },
+      work: { turns: { r1: startedAt }, activeRooms: ['r1'], rooms: { r1: [{ botId: 'b1', speaking: true, since: startedAt }] } },
     }
     tree = render(React.createElement(ActivityIndicator, makeProps()))
     const yieldingRows = findAll(tree, n => n.props?.className === 'bt-typing' && n.props['data-exiting'] === undefined)
     assert.equal(yieldingRows.length, 0)
+
+    // When a group has no active foreground round (e.g. paused for approval / background work only
+    // in the header island), ActivityIndicator stays hidden instead of showing a phantom RoomAvatar row.
+    state = {
+      running: true,
+      live: {},
+      work: { turns: {}, activeRooms: [], rooms: { r1: [{ botId: 'b1', tool: 'bash', since: startedAt }] } },
+    }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    const idleRows = findAll(tree, n => n.props?.className === 'bt-typing' && n.props['data-exiting'] === undefined)
+    assert.equal(idleRows.length, 0, 'does not render phantom RoomAvatar thinking row when foreground round is idle')
   } finally {
     unmount()
   }

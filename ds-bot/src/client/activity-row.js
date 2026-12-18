@@ -315,6 +315,14 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     if (!room || !roomSpeakersKey) return []
     return roomSpeakers(room, { rooms: { [room.id]: JSON.parse(roomSpeakersKey) } }, roster)
   }, [room, roomSpeakersKey, roster])
+  // In a group chat, `running` also stays true for paused approvals and background member
+  // work (which live in the top island). When no foreground round is active and nobody is
+  // speaking, suppress the generic fallback row so paused/background groups never show a
+  // phantom "Thinking…" line beneath a "paused for your approval" notice.
+  const roomRoundIdle = useWork?.((work) => {
+    if (room === undefined || !Array.isArray(work?.activeRooms)) return false
+    return !work.activeRooms.includes(room.id)
+  }) ?? false
   const waitingLocal = localNote?.waiting === true
   const liveKey = useLive((state) => {
     const bucket = state[sessionId]
@@ -345,7 +353,7 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   // Group chats show who is typing on their own while members speak.
   const relaying = tools.some(entry => entry.relay)
   const selected = pickActivity({ tools, localNote, localAt: localSeen.current.at, streaming, streamPaused })
-  const fgVisible = rowVisible({ running, streaming, tools: selected ? [selected] : [], relaying, bot, room })
+  const fgVisible = rowVisible({ running: running && !(roomRoundIdle && activeSpeakers.length === 0), streaming, tools: selected ? [selected] : [], relaying, bot, room })
   const visible = moveAt !== 0 || fgVisible
   const want = !visible ? null
     : moveAt !== 0 ? { mode: 'move', key: 'move', label: t('Switching working folder'), state: 'thinking' }
