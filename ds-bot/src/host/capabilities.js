@@ -754,36 +754,16 @@ export function install(rt) {
     }
     return item
   })
-  const capabilityDelete = async (name, { botId, ui, onlyIfUnused = false } = {}) => serializeMutation(async () => {
+  const capabilityDelete = async (name, { botId, ui } = {}) => serializeMutation(async () => {
     await rt.load()
     writeCheck()
     if (builtinOnly(String(name ?? ''))) {
-      if (onlyIfUnused) return false
       throw new Error(`${name} is a built-in DS Bot capability and cannot be deleted. Detach it from a Bot instead.`)
     }
     const items = ensureLibrary()
     const item = own(items, String(name ?? ''))
-    if (!item) {
-      if (onlyIfUnused) return false
-      throw new Error(`No capability named ${name}.`)
-    }
-    if (!ui) {
-      if (onlyIfUnused) {
-        const blocker = capabilityEditBlocker({ isMain: id => rt.isMain(id), bots: state.bots, library: mergeCapabilityLibrary(items) }, item, botId)
-        if (blocker !== undefined) return false
-      } else {
-        editCheck(item, botId, 'delete')
-      }
-    }
-    if (onlyIfUnused) {
-      const usedByBot = Object.values(state.bots).some(bot =>
-        (bot.capabilities ?? []).includes(item.name) || (bot.packs ?? []).includes(item.name),
-      )
-      const usedByPack = Object.values(items).some(entry =>
-        entry?.kind === 'pack' && (entry.items ?? []).includes(item.name),
-      )
-      if (usedByBot || usedByPack) return false
-    }
+    if (!item) throw new Error(`No capability named ${name}.`)
+    if (!ui) editCheck(item, botId, 'delete')
     let snapshot
     await commitMutation({
       apply: () => {
@@ -825,10 +805,10 @@ export function install(rt) {
     }
     return true
   })
-  // Atomically verifies the proposed skill's content hash, checks pack inheritance,
-  // detaches direct links from `botId`, and deletes the skill when unused and permitted —
-  // all inside one serialized mutation so a concurrent edit cannot be silently deleted.
-  const capabilityRetire = async (name, { botId, expectedHash } = {}) => serializeMutation(async () => {
+  // Atomically verifies the proposed skill's instance identity and content hash,
+  // confirms it is still directly attached (never escalating a no-op into delete),
+  // checks pack inheritance, detaches from `botId`, and deletes when unused and permitted.
+  const capabilityRetire = async (name, { botId, expectedHash, expectedCreatedAt, expectedUpdatedAt } = {}) => serializeMutation(async () => {
     await rt.load()
     writeCheck()
     const bot = rt.botOf(String(botId ?? ''))
@@ -842,6 +822,12 @@ export function install(rt) {
     if (expectedHash !== undefined && currentHash !== expectedHash) {
       throw new Error(`${item.name} changed since this was proposed`)
     }
+    if (expectedCreatedAt !== undefined && (item.createdAt ?? null) !== expectedCreatedAt) {
+      throw new Error(`${item.name} changed since this was proposed`)
+    }
+    if (expectedUpdatedAt !== undefined && (item.updatedAt ?? null) !== expectedUpdatedAt) {
+      throw new Error(`${item.name} changed since this was proposed`)
+    }
     const isInherited = entry => {
       if (entry === item.name) return false
       const pack = own(lib, entry)
@@ -852,6 +838,17 @@ export function install(rt) {
     if (inheritedVia.length > 0 || inheritedViaCatalog.length > 0) {
       const via = [...new Set([...inheritedVia, ...inheritedViaCatalog])]
       throw new Error(`${item.name} is still inherited by ${bot.name} through ${via.join(', ')}; detach ${via.length === 1 ? `${via[0]} itself` : 'those packs'} to retire it.`)
+    }
+    const hadCapabilities = Object.hasOwn(bot, 'capabilities')
+    const hadPacks = Object.hasOwn(bot, 'packs')
+    const prevCapabilities = bot.capabilities
+    const prevPacks = bot.packs
+    const nextCapabilities = (prevCapabilities ?? []).filter(entry => entry !== item.name)
+    const nextPacks = (prevPacks ?? []).filter(entry => entry !== item.name)
+    const detachChanged = JSON.stringify(prevCapabilities ?? []) !== JSON.stringify(nextCapabilities)
+      || JSON.stringify(prevPacks ?? []) !== JSON.stringify(nextPacks)
+    if (!detachChanged) {
+      throw new Error(`${item.name} is no longer attached to ${bot.name}`)
     }
     const customItem = own(items, item.name)
     const isBuiltin = customItem === undefined || builtinOnly(item.name)
@@ -864,47 +861,32 @@ export function install(rt) {
     )
     const shouldDelete = !isBuiltin && blocker === undefined && !usedByOtherBot && !usedByPack
 
-    const hadCapabilities = Object.hasOwn(bot, 'capabilities')
-    const hadPacks = Object.hasOwn(bot, 'packs')
-    const prevCapabilities = bot.capabilities
-    const prevPacks = bot.packs
-    const nextCapabilities = (prevCapabilities ?? []).filter(entry => entry !== item.name)
-    const nextPacks = (prevPacks ?? []).filter(entry => entry !== item.name)
-    const detachChanged = JSON.stringify(prevCapabilities ?? []) !== JSON.stringify(nextCapabilities)
-      || JSON.stringify(prevPacks ?? []) !== JSON.stringify(nextPacks)
-
-    if (shouldDelete || detachChanged) {
-      let deletedItem
-      await commitMutation({
-        apply: () => {
-          if (detachChanged) {
-            bot.capabilities = nextCapabilities
-            bot.packs = nextPacks
-          }
-          if (shouldDelete) {
-            const curLib = ensureLibrary()
-            deletedItem = own(curLib, item.name)
-            delete curLib[item.name]
-          }
-        },
-        rollback: () => {
-          if (shouldDelete && deletedItem !== undefined) {
-            const curLib = ensureLibrary()
-            if (own(curLib, item.name) === undefined) curLib[item.name] = deletedItem
-          }
-          if (detachChanged) {
-            if (bot.capabilities === nextCapabilities) {
-              if (hadCapabilities) bot.capabilities = prevCapabilities
-              else delete bot.capabilities
-            }
-            if (bot.packs === nextPacks) {
-              if (hadPacks) bot.packs = prevPacks
-              else delete bot.packs
-            }
-          }
-        },
-      })
-    }
+    let deletedItem
+    await commitMutation({
+      apply: () => {
+        bot.capabilities = nextCapabilities
+        bot.packs = nextPacks
+        if (shouldDelete) {
+          const curLib = ensureLibrary()
+          deletedItem = own(curLib, item.name)
+          delete curLib[item.name]
+        }
+      },
+      rollback: () => {
+        if (shouldDelete && deletedItem !== undefined) {
+          const curLib = ensureLibrary()
+          if (own(curLib, item.name) === undefined) curLib[item.name] = deletedItem
+        }
+        if (bot.capabilities === nextCapabilities) {
+          if (hadCapabilities) bot.capabilities = prevCapabilities
+          else delete bot.capabilities
+        }
+        if (bot.packs === nextPacks) {
+          if (hadPacks) bot.packs = prevPacks
+          else delete bot.packs
+        }
+      },
+    })
     if (shouldDelete) {
       for (const owned of customItem?.ownedSecrets ?? []) {
         await rt.secretEndpoint('secret-delete', { name: owned }).catch(() => {})

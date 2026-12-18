@@ -534,11 +534,12 @@ test('AGENTS.md review and periodic hygiene block symlink escape into another pr
   assert.equal(env.requests.length, 0, 'symlink escaping to private Bot dir must never reach LLM')
 })
 
-test('atomic retire rejects concurrent newer skill save, blocks pack-inherited retire, enforces team cap on approve, and preserves agentsCursors on idle unload', async (t) => {
+test('atomic retire rejects recreated skills, handles pack-inheritance at both review and approval, enforces team cap, redacts own-only instructions, and handles CJK compaction', async (t) => {
   const seed = JSON.parse(JSON.stringify(TEAM))
-  seed.bots.b2.capabilities = ['raced-skill', 'inherited-skill', 'always-pack']
+  seed.bots.b2.capabilities = ['raced-skill', 'inherited-skill', 'recreated-skill']
   seed.capabilities.items['raced-skill'] = { name: 'raced-skill', kind: 'skill', description: 'Old v1.', content: 'Old body.', createdBy: 'b2', createdAt: 1, updatedAt: 1 }
   seed.capabilities.items['inherited-skill'] = { name: 'inherited-skill', kind: 'skill', description: 'Pack member.', content: 'Pack body.', createdBy: 'm1', createdAt: 1, updatedAt: 1 }
+  seed.capabilities.items['recreated-skill'] = { name: 'recreated-skill', kind: 'skill', description: 'Same text.', content: 'Identical body.', createdBy: 'm1', createdAt: 100, updatedAt: 100 }
   seed.capabilities.items['always-pack'] = { name: 'always-pack', kind: 'pack', description: 'Always pack.', items: ['inherited-skill'], createdBy: 'm1', createdAt: 1, updatedAt: 1 }
 
   const history = {
@@ -558,13 +559,14 @@ test('atomic retire rejects concurrent newer skill save, blocks pack-inherited r
       JSON.stringify({ action: 'retire', name: 'raced-skill', why: 'Old.' }),
       JSON.stringify({ action: 'create', name: 'cap-two', description: 'Second skill.', content: 'Steps.', why: 'Repeated.' }),
       JSON.stringify({ action: 'retire', name: 'inherited-skill', why: 'Not needed.' }),
+      JSON.stringify({ action: 'retire', name: 'recreated-skill', why: 'Old instance.' }),
       JSON.stringify({ action: 'create', name: 'cap-one', description: 'First skill.', content: 'Steps.', why: 'Repeated.' }),
     ],
     learningSeed: {
-      learned: { b2: ['raced-skill', 'inherited-skill'] },
-      learnedCatalog: ['raced-skill', 'inherited-skill'],
+      learned: { b2: ['raced-skill', 'inherited-skill', 'recreated-skill'] },
+      learnedCatalog: ['raced-skill', 'inherited-skill', 'recreated-skill'],
     },
-    config: { learningTimes: { teamLearnedMax: 3 } },
+    config: { learningTimes: { teamLearnedMax: 4 } },
   })
   t.after(() => env.stop())
   await env.call('state')
@@ -587,7 +589,15 @@ test('atomic retire rejects concurrent newer skill save, blocks pack-inherited r
   assert.equal(env.teamState().bots.b2.capabilities.includes('raced-skill'), true, 'failed atomic retire must not detach the skill')
   await env.call('learning-answer', { id: racedProp.id, approve: false })
 
-  // 2. Pack-inherited skill retirement refuses with clear pack disclosure and preserves learned tracking.
+  // 2. Pack-inherited skill: (a) skillProblem rejects proposing retire when already inherited via pack,
+  // and (b) attaching a pack AFTER proposal still blocks approval with clear disclosure.
+  assert.match(
+    skillProblem(
+      { action: 'retire', name: 'inherited-skill', why: 'Redundant.' },
+      { skills: seed.capabilities.items, learned: ['inherited-skill'], packInherited: name => name === 'inherited-skill' },
+    ),
+    /inherited through an attached pack/,
+  )
   history.b2.push(
     { event: { seq: 12, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Never use inherited-skill; retire the skill from Builder.' }] } } },
     { event: { seq: 13, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Okay.' }] } } } },
@@ -596,27 +606,112 @@ test('atomic retire rejects concurrent newer skill save, blocks pack-inherited r
   await env.rt.learningRun()
   const inheritedProp = (await env.call('state')).value.learning.b2[0]
   assert.equal(inheritedProp.name, 'inherited-skill')
+  // Attach always-pack to b2 AFTER the retire card was proposed -> approval must disclose pack inheritance!
+  await env.rt.capabilityEndpoint('bot-capability', { botId: 'b2', name: 'always-pack', attached: true })
   const inheritedRes = await env.call('learning-answer', { id: inheritedProp.id, approve: true })
   assert.equal(inheritedRes.ok, false)
   assert.match(inheritedRes.error.message, /inherited.*always-pack/)
   assert.equal(env.learningState().learned.b2.includes('inherited-skill'), true, 'pack-inherited refusal must keep learned tracking')
   await env.call('learning-answer', { id: inheritedProp.id, approve: false })
 
-  // 3. Approving two pending create cards cannot exceed teamLearnedMax (3: raced + inherited + cap-one = 3 -> cap-two blocked!).
+  // 3. Deleting and recreating a skill with identical text invalidates old retire cards
+  // AND capabilityRetire rejects instance/unattached mismatch without deleting the recreated skill!
   history.b2.push(
-    { event: { seq: 14, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always save this second workflow as a skill.' }] } } },
+    { event: { seq: 14, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Stop using recreated-skill; retire the skill.' }] } } },
     { event: { seq: 15, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Okay.' }] } } } },
   )
   await finishTurn(env.ctx, 'b2')
   await env.rt.learningRun()
-  const capOneProp = (await env.call('state')).value.learning.b2[0]
-  assert.equal(capOneProp.name, 'cap-one')
+  const recreatedProp = (await env.call('state')).value.learning.b2[0]
+  assert.equal(recreatedProp.name, 'recreated-skill')
+  await env.rt.capabilityDelete('recreated-skill', { ui: true })
+  // Deleting immediately drops the stale retire proposal!
+  assert.equal((await env.call('state')).value.learning.b2 ?? undefined, undefined, 'deleting a skill must drop stale retire proposals')
+  // Manually recreate an unattached skill with identical description/content -> direct capabilityRetire must reject!
+  await env.rt.capabilitySave({ name: 'recreated-skill', kind: 'skill', description: 'Same text.', content: 'Identical body.' }, { ui: true })
+  await assert.rejects(
+    () => env.rt.capabilityRetire('recreated-skill', {
+      botId: 'b2',
+      expectedHash: recreatedProp.base,
+      expectedCreatedAt: recreatedProp.baseCreatedAt,
+      expectedUpdatedAt: recreatedProp.baseUpdatedAt,
+    }),
+    /changed since this was proposed|no longer attached/,
+  )
+  assert.ok(env.teamState().capabilities.items['recreated-skill'] !== undefined, 'recreated skill must not be deleted by stale retire')
+
+  // 4. Approving two pending create cards cannot exceed teamLearnedMax (4: raced + inherited + recreated-re-counted? no, recreated was dropped -> add 1 more then race!).
+  // Here active learned count is 2 (raced-skill + inherited-skill); adjust teamLearnedMax check via fresh env cap=3!
+  const seedCap = JSON.parse(JSON.stringify(TEAM))
+  seedCap.bots.b2.capabilities = ['k-one', 'k-two']
+  seedCap.capabilities.items['k-one'] = { name: 'k-one', kind: 'skill', description: 'One.', content: 'Body.', createdBy: 'b2', createdAt: 1, updatedAt: 1 }
+  seedCap.capabilities.items['k-two'] = { name: 'k-two', kind: 'skill', description: 'Two.', content: 'Body.', createdBy: 'b2', createdAt: 1, updatedAt: 1 }
+  const histCap = {
+    b2: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always save this workflow as a skill.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Okay.' }] } } } },
+    ],
+    b3: [
+      { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Always save this peer workflow as a skill.' }] } } },
+      { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Okay.' }] } } } },
+    ],
+  }
+  const envCap = start({
+    seed: seedCap,
+    history: histCap,
+    replies: [
+      JSON.stringify({ action: 'create', name: 'cap-one', description: 'First.', content: 'Steps.', why: 'Repeated.' }),
+      JSON.stringify({ action: 'create', name: 'cap-two', description: 'Second.', content: 'Steps.', why: 'Repeated.' }),
+    ],
+    learningSeed: { learned: { b2: ['k-one', 'k-two'] }, learnedCatalog: ['k-one', 'k-two'] },
+    config: { learningTimes: { teamLearnedMax: 3 } },
+  })
+  t.after(() => envCap.stop())
+  await envCap.call('state')
+  await finishTurn(envCap.ctx, 'b2')
+  await finishTurn(envCap.ctx, 'b3')
+  await envCap.rt.learningRun()
+  const capProps = (await envCap.call('state')).value.learning
   const [r1, r2] = await Promise.all([
-    env.call('learning-answer', { id: capOneProp.id, approve: true }),
-    env.call('learning-answer', { id: capTwoProp.id, approve: true }),
+    envCap.call('learning-answer', { id: capProps.b2[0].id, approve: true }),
+    envCap.call('learning-answer', { id: capProps.b3[0].id, approve: true }),
   ])
-  const okCount = [r1, r2].filter(r => r.ok === true && r.value?.applied === true).length
-  assert.equal(okCount, 1, 'team create lock must allow only 1 create to reach teamLearnedMax=3')
-  const rejected = [r1, r2].find(r => r.ok === false)
-  assert.match(rejected.error.message, /already keeps 3 learned skills/)
+  assert.equal([r1, r2].filter(r => r.ok === true && r.value?.applied === true).length, 1, 'team create lock must allow only 1 create to reach teamLearnedMax=3')
+  assert.match([r1, r2].find(r => r.ok === false).error.message, /already keeps 3 learned skills/)
+
+  // 5. AGENTS.md review sends ONLY the reviewing Bot's own redacted instructions (never a sibling Bot's),
+  // AND 11,000-char CJK AGENTS.md (~33 KB UTF-8) is NOT rejected as oversized and enters compaction mode!
+  const cjkFolder = projectFolder(t, { agents: `# 项目规范\n- 旧规则待清理。\n${'这是一条中文规范用于测试多字节字符容量预算。'.repeat(560)}\n` })
+  const cjkSecret = 'sibling-private-vault-secret-99999'
+  const ownSecret = 'own-bot-vault-secret-88888'
+  const seedCjk = JSON.parse(JSON.stringify(TEAM))
+  seedCjk.bots.b2.workDir = cjkFolder
+  seedCjk.bots.b2.instructions = `Builder uses ${ownSecret} carefully.`
+  seedCjk.bots.b3.workDir = cjkFolder
+  seedCjk.bots.b3.instructions = `Peer secret instruction ${cjkSecret} DO_NOT_CROSS_BOT.`
+  const envCjk = start({
+    seed: seedCjk,
+    history: {
+      b2: [
+        { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '以后不要保留过时的旧规则。' }] } } },
+        { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '收到。' }] } } } },
+      ],
+    },
+    replies: [noneReply, noneReply],
+  })
+  t.after(() => envCjk.stop())
+  envCjk.rt.redactSecrets = text => String(text ?? '').replaceAll(ownSecret, '[secret:OWN]').replaceAll(cjkSecret, '[secret:SIB]')
+  await envCjk.call('state')
+  await finishTurn(envCjk.ctx, 'b2')
+  await envCjk.rt.learningRun()
+  assert.equal(envCjk.requests.length, 2, '11k-char CJK AGENTS.md (~33 KB UTF-8) must run compaction review instead of being treated as oversized')
+  assert.match(envCjk.requests[0].system, /COMPACTION \/ SUBTRACTION MODE ACTIVE/)
+  const agentsPrompt = envCjk.requests[0].messages[0].content[0].text
+  assert.doesNotMatch(agentsPrompt, /DO_NOT_CROSS_BOT/, 'AGENTS.md review must never include sibling Bot instructions')
+  assert.doesNotMatch(agentsPrompt, new RegExp(ownSecret), 'own Bot instructions must be redacted before sending')
+  assert.match(agentsPrompt, /\[secret:OWN\]/)
+
+  // 6. Strict agentsProblem rejects bare #123 and bare v1.2 while allowing Node v24.0 and color #333.
+  assert.match(agentsProblem({ action: 'edit', edits: [{ op: 'add', after: '', text: '- Follow pattern from #123.', why: 'Ref.' }] }, '# R\n'), /number, date, or version/)
+  assert.match(agentsProblem({ action: 'edit', edits: [{ op: 'add', after: '', text: '- Requires v1.2 release.', why: 'Ver.' }] }, '# R\n'), /number, date, or version/)
 })

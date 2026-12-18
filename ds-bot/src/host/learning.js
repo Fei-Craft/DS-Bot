@@ -16,6 +16,7 @@ import { canBotEditCapability, validateCapabilityName } from './capabilities.js'
 import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
 import { clipAgentsMarkdown, readAgentsContext, readAgentsFileStatus } from './agents-context.js'
 import { fenceQuotedText } from '../shared/quoted-text-fence.js'
+import { redactSecretsForLog } from '../shared/secret-mask.js'
 
 export const LEARNING = {
   minTurnMs: 3 * 60_000,
@@ -55,7 +56,16 @@ const SIGNAL_CORRECTION_ZH = /(?:不对|错了|搞错了|不是这样|不是让�
 const TRIVIAL_ACK_RE = /^(?:ok(?:ay)?|yes|no|sure|done|lgtm|continue|go\s+ahead|ship\s+it|looks?\s+good|thanks?|thx|好的?|行|继续|可以|收到|嗯|没问题|通过|合吧|直接合)[.!?。！？\s]*$/i
 const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const TASK_EPHEMERAL_RE = /\b(?:PR|pull\s+request|issue|task|ticket|bug|see|fix(?:es|ed)?|close[sd]?|ref)\s*#\d+\b|(?:^|[\s(（【[])#\d{4,5}\b(?![0-9a-fA-F])|\b20\d{2}-\d{2}-\d{2}\b|\bv\d+\.\d+\.\d+\b|\b(?:version|release)\s+v?\d+\.\d+\b/iu
-const hasTaskEphemeral = text => TASK_EPHEMERAL_RE.test(String(text ?? '').replace(/`[^`\n]*`/g, ' '))
+const AGENTS_BARE_ISSUE_RE = /(?:^|[\s(（【[])#\d{2,5}\b(?![0-9a-fA-F])/
+const AGENTS_BARE_VERSION_RE = /(?<!\b(?:Node|Python|Go|Rust|Java|Ruby|Swift|Bun|Deno|Electron|Chrome)\s)\bv\d+\.\d+\b/i
+const COLOR_CONTEXT_RE = /\b(?:colou?r|hex|rgb|rgba|accent|background|bg|border|tint|shade|palette|theme|css|fill|stroke|ink)\b|颜色|配色|色值/i
+const hasTaskEphemeral = (text, { strict = false } = {}) => {
+  const outsideCode = String(text ?? '').replace(/`[^`\n]*`/g, ' ')
+  if (TASK_EPHEMERAL_RE.test(outsideCode)) return true
+  if (!strict) return false
+  if (AGENTS_BARE_VERSION_RE.test(outsideCode)) return true
+  return AGENTS_BARE_ISSUE_RE.test(outsideCode) && !COLOR_CONTEXT_RE.test(outsideCode)
+}
 
 export function hasLearningSignal(records) {
   if (!Array.isArray(records) || records.length === 0) return false
@@ -362,7 +372,7 @@ export function agentsProblem(proposal, current, { trimOnly = false, trimThresho
     if (edit.op !== 'remove' && text === '') return 'an add or replacement needs text'
     if (text.length > LEARNING.agentsEditMax) return `edit text must have at most ${LEARNING.agentsEditMax} characters`
     if (holdsSecret(text) || holdsSecret(why)) return 'it looks like it holds a secret'
-    if (hasTaskEphemeral(text)) return 'the edit contains a task number, date, or version'
+    if (hasTaskEphemeral(text, { strict: true })) return 'the edit contains a task number, date, or version'
     const lines = lineBlock(result)
     if (edit.op === 'add') {
       if (typeof edit.after !== 'string') return 'an add needs an anchor'
@@ -380,7 +390,7 @@ export function agentsProblem(proposal, current, { trimOnly = false, trimThresho
   return undefined
 }
 
-export function skillProblem(proposal, { skills, learned, editable, limit = LEARNING.learnedMax, teamLearnedCount, teamLimit = LEARNING.teamLearnedMax }) {
+export function skillProblem(proposal, { skills, learned, editable, packInherited, limit = LEARNING.learnedMax, teamLearnedCount, teamLimit = LEARNING.teamLearnedMax }) {
   if (proposal === undefined) return 'the answer is not a JSON object'
   const { action } = proposal
   if (action === 'none') return undefined
@@ -397,6 +407,7 @@ export function skillProblem(proposal, { skills, learned, editable, limit = LEAR
     if (why === '') return 'retiring a skill needs a reason'
     if (holdsSecret(why)) return 'it looks like it holds a secret'
     if (existing === undefined || existing.kind !== 'skill' || !learned.includes(name)) return `${name} is not a learned skill of this Bot`
+    if (packInherited !== undefined && packInherited(name)) return `${name} is still inherited through an attached pack`
     return undefined
   }
   const description = typeof proposal.description === 'string' ? proposal.description.trim() : ''
@@ -713,9 +724,16 @@ export function install(rt) {
       savedItems: state.capabilities?.items,
     }, name, bot.id)
     // A learned skill this Bot cannot edit (shared with another Bot or pack) is not an
-    // update candidate (#3294), but this Bot may still propose retiring/detaching it from itself.
+    // update candidate (#3294). A skill still inherited through a pack attached to this
+    // Bot cannot be cleanly retired via skill-only approval, so keep it out of retireable.
+    const lib = state.capabilities?.items ?? {}
+    const packInherited = name => [...new Set([...(bot.capabilities ?? []), ...(bot.packs ?? [])])].some(entry => {
+      if (entry === name) return false
+      const pack = Object.hasOwn(lib, entry) ? lib[entry] : undefined
+      return pack?.kind === 'pack' && (pack.items ?? []).includes(name)
+    })
     const updatable = learned.filter(editable)
-    const retireable = learned.filter(name => !updatable.includes(name))
+    const retireable = learned.filter(name => !updatable.includes(name) && !packInherited(name))
     const library = Object.values(skills).filter(item => !updatable.includes(item.name)).map(item => ({ name: item.name, description: item.description }))
     const text = skillRequest({
       bot,
@@ -743,7 +761,7 @@ export function install(rt) {
       rt.warn('ds-bot: the skill review of %s proposed content containing a saved secret', bot.name)
       return undefined
     }
-    const problem = skillProblem(proposal, { skills, learned, editable, limit: settings.learnedMax, teamLearnedCount, teamLimit: settings.teamLearnedMax })
+    const problem = skillProblem(proposal, { skills, learned, editable, packInherited, limit: settings.learnedMax, teamLearnedCount, teamLimit: settings.teamLearnedMax })
     if (problem !== undefined) {
       rt.warn('ds-bot: the skill review of %s proposed nothing usable: %s', bot.name, problem)
       return undefined
@@ -764,6 +782,8 @@ export function install(rt) {
       ...(previous ? {
         previous: { description: previous.description, content: previous.content },
         base: hashOf(`${previous.description}\n${previous.content}`),
+        baseCreatedAt: previous.createdAt ?? null,
+        baseUpdatedAt: previous.updatedAt ?? null,
       } : {}),
     }
   }
@@ -800,28 +820,42 @@ export function install(rt) {
     }
   }
 
+  const scrubReference = (text) => {
+    if (typeof text !== 'string' || text === '') return ''
+    return redactSecretsForLog(rt.redactSecrets?.(text) ?? text)
+  }
+  async function ownRedactedInstructions(bot, maxChars = settings.skillInstructionsContextMax) {
+    if (!bot || typeof bot.instructions !== 'string' || bot.instructions.trim() === '') return undefined
+    await rt.loadSecrets?.()
+    if (rt.groupVaultUnavailable?.() === true) return undefined
+    const scrubbed = scrubReference(bot.instructions.trim()).trim()
+    return scrubbed === '' ? undefined : clip(scrubbed, maxChars)
+  }
   const exists = async path => {
     try { await access(path); return true } catch { return false }
   }
   async function agentsFileStatus(folder, botId) {
-    return readAgentsFileStatus(folder, { maxReadBytes: settings.agentsFileMax, maxFileBytes: settings.agentsFileMax, rt, botId })
+    // Allow up to 4 UTF-8 bytes per character when reading so CJK AGENTS.md files
+    // within the character limit (e.g. ~11k chars = ~33 KB) are not prematurely
+    // rejected as oversized before compaction mode can run.
+    const byteBudget = Math.max(settings.agentsFileMax * 4, 65_536)
+    const res = await readAgentsFileStatus(folder, { maxReadBytes: byteBudget, maxFileBytes: Math.max(byteBudget, 1_048_576), rt, botId })
+    if (res.status === 'ok' && res.text.length > settings.agentsFileMax) {
+      return { status: 'oversized', size: res.size }
+    }
+    return res
   }
 
   async function agentsPreview(folder, botId) {
-    return readAgentsContext(folder, { maxChars: settings.skillAgentsContextMax, rt, botId })
+    await rt.loadSecrets?.()
+    if (rt.groupVaultUnavailable?.() === true) return undefined
+    return readAgentsContext(folder, { maxChars: settings.skillAgentsContextMax, scrub: scrubReference, rt, botId })
   }
 
-  async function folderBotInstructions(folder) {
-    const items = []
-    for (const bot of Object.values(state.bots)) {
-      if (bot.hidden === true || typeof bot.instructions !== 'string' || bot.instructions.trim() === '') continue
-      if (typeof bot.workDir !== 'string' || bot.workDir === '') continue
-      const realDir = await rt.real(bot.workDir).catch(() => undefined)
-      if (realDir !== folder) continue
-      items.push(`${bot.name}${bot.role ? ` (${bot.role})` : ''}: ${clip(bot.instructions.trim(), 400)}`)
-      if (items.length >= 6) break
-    }
-    return items
+  async function ownAgentsInstructions(bot) {
+    const redacted = await ownRedactedInstructions(bot, 400)
+    if (redacted === undefined) return []
+    return [`${bot.name}${bot.role ? ` (${bot.role})` : ''}: ${redacted}`]
   }
 
   function queueAgentsWork(folder, bot, records) {
@@ -1051,7 +1085,7 @@ export function install(rt) {
               }
               continue
             }
-            const instructions = await folderBotInstructions(folder)
+            const instructions = await ownAgentsInstructions(bot)
             if (stopped) return made
             if (!active()) break
             const proposal = await reviewAgents(bot, folder, current, selected, { signal, instructions })
@@ -1107,10 +1141,13 @@ export function install(rt) {
             : []
           if (stopped) return made
           if (!active()) break
+          const instructions = await ownRedactedInstructions(bot)
+          if (stopped) return made
+          if (!active()) break
           const proposal = await reviewSkill(bot, records, {
             agentsMd,
             pendingAgentsEdits,
-            instructions: bot.instructions,
+            instructions,
             memoryLines,
             signal,
           })
@@ -1181,7 +1218,7 @@ export function install(rt) {
               markHygieneChecked(store, bot.workDir, folder, now)
               continue
             }
-            const instructions = await folderBotInstructions(folder)
+            const instructions = await ownAgentsInstructions(bot)
             if (stopped) return made
             if (!active()) break
             const proposal = await reviewAgents(bot, folder, current, [], { signal, trimOnly: true, hygiene, instructions })
@@ -1413,9 +1450,14 @@ export function install(rt) {
           store.learnedCatalog = [...new Set([...(store.learnedCatalog ?? []), item.name])]
           await persist()
         } else if (proposal.action === 'retire') {
-          // Verify version hash, check pack inheritance, detach, and delete orphan
-          // skills atomically inside capabilities' serialized mutation queue.
-          const outcome = await rt.capabilityRetire(proposal.name, { botId: bot.id, expectedHash: proposal.base })
+          // Verify instance identity + content hash, check pack inheritance, confirm still
+          // attached, detach, and delete orphan skills atomically inside capabilities' lock.
+          const outcome = await rt.capabilityRetire(proposal.name, {
+            botId: bot.id,
+            expectedHash: proposal.base,
+            expectedCreatedAt: proposal.baseCreatedAt,
+            expectedUpdatedAt: proposal.baseUpdatedAt,
+          })
           if (outcome.status === 'deleted') {
             await removeLearned(proposal.name)
           } else {
@@ -1449,7 +1491,17 @@ export function install(rt) {
       learned[botId] = (Array.isArray(names) ? names : []).filter(entry => entry !== deleted)
     }
     store.learnedCatalog = (store.learnedCatalog ?? []).filter(entry => entry !== deleted)
+    // Drop open skill update/retire proposals targeting the deleted instance so a
+    // later manually recreated skill of the same name cannot be touched by a stale card.
+    let droppedProposal = false
+    for (const [id, proposal] of Object.entries(store.proposals ?? {})) {
+      if (proposal?.kind === 'skill' && proposal.name === deleted && (proposal.action === 'retire' || proposal.action === 'update')) {
+        delete store.proposals[id]
+        droppedProposal = true
+      }
+    }
     await persist()
+    if (droppedProposal) rt.inboxChanged?.()
   }
 
   async function dropBot(botId) {
