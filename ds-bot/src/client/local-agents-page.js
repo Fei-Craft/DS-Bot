@@ -12,6 +12,29 @@ import { t } from './i18n.js'
 import { QuotaHoverRow, invalidateClientQuotas, useAutoQuotas } from './quota-strip.js'
 import { SearchInput, SelectMenu, Switch } from './ui/controls.js'
 
+const formatCooldownRemaining = (ms) => {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return 'now'
+  const totalSeconds = Math.max(1, Math.ceil(ms / 1_000))
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const totalMinutes = Math.ceil(totalSeconds / 60)
+  if (totalMinutes < 60) return `${totalMinutes}m`
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (hours < 24) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  const days = Math.floor(hours / 24)
+  const remHours = hours % 24
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`
+}
+
+const withLiveRemainingLabel = (cooldown, nowMs) => {
+  if (cooldown?.coolingDown !== true) return cooldown
+  if (typeof cooldown.cooldownUntil !== 'number' || !Number.isFinite(cooldown.cooldownUntil)) return cooldown
+  const remainingMs = Math.max(0, cooldown.cooldownUntil - nowMs)
+  const remainingLabel = formatCooldownRemaining(remainingMs)
+  if (cooldown.remainingLabel === remainingLabel && cooldown.remainingMs === remainingMs) return cooldown
+  return { ...cooldown, remainingMs, remainingLabel }
+}
+
 const reconcileCooldownWithQuota = (rawCooldown, quotaView, nowMs = Date.now()) => {
   // Always discard an already-expired cooldown first so stale chips clear at reset time.
   const cooldown = rawCooldown?.coolingDown === true
@@ -19,7 +42,7 @@ const reconcileCooldownWithQuota = (rawCooldown, quotaView, nowMs = Date.now()) 
     && rawCooldown.cooldownUntil <= nowMs
     ? null
     : rawCooldown
-  if (quotaView?.status !== 'ok' || quotaView.stale === true) return cooldown
+  if (quotaView?.status !== 'ok' || quotaView.stale === true) return withLiveRemainingLabel(cooldown, nowMs)
   const windows = []
   for (const group of quotaView.groups ?? []) {
     for (const win of group?.windows ?? []) {
@@ -29,7 +52,7 @@ const reconcileCooldownWithQuota = (rawCooldown, quotaView, nowMs = Date.now()) 
       }
     }
   }
-  if (windows.length === 0) return cooldown
+  if (windows.length === 0) return withLiveRemainingLabel(cooldown, nowMs)
   const allDepleted = windows.every(win => win.remainingFraction <= 0)
   const allHealthy = windows.every(win => win.remainingFraction > 0)
   if (!allDepleted) {
@@ -40,14 +63,14 @@ const reconcileCooldownWithQuota = (rawCooldown, quotaView, nowMs = Date.now()) 
         return null
       }
     }
-    return cooldown
+    return withLiveRemainingLabel(cooldown, nowMs)
   }
   // Mirror host QuotaFailoverPool.cooldownOf(): an unexpired runtime cooldown
   // stays authoritative (keeping Reset available) until it expires or is cleared.
   if (cooldown?.coolingDown === true
     && cooldown.source !== 'quota-probe'
     && (typeof cooldown.cooldownUntil !== 'number' || cooldown.cooldownUntil > nowMs)) {
-    return cooldown
+    return withLiveRemainingLabel(cooldown, nowMs)
   }
   let earliestReset = null
   for (const win of windows) {
@@ -56,16 +79,18 @@ const reconcileCooldownWithQuota = (rawCooldown, quotaView, nowMs = Date.now()) 
     }
   }
   if (earliestReset !== null) {
+    const remainingMs = earliestReset - nowMs
     return {
       coolingDown: true,
       exhaustedAt: quotaView.fetchedAt ?? nowMs,
       cooldownUntil: earliestReset,
-      remainingMs: earliestReset - nowMs,
+      remainingMs,
+      remainingLabel: formatCooldownRemaining(remainingMs),
       resetsAtKnown: true,
       source: 'quota-probe',
     }
   }
-  return cooldown?.source === 'quota-probe' ? null : cooldown
+  return cooldown?.source === 'quota-probe' ? null : withLiveRemainingLabel(cooldown, nowMs)
 }
 
 const envObjectToRows = (env) => {

@@ -1768,7 +1768,13 @@ export function install(rt, {
         manager.clearIdentityCache(route)
         const signedIn = signInStateOf(route)
         quotaProbes.invalidate(route, { dropLastGood: signedIn === false })
-        if (signedIn === true) unblockSameEngineBots(route, { includeSignIn: true, includeDisabled: true })
+        if (signedIn === true) {
+          unblockSameEngineBots(route, {
+            includeQuota: isRouteRunnable(route),
+            includeSignIn: true,
+            includeDisabled: true,
+          })
+        }
         let identity = signedIn === true && !pendingConfigUpdates.has(route)
           ? await manager.readAccountIdentity(route, { force: true }).catch(() => null)
           : null
@@ -1839,7 +1845,12 @@ export function install(rt, {
       // cached answer makes the next view re-probe.
       const entry = found.get(route)
       if (entry !== undefined) {
+        entry.signInEpoch = ++nextProbeEpoch
+        entry.signInAbort?.abort()
+        delete entry.signInProbe
+        delete entry.signInAbort
         delete entry.signedIn
+        delete entry.signedInAt
         if (typeof outcome?.signedIn === 'boolean') {
           entry.signedIn = outcome.signedIn
           entry.signedInAt = now()

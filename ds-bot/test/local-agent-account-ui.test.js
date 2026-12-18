@@ -1777,3 +1777,59 @@ test('expired cooldown and non-exhausted mixed-window quota probe clear stale qu
   assert.equal(findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd')).length, 0, 'mixed-window probe clears stale quota-probe badge')
   harness.unmount()
 })
+
+test('live quota-probe exhaustion formats remaining countdown label on the cooldown chip (R16 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const now = Date.now()
+  const futureMs = now + 15 * 60_000
+  let resolveQuota
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true,
+          supportsProfiles: true, supportsQuota: true,
+        }],
+        profiles: [],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [{
+          route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true,
+          loginState: 'signed-in',
+          capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+        }],
+        generatedAt: now,
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      return await new Promise(resolve => { resolveQuota = resolve })
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  resolveQuota({
+    status: 'ok',
+    fetchedAt: now + 1000,
+    groups: [{ label: null, windows: [{ window: '5h', remainingFraction: 0, resetAt: futureMs }] }],
+  })
+  await flush(10)
+  tree = render()
+
+  const chips = findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd'))
+  assert.equal(chips.length, 1, 'quota-probe exhaustion shows cooldown chip')
+  assert.match(textOf(chips[0]), /Cooldown 15m/, 'cooldown chip includes formatted countdown from cooldownUntil')
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset').length, 0, 'quota-probe cooldown hides Reset')
+  harness.unmount()
+})

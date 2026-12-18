@@ -2565,6 +2565,17 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (instructions !== undefined && !startedFreshCli && expectedPromptHash !== promptHash) {
       const updated = `Updated team instructions (replace earlier ones):\n\n${instructions}`
       if (live.spec.kind === 'codex') {
+        // Re-verify binding, route eligibility, and gates before sending any RPC
+        // (`thread/inject_items`) to the CLI after async image/replay prep.
+        const preInstructVerdict = checkBeforeOpenSync({ ignoreDead: live.dead })
+        if (preInstructVerdict.action !== 'ok') {
+          const nextTried = await handlePreOpenCheck(preInstructVerdict)
+          yield* this.stream(rerouteOptions(nextTried))
+          return
+        }
+        if (live.dead) {
+          throw toLlmError(live.closeFailure?.error ?? new LlmError(`the ${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'), live)
+        }
         const result = await live.engine.instruct?.(live.engineSession, updated)
         if (result?.ok === true) {
           sentInstructions = true
