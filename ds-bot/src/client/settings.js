@@ -564,20 +564,44 @@ const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback
 // Dragging the dialog by its header moves it around the window (#1128). The move is a
 // transform on top of the centered layout, written straight to the node so a drag never
 // re-renders the pages, and it leaves the entry and exit animations (which animate
-// `translate` and `scale`, not `transform`) alone. The header never leaves the frame, and a
-// dialog that reopens starts centered again.
+// `translate` and `scale`, not `transform`) alone. The header never leaves the frame or the
+// window's caption band, a move is dropped at phone width, and a dialog that reopens starts
+// centered again.
 const DRAG_IGNORE = 'button,input,select,textarea,a[href],[role="button"],[role="tab"],[contenteditable]'
 const DRAG_EDGE = 72
+const NARROW = '(max-width: 768px)'
 const clamp = (value, min, max) => (max < min ? min : Math.min(max, Math.max(min, value)))
 
+// Where the caption band of a frameless desktop window ends, in window coordinates. While
+// the window is not full screen its top carries the native window controls and the window's
+// own drag strip: `--bt-modal-drag-h` is the height the stylesheet gives that band inside the
+// mask (styles.js), computed from the same variables where it is a formula, and `--dsb-band`
+// is the desktop app's own band at the top of the window. Elsewhere there is no band.
+function captionBottom(dialog, frameTop) {
+  const doc = dialog.ownerDocument
+  const root = doc?.documentElement
+  if (!root || root.hasAttribute('data-fullscreen')) return frameTop
+  const windows = root.hasAttribute('data-windows-titlebar')
+  if (!windows && root.dataset?.platform !== 'darwin') return frameTop
+  const style = doc.defaultView?.getComputedStyle?.(dialog)
+  const px = (name) => {
+    const value = parseFloat(style?.getPropertyValue(name) ?? '')
+    return Number.isFinite(value) ? value : 0
+  }
+  const own = px('--bt-modal-drag-h')
+  const band = own > 0 ? own : Math.max(0, (windows ? px('--bt-titlebar-h') : 40) - px('--bt-chrome-top'))
+  return Math.max(frameTop + band, px('--dsb-band'))
+}
+
 // How far the offset may go before the header would leave the frame: the top edge stays
-// between the frame's top and bottom, and every side keeps this much of the dialog on screen.
+// between the bottom of the caption band and the frame's bottom, and every side keeps this
+// much of the dialog on screen.
 function dragBounds(dialog, offset) {
   const box = dialog.getBoundingClientRect()
   const frame = dialog.parentElement?.getBoundingClientRect?.() ?? box
   const origin = { x: box.left - offset.x, y: box.top - offset.y }
   return {
-    min: { x: frame.left - origin.x - box.width + DRAG_EDGE, y: frame.top - origin.y },
+    min: { x: frame.left - origin.x - box.width + DRAG_EDGE, y: captionBottom(dialog, frame.top) - origin.y },
     max: { x: frame.right - origin.x - DRAG_EDGE, y: frame.bottom - origin.y - DRAG_EDGE },
   }
 }
@@ -599,25 +623,38 @@ function useHeaderDrag(dialogRef, leaving) {
   useEffect(() => end, [end])
   // A dialog that starts to leave stops moving, since it no longer takes input.
   useEffect(() => { if (leaving) end() }, [leaving, end])
-  // A window that changes size moves the centered origin under the offset, so a dialog
-  // that was moved is clamped again and keeps its header reachable.
+  // A window that changes size moves the centered origin under the offset and leaves a
+  // gesture's bounds stale, so the gesture ends here. At phone width the dialog fills the
+  // screen and takes no drag, so a move is dropped there; otherwise it is clamped again and
+  // keeps its header reachable.
   useEffect(() => {
     if (typeof window === 'undefined') return undefined
-    const onResize = () => {
+    const media = window.matchMedia?.(NARROW)
+    const sync = () => {
       const dialog = dialogRef.current
-      if (!dialog || drag.current || (offset.current.x === 0 && offset.current.y === 0)) return
-      const { min, max } = dragBounds(dialog, offset.current)
-      offset.current = { x: Math.round(clamp(offset.current.x, min.x, max.x)), y: Math.round(clamp(offset.current.y, min.y, max.y)) }
+      if (!dialog) return
+      end()
+      if (offset.current.x === 0 && offset.current.y === 0) return
+      if (media?.matches) {
+        offset.current = { x: 0, y: 0 }
+      } else {
+        const { min, max } = dragBounds(dialog, offset.current)
+        offset.current = { x: Math.round(clamp(offset.current.x, min.x, max.x)), y: Math.round(clamp(offset.current.y, min.y, max.y)) }
+      }
       place(dialog)
     }
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [dialogRef, place])
+    window.addEventListener('resize', sync)
+    media?.addEventListener?.('change', sync)
+    return () => {
+      window.removeEventListener('resize', sync)
+      media?.removeEventListener?.('change', sync)
+    }
+  }, [dialogRef, end, place])
   return useCallback((event) => {
     const dialog = dialogRef.current
     if (leaving || drag.current || !dialog || event.button !== 0) return
     // At phone width the dialog fills the screen, so there is nothing to move it away from.
-    if (typeof window === 'undefined' || window.matchMedia?.('(max-width: 768px)').matches) return
+    if (typeof window === 'undefined' || window.matchMedia?.(NARROW).matches) return
     if (typeof event.target?.closest === 'function' && event.target.closest(DRAG_IGNORE)) return
     // The bounds come from where the dialog sits at the start of this drag, so they hold
     // for the whole gesture however far the pointer goes.

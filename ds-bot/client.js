@@ -104230,13 +104230,29 @@ var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.(
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
 var DRAG_IGNORE = 'button,input,select,textarea,a[href],[role="button"],[role="tab"],[contenteditable]';
 var DRAG_EDGE = 72;
+var NARROW = "(max-width: 768px)";
 var clamp5 = (value, min, max) => max < min ? min : Math.min(max, Math.max(min, value));
+function captionBottom(dialog, frameTop) {
+  const doc = dialog.ownerDocument;
+  const root = doc?.documentElement;
+  if (!root || root.hasAttribute("data-fullscreen")) return frameTop;
+  const windows = root.hasAttribute("data-windows-titlebar");
+  if (!windows && root.dataset?.platform !== "darwin") return frameTop;
+  const style = doc.defaultView?.getComputedStyle?.(dialog);
+  const px = (name) => {
+    const value = parseFloat(style?.getPropertyValue(name) ?? "");
+    return Number.isFinite(value) ? value : 0;
+  };
+  const own = px("--bt-modal-drag-h");
+  const band = own > 0 ? own : Math.max(0, (windows ? px("--bt-titlebar-h") : 40) - px("--bt-chrome-top"));
+  return Math.max(frameTop + band, px("--dsb-band"));
+}
 function dragBounds(dialog, offset) {
   const box = dialog.getBoundingClientRect();
   const frame3 = dialog.parentElement?.getBoundingClientRect?.() ?? box;
   const origin = { x: box.left - offset.x, y: box.top - offset.y };
   return {
-    min: { x: frame3.left - origin.x - box.width + DRAG_EDGE, y: frame3.top - origin.y },
+    min: { x: frame3.left - origin.x - box.width + DRAG_EDGE, y: captionBottom(dialog, frame3.top) - origin.y },
     max: { x: frame3.right - origin.x - DRAG_EDGE, y: frame3.bottom - origin.y - DRAG_EDGE }
   };
 }
@@ -104260,20 +104276,31 @@ function useHeaderDrag(dialogRef, leaving) {
   }, [leaving, end]);
   (0, import_react104.useEffect)(() => {
     if (typeof window === "undefined") return void 0;
-    const onResize2 = () => {
+    const media = window.matchMedia?.(NARROW);
+    const sync2 = () => {
       const dialog = dialogRef.current;
-      if (!dialog || drag.current || offset.current.x === 0 && offset.current.y === 0) return;
-      const { min, max } = dragBounds(dialog, offset.current);
-      offset.current = { x: Math.round(clamp5(offset.current.x, min.x, max.x)), y: Math.round(clamp5(offset.current.y, min.y, max.y)) };
+      if (!dialog) return;
+      end();
+      if (offset.current.x === 0 && offset.current.y === 0) return;
+      if (media?.matches) {
+        offset.current = { x: 0, y: 0 };
+      } else {
+        const { min, max } = dragBounds(dialog, offset.current);
+        offset.current = { x: Math.round(clamp5(offset.current.x, min.x, max.x)), y: Math.round(clamp5(offset.current.y, min.y, max.y)) };
+      }
       place(dialog);
     };
-    window.addEventListener("resize", onResize2);
-    return () => window.removeEventListener("resize", onResize2);
-  }, [dialogRef, place]);
+    window.addEventListener("resize", sync2);
+    media?.addEventListener?.("change", sync2);
+    return () => {
+      window.removeEventListener("resize", sync2);
+      media?.removeEventListener?.("change", sync2);
+    };
+  }, [dialogRef, end, place]);
   return (0, import_react104.useCallback)((event) => {
     const dialog = dialogRef.current;
     if (leaving || drag.current || !dialog || event.button !== 0) return;
-    if (typeof window === "undefined" || window.matchMedia?.("(max-width: 768px)").matches) return;
+    if (typeof window === "undefined" || window.matchMedia?.(NARROW).matches) return;
     if (typeof event.target?.closest === "function" && event.target.closest(DRAG_IGNORE)) return;
     const { min, max } = dragBounds(dialog, offset.current);
     const from = { x: event.clientX, y: event.clientY };
