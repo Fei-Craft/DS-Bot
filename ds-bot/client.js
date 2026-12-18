@@ -44507,7 +44507,7 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-engine-link{flex:none;display:inline-flex;align-items:center;gap:3px;min-height:28px;border:0;border-radius:6px;background:none;padding:0 8px;margin-right:-8px;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-plg-engine-link:hover{color:var(--bt-ink);background:var(--bt-hover)}
 .bt-plg-engine-link svg{width:12px;height:12px}
-.bt-plg-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;border:1px solid var(--bt-line);background:var(--bt-card);font-size:12px;line-height:17px;color:var(--bt-ink-2)}
+.bt-plg-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;border:1px solid var(--bt-line);background:var(--bt-card);font-size:12px;line-height:18px;color:var(--bt-ink-2)}
 .bt-plg-banner>span{flex:1;min-width:0;text-wrap:pretty}
 .bt-plg-banner[data-tone]::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-plg-banner[data-tone=error]::before{background:var(--bt-danger)}
@@ -44563,7 +44563,7 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-name{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;min-width:0;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink)}
 .bt-plg-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-name .bt-tag{flex:none;max-width:none}
-.bt-plg-sub-row{display:flex;align-items:center;gap:5px;min-width:0}
+.bt-plg-sub-row{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-plg-sub-row>.bt-tag{display:inline-flex;align-items:center;gap:5px;flex:none;max-width:none;padding:0;border-radius:0;background:none;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-plg-sub-row>.bt-tag::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-plg-sub-row>.bt-tag[data-tone=warn]::before{background:var(--bt-star)}
@@ -44579,8 +44579,8 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-btn:disabled{opacity:.5;cursor:default}
 .bt-plg-btn svg{width:13px;height:13px}
 .bt-plg-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line);cursor:default}
-.bt-plg-btn-approve{background:var(--bt-hover);color:var(--bt-ink);font-weight:500;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
-.bt-plg-btn-approve:hover:not(:disabled){background:var(--bt-active)}
+.bt-plg-btn-approve{background:var(--bt-ink);color:var(--bt-main);font-weight:500}
+.bt-plg-btn-approve:hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink) 84%,var(--bt-main))}
 .bt-tag[data-tone=error]{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
 .bt-tag[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-plg-sub-row>.bt-tag[data-tone=warn]{background:none;color:var(--bt-ink-2)}
@@ -44599,19 +44599,18 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-sub-end{margin-left:auto;display:flex;align-items:center;gap:8px}
 .bt-plg-detail-hero{padding:0;overflow:hidden;display:flex;flex-direction:column}
 .bt-plg-detail-top{display:flex;align-items:center;gap:12px;padding:14px 16px}
-.bt-plg-detail-top .bt-plg-btn-approve{height:32px;padding:0 16px;background:var(--bt-ink);color:var(--bt-main);box-shadow:none}
-.bt-plg-detail-top .bt-plg-btn-approve:hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink) 84%,var(--bt-main))}
+.bt-plg-detail-top .bt-plg-btn-approve{height:32px;padding:0 16px}
 .bt-plg-detail-top .bt-plg-icon svg{width:26px;height:26px}
 .bt-plg-detail-top .bt-plg-mono{width:26px;height:26px;font-size:14px}
 .bt-plg-detail-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-plg-detail-name{font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
 .bt-plg-detail-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-.bt-plg-detail-consent{display:flex;align-items:flex-start;gap:10px;padding:12px 16px;border-top:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-sidebar) 65%,var(--bt-card))}
-.bt-plg-status-dot{flex:none;width:6px;height:6px;margin-top:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
+.bt-plg-detail-consent{display:flex;flex-direction:column;gap:4px;padding:12px 16px 14px;border-top:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-sidebar) 65%,var(--bt-card))}
+.bt-plg-detail-consent-head{display:inline-flex;align-items:center;gap:7px}
+.bt-plg-status-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-plg-status-dot[data-tone=warn]{background:var(--bt-star)}
 .bt-plg-status-dot[data-tone=error]{background:var(--bt-danger)}
-.bt-plg-detail-consent-copy{min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-plg-detail-consent-title{font-size:12.5px;line-height:18px;font-weight:500;color:var(--bt-ink)}
+.bt-plg-detail-consent-title{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink)}
 .bt-plg-detail-consent-text{font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere;text-wrap:pretty}
 .bt-plg-detail-err{padding:10px 16px 12px;border-top:.5px solid var(--bt-line);font-size:12px;line-height:18px;color:var(--bt-danger);overflow-wrap:anywhere;text-wrap:pretty}
 .bt-plg-about{margin:0 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
@@ -95451,7 +95450,7 @@ function PluginTile({ plugin, managerAvailable, busyId, readOnly, onOpen, onActi
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
   const externalBrowser = isExternalBrowserPlugin(plugin);
   const fresh = useJustActivated(isActive);
-  const statusTag = plugin.killed ? { tone: "error", label: t("Stopped") } : plugin.consentRequired ? { tone: "warn", label: t("Approval needed") } : plugin.status === "unverifiable" ? { tone: "error", label: t("Unverifiable") } : null;
+  const statusTag = plugin.killed || plugin.status === "killed" ? { tone: "error", label: t("Stopped") } : plugin.consentRequired ? { tone: "warn", label: t("Approval needed") } : plugin.status === "unverifiable" ? { tone: "error", label: t("Unverifiable") } : null;
   const subtitle = statusTag ? desc : plugin.error ? hostText(plugin.error) : plugin.status === "restart-required" ? t("Restart required") : desc;
   const tone = plugin.status === "error" || plugin.killed || plugin.status === "unverifiable" || plugin.error && !plugin.consentRequired ? "error" : plugin.status === "restart-required" || plugin.consentRequired ? "warn" : void 0;
   return (0, import_react93.createElement)(
@@ -95533,13 +95532,13 @@ function PluginDetailView({ plugin, bots, managerAvailable, busyId, readOnly, on
       plugin.consentRequired ? (0, import_react93.createElement)(
         "div",
         { className: "bt-plg-detail-consent", role: "alert" },
-        (0, import_react93.createElement)("span", { className: "bt-plg-status-dot", "data-tone": "warn", "aria-hidden": true }),
         (0, import_react93.createElement)(
           "div",
-          { className: "bt-plg-detail-consent-copy" },
-          (0, import_react93.createElement)("span", { className: "bt-plg-detail-consent-title" }, t("Approval needed")),
-          (0, import_react93.createElement)("span", { className: "bt-plg-detail-consent-text" }, consentReason)
-        )
+          { className: "bt-plg-detail-consent-head" },
+          (0, import_react93.createElement)("span", { className: "bt-plg-status-dot", "data-tone": "warn", "aria-hidden": true }),
+          (0, import_react93.createElement)("span", { className: "bt-plg-detail-consent-title" }, t("Approval needed"))
+        ),
+        (0, import_react93.createElement)("span", { className: "bt-plg-detail-consent-text" }, consentReason)
       ) : null,
       plugin.error && !plugin.consentRequired ? (0, import_react93.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, hostText(plugin.error)) : null
     ),

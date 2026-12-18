@@ -347,7 +347,7 @@ function PluginTile({ plugin, managerAvailable, busyId, readOnly, onOpen, onActi
   const isActive = Boolean(plugin.slot ? (plugin.active && plugin.desired !== false) : (plugin.installed && plugin.enabled))
   const externalBrowser = isExternalBrowserPlugin(plugin)
   const fresh = useJustActivated(isActive)
-  const statusTag = plugin.killed
+  const statusTag = (plugin.killed || plugin.status === 'killed')
     ? { tone: 'error', label: t('Stopped') }
     : plugin.consentRequired
       ? { tone: 'warn', label: t('Approval needed') }
@@ -439,10 +439,10 @@ function PluginDetailView({ plugin, bots, managerAvailable, busyId, readOnly, on
         h(PluginAction, { plugin, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })),
       plugin.consentRequired
         ? h('div', { className: 'bt-plg-detail-consent', role: 'alert' },
-          h('span', { className: 'bt-plg-status-dot', 'data-tone': 'warn', 'aria-hidden': true }),
-          h('div', { className: 'bt-plg-detail-consent-copy' },
-            h('span', { className: 'bt-plg-detail-consent-title' }, t('Approval needed')),
-            h('span', { className: 'bt-plg-detail-consent-text' }, consentReason)))
+          h('div', { className: 'bt-plg-detail-consent-head' },
+            h('span', { className: 'bt-plg-status-dot', 'data-tone': 'warn', 'aria-hidden': true }),
+            h('span', { className: 'bt-plg-detail-consent-title' }, t('Approval needed'))),
+          h('span', { className: 'bt-plg-detail-consent-text' }, consentReason))
         : null,
       plugin.error && !plugin.consentRequired ? h('div', { className: 'bt-plg-detail-err', role: 'alert' }, hostText(plugin.error)) : null),
     desc ? h('p', { className: 'bt-plg-about' }, desc) : null,
