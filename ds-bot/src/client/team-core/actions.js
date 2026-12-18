@@ -762,6 +762,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       delete next[sessionId]
       return next
     }),
+    inspectSessionRecovery: sessionId => call('session-recovery', { sessionId }),
   }
 }
 

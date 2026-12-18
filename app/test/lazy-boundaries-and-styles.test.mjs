@@ -87,6 +87,23 @@ test('createChunkLoader passes bustedUrl to parameterized custom loaders instead
   assert.equal(calls[1].hasImportBusted, true)
 })
 
+test('createChunkLoader escapes regex metacharacters in string chunk names', async () => {
+  const { createChunkLoader } = await import('../ui/src/retryable-lazy.js')
+  const calls = []
+  const loader = createChunkLoader((ctx) => {
+    calls.push(ctx)
+    if (ctx.attempt === 0) {
+      return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/foo.bar[1]-abc.js'))
+    }
+    return Promise.resolve({ ok: true })
+  }, 'foo.bar[1]')
+
+  await assert.rejects(() => loader(0), /foo\.bar\[1\]-abc\.js/)
+  const recovered = await loader(1)
+  assert.deepEqual(recovered, { ok: true })
+  assert.equal(calls[1].bustedUrl, 'http://127.0.0.1:4123/assets/foo.bar[1]-abc.js?retry=1')
+})
+
 test('SlotErrorBoundary retries once with busting, then switches to Reload window and self-heals on resetKey change (B2)', async () => {
   const { createRetryableLazy, reloadWindowSafely } = await import('../ui/src/retryable-lazy.js')
   const { SlotErrorBoundary } = await import('../ui/src/slots.js')

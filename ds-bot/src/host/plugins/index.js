@@ -8,6 +8,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isBlockedEngineBundle } from '../../shared/engine-bundles.js'
 import { own } from '../store.js'
 import { encodeUrlComponent } from '../secrets.js'
+import { serviceOf } from '../services.js'
+import { hostCanControlAppPane } from '../browser-plugins.js'
 import {
   analyzePackageSpecPin,
   createCatalogManager,
@@ -520,7 +522,7 @@ export function install(rt) {
   // `{{...}}` never break prompt rendering, and scoped strictly to Bot sessions).
   function registerSlotPrompt(slot, text) {
     if (!text) return null
-    const sp = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
+    const sp = serviceOf(ctx, 'systemPrompt')
     if (typeof sp?.section !== 'function') return null
     try {
       const dispose = sp.section({
@@ -612,10 +614,15 @@ export function install(rt) {
         if (!sid) return { sessionId: null, botId: null, botName: null, roomId: null, roomName: null }
         const taskOwner = rt.taskOwners?.get?.(sid)
         const groupOwner = rt.groupOwners?.get?.(sid)
-        const rawRoomId = typeof groupOwner === 'string' ? groupOwner : (groupOwner?.roomId ?? taskOwner?.roomId ?? null)
+        const ownRoom = rt.roomOf?.(sid)
+        const rawRoomId = ownRoom?.id
+          ?? (typeof groupOwner === 'string' ? groupOwner : groupOwner?.roomId)
+          ?? taskOwner?.roomId
+          ?? rt.pastOwners?.get?.(sid)?.roomId
+          ?? null
         const botId = rt.chatOwners?.get?.(sid) ?? rt.selfOf?.(sid) ?? taskOwner?.botId ?? null
         const bot = botId ? rt.botOf?.(botId) : null
-        const room = rawRoomId ? rt.roomOf?.(rawRoomId) : null
+        const room = ownRoom ?? (rawRoomId ? rt.roomOf?.(rawRoomId) : null)
         return {
           sessionId: sid,
           botId: bot?.id ?? botId,
@@ -701,7 +708,7 @@ export function install(rt) {
         }
         // Validate sessionId strictly against team ownership (bot chat, group, or task) — never forward arbitrary sessions.
         const resolved = host.resolveSessionContext(sessionId)
-        const directRoom = rt.roomOf?.(sessionId) ?? (resolved.roomId ? rt.roomOf?.(resolved.roomId) : undefined)
+        const directRoom = resolved.roomId ? rt.roomOf?.(resolved.roomId) : undefined
         if (directRoom) return await deliverToRoom(directRoom)
         const directBot = rt.botOf?.(sessionId) ?? (resolved.botId ? rt.botOf?.(resolved.botId) : undefined)
         if (directBot) return await deliverToBot(directBot)
@@ -2317,6 +2324,8 @@ function oversizedConsentMessage(hashError) {
     return reconcileAll()
   }
 
+  const canUseAppPane = hostCanControlAppPane(rt)
+
   // Compute tool denial rules for a Bot:
   // - `prefixes` / `exact`: global inherited tools masked via `agent.ctx.tools.restrict()`
   // - `scopedDenied`: Agent-scoped team tools (`read_browser` and per-Bot disabled native plugin tools)
@@ -2330,12 +2339,17 @@ function oversizedConsentMessage(hashError) {
     const activeBrowserMount = activeMounts.get('slot:browser')
     const activeBrowserId = activeBrowserMount?.slotTargetId ?? 'builtin:readonly'
 
-    // 1. Hide `read_browser`/`open_browser` (Agent-scoped tools) when an external browser plugin is active.
-    if (activeBrowserId !== 'builtin:readonly' && activeBrowserMount && activeBrowserMount.kind !== 'builtin') {
-      exact.add('read_browser')
-      scopedDenied.add('read_browser')
-      exact.add('open_browser')
-      scopedDenied.add('open_browser')
+    // 1. Hide `read_browser`/`open_browser` (Agent-scoped tools) when the active browser
+    // backend runs in an external window rather than controlling DS Bot's sidebar pane
+    // (external plugins, or built-in interactive backends under DSH Desktop plugin mode).
+    if (activeBrowserId !== 'builtin:readonly' && activeBrowserMount) {
+      const surface = browserSurfaceFor(activeBrowserId, Boolean(activeBrowserMount.descriptor?.controlsPane))
+      if (!surface.controlsPane) {
+        exact.add('read_browser')
+        scopedDenied.add('read_browser')
+        exact.add('open_browser')
+        scopedDenied.add('open_browser')
+      }
     }
 
     // 2. Mask tools of installed-but-inactive DSH bundles belonging to any slot
@@ -2433,7 +2447,7 @@ function oversizedConsentMessage(hashError) {
 
   function browserSurfaceFor(id, controlsPane) {
     if (id === 'builtin:readonly') return { controlsPane: false, windowMode: 'readonly' }
-    if (controlsPane === true) return { controlsPane: true, windowMode: 'pane' }
+    if (controlsPane === true && canUseAppPane) return { controlsPane: true, windowMode: 'pane' }
     return { controlsPane: false, windowMode: 'external' }
   }
 
@@ -3929,10 +3943,15 @@ function oversizedConsentMessage(hashError) {
   }
 
   // Provide real Cordis services so third-party DSH plugins can inject `dsBotPlugins` / `dsBotBrowser`.
+  // Project browser-slot descriptors through `browserSurfaceFor` so runtime surface metadata
+  // (`controlsPane`, `windowMode`) stays single-source across built-in and native providers.
+  const serializePluginMeta = ({ mount, ...meta }) => (
+    meta.slot === 'browser' ? { ...meta, ...browserSurfaceFor(meta.id, meta.controlsPane) } : meta
+  )
   const dsBotPluginsService = {
     registerPlugin: registerNativePlugin,
     unregisterPlugin: unregisterNativePlugin,
-    listPlugins: () => [...builtinPlugins.values(), ...nativePlugins.values()].map(({ mount, ...meta }) => meta),
+    listPlugins: () => [...builtinPlugins.values(), ...nativePlugins.values()].map(serializePluginMeta),
     getSlotActive: slot => activeMounts.get(`slot:${slot}`)?.slotTargetId ?? null,
     defineBotPlugin,
   }
@@ -3941,7 +3960,7 @@ function oversizedConsentMessage(hashError) {
     unregisterProvider: unregisterNativePlugin,
     listProviders: () => [...builtinPlugins.values(), ...nativePlugins.values()]
       .filter(p => p.slot === 'browser')
-      .map(({ mount, ...meta }) => meta),
+      .map(serializePluginMeta),
     getActive: () => activeMounts.get('slot:browser')?.slotTargetId ?? 'builtin:readonly',
     defineBrowserProvider,
   }

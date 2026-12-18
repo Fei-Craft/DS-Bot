@@ -20,6 +20,29 @@ import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { adapters } from '../src/host/im/platforms/index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 
+// Timing knobs for the Code Mode foreground-timer pause tests. The dispatch
+// chain inside run_code — worker hand-off, nested tool dispatch, pipeline
+// prepare, approval plumbing — crosses several event-loop turns before a
+// script ever reaches its approval request, and that pre-approval latency
+// legitimately counts as active foreground time. On loaded Windows CI
+// runners a single loop turn can cost tens of milliseconds, so the 80ms
+// window that is generous on a fast machine is already exhausted before the
+// pause can engage. Congested non-Windows CI runners (observed on
+// ubuntu-latest Node 22, where cm-direct-1 still flaked with the same
+// signature at scale 1) sit between the two, so CI gets a gentler scale
+// while local development keeps the fast timings. The window, the holds,
+// and the settle margins scale together so every ratio the contracts
+// depend on stays identical.
+const CM_TIMING_SCALE = process.platform === 'win32' ? 10 : process.env.CI ? 4 : 1
+const cmTiming = {
+  foregroundWaitMs: 80 * CM_TIMING_SCALE,
+  slowToolMs: 180 * CM_TIMING_SCALE,
+  approvalHoldMs: 200 * CM_TIMING_SCALE,
+  settleMs: 140 * CM_TIMING_SCALE,
+  overlapFirstMs: 50 * CM_TIMING_SCALE,
+  overlapSecondMs: 230 * CM_TIMING_SCALE,
+}
+
 async function createRealPermissionStack(t, { defaultPreset = 'workspace-write', approvalPolicy = 'ask' } = {}) {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
@@ -2171,7 +2194,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() {
-      await delay(180)
+      await delay(cmTiming.slowToolMs)
       return 'slow-finished'
     },
   }))
@@ -2202,7 +2225,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
     },
     dispose() {},
   }
-  const manager = new ScriptRunManager({ foregroundWaitMs: 80 })
+  const manager = new ScriptRunManager({ foregroundWaitMs: cmTiming.foregroundWaitMs })
   let agentScope
   let executor
   const cmFiber = ctx.plugin({
@@ -2240,12 +2263,12 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   })
   const textOf = res => res.results[0].result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
 
-  // 1. Control: without any approval pause, a 180ms call exceeds the 80ms foregroundWaitMs and backgrounds.
+  // 1. Control: without any approval pause, a slow call exceeds foregroundWaitMs and backgrounds.
   const controlText = textOf(await runCode('return await tools.slow_no_approval({})', 'cm-control-1'))
   assert.match(controlText, /\[Script running \(cm-control-1\)/, 'control run without approval must hit 80ms foreground timeout')
-  await delay(140)
+  await delay(cmTiming.settleMs)
 
-  // 2. DirectLocal approval held open for 200ms (2.5x longer than 80ms foregroundWaitMs) MUST pause
+  // 2. A directLocal approval held open well past foregroundWaitMs MUST pause
   //    Code Mode's foreground timer and complete INLINE once answered, without entering DSH waterfall.
   dshWaterfallHits = 0
   let openedCard = null
@@ -2254,7 +2277,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
     openedCard = entry
     setTimeout(() => {
       rt.answerApproval(entry.id, 'allow')
-    }, 200)
+    }, cmTiming.approvalHoldMs)
   })
   const directRes = await runCode('return await tools.direct_local_gate({ action: "install" })', 'cm-direct-1')
   offApproval()
@@ -2543,7 +2566,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() {
-      await delay(180)
+      await delay(cmTiming.slowToolMs)
       return 'slow-finished'
     },
   }))
@@ -2617,7 +2640,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
     dispose() {},
   }
 
-  const manager = new ScriptRunManager({ foregroundWaitMs: 80 })
+  const manager = new ScriptRunManager({ foregroundWaitMs: cmTiming.foregroundWaitMs })
   let agentScope
   let executor
   const cmFiber = ctx.plugin({
@@ -2662,7 +2685,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   //    `cm-direct` MUST pause and finish inline; `cm-sibling` MUST NOT be paused and MUST hit 80ms timeout!
   const off1 = rt.onApproval((kind, entry) => {
     if (kind !== 'open') return
-    setTimeout(() => rt.answerApproval(entry.id, 'allow'), 200)
+    setTimeout(() => rt.answerApproval(entry.id, 'allow'), cmTiming.approvalHoldMs)
   })
   const [directConcurrentRes, siblingConcurrentRes] = await Promise.all([
     runCode('return await tools.direct_local_gate({ label: "single" })', 'cm-direct-conc'),
@@ -2672,7 +2695,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   assert.doesNotMatch(textOf(directConcurrentRes), /\[Script running/, 'initiating run_code must stay paused and finish inline')
   assert.match(textOf(directConcurrentRes), /gate:single:allowed-once/)
   assert.match(textOf(siblingConcurrentRes), /\[Script running \(cm-sibling-conc\)/, 'unrelated concurrent script in same session must NOT be paused')
-  await delay(140)
+  await delay(cmTiming.settleMs)
 
   // 2. Top-level directLocal approval outside run_code in the same session must NOT pause an unrelated run_code.
   let topLevelCard = null
@@ -2690,7 +2713,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   rt.answerApproval(topLevelCard.id, 'reject')
   assert.equal(await topLevelPending, 'rejected')
   off2()
-  await delay(140)
+  await delay(cmTiming.settleMs)
 
   // 2b. Top-level normal DSH `approval/request` arriving AFTER an unrelated `run_code` is already running
   //     in the same session must NOT pause that running script's foreground timer.
@@ -2707,12 +2730,12 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   assert.match(textOf(unrelatedDshRes), /\[Script running \(cm-unrelated-dsh\)/, 'top-level DSH approval/request arriving while script runs must not pause unrelated running script')
   resolveTopDsh?.('rejected')
   await topDshPending
-  await delay(140)
+  await delay(cmTiming.settleMs)
 
   // 3. Subagent lineage: nested subagent directLocal approval pauses ONLY its parent run_code, NOT sibling run_code.
   const off3 = rt.onApproval((kind, entry) => {
     if (kind !== 'open') return
-    setTimeout(() => rt.answerApproval(entry.id, 'allow'), 200)
+    setTimeout(() => rt.answerApproval(entry.id, 'allow'), cmTiming.approvalHoldMs)
   })
   const [subParentRes, subSiblingRes] = await Promise.all([
     runCode('return await tools.subagent_direct_gate({})', 'cm-sub-parent'),
@@ -2722,7 +2745,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   assert.doesNotMatch(textOf(subParentRes), /\[Script running/, 'parent run_code must pause for its subagent directLocal approval')
   assert.match(textOf(subParentRes), /subagent-gate:allowed-once/)
   assert.match(textOf(subSiblingRes), /\[Script running \(cm-sub-sibling\)/, 'sibling run_code must NOT be paused by another run subagent approval')
-  await delay(140)
+  await delay(cmTiming.settleMs)
 
   // 4. Overlapping multi-card approvals inside one run_code: settling card 1 early must keep timer paused until card 2 settles.
   const openedCards = []
@@ -2730,10 +2753,10 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
     if (kind !== 'open') return
     openedCards.push(entry)
     if (openedCards.length === 1) {
-      setTimeout(() => rt.answerApproval(entry.id, 'allow'), 50)
+      setTimeout(() => rt.answerApproval(entry.id, 'allow'), cmTiming.overlapFirstMs)
     } else if (openedCards.length === 2) {
-      // Settles 180ms after card 1 (230ms total, > 80ms foregroundWaitMs after card 1 settled).
-      setTimeout(() => rt.answerApproval(entry.id, 'allow'), 230)
+      // Settles well after card 1 — long past the foreground window measured from that first settle.
+      setTimeout(() => rt.answerApproval(entry.id, 'allow'), cmTiming.overlapSecondMs)
     }
   })
   const overlapRes = await runCode('/* overlapping_gates */ return await tools.direct_local_gate({})', 'cm-overlap')
