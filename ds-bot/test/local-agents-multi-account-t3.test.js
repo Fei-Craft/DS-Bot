@@ -7685,3 +7685,137 @@ exit 1
   )
   assert.equal(adapter.hasRouteGate('local-codex-cli'), true, 'route gate must stay held while unsettled login process group lives')
 })
+
+test('dispose retries parked logout cleanups before releasing lock and reports settled:false if still unhealed (R43 P1-1)', async (t) => {
+  if (process.platform === 'win32') return
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r43-parked-dispose-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { writeFileSync, chmodSync } = await import('node:fs')
+  const { AccountManager } = await import('../src/host/local-agents/accounts.js')
+  const { ENGINES } = await import('../src/host/local-agents/engines.js')
+  const fakeBin = join(home, 'codex-logout-ok.sh')
+  writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n')
+  chmodSync(fakeBin, 0o755)
+
+  // Case A: first save fails during logout -> recovers before dispose -> dispose heals and clears stale session.
+  {
+    const sessions = new Map([['s-park-1', 'cli-park-1']])
+    let failSave = true
+    let invalidateAttempts = 0
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => false,
+      holdRoute: () => () => {},
+      snapshotRouteSessions: () => new Map(sessions),
+      invalidateRoute: async () => {
+        invalidateAttempts += 1
+        if (failSave) throw new Error('transient disk error')
+        sessions.clear()
+      },
+    })
+    await assert.rejects(mgr.logout('local-codex-cli'), /could not be saved/i)
+    assert.equal(mgr.isRouteParked('local-codex-cli'), true)
+    assert.equal(sessions.size, 1)
+
+    failSave = false
+    const res = await mgr.dispose()
+    assert.equal(res.settled, true, 'dispose should heal recovered parked logout cleanup and report settled')
+    assert.equal(invalidateAttempts, 2)
+    assert.equal(sessions.size, 0, 'stale CLI session must be cleared before dispose finishes')
+    assert.equal(mgr.isRouteParked('local-codex-cli'), false)
+  }
+
+  // Case B: save stays broken during dispose -> dispose MUST report settled: false.
+  {
+    const sessions = new Map([['s-park-2', 'cli-park-2']])
+    const mgr = new AccountManager({
+      findExecutable: cmd => (cmd === 'codex' ? fakeBin : undefined),
+      scan: async () => {},
+      specForRoute: () => ({ ...ENGINES['local-codex-cli'], baseRoute: 'local-codex-cli', profile: false, env: {} }),
+      executableForBase: () => fakeBin,
+      probeSignIn: async () => false,
+      holdRoute: () => () => {},
+      snapshotRouteSessions: () => new Map(sessions),
+      invalidateRoute: async () => { throw new Error('persistent disk error') },
+    })
+    await assert.rejects(mgr.logout('local-codex-cli'), /could not be saved/i)
+    assert.equal(mgr.isRouteParked('local-codex-cli'), true)
+
+    const res = await mgr.dispose()
+    assert.equal(res.settled, false, 'unhealed parked logout cleanup must NOT report settled: true')
+    assert.ok(res.remaining >= 1)
+    assert.equal(sessions.size, 1)
+  }
+})
+
+test('stream re-checks requestedRoute gate after liveFor before resolving ask_user pending on failover account B (R43 P1-2)', async (t) => {
+  const host = makeHost(t, { probeSignIn: async () => true })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const added = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+  const backupRoute = added.route
+  const adapter = host.getAdapter()
+  const sessionId = 's-r43-pending-gate'
+  const bot = { id: 'bot-r43', sessionId, model: 'local-codex-cli/default' }
+  host.rt.state.bots[bot.id] = bot
+  host.rt.selfOf = sid => (sid === sessionId ? bot.id : undefined)
+  host.rt.botOf = id => (id === bot.id ? bot : undefined)
+  adapter.deps.presetFor = () => 'full'
+  adapter.deps.cwdFor = async () => process.cwd()
+
+  // Put primary A in cooldown so failover selects warm backup B.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: '429 Too Many Requests. Resets in 1h.' } })
+
+  // Seed real warm live entry on backup B waiting on an open ask_user MCP call.
+  const realLive = await adapter.liveFor({ sessionId, provider: backupRoute, model: 'default' })
+  let pendingResolvedWith = null
+  const pendingEntry = {
+    name: 'ask_user',
+    resolve: (val) => { pendingResolvedWith = val },
+  }
+  realLive.handed = 'm-1'
+  realLive.state = 'running'
+  realLive.started = true
+  realLive.engineSession = { id: 'fake-eng' }
+  realLive.pending.set('call-ask-1', pendingEntry)
+
+  // Gate primary route A right as liveFor() returns (between liveFor resolving and stream() resuming).
+  let releaseGateA
+  let gatedOnce = false
+  const origLiveFor = adapter.liveFor.bind(adapter)
+  adapter.liveFor = async (opts, ...rest) => {
+    const res = await origLiveFor(opts, ...rest)
+    if (!gatedOnce) {
+      gatedOnce = true
+      releaseGateA = adapter.gateRoute('local-codex-cli')
+    }
+    return res
+  }
+
+  const ac = new AbortController()
+  const streamP = (async () => {
+    for await (const ev of adapter.stream({
+      sessionId,
+      provider: 'local-codex-cli',
+      model: 'default',
+      signal: ac.signal,
+      messages: [
+        { id: 'm-1', role: 'user', content: 'initial question' },
+        { id: 'm-2', role: 'user', content: 'sensitive user reply' },
+      ],
+    })) {
+      void ev
+    }
+  })()
+
+  await new Promise(r => setTimeout(r, 40))
+  assert.equal(pendingResolvedWith, null, 'backup B ask_user callback must NOT receive user reply once primary route A is gated')
+  assert.equal(realLive.pending.has('call-ask-1'), true, 'open ask_user entry must remain preserved in live.pending')
+  ac.abort()
+  releaseGateA?.()
+  await streamP.catch(() => {})
+  assert.equal(pendingResolvedWith, null, 'aborted gated turn must never have resolved pending ask_user callback')
+  assert.equal(realLive.pending.has('call-ask-1'), true)
+})

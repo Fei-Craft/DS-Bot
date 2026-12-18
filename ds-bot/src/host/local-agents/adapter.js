@@ -2329,6 +2329,83 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         throw err
       }
+    const checkBeforeOpenSync = ({ ignoreDead = false } = {}) => {
+      options.signal?.throwIfAborted()
+      const effectiveSpecNow = this.specOf(effectiveRoute)
+      if (effectiveRoute !== requestedRoute) {
+        const requestedSpecNow = this.specOf(requestedRoute)
+        if (requestedSpecNow === undefined || requestedSpecNow.enabled === false) {
+          return {
+            action: 'missing',
+            message: requestedSpecNow === undefined
+              ? `Unknown local agent ${requestedRoute}`
+              : `${requestedSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+          }
+        }
+        if (effectiveSpecNow === undefined
+          || effectiveSpecNow.enabled === false
+          || effectiveSpecNow.autoFailover === false
+          || requestedSpecNow.autoFailover === false
+          || live.configInvalidated === true
+          || (!ignoreDead && (live.dead || live.closeFailure !== undefined))
+          || this.hasRouteGate(effectiveRoute)
+          || this.hasRouteGate(requestedRoute)) {
+          const disqualified = effectiveSpecNow === undefined
+            || effectiveSpecNow.enabled === false
+            || effectiveSpecNow.autoFailover === false
+          const nextTried = new Set(triedRoutes)
+          if (disqualified) nextTried.add(effectiveRoute)
+          return {
+            action: 'reroute',
+            closeLive: disqualified || requestedSpecNow.autoFailover === false,
+            nextTried,
+          }
+        }
+        return { action: 'ok' }
+      }
+      if (effectiveSpecNow === undefined || effectiveSpecNow.enabled === false) {
+        return {
+          action: 'missing',
+          message: effectiveSpecNow === undefined
+            ? `Unknown local agent ${effectiveRoute}`
+            : `${effectiveSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
+        }
+      }
+      if (live.configInvalidated === true || (!ignoreDead && (live.dead || live.closeFailure !== undefined)) || this.hasRouteGate(effectiveRoute)) {
+        return { action: 'reroute', closeLive: false, nextTried: new Set(triedRoutes) }
+      }
+      return { action: 'ok' }
+    }
+    const handlePreOpenCheck = async (verdict) => {
+      if (verdict.action === 'missing') {
+        releaseClaim()
+        await this.closeLive(live)
+        throw new LlmError(verdict.message, 'LOCAL_AGENT_MISSING')
+      }
+      if (verdict.action === 'reroute') {
+        releaseClaim()
+        if (verdict.closeLive) await this.closeLive(live, { idle: true }).catch(() => {})
+        return verdict.nextTried
+      }
+      return null
+    }
+    const rerouteOptions = (nextTried, carriedContext) => ({
+      ...options,
+      [FAILOVER_ROUTE]: undefined,
+      [FAILOVER_TRIED]: nextTried,
+      ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
+      ...(Array.isArray(carriedContext) && carriedContext.length > 0 ? { [RETRY_CONTEXT]: carriedContext } : {}),
+    })
+    // Re-check BOTH requestedRoute and effectiveRoute synchronously right after
+    // `await liveFor()` resumes — BEFORE consuming any `live.pending` tool/user
+    // callbacks — so a route gate or disable arriving between `liveFor` returning
+    // and `stream` resuming never delivers a user reply into a superseded CLI.
+    const afterLiveVerdict = checkBeforeOpenSync()
+    if (afterLiveVerdict.action !== 'ok') {
+      const nextTried = await handlePreOpenCheck(afterLiveVerdict)
+      yield* this.stream(rerouteOptions(nextTried))
+      return
+    }
     const hadWarmEngineSession = live.engineSession !== undefined
 
     // What the request carries past the last handed message. When the marker is
@@ -2417,73 +2494,6 @@ export class LocalAgentAdapter extends LlmAdapter {
       ? await this.openCwdFor(live, sessionId)
       : live.cwd ?? await this.deps.cwdFor(sessionId)
     live.cwd = cwd
-    const checkBeforeOpenSync = ({ ignoreDead = false } = {}) => {
-      options.signal?.throwIfAborted()
-      const effectiveSpecNow = this.specOf(effectiveRoute)
-      if (effectiveRoute !== requestedRoute) {
-        const requestedSpecNow = this.specOf(requestedRoute)
-        if (requestedSpecNow === undefined || requestedSpecNow.enabled === false) {
-          return {
-            action: 'missing',
-            message: requestedSpecNow === undefined
-              ? `Unknown local agent ${requestedRoute}`
-              : `${requestedSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
-          }
-        }
-        if (effectiveSpecNow === undefined
-          || effectiveSpecNow.enabled === false
-          || effectiveSpecNow.autoFailover === false
-          || requestedSpecNow.autoFailover === false
-          || live.configInvalidated === true
-          || (!ignoreDead && (live.dead || live.closeFailure !== undefined))
-          || this.hasRouteGate(effectiveRoute)
-          || this.hasRouteGate(requestedRoute)) {
-          const disqualified = effectiveSpecNow === undefined
-            || effectiveSpecNow.enabled === false
-            || effectiveSpecNow.autoFailover === false
-          const nextTried = new Set(triedRoutes)
-          if (disqualified) nextTried.add(effectiveRoute)
-          return {
-            action: 'reroute',
-            closeLive: disqualified || requestedSpecNow.autoFailover === false,
-            nextTried,
-          }
-        }
-        return { action: 'ok' }
-      }
-      if (effectiveSpecNow === undefined || effectiveSpecNow.enabled === false) {
-        return {
-          action: 'missing',
-          message: effectiveSpecNow === undefined
-            ? `Unknown local agent ${effectiveRoute}`
-            : `${effectiveSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
-        }
-      }
-      if (live.configInvalidated === true || (!ignoreDead && (live.dead || live.closeFailure !== undefined)) || this.hasRouteGate(effectiveRoute)) {
-        return { action: 'reroute', closeLive: false, nextTried: new Set(triedRoutes) }
-      }
-      return { action: 'ok' }
-    }
-    const handlePreOpenCheck = async (verdict) => {
-      if (verdict.action === 'missing') {
-        releaseClaim()
-        await this.closeLive(live)
-        throw new LlmError(verdict.message, 'LOCAL_AGENT_MISSING')
-      }
-      if (verdict.action === 'reroute') {
-        releaseClaim()
-        if (verdict.closeLive) await this.closeLive(live, { idle: true }).catch(() => {})
-        return verdict.nextTried
-      }
-      return null
-    }
-    const rerouteOptions = (nextTried, carriedContext) => ({
-      ...options,
-      [FAILOVER_ROUTE]: undefined,
-      [FAILOVER_TRIED]: nextTried,
-      ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
-      ...(Array.isArray(carriedContext) && carriedContext.length > 0 ? { [RETRY_CONTEXT]: carriedContext } : {}),
-    })
     const afterCwdVerdict = checkBeforeOpenSync()
     if (afterCwdVerdict.action !== 'ok') {
       const nextTried = await handlePreOpenCheck(afterCwdVerdict)

@@ -608,6 +608,24 @@ export class AccountManager {
         if (!landed || run.cleanupFailed === true || run.settleError !== undefined) remaining += 1
       }
     }
+    // Retry any previously parked session cleanups (e.g. a logout or login
+    // whose earlier invalidation save failed transiently) before store.js
+    // releases the state lock. Any route that still cannot be healed counts
+    // as unsettled so shutdown never falsely reports clean while stale CLI
+    // sessions remain on disk.
+    for (const route of [...this.pendingReleases.keys()]) {
+      const left = Math.max(0, deadline - this.now())
+      let timer
+      const healed = left === 0 ? false : await Promise.race([
+        this.healRoute(route, { allowWhileDisposing: true }).then(() => true, () => false),
+        new Promise(resolve => {
+          timer = setTimeout(() => resolve(false), left)
+        }),
+      ]).finally(() => {
+        clearTimeout(timer)
+      })
+      if (!healed || this.pendingReleases.has(route)) remaining += 1
+    }
     for (const run of this.runs.values()) {
       clearTimeout(run.timer)
       if (!run.done) this.finishRun(run, { state: 'cancelled' })
@@ -1559,7 +1577,7 @@ export class AccountManager {
   // cleanup cannot be saved again — callers must not proceed with their own
   // mutation then, because the memory/disk baseline the mutation rolls back
   // to is only trustworthy once the heal landed.
-  async healRoute(route) {
+  async healRoute(route, { allowWhileDisposing = false } = {}) {
     if (!(await this.settleUnsettledLogin(route))) {
       throw Object.assign(
         new Error('The previous login process did not stop in time; retry before continuing'),
@@ -1610,7 +1628,7 @@ export class AccountManager {
       ...(active?.expectedConfigFingerprint !== undefined ? { expectedConfigFingerprint: active.expectedConfigFingerprint } : {}),
       ...(active?.expectedStateEpoch !== undefined ? { expectedStateEpoch: active.expectedStateEpoch } : {}),
       ...(targetSessions !== undefined ? { targetSessions } : {}),
-    })
+    }, { allowWhileDisposing })
     return 'healed'
   }
 
