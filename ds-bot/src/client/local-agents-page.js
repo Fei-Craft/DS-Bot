@@ -737,7 +737,11 @@ export function LocalAgentsPage({ run, readOnly = false }) {
 
   // Partition unfiltered groups into stable outer cards first so filtering out
   // a preceding single-account CLI never changes a sibling card's React key or
-  // unmounts an account row with an active LoginPanel.
+  // unmounts an account row with an active LoginPanel or an unsaved edit/add form.
+  const isAccountPinned = account => loginOpenRoutes.has(account.route)
+    || editing === `profile:${account.route}`
+    || editing === `global:${account.route}`
+    || editing === `profile:dup:${account.route}`
   const orderedBlocks = []
   let simpleRun = []
   const flushSimpleRun = () => {
@@ -750,7 +754,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
       : batch
         .map(group => ({
           ...group,
-          accounts: group.accounts.filter(account => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens)),
+          accounts: group.accounts.filter(account => isAccountPinned(account) || matchesAccountQuery(group, account, queryTokens)),
         }))
         .filter(group => group.accounts.length > 0)
     if (filteredBatch.length === 0) return
@@ -761,13 +765,14 @@ export function LocalAgentsPage({ run, readOnly = false }) {
   for (const group of groups) {
     if (group.multiAccount) {
       flushSimpleRun()
+      const addingInGroup = editing === `profile:new:${group.agent.route}`
       const filteredGroup = queryTokens.length === 0
         ? group
         : {
           ...group,
-          accounts: group.accounts.filter(account => loginOpenRoutes.has(account.route) || matchesAccountQuery(group, account, queryTokens)),
+          accounts: group.accounts.filter(account => isAccountPinned(account) || matchesAccountQuery(group, account, queryTokens)),
         }
-      if (filteredGroup.accounts.length > 0) orderedBlocks.push(renderGroupCard(filteredGroup))
+      if (filteredGroup.accounts.length > 0 || addingInGroup) orderedBlocks.push(renderGroupCard(filteredGroup))
     } else {
       simpleRun.push(group)
     }

@@ -1316,14 +1316,34 @@ export function install(rt, {
             hadEnabled: Object.hasOwn(entry, 'enabled'),
             autoFailover: entry.autoFailover,
             hadAutoFailover: Object.hasOwn(entry, 'autoFailover'),
-            sessions: Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route)),
           }
-          let healed = false
+          const applyNextEntry = (target) => {
+            target.name = clean.name
+            if (clean.configDir !== undefined) target.configDir = clean.configDir
+            else delete target.configDir
+            if (clean.env !== undefined && Object.keys(clean.env).length > 0) target.env = clean.env
+            else delete target.env
+            if (clean.enabled === false) target.enabled = false
+            else delete target.enabled
+            if (clean.autoFailover === false) target.autoFailover = false
+            else delete target.autoFailover
+          }
+          const restoreEntry = (target) => {
+            target.name = snapshot.name
+            if (snapshot.hadConfigDir) target.configDir = snapshot.configDir
+            else delete target.configDir
+            if (snapshot.hadEnv) target.env = snapshot.env
+            else delete target.env
+            if (snapshot.hadEnabled) target.enabled = snapshot.enabled
+            else delete target.enabled
+            if (snapshot.hadAutoFailover) target.autoFailover = snapshot.autoFailover
+            else delete target.autoFailover
+          }
           let unblockAfterRelease = false
           try {
             await manager.cancelLogin(route)
             try {
-              healed = (await manager.healRoute(route)) === 'healed'
+              await manager.healRoute(route)
             } catch (error) {
               throw Object.assign(
                 new Error(`the profile update cannot start until the earlier session cleanup is saved; retry the update`),
@@ -1331,30 +1351,9 @@ export function install(rt, {
               )
             }
             ensureProfileDir(newDir, { managed })
-            const applyNextEntry = (target) => {
-              target.name = clean.name
-              if (clean.configDir !== undefined) target.configDir = clean.configDir
-              else delete target.configDir
-              if (clean.env !== undefined && Object.keys(clean.env).length > 0) target.env = clean.env
-              else delete target.env
-              if (clean.enabled === false) target.enabled = false
-              else delete target.enabled
-              if (clean.autoFailover === false) target.autoFailover = false
-              else delete target.autoFailover
-            }
-            const restoreEntry = (target) => {
-              target.name = snapshot.name
-              if (snapshot.hadConfigDir) target.configDir = snapshot.configDir
-              else delete target.configDir
-              if (snapshot.hadEnv) target.env = snapshot.env
-              else delete target.env
-              if (snapshot.hadEnabled) target.enabled = snapshot.enabled
-              else delete target.enabled
-              if (snapshot.hadAutoFailover) target.autoFailover = snapshot.autoFailover
-              else delete target.autoFailover
-            }
             const candidateEntry = { ...entry }
             applyNextEntry(candidateEntry)
+            let probedCandidate = false
             if (configChanged) {
               bumpRouteConfigGen(route)
               quotaProbes.invalidate(route, { dropLastGood: true })
@@ -1364,60 +1363,65 @@ export function install(rt, {
               await adapter.closeRoute(route, 'the local agent configuration changed', { code: 'LOCAL_AGENT_EXIT' })
               clearProfileProbe(route)
               manager.clearIdentityCache(route)
-              if (enabledNow) await probeProfileSignIn(candidateEntry, { force: true })
+              if (enabledNow) {
+                probedCandidate = true
+                await probeProfileSignIn(candidateEntry, { force: true })
+              }
             } else if (enabledChanged) {
               if (!enabledNow) {
                 bumpRouteConfigGen(route)
                 await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
                 quotaProbes.invalidate(route)
               } else {
+                probedCandidate = true
                 await probeProfileSignIn(candidateEntry, { force: true })
               }
             }
-            const prevSessions = dirChanged
-              ? Object.fromEntries(Object.entries(store().sessions).filter(([, record]) => record?.route === route))
-              : null
             let committed = false
-            await rt.save({
-              required: true,
-              stage: () => {
+            try {
+              await rt.save({
+                required: true,
+                stage: () => {
+                  applyNextEntry(entry)
+                  const removedSessions = []
+                  if (dirChanged) {
+                    const sessions = store().sessions
+                    for (const [sid, rec] of Object.entries(sessions)) {
+                      if (rec?.route === route) {
+                        removedSessions.push([sid, rec])
+                        delete sessions[sid]
+                      }
+                    }
+                  }
+                  return () => {
+                    restoreEntry(entry)
+                    if (removedSessions.length > 0) {
+                      const sessions = store().sessions
+                      for (const [sid, rec] of removedSessions) {
+                        if (!Object.hasOwn(sessions, sid)) sessions[sid] = rec
+                      }
+                    }
+                  }
+                },
+                commit: () => {
+                  applyNextEntry(entry)
+                  if (dirChanged) clearRouteSessions(route)
+                  committed = true
+                },
+              })
+              if (!committed) {
                 applyNextEntry(entry)
                 if (dirChanged) clearRouteSessions(route)
-                return () => {
-                  restoreEntry(entry)
-                  if (dirChanged && prevSessions !== null) Object.assign(store().sessions, prevSessions)
-                }
-              },
-              commit: () => {
-                applyNextEntry(entry)
-                if (dirChanged) clearRouteSessions(route)
-                committed = true
-              },
-            })
-            if (!committed) {
-              applyNextEntry(entry)
-              if (dirChanged) clearRouteSessions(route)
+              }
+            } catch (saveError) {
+              if (probedCandidate) clearProfileProbe(route)
+              throw saveError
             }
             if (enabledChanged) applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})
             if (enabledChanged && enabledNow) unblockAfterRelease = true
           } catch (error) {
-            entry.name = snapshot.name
-            if (snapshot.hadConfigDir) entry.configDir = snapshot.configDir
-            else delete entry.configDir
-            if (snapshot.hadEnv) entry.env = snapshot.env
-            else delete entry.env
-            if (snapshot.hadEnabled) entry.enabled = snapshot.enabled
-            else delete entry.enabled
-            if (snapshot.hadAutoFailover) entry.autoFailover = snapshot.autoFailover
-            else delete entry.autoFailover
-            if (!healed) {
-              const sessions = store().sessions
-              for (const sessionId of Object.keys(sessions)) {
-                if (sessions[sessionId]?.route === route) delete sessions[sessionId]
-              }
-              Object.assign(sessions, snapshot.sessions)
-            }
+            restoreEntry(entry)
             if (enabledChanged) applyRoutes()
             throw error
           } finally {

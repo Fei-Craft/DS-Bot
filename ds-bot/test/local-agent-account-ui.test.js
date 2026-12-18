@@ -1381,3 +1381,63 @@ test('filtering out a preceding single-account CLI keeps sibling card key stable
   assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-cancel').length, 0, 'filtering out preceding CLI never cancels Cursor login')
   harness.unmount()
 })
+
+test('filtering by a non-matching query keeps an account row with an unsaved edit draft mounted', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = [
+    { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+    { id: 'staging', baseRoute: 'local-codex-cli', route: 'local-codex-cli@staging', name: 'Staging', displayName: 'Codex CLI (Staging)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/staging' },
+    { id: 'ops', baseRoute: 'local-codex-cli', route: 'local-codex-cli@ops', name: 'Ops', displayName: 'Codex CLI (Ops)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/ops' },
+    { id: 'qa', baseRoute: 'local-codex-cli', route: 'local-codex-cli@qa', name: 'QA', displayName: 'Codex CLI (QA)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/qa' },
+  ]
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open Edit on Work and type an unsaved draft name.
+  buttonByText(tree, 'Edit').props.onClick()
+  tree = render()
+  const form = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  const nameInput = find(form, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  nameInput.props.onChange({ target: { value: 'Work Draft Name' } })
+  tree = render()
+
+  // Filter by a non-matching query ("QA"), then clear the filter: draft must survive intact.
+  const search = find(tree, node => node.type === 'input' && node.props?.type === 'search')
+  search.props.onChange({ target: { value: 'QA' } })
+  tree = render()
+  const pinnedInput = find(tree, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  assert.ok(pinnedInput, 'row being edited stays mounted while filtering')
+  assert.equal(pinnedInput.props.value, 'Work Draft Name', 'unsaved edit draft is preserved while filtering')
+  harness.unmount()
+})

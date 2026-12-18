@@ -1573,7 +1573,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (boundRouteNow !== undefined) {
         const boundSpecNow = this.specOf(boundRouteNow)
         if (boundSpecNow === undefined || boundSpecNow.enabled === false) return null
-        if (routeNow !== boundRouteNow && (boundSpecNow.autoFailover === false || specNow.autoFailover === false)) return null
+        if (routeNow !== boundRouteNow) {
+          const sourceBase = specNow.baseRoute ?? routeNow
+          const boundBase = boundSpecNow.baseRoute ?? boundRouteNow
+          if (sourceBase !== boundBase) return null
+          if (boundSpecNow.autoFailover === false || specNow.autoFailover === false) return null
+        }
       }
       return { liveNow, recordNow, specNow, boundRouteNow }
     }
@@ -2198,19 +2203,18 @@ export class LocalAgentAdapter extends LlmAdapter {
       ? await this.openCwdFor(live, sessionId)
       : live.cwd ?? await this.deps.cwdFor(sessionId)
     live.cwd = cwd
-    const recheckBeforeOpen = async () => {
+    const checkBeforeOpenSync = () => {
+      options.signal?.throwIfAborted()
       const effectiveSpecNow = this.specOf(effectiveRoute)
       if (effectiveRoute !== requestedRoute) {
         const requestedSpecNow = this.specOf(requestedRoute)
         if (requestedSpecNow === undefined || requestedSpecNow.enabled === false) {
-          releaseClaim()
-          await this.closeLive(live)
-          throw new LlmError(
-            requestedSpecNow === undefined
+          return {
+            action: 'missing',
+            message: requestedSpecNow === undefined
               ? `Unknown local agent ${requestedRoute}`
               : `${requestedSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
-            'LOCAL_AGENT_MISSING',
-          )
+          }
         }
         if (effectiveSpecNow === undefined
           || effectiveSpecNow.enabled === false
@@ -2223,35 +2227,46 @@ export class LocalAgentAdapter extends LlmAdapter {
           const disqualified = effectiveSpecNow === undefined
             || effectiveSpecNow.enabled === false
             || effectiveSpecNow.autoFailover === false
-          releaseClaim()
-          if (disqualified || requestedSpecNow.autoFailover === false) {
-            await this.closeLive(live, { idle: true }).catch(() => {})
-          }
           const nextTried = new Set(triedRoutes)
           if (disqualified) nextTried.add(effectiveRoute)
-          return { reroute: true, nextTried }
+          return {
+            action: 'reroute',
+            closeLive: disqualified || requestedSpecNow.autoFailover === false,
+            nextTried,
+          }
         }
-        return { reroute: false }
+        return { action: 'ok' }
       }
       if (effectiveSpecNow === undefined || effectiveSpecNow.enabled === false) {
-        releaseClaim()
-        await this.closeLive(live)
-        throw new LlmError(
-          effectiveSpecNow === undefined
+        return {
+          action: 'missing',
+          message: effectiveSpecNow === undefined
             ? `Unknown local agent ${effectiveRoute}`
             : `${effectiveSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
-          'LOCAL_AGENT_MISSING',
-        )
+        }
       }
       if (live.dead || live.closeFailure !== undefined || this.hasRouteGate(effectiveRoute)) {
-        releaseClaim()
-        return { reroute: true, nextTried: new Set(triedRoutes) }
+        return { action: 'reroute', closeLive: false, nextTried: new Set(triedRoutes) }
       }
-      return { reroute: false }
+      return { action: 'ok' }
     }
-    const afterCwd = await recheckBeforeOpen()
-    if (afterCwd.reroute) {
-      yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: afterCwd.nextTried })
+    const handlePreOpenCheck = async (verdict) => {
+      if (verdict.action === 'missing') {
+        releaseClaim()
+        await this.closeLive(live)
+        throw new LlmError(verdict.message, 'LOCAL_AGENT_MISSING')
+      }
+      if (verdict.action === 'reroute') {
+        releaseClaim()
+        if (verdict.closeLive) await this.closeLive(live, { idle: true }).catch(() => {})
+        return verdict.nextTried
+      }
+      return null
+    }
+    const afterCwdVerdict = checkBeforeOpenSync()
+    if (afterCwdVerdict.action !== 'ok') {
+      const nextTried = await handlePreOpenCheck(afterCwdVerdict)
+      yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
       return
     }
     let mcp
@@ -2259,16 +2274,22 @@ export class LocalAgentAdapter extends LlmAdapter {
       mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId), cwd, options.signal)
     } catch (mcpError) {
       if (options.signal?.aborted) throw mcpError
-      const afterMcpErr = await recheckBeforeOpen()
-      if (afterMcpErr.reroute) {
-        yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: afterMcpErr.nextTried })
-        return
+      // Only treat MCP failure as a route-invalidation reroute when the failure came
+      // from this live session/route closing; unrelated MCP bind errors must propagate.
+      if (live.dead || live.closeFailure !== undefined || mcpError?.code === 'LOCAL_AGENT_EXIT') {
+        const afterMcpErrVerdict = checkBeforeOpenSync()
+        if (afterMcpErrVerdict.action !== 'ok') {
+          const nextTried = await handlePreOpenCheck(afterMcpErrVerdict)
+          yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+          return
+        }
       }
       throw mcpError
     }
-    const afterMcp = await recheckBeforeOpen()
-    if (afterMcp.reroute) {
-      yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: afterMcp.nextTried })
+    const afterMcpVerdict = checkBeforeOpenSync()
+    if (afterMcpVerdict.action !== 'ok') {
+      const nextTried = await handlePreOpenCheck(afterMcpVerdict)
+      yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
       return
     }
     const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
@@ -2333,6 +2354,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       : undefined
     let resumeDropped = false
     if (live.engineSession === undefined) {
+      // Final synchronous gate, eligibility, and abort verification with zero awaits
+      // before openEngineSession() invokes engine.open().
+      const preOpenVerdict = checkBeforeOpenSync()
+      if (preOpenVerdict.action !== 'ok') {
+        const nextTried = await handlePreOpenCheck(preOpenVerdict)
+        yield* this.stream({ ...options, [FAILOVER_ROUTE]: undefined, [FAILOVER_TRIED]: nextTried })
+        return
+      }
       const isForkOpen = live.forkFrom === true && priorCliId !== undefined
       await this.openEngineSession(live, sessionId, permissionArgs => ({
         cwd,
@@ -2358,6 +2387,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           : undefined,
         system: live.spec.kind === 'claude' ? instructions : undefined,
       }), {
+        signal: options.signal,
         onOpenError: async (error) => {
           if (live.spec.kind === 'codex' || error?.code === 'LOCAL_AGENT_SESSION_LOST') await this.closeLive(live)
         },
@@ -4177,13 +4207,24 @@ export class LocalAgentAdapter extends LlmAdapter {
     const boundRoute = named ?? this.deps.boundRouteFor?.(sid)
     const record = named !== undefined ? { route: named, model: namedModel } : this.live.get(sid) ?? this.deps.record(sessionId)
     const requestedRoute = named !== undefined ? named : (boundRoute ?? record?.route)
-    const model = named !== undefined ? namedModel : (record?.model ?? this.deps.boundModelFor?.(sid))
+    const boundModel = named === undefined ? this.deps.boundModelFor?.(sid) : undefined
+    const sameEngineRecordModel = record?.route !== undefined && boundRoute !== undefined
+      && (this.specOf(record.route)?.baseRoute ?? record.route) === (this.specOf(boundRoute)?.baseRoute ?? boundRoute)
+      ? record?.model
+      : undefined
+    const model = named !== undefined
+      ? namedModel
+      : (boundRoute !== undefined ? (boundModel ?? sameEngineRecordModel) : record?.model)
     const warmRoute = named === undefined && boundRoute !== undefined && record?.route !== undefined && record.route !== boundRoute
       ? record.route
       : undefined
+    const reboundChanged = () => named === undefined && this.deps.boundRouteFor?.(sid) !== boundRoute
     if (requestedRoute !== undefined && !tried.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
       await this.waitAnyGate([requestedRoute], signal)
       signal?.throwIfAborted()
+      if (reboundChanged()) {
+        return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+      }
     }
     const requestedSpec = requestedRoute === undefined ? undefined : this.specOf(requestedRoute)
     if (requestedSpec?.enabled === false) {
@@ -4192,12 +4233,22 @@ export class LocalAgentAdapter extends LlmAdapter {
     let route = pinnedRoute ?? requestedRoute
     let resolution
     if (pinnedRoute === undefined && route !== undefined && typeof this.deps.resolveQuotaRoute === 'function') {
-      resolution = await this.resolveQuotaRouteWaiting(requestedRoute, {
-        sessionId: sid,
-        exclude: tried,
-        warmRoute,
-        signal,
-      })
+      try {
+        resolution = await this.resolveQuotaRouteWaiting(requestedRoute, {
+          sessionId: sid,
+          exclude: tried,
+          warmRoute,
+          signal,
+        })
+      } catch (resolveErr) {
+        if (!signal?.aborted && reboundChanged()) {
+          return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+        }
+        throw resolveErr
+      }
+      if (reboundChanged()) {
+        return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+      }
       if (resolution?.route) route = resolution.route
     }
     if (resolution?.route == null && resolution?.allExhausted === true) {
@@ -4207,6 +4258,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     // ungated, then re-verify the bound route first so a disabled/opted-out sibling B
     // reroutes cleanly to healthy sibling C instead of hard-failing.
     for (;;) {
+      if (reboundChanged()) {
+        return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+      }
       const gates = []
       if (route !== undefined && this.hasRouteGate(route)) gates.push(route)
       const bCheck = named ?? this.deps.boundRouteFor?.(sid)
@@ -4326,13 +4380,21 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     if (failoverNext !== undefined) {
+      if (reboundChanged()) {
+        return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags })
+      }
       return await this.ask(sessionId, {
         system, prompt, signal, route: named, model: namedModel, kind, retryCliFlags,
         [FAILOVER_ROUTE]: failoverNext.route,
         [FAILOVER_TRIED]: failoverNext.tried,
       })
     }
-    if (retry) return await this.ask(sessionId, { system, prompt, signal, route: named, model: namedModel, kind, retryCliFlags: retryCliFlags - 1, [FAILOVER_ROUTE]: route, [FAILOVER_TRIED]: tried })
+    if (retry) {
+      if (reboundChanged()) {
+        return await this.ask(sessionId, { system, prompt, signal, kind, retryCliFlags: retryCliFlags - 1 })
+      }
+      return await this.ask(sessionId, { system, prompt, signal, route: named, model: namedModel, kind, retryCliFlags: retryCliFlags - 1, [FAILOVER_ROUTE]: route, [FAILOVER_TRIED]: tried })
+    }
   }
 
   async dispose() {

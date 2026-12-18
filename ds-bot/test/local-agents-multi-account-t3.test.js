@@ -1449,3 +1449,149 @@ test('implicit ask() rebinds cleanly if Bot switches engines during gate wait, a
   assert.equal(capturedSnapshotDuringMidSave.profiles[0].enabled, undefined, 'unrelated save never observed uncommitted disable')
   assert.equal(rt.state.localAgents.profiles[0].enabled, undefined)
 })
+
+test('forkSession refuses cross-engine fork after Bot rebinds, and implicit ask() rebinds during sibling gate wait without leaking old model', async (t) => {
+  const sessionOwners = new Map([['s-xeng', 'b1']])
+  const { rt, getAdapter } = makeHost(t, {
+    executables: { codex: '/fake/bin/codex', claude: '/fake/bin/claude' },
+    selfOf: sid => sessionOwners.get(sid),
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  const adapter = getAdapter()
+
+  // Part 1: Parent session is on Codex, Bot rebinds to Claude -> forkSession must refuse (cross-engine).
+  rt.state.bots.b1 = { id: 'b1', name: 'RebindBot', model: 'local-claude-code/sonnet' }
+  rt.state.localAgents.sessions['s-xeng'] = { route: 'local-codex-cli', cliSessionId: 'codex-1', cwd: '/tmp', model: 'gpt-5' }
+  let forkInvoked = false
+  adapter.engines.set('local-codex-cli', {
+    forkSupported: true,
+    async fork() { forkInvoked = true; return { cliSessionId: 'bad-fork' } },
+    async close() {},
+  })
+  assert.equal(await rt.forkLocalAgentSession('s-xeng', 's-xeng-child', { cwd: '/tmp' }), undefined)
+  assert.equal(forkInvoked, false)
+
+  // Part 2: Bot starts bound to Codex (exhausted), waits on gated Codex@work, rebinds to Claude -> opens Claude with sonnet (not gpt-5 or Codex@work).
+  rt.state.bots.b1.model = 'local-codex-cli/gpt-5'
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+  const releaseWorkGate = adapter.gateRoute(work.route)
+  const opened = []
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    route,
+    async open(_id, opts) {
+      opened.push({ route, model: opts.model })
+      const queue = []
+      let waiter
+      return {
+        acpSessionId: `${route}-cli-1`,
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    async prompt(sess) {
+      sess.push({ type: 'text', text: `ok-${route}` })
+      sess.push({ type: 'done' })
+    },
+    async closeSession(sess) { sess.dead = true },
+    async close() {},
+    forget() {},
+    abortSession() {},
+  })
+
+  const askP = rt.localAgentAsk('s-xeng', { prompt: 'hi' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  rt.state.bots.b1.model = 'local-claude-code/sonnet'
+  releaseWorkGate()
+  const ans = await askP
+  assert.equal(ans, 'ok-local-claude-code')
+  assert.deepEqual(opened, [{ route: 'local-claude-code', model: 'sonnet' }])
+})
+
+test('stream() propagates unrelated MCP errors even while gated, and stage() rollback never resurrects concurrently deleted sessions', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-la-r8-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  let adapter
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, a) {
+      adapter = a
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  let beforeStageHook = null
+  const rt = {
+    ctx,
+    home,
+    state: { bots: {}, rooms: {}, agents: {} },
+    teamTools: [],
+    save: async (opts) => {
+      if (beforeStageHook) {
+        const fn = beforeStageHook
+        beforeStageHook = null
+        await fn()
+      }
+      if (opts?.stage) {
+        const rev = opts.stage()
+        rev?.()
+        throw new Error('simulated stage save failure')
+      }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  // Part 1: Unrelated MCP error propagates even if a route gate is acquired concurrently.
+  adapter.deps.presetFor = () => 'read-only'
+  adapter.ensureMcp = async () => {
+    adapter.gateRoute('local-codex-cli')
+    throw new Error('MCP bind failed')
+  }
+  const drain = async (iter) => {
+    const out = []
+    for await (const chunk of iter) out.push(chunk)
+    return out
+  }
+  await assert.rejects(
+    drain(adapter.stream({ provider: 'local-codex-cli', model: 'default', sessionId: 's-mcp', messages: [{ role: 'user', content: 'hi' }] })),
+    /MCP bind failed/,
+  )
+
+  // Part 2: profile-update dir change stage() rollback does NOT resurrect a session deleted before stage() ran.
+  rt.state.localAgents.profiles.push({ id: 'work', baseRoute: 'local-codex-cli', name: 'Work' })
+  rt.state.localAgents.sessions.sDeleted = { route: 'local-codex-cli@work', cliSessionId: 'old-1' }
+  rt.state.localAgents.sessions.sRebound = { route: 'local-codex-cli@work', cliSessionId: 'old-2' }
+  rt.state.localAgents.sessions.sKept = { route: 'local-codex-cli@work', cliSessionId: 'old-3' }
+  beforeStageHook = async () => {
+    delete rt.state.localAgents.sessions.sDeleted
+    rt.state.localAgents.sessions.sRebound = { route: 'local-claude-code', cliSessionId: 'claude-2' }
+  }
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', configDir: join(home, 'custom-work-dir') }),
+    /simulated stage save failure/,
+  )
+  assert.equal(rt.state.localAgents.sessions.sDeleted, undefined, 'concurrently deleted session stays deleted')
+  assert.equal(rt.state.localAgents.sessions.sRebound.route, 'local-claude-code', 'concurrently rebound session keeps new route')
+  assert.equal(rt.state.localAgents.sessions.sKept.route, 'local-codex-cli@work', 'session still on route at stage() time is restored')
+})
