@@ -94031,8 +94031,8 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     const liveQuota = supportsQuota ? quotas[account.route] ?? null : null;
     const effectiveCooldown = reconcileCooldownWithQuota(account.cooldown, liveQuota, currentNow);
     const effectiveAccount = effectiveCooldown === account.cooldown ? account : { ...account, cooldown: effectiveCooldown };
-    const refsLoading = accountsLoading && account.references === void 0;
-    const refsUnknown = !accountsLoading && account.references === void 0;
+    const refsLoading = accountsLoading && account.refs == null;
+    const refsUnknown = !accountsLoading && account.refs == null;
     const row = (0, import_react87.createElement)(AccountRow, {
       key: account.route,
       account: effectiveAccount,
@@ -94061,7 +94061,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
           return;
         }
         setArmedRemove(key);
-        if (account.references === void 0 && !accountsLoading && accountsError) void loadAccounts();
+        if (account.refs == null && !accountsLoading && accountsError) void loadAccounts();
       } : void 0,
       onLogout: () => {
         if (confirmed(logoutKey)) void run2(call("local-agent-logout", { route: account.route })).then((ok) => {

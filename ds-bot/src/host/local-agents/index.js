@@ -2129,9 +2129,13 @@ export function install(rt, {
   // already established, so the view flips immediately instead of waiting on a
   // probe TTL or re-asking a probe that cannot tell.
   async function invalidateRouteIdentity(route, outcome) {
-    const scopedTargets = outcome?.targetSessions instanceof Map ? outcome.targetSessions : null
+    const epochChanged = outcome?.expectedStateEpoch !== undefined && outcome.expectedStateEpoch !== adoptionEpoch
+    const scopedTargets = outcome?.targetSessions instanceof Map
+      ? outcome.targetSessions
+      : (epochChanged && outcome?.baselineSessions instanceof Map ? outcome.baselineSessions : null)
+    const effectiveSignedIn = epochChanged ? undefined : outcome?.signedIn
     const isOutdatedAfterAdoption = () => {
-      if (outcome?.expectedStateEpoch === undefined || outcome.expectedStateEpoch === adoptionEpoch) return false
+      if (!epochChanged) return false
       if (outcome.expectedConfigFingerprint !== undefined) {
         const specNow = adapter.specOf(route)
         if (specNow === undefined || manager.fingerprintOf(specNow) !== outcome.expectedConfigFingerprint) return true
@@ -2162,8 +2166,8 @@ export function install(rt, {
     const split = splitProfileRoute(route)
     if (split !== null) {
       clearProfileProbe(route)
-      if (typeof outcome?.signedIn === 'boolean') {
-        profileProbes.set(route, { signedIn: outcome.signedIn, signedInAt: now() })
+      if (typeof effectiveSignedIn === 'boolean') {
+        profileProbes.set(route, { signedIn: effectiveSignedIn, signedInAt: now() })
       } else {
         const entry = store().profiles.find(profile => profile?.baseRoute === split.baseRoute && profile?.id === split.profileId)
         if (entry !== undefined) await probeProfileSignIn(entry, { force: true }).catch(() => {})
@@ -2179,8 +2183,8 @@ export function install(rt, {
         delete entry.signInAbort
         delete entry.signedIn
         delete entry.signedInAt
-        if (typeof outcome?.signedIn === 'boolean') {
-          entry.signedIn = outcome.signedIn
+        if (typeof effectiveSignedIn === 'boolean') {
+          entry.signedIn = effectiveSignedIn
           entry.signedInAt = now()
         }
       }
@@ -2227,7 +2231,7 @@ export function install(rt, {
       throw error
     }
     await rt.catalog?.({ fresh: true }).catch(() => {})
-    if (outcome?.signedIn === true) {
+    if (effectiveSignedIn === true) {
       unblockSameEngineBots(route, { includeQuota: false, includeSignIn: true, includeDisabled: true, trustSameRouteSignIn: true })
     }
   }
@@ -2245,6 +2249,7 @@ export function install(rt, {
     onRouteParked: route => adapter.notifyRouteParked(route),
     onLoginComplete: route => unblockSameEngineBots(route, { includeQuota: true, includeSignIn: true, includeDisabled: true }),
     stateEpoch: () => adoptionEpoch,
+    snapshotRouteSessions,
     hasMatchingRouteSessions,
     hasConfigGate,
     waitConfigGate,

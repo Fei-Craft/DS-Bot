@@ -2215,3 +2215,55 @@ test('Remove blocks confirmation while account references are loading and shows 
   void resolveAccounts
   harness.unmount()
 })
+
+test('Remove shows no unknown-usage warning when local-agent-accounts succeeds with zero refs (R30 P2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, schedules: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, schedules: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-remove') return []
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  const removeBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Remove')
+  removeBtn.props.onClick()
+  tree = render()
+  const txt = textOf(tree)
+  assert.equal(txt.includes('Account usage could not be checked'), false, 'zero refs must not show unknown-usage warning')
+  assert.equal(txt.includes('Checking account usage'), false, 'resolved zero refs must not show loading indicator')
+  const confirmBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(confirmBtn.props.disabled, false)
+  confirmBtn.props.onClick()
+  await flush(8)
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-profile-remove').length, 1, 'confirmed zero-ref remove executes cleanly')
+  harness.unmount()
+})

@@ -810,6 +810,7 @@ export class AccountManager {
             spec,
             configFingerprint: this.fingerprintOf(spec),
             stateEpoch: this.deps.stateEpoch?.(),
+            baselineSessions: this.deps.snapshotRouteSessions?.(clean),
             adapter,
             executable,
             ptyPython,
@@ -1184,10 +1185,12 @@ export class AccountManager {
         // route, and the next login or logout is what retries the cleanup.
         let cleanupError = null
         try {
+          const postAdoption = run.stateEpoch !== undefined && this.deps.stateEpoch?.() !== run.stateEpoch
           await this.invalidateIdentity(run.route, {
-            signedIn: sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined,
+            signedIn: !postAdoption && sameConfig && !run.cancelled && !run.done && probe !== false ? true : undefined,
             expectedConfigFingerprint: run.configFingerprint,
             expectedStateEpoch: run.stateEpoch,
+            ...(run.baselineSessions instanceof Map ? { baselineSessions: run.baselineSessions } : {}),
           })
         } catch (error) {
           cleanupError = error
@@ -1198,7 +1201,7 @@ export class AccountManager {
             this.deferRelease(run.route, run.releaseHold, {
               expectedConfigFingerprint: run.configFingerprint,
               expectedStateEpoch: run.stateEpoch,
-              targetSessions: cleanupError?.targetSessions,
+              targetSessions: cleanupError?.targetSessions ?? run.baselineSessions,
             })
             run.releaseHold = undefined
           }
@@ -1537,6 +1540,7 @@ export class AccountManager {
           let result = { ok: true, timedOut: false }
           const startFingerprint = this.fingerprintOf(spec)
           const startStateEpoch = this.deps.stateEpoch?.()
+          const startSessions = this.deps.snapshotRouteSessions?.(clean)
           if (fileLogout) {
             removeAntigravityProfileTokens(spec.profileDir)
           } else {
@@ -1575,9 +1579,10 @@ export class AccountManager {
           // parked, and the retry of any login or logout finishes the job.
           try {
             await this.invalidateIdentity(clean, {
-              signedIn: false,
+              signedIn: stateEpochChanged ? undefined : false,
               expectedConfigFingerprint: startFingerprint,
               expectedStateEpoch: startStateEpoch,
+              ...(startSessions instanceof Map ? { baselineSessions: startSessions } : {}),
             })
           } catch (error) {
             this.deps.warn?.('ds-bot: account invalidation failed: %s', error)
@@ -1585,7 +1590,7 @@ export class AccountManager {
               this.deferRelease(clean, release, {
                 expectedConfigFingerprint: startFingerprint,
                 expectedStateEpoch: startStateEpoch,
-                targetSessions: error?.targetSessions,
+                targetSessions: error?.targetSessions ?? startSessions,
               })
               release = undefined
             }

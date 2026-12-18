@@ -736,8 +736,8 @@ export function LocalAgentsPage({ run, readOnly = false }) {
     const effectiveAccount = effectiveCooldown === account.cooldown
       ? account
       : { ...account, cooldown: effectiveCooldown }
-    const refsLoading = accountsLoading && account.references === undefined
-    const refsUnknown = !accountsLoading && account.references === undefined
+    const refsLoading = accountsLoading && account.refs == null
+    const refsUnknown = !accountsLoading && account.refs == null
     const row = h(AccountRow, {
       key: account.route,
       account: effectiveAccount,
@@ -763,7 +763,7 @@ export function LocalAgentsPage({ run, readOnly = false }) {
           return
         }
         setArmedRemove(key)
-        if (account.references === undefined && !accountsLoading && accountsError) void loadAccounts()
+        if (account.refs == null && !accountsLoading && accountsError) void loadAccounts()
       } : undefined,
       onLogout: () => { if (confirmed(logoutKey)) void run(call('local-agent-logout', { route: account.route })).then((ok) => { if (ok) void reloadAfterAccountChange(account.route, { refetch: false }) }) },
       onToggleEnabled: !readOnly ? (next => toggleAccountEnabled(account, next)) : undefined,

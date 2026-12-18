@@ -5258,3 +5258,90 @@ test('updating a profile configDir to a signed-in directory lifts LOCAL_AGENT_SI
   assert.equal(updated.signedIn, true)
   assert.equal(host.rt.state.bots.b1.blocked, undefined, 'switching profile configDir to a signed-in dir must clear LOCAL_AGENT_SIGNIN')
 })
+
+test('logout whose sign-in probe pauses across same-dir state adoption never deletes Host B new sessions or publishes stale signed-out state (R30 P1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r30-logout-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dirA = join(home, 'shared-dir')
+  let onAdoptedCb
+  let probePaused
+  let releaseProbe
+  let pauseNextProbe = false
+  let nextProbeResult = true
+  const probePausedReady = new Promise(r => { probePaused = r })
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  const rt = {
+    ctx,
+    home,
+    state: {
+      bots: {},
+      rooms: {},
+      agents: {},
+      localAgents: {
+        custom: [],
+        profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work', configDir: dirA }],
+        retiredProfiles: [],
+        globals: {},
+        sessions: { 's-old': { route: 'local-codex-cli@work', cliSessionId: 'cli-host-a' } },
+        windows: {},
+      },
+    },
+    teamTools: [],
+    onAdopted: (cb) => { onAdoptedCb = cb; return () => {} },
+    save: async (opts) => {
+      if (opts?.stage) { const rev = opts.stage(); rev?.(); opts.commit?.() }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => {
+      if (pauseNextProbe) {
+        pauseNextProbe = false
+        probePaused()
+        await new Promise(r => { releaseProbe = r })
+        return false
+      }
+      return nextProbeResult
+    },
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+
+  pauseNextProbe = true
+  const logoutP = rt.localAgentsEndpoint('local-agent-logout', { route: 'local-codex-cli@work' })
+  await probePausedReady
+
+  // Host B re-logs in at the same configDir and saves a new session; Host A adopts B's state.
+  nextProbeResult = true
+  rt.state.localAgents.sessions = { 's-new-b': { route: 'local-codex-cli@work', cliSessionId: 'cli-host-b' } }
+  onAdoptedCb()
+  releaseProbe()
+  await logoutP
+
+  assert.deepEqual(
+    rt.state.localAgents.sessions['s-new-b'],
+    { route: 'local-codex-cli@work', cliSessionId: 'cli-host-b' },
+    'stale logout finishing after same-dir adoption must not delete Host B new session',
+  )
+  const listAfter = await rt.localAgentsEndpoint('local-agents', {})
+  const workAfter = listAfter.profiles.find(p => p.route === 'local-codex-cli@work')
+  assert.equal(workAfter?.signedIn, true, 'stale logout must not publish signedIn=false over newly adopted login')
+})
