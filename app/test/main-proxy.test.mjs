@@ -46,10 +46,16 @@ test('saved proxy settings apply on startup, inject Host proxy env, and update l
   assert.equal(hostEnv.ALL_PROXY, '')
   assert.equal(hostEnv.all_proxy, '')
 
-  // electron-updater's session goes through the same bridge, which follows the setting itself.
+  // electron-updater's session goes through the same bridge on Windows and Linux AppImage;
+  // other platforms (macOS, Linux deb) skip allocating the unused partition.
   const bridgePort = new URL(hostEnv.HTTP_PROXY).port
   const updaterProxy = { mode: 'fixed_servers', proxyRules: `http=127.0.0.1:${bridgePort};https=127.0.0.1:${bridgePort}` }
-  assert.deepEqual(state.partitionProxies.get('electron-updater')?.at(-1), updaterProxy)
+  const usesElectronUpdater = process.platform === 'win32' || (process.platform === 'linux' && process.env.APPIMAGE !== undefined)
+  if (usesElectronUpdater) {
+    assert.deepEqual(state.partitionProxies.get('electron-updater')?.at(-1), updaterProxy)
+  } else {
+    assert.equal(state.partitionProxies.get('electron-updater'), undefined)
+  }
 
   // Authenticated custom proxy answers Electron login events once per 2s window and denies repeats.
   await state.ipc.get('ds-bot:proxy-set')(winEvent(win), { mode: 'custom', url: 'http://alice:pw@127.0.0.1:7890', bypass: '' })
@@ -70,7 +76,11 @@ test('saved proxy settings apply on startup, inject Host proxy env, and update l
   const direct = await state.ipc.get('ds-bot:proxy-set')(winEvent(win), { mode: 'direct', url: 'http://127.0.0.1:7890', bypass: '.corp.local' })
   assert.deepEqual(direct, { mode: 'direct', url: 'http://127.0.0.1:7890', bypass: '.corp.local' })
   assert.deepEqual(state.partitionProxies.get('default').at(-1), { mode: 'direct' })
-  assert.deepEqual(state.partitionProxies.get('electron-updater').at(-1), updaterProxy)
+  if (usesElectronUpdater) {
+    assert.deepEqual(state.partitionProxies.get('electron-updater').at(-1), updaterProxy)
+  } else {
+    assert.equal(state.partitionProxies.get('electron-updater'), undefined)
+  }
   assert.deepEqual(JSON.parse(readFileSync(join(paths.userData, 'proxy-prefs.json'), 'utf8')), direct)
 
   // Switching to system updates disk and restores Chromium system proxy mode.

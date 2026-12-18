@@ -1170,6 +1170,9 @@ test('built-in Catalog skills stay off until a Bot gets them in catalog mode and
   for (const name of names) assert.match(loaded, new RegExp(`${name}: ready`))
   assert.deepEqual([...skills.get('chief').keys()].sort(), names)
   assert.match(skills.get('chief').get('test-first').content, /Watch it fail/)
+  assert.match(skills.get('chief').get('verification-skill').content, /After cleanup, check that the evidence still opens/)
+  assert.match(skills.get('chief').get('bug-fix-goal').content, /member who did not write the fix[\s\S]*rerun the reproduction on the same interface/)
+  assert.match(skills.get('chief').get('prove-it-works').content, /rejects an example of the old mistake and accepts the intended behavior/)
   assert.equal(skills.get('worker'), undefined)
 })
 
@@ -1226,4 +1229,58 @@ test('a saved capability that shadows a built-in name is left out of the built-i
   assert.doesNotMatch(loaded, /test-first|blast-radius/)
   assert.deepEqual([...skills.get('chief').keys()].sort(), ['bug-fix-goal', 'prove-it-works', 'sharpen-ask', 'verification-skill'])
   assert.equal(mounts.some(record => record.config?.serverName === 'blast-radius'), false)
+})
+
+// Regression for #1095: a capability mount whose tool/skill unregistration throws
+// (the agent scope can already be unloading when a reconcile detaches the entry,
+// and DSH unregister throws INACTIVE_EFFECT then) must not turn disposeMount into
+// a rejecting promise — pruneAgent fires it as `void disposeMount(mount)`, so a
+// rejection escapes as an unhandled rejection, and DSH ends the whole host process
+// on one. The unregistration error is a warning, and the rest of disposal runs.
+test('a throwing unregistration during detach warns and never leaks a rejection', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { rt, mounts, skills } = env
+  const agent = testAgent('chief', mounts, skills)
+  rt.resolveAgent = async () => agent
+  await created(env)({ agent })
+  await rt.capabilitySave({ name: 'guide', kind: 'skill', content: 'Instructions' }, { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'guide', mode: 'catalog' }, 'chief')
+  assert.equal(await rt.usePack('chief', 'guide'), 'guide: ready')
+  const skillsMap = skills.get('chief')
+  assert.equal(skillsMap.has('guide'), true)
+
+  const rejections = []
+  const onRejection = reason => rejections.push(reason)
+  process.on('unhandledRejection', onRejection)
+  t.after(() => process.off('unhandledRejection', onRejection))
+  const warnings = []
+  const originalWarn = rt.warn
+  rt.warn = (...args) => { warnings.push(args.join(' ')); originalWarn(...args) }
+  t.after(() => { rt.warn = originalWarn })
+
+  // Simulate the host scope race: the unregister ds-bot captured now throws, the
+  // way cordis unregister throws INACTIVE_EFFECT once the fiber is being unloaded.
+  const originalDelete = skillsMap.delete
+  skillsMap.delete = () => { throw new Error('INACTIVE_EFFECT: the scope is already unloading') }
+
+  await rt.changeCapabilityAttachment('detach', { name: 'guide' }, 'chief')
+  // Let any floating rejection settle through the microtask and macrotask queues.
+  for (let index = 0; index < 8; index += 1) await new Promise(resolve => setImmediate(resolve))
+
+  assert.deepEqual(rejections, [], 'detach must not leak an unhandled rejection (host process dies on one)')
+  const hit = warnings.find(line => /dropping the .* registration/.test(line))
+  assert.ok(hit, 'the unregistration failure is downgraded to a warning')
+  assert.match(hit, /guide/, 'the warning names the capability')
+  assert.match(hit, /chief/, 'the warning names the session')
+  skillsMap.delete = originalDelete
+
+  // A healthy unregistration path disposes the mount as before.
+  await rt.changeCapabilityAttachment('attach', { name: 'guide', mode: 'catalog' }, 'chief')
+  assert.equal(await rt.usePack('chief', 'guide'), 'guide: ready')
+  assert.equal(skillsMap.has('guide'), true)
+  await rt.changeCapabilityAttachment('detach', { name: 'guide' }, 'chief')
+  for (let index = 0; index < 4; index += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(skillsMap.has('guide'), false)
+  assert.deepEqual(rejections, [])
 })

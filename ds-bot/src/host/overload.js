@@ -295,7 +295,7 @@ const NON_OVERLOAD_CODES = new Set([
   'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT', 'ACCOUNT_TOKEN_INVALID',
   'LOCAL_AGENT_QUOTA', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_MISSING',
   'CONTENT_POLICY', 'CONTENT_REFUSED', INPUT_CONTENT_BLOCKED, 'INVALID_REQUEST', 'INVALID_CONFIG',
-  'CONTEXT_WINDOW_EXCEEDED', REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
+  'CONTEXT_WINDOW_EXCEEDED', 'IMAGE_REQUEST_TOO_LARGE', REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID,
   'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'UNSUPPORTED_CONTENT',
 ])
 const OVERLOAD_STATUSES = new Set([503, 529])
@@ -345,6 +345,9 @@ export function normalizeFailureCode(error) {
   }
   if ((rawCode === 'CONTEXT_WINDOW_EXCEEDED' || GENERIC_REQUEST_CODES.has(rawCode) || rawCode === 'HTTP_400')
     && isImageUrlRejection(error, raw)) return 'INVALID_REQUEST'
+  // pi-ai 1.8+ classifies HTTP 413 payload-too-large responses as CONTEXT_WINDOW_EXCEEDED;
+  // map byte-size / 413 rejections back to REQUEST_TOO_LARGE so overflow compaction does not spin.
+  if (rawCode === 'CONTEXT_WINDOW_EXCEEDED' && isRequestTooLargeMessage(error, raw)) return REQUEST_TOO_LARGE
   if (rawCode === 'PI_AI_ERROR' && isOverloadFailure(error)) return 'SERVER'
   if (rawCode === 'LOCAL_AGENT_ERROR') {
     if (isOverloadFailure(error)) return 'LOCAL_AGENT_BUSY'

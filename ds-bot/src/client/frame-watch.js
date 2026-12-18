@@ -8,6 +8,22 @@ export { chatRoom }
 
 const DESKTOP_SIDEBAR_SURFACE = '.dshDesktopSidebarSurface'
 
+export const isDshDrawerLayout = (column = typeof document === 'undefined' ? null : document.querySelector('[class*="_sidebarCol"]')) => {
+  if (typeof document === 'undefined') return false
+  if (document.documentElement?.getAttribute?.('data-dsh-app-layout') === 'drawer') return true
+  if (column) return Boolean(column.closest?.('[data-sidebar-drawer]'))
+  return Boolean(document.querySelector?.('[data-sidebar-drawer]'))
+}
+
+// True only when DSH Web's narrow overlay drawer is actively open (e.g. clicking
+// "Back to DS Bot" from inside it in Classic Agent mode), excluding mobile shells
+// that own layout via :root[data-dsh-app-layout="drawer"].
+export const hasOpenDshDrawer = () => {
+  if (typeof document === 'undefined') return false
+  if (document.documentElement?.getAttribute?.('data-dsh-app-layout') === 'drawer') return false
+  return Boolean(document.querySelector?.('[data-sidebar-drawer]:not([data-sidebar-collapsed])'))
+}
+
 function reservesTrack(track) {
   const position = typeof getComputedStyle === 'function' ? getComputedStyle(track).position : ''
   return position !== 'absolute' && position !== 'fixed'
@@ -22,10 +38,12 @@ export const sidebarTrackWidth = (column = typeof document === 'undefined' ? nul
   return trackRoom(track.getBoundingClientRect())
 }
 
-// The shell frame marks itself [data-sidebar-collapsed]; null when no frame is found.
+// The shell frame marks itself [data-sidebar-collapsed]; null when no collapsible
+// desktop sidebar column exists (absent column or mobile/drawer layout).
 export const dshCollapsed = (column = typeof document === 'undefined' ? null : document.querySelector('[class*="_sidebarCol"]')) => {
   if (typeof document === 'undefined') return null
-  return column ? column.closest('[data-sidebar-collapsed]') !== null : null
+  if (!column || isDshDrawerLayout(column)) return null
+  return Boolean(column.closest?.('[data-sidebar-collapsed]'))
 }
 
 // The track the collapsed shell sidebar keeps: nothing under a frameless window
@@ -53,17 +71,31 @@ export function installFrameWatch(frame) {
     // and the collapsed flag still update; the observer refires when the flag
     // clears, so the settled width lands then.
     const column = sidebarColumn?.isConnected ? sidebarColumn : (sidebarColumn = document.querySelector('[class*="_sidebarCol"]'))
-    const animating = column?.closest('[data-animating]') != null
-    const width = animating ? null : sidebarTrackWidth(column)
-    const collapsed = dshCollapsed(column)
+    const drawerLayout = isDshDrawerLayout(column)
+    const hasDesktopSidebar = column !== null && !drawerLayout
+    const animating = hasDesktopSidebar && column.closest?.('[data-animating]') != null
+    const width = animating ? null : (hasDesktopSidebar ? sidebarTrackWidth(column) : null)
+    const collapsed = hasDesktopSidebar ? Boolean(column.closest?.('[data-sidebar-collapsed]')) : null
     collapsedWidth = nextCollapsedWidth({ measured: width, collapsed, animating, last: collapsedWidth })
-    // A fullscreen preview overlays the chat; only a docked column reserves a track.
+    // Only docked previews consume layout width. Overlay and fullscreen panels do not.
     const reserved = rightColumn?.isConnected && reservesTrack(rightColumn) && !rightColumn.closest('[data-rightbar-collapsed],[data-rightbar-fullscreen]')
       ? rightColumn.getBoundingClientRect().width : 0
-    const viewport = Math.max(0, window.innerWidth - reserved)
     frame.set((state) => {
-      const next = { ...state, viewport, collapsedWidth, collapsed: collapsed === true }
-      return state.viewport === next.viewport && state.collapsedWidth === next.collapsedWidth && state.collapsed === next.collapsed ? state : next
+      const next = {
+        ...state,
+        viewport: Math.max(0, window.innerWidth - reserved),
+        collapsedWidth,
+        collapsed,
+        hasDesktopSidebar,
+        drawerLayout,
+      }
+      return state.viewport === next.viewport
+        && state.collapsedWidth === next.collapsedWidth
+        && state.collapsed === next.collapsed
+        && state.hasDesktopSidebar === next.hasDesktopSidebar
+        && state.drawerLayout === next.drawerLayout
+        ? state
+        : next
     })
   }
   // Scanning a long chat's DOM for the columns costs more than the read, so the
@@ -111,7 +143,7 @@ export function installFrameWatch(frame) {
   }
   measure()
   const mutations = new MutationObserver((records) => { if (relevant(records)) schedule() })
-  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sidebar-collapsed', 'data-animating', ...RIGHTBAR_ATTRIBUTES] })
+  mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sidebar-collapsed', 'data-animating', 'data-sidebar-drawer', 'data-dsh-app-layout', ...RIGHTBAR_ATTRIBUTES] })
   window.addEventListener('resize', schedule)
   return () => {
     offCollapsed()

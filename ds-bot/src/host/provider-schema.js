@@ -7,7 +7,7 @@ export const PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-m
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 export const RETRY_FALLBACK = {
   modes: ['normal', 'always'],
-  codes: ['EMPTY_RESPONSE', 'MALFORMED_RESPONSE', 'QUOTA', 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT'],
+  codes: ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'MALFORMED_RESPONSE', 'QUOTA', 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT'],
   defaults: {
     mode: 'normal',
     maxRetries: 5,
@@ -56,6 +56,17 @@ export function reasoningLevelsOf(section) {
   const keys = walk.consts(dict?.sKey)
   if (keys.length === 0) return THINKING_LEVELS
   return [...THINKING_LEVELS.filter(level => keys.includes(level)), ...keys.filter(level => !THINKING_LEVELS.includes(level))]
+}
+
+// DSH 0.3.0 accepts `xhigh` on Gemini (`google-generative-ai`) routes alongside the new
+// pi-ai compat switches (`promptCacheKeyMode` / `supportsMessageThreads`); 0.2.2 accepts
+// only minimal..high. Detect from the live pi-ai schema so both versions stay exact.
+export function geminiLevelsOf(section) {
+  const walk = schemaOf(section)
+  const item = walk.at(walk.at(walk.nodeAt(['providers', '_', 'models']))?.inner)
+  const compat = walk.at(item?.dict?.compat)
+  const supportsXhigh = compat?.dict?.promptCacheKeyMode !== undefined || compat?.dict?.supportsMessageThreads !== undefined
+  return supportsXhigh ? ['minimal', 'low', 'medium', 'high', 'xhigh'] : ['minimal', 'low', 'medium', 'high']
 }
 
 // The modes, the failure codes a transient policy may name, and the defaults an empty

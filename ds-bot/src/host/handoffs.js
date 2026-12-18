@@ -244,9 +244,46 @@ export function install(rt) {
   const hasExistingCoordDb = () => existingCoordDb() !== null
   const writableCoordDb = () => hasCoordDb() && rt.coordDb.readonly !== true && writes()
 
-  // In-memory cache of full result bodies written during this process lifetime,
+  // Bounded LRU in-memory cache of full result bodies written during this process lifetime
+  // (resultText() transparently falls back to <home>/handoff-results/<id>.txt on eviction),
   // and bounded fallback map for non-work reply exchange IM origins (never written to state.json).
   const whole = new Map()
+  const unbackedWhole = new Map()
+  let wholeChars = 0
+  const WHOLE_CACHE_MAX = 32
+  const WHOLE_CACHE_MAX_CHARS = 4 * 1024 * 1024
+  const setWhole = (id, body) => {
+    unbackedWhole.delete(id)
+    if (whole.has(id)) {
+      wholeChars -= whole.get(id).length
+      whole.delete(id)
+    }
+    if (body.length > WHOLE_CACHE_MAX_CHARS) return
+    whole.set(id, body)
+    wholeChars += body.length
+    while (whole.size > WHOLE_CACHE_MAX || wholeChars > WHOLE_CACHE_MAX_CHARS) {
+      const oldest = whole.keys().next().value
+      if (oldest === undefined) break
+      wholeChars -= whole.get(oldest).length
+      whole.delete(oldest)
+    }
+  }
+  const setUnbackedWhole = (id, body) => {
+    const prev = whole.get(id)
+    if (prev !== undefined) {
+      wholeChars -= prev.length
+      whole.delete(id)
+    }
+    unbackedWhole.set(id, body)
+  }
+  const deleteWhole = (id) => {
+    unbackedWhole.delete(id)
+    const prev = whole.get(id)
+    if (prev !== undefined) {
+      wholeChars -= prev.length
+      whole.delete(id)
+    }
+  }
   const transientImOrigins = new Map()
   const TRANSIENT_IM_MAX = 200
   // Bounded process-local cache of abandoned work metadata so late subagent/reply checks stay O(1).
@@ -324,7 +361,6 @@ export function install(rt) {
   function keepResult(id, text) {
     const body = String(text ?? '')
     if (body.length <= TEXT_KEPT || !writes()) return undefined
-    whole.set(id, body)
     const name = resultName(id)
     const path = resultPath(name)
     // Unique random suffix: a leftover temp from a dead process can never be
@@ -358,6 +394,8 @@ export function install(rt) {
       createdDir = mkdirSync(resultsDir, { recursive: true })
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
+      // Keep disk-failed results in unbackedWhole so LRU eviction of disk-backed entries cannot drop them.
+      setUnbackedWhole(id, body)
       return undefined
     }
     // Every directory that gained an entry from this mkdir must be flushed
@@ -420,6 +458,8 @@ export function install(rt) {
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
       try { rmSync(temp, { force: true }) } catch {}
+      // Keep disk-failed results in unbackedWhole so LRU eviction of disk-backed entries cannot drop them.
+      setUnbackedWhole(id, body)
       return undefined
     }
     // The rename is already published atomically, so a directory-fsync failure
@@ -434,6 +474,7 @@ export function install(rt) {
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
     }
+    setWhole(id, body)
     if (!startupSweepDone) uncommittedStartupResults.add(name)
     return name
   }
@@ -450,7 +491,15 @@ export function install(rt) {
 
   function resultText(result) {
     if (result == null) return { text: '', whole: true }
-    if (result.id !== undefined && whole.has(result.id)) return { text: whole.get(result.id), whole: true }
+    if (result.id !== undefined) {
+      if (unbackedWhole.has(result.id)) return { text: unbackedWhole.get(result.id), whole: true }
+      if (whole.has(result.id)) {
+        const hit = whole.get(result.id)
+        whole.delete(result.id)
+        whole.set(result.id, hit)
+        return { text: hit, whole: true }
+      }
+    }
     const ref = result.file ?? result.resultRef ?? result.bodyRef
     const fromDisk = readResultFile(ref)
     if (fromDisk !== undefined && (result.length === undefined || fromDisk.length === result.length)) {
@@ -824,11 +873,13 @@ export function install(rt) {
   // The rows the active execution was dispatched on (delivered or consumed, still driving
   // the running turn). Batch membership is an exact SEQUENCE range, never a timestamp
   // inference: `(claimed_from_seq, max(claimed_inbox_seq, last_delivered_seq)]`.
-  // `claimed_from_seq` freezes the contiguous consumed watermark at claim time — every
-  // request/revise row an earlier turn consumed has `seq <=` it, because foreground batches
-  // are acked cumulatively in order — so rows of a completed earlier batch can NEVER be
-  // misclassified as in-flight, not even when an ack and the next claim land in the same
-  // millisecond, and a `queued` (unclaimed) work has no active batch at all: only its
+  // `claimed_from_seq` freezes the waking claim batch boundary at claim time — independent
+  // of `last_consumed_seq`, which `capConsumedWatermark` may hold behind an earlier unread
+  // session-scoped note — so rows of a completed earlier batch can NEVER be misclassified
+  // as in-flight, not even when an ack and the next claim land in the same millisecond or
+  // an unread scoped note sits at a lower seq. Any request/revise row already read or
+  // dropped inside a non-contiguous claimed span is listed in `meta.claimedPriorReadSeqs`
+  // and excluded here. A `queued` (unclaimed) work has no active batch at all: only its
   // unread rows are pending. Timestamps play no role: `read_at` is not monotonic across
   // claims (one millisecond can hold an ack and the next claim) and `claimed_at` is NULL on
   // an unclaimed work, so either inference collapses exactly in the cases that matter.
@@ -840,8 +891,11 @@ export function install(rt) {
     if (!Number.isInteger(fromSeq)) return []
     const upto = Math.max(work.claimedInboxSeq ?? 0, work.lastDeliveredSeq ?? 0)
     if (upto <= fromSeq) return []
+    const priorRead = Array.isArray(work.meta?.claimedPriorReadSeqs) && work.meta.claimedPriorReadSeqs.length > 0
+      ? new Set(work.meta.claimedPriorReadSeqs)
+      : undefined
     const rows = []
-    let afterSeq = 0
+    let afterSeq = Math.max(0, fromSeq)
     while (true) {
       const page = db.listInbox(work.workId, { afterSeq, includeNotes: false, limit: 500 })
       if (page.length === 0) break
@@ -850,6 +904,7 @@ export function install(rt) {
         if (msg.seq <= afterSeq) continue
         maxSeq = Math.max(maxSeq, msg.seq)
         if (msg.seq <= fromSeq || msg.seq > upto) continue
+        if (priorRead?.has(msg.seq)) continue
         if (msg.kind !== 'request' && msg.kind !== 'revise') continue
         rows.push(msg)
       }
@@ -1475,7 +1530,7 @@ export function install(rt) {
         },
       },
     })
-    whole.delete(work.workId)
+    deleteWhole(work.workId)
     if (res.wokenParents?.length > 0 || res.wokenAskers?.length > 0) {
       void rt.kickScheduler?.().catch(() => {})
     }
@@ -1621,7 +1676,7 @@ export function install(rt) {
     const work = findDbWork(id)
     if (work === undefined || TERMINAL_STATUSES.has(work.status)) return
     rt.coordDb.stopWork(work.workId, { reason: 'dropped', cascadeChildren: false, notifyParents: false })
-    whole.delete(work.workId)
+    deleteWhole(work.workId)
   }
 
   // Gives up waiting on one child work/call: settles it as stopped with an explicit result
@@ -1692,6 +1747,12 @@ export function install(rt) {
         },
       },
       error: { code: 'work/abandoned', message: reason, abandoned: true },
+      // #3975-R3/P1-1: 'gone' means this work's TARGET no longer exists. When the target is
+      // the Bot itself — either a plain bot work (SQL NULL maps to `null`, never undefined)
+      // or a room work whose owner is ALSO off the roster (a gone room alone still has live
+      // members who must receive their re-anchored reports) — its zombie report rows must
+      // never be re-anchored onto a dead roster entry's foreground.
+      ...(reason === 'gone' && (work.roomId == null || rt.botOf?.(work.botId) === undefined) && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}),
     })
     if (res.settled) void rt.abortWorkExecution?.(work, { reason: `abandoned:${reason}`, by: reason }).catch(() => {})
     const woke = res.wokenParents?.length > 0 || res.wokenAskers?.length > 0
@@ -1751,9 +1812,9 @@ export function install(rt) {
       ...(work.meta?.fromRoom ? { senderRoomId: work.meta.fromRoom } : {}),
     }
   }
-  function answerText(workId, reply, botName) {
+  function answerText(workId, reply, botName, { consume = true } = {}) {
     const said = reply !== '' ? reply : (heldAnswers.get(workId) ?? '')
-    heldAnswers.delete(workId)
+    if (consume) heldAnswers.delete(workId)
     const db = existingCoordDb()
     if (db === null) return said || `${botName} finished without a reply.`
     const work = findDbWork(workId)
@@ -2018,7 +2079,7 @@ export function install(rt) {
     for (const work of active) {
       if (work.originKind === 'request_dedup') continue
       if (work.kind !== 'foreground') waiting.push(askedBy(work.workId))
-      rt.coordDb.stopWork(work.workId, { reason: 'Bot was deleted', by: botId, cascadeChildren: false })
+      rt.coordDb.stopWork(work.workId, { reason: 'Bot was deleted', by: botId, cascadeChildren: false, deletingBotId: botId })
     }
     const outgoingCalls = rt.coordDb.listCalls({ status: 'open', limit: 500 })
       .filter(call => call.callerBotId === botId && call.calleeBotId !== botId)
@@ -2074,7 +2135,13 @@ export function install(rt) {
       for (const work of activeWorks) {
         if (work.originKind === 'request_dedup') continue
         if (work.status === 'paused' || work.status === 'needs_verification') {
-          lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
+          if (work.status === 'needs_verification' && work.kind !== 'foreground') {
+            // #1656: a delegated work interrupted mid-turn must never read as "still working"
+            // or as waiting for the user — it is held for verification and its caller decides.
+            lines.push(`interrupted work ${work.workRef ?? work.workId} (paused awaiting verification after a mid-turn transport failure; its caller was notified to cancel it or delegate it afresh)`)
+          } else {
+            lines.push(`paused work ${work.workRef ?? work.workId} (${work.pauseReason ?? work.status}; use cancel_work to drop it if no longer needed)`)
+          }
           continue
         }
         const openWaits = db.listWaits({ workId: work.workId, status: 'open', limit: 20 })
@@ -2173,6 +2240,7 @@ export function install(rt) {
     workRef,
     follows,
     length,
+    displayLength,
     files,
     replyTo,
     audience,
@@ -2196,7 +2264,13 @@ export function install(rt) {
       time: now,
       ...(workRef ? { workRef } : {}),
       ...(follows ? { follows } : {}),
-      ...(length !== undefined ? { length, ...(Array.isArray(files) ? { files } : {}) } : {}),
+      ...(length !== undefined
+        ? {
+            length,
+            ...(Number.isFinite(displayLength) ? { displayLength } : {}),
+            ...(Array.isArray(files) ? { files } : {}),
+          }
+        : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(audience === 'user' ? { audience } : {}),
       ...(roomId ? { roomId } : {}),
@@ -2356,6 +2430,8 @@ export function install(rt) {
 
   const offAdopted = rt.onAdopted?.(() => {
     whole.clear()
+    unbackedWhole.clear()
+    wholeChars = 0
     heldAnswers.clear()
     deliveredPairMarks.clear()
     resetWorkRefSeq()
@@ -2382,6 +2458,8 @@ export function install(rt) {
       offAdopted?.()
       await waitForResultPrunes()
       whole.clear()
+    unbackedWhole.clear()
+    wholeChars = 0
       heldAnswers.clear()
       transientImOrigins.clear()
       abandonedCache.clear()
