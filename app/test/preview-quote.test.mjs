@@ -26,10 +26,11 @@ test('web quote names use the hostname and keep location out of the filename pat
 })
 
 test('an outside-workspace preview quotes by file name, never by the host path', () => {
-  const outside = { name: 'q4.docx', path: '/Users/alice/finance/q4.docx', outsideWorkspace: true }
+  const outside = { name: 'q4.docx', path: '/var/demo/finance/q4.docx', outsideWorkspace: true }
   assert.equal(previewQuoteSource(outside), 'q4.docx')
   const { text } = previewQuoteFile({ text: 'excerpt', source: previewQuoteSource(outside), location: 'Page 1' })
   assert.equal(text, 'Source: q4.docx (Page 1)\n\nexcerpt')
+  assert.ok(!text.includes('/var/demo'), 'the host path must not reach the attachment')
   assert.equal(previewQuoteSource({ name: 'report.pdf', path: 'reports/report.pdf' }), 'reports/report.pdf')
   assert.equal(previewQuoteSource({ name: 'report.pdf' }), 'report.pdf')
 })
