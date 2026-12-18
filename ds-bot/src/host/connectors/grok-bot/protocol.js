@@ -757,6 +757,7 @@ export async function sendGrokWebhook({
   hostRedact,
   timeoutMs = DEFAULT_SEND_TIMEOUT_MS,
   signal,
+  beforePost,
 }) {
   const targetUrl = validateWebhookUrl(webhookUrl, { allowLoopback })
   const mode = normalizeAuthMode(authMode)
@@ -831,6 +832,16 @@ export async function sendGrokWebhook({
     secrets: [trimmedSecret, payload?.callback?.reply_token].filter(Boolean),
     hostRedact,
   })
+
+  if (typeof beforePost === 'function') {
+    beforePost()
+  }
+  if (signal?.aborted) {
+    throw Object.assign(
+      new Error('Grok Bot webhook request was canceled before dispatch.'),
+      { code: 'grok-bot/aborted', dispatchState: 'not_dispatched' },
+    )
+  }
 
   let status
   let ok

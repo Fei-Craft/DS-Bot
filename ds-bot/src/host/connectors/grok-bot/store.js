@@ -44,10 +44,10 @@ export function createRequestStore({
 }) {
   const requests = new Map()
   const persistedWebhookIds = new Map()
-  const callbackQueues = new Map()
   let receivedCount = 0
   let loadPromise = null
   let persistQueue = Promise.resolve()
+  let txQueue = Promise.resolve()
 
   const redact = (text) => redactSensitiveText(text, {
     secrets: getKnownSecrets?.() ?? [],
@@ -275,14 +275,12 @@ export function createRequestStore({
     return throwOnError ? run : persistQueue
   }
 
-  function serializeForRequest(requestId, task) {
-    const prev = callbackQueues.get(requestId) ?? Promise.resolve()
-    const current = prev.catch(() => {}).then(task)
-    callbackQueues.set(requestId, current)
-    const cleanup = () => {
-      if (callbackQueues.get(requestId) === current) callbackQueues.delete(requestId)
-    }
-    current.then(cleanup, cleanup)
+  // Serialize every store mutation + snapshot + persist + rollback transaction
+  // on a single queue so request A's whole-file snapshot can never commit
+  // request B's uncommitted in-memory mutation before B's own write succeeds.
+  function serializeForRequest(_requestId, task) {
+    const current = txQueue.catch(() => {}).then(task)
+    txQueue = current.catch(() => {})
     return current
   }
 
@@ -296,9 +294,7 @@ export function createRequestStore({
   }
 
   async function drain() {
-    if (callbackQueues.size > 0) {
-      await Promise.allSettled([...callbackQueues.values()])
-    }
+    await txQueue.catch(() => {})
     await persistQueue.catch(() => {})
   }
 

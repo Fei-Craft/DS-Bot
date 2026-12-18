@@ -462,54 +462,57 @@ export function createGrokBotTools({
           const dispatchAbort = new AbortController()
           pendingDispatchControllers.set(requestId, dispatchAbort)
           const sendSlotSignal = AbortSignal.any([combined, dispatchAbort.signal])
+          const assertDispatchStillAllowed = () => {
+            if (record.status !== 'pending' || dispatchAbort.signal.aborted) {
+              throw Object.assign(
+                new Error('Grok Bot request was canceled before dispatch.'),
+                { code: 'grok-bot/canceled', dispatchState: 'canceled_before_dispatch' },
+              )
+            }
+            if (isDisposed() || sendLifecycle !== getLifecycleEpoch() || !isHostWritable()) {
+              throw Object.assign(
+                new Error('Host lost write lease before sending Grok Bot webhook.'),
+                { code: 'ELOCKLOST', dispatchState: 'not_dispatched' },
+              )
+            }
+            if (typeof rt.assertTeamWriteLease === 'function') {
+              try {
+                rt.assertTeamWriteLease(sendLease)
+              } catch (leaseError) {
+                throw Object.assign(leaseError, { dispatchState: 'not_dispatched' })
+              }
+            }
+            // Re-verify Bot permission and target snapshot (same URL, authMode,
+            // and secretVersion) both after acquiring the send slot AND right after
+            // DNS resolution so revoked/modified targets never receive a stale POST.
+            const liveTarget = isEnabled() && !host.offFor('grok-bot').includes(bot.id)
+              ? targetsOf().find(t => t.id === target.id)
+              : undefined
+            if (
+              !liveTarget
+              || liveTarget.webhookUrl !== target.webhookUrl
+              || normalizeAuthMode(liveTarget.authMode) !== normalizeAuthMode(target.authMode)
+              || (liveTarget.secretVersion ?? 1) !== (target.secretVersion ?? 1)
+            ) {
+              throw Object.assign(
+                new Error(`Grok Bot target "${target.name}" was removed, disabled, or modified before dispatch.`),
+                { code: 'grok-bot/target-changed', dispatchState: 'not_dispatched' },
+              )
+            }
+          }
+
           try {
             await acquireSendSlot(sendSlotSignal)
             slotAcquired = true
-            // Atomically claim dispatch inside the per-request serializer so a
+            // Atomically claim dispatch inside the store serializer so a
             // concurrent `grok_bot_cancel` that committed while waiting for a
             // send slot guarantees no outbound webhook POST is ever fired.
             await store.serializeForRequest(requestId, async () => {
-              if (record.status !== 'pending' || dispatchAbort.signal.aborted) {
+              try {
+                assertDispatchStillAllowed()
+              } finally {
                 pendingDispatchControllers.delete(requestId)
-                throw Object.assign(
-                  new Error('Grok Bot request was canceled before dispatch.'),
-                  { code: 'grok-bot/canceled', dispatchState: 'canceled_before_dispatch' },
-                )
               }
-              if (isDisposed() || sendLifecycle !== getLifecycleEpoch() || !isHostWritable()) {
-                pendingDispatchControllers.delete(requestId)
-                throw Object.assign(
-                  new Error('Host lost write lease before sending Grok Bot webhook.'),
-                  { code: 'ELOCKLOST', dispatchState: 'not_dispatched' },
-                )
-              }
-              if (typeof rt.assertTeamWriteLease === 'function') {
-                try {
-                  rt.assertTeamWriteLease(sendLease)
-                } catch (leaseError) {
-                  pendingDispatchControllers.delete(requestId)
-                  throw Object.assign(leaseError, { dispatchState: 'not_dispatched' })
-                }
-              }
-              // Re-verify the target snapshot is still enabled and unchanged (same
-              // URL, authMode, and secretVersion) so a target removed or reconfigured
-              // while queued for a send slot never receives a stale outbound POST.
-              const liveTarget = isEnabled() && !host.offFor('grok-bot').includes(bot.id)
-                ? targetsOf().find(t => t.id === target.id)
-                : undefined
-              if (
-                !liveTarget
-                || liveTarget.webhookUrl !== target.webhookUrl
-                || normalizeAuthMode(liveTarget.authMode) !== normalizeAuthMode(target.authMode)
-                || (liveTarget.secretVersion ?? 1) !== (target.secretVersion ?? 1)
-              ) {
-                pendingDispatchControllers.delete(requestId)
-                throw Object.assign(
-                  new Error(`Grok Bot target "${target.name}" was removed or modified before dispatch.`),
-                  { code: 'grok-bot/target-changed', dispatchState: 'not_dispatched' },
-                )
-              }
-              pendingDispatchControllers.delete(requestId)
             })
             dispatchResult = await trackRun(sendWebhookFn({
               webhookUrl: target.webhookUrl,
@@ -523,6 +526,7 @@ export function createGrokBotTools({
               hostRedact: host.secrets?.redact,
               timeoutMs: sendTimeoutMs,
               signal: combined,
+              beforePost: assertDispatchStillAllowed,
             }))
           } catch (error) {
             const safeErr = redact(host.reason(error))

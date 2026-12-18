@@ -1441,10 +1441,49 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     gateA = null
     for (const r of resolvers) r()
     await Promise.all(fiveA)
-    await assert.rejects(queuedB, /removed or modified before dispatch/)
+    await assert.rejects(queuedB, /removed, disabled, or modified before dispatch/)
     assert.equal(outboundHits.filter(h => h.webhookUrl === targetBUrl).length, 0, 'removed target must never receive queued POST')
   } finally {
     await env.api.dispose()
     await rm(home, { recursive: true, force: true })
+  }
+
+  // 5. P1: Revoking Bot permission (offFor) while DNS lookup is paused blocks outbound POST (`not_dispatched`)
+  const homeDns = await mkdtemp(join(tmpdir(), 'dsb-grok-dns-revoke-'))
+  let dnsEntered = null
+  let dnsRelease = null
+  let fetchCalled = 0
+  const dnsEnteredPromise = new Promise((resolve) => { dnsEntered = resolve })
+  const envDns = createFakeEnv({
+    home: homeDns,
+    config: {
+      resolveDns: true,
+      lookup: async () => {
+        dnsEntered?.()
+        await new Promise((resolve) => { dnsRelease = resolve })
+        return [{ address: '93.184.216.34', family: 4 }]
+      },
+      fetch: async () => {
+        fetchCalled += 1
+        return new Response(JSON.stringify({ runUuid: 'should-never-run' }), { status: 200 })
+      },
+    },
+  })
+  try {
+    await envDns.api.connect({
+      name: 'DnsTarget',
+      webhookUrl: targetAUrl,
+      secret: keyA,
+    })
+    const sendToolDns = envDns.tools.get('grok_bot_send')
+    const sendPromise = sendToolDns.execute({ message: 'Revoked mid-DNS' }, { agent: { id: 'sess-m1' } })
+    await dnsEnteredPromise
+    await envDns.api.set({ offFor: ['m1'] })
+    dnsRelease()
+    await assert.rejects(sendPromise, /removed, disabled, or modified before dispatch/)
+    assert.equal(fetchCalled, 0, 'revoking Bot permission during DNS must prevent outbound POST')
+  } finally {
+    await envDns.api.dispose()
+    await rm(homeDns, { recursive: true, force: true })
   }
 })
