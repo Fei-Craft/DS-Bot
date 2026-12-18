@@ -47,6 +47,11 @@ const PROVIDER_TEXT = {
   occupied: ['Another computer-use provider is running', 'error'],
   unsupported: ['Computer use is not available on this platform', 'error'],
 }
+// A built-in provider whose DSH switch is off reports `missing` with this reason:
+// nothing needs installing, the switch needs turning on.
+const providerTitle = provider => provider.state === 'missing' && provider.reason === 'builtin-off'
+  ? 'Built-in computer use is turned off'
+  : (PROVIDER_TEXT[provider.state]?.[0] ?? PROVIDER_TEXT.error[0])
 
 // A missing provider package: what to install, and the command to copy.
 function InstallRow({ install, Row }) {
@@ -84,7 +89,7 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
       h(Row, { label: t('Let Bots use the computer'), settingId: 'computer-enabled' },
         Switch === undefined ? null : h(Switch, { label: t('Let Bots use the computer'), on: computer.enabled === true, disabled: readOnly, onChange: on => run(actions.computerSetEnabled(on)) }))),
     computer.enabled ? h(Section, { key: 'provider', title: t('Computer provider') },
-      h(Row, { label: t(PROVIDER_TEXT[provider.state]?.[0] ?? PROVIDER_TEXT.error[0]), hint: provider.message },
+      h(Row, { label: t(providerTitle(provider)), hint: provider.message },
         ['error', 'missing', 'occupied'].includes(provider.state) && actions.computerProviderRetry
           ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(actions.computerProviderRetry()) } }, t('Retry')) : null),
       provider.state === 'missing' && provider.install?.command ? h(InstallRow, { install: provider.install, Row }) : null,
@@ -175,7 +180,7 @@ export function PendingAppAccess({ ask, actions, inline, readOnly = false }) {
 
 // One line per computer call: the app and the action. A screenshot result adds a
 // thumbnail that opens larger on click.
-const ACTION_NAMES = { click: 'Click', doubleClick: 'Double click', rightClick: 'Right click', drag: 'Drag', typeText: 'Type', pressKey: 'Key', hotkey: 'Hotkey', scroll: 'Scroll', screenshot: 'Screenshot', getScreenSize: 'Screen size', getCapabilities: 'Capabilities', listApps: 'List apps', listWindows: 'List windows', getState: 'State', getAccessibilityTree: 'Accessibility tree', launchApp: 'Launch', killApp: 'Kill', bringToFront: 'Bring to front', invokeMenu: 'Menu', setValue: 'Set value', getWindowState: 'Window state', verifyState: 'Verify state' }
+const ACTION_NAMES = { click: 'Click', doubleClick: 'Double click', rightClick: 'Right click', drag: 'Drag', mouseMove: 'Move mouse', toggleMouse: 'Mouse button', typeText: 'Type', pressKey: 'Key', sendKeyEvent: 'Key event', hotkey: 'Hotkey', scroll: 'Scroll', screenshot: 'Screenshot', getScreenSize: 'Screen size', getCapabilities: 'Capabilities', getActionSchema: 'Action schema', listApps: 'List apps', listWindows: 'List windows', getState: 'State', getAccessibilityTree: 'Accessibility tree', launchApp: 'Launch', killApp: 'Kill', bringToFront: 'Bring to front', invokeMenu: 'Menu', setValue: 'Set value', getWindowState: 'Window state', verifyState: 'Verify state', cua_run_code: 'Run computer script' }
 const actionName = (method) => {
   const known = ACTION_NAMES[method]
   if (known !== undefined) return known

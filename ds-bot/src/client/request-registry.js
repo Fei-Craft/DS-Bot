@@ -23,6 +23,7 @@ const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
 const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
 const NO_MAP_HOOK = selector => selector(EMPTY_MAP)
 const NO_CONN_HOOK = selector => selector(CONNECTED_STATE)
+const NO_NULL_HOOK = selector => selector(null)
 
 /**
  * Validates and freezes an ordered list of request-kind descriptors.
@@ -146,7 +147,9 @@ export function makeTailContext({
     connection: hBag.useConnection ?? NO_CONN_HOOK,
     ui: hBag.useUi ?? NO_OBJ_HOOK,
     sessionStatus: hBag.useSessionStatus ?? NO_MAP_HOOK,
+    pendingInteractions: hBag.usePendingInteractions ?? NO_MAP_HOOK,
     sessions: hBag.useSessions ?? NO_SESSIONS_HOOK,
+    session: hBag.useSession ?? NO_NULL_HOOK,
     userQuestions: NO_LIST_HOOK,
   }
   for (const [name, fn] of Object.entries(hBag)) {
@@ -189,6 +192,7 @@ export function makeTailContext({
 const isLocalRoute = route => typeof route === 'string' && route.startsWith('local-')
 
 export const TAIL_ORDER = Object.freeze({
+  SESSION_RECOVERY: 5,
   MODEL_CHOICE: 10,
   INTERACTION: 20,
   ASK_USER: 30,
@@ -205,6 +209,10 @@ export const TAIL_ORDER = Object.freeze({
   BTW: 90,
   LEARNING: 91,
 })
+
+export function probeSessionRecovery(roster, sessionId) {
+  return Boolean(sessionId && roster?.corruptSessions?.[sessionId])
+}
 
 export function probeModelChoiceState(roster, sessionId) {
   const bot = roster?.byId?.[sessionId]

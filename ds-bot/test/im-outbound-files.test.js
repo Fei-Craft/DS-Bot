@@ -222,7 +222,7 @@ test('resolveOutboundFile rejects an approved extra folder replaced by a symlink
   const redirected = join(root, 'redirected')
   for (const dir of [home, workspace, approved, redirected]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(redirected, 'report.pdf'), 'redirected secret')
-  const approvedReal = realpathSync(approved)
+  const approvedReal = realpathSync.native(approved)
   rmSync(approvedReal, { recursive: true, force: true })
   try {
     symlinkSync(redirected, approvedReal, 'dir')
@@ -365,7 +365,7 @@ test('resolveOutboundFile treats no Bot as self when checking private ownership 
   writeFileSync(join(privateDir, 'report.pdf'), 'private file')
   const room = { id: 'r1', members: ['a'], parts: [] }
   const rt = makeRt({ home, workspace, sessionDir: groupDir, workDirs: { a: privateDir }, room })
-  const realPrivate = realpathSync(privateDir)
+  const realPrivate = realpathSync.native(privateDir)
   const seen = []
   rt.privateOwnerOf = async (target, options = {}) => {
     seen.push(options.self)
@@ -412,7 +412,7 @@ test('resolveOutboundFile still lets a Bot serve its own private folder in a DM'
   for (const dir of [home, workspace, privateDir]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(privateDir, 'report.pdf'), 'own private file')
   const rt = makeRt({ home, workspace, sessionDir: privateDir, workDirs: { a: privateDir } })
-  const realPrivate = realpathSync(privateDir)
+  const realPrivate = realpathSync.native(privateDir)
   const seen = []
   rt.privateOwnerOf = async (target, options = {}) => {
     seen.push(options.self)
@@ -433,12 +433,12 @@ test('resolveOutboundFile checks private ownership against the open path when it
   for (const dir of [home, workspace, nestedPrivate]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(nestedPrivate, 'report.pdf'), 'nested private file')
   const rt = makeRt({ home, workspace })
-  const realWorkspace = realpathSync(workspace)
+  const realWorkspace = realpathSync.native(workspace)
   const lexicalTarget = resolve(realWorkspace, 'nested-b', 'report.pdf')
   // Model a symlink or case-only spelling divergence: the real target sits
   // outside the private spelling while the opened chain stays inside it.
   rt.realBeyond = async (path) => (path === lexicalTarget ? resolve(realWorkspace, 'elsewhere', 'report.pdf') : real(path))
-  rt.privateOwnerOf = async (target) => (within(target, realpathSync(nestedPrivate)) ? { id: 'b' } : undefined)
+  rt.privateOwnerOf = async (target) => (within(target, realpathSync.native(nestedPrivate)) ? { id: 'b' } : undefined)
 
   await assert.rejects(
     () => resolveOutboundFile(rt, { sessionId: 's', path: './nested-b/report.pdf', trustedAuthorId: 'a' }),

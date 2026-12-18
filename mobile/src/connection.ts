@@ -70,6 +70,7 @@ export interface Room {
   admin?: string
   mode?: string
   notice?: string
+  permission?: string
   named?: boolean
   sessionId?: string
   pinned?: boolean
@@ -177,6 +178,8 @@ export interface TeamState {
   mainBotIds?: string[]
   models?: { ref: string; name: string; provider?: string; providerName?: string }[]
   defaultModel?: string
+  permissions?: { options?: { value: string; name: string }[]; defaultPreset?: string } | null
+  readOnly?: string | null
   memory?: boolean
   questions?: Record<string, Question>
   views?: Record<string, ShownView>
