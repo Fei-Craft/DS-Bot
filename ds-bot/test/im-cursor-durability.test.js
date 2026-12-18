@@ -1171,6 +1171,54 @@ test('host P1-5: im-update with a different bot account resets the persisted off
   assert.equal(s.fake.env.runtime.get().offset, undefined, 'the old bot offset never acks the new bot backlog')
 })
 
+// QA F1: an account swap must drop the cursor keys from the in-memory runtime
+// too, not only from the serialized snapshot — otherwise the next ordinary write
+// puts the old account's cursor and room caches straight back on disk.
+test('host: an account swap clears the cursor keys in memory, not only in the file', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  await until(() => s.fake.connects >= 1)
+  const file = join(s.home, 'im', `${conn.id}.json`)
+  s.fake.env.runtime.set({
+    offset: 88,
+    since: 's-old',
+    rooms: { '!r:example.test': { title: 'R', kind: 'group' } },
+    directRooms: ['!r:example.test'],
+    marker: 'kept',
+  })
+  const saved = await until(() => {
+    try {
+      const runtime = JSON.parse(readFileSync(file, 'utf8')).runtime ?? {}
+      return runtime.since === 's-old' && runtime.marker === 'kept' ? runtime : false
+    } catch { return false }
+  })
+  assert.equal(saved.rooms['!r:example.test'].title, 'R', 'the room cache is on disk before the swap')
+  const realCheck = s.fake.check
+  s.fake.check = async () => ({ account: { id: 'bot2', name: '@otherbot' } })
+  s.fake.accountFor = fields => (fields?.token === 'tok-other' ? { id: 'bot2', name: '@otherbot' } : { id: 'bot1', name: '@fakebot' })
+  await s.rt.imEndpoint('im-update', { id: conn.id, fields: { token: 'tok-other' } })
+  s.fake.check = realCheck
+  await until(() => s.fake.connects >= 2)
+  const memory = s.fake.env.runtime.get()
+  assert.equal(memory.since, undefined, 'the in-memory since is reset with the file')
+  assert.equal(memory.rooms, undefined, 'the in-memory room cache is reset with the file')
+  assert.equal(memory.directRooms, undefined, 'the in-memory direct rooms are reset with the file')
+  assert.equal(memory.offset, undefined, 'the in-memory offset is reset with the file')
+  assert.equal(memory.marker, 'kept', 'the reset only drops the cursor keys')
+  // A write right after the reset must not put them back on disk.
+  s.fake.env.runtime.set({ marker: 'written' })
+  await until(() => {
+    try {
+      return JSON.parse(readFileSync(file, 'utf8')).runtime?.marker === 'written'
+    } catch { return false }
+  })
+  const after = JSON.parse(readFileSync(file, 'utf8')).runtime ?? {}
+  assert.equal(after.since, undefined, 'the later write did not restore since')
+  assert.equal(after.rooms, undefined, 'the later write did not restore the room cache')
+  assert.equal(after.directRooms, undefined, 'the later write did not restore the direct rooms')
+})
+
 // P1-6: a corrupt runtime file is never overwritten with empty state; ENOENT
 // alone starts an empty runtime.
 test('host P1-6: corrupt runtime JSON rejects the load and leaves the file untouched', async (t) => {
