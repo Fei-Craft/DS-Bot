@@ -1211,6 +1211,7 @@ const BUILTIN_VIEWS = [
   ...OFFICE_TOOL_NAMES.map(name => [name, OfficeToolView]),
   ...BROWSER_TOOL_NAMES.map(name => [name, BrowserToolView]),
   ['cua', ComputerToolView],
+  ['cua_run_code', ComputerToolView],
   ['computer_handoff', ComputerToolView],
   ...JOB_TOOL_NAMES.map(name => [name, JobToolView]),
   ...SUBAGENT_TOOL_NAMES.map(name => [name, SubagentToolView]),

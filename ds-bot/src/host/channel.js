@@ -80,7 +80,7 @@ export const PREFIX_CHANNEL_ROUTES = Object.freeze([
     names: Object.freeze([
       'set-enabled', 'cursor-wait', 'set-level', 'revoke-app', 'provider-retry', 'system-status',
       'permission', 'open-settings', 'stop', 'takeover', 'handback', 'allow-foreground',
-      'user-active', 'shot', 'app-answer', 'hold-answer',
+      'user-active', 'shot', 'target-icon', 'app-answer', 'hold-answer',
     ]),
   }),
   Object.freeze({

@@ -72,6 +72,9 @@ export interface TrackedLiveTarget {
   character: string
   sessionId?: string
   sinceMs?: number
+  // Group round start timestamp (from work.turns), kept separate from the active
+  // speaker's sinceMs so switching speakers mid-round does not reset the step rail.
+  roundSinceMs?: number
   lastTurn?: number
   lastFailureAt?: number
   stage?: LiveStage
@@ -334,6 +337,18 @@ function waitingLeadLine(summary: string, kind?: string): string {
   return kind ? cleanLine(genericWaitingText(kind), 64) : ''
 }
 
+function startsWithTargetName(leadText: string, targetTitle: string): boolean {
+  const title = targetTitle.trim()
+  if (!title || !leadText) return false
+  if (!leadText.toLowerCase().startsWith(title.toLowerCase())) return false
+  const nextChar = leadText.slice(title.length, title.length + 1)
+  if (!nextChar) return true
+  // For ASCII alphanumeric names (e.g. "Al"), require a word boundary so "Allow deploy"
+  // is not misidentified as starting with the Bot's name.
+  if (/[A-Za-z0-9]$/.test(title)) return !/[A-Za-z0-9]/.test(nextChar)
+  return true
+}
+
 function sameChatTarget(
   activeChat: ChatTarget | null | undefined,
   kind: 'bot' | 'room' | 'agent' | 'needs',
@@ -438,6 +453,7 @@ function collectActiveEntries(
         character: 'room',
         sessionId,
         sinceMs,
+        ...(turnSince !== undefined ? { roundSinceMs: turnSince } : (prev?.roundSinceMs !== undefined ? { roundSinceMs: prev.roundSinceMs } : {})),
       },
     })
   }
@@ -593,7 +609,14 @@ function collectActiveEntries(
   const collected = [...entries.values()]
   for (const entry of collected) {
     const previous = prevTrackedByKey.get(entry.tracked.key)
-    const previousSteps = previous?.steps ?? []
+    const isNewTurn = entry.tracked.targetKind === 'room'
+      ? (previous?.roundSinceMs !== undefined
+        && entry.tracked.roundSinceMs !== undefined
+        && previous.roundSinceMs !== entry.tracked.roundSinceMs)
+      : (previous?.sinceMs !== undefined
+        && entry.tracked.sinceMs !== undefined
+        && previous.sinceMs !== entry.tracked.sinceMs)
+    const previousSteps = isNewTurn ? [] : (previous?.steps ?? [])
     const last = previousSteps[previousSteps.length - 1]
     entry.tracked.stage = entry.stage
     entry.tracked.steps = last === entry.stage ? previousSteps : [...previousSteps, entry.stage].slice(-4)
@@ -747,7 +770,7 @@ export function reduceLiveActivity(
       const leadText = opts.prefs.preview ? waitingLeadLine(primary.summary, primary.kind) : ''
       // If the summary already starts with the target name, show it alone instead of "Coder · Coder ...".
       // When previews are disabled, keep leadName empty too so Bot/group names never leak.
-      const leadName = opts.prefs.preview && !leadText.toLowerCase().startsWith(singleTargetTitle.toLowerCase())
+      const leadName = opts.prefs.preview && !startsWithTargetName(leadText, singleTargetTitle)
         ? singleTargetTitle
         : ''
       const payload: LiveActivityPayload = {
@@ -773,7 +796,7 @@ export function reduceLiveActivity(
         stageLabel: genericWaitingText(primary.kind),
         waitGroups,
         waitSuffix: t('waiting for you'),
-        waitBotsText: t('{count} Bots', { count: waitBots }),
+        waitBotsText: waitBots === 1 ? t('1 Bot') : t('{count} Bots', { count: waitBots }),
         ...(leadName ? { leadName } : {}),
         ...(leadText ? { leadText } : {}),
         ...(avatarColor ? { avatarColor } : {}),
@@ -827,7 +850,9 @@ export function reduceLiveActivity(
         stage: primary.stage,
         stageLabel: stageLabelFor(primary.stage),
         ...(primary.tracked.steps ? { steps: primary.tracked.steps } : {}),
-        ...(badgeCount > 0 ? { othersText: t('{count} Bots also working', { count: badgeCount }) } : {}),
+        ...(badgeCount > 0
+          ? { othersText: badgeCount === 1 ? t('1 Bot also working') : t('{count} Bots also working', { count: badgeCount }) }
+          : {}),
         ...(primary.tracked.color ? { avatarColor: primary.tracked.color } : {}),
       }
       return {
