@@ -175,6 +175,7 @@ export function createDeliveryManager({
   retryDelaysMs = DELIVERY_RETRY_DELAYS_MS,
 }) {
   const deliveryTimers = new Map()
+  const syncConfirmTimers = new Map()
   const deliveryInFlight = new Set()
 
   const redact = (text) => redactSensitiveText(text, {
@@ -188,11 +189,18 @@ export function createDeliveryManager({
       clearTimeout(timer)
       deliveryTimers.delete(requestId)
     }
+    const syncTimer = syncConfirmTimers.get(requestId)
+    if (syncTimer !== undefined) {
+      clearTimeout(syncTimer)
+      syncConfirmTimers.delete(requestId)
+    }
   }
 
   function clearAllTimers() {
     for (const timer of deliveryTimers.values()) clearTimeout(timer)
     deliveryTimers.clear()
+    for (const timer of syncConfirmTimers.values()) clearTimeout(timer)
+    syncConfirmTimers.clear()
   }
 
   function scheduleRetryTimer(record, delayMs) {
@@ -381,9 +389,58 @@ export function createDeliveryManager({
     return jobs.length > 0 ? Promise.allSettled(jobs) : Promise.resolve()
   }
 
+  // After a synchronous `wait=true` tool call returns, verify whether DSH has
+  // persisted the `tool/result` event and settle `sync_pending -> sync` so
+  // completed synchronous records participate in normal terminal pruning without
+  // ever waking the Bot early if DSH is still writing the turn.
+  function scheduleSyncConfirmation(requestId, delayMs = 2_000) {
+    if (isDisposed() || !isHostWritable() || syncConfirmTimers.has(requestId)) return
+    const myEpoch = getLifecycleEpoch()
+    const timer = setTimeout(() => {
+      syncConfirmTimers.delete(requestId)
+      if (isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) return
+      if (hasActiveSyncCaller?.(requestId) || (replyWaiters.get(requestId)?.size ?? 0) > 0) return
+      const rec = store.requests.get(requestId)
+      if (!rec || rec.deliveryState !== 'sync_pending') return
+      const sid = rec.sessionId || rt.chatOf?.(rec.botId)
+      const liveAgent = sid ? rt.ctx?.get?.('agents')?.get?.(sid) : undefined
+      if (!liveAgent) return
+      const deliveryKey = `grok-bot:cb:${rec.id}`
+      if (!hasDeliveredKeyInAgent(liveAgent, deliveryKey, {
+        requestId: rec.id,
+        syncToolCallId: rec.syncToolCallId ?? '',
+        checkSyncToolResult: true,
+      })) {
+        return
+      }
+      void (async () => {
+        try {
+          if (typeof rt.ctx?.sessions?.flush === 'function' && liveAgent.session !== undefined) {
+            const flushed = await rt.ctx.sessions.flush(liveAgent.session)
+            if (flushed === false) return
+          }
+          if (isDisposed() || myEpoch !== getLifecycleEpoch() || !isHostWritable()) return
+          await store.serializeForRequest(rec.id, async () => {
+            if (store.requests.get(rec.id) !== rec || rec.deliveryState !== 'sync_pending') return
+            rec.deliveryState = 'sync'
+            delete rec.deliveryError
+            delete rec.nextDeliveryAt
+            await store.persistNow({ throwOnError: true })
+          })
+          rt.notifyLive?.()
+        } catch {
+          // Leave `sync_pending` intact for recovery on next sync/restart.
+        }
+      })()
+    }, delayMs)
+    timer.unref?.()
+    syncConfirmTimers.set(requestId, timer)
+  }
+
   return {
     attemptAsyncDelivery,
     flushPendingDeliveries,
+    scheduleSyncConfirmation,
     clearTimer,
     clearAllTimers,
   }

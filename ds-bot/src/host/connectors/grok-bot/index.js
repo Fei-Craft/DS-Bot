@@ -94,8 +94,15 @@ export function install(rt, host) {
   }
   const endSyncCaller = (requestId) => {
     const next = (activeSyncCallers.get(requestId) ?? 0) - 1
-    if (next <= 0) activeSyncCallers.delete(requestId)
-    else activeSyncCallers.set(requestId, next)
+    if (next <= 0) {
+      activeSyncCallers.delete(requestId)
+      const rec = store.requests.get(requestId)
+      if (rec && rec.deliveryState === 'sync_pending' && (rec.status === 'completed' || rec.status === 'failed')) {
+        delivery.scheduleSyncConfirmation(requestId)
+      }
+    } else {
+      activeSyncCallers.set(requestId, next)
+    }
   }
   const hasActiveSyncCaller = (requestId) => (activeSyncCallers.get(requestId) ?? 0) > 0
   let mutateQueue = Promise.resolve()
@@ -293,11 +300,8 @@ export function install(rt, host) {
           record.deliveryState === 'pending'
           || (record.deliveryState === 'sync_pending' && !hasWaiters(requestId) && !hasActiveSyncCaller(requestId))
         ) {
-          if (record.deliveryState === 'sync_pending') {
-            record.deliveryState = 'pending'
-            record.deliveryAttempts = 0
-            await store.persistNow()
-          }
+          // Keep `sync_pending` intact so `attemptAsyncDelivery` checks persisted
+          // DSH `tool/result` evidence before waking the Bot.
           triggerAsyncRecord = record
         }
         return { status: record.status, duplicate: true }

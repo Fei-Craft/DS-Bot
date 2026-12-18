@@ -1417,7 +1417,8 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
     assert.ok(fastRes.includes('Fast callback reply'))
     const fastReqId = outboundHits.at(-1).requestId
     assert.equal(apiRef._internals.requests.get(fastReqId).deliveryState, 'sync_pending')
-    // Simulate DSH having persisted `tool/result` for `call-fast-1` in the session
+    // Simulate DSH having persisted `tool/result` for `call-fast-1` in the session,
+    // AND a duplicate signed retry with a fresh webhook-id arriving AFTER execute() returned!
     env.rt.deliver = async (opts) => {
       const fakeAgentWithToolResult = {
         status: 'idle',
@@ -1434,8 +1435,20 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
       deliveredAfterFast.push(opts)
       return 'exch-async-fallback'
     }
-    await env.api.sync()
-    assert.equal(deliveredAfterFast.length, 0, 'persisted tool/result must confirm sync with zero duplicate Bot wakes')
+    const cbSecret = (await env.api.connect({ action: 'reveal-callback-secret' })).callbackSecret
+    const localCbAfter = env.api.rowFor({ id: 'grok-bot', name: 'Grok Bot', category: 'work', about: 'Grok', auth: { kind: 'webhook' } }).grokBot.callback
+    const dupBody = JSON.stringify({ request_id: fastReqId, status: 'completed', reply: 'Fast callback reply' })
+    const signedDup = signStandardWebhook({ secret: cbSecret, rawBody: Buffer.from(dupBody, 'utf8'), webhookId: 'msg_fresh_retry_after_sync' })
+    const dupResp = await fetch(`http://127.0.0.1:${localCbAfter.boundPort}/v1/grok-bot/callback/${fastReqId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...signedDup.headers },
+      body: dupBody,
+    })
+    assert.equal(dupResp.status, 200)
+    for (let i = 0; i < 30 && apiRef._internals.requests.get(fastReqId).deliveryState === 'sync_pending'; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(deliveredAfterFast.length, 0, 'fresh signed retry after persisted tool/result must confirm sync with zero duplicate Bot wakes')
     assert.equal(apiRef._internals.requests.get(fastReqId).deliveryState, 'sync')
 
     // 4. P1-2: Removing TargetB while a 6th request is queued for a send slot prevents stale POST
