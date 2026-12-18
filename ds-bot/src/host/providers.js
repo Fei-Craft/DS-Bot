@@ -20,7 +20,18 @@ import {
   providerMeta,
   reconcileStarterCompat,
 } from './provider-presets.js'
-import { PROTOCOLS, geminiLevelsOf, protocolsOf, reasoningLevelsOf, retryShapeOf, schemaDefault, schemaOf } from './provider-schema.js'
+import {
+  DSH_PI_AI_DEFAULT_CONTEXT_WINDOW,
+  PROTOCOLS,
+  geminiLevelsOf,
+  maxTokensFitsWindow,
+  protocolsOf,
+  reasoningLevelsOf,
+  retryShapeOf,
+  sanitizeMaxTokens,
+  schemaDefault,
+  schemaOf,
+} from './provider-schema.js'
 import {
   PROBE_TIMEOUT_MS,
   codeFromStatus,
@@ -31,7 +42,7 @@ import {
   sanitizeProbeError,
   statusFromError,
 } from './provider-probe.js'
-export { PROTOCOLS } from './provider-schema.js'
+export { PROTOCOLS, maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
 const PI_AI = 'llm-pi-ai'
 const DEEPSEEK = 'llm-deepseek'
 const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
@@ -227,15 +238,17 @@ function fallbackChatGPTReasoningEfforts(rawId) {
   return undefined
 }
 
+const whole = value => (Number.isInteger(value) && value > 0 ? value : undefined)
+const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value)
+
 // A model as the route stores it: what discovery told about it, under pi-ai's names,
 // with any missing capacity or modalities filled from a known catalog model of the same id.
-function modelEntry(model, known) {
+function modelEntry(model, known, defaultContextWindow) {
   const id = typeof model === 'string' ? model.trim() : typeof model?.id === 'string' ? model.id.trim() : ''
   if (id === '') throw invalid('Every model needs an id')
   const match = lookupKnownModel(known, id)
-  const whole = value => (Number.isInteger(value) && value > 0 ? value : undefined)
   const contextWindow = whole(model?.contextWindow) ?? whole(match?.contextWindow)
-  const maxTokens = whole(model?.maxTokens)
+  const maxTokens = sanitizeMaxTokens(contextWindow ?? whole(defaultContextWindow), whole(model?.maxTokens))
   const rawInput = Array.isArray(model?.inputModalities) && model.inputModalities.length > 0
     ? model.inputModalities
     : Array.isArray(model?.input) && model.input.length > 0
@@ -314,9 +327,26 @@ function imageBudgetWriteOps(path, budget) {
 }
 
 const stale = () => Object.assign(new Error('The provider settings changed in another window; open the provider again and retry'), { code: 'bot/stale' })
-const whole = value => (Number.isInteger(value) && value > 0 ? value : undefined)
-const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value)
 const MODALITIES = ['text', 'image']
+const modelWindowMap = (models) => {
+  const map = new Map()
+  if (!Array.isArray(models)) return map
+  for (const model of models) {
+    if (isRecord(model) && typeof model.id === 'string' && whole(model.contextWindow) !== undefined) {
+      map.set(model.id, model.contextWindow)
+    }
+  }
+  return map
+}
+const needsCatalogWindowLookup = (raw) => {
+  if (Array.isArray(raw)) {
+    return raw.some(item => isRecord(item) && item.maxTokens !== undefined && whole(item.contextWindow) === undefined)
+  }
+  if (isRecord(raw)) {
+    return Object.values(raw).some(item => isRecord(item) && item.maxTokens !== undefined && whole(item.contextWindow) === undefined)
+  }
+  return false
+}
 const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 // Path writes that turn `before` into `after` leaf by leaf, as DSH's own Models page
 // writes them: an object field the page did not restate keeps what it holds. Arrays
@@ -339,7 +369,7 @@ const MAX_DELAY_MS = 2_147_483_647
 
 // One model as the page sent it, with the fields this page edits checked and every other
 // field (compatibility switches, descriptions, image limits) kept as stored.
-function cleanModel(raw, family, { withId = true, preferImageTargetBytes = false } = {}) {
+function cleanModel(raw, family, { withId = true, contextWindow, preferImageTargetBytes = false } = {}) {
   if (!isRecord(raw)) throw invalid('Every model needs an id')
   const out = {}
   for (const [field, value] of Object.entries(raw)) {
@@ -359,6 +389,13 @@ function cleanModel(raw, family, { withId = true, preferImageTargetBytes = false
   for (const field of ['contextWindow', 'maxTokens']) {
     if (out[field] === undefined) continue
     if (whole(out[field]) === undefined) throw invalid(`${field === 'contextWindow' ? 'Context window' : 'Max output'} must be a whole number above zero`)
+  }
+  if (out.maxTokens !== undefined) {
+    const effectiveWindow = out.contextWindow ?? whole(contextWindow)
+    if (!maxTokensFitsWindow(effectiveWindow, out.maxTokens)) {
+      const limitWindow = effectiveWindow ?? DSH_PI_AI_DEFAULT_CONTEXT_WINDOW
+      throw invalid(`Max output (${out.maxTokens}) leaves no compaction budget below the context window (${limitWindow}); lower max output or raise context window`)
+    }
   }
   // pi-ai names its input types `input`, DeepSeek `inputModalities`.
   const inputField = family === 'deepseek' ? 'inputModalities' : 'input'
@@ -391,10 +428,13 @@ function cleanModel(raw, family, { withId = true, preferImageTargetBytes = false
   return out
 }
 
-function cleanModels(raw, family, declared, options = {}) {
+function cleanModels(raw, family, declared, { contextWindowFor, preferImageTargetBytes = false } = {}) {
   if (!Array.isArray(raw)) throw invalid('The model list must be a list')
   if (raw.length > MAX_MODELS) throw invalid(`At most ${MAX_MODELS} models can be kept`)
-  const models = raw.map(model => cleanModel(model, family, options))
+  const models = raw.map(model => cleanModel(model, family, {
+    contextWindow: typeof model?.id === 'string' ? contextWindowFor?.(model.id.trim()) : undefined,
+    preferImageTargetBytes,
+  }))
   if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
   // An empty list on a catalog route serves the whole catalog again.
   if (models.length === 0) {
@@ -444,7 +484,7 @@ function cleanRetry(raw) {
 }
 
 // A field from the provider page, checked; undefined means put it back to what it inherits.
-function cleanField(field, value, { family, declared, protocols, preferImageTargetBytes = false }) {
+function cleanField(field, value, { family, declared, protocols, contextWindowFor, preferImageTargetBytes = false }) {
   switch (field) {
     case 'displayName': {
       const name = typeof value === 'string' ? value.trim().slice(0, 80) : ''
@@ -456,12 +496,12 @@ function cleanField(field, value, { family, declared, protocols, preferImageTarg
       if (!protocols.includes(value)) throw invalid(`The protocol must be one of ${protocols.join(', ')}`)
       return value
     case 'models':
-      return cleanModels(value, family, declared, { preferImageTargetBytes })
+      return cleanModels(value, family, declared, { contextWindowFor, preferImageTargetBytes })
     case 'modelOverrides': {
       if (!isRecord(value)) throw invalid('Model customizations must be an object')
       const out = {}
       for (const [id, override] of Object.entries(value)) {
-        const cleaned = cleanModel(override, family, { withId: false, preferImageTargetBytes })
+        const cleaned = cleanModel(override, family, { withId: false, contextWindow: contextWindowFor?.(id), preferImageTargetBytes })
         if (Object.keys(cleaned).length > 0) out[id] = cleaned
       }
       return Object.keys(out).length === 0 ? undefined : out
@@ -526,6 +566,18 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     return map
   }
 
+  async function installedContextWindows(provider) {
+    const windows = new Map()
+    let installed = []
+    try { installed = await ctx.llm.discoverModels(PI_AI, { provider }) } catch { installed = [] }
+    for (const model of installed) {
+      if (typeof model?.id === 'string' && whole(model.contextWindow) !== undefined) {
+        windows.set(model.id, model.contextWindow)
+      }
+    }
+    return windows
+  }
+
   // DSH's llm-pi-ai schema fills `requestImageMaxBytes: 1 MiB` into every provider when
   // `settings.describe()` runs `base` through PiAiConfig, so `section.base` is already
   // default-expanded. Feeding that expanded object into `imageBudgetForRoute`'s explicit
@@ -577,44 +629,118 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     }
   }
 
-  // Backfill compatibility defaults onto custom routes (and catalog routes pointed at a
-  // custom gateway) that were saved before DS Bot wrote `compat`, or added through DSH's
-  // own Models page. Explicit user settings win per field.
   let repairing = Promise.resolve()
-  async function ensureCustomCompat() {
+  async function repairStoredRoutes() {
     const found = seams()
-    if (found === undefined) return
-    const section = sections(found.settings).get(PI_AI)
+    if (found === undefined || found.settings.writable === false) return
+    const map = sections(found.settings)
+    const section = map.get(PI_AI)
     const userProviders = section?.user?.providers
-    if (!userProviders || typeof userProviders !== 'object') return
-    const baseProviders = section?.base?.providers && typeof section.base.providers === 'object' ? section.base.providers : {}
-    const ops = []
-    for (const [id, profile] of Object.entries(userProviders)) {
-      if (!isRecord(profile)) continue
-      const nextCompat = compatForRoute(id, profile)
-      if (nextCompat !== undefined) ops.push({ op: 'set', path: ['providers', id, 'compat'], value: nextCompat })
-      // Judge locality and existing budgets on the effective (base + user)
-      // route, not the raw user layer: a preset in `base` may already carry
-      // the endpoint or an explicit budget, and a user-layer endpoint change
-      // must never silently overwrite it. The explicit side reads the raw
-      // inherited config before PiAiConfig expands schema defaults, so the
-      // schema's own 1 MiB is never mistaken for a hand-set value.
-      const layers = piAiRouteLayers(id, { userProfile: profile, baseProfile: baseProviders[id] })
-      const effective = { ...layers.baseForEffective, ...layers.userForEffective }
-      const budget = imageBudgetForRoute(id, effective, [layers.explicitBase, layers.explicitUser])
-      if (budget !== undefined) {
-        ops.push(...imageBudgetWriteOps(['providers', id], budget))
+    let changed = false
+    try {
+      if (isRecord(userProviders)) {
+        const baseProviders = section?.base?.providers && typeof section.base.providers === 'object' ? section.base.providers : {}
+        const ops = []
+        for (const [id, profile] of Object.entries(userProviders)) {
+          if (!isRecord(profile)) continue
+          const nextCompat = compatForRoute(id, profile)
+          if (nextCompat !== undefined) ops.push({ op: 'set', path: ['providers', id, 'compat'], value: nextCompat })
+          // Judge locality and existing budgets on the effective (base + user)
+          // route, not the raw user layer: a preset in `base` may already carry
+          // the endpoint or an explicit budget, and a user-layer endpoint change
+          // must never silently overwrite it. The explicit side reads the raw
+          // inherited config before PiAiConfig expands schema defaults, so the
+          // schema's own 1 MiB is never mistaken for a hand-set value.
+          const layers = piAiRouteLayers(id, { userProfile: profile, baseProfile: baseProviders[id] })
+          const effective = { ...layers.baseForEffective, ...layers.userForEffective }
+          const budget = imageBudgetForRoute(id, effective, [layers.explicitBase, layers.explicitUser])
+          if (budget !== undefined) {
+            ops.push(...imageBudgetWriteOps(['providers', id], budget))
+          }
+          // No cleanup of any kind here: once written, a persisted budget value
+          // can never be proven machine-made again, so it is never deleted —
+          // see `imageBudgetWriteOps`.
+          const hasModels = Array.isArray(profile.models)
+          const hasOverrides = isRecord(profile.modelOverrides)
+          if (!hasModels && !hasOverrides) continue
+          const mergedProfile = section?.value?.providers?.[id]
+          const baseProfile = section?.base?.providers?.[id]
+          const baseWindows = modelWindowMap(baseProfile?.models)
+          const defaultWindow = whole(mergedProfile?.defaultContextWindow) ?? whole(profile.defaultContextWindow) ?? whole(baseProfile?.defaultContextWindow)
+          const entry = entryOf(id)
+          const needsInstalled = entry?.declared === false
+            && ((hasModels && needsCatalogWindowLookup(profile.models)) || (hasOverrides && needsCatalogWindowLookup(profile.modelOverrides)))
+          const installedWindows = needsInstalled ? await installedContextWindows(id) : undefined
+          const effectiveWindowOf = (modelId, explicitWindow) => (
+            whole(explicitWindow) ?? installedWindows?.get(modelId) ?? baseWindows.get(modelId) ?? defaultWindow
+          )
+          if (hasModels) {
+            let modelsChanged = false
+            const nextModels = profile.models.map((model) => {
+              if (!isRecord(model) || model.maxTokens === undefined) return model
+              const effectiveW = effectiveWindowOf(typeof model.id === 'string' ? model.id : '', model.contextWindow)
+              if (maxTokensFitsWindow(effectiveW, model.maxTokens)) return model
+              modelsChanged = true
+              const { maxTokens: _drop, ...rest } = model
+              return rest
+            })
+            if (modelsChanged) ops.push({ op: 'set', path: ['providers', id, 'models'], value: nextModels })
+          }
+          if (hasOverrides) {
+            let overridesChanged = false
+            const nextOverrides = {}
+            for (const [modelId, override] of Object.entries(profile.modelOverrides)) {
+              if (!isRecord(override) || override.maxTokens === undefined) {
+                nextOverrides[modelId] = override
+                continue
+              }
+              const effectiveW = effectiveWindowOf(modelId, override.contextWindow)
+              if (maxTokensFitsWindow(effectiveW, override.maxTokens)) {
+                nextOverrides[modelId] = override
+                continue
+              }
+              overridesChanged = true
+              const { maxTokens: _drop, ...rest } = override
+              if (Object.keys(rest).length > 0) nextOverrides[modelId] = rest
+            }
+            if (overridesChanged) {
+              if (Object.keys(nextOverrides).length === 0) ops.push({ op: 'unset', path: ['providers', id, 'modelOverrides'] })
+              else ops.push(...leafOps(['providers', id, 'modelOverrides'], profile.modelOverrides, nextOverrides))
+            }
+          }
+        }
+        if (ops.length > 0) {
+          await found.settings.mutate(PI_AI, ops, section.revision)
+          changed = true
+        }
       }
-      // No cleanup of any kind here: once written, a persisted budget value
-      // can never be proven machine-made again, so it is never deleted —
-      // see `imageBudgetWriteOps`.
+      const dsSection = map.get(DEEPSEEK)
+      if (Array.isArray(dsSection?.user?.models)) {
+        const dsBaseWindows = modelWindowMap(Array.isArray(dsSection?.base?.models) ? dsSection.base.models : schemaDefault(dsSection, ['models']))
+        const dsDefaultWindow = whole(dsSection?.value?.defaultContextWindow) ?? whole(dsSection?.user?.defaultContextWindow) ?? whole(dsSection?.base?.defaultContextWindow)
+        let dsChanged = false
+        const nextDsModels = dsSection.user.models.map((model) => {
+          if (!isRecord(model) || model.maxTokens === undefined) return model
+          const effectiveW = whole(model.contextWindow) ?? dsBaseWindows.get(typeof model.id === 'string' ? model.id : '') ?? dsDefaultWindow
+          if (maxTokensFitsWindow(effectiveW, model.maxTokens)) return model
+          dsChanged = true
+          const { maxTokens: _drop, ...rest } = model
+          return rest
+        })
+        if (dsChanged) {
+          await found.settings.mutate(DEEPSEEK, [{ op: 'set', path: ['models'], value: nextDsModels }], dsSection.revision)
+          changed = true
+        }
+      }
+    } finally {
+      if (changed) {
+        rt.dropCatalog()
+        rt.contextRuntime?.clearWindowCache?.()
+      }
     }
-    if (ops.length === 0) return
-    await found.settings.mutate(PI_AI, ops, section.revision)
-    rt.dropCatalog()
   }
   function repairRoutes() {
-    repairing = repairing.then(ensureCustomCompat, ensureCustomCompat).catch(() => {})
+    repairing = repairing.then(repairStoredRoutes, repairStoredRoutes).catch(() => {})
     return repairing
   }
   repairRoutes()
@@ -831,9 +957,15 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       profile = {}
       // What the page set before adding: an endpoint, a model list, a retry policy.
       const allowed = ['baseURL', 'models', 'modelOverrides', 'retryPolicy']
+      const baseProfile = profileOf(entry, map, 'base')
+      const needsLookup = needsCatalogWindowLookup(extra.models) || needsCatalogWindowLookup(extra.modelOverrides)
+      const installedWindows = needsLookup ? await installedContextWindows(provider) : undefined
+      const baseWindows = modelWindowMap(baseProfile?.models)
+      const defaultWindow = whole(baseProfile?.defaultContextWindow)
+      const contextWindowFor = id => installedWindows?.get(id) ?? baseWindows.get(id) ?? defaultWindow
       for (const [field, raw] of Object.entries(extra)) {
         if (!allowed.includes(field)) throw invalid(`${provider} cannot set ${field} here`)
-        const value = raw === null ? undefined : cleanField(field, raw, { family: 'pi-ai', declared: false, protocols })
+        const value = raw === null ? undefined : cleanField(field, raw, { family: 'pi-ai', declared: false, protocols, contextWindowFor })
         if (value !== undefined) profile[field] = value
       }
     }
@@ -883,22 +1015,29 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const starterById = starterModels ? new Map(starterModels.map(model => [model.id.toLowerCase(), model])) : undefined
     let models
     if (Array.isArray(rawModels) && rawModels.length > 0) {
-      const cleaned = cleanModels(rawModels, 'pi-ai', true)
       const known = await knownCatalogModels()
+      const cleaned = cleanModels(rawModels, 'pi-ai', true, {
+        contextWindowFor: (id) => {
+          const starter = starterById?.get(id.toLowerCase())
+          return whole(starter?.contextWindow) ?? whole(lookupKnownModel(known, id)?.contextWindow)
+        },
+      })
       models = cleaned.map((model) => {
         const starter = starterById?.get(model.id.toLowerCase())
         const match = lookupKnownModel(known, model.id)
         const refInput = starter?.input ?? match?.inputModalities
         const input = model.input ?? (Array.isArray(refInput) ? MODALITIES.filter(kind => refInput.includes(kind)) : [])
         const refContext = whole(starter?.contextWindow) ?? whole(match?.contextWindow)
-        const refMaxTokens = whole(starter?.maxTokens)
+        const effectiveContext = model.contextWindow ?? refContext
+        const refMaxTokens = sanitizeMaxTokens(effectiveContext, whole(starter?.maxTokens))
         const refEfforts = starter?.reasoningEfforts
-        const { compatByApi: _internalCompat, compat: rawCompat, ...rest } = model
+        const { compatByApi: _internalCompat, compat: rawCompat, maxTokens: rawMaxTokens, ...rest } = model
         const modelCompat = reconcileStarterCompat(rawCompat, starter, api, { official })
+        const maxTokens = sanitizeMaxTokens(effectiveContext, rawMaxTokens ?? refMaxTokens)
         return {
           ...rest,
           ...(rest.contextWindow === undefined && refContext ? { contextWindow: refContext } : {}),
-          ...(rest.maxTokens === undefined && refMaxTokens ? { maxTokens: refMaxTokens } : {}),
+          ...(maxTokens !== undefined ? { maxTokens } : {}),
           ...(rest.input === undefined && input.length > 0 ? { input } : {}),
           ...(rest.reasoningEfforts === undefined && refEfforts !== undefined
             ? { reasoningEfforts: refEfforts === false ? false : { ...refEfforts } }
@@ -1051,12 +1190,12 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       ? new Map(starterPreset.models.map(model => [model.id.toLowerCase(), model]))
       : undefined
   )
-  const mapDiscovered = (models, known, starterById) => models.slice(0, MAX_MODELS).map((model) => {
+  const mapDiscovered = (models, known, starterById, defaultContextWindow) => models.slice(0, MAX_MODELS).map((model) => {
     const starter = starterById?.get(String(model.id ?? '').trim().toLowerCase())
     const match = lookupKnownModel(known, model.id)
     const name = typeof model.name === 'string' && model.name.trim() !== '' ? model.name : starter?.name
     const contextWindow = model.contextWindow ?? starter?.contextWindow ?? match?.contextWindow
-    const maxTokens = model.maxTokens ?? starter?.maxTokens
+    const maxTokens = sanitizeMaxTokens(contextWindow ?? whole(defaultContextWindow), model.maxTokens ?? starter?.maxTokens)
     const inputModalities = model.inputModalities ?? starter?.input ?? match?.inputModalities
     const reasoningEfforts = model.reasoningEfforts !== undefined ? model.reasoningEfforts : starter?.reasoningEfforts
     return {
@@ -1102,7 +1241,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       const storedKeySkipped = drafted && typedKey === undefined && !keyRemoved && await hasStoredKey(entry, profile, credentials)
       try {
         const models = await fetchDeepSeekListing({ baseURL: targetURL, apiKey, signal, fetchImpl: overrideFetch ?? fetchImpl })
-        return mapDiscovered(models, undefined)
+        return mapDiscovered(models, undefined, undefined, profile?.defaultContextWindow)
       } catch (error) {
         const status = statusFromError(error)
         if (storedKeySkipped && isAuthStatus(status)) {
@@ -1135,7 +1274,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
 
     if (source === 'catalog' && entry?.settingsNs === PI_AI && entry.declared === false) {
       const models = await ctx.llm.discoverModels(PI_AI, { provider }, signal)
-      return mapDiscovered(models, undefined)
+      return mapDiscovered(models, undefined, undefined, profile?.defaultContextWindow)
     }
 
     let request
@@ -1211,7 +1350,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
       ?? (entry !== undefined && isOfficialPresetRoute(provider, { declared: entry.declared === true, baseURL: request.baseURL ?? (typeof profile?.baseURL === 'string' && profile.baseURL !== '' ? profile.baseURL : undefined) })
         ? presetOf(provider)
         : undefined)
-    return mapDiscovered(models, known, starterMapFor(starterPreset))
+    return mapDiscovered(models, known, starterMapFor(starterPreset), profile?.defaultContextWindow)
   }
 
   // Probe one provider connection or model without persisting changes or retrying.
@@ -1728,6 +1867,12 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const baseProfile = profileOf(entry, map, 'base')
     const patch = body?.patch && typeof body.patch === 'object' ? body.patch : {}
     const protocols = protocolsOf(map.get(PI_AI))
+    const needsLookup = family === 'pi-ai' && entry.declared !== true
+      && (needsCatalogWindowLookup(patch.models) || needsCatalogWindowLookup(patch.modelOverrides))
+    const installedWindows = needsLookup ? await installedContextWindows(provider) : undefined
+    const baseWindows = modelWindowMap(Array.isArray(baseProfile?.models) ? baseProfile.models : (family === 'deepseek' ? schemaDefault(section, ['models']) : undefined))
+    const defaultWindow = whole(profile?.defaultContextWindow)
+    const contextWindowFor = id => installedWindows?.get(id) ?? baseWindows.get(id) ?? defaultWindow
     const sectionWalk = family === 'deepseek' ? schemaOf(section) : undefined
     const modelItemNode = sectionWalk ? sectionWalk.at(sectionWalk.at(sectionWalk.nodeAt(sectionPath(entry, 'models')))?.inner) : undefined
     const preferImageTargetBytes = family === 'deepseek'
@@ -1736,7 +1881,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     const cleaned = {}
     for (const [field, raw] of Object.entries(patch)) {
       if (!fields.includes(field)) throw invalid(`${provider} cannot change ${field} here`)
-      cleaned[field] = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols, preferImageTargetBytes })
+      cleaned[field] = raw === null ? undefined : cleanField(field, raw, { family, declared: entry.declared === true, protocols, contextWindowFor, preferImageTargetBytes })
     }
     const oldApi = profile?.api ?? 'openai-completions'
     const nextApi = Object.hasOwn(cleaned, 'api') ? (cleaned.api ?? baseProfile?.api ?? 'openai-completions') : oldApi
@@ -1908,6 +2053,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
   // reference, headers and compatibility settings stay as they are; a Bot's model
   // choice is not touched here.
   async function saveProviderModels(body) {
+    await repairing
     const { settings } = usable()
     const provider = String(body.provider ?? '').trim()
     if (provider === '') throw invalid('Choose a provider')
@@ -1953,11 +2099,12 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         fallbackEfforts = fallbackXaiReasoningEfforts(id)
       }
       const mergedInput = { ...saved, ...incoming, ...(fallbackEfforts !== undefined ? { reasoningEfforts: fallbackEfforts } : {}) }
-      const next = modelEntry(mergedInput, known)
+      const next = modelEntry(mergedInput, known, profile?.defaultContextWindow)
       const combined = { ...saved, ...next }
       // If the caller explicitly supplied reasoningEfforts that normalized to nothing
       // (e.g. invalid keys or off-only), do not resurrect a stale saved.reasoningEfforts.
       if (incomingHasEfforts && next.reasoningEfforts === undefined) delete combined.reasoningEfforts
+      if (next.maxTokens === undefined) delete combined.maxTokens
       return combined
     }))
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
