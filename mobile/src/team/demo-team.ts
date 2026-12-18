@@ -53,6 +53,17 @@ export function demoData(): DemoData {
     connectorRequests: {
       'b-writer': [{ id: 'cr-1', connectorId: 'notion', name: 'Notion', purpose: 'Publish release checklist', status: 'pending' }],
     },
+    // As the host's permissionCatalog() answers: 'auto' is filtered out of the
+    // choices a group keeps, and the default preset passes through unchanged.
+    permissions: {
+      options: [
+        { value: 'read-only', name: 'Read only' },
+        { value: 'workspace-write', name: 'Workspace' },
+        { value: 'danger-full-access', name: 'Full access' },
+        { value: 'review', name: 'Review for me' },
+      ],
+      defaultPreset: 'workspace-write',
+    },
     work: {
       bots: { 'b-coder': { tool: 'run_command', said: 'Running the test suite' } },
       rooms: { 'r-launch': [{ botId: 'b-writer', tool: 'write_file', note: 'Drafting the release notes' }] },

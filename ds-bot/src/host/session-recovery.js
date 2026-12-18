@@ -222,10 +222,10 @@ export function install(rt) {
   // without an existing quarantine record, first verifies host-side DSH corruption via a
   // passive cold-safe `sessionController.events` read (falling back to structural violations
   // only when `sessionController.events` is absent).
-  async function inspectCorruptSession(sessionId) {
+  async function inspectCorruptSession(sessionId, { bypassCache = false } = {}) {
     if (disposed || typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) return undefined
     const existing = quarantined.get(sessionId)
-    if (existing !== undefined) return existing
+    if (!bypassCache && existing !== undefined) return existing
 
     const gen = generationOf(sessionId)
     const controller = serviceOf(ctx, 'sessionController')
@@ -236,7 +236,7 @@ export function install(rt) {
         return undefined
       } catch (probeError) {
         if (disposed || generationOf(sessionId) !== gen) return undefined
-        if (!isCorruptSessionError(probeError)) return undefined
+        if (probeError?.code !== 'SESSION_QUERY_CORRUPT_SESSION' && !isCorruptSessionError(probeError)) return undefined
         return inspectAndRecord(sessionId, probeError, { publish: true })
       }
     }

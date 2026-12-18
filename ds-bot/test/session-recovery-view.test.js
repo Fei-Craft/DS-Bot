@@ -703,6 +703,14 @@ test('recover-session refuses to replace a usable foreground session on unrelate
     questions: {},
   }))
 
+  const validLogPath = join(home, 's-healthy-bot.v4.jsonl.zstd')
+  const validHeader = { version: 4, id: 's-healthy-bot', createdAt: 1000, cwd: home, isSeeded: false, delegationDepth: 0 }
+  writeV4ZstdLog(validLogPath, validHeader, [
+    { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 2, surfaceOp: 'append', data: { turn: 1, source: { kind: 'user' }, message: createUserMessage('hi') } },
+    { seq: 2, type: 'turn/end', time: 3, data: { turn: 1, reason: 'completed' } },
+  ])
+
   let createdSeq = 0
   let resolveMode = 'eacces'
   const workspaces = new Map([['ws-1', { id: 'ws-1', path: home }]])
@@ -727,6 +735,12 @@ test('recover-session refuses to replace a usable foreground session on unrelate
       if (resolveMode === 'codeless-unrelated') {
         return { error: new Error('plugin config is corrupt') }
       }
+      if (resolveMode === 'startup-format-text') {
+        // Non-persistence startup error with no explicit corruption code/name whose text
+        // hits the SessionFormatError message fallback; session-pool decorates it into an
+        // `unverified` quarantine record even though the persisted log on disk is valid.
+        return { error: new Error('startup plugin threw SessionFormatError while booting') }
+      }
       return {
         agent: {
           session: { id },
@@ -740,7 +754,7 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   }
   ctx.sessionTitle = { rename: async () => {} }
   ctx.sessionPersistence = {
-    stat: async () => undefined,
+    stat: async (id) => (id === 's-healthy-bot' ? { header: validHeader, location: { kind: 'jsonl', path: validLogPath } } : undefined),
   }
 
   const rt = apply(ctx, { home })
@@ -759,7 +773,16 @@ test('recover-session refuses to replace a usable foreground session on unrelate
   assert.equal(createdSeq, 0)
   assert.equal(rt.chatOf('m1'), 's-healthy-bot')
 
-  // 3) Healthy-session cleanup errors (e.g., rt.save throwing "is corrupt") must NOT fall into error classification.
+  // 3) Valid log + non-persistence startup error whose text hits SessionFormatError fallback
+  //    must NOT treat the self-generated `unverified` quarantine record as independent proof.
+  resolveMode = 'startup-format-text'
+  const startupRes = await rt.channelCall('recover-session', { botId: 'm1' })
+  assert.equal(startupRes.ok, false)
+  assert.equal(createdSeq, 0, 'startup error on a readable log must never replace the foreground session')
+  assert.equal(rt.chatOf('m1'), 's-healthy-bot')
+  assert.equal(rt.corruptSessionOf('s-healthy-bot'), undefined, 'passive events success must clear the false unverified quarantine')
+
+  // 4) Healthy-session cleanup errors (e.g., rt.save throwing "is corrupt") must NOT fall into error classification.
   resolveMode = 'healthy'
   const origSave = rt.save
   rt.save = async () => { throw new Error('disk state is corrupt') }
@@ -836,4 +859,34 @@ test('SessionRecoveryCard ignores stale clipboard copy resolution after switchin
   })
   const copyBtnB = container.querySelector('.bt-sr-drawer-btns button:last-child')
   assert.equal(copyBtnB?.textContent?.trim(), 'Copy repair command', 'stale clipboard resolution from session A must not mark session B as Copied')
+
+  // Same-session upgrade (fallback check command -> repairable repair command) while clipboard promise is pending:
+  let resolveFallbackCopy
+  const copyFallback = () => new Promise((resolve) => { resolveFallbackCopy = resolve })
+  const fallbackSame = {
+    ...recordB,
+    status: 'unknown',
+    repairable: false,
+    hasPath: false,
+    logPath: undefined,
+    checkCommand: 'ds-bot repair-session --check <session.v4.jsonl.zstd>',
+    repairCommand: 'ds-bot repair-session --in-place <session.v4.jsonl.zstd>',
+  }
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: fallbackSame, loading: true, copyText: copyFallback }))
+  })
+  const fallbackPrimaryBtn = container.querySelector('.bt-sr-drawer-btns button:last-child')
+  assert.equal(fallbackPrimaryBtn?.textContent?.trim(), 'Copy check command')
+  await act(async () => { fallbackPrimaryBtn.click() })
+
+  // Host returns the real repairable record for the SAME sessionId before clipboard resolves.
+  await act(async () => {
+    root.render(React.createElement(SessionRecoveryCard, { record: recordB, loading: false, copyText: copyFallback }))
+  })
+  await act(async () => {
+    resolveFallbackCopy(true)
+    await Promise.resolve()
+  })
+  const upgradedPrimaryBtn = container.querySelector('.bt-sr-drawer-btns button:last-child')
+  assert.equal(upgradedPrimaryBtn?.textContent?.trim(), 'Copy repair command', 'stale fallback check copy must not mark upgraded repair button as Copied')
 })
