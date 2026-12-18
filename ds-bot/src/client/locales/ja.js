@@ -2,6 +2,7 @@
 
 export const JA = {
   'Trigger Grok Bot webhook routines and receive callback replies': 'Grok Bot の Webhook ルーチンを実行し、双方向コールバック返信を受信',
+  'Run Grok Bot webhook routines': 'Grok Bot の Webhook ルーチンを実行',
   'Delivered (HTTP {status} · {run})': '送信完了（HTTP {status} · {run}）',
   'Delivered (HTTP {status})': '送信完了（HTTP {status}）',
   'Delivered': '送信完了',

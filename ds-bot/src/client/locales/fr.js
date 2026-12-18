@@ -2,6 +2,7 @@
 
 export const FR = {
   'Trigger Grok Bot webhook routines and receive callback replies': 'Déclencher des routines webhook Grok Bot et recevoir les réponses par callback',
+  'Run Grok Bot webhook routines': 'Exécuter des routines webhook Grok Bot',
   'Delivered (HTTP {status} · {run})': 'Livré (HTTP {status} · {run})',
   'Delivered (HTTP {status})': 'Livré (HTTP {status})',
   'Delivered': 'Livré',

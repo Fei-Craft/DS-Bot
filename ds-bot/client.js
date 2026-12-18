@@ -50,6 +50,7 @@ var init_zh = __esm({
   "src/client/locales/zh.js"() {
     ZH = {
       "Trigger Grok Bot webhook routines and receive callback replies": "触发 Grok Bot Webhook 例程并接收双向回调回复",
+      "Run Grok Bot webhook routines": "运行 Grok Bot Webhook 例程",
       "Delivered (HTTP {status} · {run})": "已送达（HTTP {status} · {run}）",
       "Delivered (HTTP {status})": "已送达（HTTP {status}）",
       "Delivered": "已送达",
@@ -4227,6 +4228,7 @@ var init_ja = __esm({
   "src/client/locales/ja.js"() {
     JA = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Grok Bot の Webhook ルーチンを実行し、双方向コールバック返信を受信",
+      "Run Grok Bot webhook routines": "Grok Bot の Webhook ルーチンを実行",
       "Delivered (HTTP {status} · {run})": "送信完了（HTTP {status} · {run}）",
       "Delivered (HTTP {status})": "送信完了（HTTP {status}）",
       "Delivered": "送信完了",
@@ -8841,6 +8843,7 @@ var init_ko = __esm({
   "src/client/locales/ko.js"() {
     KO = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Grok Bot Webhook 루틴을 실행하고 양방향 콜백 응답을 수신",
+      "Run Grok Bot webhook routines": "Grok Bot Webhook 루틴 실행",
       "Delivered (HTTP {status} · {run})": "전송됨 (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "전송됨 (HTTP {status})",
       "Delivered": "전송됨",
@@ -13500,6 +13503,7 @@ var init_es = __esm({
   "src/client/locales/es.js"() {
     ES = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Activar rutinas webhook de Grok Bot y recibir respuestas por callback",
+      "Run Grok Bot webhook routines": "Ejecutar rutinas webhook de Grok Bot",
       "Delivered (HTTP {status} · {run})": "Entregado (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "Entregado (HTTP {status})",
       "Delivered": "Entregado",
@@ -18159,6 +18163,7 @@ var init_fr = __esm({
   "src/client/locales/fr.js"() {
     FR = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Déclencher des routines webhook Grok Bot et recevoir les réponses par callback",
+      "Run Grok Bot webhook routines": "Exécuter des routines webhook Grok Bot",
       "Delivered (HTTP {status} · {run})": "Livré (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "Livré (HTTP {status})",
       "Delivered": "Livré",
@@ -22773,6 +22778,7 @@ var init_de = __esm({
   "src/client/locales/de.js"() {
     DE = {
       "Trigger Grok Bot webhook routines and receive callback replies": "Grok-Bot-Webhook-Routinen auslösen und Rückrufantworten empfangen",
+      "Run Grok Bot webhook routines": "Grok-Bot-Webhook-Routinen ausführen",
       "Delivered (HTTP {status} · {run})": "Zugestellt (HTTP {status} · {run})",
       "Delivered (HTTP {status})": "Zugestellt (HTTP {status})",
       "Delivered": "Zugestellt",
@@ -74496,9 +74502,10 @@ var AmapMark = mark(
   path("M20.6 3.4l-7.2 13.1 4.8 3.9 2.4-17Z", "#1E88E5")
 );
 var GrokBotMark = () => svg(
-  (0, import_react55.createElement)("circle", { cx: 12, cy: 12, r: 8.2, stroke: "var(--bt-mark-ink)", strokeWidth: 2.1, strokeDasharray: "38 14", strokeLinecap: "round" }),
-  (0, import_react55.createElement)("path", { d: "M8.4 15.6L15.6 8.4", stroke: "var(--bt-mark-ink)", strokeWidth: 2.1, strokeLinecap: "round" }),
-  (0, import_react55.createElement)("circle", { cx: 16.4, cy: 16.4, r: 1.9, fill: "var(--bt-mark-ink)" })
+  (0, import_react55.createElement)("rect", { x: 0.4, y: 0.4, width: 23.2, height: 23.2, rx: 5.8, fill: "#FFFFFF", stroke: "var(--bt-line-2)", strokeWidth: 0.8 }),
+  path("M0 8.5V6A6 6 0 0 1 6 0H18A6 6 0 0 1 24 6V16.6A13.6 13.6 0 0 0 0 8.5Z", "#0A0A0A"),
+  path("M9.15 12.67L11.35 15.79A1.66 1.66 0 0 0 14.06 13.88L11.86 10.76A1.66 1.66 0 0 0 9.15 12.67Z", "#0A0A0A"),
+  path("M15.16 8.84Q17.02 10.84 18.35 13.16A1.06 1.06 0 0 0 20.06 11.9Q18.84 9.48 16.88 7.58A1.06 1.06 0 0 0 15.16 8.84Z", "#0A0A0A")
 );
 var envelope = (fill2) => mark(
   path("M3.2 5.2h17.6c.7 0 1.3.4 1.6 1L12 13.4 1.6 6.2c.3-.6.9-1 1.6-1Z", fill2),

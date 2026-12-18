@@ -2,6 +2,7 @@
 
 export const KO = {
   'Trigger Grok Bot webhook routines and receive callback replies': 'Grok Bot Webhook 루틴을 실행하고 양방향 콜백 응답을 수신',
+  'Run Grok Bot webhook routines': 'Grok Bot Webhook 루틴 실행',
   'Delivered (HTTP {status} · {run})': '전송됨 (HTTP {status} · {run})',
   'Delivered (HTTP {status})': '전송됨 (HTTP {status})',
   'Delivered': '전송됨',

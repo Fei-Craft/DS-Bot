@@ -2,6 +2,7 @@
 
 export const ZH = {
   'Trigger Grok Bot webhook routines and receive callback replies': '触发 Grok Bot Webhook 例程并接收双向回调回复',
+  'Run Grok Bot webhook routines': '运行 Grok Bot Webhook 例程',
   'Delivered (HTTP {status} · {run})': '已送达（HTTP {status} · {run}）',
   'Delivered (HTTP {status})': '已送达（HTTP {status}）',
   'Delivered': '已送达',
