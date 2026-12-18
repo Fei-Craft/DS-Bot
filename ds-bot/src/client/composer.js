@@ -123,6 +123,7 @@ function formatDictationTime(seconds) {
 
 export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster(state => sendsOnEnter(state.prefs))
+  const allowDeepseekAsr = useRoster(state => state.prefs?.deepseekServices?.asr !== false)
   const composerRoot = useRef(null)
   useEffect(() => {
     syncHostAncestors(composerRoot.current)
@@ -249,7 +250,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     void cap.finish(maxSec)
       .then(async (wave) => {
         if (!wave || ctl.signal.aborted || !mounted.current) return
-        const text = await transcribeWave(speech, cat, wave, ctl.signal)
+        const text = await transcribeWave(speech, cat, wave, ctl.signal, { allowDeepseekAsr })
         if (text && inputActions && !ctl.signal.aborted && mounted.current) {
           const at = inputActions.captureInsertion()
           const area = composerRoot.current?.closest?.('[data-bt-composer]')?.querySelector?.('textarea')
@@ -304,7 +305,7 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     }
     const gen = ++hostGen.current
     setHostBusy(true)
-    void speechCatalog(speech)
+    void speechCatalog(speech, { allowDeepseekAsr })
       .then(async ({ catalog, usable }) => {
         if (!mounted.current || hostGen.current !== gen) return
         if (!usable) {

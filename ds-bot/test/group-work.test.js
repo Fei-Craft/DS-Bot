@@ -1312,6 +1312,343 @@ test('a report-back post a Bot wrote from another group comes back to that conve
   assert.match(text(host.agentOf('ga').calls[0]), /^\[Group chat "Design" · replies to your post\]/)
 })
 
+// #3965: in a nested delegation (Tester -> Chief -> group via post_to_group report_back), the
+// group's replies arrive AFTER Chief's delegated work already ended terminal (stopped). The
+// terminal work must stay immutable — but report-back is a promise to the caller BOT, whose
+// foreground chat is permanent, so the result re-anchors there and Chief still consumes it.
+test('a report-back result reaches the caller chat even when its delegated parent work ended stopped (#3965)', async (t) => {
+  const host = await start(t)
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  host.begin('a')
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
+  host.finish('a', '已经让 Writer 去看了。')
+
+  // Chief's delegated work ends terminal (stopped) BEFORE the group round finishes — e.g. its
+  // turn crashed out or was stopped without cascading into the group it asked to work on.
+  const delegated = rt.coordDb.listWorks({ botId: 'a', activeOnly: false, limit: 50 })
+    .filter(work => work.kind !== 'foreground' && !work.logicalAddress?.startsWith('room-report:') && work.status !== 'done')
+    .find(work => work.logicalAddress?.includes('bot:a') || work.title === '让群里看一下文档')
+  assert.ok(delegated, 'the delegated work exists')
+  rt.coordDb.stopWork(delegated.workId, { reason: 'stopped without cascading into the group' })
+  assert.equal(rt.coordDb.getWork(delegated.workId).status, 'stopped')
+  // The report tracker outlives its caller work, exactly like the live incidents.
+  const reports = rt.coordDb.listWorks({ kind: 'room_work', roomId: 'r1', activeOnly: true, limit: 20 })
+    .filter(work => work.meta?.kind === 'room_report')
+  assert.equal(reports.length, 1)
+
+  const done = host.round('c1', host.takePost())
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', '文档没问题。')
+  await waitRound(done)
+
+  // The result must reach Chief's own chat as a new message; before #3965 it rotted unread
+  // in the terminal work's inbox forever.
+  await settle(() => host.agentOf('a').calls.length === 2)
+  const report = host.agentOf('a').calls.at(-1)
+  assert.match(text(report), /^\[Group chat "Ops" · replies to your post\]/)
+  assert.match(text(report), /Writer: 文档没问题。/)
+
+  // The terminal delegated work itself never re-queued or re-ran; its archived row stays history.
+  assert.equal(rt.coordDb.getWork(delegated.workId).status, 'stopped')
+  assert.equal(rt.coordDb.peekReady({}).some(row => row.workId === delegated.workId), false)
+  const parentRows = rt.coordDb.listInbox(delegated.workId)
+  assert.ok(parentRows.some(row => row.kind === 'result' && row.archived === true), 'the terminal work keeps the archived copy as history')
+})
+
+test('a report-back result is not duplicated when the parent ended terminal and foreground already runs (#3965)', async (t) => {
+  const host = await start(t)
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  host.begin('a')
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
+  host.finish('a', '已经让 Writer 去看了。')
+
+  const delegated = rt.coordDb.listWorks({ botId: 'a', activeOnly: false, limit: 50 })
+    .filter(work => work.kind !== 'foreground' && !work.logicalAddress?.startsWith('room-report:') && work.status !== 'done')
+    .find(work => work.logicalAddress?.includes('bot:a') || work.title === '让群里看一下文档')
+  rt.coordDb.stopWork(delegated.workId, { reason: 'stopped without cascading' })
+
+  const done = host.round('c1', host.takePost())
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', '文档没问题。')
+  await waitRound(done)
+  await settle(() => host.agentOf('a').calls.length === 2)
+
+  // Replay guard: settling the report work again is already-terminal, so no second copy exists.
+  const reports = rt.coordDb.listWorks({ kind: 'room_work', roomId: 'r1', activeOnly: false, limit: 20 })
+    .filter(work => work.meta?.kind === 'room_report')
+  assert.equal(reports.length, 1)
+  const replay = rt.coordDb.settleWork({ workId: reports[0].workId, outcome: 'done', force: true, summary: 'replayed' })
+  assert.equal(replay.alreadyTerminal, true)
+  const fg = rt.coordDb.getForegroundWork('a')
+  const resultRows = rt.coordDb.listInbox(fg.workId).filter(row => row.kind === 'result' && row.payload?.role === 'report')
+  assert.equal(resultRows.length, 1, 'exactly one report copy ever lands in the foreground inbox')
+})
+
+test('a report-back result reaches the caller chat normally while its delegated parent work is still waiting (#3965 baseline)', async (t) => {
+  const host = await start(t)
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  host.begin('a')
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
+  host.finish('a', '已经让 Writer 去看了。')
+  const done = host.round('c1', host.takePost())
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', '文档没问题。')
+  await waitRound(done)
+  // Live-parent delivery is untouched: the result arrives on the delegated turn, nothing extra
+  // lands in the foreground inbox as a duplicate copy.
+  await settle(() => host.agentOf('a').calls.length === 2)
+  const report = host.begin('a')
+  assert.match(text(report), /^\[Group chat "Ops" · replies to your post\]/)
+  const fg = rt.coordDb.getForegroundWork('a')
+  const reparented = fg === undefined ? [] : rt.coordDb.listInbox(fg.workId).filter(row => row.payload?.reparentedFrom !== undefined)
+  assert.equal(reparented.length, 0, 'no reparented copy exists while the parent consumed the result itself')
+  host.finish('a', 'Writer 看过了，没问题。')
+  await settle(() => host.agentOf('c').calls.length === 1)
+  assert.match(text(host.agentOf('c').calls[0]), /completed by Chief/)
+})
+
+// #3975-R2 (Reviewer-Sec TOCTOU): the roster check at delivery entry happens BEFORE the async
+// long-report attachment. The caller can be deleted while that upload is in flight, so the
+// reparenting proof must be re-validated synchronously after the last await. This interleaving
+// deletes Tester exactly inside the attachment window; no foreground row may appear, no copy
+// may be delivered, and nothing may wake for the deleted caller — while the tracker still
+// settles as honest archived history on its terminal parent.
+test('a caller deleted during long-report attachment is never re-anchored onto a foreground row (#3975-R2)', async (t) => {
+  const host = await start(t)
+  let attachBegan = false
+  let attachStartedResolve
+  const attachStarted = new Promise(resolve => { attachStartedResolve = resolve })
+  let releaseAttach
+  const attachRelease = new Promise(resolve => { releaseAttach = resolve })
+  rt.attachLong = async (rawText, fileName) => {
+    // Only the report delivery upload is the interleaving window this test controls; the
+    // member's own long answer upload completes immediately.
+    if (typeof fileName !== 'string' || !fileName.startsWith('Group report from ')) return { text: String(rawText ?? '').slice(0, 1000), files: [] }
+    attachBegan = true
+    attachStartedResolve()
+    await attachRelease
+    return { text: 'Group report attached.', files: [] }
+  }
+  t.after(() => { delete rt.attachLong })
+
+  await host.tool('delegate_work', { to: 'Tester', goal: '让群里整理长报告' }, 'a')
+  host.begin('c')
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'c')
+  host.finish('c', '已经让 Writer 去看了。')
+
+  const delegated = rt.coordDb.listWorks({ botId: 'c', activeOnly: false, limit: 50 })
+    .filter(work => work.kind !== 'foreground' && !work.logicalAddress?.startsWith('room-report:') && work.status !== 'done')
+    .find(work => work.logicalAddress?.includes('bot:c') || work.title === '让群里整理长报告')
+  assert.ok(delegated, 'the delegated caller work exists')
+  rt.coordDb.stopWork(delegated.workId, { reason: 'caller cancelled before the report arrived' })
+  assert.equal(rt.coordDb.getWork(delegated.workId).status, 'stopped')
+
+  const done = host.round('c1', host.takePost())
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', `文档没问题。${'长'.repeat(MESSAGE_INLINE_MAX)}`)
+
+  // Wait until deliverRoomReport is deterministically inside its async attachment upload, then
+  // delete the caller while the upload is still unresolved — the exact TOCTOU interleaving.
+  await settle(() => attachBegan, 45_000, 'report delivery reaches the attachment upload')
+  await attachStarted
+  // Production deletion cascades terminal-stop every active caller work, including the tracker,
+  // so the precise stale-authorization window is the roster becoming invalid while the tracker
+  // itself is still live. Remove the caller from the roster in this same event-loop turn, then
+  // release the upload: delivery resumes with the caller already gone, exactly the recheck point.
+  delete rt.state.bots.c
+  assert.equal(rt.botOf('c'), undefined, 'the caller is off the roster before settlement')
+  releaseAttach()
+  await waitRound(done)
+
+  // No orphan foreground row, no delivered copy, no wake for a deleted caller.
+  assert.equal(rt.coordDb.getWork('fg:c'), undefined, 'no foreground row is ever created for the deleted caller')
+  assert.equal(rt.coordDb.getForegroundWork('c'), undefined)
+  assert.equal(rt.coordDb.peekReady({}).some(row => row.botId === 'c'), false, 'nothing enters the scheduler queue for the deleted caller')
+  assert.equal(host.agentOf('c').calls.length, 1, 'the deleted caller chat receives no report copy')
+
+
+  // The deletion cascade can settle the tracker as stopped first; whether the final outcome is
+  // stopped or done, it must settle exactly once and the terminal parent keeps archived history.
+  const reports = rt.coordDb.listWorks({ kind: 'room_work', roomId: 'r1', activeOnly: false, limit: 20 })
+    .filter(work => work.meta?.kind === 'room_report')
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].status, 'done', 'the live tracker still settles its report result once')
+  const parentRows = rt.coordDb.listInbox(delegated.workId).filter(row => row.kind === 'result')
+  assert.ok(parentRows.length >= 1)
+  assert.ok(parentRows.every(row => row.archived === true), 'every result on the terminal parent is archived history only')
+})
+
+// #3975-R3 (Reviewer-Neon R2): end-to-end reverse race — a report-back result delivered LIVE
+// onto a RUNNING delegated parent (never consumed: `wakeWorkIfSchedulable` reports 'running'
+// and the row stays unread), then the parent cancelled. The zombie row must re-anchor onto
+// the caller's foreground chat inside the stop settlement, the real scheduler must wake that
+// chat, and the foreground session must never be overwritten by group routing metadata.
+test('a report delivered live then orphaned by cancel_work wakes the caller foreground through the real scheduler (#3975-R3)', async (t) => {
+  const host = await start(t)
+  // The caller's foreground chat exists — production reality for any bot the user talks to.
+  rt.coordDb.ensureForegroundWork({ botId: 'a', sessionId: 'a' })
+  const fgBefore = rt.coordDb.getForegroundWork('a')
+  assert.ok(fgBefore, 'the foreground row exists')
+  const fgSessionBefore = fgBefore.sessionId
+
+  await host.tool('delegate_work', { to: 'Chief', goal: '让群里看一下文档' }, 'c')
+  host.begin('a')
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'a')
+  // Deliberately do NOT finish Chief's turn: the delegated parent stays RUNNING, so the
+  // report result settles onto a live-but-busy parent and parks as an unread zombie row.
+  const delegated = rt.coordDb.listWorks({ botId: 'a', activeOnly: false, limit: 50 })
+    .filter(work => work.kind !== 'foreground' && !work.logicalAddress?.startsWith('room-report:') && work.status !== 'done')
+    .find(work => work.logicalAddress?.includes('bot:a') || work.title === '让群里看一下文档')
+  assert.ok(delegated, 'the delegated caller work exists')
+
+  const done = host.round('c1', host.takePost())
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', '文档没问题。')
+  await waitRound(done)
+  await settle(() => rt.coordDb.listInbox(delegated.workId).some(row => row.kind === 'result' && row.payload?.role === 'report'))
+  const liveRow = rt.coordDb.listInbox(delegated.workId).find(row => row.kind === 'result' && row.payload?.role === 'report')
+  assert.equal(liveRow.archived, false, 'the live delivery is unarchived')
+  assert.equal(liveRow.readAt, null, 'the live delivery is unread — the running parent cannot consume it')
+  assert.equal(rt.coordDb.listInbox(fgBefore.workId).filter(row => row.payload?.role === 'report').length, 0, 'no foreground copy exists yet')
+
+  // The user cancels the delegation before the parent ever consumed the report — the exact
+  // #3965 reverse-race interleaving from the production incident.
+  assert.equal(await rt.cancelWorkByUser(delegated.workId), true)
+  assert.equal(rt.coordDb.getWork(delegated.workId).status, 'stopped')
+
+  // The zombie scan archived the original row and re-anchored exactly one live copy onto the
+  // caller's foreground, which the real scheduler then delivers into Chief's own chat.
+  const parentRows = rt.coordDb.listInbox(delegated.workId).filter(row => row.kind === 'result' && row.payload?.role === 'report')
+  assert.equal(parentRows[0]?.archived, true, 'the zombie row is archived on the terminal parent')
+  const fgRows = rt.coordDb.listInbox(fgBefore.workId).filter(row => row.payload?.role === 'report')
+  assert.equal(fgRows.length, 1, 'exactly one re-anchored copy lands in the foreground inbox')
+  assert.equal(fgRows[0].payload.sessionId, undefined, 'the copy is sanitized of group member-session routing')
+  await settle(() => host.agentOf('a').calls.length === 2)
+  const report = host.agentOf('a').calls.at(-1)
+  assert.match(text(report), /^\[Group chat "Ops" · replies to your post\]/)
+  assert.match(text(report), /Writer: 文档没问题。/)
+  assert.equal(rt.coordDb.getForegroundWork('a').sessionId, fgSessionBefore, 'fg.session_id survives delivery attempts')
+})
+
+// #3975-R3 (Reviewer-Neon R2): the exact R1 cross-group construction — Chief is delegated
+// work INSIDE the Ops group (a real durable room_work parents the report tracker), posts into
+// the Design group with report_back, and the origin room work is then stopped. The replies
+// must re-anchor onto the caller's foreground chat with all group routing stripped: no member
+// session in the payload, no group IM origin, and the foreground row created only through the
+// roster-verified direct path — never fabricated by the terminal scan.
+test('a cross-group report-back re-anchors onto the foreground when the origin group room work stops (#3975-R3)', async (t) => {
+  const design = { id: 'r2', name: 'Design', members: ['a', 'b'], mode: 'admin', admin: 'b', named: true, sessions: { a: 'da', b: 'db' }, log: [], seq: 0, seen: {} }
+  const host = await start(t, {}, undefined, { r2: design })
+
+  // Tester asks Chief inside "Ops"; Chief's answer turn there IS a durable room_work.
+  const first = host.round('c1', host.say('@Tester 让 Chief 去设计群问文档'))
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  host.begin('gc')
+  await host.tool('delegate_work', { to: 'Chief', goal: '去设计群问问文档进展' }, 'gc')
+  host.finish('gc', '[PASS]')
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  await host.tool('post_to_group', { group: 'Design', message: '@Writer 看一下文档', report_back: true }, 'ga')
+
+  // The tracker parents onto the origin room_work in "Ops" — the R1 cross-group construction.
+  const tracker = rt.coordDb.listWorks({ kind: 'room_work', activeOnly: false, limit: 50 }).filter(isReportWork)[0]
+  assert.ok(tracker, 'the report tracker exists')
+  assert.equal(tracker.roomId, 'r2', 'the tracker tracks the Design group')
+  const trackerCall = rt.coordDb.listCalls({ childWorkId: tracker.workId, limit: 1 })[0]
+  const originParent = rt.coordDb.getWork(trackerCall.parentWorkId)
+  assert.equal(originParent.kind, 'room_work', 'the tracker parents onto a real room work')
+  assert.equal(originParent.roomId, 'r1', 'the origin work belongs to the Ops group')
+  assert.equal(rt.coordDb.getForegroundWork('a'), undefined, 'Chief never opened its own chat yet: no foreground row exists')
+
+  // The origin room work is stopped before the Design round replies — the exact incident shape.
+  rt.coordDb.stopWork(originParent.workId, { reason: 'the origin group work was stopped' })
+  assert.equal(rt.coordDb.getWork(originParent.workId).status, 'stopped')
+  // The terminal scan must not fabricate a foreground row for a bot it cannot verify.
+  assert.equal(rt.coordDb.getWork('fg:a'), undefined, 'the zombie scan never creates the deterministic foreground row')
+  host.finish('ga', '[PASS]')
+
+  const post = host.agentOf('r2').calls.shift()
+  const done = host.round('d1', { content: post.content, source: post.source }, 'r2')
+  await settle(() => host.agentOf('db').calls.length === 1)
+  host.begin('db')
+  host.finish('db', '文档没问题。')
+  await waitRound(done)
+
+  // The report re-anchors onto the caller's foreground chat — created HERE through the
+  // roster-verified direct path with the bot's real own-chat session — with every piece of
+  // group routing stripped from the copy.
+  const fg = rt.coordDb.getForegroundWork('a')
+  assert.ok(fg, 'the foreground row is created through the verified direct reparenting path')
+  assert.equal(fg.sessionId, 'a', 'the created row binds the bot\'s own chat session, never a group member session')
+  const fgRows = rt.coordDb.listInbox(fg.workId).filter(row => row.payload?.role === 'report')
+  assert.equal(fgRows.length, 1, 'exactly one re-anchored copy exists')
+  assert.equal(fgRows[0].payload.sessionId, undefined, 'no member-session routing survives onto the foreground copy')
+  assert.equal(fgRows[0].payload.imOrigin, undefined, 'no group IM origin leaks into the caller\'s own chat')
+  assert.equal(fgRows[0].payload.reparentedFrom, originParent.workId)
+  // The terminal parent keeps its own archived copy as honest history, unsanitized.
+  const parentRows = rt.coordDb.listInbox(originParent.workId).filter(row => row.kind === 'result' && row.payload?.role === 'report')
+  assert.equal(parentRows.length, 1)
+  assert.equal(parentRows[0].archived, true, 'the parent copy is archived history')
+  // The real scheduler delivers the copy into Chief's own chat — not into the stopped group
+  // member session — and the foreground session binding is never rewritten.
+  await settle(() => host.agentOf('a').calls.length === 1, SETTLE_MS, 'the report arrives in Chief\'s own chat')
+  const report = host.agentOf('a').calls.at(-1)
+  assert.match(text(report), /^\[Group chat "Design" · replies to your post\]/)
+  assert.match(text(report), /Writer: 文档没问题。/)
+  assert.equal(host.agentOf('da').calls.length, 0, 'nothing is routed back into a stopped group member session')
+  assert.equal(rt.coordDb.getForegroundWork('a').sessionId, 'a', 'fg.session_id survives the delivery attempt')
+  first.cancel()
+})
+
+// #3975-R3/P1-1 (Reviewer-Neon R2 + Devin Review): deleting the caller Bot must never let the
+// zombie scan create or wake the dead Bot's foreground row. The deletion cascade passes the
+// deleted Bot's id down every stop, so its own works skip re-anchoring entirely.
+test('deleting the caller Bot never creates or wakes its foreground row through the zombie scan (#3975-R3)', async (t) => {
+  const host = await start(t)
+  // #3975-R4/P2: pin the guard against vacuous-pass — the caller's foreground row EXISTS
+  // (the user talked to Tester before). Without it a deletion-marker regression could hide
+  // behind P1-2's never-fabricate rule, since there would be no row to re-anchor into.
+  rt.coordDb.ensureForegroundWork({ botId: 'c', sessionId: 'c' })
+  assert.ok(rt.coordDb.getForegroundWork('c'), 'the caller foreground row exists upfront')
+  await host.tool('delegate_work', { to: 'Tester', goal: '让群里看一下文档' }, 'a')
+  host.begin('c')
+  await host.tool('post_to_group', { group: 'Ops', message: '@Writer 看一下文档', report_back: true }, 'c')
+  host.finish('c', '已经让 Writer 去看了。')
+
+  const delegated = rt.coordDb.listWorks({ botId: 'c', activeOnly: false, limit: 50 })
+    .filter(work => work.kind !== 'foreground' && !work.logicalAddress?.startsWith('room-report:') && work.status !== 'done')
+    .find(work => work.logicalAddress?.includes('bot:c') || work.title === '让群里看一下文档')
+  assert.ok(delegated, 'the delegated caller work exists')
+
+  // The report settles live onto the still-waiting parent first.
+  const done = host.round('c1', host.takePost())
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.finish('gb', '文档没问题。')
+  await waitRound(done)
+  await settle(() => rt.coordDb.listInbox(delegated.workId).some(row => row.kind === 'result' && row.payload?.role === 'report'))
+
+  // Tester's foreground row existed from its delegated turn; deleting the Bot must leave it
+  // untouched by the scan: no re-anchored copy, no wake, nothing queued for a dead roster entry.
+  const fgBefore = rt.coordDb.getForegroundWork('c')
+  const fgRowsBefore = fgBefore === undefined ? 0 : rt.coordDb.listInbox(fgBefore.workId).filter(row => row.payload?.role === 'report').length
+  await rt.deleteBot('c')
+  assert.equal(rt.botOf('c'), undefined, 'the caller is off the roster')
+  assert.equal(rt.coordDb.getWork(delegated.workId).status, 'stopped', 'the deletion cascade stops the caller work')
+  assert.equal(rt.coordDb.getWork('fg:c')?.status === 'queued', false, 'the foreground is never re-queued for the deleted bot')
+  assert.equal(rt.coordDb.peekReady({}).some(row => row.botId === 'c'), false, 'nothing is scheduled for the deleted bot')
+  const fgAfter = rt.coordDb.getWork('fg:c')
+  if (fgAfter !== undefined) {
+    const copies = rt.coordDb.listInbox(fgAfter.workId).filter(row => row.payload?.role === 'report')
+    assert.equal(copies.length, fgRowsBefore, 'no report copy is re-anchored for the deleted caller')
+  }
+})
+
 test('a report-back post whose origin background task has settled falls back to the current foreground chat', async (t) => {
   const host = await start(t, {}, undefined, {}, {
     a: { sessionId: 'a-fg' },

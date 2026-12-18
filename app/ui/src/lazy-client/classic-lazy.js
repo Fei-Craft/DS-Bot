@@ -6,7 +6,7 @@ import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 const loadClassicFeedbackStateChunk = createChunkLoader(
   () => import('../classic-feedback-state.js'),
-  /\/classic-feedback-state(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-feedback-state',
 )
 let cachedFeedbackState = null
 let inflightFeedbackState = null
@@ -115,35 +115,35 @@ export function useSessionFeedback(sessionId, enabled) {
 
 const loadClassicSidebar = createChunkLoader(
   () => import('../classic-sidebar.js'),
-  /\/classic-sidebar(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-sidebar',
 )
 const loadClassicControls = createChunkLoader(
   () => import('../classic-controls.js'),
-  /\/classic-controls(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-controls',
 )
 const loadClassicQuestions = createChunkLoader(
   () => import('../classic-questions.js'),
-  /\/classic-questions(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-questions',
 )
 const loadClassicSessionUi = createChunkLoader(
   () => import('../classic-session-ui.js'),
-  /\/classic-session-ui(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-session-ui',
 )
 const loadClassicFeedback = createChunkLoader(
   () => import('../classic-feedback.js'),
-  /\/classic-feedback(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-feedback',
 )
 const loadClassicGoalIsland = createChunkLoader(
   () => import('../classic-goal-island.js'),
-  /\/classic-goal-island(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'classic-goal-island',
 )
 const loadSubagentViewer = createChunkLoader(
   () => import('../subagent-viewer.js'),
-  /\/subagent-viewer(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'subagent-viewer',
 )
 const loadComputerToolView = createChunkLoader(
   () => import('../browser-computer-tool-views.js'),
-  /\/browser-computer-tool-views(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  'browser-computer-tool-views',
 )
 
 const LazyClassicSidebar = createRetryableLazy(loadClassicSidebar, m => m.ClassicSidebar)
