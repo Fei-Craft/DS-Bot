@@ -142,6 +142,7 @@ export function createDeliveryManager({
   host,
   store,
   replyWaiters,
+  hasActiveSyncCaller,
   isDisposed,
   getLifecycleEpoch,
   isHostWritable,
@@ -318,7 +319,11 @@ export function createDeliveryManager({
           // Recover replies that crashed between persisting `sync_pending` and waking
           // a synchronous waiter: once no live waiter exists, hand off to idempotent
           // async delivery so replies are never stranded across restarts.
-          if (current.deliveryState === 'sync_pending' && (replyWaiters.get(current.id)?.size ?? 0) === 0) {
+          if (
+            current.deliveryState === 'sync_pending'
+            && (replyWaiters.get(current.id)?.size ?? 0) === 0
+            && !hasActiveSyncCaller?.(current.id)
+          ) {
             current.deliveryState = 'pending'
             current.deliveryAttempts = current.deliveryAttempts ?? 0
             delete current.nextDeliveryAt

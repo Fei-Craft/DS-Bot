@@ -1521,7 +1521,7 @@ export function install(rt) {
         rejectSecretRefText(body.updateTarget?.secret)
         rejectSecretRefText(body.updateTarget?.webhookUrl)
         rejectSecretRefText(body.updateTarget?.authMode)
-        await grokBotApi.set(body)
+        await grokBotApi.set(body, { remote: meta?.remote === true })
         return connectorsView({ remote: meta?.remote === true })
       }
       const patch = {}

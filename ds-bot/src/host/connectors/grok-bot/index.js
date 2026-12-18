@@ -85,6 +85,19 @@ export function install(rt, host) {
   // Map<requestId, Set<waiter>> so multiple concurrent/idempotent `wait=true`
   // callers on the same requestId all wake cleanly.
   const replyWaiters = new Map()
+  // Ref-counted set of requestIds currently inside a live `wait=true` handover
+  // (between waiter wakeup and returning the synchronous tool result) so
+  // `flushPendingDeliveries()` never promotes `sync_pending` to async mid-handover.
+  const activeSyncCallers = new Map()
+  const beginSyncCaller = (requestId) => {
+    activeSyncCallers.set(requestId, (activeSyncCallers.get(requestId) ?? 0) + 1)
+  }
+  const endSyncCaller = (requestId) => {
+    const next = (activeSyncCallers.get(requestId) ?? 0) - 1
+    if (next <= 0) activeSyncCallers.delete(requestId)
+    else activeSyncCallers.set(requestId, next)
+  }
+  const hasActiveSyncCaller = (requestId) => (activeSyncCallers.get(requestId) ?? 0) > 0
   let mutateQueue = Promise.resolve()
   let reconcileQueue = Promise.resolve()
 
@@ -214,6 +227,7 @@ export function install(rt, host) {
     host,
     store,
     replyWaiters,
+    hasActiveSyncCaller,
     isDisposed: () => disposed,
     getLifecycleEpoch: () => lifecycleEpoch,
     isHostWritable,
@@ -627,6 +641,8 @@ export function install(rt, host) {
     trackRun,
     registerWaiter,
     wakeWaiters,
+    beginSyncCaller,
+    endSyncCaller,
     getKnownSecrets,
   })
   const toolByName = new Map(tools.map(tool => [tool.name, tool]))
@@ -950,8 +966,11 @@ export function install(rt, host) {
     return addTarget(body)
   }
 
-  async function set(body = {}) {
+  async function set(body = {}, { remote = false } = {}) {
     if (!isHostWritable()) throw new Error(rt.readOnly())
+    if (remote && body.callback !== undefined) {
+      throw Object.assign(new Error('Callback receiver settings can only be changed on this computer'), { code: 'bot/refused' })
+    }
     if (isPlainObject(body.updateTarget)) {
       await updateTarget(body.updateTarget)
     }

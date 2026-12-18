@@ -1298,3 +1298,127 @@ test('Auto-review P1 hardening: one-way dispatched quota, cancel queued slot, ve
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('Final hardening: POST-fail sync handover commit, target removal blocks queued slot, DNS timeout, and remote callback-set refusal', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsb-grok-final-'))
+  const keyA = ['final', 'key', 'a1'].join('-')
+  const keyB = ['final', 'key', 'b2'].join('-')
+  const targetAUrl = 'https://a.example.com/automations/webhook/w1'
+  const targetBUrl = 'https://b.example.com/automations/webhook/w2'
+
+  // 1. P2-1: Hanging DNS lookup respects timeoutMs and returns `not_dispatched`
+  await assert.rejects(
+    () => sendGrokWebhook({
+      webhookUrl: targetAUrl,
+      secret: keyA,
+      payload: { event: 'dsbot.ping' },
+      lookupImpl: () => new Promise(() => {}),
+      resolveDns: true,
+      timeoutMs: 30,
+    }),
+    (err) => err?.code === 'grok-bot/timeout' && err?.dispatchState === 'not_dispatched',
+  )
+
+  const outboundHits = []
+  let gateA = null
+  let failFastCbPost = false
+  const deliveredAfterFast = []
+  let apiRef = null
+
+  const env = createFakeEnv({
+    home,
+    deliverImpl: async (msg) => {
+      deliveredAfterFast.push(msg)
+      return `exch-fast-${deliveredAfterFast.length}`
+    },
+    config: {
+      callbackPort: 0,
+      sendWebhook: async ({ webhookUrl, payload }) => {
+        outboundHits.push({ webhookUrl, requestId: payload.request_id })
+        if (failFastCbPost) {
+          failFastCbPost = false
+          // Simulate fast callback arriving BEFORE the outbound POST times out
+          const localCb = apiRef.rowFor({ id: 'grok-bot', name: 'Grok Bot', category: 'work', about: 'Grok', auth: { kind: 'webhook' } }).grokBot.callback
+          const cbUrl = `http://127.0.0.1:${localCb.boundPort}/v1/grok-bot/callback/${payload.request_id}`
+          const token = payload.callback.reply_token
+          const res = await fetch(cbUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': token },
+            body: JSON.stringify({ request_id: payload.request_id, status: 'completed', reply: 'Fast callback reply' }),
+          })
+          assert.equal(res.status, 200)
+          // Now simulate the outbound POST timing out after callback already landed
+          throw Object.assign(new Error('POST timed out'), { code: 'grok-bot/timeout', dispatchState: 'unknown' })
+        }
+        if (gateA) {
+          await new Promise((resolve) => { gateA.push(resolve) })
+        }
+        return { ok: true, status: 200, runUuid: `run-${outboundHits.length}` }
+      },
+    },
+  })
+  apiRef = env.api
+
+  try {
+    await env.api.connect({
+      name: 'TargetA',
+      webhookUrl: targetAUrl,
+      secret: keyA,
+      callback: { enabled: true, publicBaseUrl: 'https://cb.example.com' },
+    })
+    await env.api.connect({
+      name: 'TargetB',
+      webhookUrl: targetBUrl,
+      secret: keyB,
+    })
+
+    // 2. P2-2: Remote connector-set cannot reconfigure callback receiver
+    await assert.rejects(
+      () => env.api.set({ callback: { listenHost: '0.0.0.0', requireSignature: false } }, { remote: true }),
+      (err) => err?.code === 'bot/refused',
+    )
+
+    const sendTool = env.tools.get('grok_bot_send')
+
+    // 3. P1-1: Fast callback before POST timeout commits `deliveryState = 'sync'` so recovery never double-delivers
+    failFastCbPost = true
+    const fastRes = await sendTool.execute({ target: 'targeta', message: 'Fast sync', wait: true, timeout_seconds: 10 }, { agent: { id: 'sess-m1' } })
+    assert.ok(fastRes.includes('Fast callback reply'))
+    const fastReqId = outboundHits.at(-1).requestId
+    assert.equal(apiRef._internals.requests.get(fastReqId).deliveryState, 'sync')
+    await env.api.sync()
+    assert.equal(deliveredAfterFast.length, 0, 'committed sync handover must never be re-delivered asynchronously')
+
+    // 4. P1-2: Removing TargetB while a 6th request is queued for a send slot prevents stale POST
+    outboundHits.length = 0
+    gateA = []
+    const fiveA = []
+    for (let i = 0; i < 5; i += 1) {
+      fiveA.push(sendTool.execute({ target: 'targeta', message: `Hold ${i}` }, { agent: { id: 'sess-m1' } }))
+    }
+    for (let i = 0; i < 50 && gateA.length < 5; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(gateA.length, 5)
+    const queuedB = sendTool.execute({ target: 'targetb', message: 'Stale target B' }, { agent: { id: 'sess-m1' } })
+    let foundB = false
+    for (let i = 0; i < 50 && !foundB; i += 1) {
+      for (const r of env.api._internals.requests.values()) {
+        if (r.messagePreview === 'Stale target B') { foundB = true; break }
+      }
+      if (!foundB) await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(foundB, true)
+    // Remove TargetB while its send is queued on acquireSendSlot
+    await env.api.set({ removeTargetId: 'targetb' })
+    const resolvers = gateA
+    gateA = null
+    for (const r of resolvers) r()
+    await Promise.all(fiveA)
+    await assert.rejects(queuedB, /removed or modified before dispatch/)
+    assert.equal(outboundHits.filter(h => h.webhookUrl === targetBUrl).length, 0, 'removed target must never receive queued POST')
+  } finally {
+    await env.api.dispose()
+    await rm(home, { recursive: true, force: true })
+  }
+})

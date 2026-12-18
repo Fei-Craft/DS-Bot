@@ -139,6 +139,8 @@ export function createGrokBotTools({
   trackRun,
   registerWaiter,
   wakeWaiters,
+  beginSyncCaller,
+  endSyncCaller,
   getKnownSecrets,
 }) {
   // Synchronous in-flight reservation map keyed by `${botId}\0${idempotencyKey}`
@@ -181,20 +183,28 @@ export function createGrokBotTools({
 
   async function waitForRecord(record, waitSec, signal) {
     if (!isActiveStatus(record.status)) {
+      if (record.deliveryState === 'sync_pending') {
+        await commitSyncHandover(record)
+      }
       return formatStatus(record)
     }
-    const waiterHandle = registerWaiter(record.id, waitSec, signal)
-    const outcome = await waiterHandle.promise
-    if (outcome.settled && outcome.record) {
-      if (outcome.record.deliveryState === 'sync_pending') {
-        await commitSyncHandover(outcome.record)
+    beginSyncCaller?.(record.id)
+    try {
+      const waiterHandle = registerWaiter(record.id, waitSec, signal)
+      const outcome = await waiterHandle.promise
+      if (outcome.settled && outcome.record) {
+        if (outcome.record.deliveryState === 'sync_pending') {
+          await commitSyncHandover(outcome.record)
+        }
+        return formatStatus(outcome.record)
       }
-      return formatStatus(outcome.record)
+      if (outcome.aborted) {
+        return `Stopped waiting for Grok Bot "${record.targetName}" (request_id: ${record.id}). The request is still ${record.status} and any later callback will be delivered asynchronously.`
+      }
+      return `Timed out after ${waitSec}s waiting for Grok Bot "${record.targetName}" (request_id: ${record.id}). The request is still ${record.status}; its callback reply will be delivered to this chat when it arrives, or you can check grok_bot_status.`
+    } finally {
+      endSyncCaller?.(record.id)
     }
-    if (outcome.aborted) {
-      return `Stopped waiting for Grok Bot "${record.targetName}" (request_id: ${record.id}). The request is still ${record.status} and any later callback will be delivered asynchronously.`
-    }
-    return `Timed out after ${waitSec}s waiting for Grok Bot "${record.targetName}" (request_id: ${record.id}). The request is still ${record.status}; its callback reply will be delivered to this chat when it arrives, or you can check grok_bot_status.`
   }
 
   async function formatDedupedResult({ existing, idempotencyKey, target, wait, waitSec, exec }) {
@@ -414,7 +424,9 @@ export function createGrokBotTools({
 
           // Register the synchronous waiter BEFORE sending so an ultra-fast callback
           // that arrives before the HTTP POST response returns never double-delivers.
+          if (shouldWait) beginSyncCaller?.(requestId)
           const waiterHandle = shouldWait ? registerWaiter(requestId, waitSec, combined) : null
+          try {
 
           const callbackPayload = canCallback
             ? {
@@ -479,6 +491,24 @@ export function createGrokBotTools({
                   throw Object.assign(leaseError, { dispatchState: 'not_dispatched' })
                 }
               }
+              // Re-verify the target snapshot is still enabled and unchanged (same
+              // URL, authMode, and secretVersion) so a target removed or reconfigured
+              // while queued for a send slot never receives a stale outbound POST.
+              const liveTarget = isEnabled() && !host.offFor('grok-bot').includes(bot.id)
+                ? targetsOf().find(t => t.id === target.id)
+                : undefined
+              if (
+                !liveTarget
+                || liveTarget.webhookUrl !== target.webhookUrl
+                || normalizeAuthMode(liveTarget.authMode) !== normalizeAuthMode(target.authMode)
+                || (liveTarget.secretVersion ?? 1) !== (target.secretVersion ?? 1)
+              ) {
+                pendingDispatchControllers.delete(requestId)
+                throw Object.assign(
+                  new Error(`Grok Bot target "${target.name}" was removed or modified before dispatch.`),
+                  { code: 'grok-bot/target-changed', dispatchState: 'not_dispatched' },
+                )
+              }
               pendingDispatchControllers.delete(requestId)
             })
             dispatchResult = await trackRun(sendWebhookFn({
@@ -505,6 +535,14 @@ export function createGrokBotTools({
                 return { settled: true, text: `Canceled before dispatch.\n${formatStatus(record)}` }
               }
               if (record.status === 'completed' || record.status === 'failed') {
+                if (record.deliveryState === 'sync_pending') {
+                  record.deliveryState = 'sync'
+                  try {
+                    await store.persistNow({ throwOnError: true })
+                  } catch {
+                    record.deliveryState = 'sync_pending'
+                  }
+                }
                 return { settled: true, text: formatStatus(record) }
               }
               if (dispatchState === 'not_dispatched' || dispatchState === 'canceled_before_dispatch') {
@@ -601,6 +639,9 @@ export function createGrokBotTools({
             return `Stopped waiting for Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). The request is still ${record.status} and any later callback will be delivered asynchronously.`
           }
           return `Timed out after ${waitSec}s waiting for Grok Bot "${target.name}" (request_id: ${requestId}${runSuffix}). The request is still ${record.status}; its callback reply will be delivered to this chat when it arrives, or you can check grok_bot_status.`
+          } finally {
+            if (shouldWait) endSyncCaller?.(requestId)
+          }
         } finally {
           settleLeader(null)
         }

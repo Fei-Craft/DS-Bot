@@ -775,11 +775,42 @@ export async function sendGrokWebhook({
     )
   }
 
+  const timeout = AbortSignal.timeout(timeoutMs)
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+
   const usePinnedTransport = fetchImpl === undefined || fetchImpl === fetch
   const shouldCheckDns = resolveDns ?? usePinnedTransport
   let resolvedAddresses = null
   if (shouldCheckDns) {
-    resolvedAddresses = await checkWebhookDns(targetUrl, { lookup: lookupImpl, allowLoopback })
+    const dnsPromise = checkWebhookDns(targetUrl, { lookup: lookupImpl, allowLoopback })
+    // Bound DNS lookup by the same overall deadline and abort signal so slow
+    // or hung resolvers release the send slot as `not_dispatched`.
+    resolvedAddresses = await new Promise((resolve, reject) => {
+      if (combined.aborted) {
+        dnsPromise.catch(() => {})
+        reject(Object.assign(
+          new Error(signal?.aborted
+            ? 'Grok Bot webhook request was canceled before dispatch.'
+            : 'Grok Bot webhook DNS lookup timed out before dispatch.'),
+          { code: signal?.aborted ? 'grok-bot/aborted' : 'grok-bot/timeout', dispatchState: 'not_dispatched' },
+        ))
+        return
+      }
+      const onAbort = () => {
+        dnsPromise.catch(() => {})
+        reject(Object.assign(
+          new Error(signal?.aborted
+            ? 'Grok Bot webhook request was canceled before dispatch.'
+            : 'Grok Bot webhook DNS lookup timed out before dispatch.'),
+          { code: signal?.aborted ? 'grok-bot/aborted' : 'grok-bot/timeout', dispatchState: 'not_dispatched' },
+        ))
+      }
+      combined.addEventListener('abort', onAbort, { once: true })
+      dnsPromise.then(
+        (value) => { combined.removeEventListener('abort', onAbort); resolve(value) },
+        (err) => { combined.removeEventListener('abort', onAbort); reject(err) },
+      )
+    })
   }
 
   const rawBody = JSON.stringify(payload)
@@ -800,9 +831,6 @@ export async function sendGrokWebhook({
     secrets: [trimmedSecret, payload?.callback?.reply_token].filter(Boolean),
     hostRedact,
   })
-
-  const timeout = AbortSignal.timeout(timeoutMs)
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
 
   let status
   let ok
