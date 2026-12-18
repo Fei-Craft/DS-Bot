@@ -132,9 +132,9 @@ Because it uses the CLI's own tools, shared capabilities and connectors in DS Bo
 
 ### Browser
 
-Each bot has its own isolated browser with separate logins, and in the desktop app can import cookies and supported `localStorage` from files or local browsers (including Chrome/Edge, Safari, Brave, Arc, Firefox and Zen). For interactive browsing, set `browserPlugin` to `refs`, `script` or `task` in the DSH profile and restart DS Bot; **Settings → Tools → Browser** explains setup and manages per-site action grants. Posting, uploading, downloading and deleting require approval unless preauthorized; logins, CAPTCHAs and payments hand control back to you.
+Each bot has its own isolated browser with separate logins, and in the desktop app can import cookies and supported `localStorage` from files or local browsers (including Chrome/Edge, Safari, Brave, Arc, Firefox and Zen). **Bot Browser** is built in and enabled by default; in **Settings → Plugins** you can toggle it off (falling back to read-only sidebar `read_browser`/`open_browser`) or add another browser plugin, and **Settings → Tools → Browser** manages per-site action grants. Posting, uploading, downloading and deleting require approval unless preauthorized; logins, CAPTCHAs and payments hand control back to you.
 
-The embedded browser panel is available in the desktop app and DSH Desktop (not DSH Web); only the desktop app persists panel sign-ins across restarts and supports cookie import.
+In the desktop app, Bot Browser shares the embedded sidebar panel (keeping `read_browser`/`open_browser` available). In DSH Desktop plugin mode (without the desktop app CDP relay), Bot Browser runs in an external Chromium window and hides sidebar `read_browser`/`open_browser` until toggled off; DSH Web has no embedded browser panel. Only the desktop app persists panel sign-ins across restarts and supports cookie import.
 
 ### Computer use
 

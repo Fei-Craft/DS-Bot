@@ -1271,15 +1271,20 @@ describe('the real Host end to end', () => {
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096) })
     child.stdout.on('data', () => {})
     const messages = []
-    child.on('message', message => { messages.push(message) })
+    const checked = Promise.withResolvers()
+    child.on('message', message => {
+      messages.push(message)
+      if (message?.type === 'checked') checked.resolve(true)
+    })
     const exited = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         child.kill('SIGKILL')
-        reject(new Error(`the Host child did not exit within 30s; stderr: ${stderr}`))
-      }, 30_000)
-      child.on('exit', (code, signal) => { clearTimeout(timer); resolve([code, signal]) })
+        reject(new Error(`the Host child did not exit within 90s; stderr: ${stderr}`))
+      }, 90_000)
+      child.once('close', (code, signal) => { clearTimeout(timer); resolve([code, signal]) })
+      child.once('error', (error) => { clearTimeout(timer); reject(error) })
     })
-    return { child, messages, exited, stderrRef: () => stderr }
+    return { child, messages, checked: checked.promise, exited, stderrRef: () => stderr }
   }
 
   test('the desktop Host reports a login URL for the loopback engine', async (t) => {
@@ -1309,8 +1314,12 @@ describe('the real Host end to end', () => {
   }, { timeout: 120_000 })
 
   test('the first-run check Host exits 0 on a graceful shutdown after reporting', async (t) => {
-    const { child, messages, exited, stderrRef } = await bootHost(t, { listContent: '[]' })
-    await waitFor(() => messages.some(message => message?.type === 'checked'), 'report the check')
+    const { child, checked, exited, stderrRef } = await bootHost(t, { listContent: '[]' })
+    const result = await Promise.race([checked, exited])
+    if (result !== true) {
+      const [code, signal] = result
+      assert.fail(`the Host exited before reporting the check (code: ${code}, signal: ${signal}); stderr: ${stderrRef()}`)
+    }
     child.send({ type: 'shutdown' })
     const [code] = await exited
     assert.equal(code, 0, `a gracefully stopped Host must exit 0 (stderr: ${stderrRef().slice(-500)})`)

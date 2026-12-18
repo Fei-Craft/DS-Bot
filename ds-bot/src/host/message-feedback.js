@@ -31,6 +31,13 @@ function requireMessageId(body) {
   return messageId
 }
 
+const FEEDBACK_REJECT_CODES = new Set([
+  'session/not-found',
+  'session/agent-busy',
+  'session/writer-held',
+  'gateway/internal',
+])
+
 function serializeFeedbackError(err) {
   const code = err?.code === 'session/not-found' ? 'session-not-found'
     : typeof err?.code === 'string' && err.code !== '' ? err.code : 'INTERNAL'
@@ -44,11 +51,13 @@ function serializeFeedbackError(err) {
   return out
 }
 
+// DSH 0.3.0 rejects resolution failures (not-found, agent-busy, writer-held, gateway/internal)
+// instead of returning `{ ok: false, error }` envelopes. Normalize all four uniformly.
 async function feedbackResult(fn) {
   try {
     return await fn()
   } catch (error) {
-    if (error?.code !== 'session/not-found') throw error
+    if (!FEEDBACK_REJECT_CODES.has(error?.code)) throw error
     return { ok: false, error }
   }
 }

@@ -115,11 +115,11 @@ test('vite.config.js emits POSIX forward-slash IDs under Windows path.win32 + fi
     // Settings lazy entry & pages
     { source: './settings-entry.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/settings-entry-lazy.js' },
     { source: './settings-pages.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/settings-pages-lazy.js' },
-    // DSH real primitives entry
+    // DSH real primitives & slots entries
     { source: './dsh-client-primitives-entry.js', importers: uiImporters, expected: 'C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-primitives/dist/client.js' },
     { source: 'C:\\repo\\app\\ui\\src\\dsh-client-primitives-entry.js', importers: uiImporters, expected: 'C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-primitives/dist/client.js' },
     { source: './dsh-client-slots-entry.js', importers: uiImporters, expected: 'C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-slots/dist/client.js' },
-    { source: '@deepseek-ai/dsh-client-ui-slots/client', importers: clientImporters, expected: 'C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-slots/dist/client.js' },
+    { source: 'C:\\repo\\app\\ui\\src\\dsh-client-slots-entry.js', importers: uiImporters, expected: 'C:/repo/app/node_modules/@deepseek-ai/dsh-client-ui-slots/dist/client.js' },
     // Shimmed imports inside @deepseek-ai/dsh-client-ui-primitives
     { source: 'clsx', importers: dshPrimImporters, expected: 'C:/repo/app/ui/src/dsh-primitives-shims.js' },
     { source: '@shikijs/langs/python', importers: dshPrimImporters, expected: 'C:/repo/app/ui/src/dsh-primitives-shims.js' },
@@ -129,7 +129,9 @@ test('vite.config.js emits POSIX forward-slash IDs under Windows path.win32 + fi
     { source: './avatar/live.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/lazy-client/avatar-live-lazy.js' },
     { source: '.\\avatar\\live.js', importers: clientImporters, expected: 'C:/repo/app/ui/src/lazy-client/avatar-live-lazy.js' },
     { source: 'C:\\repo\\ds-bot\\src\\client\\model-menu.js', importers: uiImporters, expected: 'C:/repo/app/ui/src/lazy-client/model-menu-lazy.js' },
+    { source: '../bot-browsers.js', importers: ['C:\\repo\\ds-bot\\src\\client\\team-core\\actions.js', 'C:/repo/ds-bot/src/client/team-core/actions.js'], expected: 'C:/repo/app/ui/src/lazy-client/bot-browsers-lazy.js' },
     // UI lazy aliases
+    { source: './classic-adapter.js', importers: ['C:\\repo\\app\\ui\\src\\team.js', 'C:/repo/app/ui/src/team.js'], expected: 'C:/repo/app/ui/src/lazy-client/classic-adapter-lazy.js' },
     { source: './tool-card.js', importers: uiImporters, expected: 'C:/repo/app/ui/src/lazy-client/tool-card-lazy.js' },
     { source: '.\\upload.js', importers: uiImporters, expected: 'C:/repo/app/ui/src/lazy-client/upload-lazy.js' },
     { source: 'C:\\repo\\app\\ui\\src\\tool-card.js', importers: uiImporters, expected: 'C:/repo/app/ui/src/lazy-client/tool-card-lazy.js' },
@@ -183,9 +185,9 @@ test('vite.config.js emits POSIX forward-slash IDs under Windows path.win32 + fi
   assert.equal(watched[0].includes('\\'), false, `addWatchFile path must use POSIX slashes: ${watched[0]}`)
 })
 
-test('resolveDshClientEntry returns null when neither the /client subpath nor the package root resolves', () => {
+test('tryResolveDshClientEntry returns null when neither the /client subpath nor the package root resolves', () => {
   const missing = () => { throw new Error('missing') }
-  assert.equal(viteConfigMod.resolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots', missing, value => value), null)
+  assert.equal(viteConfigMod.tryResolveDshClientEntry('@deepseek-ai/dsh-client-ui-slots', missing, value => value), null)
 })
 
 test('toVitePath and exported createOwnPrimitivesPlugin normalize raw Windows paths and match live workspace files', () => {

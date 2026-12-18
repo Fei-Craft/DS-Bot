@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
-import { SystemInputRequest as CuaSystemInputRequest } from '@deepseek-ai/dsh-cua/protocol'
+import * as cuaProtocol from '@deepseek-ai/dsh-cua/protocol'
+const CuaSystemInputRequest = cuaProtocol.SystemInputRequest ?? cuaProtocol.SystemPointerRequest
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -11,6 +12,7 @@ import { test } from 'node:test'
 import { z } from 'zod'
 import { createRuntime } from '../index.js'
 import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
+import { toolDefs as botBrowserTools } from '../src/host/browser/refs.js'
 import { fakeContext } from './fake-ctx.js'
 import { BUILTIN_PACKS } from '../src/host/builtin-packs.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
@@ -482,7 +484,7 @@ test('a Bot Session gets its eligible team tools in its own scope', async (t) =>
   t.after(host.stop)
   await host.call('state', {})
   await host.agentCreated('a')
-  const expected = [...TEAM_TOOLS].filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)).sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
 })
 
@@ -777,7 +779,7 @@ test("a Bot's own Session the creation path missed gets the whole scope at the a
   await host.call('state', {})
   const agent = host.agentOf('a')
   const assembled = await assemble(host, agent, { tools: [{ name: 'read' }], sections: [] })
-  const expected = [...TEAM_TOOLS].filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)).sort()
+  const expected = [...TEAM_TOOLS.filter(name => !['read_browser', 'open_browser', 'read_document', 'group_relay', 'group_schedule_create', 'schedule_script', VAULT_SHELL_TOOL, ...CATALOG_PACK_TOOLS].includes(name)), ...botBrowserTools.map(tool => tool.name)].sort()
   assert.deepEqual(scopedNames(host, 'a').sort(), expected)
   assert.deepEqual(assembled.tools.map(tool => tool.name).sort(), ['read', ...expected].sort())
   // The hidden DSH tools are masked and filtered as on the creation path: none
@@ -1429,7 +1431,10 @@ test('real DSH ToolsService + ReactLoopAgent contract: mail_* unmount/restore wi
     execute: async () => 'ok',
   })
   let schemaReads = 0
-  host.ctx.tools.getAll = (agent) => { schemaReads += 1; return root.tools.getAll(agent) }
+  host.ctx.tools.schemas = (agent) => {
+    schemaReads += 1
+    return typeof root.tools.schemas === 'function' ? root.tools.schemas(agent) : root.tools.getAll(agent)
+  }
   let localCliNotifications = 0
   rt.notifyLocalAgentToolsChanged = () => { localCliNotifications += 1 }
   root.on('tools/change', () => {
@@ -1467,7 +1472,7 @@ test('real DSH ToolsService + ReactLoopAgent contract: mail_* unmount/restore wi
   await created({ agent: agentA })
   await created({ agent: agentB })
 
-  const namesOf = (agent) => root.tools.getAll(agent).map(s => s.name)
+  const namesOf = (agent) => (typeof root.tools.schemas === 'function' ? root.tools.schemas(agent) : root.tools.getAll(agent)).map(s => s.name)
   assert.equal(namesOf(agentA).includes('mail_search'), true)
   assert.equal(namesOf(agentA).includes('mail_send'), true)
   assert.equal(namesOf(agentA).includes('mcp__notion__search'), true)
@@ -1538,9 +1543,16 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
   await host.call('state', {})
   await mountAgentLoopTestDependencies(root)
   const readsBy = new Map()
+  const readSchemas = scope => (typeof root.tools.schemas === 'function' ? root.tools.schemas(scope) : root.tools.getAll(scope))
+  const readDefs = (scope, toolSet) => (typeof root.tools.definitions === 'function' ? root.tools.definitions(scope, toolSet) : root.tools.getAll(scope))
+  host.ctx.tools.schemas = (agent) => {
+    if (agent) readsBy.set(agent.session.id, (readsBy.get(agent.session.id) ?? 0) + 1)
+    return readSchemas(agent)
+  }
+  host.ctx.tools.definitions = (scope, toolSet) => readDefs(scope, toolSet)
   host.ctx.tools.getAll = (agent) => {
     if (agent) readsBy.set(agent.session.id, (readsBy.get(agent.session.id) ?? 0) + 1)
-    return root.tools.getAll(agent)
+    return readDefs(agent)
   }
   let localCliNotifications = 0
   rt.notifyLocalAgentToolsChanged = () => { localCliNotifications += 1 }
@@ -1596,7 +1608,7 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
       execute: async () => 'ok',
     }))
     assert.deepEqual(
-      root.tools.getAll(agentA).filter(schema => notion(schema.name)),
+      readSchemas(agentA).filter(schema => notion(schema.name)),
       [],
       `Bot a never sees a tool of its off connector, not even inside the burst (tool ${i})`,
     )
@@ -1614,13 +1626,13 @@ test('real DSH ToolsService: a tools/change burst masks a turned-off connector a
   assert.ok(changes >= 20)
   assert.equal(shellShadowRefreshes, 2, 'one full re-mask for the burst: once per Bot, not once per tools/change')
   assert.equal(localCliNotifications, 1, `local agents hear about the burst once (${localCliNotifications})`)
-  assert.equal(root.tools.getAll(agentA).some(schema => notion(schema.name)), false, 'every new tool of the off connector is masked for Bot a')
-  assert.equal(root.tools.getAll(agentB).filter(schema => notion(schema.name)).length, 20, 'Bot b keeps every new tool')
+  assert.equal(readSchemas(agentA).some(schema => notion(schema.name)), false, 'every new tool of the off connector is masked for Bot a')
+  assert.equal(readSchemas(agentB).filter(schema => notion(schema.name)).length, 20, 'Bot b keeps every new tool')
 
   // Turning the connector back on lifts the denials made inside the burst too.
   rt.connectorOffFor = () => []
   rt.reapplyToolMasks()
-  assert.equal(root.tools.getAll(agentA).filter(schema => notion(schema.name)).length, 20, 'Bot a gets every tool back')
+  assert.equal(readSchemas(agentA).filter(schema => notion(schema.name)).length, 20, 'Bot a gets every tool back')
 })
 
 test('a prompt assembled during nested tools/change excludes the second Bot’s disabled connector', async (t) => {
@@ -1635,7 +1647,10 @@ test('a prompt assembled during nested tools/change excludes the second Bot’s 
     await host.stop()
   })
   await host.call('state', {})
-  host.ctx.tools.getAll = scope => root.tools.getAll(scope)
+  const readNestedDefs = scope => (typeof root.tools.definitions === 'function' ? root.tools.definitions(scope) : root.tools.getAll(scope))
+  host.ctx.tools.schemas = scope => (typeof root.tools.schemas === 'function' ? root.tools.schemas(scope) : root.tools.getAll(scope))
+  host.ctx.tools.definitions = readNestedDefs
+  host.ctx.tools.getAll = readNestedDefs
   rt.connectorOffFor = () => ['mcp__notion__']
   root.on('tools/change', () => {
     for (const fn of host.ctx.listeners.get('tools/change') ?? []) fn()
@@ -1705,7 +1720,10 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
     await host.stop()
   })
   await host.call('state', {})
-  host.ctx.tools.getAll = scope => root.tools.getAll(scope)
+  const readCollisionDefs = (scope, toolSet) => (typeof root.tools.definitions === 'function' ? root.tools.definitions(scope, toolSet) : root.tools.getAll(scope))
+  host.ctx.tools.schemas = scope => (typeof root.tools.schemas === 'function' ? root.tools.schemas(scope) : root.tools.getAll(scope))
+  host.ctx.tools.definitions = readCollisionDefs
+  host.ctx.tools.getAll = scope => readCollisionDefs(scope)
   let offered
   class Adapter extends LlmAdapter {
     async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100_000 } } }
@@ -1720,7 +1738,7 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
   root.on('llm/stream', host.ctx.listeners.get('llm/stream').find(listener => listener.name === 'plainConnectorSchemas'))
   const agent = await root.agentLoop.create(SessionId('b'), { provider: 'connector-collision-test', model: 'test' })
   await host.ctx.listeners.get('agent/created').find(listener => listener.name === 'prepareCapabilities')({ agent })
-  assert.ok(root.tools.getAll(agent).some(tool => tool.name === name))
+  assert.ok(readCollisionDefs(agent).some(tool => tool.name === name))
   await host.call('connector-add', { name: 'Shared', url: 'https://example.invalid/mcp' })
   await host.call('connector-set', { id: 'shared', offFor: ['b'] })
   assert.deepEqual(rt.connectorOffFor('b'), ['mcp__shared__'])

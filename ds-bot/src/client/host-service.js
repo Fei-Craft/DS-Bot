@@ -47,15 +47,16 @@ export function callServiceMethod(ctx, serviceName, methodName, ...args) {
   return typeof service?.[methodName] === 'function' ? service[methodName](...args) : undefined
 }
 
-// Reactive `HostObservable` bridge for `uiSession.sessionStatus`, with DSH 0.3's
-// split `uiSession.pendingInteractions` merged back onto each session row.
-// Reading `ctx.uiSession` directly enforces the top-level `uiSession` inject declaration.
-// Supports both DSH layouts: a plain property on `uiSession` (0.2.2-rc.5) and a
-// split dotted Cordis service (0.2.3-alpha.2+ / 0.3.0), subscribing through a child
-// `ctx.inject` fiber so hosts without it never block.
+// Reactive `HostObservable` bridge for `uiSession.sessionStatus` (plus DSH 0.3.0's
+// split `uiSession.pendingInteractions`). Reading `ctx.uiSession` directly enforces the
+// top-level `uiSession` inject declaration. Supports both DSH layouts: plain properties
+// on `uiSession` (0.2.2-rc.5) and split dotted Cordis services (`'uiSession.sessionStatus'`,
+// `'uiSession.pendingInteractions'` in 0.2.3-alpha.2+ / 0.3.0), subscribing through child
+// `ctx.inject` fibers so hosts without them never block.
 export function createSessionStatusSource(ctx) {
   const uiSession = ctx.uiSession
   const listeners = new Set()
+  const pendingListeners = new Set()
   let disposed = false
   let active = null
   let unsubActive = null
@@ -71,7 +72,16 @@ export function createSessionStatusSource(ctx) {
 
   const emit = () => {
     if (disposed) return
-    for (const listener of Array.from(listeners)) listener()
+    for (const listener of Array.from(listeners)) {
+      try { listener() } catch {}
+    }
+  }
+  const emitPending = () => {
+    if (disposed) return
+    for (const listener of Array.from(pendingListeners)) {
+      try { listener() } catch {}
+    }
+    emit()
   }
 
   const rebind = () => {
@@ -95,9 +105,9 @@ export function createSessionStatusSource(ctx) {
     unsubPending = null
     activePending = next
     if (activePending && typeof activePending.subscribe === 'function') {
-      unsubPending = activePending.subscribe(emit)
+      unsubPending = activePending.subscribe(emitPending)
     }
-    emit()
+    emitPending()
   }
 
   const dottedFiber = typeof ctx.inject === 'function'
@@ -157,12 +167,21 @@ export function createSessionStatusSource(ctx) {
   }
 
   return {
+    hasActiveSource: () => !disposed && (active !== null || activePending !== null),
     source: {
       getSnapshot: getMergedSnapshot,
       subscribe: (listener) => {
         if (disposed) return () => {}
         listeners.add(listener)
         return () => { listeners.delete(listener) }
+      },
+    },
+    pendingInteractions: {
+      getSnapshot: () => (disposed ? EMPTY_PENDING_INTERACTIONS : activePending?.getSnapshot?.() ?? EMPTY_PENDING_INTERACTIONS),
+      subscribe: (listener) => {
+        if (disposed) return () => {}
+        pendingListeners.add(listener)
+        return () => { pendingListeners.delete(listener) }
       },
     },
     dispose: () => {
@@ -182,6 +201,7 @@ export function createSessionStatusSource(ctx) {
       cachedPendingRef = undefined
       cachedMerged = EMPTY_SESSION_STATUS
       listeners.clear()
+      pendingListeners.clear()
       dottedFiber?.dispose?.()
       pendingFiber?.dispose?.()
     },
