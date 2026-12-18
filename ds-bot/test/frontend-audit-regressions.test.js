@@ -952,6 +952,125 @@ test('room-chat adapter renders distinct group members and round events in ChatR
     assert.match(expandedText, /INVALID_REQUEST/)
     assert.match(expandedText, /req-group-400/)
     assert.match(expandedText, /Hide details/)
+
+    // Group failure rows offer a Retry headerAction for the latest unresolved failure per member.
+    const retryCalls = []
+    const reportedErrors = []
+    let pendingResume = null
+    const retryRoom = {
+      id: 'r1',
+      name: 'Desk',
+      members: ['b1', 'b2'],
+      memberSessions: { b1: 'r1-b1', b2: 'r1-b2' },
+    }
+    const retryRoster = {
+      ...roster,
+      byId: {
+        b1: { id: 'b1', name: 'Alpha', color: 'blue', blocked: { code: 'AUTH', roomId: 'r1', sessionId: 'r1-b1', at: 1700 } },
+        b2: { id: 'b2', name: 'Beta', color: 'green' },
+      },
+      rooms: [retryRoom],
+      roomsById: { r1: retryRoom },
+    }
+    const retryActions = {
+      openSession() {},
+      showDetails() {},
+      quote() {},
+      resume(botId, target) {
+        retryCalls.push([botId, target])
+        return new Promise((resolve, reject) => { pendingResume = { resolve, reject } })
+      },
+      reportError(error, where) {
+        reportedErrors.push([String(error?.message ?? error), where])
+      },
+    }
+    const retryItems = adaptRoomItems([
+      { id: 'f-old', kind: 'event', event: 'failed', botId: 'b2', name: 'Beta', color: 'green', code: 'TIMEOUT', text: 'old timeout', time: 2000 },
+      { id: 'f-auth', kind: 'event', event: 'failed', botId: 'b1', name: 'Alpha', color: 'blue', code: 'AUTH', status: 401, text: '401', time: 2100 },
+      { id: 'f-net', kind: 'event', event: 'failed', botId: 'b2', name: 'Beta', color: 'green', code: 'TRANSPORT', text: 'fetch failed', time: 2200 },
+    ])
+    const retryBtnOf = row => findAll(row, n => n.type === 'button' && hasClass(n, 'bt-fail-retry'))[0]
+    let retryTree = harness.render(harness.React.createElement(ChatRows, {
+      items: retryItems,
+      sessionId: 'r1',
+      roster: retryRoster,
+      actions: retryActions,
+      clock: false,
+    }))
+    let retryRows = findAll(retryTree, n => hasClass(n, 'bt-fail-row'))
+    assert.equal(retryRows.length, 3)
+    assert.equal(retryBtnOf(retryRows[0]), undefined, 'older failure for the same member must not show Retry')
+    assert.equal(retryBtnOf(retryRows[1]), undefined, 'credential-blocked member must not show Retry before credentials are fixed')
+    const netRetryBtn = retryBtnOf(retryRows[2])
+    assert.ok(netRetryBtn, 'latest transient group failure must offer a Retry button')
+    assert.equal(textOf(netRetryBtn), 'Retry')
+    assert.equal(netRetryBtn.props.disabled, false)
+
+    // Clicking Retry invokes actions.resume with { sessionId, roomId } and enters Retrying… busy state.
+    netRetryBtn.props.onClick()
+    assert.deepEqual(retryCalls, [['b2', { sessionId: 'r1-b2', roomId: 'r1' }]])
+    retryTree = harness.render(harness.React.createElement(ChatRows, {
+      items: retryItems,
+      sessionId: 'r1',
+      roster: retryRoster,
+      actions: retryActions,
+      clock: false,
+    }))
+    const busyRetryBtn = retryBtnOf(findAll(retryTree, n => hasClass(n, 'bt-fail-row'))[2])
+    assert.equal(textOf(busyRetryBtn), 'Retrying…')
+    assert.equal(busyRetryBtn.props.disabled, true)
+
+    // A rejected resume reports the error and restores the Retry button.
+    pendingResume.reject(new Error('network blip'))
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.deepEqual(reportedErrors, [['network blip', 'group-retry']])
+    retryTree = harness.render(harness.React.createElement(ChatRows, {
+      items: retryItems,
+      sessionId: 'r1',
+      roster: retryRoster,
+      actions: retryActions,
+      clock: false,
+    }))
+    assert.equal(textOf(retryBtnOf(findAll(retryTree, n => hasClass(n, 'bt-fail-row'))[2])), 'Retry')
+
+    // When useWork reports the member active in the room, Retry stays disabled in Retrying… state.
+    const activeWork = selector => selector({ rooms: { r1: [{ botId: 'b2', tool: 'shell' }] } })
+    retryTree = harness.render(harness.React.createElement(ChatRows, {
+      items: retryItems,
+      sessionId: 'r1',
+      roster: retryRoster,
+      actions: retryActions,
+      useWork: activeWork,
+      clock: false,
+    }))
+    const externalBusyBtn = retryBtnOf(findAll(retryTree, n => hasClass(n, 'bt-fail-row'))[2])
+    assert.equal(textOf(externalBusyBtn), 'Retrying…')
+    assert.equal(externalBusyBtn.props.disabled, true)
+
+    // Once the member posts a subsequent reply, the Retry button retires automatically.
+    const recoveredItems = adaptRoomItems([
+      { id: 'f-net', kind: 'event', event: 'failed', botId: 'b2', name: 'Beta', color: 'green', code: 'TRANSPORT', text: 'fetch failed', time: 2200 },
+      { id: 'p-after', kind: 'bot', botId: 'b2', name: 'Beta', color: 'green', text: 'Back online and done.', time: 2300 },
+    ])
+    retryTree = harness.render(harness.React.createElement(ChatRows, {
+      items: recoveredItems,
+      sessionId: 'r1',
+      roster: retryRoster,
+      actions: retryActions,
+      clock: false,
+    }))
+    assert.equal(retryBtnOf(findAll(retryTree, n => hasClass(n, 'bt-fail-row'))[0]), undefined)
+
+    // Read-only windows never show Retry.
+    retryTree = harness.render(harness.React.createElement(ChatRows, {
+      items: retryItems,
+      sessionId: 'r1',
+      roster: { ...retryRoster, readOnly: true },
+      actions: retryActions,
+      clock: false,
+    }))
+    assert.equal(findAll(retryTree, n => n.type === 'button' && hasClass(n, 'bt-fail-retry')).length, 0)
     harness.unmount()
   } finally {
     globalThis.window = origWin

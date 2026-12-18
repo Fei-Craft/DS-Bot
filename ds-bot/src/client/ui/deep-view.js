@@ -787,6 +787,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool-head-action{flex:none;display:inline-flex;align-items:center;padding-right:8px}
 .dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .dsb-tool-action:hover:not(:disabled){background:var(--bt-active);color:var(--bt-accent)}
+.dsb-tool-action:disabled{opacity:.5;cursor:default}
 .dsb-tool-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-tool-head{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
 .dsb-tool-head:hover:not(:disabled){background:var(--bt-hover)}

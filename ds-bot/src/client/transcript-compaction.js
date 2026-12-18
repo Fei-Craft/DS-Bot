@@ -232,3 +232,50 @@ export const compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) =
   mergeFail: (_a, b, repeatCount) => ({ ...b, reply: { ...b.reply, repeatCount } }),
   group: items => ({ kind: 'event-group', index: items[0].index, items }),
 })
+
+const FAILURE_SUPERSEDING_RELAYS = new Set(['done', 'working', 'resumed', 'stopped', 'approval'])
+
+function trackRelayProgression(reply, at, latestByBot, allowFailed) {
+  if (!reply || typeof reply !== 'object' || typeof reply.botId !== 'string' || reply.botId === '') return
+  if (reply.kind === undefined || FAILURE_SUPERSEDING_RELAYS.has(reply.kind)) {
+    latestByBot.delete(reply.botId)
+  } else if (reply.kind === 'failed') {
+    if (allowFailed) latestByBot.set(reply.botId, at)
+    else latestByBot.delete(reply.botId)
+  }
+}
+
+export function latestGroupFailureIndices(rows, { sessionId } = {}) {
+  const latestByBot = new Map()
+  if (!Array.isArray(rows)) return new Set()
+  for (let at = 0; at < rows.length; at += 1) {
+    const row = rows[at]
+    if (!row || typeof row !== 'object') continue
+    const inCurrentPart = sessionId === undefined || row.sessionId === undefined || row.sessionId === sessionId
+    if (row.kind === 'post') {
+      if (typeof row.botId === 'string' && row.botId !== '') latestByBot.delete(row.botId)
+    } else if (row.kind === 'relay') {
+      trackRelayProgression(row.reply, at, latestByBot, inCurrentPart)
+    } else if (row.kind === 'event-group' && Array.isArray(row.items)) {
+      for (const item of row.items) {
+        if (item?.kind === 'relay') trackRelayProgression(item.reply, -1, latestByBot, false)
+      }
+    }
+  }
+  return new Set(latestByBot.values())
+}
+
+export function latestGroupReplyFailureIndices(entries) {
+  const latestByBot = new Map()
+  if (!Array.isArray(entries)) return new Set()
+  for (let at = 0; at < entries.length; at += 1) {
+    const entry = entries[at]
+    if (!entry || typeof entry !== 'object') continue
+    if (entry.kind === 'event-group' && Array.isArray(entry.items)) {
+      for (const item of entry.items) trackRelayProgression(item?.reply, -1, latestByBot, false)
+    } else {
+      trackRelayProgression(entry.reply, at, latestByBot, true)
+    }
+  }
+  return new Set(latestByBot.values())
+}
