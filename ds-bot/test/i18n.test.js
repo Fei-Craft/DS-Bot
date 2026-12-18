@@ -8,6 +8,7 @@ import { DSH_KO, HOST_ERRORS_KO } from '../src/client/locales/ko.js'
 import { DSH_ES, HOST_ERRORS_ES } from '../src/client/locales/es.js'
 import { DSH_FR, HOST_ERRORS_FR } from '../src/client/locales/fr.js'
 import { DSH_DE, HOST_ERRORS_DE } from '../src/client/locales/de.js'
+import { DSH_RU, HOST_ERRORS_RU } from '../src/client/locales/ru.js'
 
 function fakeLocale(initial = 'zh') {
   let active = initial
@@ -59,7 +60,7 @@ function fakeLocale(initial = 'zh') {
 test('i18n starts English-only and loads non-English locales dynamically on demand', async () => {
   assert.deepEqual(Object.keys(DICTIONARY), [])
   assert.equal(isLocaleLoaded('en'), true)
-  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']) {
     assert.equal(isLocaleLoaded(loc), false, `${loc} should not be eagerly loaded`)
   }
   const mock = fakeLocale('en')
@@ -78,7 +79,7 @@ test('i18n starts English-only and loads non-English locales dynamically on dema
     off()
   }
   await loadAllLocales()
-  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']) {
     assert.equal(isLocaleLoaded(loc), true)
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Reload window'), `${loc} must include Reload window translation`)
     assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, 'Reload window?'), `${loc} must include Reload window? translation`)
@@ -163,7 +164,7 @@ test('every literal the client translates has an entry in all supported locales'
     new URL('../src/shared/', import.meta.url),
   ]
   const missing = []
-  const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
+  const locales = ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']
   for (const dir of dirs) {
     for (const name of readdirSync(dir).filter(file => file.endsWith('.js'))) {
       const text = readFileSync(new URL(name, dir), 'utf8')
@@ -180,7 +181,7 @@ test('every literal the client translates has an entry in all supported locales'
 
 test('every DICTIONARY.zh key exists in all other supported locales', () => {
   const missing = []
-  const locales = ['zh-TW', 'ja', 'ko', 'es', 'fr', 'de']
+  const locales = ['zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']
   for (const key of Object.keys(DICTIONARY.zh)) {
     for (const loc of locales) {
       if (!Object.hasOwn(DICTIONARY[loc] ?? {}, key)) missing.push(`${loc}: ${key}`)
@@ -197,7 +198,7 @@ test('the group task board heading has its own key, apart from the drawer Tasks 
   assert.equal(DICTIONARY.zh['Task board'], '任务板')
   assert.equal(DICTIONARY.zh.Tasks, '任务')
   assert.equal(DICTIONARY['zh-TW']['Task board'], '任務板')
-  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']) {
     assert.notEqual(DICTIONARY[loc]['Task board'], DICTIONARY[loc].Tasks, loc)
   }
 })
@@ -209,8 +210,8 @@ test('copy follows the DSH language across all locales and stays English without
   const mock = fakeLocale('zh')
   const off = installLocale(mock)
   try {
-    assert.equal(LANGUAGES.length, 6)
-    assert.equal(mock.getLocale().locales.length, 8)
+    assert.equal(LANGUAGES.length, 7)
+    assert.equal(mock.getLocale().locales.length, 9)
     assert.equal(language(), 'zh')
     assert.equal(dateLocale(), 'zh-CN')
     assert.equal(t('Message {name}', { name: 'Chief' }), '给 Chief 发消息')
@@ -228,7 +229,7 @@ test('copy follows the DSH language across all locales and stays English without
     assert.equal(t('Settings'), '設定')
     assert.equal(hostText('There is no entry 9.'), '沒有第 9 條')
 
-    for (const [loc, expectedDate] of [['ja', 'ja-JP'], ['ko', 'ko-KR'], ['es', 'es-ES'], ['fr', 'fr-FR'], ['de', 'de-DE']]) {
+    for (const [loc, expectedDate] of [['ja', 'ja-JP'], ['ko', 'ko-KR'], ['es', 'es-ES'], ['fr', 'fr-FR'], ['de', 'de-DE'], ['ru', 'ru-RU']]) {
       mock.setActive(loc)
       assert.equal(dateLocale(), expectedDate)
       assert.notEqual(t('Settings'), 'Settings')
@@ -260,6 +261,7 @@ test('HOST_ERRORS and DSH_LOCALE_PACKS stay aligned across all locales', () => {
     es: HOST_ERRORS_ES,
     fr: HOST_ERRORS_FR,
     de: HOST_ERRORS_DE,
+    ru: HOST_ERRORS_RU,
   }
   const base = HOST_ERRORS_JA
   assert.ok(Array.isArray(base) && base.length > 0)
@@ -276,7 +278,7 @@ test('HOST_ERRORS and DSH_LOCALE_PACKS stay aligned across all locales', () => {
     }
   }
 
-  const dshPacks = { ko: DSH_KO, es: DSH_ES, fr: DSH_FR, de: DSH_DE }
+  const dshPacks = { ko: DSH_KO, es: DSH_ES, fr: DSH_FR, de: DSH_DE, ru: DSH_RU }
   const jaNamespaces = Object.keys(DSH_JA)
   for (const [loc, pack] of Object.entries(dshPacks)) {
     assert.deepEqual(Object.keys(pack), jaNamespaces, `DSH namespaces mismatch for ${loc}`)
@@ -414,7 +416,7 @@ test('user-facing host errors translate across all non-English locales', () => {
   const mock = fakeLocale('zh')
   const off = installLocale(mock)
   try {
-    for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+    for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']) {
       mock.setActive(loc)
       const missing = samples.filter(msg => hostText(msg) === msg)
       assert.deepEqual(missing, [], `${loc} left host errors untranslated`)
@@ -510,7 +512,7 @@ test('unloading DS Bot removes only its own dictionaries', async (t) => {
   removeOwner()
 })
 
-test('built plugin client.js registers all 7 non-English locales synchronously without async regression', async () => {
+test('built plugin client.js registers all 8 non-English locales synchronously without async regression', async () => {
   const { runInNewContext } = await import('node:vm')
   const code = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   let entry = null
@@ -542,7 +544,7 @@ test('built plugin client.js registers all 7 non-English locales synchronously w
   const plugin = entry.factory(() => stub())
   assert.equal(typeof plugin.apply, 'function')
 
-  // Verify the built plugin registers all 7 non-English dictionaries synchronously on installLocale.
+  // Verify the built plugin registers all 8 non-English dictionaries synchronously on installLocale.
   const mock = fakeLocale('en')
   const registered = new Map()
   const origRegister = mock.register
@@ -577,7 +579,7 @@ test('built plugin client.js registers all 7 non-English locales synchronously w
     // Only locale initialization at the top of apply() is exercised here.
   }
   try {
-    for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+    for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']) {
       assert.ok(registered.has(loc), `plugin client.js must synchronously register ${loc}`)
       mock.setActive(loc)
       const translated = mock.bind('ds-bot')('Settings')
@@ -599,7 +601,7 @@ test('message jump notices are translated in every supported locale', async () =
   const mock = fakeLocale('en')
   const off = installLocale(mock)
   try {
-    for (const locale of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+    for (const locale of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru']) {
       mock.setActive(locale)
       await ensureLocale(locale)
       for (const key of keys) assert.notEqual(t(key), key, `${locale}: ${key}`)

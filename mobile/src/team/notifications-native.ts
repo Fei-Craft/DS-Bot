@@ -39,6 +39,7 @@ export interface UnifiedPushEvent {
 
 interface NativeNotifications {
   ensureChannels(): Promise<boolean>
+  setUiLanguage(lang: string): Promise<boolean>
   areNotificationsEnabled(): Promise<boolean>
   setUiState(mounted: boolean, foreground: boolean): Promise<boolean>
   notify(payload: NativeNoticePayload): Promise<boolean>
@@ -66,6 +67,11 @@ export function isAndroidNotificationsAvailable(): boolean {
 export async function ensureNotificationChannels(): Promise<void> {
   const m = mod()
   if (m !== null) await m.ensureChannels().catch(() => {})
+}
+
+export async function setNativeUiLanguage(lang: 'system' | 'zh' | 'ru' | 'en'): Promise<void> {
+  const m = mod()
+  if (m !== null) await m.setUiLanguage(lang).catch(() => {})
 }
 
 export async function areSystemNotificationsEnabled(): Promise<boolean> {

@@ -37,6 +37,7 @@ export interface UnifiedPushEvent {
 
 export const isAndroidNotificationsAvailable = () => false
 export const ensureNotificationChannels = async () => {}
+export const setNativeUiLanguage = async (_lang: 'system' | 'zh' | 'ru' | 'en') => {}
 export const areSystemNotificationsEnabled = async () => false
 export const setNativeUiState = async (_mounted: boolean, _foreground: boolean) => {}
 export const postNativeNotification = async (_payload: NativeNoticePayload) => false

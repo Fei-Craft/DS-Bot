@@ -656,6 +656,6 @@ test('the Appearance page words are its own, not a word from another page that r
     assert.doesNotMatch(page, new RegExp(`t\\('${word}'\\)|, '${word}'\\]`), word)
   }
   for (const word of ['Window background', 'Start color', 'End color', 'Light mode', 'Dark mode', 'Background color', 'Text color', 'More settings', 'Fewer settings']) {
-    for (const lang of ['zh', 'ja', 'ko', 'es', 'fr', 'de']) assert.ok(Object.hasOwn(DICTIONARY[lang], word), `${lang}: ${word}`)
+    for (const lang of ['zh', 'ja', 'ko', 'es', 'fr', 'de', 'ru']) assert.ok(Object.hasOwn(DICTIONARY[lang], word), `${lang}: ${word}`)
   }
 })

@@ -7,6 +7,7 @@ import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackPar
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
 import { setLang } from './src/ui/i18n.ts'
+import { setNativeUiLanguage } from './src/team/notifications-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
@@ -46,9 +47,10 @@ function useLang(): string | undefined {
   const [lang, setLangState] = useState<string | undefined>(undefined)
   useEffect(() => {
     const apply = (prefs: Record<string, string>) => {
-      const next = prefs.lang === 'zh' || prefs.lang === 'en' ? prefs.lang : 'system'
+      const next = prefs.lang === 'zh' || prefs.lang === 'ru' || prefs.lang === 'en' ? prefs.lang : 'system'
       setLang(next)
       setLangState(next)
+      void setNativeUiLanguage(next)
     }
     const read = () => void readPrefs().then(apply).catch(() => apply({}))
     read()

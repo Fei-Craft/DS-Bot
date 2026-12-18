@@ -1,5 +1,5 @@
 // Interface copy follows the active locale. Keys are the English text so English needs no
-// dictionary; `zh`, `zh-TW`, `ja`, `ko`, `es`, `fr` and `de` load dynamically on demand.
+// dictionary; `zh`, `zh-TW`, `ja`, `ko`, `es`, `fr`, `de` and `ru` load dynamically on demand.
 // Single-file consumers (such as the DSH plugin bundle) import `./locales/all.js` to
 // pre-register every pack synchronously.
 
@@ -12,6 +12,7 @@ export const LANGUAGES = [
   { id: 'es', label: 'Español', fallback: 'en' },
   { id: 'fr', label: 'Français', fallback: 'en' },
   { id: 'de', label: 'Deutsch', fallback: 'en' },
+  { id: 'ru', label: 'Русский', fallback: 'en' },
 ]
 
 export const DICTIONARY = {}
@@ -19,7 +20,7 @@ export const DICTIONARY = {}
 const HOST_ERROR_TABLE = {}
 const DSH_LOCALE_PACKS = {}
 
-const SUPPORTED_LOCALES = new Set(['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'])
+const SUPPORTED_LOCALES = new Set(['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'ru'])
 
 const DATE_LOCALES = {
   zh: 'zh-CN',
@@ -29,6 +30,7 @@ const DATE_LOCALES = {
   es: 'es-ES',
   fr: 'fr-FR',
   de: 'de-DE',
+  ru: 'ru-RU',
   en: 'en-US',
 }
 
@@ -122,6 +124,10 @@ const LOCALE_LOADERS = {
   de: async (attempt = 0) => {
     const { DSH_DE, HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('./locales/de.js'), attempt)
     return { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE }
+  },
+  ru: async (attempt = 0) => {
+    const { DSH_RU, HOST_ERRORS_RU, RU } = await importLocaleChunk('ru', () => import('./locales/ru.js'), attempt)
+    return { dict: RU, hostErrors: HOST_ERRORS_RU, dsh: DSH_RU }
   },
 }
 

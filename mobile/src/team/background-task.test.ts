@@ -126,6 +126,7 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const onStopKeepalive = () => () => {}
+            export const setNativeUiLanguage = async () => {}
             export const updateBackgroundStatusText = async (text) => {
               globalThis.__bgMocks.statusTexts.push(text)
               if (globalThis.__bgMocks.statusTextImpl) await globalThis.__bgMocks.statusTextImpl(text)
