@@ -12,7 +12,7 @@ import { primeEarlierPages } from '../../../ds-bot/src/client/earlier-cache.js'
 import { MarkdownText, fileExtension, fileSizeText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { JsonBlock } from './json-block.js'
 import { FOLD_HUGE, useFold } from '../../../ds-bot/src/client/fold.js'
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
+import { CheckIcon, ChevronDownIcon, CopyIcon, FileIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { LearningTurnTail } from '../../../ds-bot/src/client/learning-card.js'
 import { BotMark } from '../../../ds-bot/src/client/mark.js'
@@ -100,6 +100,47 @@ function estimateSessionLogBytes(log) {
 // Scoped per `feed` instance so different sessions/tests never share cached logs,
 // while switching Bots or visiting Settings and returning paints instantaneously.
 const feedSessionLogCaches = new WeakMap()
+// Per-session bounded LRU cache of measured committed row heights keyed by stable `row.key`,
+// paired with the container width at measurement time so long (>250 events), streaming, cold,
+// and incrementally updated sessions restore accurately without width-change pollution.
+const MAX_ROW_HEIGHT_SESSIONS = 100
+const MAX_ROW_HEIGHT_ENTRIES = 500
+const sessionRowHeights = new Map()
+
+function readCachedRowHeights(sessionId, width) {
+  if (!sessionId || !(width > 0)) return null
+  const entry = sessionRowHeights.get(sessionId)
+  if (!entry || Math.abs(entry.width - width) > 1) return null
+  sessionRowHeights.delete(sessionId)
+  sessionRowHeights.set(sessionId, entry)
+  return new Map(entry.map)
+}
+
+function writeCachedRowHeights(sessionId, width, measuredMap) {
+  if (!sessionId || !(width > 0) || !measuredMap) return
+  let entry = sessionRowHeights.get(sessionId)
+  if (!entry || Math.abs(entry.width - width) > 1) {
+    entry = { width, map: new Map() }
+  } else {
+    entry.width = width
+    sessionRowHeights.delete(sessionId)
+  }
+  for (const [key, height] of measuredMap) {
+    if (entry.map.has(key)) entry.map.delete(key)
+    entry.map.set(key, height)
+  }
+  while (entry.map.size > MAX_ROW_HEIGHT_ENTRIES) {
+    const oldest = entry.map.keys().next().value
+    if (oldest === undefined) break
+    entry.map.delete(oldest)
+  }
+  sessionRowHeights.set(sessionId, entry)
+  while (sessionRowHeights.size > MAX_ROW_HEIGHT_SESSIONS) {
+    const oldest = sessionRowHeights.keys().next().value
+    if (oldest === undefined) break
+    sessionRowHeights.delete(oldest)
+  }
+}
 
 function getSessionLogCache(feed, fallbackRef) {
   if (feed && typeof feed === 'object') {
@@ -1489,7 +1530,7 @@ function hasBotToolInTree(block) {
 // row itself renders, so a committed tool card renders once per roster or language change
 // and never per stream chunk. `lang` rides along because the cards carry translated copy.
 const SessionToolRow = memo(function SessionToolRow({
-  row, classic = false, cwd, sessionId, bot, roster, actions, registry, lang,
+  row, classic = false, cwd, sessionId, bot, roster, actions, registry,
   loadImage, feed, readOnly, subagentCatalog, onOpenSubagent,
   useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
 }) {
@@ -1992,7 +2033,7 @@ export function SessionTranscript({
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
   useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer,
   thinkingAt, hasMore = false, quietSeq = -1, reloadEpoch = 0, forceFullMount = false,
-  scrollerRef, following = true,
+  scrollerRef, following = true, initialScrollTop,
   onDeferState, onTailHydrated, onProgrammaticScroll, registry = defaultSlots,
 }) {
   // The memoized rows read `t()` at render time, so the language travels as a prop:
@@ -2006,11 +2047,11 @@ export function SessionTranscript({
   // measures real rendered DOM heights (via commit + ResizeObserver) into `measuredHeightsRef`,
   // anchors scroll position to the first visible DOM element before/after window slides, and
   // keeps only rows near the viewport (plus generous overscan) mounted in the DOM.
-  const measuredHeightsRef = useRef({ sessionId: null, map: new Map() })
+  const measuredHeightsRef = useRef({ sessionId: null, width: 0, map: new Map() })
   const heightsDirtyRef = useRef(false)
   const anchorRef = useRef(null)
   if (measuredHeightsRef.current.sessionId !== sessionId) {
-    measuredHeightsRef.current = { sessionId, map: new Map() }
+    measuredHeightsRef.current = { sessionId, width: 0, map: new Map() }
     heightsDirtyRef.current = false
     anchorRef.current = null
   }
@@ -2027,6 +2068,42 @@ export function SessionTranscript({
     && typeof requestAnimationFrame === 'function'
     && globalThis.IS_REACT_ACT_ENVIRONMENT !== true
 
+  // Only delay the initial mount. A transcript crossing the threshold later
+  // must keep its existing contents while the window is being measured.
+  const mountedSessionRef = useRef(null)
+  const preparing = canVirtualize && !activeMetrics.height
+    && mountedSessionRef.current !== sessionId && typeof onDeferState === 'function'
+  const initialScrollTopRef = useRef(initialScrollTop)
+  initialScrollTopRef.current = initialScrollTop
+  const initVirtualWindow = useCallback((node) => {
+    const height = node?.clientHeight || 0
+    if (!height) return false
+    const width = node.clientWidth || 0
+    const cached = readCachedRowHeights(sessionId, width)
+    if (cached) {
+      measuredHeightsRef.current = { sessionId, width, map: cached }
+    } else if (width > 0) {
+      measuredHeightsRef.current.width = width
+    }
+    const flowTop = node.querySelector('[data-bt-flow]')?.offsetTop ?? 0
+    const scrollTop = Number.isFinite(initialScrollTopRef.current)
+      ? initialScrollTopRef.current
+      : (node.scrollTop || 0)
+    setViewportMetrics({ sessionId, scrollTop, height, flowTop })
+    return true
+  }, [sessionId])
+  useLayoutEffect(() => {
+    if (!preparing) return
+    const node = scrollerRef?.current
+    if (!node) return
+    initVirtualWindow(node)
+  }, [preparing, scrollerRef, initVirtualWindow])
+  const onDeferStateRef = useRef(onDeferState)
+  onDeferStateRef.current = onDeferState
+  useLayoutEffect(() => () => {
+    onDeferStateRef.current?.(false, 0, 0, false, false)
+  }, [])
+
   const measureFlowRowsRef = useRef(null)
   const scheduleSyncRef = useRef(null)
   const onProgrammaticScrollRef = useRef(onProgrammaticScroll)
@@ -2042,6 +2119,10 @@ export function SessionTranscript({
     let rafId = 0
     const sync = () => {
       rafId = 0
+      if (preparing) {
+        initVirtualWindow(scroller)
+        return
+      }
       const nextHeight = scroller.clientHeight || 0
       const nextTop = scroller.scrollTop || 0
       const nextFlowTop = flow ? flow.offsetTop : 0
@@ -2087,7 +2168,7 @@ export function SessionTranscript({
       if (!isLiveFollowingRef.current) measureFlowRowsRef.current?.()
       schedule()
     }
-    sync()
+    if (!preparing) sync()
     scroller.addEventListener('scroll', schedule, { passive: true })
     let ro = null
     if (typeof ResizeObserver === 'function') {
@@ -2101,7 +2182,7 @@ export function SessionTranscript({
       ro?.disconnect()
       if (rafId !== 0) cancelAnimationFrame(rafId)
     }
-  }, [canVirtualize, scrollerRef, sessionId, following])
+  }, [canVirtualize, scrollerRef, sessionId, following, preparing, initVirtualWindow])
 
   const virtualActive = canVirtualize && activeMetrics.height > 0
   useLayoutEffect(() => {
@@ -2168,10 +2249,22 @@ export function SessionTranscript({
   const prevTopRef = useRef({ sessionId: null, start: 0, topPx: 0 })
   const measureMountedSlice = useCallback(() => {
     if (!virtualActive) return
-    const flow = scrollerRef?.current?.querySelector?.('[data-bt-flow]')
+    const scroller = scrollerRef?.current
+    const flow = scroller?.querySelector?.('[data-bt-flow]')
     if (!flow) return
-    const map = measuredHeightsRef.current.map
+    const width = scroller.clientWidth || 0
+    const bucket = measuredHeightsRef.current
+    const map = bucket.map
     let changed = false
+    let widthChanged = false
+    if (width > 0) {
+      if (bucket.width > 0 && Math.abs(bucket.width - width) > 1) {
+        map.clear()
+        widthChanged = true
+        changed = true
+      }
+      bucket.width = width
+    }
     for (let el = flow.firstElementChild; el; el = el.nextElementSibling) {
       const key = el.getAttribute('data-bt-vrow')
       if (!key) continue
@@ -2179,18 +2272,29 @@ export function SessionTranscript({
       const nextH = hPx > 0 ? hPx + VIRTUAL_ROW_GAP_PX : 0
       const prevH = map.get(key)
       if (prevH === undefined || Math.abs(prevH - nextH) > 2) {
+        if (map.has(key)) map.delete(key)
         map.set(key, nextH)
         changed = true
       }
+    }
+    while (map.size > MAX_ROW_HEIGHT_ENTRIES) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined) break
+      map.delete(oldest)
+    }
+    if (width > 0 && (changed || widthChanged || !sessionRowHeights.has(sessionId))) {
+      writeCachedRowHeights(sessionId, width, map)
     }
     if (changed) {
       heightsDirtyRef.current = true
       scheduleSyncRef.current?.()
     }
-  }, [virtualActive, scrollerRef])
+  }, [virtualActive, scrollerRef, sessionId])
   measureFlowRowsRef.current = measureMountedSlice
   useLayoutEffect(() => {
-    wasFollowingRef.current = following
+    // A restored slice starts at the saved offset, not a scroll-away from the tail.
+    wasFollowingRef.current = !preparing && following
+    if (!preparing && totalCommitted > 0) mountedSessionRef.current = sessionId
     if (virtualActive) {
       const scroller = scrollerRef?.current
       const flow = scroller?.querySelector?.('[data-bt-flow]')
@@ -2213,8 +2317,8 @@ export function SessionTranscript({
       measureMountedSlice()
       anchorRef.current = !following && scroller && flow ? captureViewportAnchor(scroller, flow) : null
     }
-    if (typeof onTailHydrated === 'function') onTailHydrated()
-  }, [mountedCount, deferHead, onTailHydrated, virtualActive, following, scrollerRef, sessionId, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, measureMountedSlice])
+    if (!preparing && typeof onTailHydrated === 'function') onTailHydrated(virtualActive)
+  }, [mountedCount, deferHead, onTailHydrated, preparing, virtualActive, following, scrollerRef, sessionId, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, measureMountedSlice])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })
@@ -2465,7 +2569,8 @@ export function SessionTranscript({
     return count
   }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking])
   if (typeof onDeferState === 'function') {
-    onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount, visibleRowCount, showTopEarlierParts || hasPartStart)
+    onDeferState(deferHead, virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount,
+      visibleRowCount, showTopEarlierParts || hasPartStart, preparing)
   }
   const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
     () => scanRowMeta(rowParts.committed, rowParts.committed.length, classic, showThinking),
@@ -2663,6 +2768,7 @@ export function SessionTranscript({
     onSubmit: handleSubmitFeedback,
   }) : null
 
+  if (preparing) return null
   return [
     ...(showTopEarlierParts ? [h(EarlierParts, { key: `earlier-parts:${bot?.id ?? sessionId}`, ...earlierPartsProps })] : []),
     ...projected,

@@ -1,0 +1,641 @@
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import { chromium } from 'playwright-core'
+import { build } from 'vite'
+import config from '../vite.config.js'
+
+// Use the desktop renderer, including its CSS, virtual window, session log and scroll cache.
+// Only the host is simulated. Hold the next snapshot to distinguish a cached mount from
+// a new load, without racing a timer against React's layout effects.
+const entry = `
+  import { createElement as h } from 'react'
+  import { createRoot } from 'react-dom/client'
+  import { Transcript, getCachedScrollPosition } from './chat-transcript.js'
+  import './composer.css'
+  import './app.css'
+  import './composer-classic.css'
+  import './message-parity.css'
+  import 'virtual:ds-bot-eager.css'
+
+  const root = createRoot(document.getElementById('root'))
+  const scrollerRef = { current: null }
+  const makeFeed = () => ({ on: () => () => {} })
+  let feed = makeFeed()
+  let jump = null
+  let roster
+  let hidden = false
+  let currentProps = null
+  const hooks = {
+    useRoster: pick => pick(roster),
+    useUi: pick => pick({ messageJump: jump }),
+    useSessionStatus: pick => pick(new Map()),
+  }
+  window.cached = getCachedScrollPosition
+  window.fetch = async (url, init) => {
+    const parsed = new URL(url, location.href)
+    if (parsed.pathname.endsWith('/api/bot')) {
+      const req = JSON.parse(init?.body ?? '{}')
+      if (req.endpoint === 'room-chat') {
+        return new Promise(resolve => {
+          window.deliverRoom = items => {
+            window.deliverRoom = null
+            resolve(new Response(JSON.stringify({
+              ok: true,
+              value: { items, tip: { sessionId: req.payload?.roomId } },
+            }), { headers: { 'Content-Type': 'application/json' } }))
+          }
+        })
+      }
+      return new Response(JSON.stringify({ ok: true, value: { items: [] } }), { headers: { 'Content-Type': 'application/json' } })
+    }
+    const id = parsed.searchParams.get('id')
+    return new Response(new ReadableStream({
+      start(controller) {
+        window.deliver = (records, extra = {}) => {
+          const frame = { type: 'snapshot', header: { id }, records, cursor: records.length, hasMore: false, ...extra }
+          controller.enqueue(new TextEncoder().encode('event: frame\\ndata: ' + JSON.stringify(frame) + '\\n\\n'))
+          window.deliver = null
+        }
+      },
+    }), { headers: { 'Content-Type': 'text/event-stream' } })
+  }
+
+  const renderCurrent = () => {
+    if (!currentProps) return
+    const style = hidden ? { display: 'none' } : undefined
+    root.render(h('main', { className: 'dsb-main', style },
+      h('div', { className: 'dsb-chat' }, h(Transcript, {
+        ...currentProps,
+        scrollerRef,
+        hooks,
+        feed,
+        pending: [],
+        transcriptPending: [],
+      }))))
+  }
+  window.setHidden = value => {
+    hidden = Boolean(value)
+    const main = document.querySelector('.dsb-main')
+    if (main) main.style.display = hidden ? 'none' : ''
+  }
+  window.openChat = (id, cold, opts = {}) => {
+    if (cold) feed = makeFeed()
+    if (typeof opts.hidden === 'boolean') hidden = opts.hidden
+    window.deliver = null
+    window.deliverRoom = null
+    const isRoom = opts.isRoom === true
+    const isClassic = opts.isClassic === true
+    const bot = isRoom ? null : { id, sessionId: id, name: 'Bot', parts: [] }
+    const room = isRoom ? { id, sessionId: id, name: 'Room', members: ['b1'], parts: [] } : null
+    roster = {
+      bots: bot ? [bot] : [{ id: 'b1', sessionId: 'b1', name: 'Bot', parts: [] }],
+      byId: bot ? { [id]: bot } : { b1: { id: 'b1', sessionId: 'b1', name: 'Bot', parts: [] } },
+      rooms: room ? [room] : [],
+      roomsById: room ? { [id]: room } : {},
+      prefs: {},
+      exchangeTurns: {},
+    }
+    const actions = { finishMessageJump() { jump = null; renderCurrent() } }
+    currentProps = {
+      key: id,
+      sessionId: id,
+      viewedSessionId: id,
+      activeSessionId: id,
+      bot,
+      room,
+      isRoom,
+      isClassic,
+      actions,
+    }
+    window.jumpTo = messageId => { jump = { sessionId: id, messageId, role: 'prompt' }; renderCurrent() }
+    renderCurrent()
+  }
+`
+
+// Serve Vite's in-memory output via Playwright, without a dev server or app/dist.
+let browser
+let browserSkipReason = null
+const files = new Map()
+before(async () => {
+  const executablePath = process.env.BROWSER_EXECUTABLE_PATH
+  try {
+    try {
+      browser = await chromium.launch({ executablePath })
+    } catch (error) {
+      if (executablePath || !/not found|doesn't exist|not installed/i.test(error.message)) throw error
+      browser = await chromium.launch({ channel: 'chrome' })
+    }
+  } catch (error) {
+    if (!process.env.CI && !executablePath && /not found|doesn't exist|not installed/i.test(error.message)) {
+      browserSkipReason = 'Chromium or Chrome is required for session scroll restore browser tests'
+      return
+    }
+    throw error
+  }
+  const input = join(config.root, 'src', 'scroll-fixture.js').replaceAll('\\', '/')
+  const bundle = await build({
+    ...config,
+    configFile: false,
+    logLevel: 'error',
+    plugins: [{
+      name: 'scroll-fixture',
+      resolveId: id => id === input ? input : null,
+      load: id => id === input ? entry : null,
+    }, ...config.plugins],
+    build: {
+      write: false, minify: false, cssCodeSplit: false,
+      rolldownOptions: { input, output: { entryFileNames: 'entry.js', assetFileNames: 'assets/[name][extname]' } },
+    },
+  })
+  for (const file of bundle.output) files.set('/' + file.fileName, file.code ?? file.source)
+  assert.ok(files.has('/assets/style.css'))
+})
+after(() => browser?.close())
+
+async function fixture(t) {
+  if (browserSkipReason) {
+    t.skip(browserSkipReason)
+    return null
+  }
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  t.after(async () => {
+    await page.close()
+    assert.deepEqual(errors, [])
+  })
+  await page.route('**/*', route => {
+    const { origin, pathname } = new URL(route.request().url())
+    if (origin !== 'http://transcript.test') return route.abort()
+    if (pathname === '/') return route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><link rel="stylesheet" href="/assets/style.css"><div id="root"></div><script type="module" src="/entry.js"></script>',
+    })
+    const body = files.get(pathname)
+    if (!body) return route.abort()
+    return route.fulfill({ body, contentType: pathname.endsWith('.css') ? 'text/css' : 'text/javascript' })
+  })
+  await page.goto('http://transcript.test/')
+  return page
+}
+
+function historyOf(count, kind) {
+  const records = []
+  const push = (type, data) => {
+    const seq = records.length + 1
+    records.push({ type: 'event', event: { type, data, seq, time: 1700000000000 + seq * 1000 } })
+  }
+  for (let turn = 1; turn <= count; turn++) {
+    const prompt = 'Sample prompt ' + turn + '.'
+    push('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: prompt }] })
+    if (!kind) continue
+    push('turn/start', { turn })
+    const text = kind === 'tall-code'
+      ? '**Answer ' + turn + '**\n\n'
+        + Array.from({ length: 18 }, (_, p) => `Paragraph ${p + 1}: ` + 'Detailed explanation with inline `code` and **bold text** spanning multiple wrapped lines. '.repeat(3)).join('\n\n')
+        + '\n\n```text\n' + 'const sampleLineWithLongContent = 1234567890;\n'.repeat(24) + '```'
+      : kind === 'code'
+        ? '**Answer ' + turn + '**\n\n' + 'A long Markdown paragraph with inline `code` and **emphasis**. '.repeat(5)
+          + '\n\n```text\n' + 'const sample = 123;\n'.repeat(18 + (turn - 1) % 8) + '```'
+        : 'Reply number ' + turn
+    push('assistant/message', { turn, step: 1, message: { content: [{ type: 'text', text }] } })
+    push('turn/end', { turn, reason: { kind: 'done' } })
+  }
+  return records
+}
+
+const chat = historyOf(20, 'text') // 20 prompts, 20 replies and 20 turn tails
+const code = historyOf(20, 'code')
+const prompts = historyOf(80)
+
+async function openChat(page, id, cold = false, opts = {}) {
+  await page.evaluate(([key, fresh, options]) => window.openChat(key, fresh, options), [id, cold, opts])
+  if (opts.isRoom) {
+    await page.waitForFunction(() => typeof window.deliverRoom === 'function')
+  } else {
+    await page.waitForFunction(() => typeof window.deliver === 'function')
+  }
+}
+
+async function deliver(page, records, extra = {}) {
+  await page.evaluate(([data, opts]) => window.deliver(data, opts), [records, extra])
+  await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-umsg, .dsb-flow[aria-busy="false"] .dsb-dsh-user')
+}
+
+// Allow scroll events and ResizeObservers to settle across successive animation frames.
+async function position(page, messageId) {
+  return page.evaluate(async id => {
+    const node = document.querySelector('.dsb-scroll')
+    let prev = ''
+    let stable = 0
+    for (let i = 0; i < 120; i++) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const row = id ? node.querySelector('[data-bt-message-id="' + id + '"]') : null
+      const state = {
+        top: node.scrollTop, end: node.scrollHeight - node.clientHeight,
+        following: node.dataset.btFollowingTail === 'true',
+        y: row?.getBoundingClientRect().top ?? null,
+      }
+      const key = JSON.stringify(state)
+      stable = key === prev ? stable + 1 : 0
+      if (stable >= 6) return state
+      prev = key
+    }
+    throw new Error('Transcript did not settle')
+  }, messageId)
+}
+
+async function leaveChat(page, records, top, messageId, id = 'A', { sweep = false, extra = {} } = {}) {
+  await openChat(page, id)
+  await deliver(page, records, extra)
+  await page.waitForSelector('[data-bt-virtual]')
+  let initial = await position(page)
+  if (sweep) {
+    // Walk through the transcript like a real reader so real row heights above the target are measured.
+    const steps = 10
+    for (let s = 0; s <= steps; s += 1) {
+      const y = Math.round((initial.end * s) / steps)
+      await page.locator('.dsb-scroll').evaluate((node, pos) => { node.scrollTop = pos }, y)
+      initial = await position(page)
+    }
+  }
+  const targetTop = typeof top === 'function' ? Math.round(top(initial.end)) : top
+  if (targetTop !== undefined) await page.locator('.dsb-scroll').evaluate((node, y) => { node.scrollTop = y }, targetTop)
+  let before = await position(page, messageId)
+  // Font metrics vary across systems. Keep the same message identity on both sides.
+  if (messageId && (before.y === null || before.y < 0 || before.y >= 600)) {
+    messageId = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('[data-bt-message-id]')]
+      return rows.find(el => {
+        const rect = el.getBoundingClientRect()
+        return rect.bottom > 0 && rect.top < 600
+      })?.dataset.btMessageId
+    })
+    assert.ok(messageId)
+    before = await position(page, messageId)
+  }
+  await openChat(page, 'B')
+  await deliver(page, historyOf(4))
+  const cached = await page.evaluate(key => window.cached(key), id)
+  assert.equal(cached.atBottom, targetTop === undefined)
+  if (targetTop !== undefined) assert.equal(cached.scrollTop, targetTop)
+  return { ...before, messageId, targetTop }
+}
+
+for (const [label, records, top, id] of [
+  ['60 projected rows', chat, 1100, 'event:33'],
+  ['long code blocks', code, 5800, 'event:57'],
+  ['80 prompts', prompts, 3000, 'event:45'],
+]) {
+  test('return to a cached chat restores the reader across ' + label, async t => {
+    const page = await fixture(t)
+    if (!page) return
+    const saved = await leaveChat(page, records, top, id)
+    assert.ok(saved.y !== null && !saved.following)
+    await openChat(page, 'A')
+    await page.waitForSelector('[data-bt-virtual]')
+    const check = async () => {
+      const restored = await position(page, saved.messageId)
+      assert.ok(!restored.following && Math.abs(restored.top - top) <= 2
+        && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+        `cached top ${top}, message y ${saved.y}, restored ${JSON.stringify(restored)}`)
+    }
+    await check()
+    await deliver(page, records)
+    await check()
+  })
+}
+
+for (const [label, records] of [['60 projected rows', chat], ['80 prompts', prompts]]) {
+  test('first virtual window preserves the tail and scroll range for ' + label, async t => {
+    const page = await fixture(t)
+    if (!page) return
+    await openChat(page, 'A')
+    await page.evaluate(() => {
+      const node = document.querySelector('.dsb-scroll')
+      let initial
+      const heights = []
+      const observer = new MutationObserver(() => {
+        const rows = [...node.querySelectorAll('.bt-umsg')]
+        if (!rows.length) return
+        initial ??= rows
+        if (heights.at(-1) !== node.scrollHeight) heights.push(node.scrollHeight)
+      })
+      window.firstWindow = () => {
+        observer.disconnect()
+        const replaced = initial.filter(row => !row.isConnected || !row.closest('.dsb-vrow'))
+        return { mounted: initial.length, replaced: replaced.length, heights }
+      }
+      observer.observe(node, { childList: true, subtree: true })
+    })
+    await deliver(page, records)
+    await page.waitForSelector('[data-bt-virtual]')
+    await position(page)
+    const result = await page.evaluate(() => window.firstWindow())
+    assert.ok(result.mounted > 0)
+    // Some height correction is expected. A jump larger than a viewport is not.
+    assert.ok(result.replaced === 0 && Math.max(...result.heights) - Math.min(...result.heights) <= 600, JSON.stringify(result))
+  })
+}
+
+test('a new chat and a cached chat left at the end both follow the tail', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const first = await leaveChat(page, chat)
+  assert.ok(first.following && first.end > 0 && first.end - first.top <= 1)
+  await openChat(page, 'A')
+  await deliver(page, chat)
+  const back = await position(page)
+  assert.ok(back.following && back.end > 0 && back.end - back.top <= 1)
+})
+
+test('a wheel gesture on the returning cached view wins over the incoming snapshot', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  await leaveChat(page, prompts, 3000)
+  await openChat(page, 'A')
+  const scroller = page.locator('.dsb-scroll')
+  await page.waitForFunction(() => document.querySelector('.dsb-scroll').scrollTop > 120)
+  const from = await scroller.evaluate(node => node.scrollTop)
+  await page.mouse.move(350, 320)
+  await page.mouse.wheel(0, -120)
+  await page.waitForFunction(start => document.querySelector('.dsb-scroll').scrollTop < start, from)
+  const reader = await position(page)
+  assert.ok(!reader.following && reader.top < from)
+  await deliver(page, historyOf(81))
+  const afterLoad = await position(page)
+  assert.ok(!afterLoad.following && Math.abs(afterLoad.top - reader.top) <= 2, JSON.stringify({ reader, afterLoad }))
+})
+
+// A fresh feed drops the log cache while retaining the session's scroll entry.
+// This keeps restoration pending until the first snapshot arrives.
+async function pending(t) {
+  const page = await fixture(t)
+  if (!page) return null
+  await leaveChat(page, prompts, 3000)
+  await openChat(page, 'A', true)
+  await page.waitForSelector('[data-bt-to-bottom]')
+  assert.equal(await page.locator('.bt-umsg').count(), 0)
+  return page
+}
+
+test('scrolling up while the log is loading cancels the pending restore even before overflow', async t => {
+  const page = await pending(t)
+  if (!page) return
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    window.wheelSeen = new Promise(resolve => node.addEventListener('wheel', () => resolve(true), { once: true }))
+  })
+  await page.mouse.move(350, 320)
+  await page.mouse.wheel(0, -120)
+  await page.evaluate(() => window.wheelSeen)
+  const reader = await position(page)
+  assert.equal(reader.end, 0)
+  await deliver(page, prompts)
+  const afterLoad = await position(page)
+  assert.ok(!afterLoad.following && afterLoad.top === reader.top,
+    `user scrolled up before the snapshot, but the restored offset moved from ${reader.top} to ${afterLoad.top}`)
+})
+
+test('back to bottom cancels a pending restore before the log arrives', async t => {
+  const page = await pending(t)
+  if (!page) return
+  await page.locator('[data-bt-to-bottom]').click()
+  await deliver(page, prompts)
+  const end = await position(page)
+  assert.ok(end.following && end.end > 3000 && end.end - end.top <= 1)
+})
+
+for (const count of [24, 40]) {
+  test('a shorter log clamps an unreachable offset after mounting ' + count + ' rows', async t => {
+    const page = await pending(t)
+    if (!page) return
+    await deliver(page, historyOf(count))
+    await page.waitForFunction(n => document.querySelectorAll('.bt-umsg').length === n, count)
+    const state = await position(page)
+    assert.ok(state.end > 0 && state.end < 3000 && state.end - state.top <= 1, JSON.stringify(state))
+    await page.mouse.move(350, 320)
+    await page.mouse.wheel(0, -180)
+    await page.waitForSelector('[data-bt-to-bottom]')
+    const reader = await position(page)
+    assert.ok(reader.top < state.top)
+    await openChat(page, 'B')
+    assert.equal(await page.evaluate(() => window.cached('A').scrollTop), reader.top)
+  })
+}
+
+test('a message jump takes precedence over an outstanding restore', async t => {
+  const page = await pending(t)
+  if (!page) return
+  await page.evaluate(() => window.jumpTo('event:22'))
+  await deliver(page, prompts)
+  const row = page.locator('[data-bt-message-id="event:22"].bt-message-jump')
+  await row.waitFor()
+  const state = await position(page)
+  const center = await row.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return rect.top + rect.height / 2
+  })
+  assert.ok(!state.following && Math.abs(center - 300) <= 2, JSON.stringify({ center, state }))
+  await openChat(page, 'B')
+  assert.equal(await page.evaluate(() => window.cached('A').scrollTop), state.top)
+})
+
+test('PR #3859 R1: long code session exceeding 250 events restores exact scrollTop and message anchor', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const longCode = historyOf(70, 'tall-code') // 280 raw events > 250, rows far exceed 584px estimation cap
+  assert.ok(longCode.length > 250)
+  const saved = await leaveChat(page, longCode, end => end * 0.85, 'event:221', 'A', { sweep: true })
+  assert.ok(saved.y !== null && !saved.following)
+  await openChat(page, 'A')
+  await deliver(page, longCode)
+  await page.waitForSelector('[data-bt-virtual]')
+  const restored = await position(page, saved.messageId)
+  assert.ok(!restored.following && Math.abs(restored.top - saved.targetTop) <= 2
+    && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+    `expected long code restore top ${saved.targetTop} y ${saved.y}, got ${JSON.stringify(restored)}`)
+})
+
+test('PR #3859 R1: leaving during active streaming (log.writing) and returning with incremental new events restores exact anchor', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const baseCode = historyOf(30, 'tall-code')
+  const seqStart = baseCode.length + 1
+  const streamingRecords = [
+    ...baseCode,
+    { type: 'event', event: { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Streaming prompt' }] }, seq: seqStart, time: 1700000000000 + seqStart * 1000 } },
+    { type: 'event', event: { type: 'turn/start', data: { turn: 31 }, seq: seqStart + 1, time: 1700000000000 + (seqStart + 1) * 1000 } },
+  ]
+  const activeStream = {
+    assistantStream: {
+      revision: 1,
+      activeAttempt: {
+        attemptId: 'att-3859-1',
+        turn: 31,
+        step: 1,
+        nextIndex: 0,
+        stream: [],
+      },
+    },
+  }
+  const saved = await leaveChat(page, streamingRecords, end => end * 0.85, 'event:97', 'A', { sweep: true, extra: activeStream })
+  assert.ok(saved.y !== null && !saved.following)
+
+  // Return with a brand-new log reference containing an additional completed turn.
+  const grownCode = historyOf(31, 'tall-code')
+  await openChat(page, 'A')
+  await deliver(page, grownCode)
+  await page.waitForSelector('[data-bt-virtual]')
+  const restored = await position(page, saved.messageId)
+  assert.ok(!restored.following && Math.abs(restored.top - saved.targetTop) <= 2
+    && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+    `expected streaming+incremental restore top ${saved.targetTop} y ${saved.y}, got ${JSON.stringify(restored)}`)
+})
+
+test('PR #3859 R1: cold load (cold=true) of long code session reuses per-session row height LRU without clamp drift', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const longCode = historyOf(30, 'tall-code')
+  const saved = await leaveChat(page, longCode, end => end * 0.85, 'event:97', 'A', { sweep: true })
+  assert.ok(saved.y !== null && !saved.following)
+
+  await openChat(page, 'A', true)
+  await deliver(page, longCode)
+  await page.waitForSelector('[data-bt-virtual]')
+  const restored = await position(page, saved.messageId)
+  assert.ok(!restored.following && Math.abs(restored.top - saved.targetTop) <= 2
+    && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+    `expected cold restore top ${saved.targetTop} y ${saved.y}, got ${JSON.stringify(restored)}`)
+})
+
+test('PR #3859 R1: container width resize updates row height cache width without polluting or mismatching on return', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const longCode = historyOf(30, 'code')
+  await openChat(page, 'A')
+  await deliver(page, longCode)
+  await page.waitForSelector('[data-bt-virtual]')
+  await position(page)
+  await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop = 8000 })
+  await position(page)
+
+  // Resize viewport narrower so ResizeObserver measures rows at the new width.
+  await page.setViewportSize({ width: 520, height: 600 })
+  await position(page)
+  await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop = 9500 })
+  const msgId = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('[data-bt-message-id]')]
+    return rows.find(el => {
+      const rect = el.getBoundingClientRect()
+      return rect.bottom > 0 && rect.top < 600
+    })?.dataset.btMessageId
+  })
+  assert.ok(msgId)
+  const before520 = await position(page, msgId)
+  assert.ok(before520.y !== null && !before520.following)
+
+  await openChat(page, 'B')
+  await deliver(page, historyOf(4))
+  await openChat(page, 'A')
+  await page.waitForSelector('[data-bt-virtual]')
+  const after520 = await position(page, msgId)
+  assert.ok(!after520.following && Math.abs(after520.top - before520.top) <= 2
+    && after520.y !== null && Math.abs(after520.y - before520.y) <= 2,
+    `expected 520px width restore top ${before520.top} y ${before520.y}, got ${JSON.stringify(after520)}`)
+})
+
+test('PR #3859 R1: hidden zero-height mount transitioning to visible restores saved offset and tail-follow cleanly', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const longCode = historyOf(30, 'tall-code')
+  const saved = await leaveChat(page, longCode, end => end * 0.85, 'event:97', 'A', { sweep: true })
+  assert.ok(saved.y !== null && !saved.following)
+
+  // Mount returning session while container is collapsed to 0px height, then reveal to 600px.
+  await openChat(page, 'A', false, { hidden: true })
+  await page.evaluate(async () => {
+    for (let i = 0; i < 4; i += 1) await new Promise(resolve => requestAnimationFrame(resolve))
+  })
+  assert.equal(await page.evaluate(() => document.querySelector('.dsb-scroll').clientHeight), 0)
+  await page.evaluate(() => window.setHidden(false))
+  await page.waitForSelector('[data-bt-virtual]')
+  const restored = await position(page, saved.messageId)
+  assert.ok(!restored.following && Math.abs(restored.top - saved.targetTop) <= 2
+    && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
+    `expected 0->600px restore top ${saved.targetTop} y ${saved.y}, got ${JSON.stringify(restored)}`)
+
+  // Also verify a tail-following chat mounted at 0px height lands pinned at the bottom once visible.
+  await leaveChat(page, chat, undefined, undefined, 'A2')
+  await openChat(page, 'A2', false, { hidden: true })
+  await page.evaluate(async () => {
+    for (let i = 0; i < 4; i += 1) await new Promise(resolve => requestAnimationFrame(resolve))
+  })
+  await page.evaluate(() => window.setHidden(false))
+  await page.waitForSelector('[data-bt-virtual]')
+  const tailState = await position(page)
+  assert.ok(tailState.following && tailState.end > 0 && tailState.end - tailState.top <= 1, JSON.stringify(tailState))
+})
+
+test('PR #3859 R1: wheel up before overflow cancels pending restore in both Room and Classic modes', async t => {
+  const page = await fixture(t)
+  if (!page) return
+
+  // 1) Classic mode
+  await openChat(page, 'C1', false, { isClassic: true })
+  await deliver(page, chat)
+  await position(page)
+  await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop = 600 })
+  await position(page)
+  await openChat(page, 'B')
+  await deliver(page, historyOf(4))
+  await openChat(page, 'C1', true, { isClassic: true })
+  await page.waitForSelector('[data-bt-to-bottom]')
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    window.wheelSeen = new Promise(resolve => node.addEventListener('wheel', () => resolve(true), { once: true }))
+  })
+  await page.mouse.move(350, 320)
+  await page.mouse.wheel(0, -120)
+  await page.evaluate(() => window.wheelSeen)
+  const classicBefore = await position(page)
+  assert.equal(classicBefore.end, 0)
+  await deliver(page, chat)
+  const classicAfter = await position(page)
+  assert.ok(!classicAfter.following && classicAfter.top === classicBefore.top,
+    `classic wheel-up before overflow must cancel pending restore, got ${JSON.stringify({ classicBefore, classicAfter })}`)
+
+  // 2) Room mode
+  const roomItems = Array.from({ length: 60 }, (_, idx) => ({
+    id: String(idx + 1),
+    seq: idx + 1,
+    kind: 'user',
+    text: `Room message ${idx + 1}\n\n` + 'Line of room history. '.repeat(8),
+    time: 1700000000000 + (idx + 1) * 1000,
+  }))
+  await openChat(page, 'R1', false, { isRoom: true })
+  await page.evaluate(items => window.deliverRoom(items), roomItems)
+  await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-urow')
+  await position(page)
+  await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop = 1200 })
+  await position(page)
+  await openChat(page, 'B')
+  await deliver(page, historyOf(4))
+  await openChat(page, 'R1', true, { isRoom: true })
+  await page.waitForSelector('[data-bt-to-bottom]')
+  await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    window.wheelSeen = new Promise(resolve => node.addEventListener('wheel', () => resolve(true), { once: true }))
+  })
+  await page.mouse.move(350, 320)
+  await page.mouse.wheel(0, -120)
+  await page.evaluate(() => window.wheelSeen)
+  const roomBefore = await position(page)
+  assert.equal(roomBefore.end, 0)
+  await page.evaluate(items => window.deliverRoom(items), roomItems)
+  await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-urow')
+  const roomAfter = await position(page)
+  assert.ok(!roomAfter.following && roomAfter.top === roomBefore.top,
+    `room wheel-up before overflow must cancel pending restore, got ${JSON.stringify({ roomBefore, roomAfter })}`)
+})
