@@ -6,14 +6,15 @@
 // declined changes are remembered so the same idea does not come back.
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, readFileSync } from 'node:fs'
-import { access, mkdir, open, readFile, unlink } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { access, mkdir, readFile, unlink } from 'node:fs/promises'
+import { dirname, join, resolve, sep } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { looksLikeKey, looksSecret, writtenIn } from './memory.js'
 import { splitRef } from './text.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { canBotEditCapability, validateCapabilityName } from './capabilities.js'
 import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
+import { clipAgentsMarkdown, readAgentsContext } from './agents-context.js'
 import { fenceQuotedText } from '../shared/quoted-text-fence.js'
 
 export const LEARNING = {
@@ -27,15 +28,50 @@ export const LEARNING = {
   userTextMax: 8_000,
   userLineMax: 2_000,
   botLineMax: 1_200,
-  learnedMax: 5,
+  learnedMax: 3,
+  teamLearnedMax: 12,
+  requireSignal: true,
   descriptionMax: 300,
   contentMax: 8_000,
   declinedMax: 20,
   settledArchiveMax: 50,
-  agentsFileMax: 16_000,
+  agentsFileMax: 32_000,
+  agentsTrimThreshold: 10_000,
+  agentsHygieneIntervalMs: 7 * 24 * 60 * 60_000,
+  agentsHygieneStaleDays: 30,
   agentsEditMax: 400,
-  skillAgentsContextMax: 4_000,
+  skillAgentsContextMax: 16_000,
+  skillInstructionsContextMax: 2_000,
   skillMemoryContextMax: 3_000,
+}
+
+// Deterministic zero-token signal gate: routine execution turns ("fix PR #123",
+// "continue", "looks good") skip LLM learning reviews unless the owner stated a
+// durable rule/preference, corrected the Bot, or steered across >= 3 substantive turns.
+const SIGNAL_RULE_EN = /\b(?:always|never|don't|do\s+not|stop\s+(?:doing|using|adding|creating|leaving)|from\s+now\s+on|next\s+time|remember\s+to|make\s+sure|instead\s+of|must\s+not|must\s+always|convention|standing\s+rule|agents\.md|save\s+(?:a|this)\s+skill|retire\s+(?:the\s+)?skill)\b/i
+const SIGNAL_RULE_ZH = /(?:不要再|别再|严禁|禁止|绝不|必须|一律|以后都|以后|下次|记住|默认不|不要用|不要加|不要留|改为|改成|规范|红线|原则上|写进\s*AGENTS|记到\s*AGENTS|更新\s*AGENTS|沉淀成技能|停用.*技能|删掉.*技能)/
+const SIGNAL_CORRECTION_EN = /\b(?:that'?s\s+wrong|you\s+missed|not\s+what\s+i\s+asked|wrong\s+(?:file|branch|approach|way)|why\s+did\s+you|i\s+already\s+told\s+you|please\s+don't|stop\s+it)\b/i
+const SIGNAL_CORRECTION_ZH = /(?:不对|错了|搞错了|不是这样|不是让你|怎么又|我说过|重来|别这样|太乱了|不要自作主张|擅自)/
+const TRIVIAL_ACK_RE = /^(?:ok(?:ay)?|yes|no|sure|done|lgtm|continue|go\s+ahead|ship\s+it|looks?\s+good|thanks?|thx|好的?|行|继续|可以|收到|嗯|没问题|通过|合吧|直接合)[.!?。！？\s]*$/i
+const TASK_EPHEMERAL_RE = /#\d{2,}|\b\d{4}-\d{2}-\d{2}\b|\bv\d+\.\d+/u
+
+export function hasLearningSignal(records) {
+  if (!Array.isArray(records) || records.length === 0) return false
+  let substantiveOwnerTurns = 0
+  for (const item of records) {
+    const isOwner = typeof item?.owner === 'boolean' ? item.owner : String(item?.text ?? '').startsWith('User: ')
+    if (!isOwner) continue
+    const body = String(item?.text ?? '').replace(/^User:\s*/i, '').trim()
+    if (body === '') continue
+    if (SIGNAL_RULE_EN.test(body) || SIGNAL_RULE_ZH.test(body) || SIGNAL_CORRECTION_EN.test(body) || SIGNAL_CORRECTION_ZH.test(body)) {
+      return true
+    }
+    if (body.length >= 25 && !TRIVIAL_ACK_RE.test(body)) {
+      substantiveOwnerTurns += 1
+      if (substantiveOwnerTurns >= 3) return true
+    }
+  }
+  return false
 }
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)} […]` : text)
@@ -65,15 +101,24 @@ export function parseJson(text) {
 
 export function skillSystem() {
   return [
-    'You review a stretch of finished work by an AI Bot and decide whether it taught a skill worth keeping.',
-    'A skill is a short document that a future Bot loads when a task of the same class comes up. Strong models already do most tasks well without one, so a weak, narrow, or redundant skill only adds noise. Default to "none": most work — even long, multi-step engineering or writing sessions — teaches nothing worth a skill. Answer "none" unless EVERY test below clearly passes.',
+    'You review a stretch of finished work by an AI Bot and decide whether to create, update, or retire a skill.',
+    'A skill is a short document that a future Bot loads when a task of the same class comes up. Strong models already do most tasks well without one, so a weak, narrow, stale, or redundant skill only adds noise. Default to "none": most work — even long, multi-step engineering or writing sessions — teaches nothing worth a skill. Answer "none" unless EVERY test below clearly passes (or an existing learned skill should be retired).',
     '',
-    'Tests:',
+    'Four-layer single-source-of-truth boundary (never duplicate across layers):',
+    '- Project-wide rules, repo commands, branches, PR/release conventions -> belong in project AGENTS.md (NEVER create a skill for them).',
+    '- Bot role scope and persona boundaries -> belong in Bot instructions (NEVER create a skill for them).',
+    '- Personal user preferences, contacts, and standing cross-task facts -> belong in saved memory (NEVER create a skill for them).',
+    '- Skill -> ONLY a concrete, reusable multi-step workflow, checklist, or strict output format not already covered by AGENTS.md, Bot instructions, or memory.',
+    '',
+    'Tests for create/update:',
     '1. Reusable workflow: tasks of this class will come up again in later, different work, and the lesson is a concrete multi-step procedure, checklist, or strict output format — NOT a general communication style, personality preference, or single-feature spec.',
     '2. Missing knowledge: it gives constraints or context that a capable model does not have or gets wrong: requirements and corrections the user stated, project or tool conventions found by trial and error, pitfalls that cost time, how this user wants the result checked or delivered. General know-how fails, and so does anything that reading the code or the docs shows at once.',
     '3. Earned: the work clearly shows it through explicit user correction or instruction for future tasks, or a non-obvious workaround proved after one that failed. Never invent rules the work did not show.',
-    '4. Not already covered: no listed skill, project AGENTS.md, or saved memory entry already says it. If AGENTS.md or memory already holds the rule, or it is a general preference/fact better kept in memory or AGENTS.md, answer "none".',
+    '4. Not already covered: no listed skill, project AGENTS.md (including pending AGENTS.md edits), Bot instructions, or saved memory entry already says it. If AGENTS.md, instructions, or memory already holds the rule, or it is a general preference/fact better kept in memory or AGENTS.md, answer "none".',
     '5. High bar for updates: when a learned skill of this Bot covers the class, ONLY propose "update" if this work clearly proved that skill is factually wrong, outdated, or missing a mandatory step that caused a real user correction for future tasks of that class. Never propose an update for cosmetic rewording, minor polish, or a one-off tweak asked only for this task ("this time also check X").',
+    '',
+    'When to propose "retire" (preferred over keeping dead skills):',
+    '- If any listed learned skill attached to this Bot is now superseded by project AGENTS.md or saved memory, directly contradicts current AGENTS.md / Bot instructions / user corrections, is obsolete, or no longer fits this Bot\'s role, propose "retire" to cleanly detach/remove it.',
     '',
     'Never put in a skill: one-off facts, task progress, feature/UI specs for one screen, file lists, dates, version, pull request or issue numbers, pasted errors or logs, facts or general style preferences about the user (memory keeps those), project-wide rules already in AGENTS.md, or keys, passwords, and tokens.',
     'Write rules that stand alone, not the story of this work: a reason says why the rule matters, never when or how it was broken ("the user corrected this before", "version 1.2 missed it"). Examples must be general: do not name the files, functions, values, or fixes that this work happened to touch, not even as an example, and write a placeholder such as `<file>:<line>` instead; name something only when the rule is about it, such as a check the user wants run.',
@@ -86,38 +131,59 @@ export function skillSystem() {
     'Answer with one JSON object only, one of:',
     '{"action":"none","reason":"<one sentence>"}',
     '{"action":"create","name":"…","description":"…","content":"…","why":"<one sentence: what in this work shows the skill is needed>"}',
-    '{"action":"update","name":"<a learned skill listed>","description":"…","content":"<the whole new content>","why":"<one sentence>"}',
+    '{"action":"update","name":"<an editable learned skill listed>","description":"…","content":"<the whole new content>","why":"<one sentence>"}',
+    '{"action":"retire","name":"<any attached learned skill listed>","why":"<one sentence: why this skill is obsolete, superseded, or contradicts current rules>"}',
   ].join('\n')
 }
 
-// `learned`: this Bot's editable learned skills, in full. `learnedCount`: total learned
-// skills counting toward `limit` (including shared ones that cannot be updated directly).
-// `library`: every other skill on the team, by name and description. `declined`: proposals the user turned down.
-// `agentsMd` and `memoryLines`: already-loaded rules that a skill must not duplicate.
-export function skillRequest({ bot, lines, learned = [], learnedCount = learned.length, library = [], declined = [], agentsMd, memoryLines = [], language, limit = LEARNING.learnedMax }) {
+// `learned`: this Bot's editable learned skills, in full. `retireable`: shared learned skills
+// attached to this Bot that it may retire/detach from itself even though it cannot edit them.
+// `learnedCount`: total learned skills counting toward `limit`.
+// `library`: every other skill on the team, by name and description. `declined`: proposals turned down.
+// `agentsMd`, `pendingAgentsEdits`, `instructions`, and `memoryLines`: already-loaded rules that a skill must not duplicate.
+export function skillRequest({ bot, lines, learned = [], retireable = [], learnedCount = learned.length + retireable.length, teamLearnedCount, teamLimit = LEARNING.teamLearnedMax, library = [], declined = [], agentsMd, pendingAgentsEdits = [], instructions, memoryLines = [], language, limit = LEARNING.learnedMax }) {
   const parts = [`The Bot: ${bot.name}${bot.role ? `, ${bot.role}` : ''}.`]
+  const atBotLimit = learnedCount >= limit
+  const atTeamLimit = typeof teamLearnedCount === 'number' && typeof teamLimit === 'number' && teamLearnedCount >= teamLimit
+  const capHint = atBotLimit
+    ? '; at this Bot\'s limit, only update or retire one'
+    : atTeamLimit
+      ? `; team learned skill limit (${teamLearnedCount}/${teamLimit}) reached, only update or retire one`
+      : ''
   parts.push(learned.length === 0
     ? (learnedCount === 0
-      ? 'This Bot has no learned skills yet.'
-      : `This Bot has ${learnedCount} of ${limit} learned skills${learnedCount >= limit ? ' (at the limit)' : ''}, none of which this Bot can edit directly.`)
-    : `This Bot's learned skills (${learnedCount} of ${limit}${learnedCount >= limit ? '; at the limit, only update one' : ''}):\n${learned.map(skill => `<skill name="${skill.name}">\ndescription: ${skill.description}\n${skill.content}\n</skill>`).join('\n')}`)
+      ? `This Bot has no learned skills yet.${atTeamLimit ? ` (Team learned skill limit ${teamLearnedCount}/${teamLimit} reached; do not create new skills unless one is retired.)` : ''}`
+      : `This Bot has ${learnedCount} of ${limit} learned skills${atBotLimit ? ' (at the limit)' : ''}, none of which this Bot can edit directly (though it may retire/detach any shared learned skill listed below).`)
+    : `This Bot's learned skills (${learnedCount} of ${limit}${capHint}):\n${learned.map(skill => `<skill name="${skill.name}">\ndescription: ${skill.description}\n${skill.content}\n</skill>`).join('\n')}`)
   if (library.length > 0) parts.push(`Other skills on the team:\n${library.map(skill => `- ${skill.name}: ${skill.description}`).join('\n')}`)
+  if (retireable.length > 0) {
+    parts.push(`Shared learned skills attached to this Bot (cannot be edited here, may be retired/detached from this Bot if obsolete or superseded): ${retireable.map(skill => skill.name).join(', ')}.`)
+  }
+  if (typeof instructions === 'string' && instructions.trim() !== '') {
+    parts.push(`Bot's current instructions (already loaded on every turn; do not duplicate into a skill):\n${fenceQuotedText(clip(instructions.trim(), LEARNING.skillInstructionsContextMax), 'bot-instructions')}`)
+  }
   if (typeof agentsMd === 'string' && agentsMd.trim() !== '') {
-    parts.push(`Project AGENTS.md (already read on every task; do not duplicate its rules in a skill):\n${fenceQuotedText(clip(agentsMd.trim(), LEARNING.skillAgentsContextMax), 'agents-md')}`)
+    parts.push(`Project AGENTS.md (already read on every task; do not duplicate its rules in a skill):\n${fenceQuotedText(clipAgentsMarkdown(agentsMd, LEARNING.skillAgentsContextMax), 'agents-md')}`)
+  }
+  if (Array.isArray(pendingAgentsEdits) && pendingAgentsEdits.length > 0) {
+    const summary = pendingAgentsEdits.map(edit => `- ${edit.op}: ${clip(edit.text || edit.old || '', 200)}`).join('\n')
+    parts.push(`Pending AGENTS.md edits already proposed for this project (do not duplicate into a skill):\n${fenceQuotedText(summary, 'pending-agents-edits')}`)
   }
   if (Array.isArray(memoryLines) && memoryLines.length > 0) {
     const joined = memoryLines.map(entry => `- ${entry}`).join('\n')
     parts.push(`Already saved in this Bot's memory (do not duplicate into a skill):\n${fenceQuotedText(clip(joined, LEARNING.skillMemoryContextMax), 'saved-memory')}`)
   }
-  if (declined.length > 0) parts.push(`Proposals the user declined. Do not propose them again unless this work shows something new:\n${declined.map(entry => `- ${entry.name}: ${entry.description}`).join('\n')}`)
+  if (declined.length > 0) parts.push(`Proposals the user declined. Do not propose them again unless this work shows something new:\n${declined.map(entry => `- ${entry.action === 'retire' ? 'retire ' : ''}${entry.name}: ${entry.description}`).join('\n')}`)
   if (language) parts.push(`Write the description and the content in ${language}.`)
   parts.push(`The work, oldest first (column-0 "User:" lines are the user's own words):\n${fenceQuotedText(lines.join('\n'), 'work')}`)
   return parts.join('\n\n')
 }
 
-export function agentsSystem() {
+export function agentsSystem({ trimOnly = false, hygiene = false } = {}) {
   return [
-    'You review a stretch of finished work that AI Bots did in one project folder, and decide whether the project\'s AGENTS.md should change.',
+    hygiene
+      ? 'You run a periodic subtraction-only hygiene audit on one project folder\'s AGENTS.md to remove stale, broken, or duplicated lines.'
+      : 'You review a stretch of finished work that AI Bots did in one project folder, and decide whether the project\'s AGENTS.md should change.',
     'Every agent that works in this folder reads AGENTS.md at the start of every task. So each line costs attention on every task: a file that is short and current helps; a long or stale one hurts. Default to "none": most work should change nothing. Answer "none" unless a change clearly passes every test below.',
     '',
     'What belongs in AGENTS.md:',
@@ -134,28 +200,52 @@ export function agentsSystem() {
     '5. Not already said: if the file already says it in substance, change nothing — never rewrite lines for minor phrasing tweaks; if the file says it unclearly or partly, replace that line instead of adding one.',
     '',
     'Also remove or fix lines the work shows to be wrong or outdated, such as a rule the user reversed, and merge lines that say the same thing. Do not remove a line only because this work did not use it. Keep the user\'s own words and the file\'s language and style; do not rewrite lines that are fine.',
+    ...(trimOnly || hygiene ? [
+      '',
+      'COMPACTION / SUBTRACTION MODE ACTIVE:',
+      '- This AGENTS.md is above its target size or under periodic hygiene audit. Propose ONLY "remove" or strictly net-shrinking "replace" edits (merging duplicate bullets, dropping expired dated clauses, or removing references to missing files/scripts verified below).',
+      '- NEVER use "add" and NEVER increase the file\'s total character length. If no lines are clearly stale, broken, or redundant, answer {"action":"none","reason":"…"}.',
+    ] : []),
     '',
     'Answer with one JSON object only, one of:',
     '{"action":"none","reason":"<one sentence>"}',
     '{"action":"edit","edits":[<1 to 3 edits>]}',
     'Each edit is one of:',
-    '{"op":"add","after":"<an exact whole line of the file to add below, or empty for the end>","text":"<the new line or lines>","why":"<one sentence: what in this work shows it>"}',
+    ...(trimOnly || hygiene ? [] : ['{"op":"add","after":"<an exact whole line of the file to add below, or empty for the end>","text":"<the new line or lines>","why":"<one sentence: what in this work shows it>"}']),
     '{"op":"replace","old":"<exact text of the file, one or more whole lines>","text":"<the new text>","why":"…"}',
     '{"op":"remove","old":"<exact text of the file, one or more whole lines>","why":"…"}',
     'Write new lines in the form the file already uses, such as "- " bullets under the right heading.',
   ].join('\n')
 }
 
-// The folder, its AGENTS.md, declined edits, and work.
-export function agentsRequest({ folder, current, lines, declined = [], language }) {
+// The folder, its AGENTS.md, declined edits, optional hygiene diagnostics, and work.
+export function agentsRequest({ folder, current, lines = [], declined = [], language, trimOnly = false, hygiene, instructions = [] }) {
   const parts = [`Project folder: ${folder}`]
-  parts.push(current === undefined ? 'There is no AGENTS.md yet.' : `Current AGENTS.md:\n\`\`\`md\n${current}\n\`\`\``)
+  parts.push(current === undefined ? 'There is no AGENTS.md yet.' : `Current AGENTS.md (${current.length} chars):\n\`\`\`md\n${current}\n\`\`\``)
+  if (trimOnly && current !== undefined) {
+    parts.push(`Note: AGENTS.md is currently ${current.length} characters (target <= ${LEARNING.agentsTrimThreshold}). Only propose edits that reduce total length (remove or compact existing lines).`)
+  }
+  if (hygiene !== undefined) {
+    const notes = [`Periodic hygiene diagnostics (verified on disk; file length: ${hygiene.charCount} chars):`]
+    if (hygiene.missingPaths.length > 0) {
+      notes.push(`- Referenced local paths that no longer exist on disk: ${hygiene.missingPaths.map(p => `\`${p}\``).join(', ')}`)
+    }
+    if (hygiene.oldDates.length > 0) {
+      notes.push(`- Lines with dates older than ${LEARNING.agentsHygieneStaleDays} days (check whether still relevant or expired):\n${hygiene.oldDates.map(item => `  - ${item}`).join('\n')}`)
+    }
+    parts.push(notes.join('\n'))
+  }
+  if (Array.isArray(instructions) && instructions.length > 0) {
+    parts.push(`Active Bot instructions in this folder (role-specific; do not copy role boundaries into AGENTS.md, and check for contradictions):\n${fenceQuotedText(clip(instructions.join('\n---\n'), LEARNING.skillInstructionsContextMax), 'bot-instructions')}`)
+  }
   const turnedDown = declined.filter(entry => entry.kind === 'agents' && entry.folder === folder)
     .flatMap(entry => entry.edits ?? [])
     .map(edit => `- ${edit.op}: ${clip(edit.text || edit.old || '', 200)}`)
   if (turnedDown.length > 0) parts.push(`Changes the user turned down before; do not propose them again:\n${turnedDown.join('\n')}`)
   if (language) parts.push(`The user writes in ${language}.`)
-  parts.push(`The work, oldest first (column-0 "User:" lines are the user's own words):\n${fenceQuotedText(lines.join('\n'), 'work')}`)
+  if (lines.length > 0) {
+    parts.push(`The work, oldest first (column-0 "User:" lines are the user's own words):\n${fenceQuotedText(lines.join('\n'), 'work')}`)
+  }
   return parts.join('\n\n')
 }
 
@@ -249,15 +339,17 @@ export function agentsAnswer(reply, current) {
   return { ...answer, edits: edits.flatMap(apart) }
 }
 
-export function agentsProblem(proposal, current) {
+export function agentsProblem(proposal, current, { trimOnly = false } = {}) {
   if (proposal === undefined) return 'the answer is not a JSON object'
   if (proposal.action === 'none') return undefined
   if (proposal.action !== 'edit') return `unknown action ${String(proposal.action)}`
   if (!Array.isArray(proposal.edits) || proposal.edits.length < 1 || proposal.edits.length > 3) return 'an edit needs 1 to 3 changes'
   const initial = current ?? ''
+  const enforceTrim = trimOnly || (current !== undefined && current.length >= LEARNING.agentsTrimThreshold)
   let result = initial
   for (const edit of proposal.edits) {
     if (!edit || !['add', 'replace', 'remove'].includes(edit.op)) return 'unknown edit operation'
+    if (enforceTrim && edit.op === 'add') return 'AGENTS.md is above its target size: only remove or compact existing lines'
     const text = textOf(edit.text)
     const old = textOf(edit.old)
     const after = textOf(edit.after)
@@ -266,7 +358,7 @@ export function agentsProblem(proposal, current) {
     if (edit.op !== 'remove' && text === '') return 'an add or replacement needs text'
     if (text.length > LEARNING.agentsEditMax) return `edit text must have at most ${LEARNING.agentsEditMax} characters`
     if (holdsSecret(text) || holdsSecret(why)) return 'it looks like it holds a secret'
-    if (/#\d{2,}|\b\d{4}-\d{2}-\d{2}\b|\bv\d+\.\d+/u.test(text)) return 'the edit contains a task number, date, or version'
+    if (TASK_EPHEMERAL_RE.test(text)) return 'the edit contains a task number, date, or version'
     const lines = lineBlock(result)
     if (edit.op === 'add') {
       if (typeof edit.after !== 'string') return 'an add needs an anchor'
@@ -278,33 +370,44 @@ export function agentsProblem(proposal, current) {
     }
     result = applyEdits(result, [edit])
   }
+  if (enforceTrim && result.length >= initial.length) return 'AGENTS.md is above its target size: edits must reduce total length'
   if (result.length > Math.max(initial.length + 800, 4_000)) return 'the resulting AGENTS.md is too large'
   if (result === initial) return 'the edits change nothing'
   return undefined
 }
 
-export function skillProblem(proposal, { skills, learned, editable, limit = LEARNING.learnedMax }) {
+export function skillProblem(proposal, { skills, learned, editable, limit = LEARNING.learnedMax, teamLearnedCount, teamLimit = LEARNING.teamLearnedMax }) {
   if (proposal === undefined) return 'the answer is not a JSON object'
   const { action } = proposal
   if (action === 'none') return undefined
-  if (action !== 'create' && action !== 'update') return `unknown action ${String(action)}`
+  if (action !== 'create' && action !== 'update' && action !== 'retire') return `unknown action ${String(action)}`
   let name
   try {
     name = validateCapabilityName(proposal.name)
   } catch (error) {
     return error.message
   }
+  const why = typeof proposal.why === 'string' ? proposal.why.trim() : ''
+  const existing = Object.hasOwn(skills, name) ? skills[name] : undefined
+  if (action === 'retire') {
+    if (why === '') return 'retiring a skill needs a reason'
+    if (holdsSecret(why)) return 'it looks like it holds a secret'
+    if (existing === undefined || existing.kind !== 'skill' || !learned.includes(name)) return `${name} is not a learned skill of this Bot`
+    return undefined
+  }
   const description = typeof proposal.description === 'string' ? proposal.description.trim() : ''
   const content = typeof proposal.content === 'string' ? proposal.content.trim() : ''
-  const why = typeof proposal.why === 'string' ? proposal.why.trim() : ''
   if (description === '' || description.length > LEARNING.descriptionMax) return `the description must have 1 to ${LEARNING.descriptionMax} characters`
   if (content === '' || content.length > LEARNING.contentMax) return `the content must have 1 to ${LEARNING.contentMax} characters`
   if (holdsSecret(description) || holdsSecret(content) || holdsSecret(why)) return 'it looks like it holds a secret'
-  const existing = Object.hasOwn(skills, name) ? skills[name] : undefined
+  if (TASK_EPHEMERAL_RE.test(description)) return 'the skill description contains a task number, date, or version'
   if (action === 'create') {
     if (existing !== undefined) return `${name} already exists`
     if (Object.hasOwn(BUILTIN_CAPABILITIES, name)) return `${name} is a built-in DS Bot capability`
     if (learned.length >= limit) return `the Bot already keeps ${limit} learned skills`
+    if (typeof teamLearnedCount === 'number' && typeof teamLimit === 'number' && teamLearnedCount >= teamLimit) {
+      return `the team already keeps ${teamLimit} learned skills`
+    }
   } else {
     if (existing === undefined || existing.kind !== 'skill' || !learned.includes(name)) return `${name} is not a learned skill of this Bot`
     // Re-validated against live team state at review time: a skill another Bot came to
@@ -313,6 +416,48 @@ export function skillProblem(proposal, { skills, learned, editable, limit = LEAR
     if (existing.content.trim() === content && existing.description.trim() === description) return 'the update changes nothing'
   }
   return undefined
+}
+
+const LOCAL_BACKTICK_PATH_RE = /`([^`\n]{3,120})`/g
+const SAFE_REL_FILE_RE = /^(?!\/|~|\.\.|https?:|mailto:|www\.)[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.(?:[cm]?js|[cm]?ts|tsx|jsx|md|json|ya?ml|sh|py|toml|css)$/i
+const ISO_DATE_RE = /\b(20\d{2}-\d{2}-\d{2})\b/
+
+// Deterministic read-only staleness scan of an AGENTS.md file: checks backticked
+// relative file paths on disk, old dated clauses, and oversized length.
+export async function scanAgentsHygiene(folder, content, { nowMs = Date.now(), trimThreshold = LEARNING.agentsTrimThreshold, staleDays = LEARNING.agentsHygieneStaleDays } = {}) {
+  const text = String(content ?? '')
+  const resolvedRoot = resolve(folder)
+  const rootPrefix = resolvedRoot.endsWith(sep) ? resolvedRoot : `${resolvedRoot}${sep}`
+  const seenPaths = new Set()
+  const missingPaths = []
+  for (const match of text.matchAll(LOCAL_BACKTICK_PATH_RE)) {
+    const candidate = match[1].trim()
+    if (!SAFE_REL_FILE_RE.test(candidate) || seenPaths.has(candidate)) continue
+    seenPaths.add(candidate)
+    if (seenPaths.size > 40) break
+    const full = resolve(resolvedRoot, candidate)
+    if (!full.startsWith(rootPrefix)) continue
+    try {
+      await access(full)
+    } catch {
+      missingPaths.push(candidate)
+      if (missingPaths.length >= 12) break
+    }
+  }
+  const oldDates = []
+  const staleCutoffMs = nowMs - staleDays * 86_400_000
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line === '' || /^(?:更新|updated|date)\s*[:：]/i.test(line)) continue
+    const m = ISO_DATE_RE.exec(line)
+    if (m === null) continue
+    const parsed = Date.parse(`${m[1]}T00:00:00Z`)
+    if (!Number.isFinite(parsed) || parsed >= staleCutoffMs) continue
+    oldDates.push(line.length > 140 ? `${line.slice(0, 140)}…` : line)
+    if (oldDates.length >= 10) break
+  }
+  const oversized = text.length >= trimThreshold
+  return { needed: missingPaths.length > 0 || oldDates.length > 0 || oversized, missingPaths, oldDates, charCount: text.length }
 }
 
 // ---------------------------------------------------------------------------
@@ -367,6 +512,8 @@ export function install(rt) {
     }
     saved.pending ??= {}
     saved.cursors ??= {}
+    saved.agentsCursors ??= {}
+    saved.hygieneLastRun ??= {}
     saved.proposals ??= {}
     saved.settled ??= {}
     saved.declined ??= []
@@ -449,7 +596,7 @@ export function install(rt) {
     const since = started.get(id)
     started.delete(id)
     const botId = rt.chatOwners.get(id)
-    if (since === undefined || botId === undefined || Date.now() - since < settings.minTurnMs) return
+    if (since === undefined || botId === undefined || rt.botOf(botId)?.hidden === true || Date.now() - since < settings.minTurnMs) return
     const pending = data().pending
     pending[botId] = [...new Set([...(pending[botId] ?? []), id])]
     noted.set(id, (noted.get(id) ?? 0) + 1)
@@ -491,13 +638,13 @@ export function install(rt) {
       if (line.external === true) continue
       const formatted = formatLine(line)
       if (!overBudget && used + formatted.text.length <= settings.textMax) {
-        keptRecords.push({ text: formatted.text, owner: formatted.owner, time: line.time })
+        keptRecords.push({ text: formatted.text, owner: formatted.owner, time: line.time, seq: line.seq })
         used += formatted.text.length
         continue
       }
       overBudget = true
       if (formatted.owner && userUsed + formatted.text.length <= settings.userTextMax) {
-        userRecords.push({ text: formatted.text, owner: true, time: line.time })
+        userRecords.push({ text: formatted.text, owner: true, time: line.time, seq: line.seq })
         userUsed += formatted.text.length
       }
     }
@@ -516,33 +663,46 @@ export function install(rt) {
 
   const skillsOf = () => Object.fromEntries(Object.entries(state.capabilities?.items ?? {}).filter(([, item]) => item.kind === 'skill'))
   const learnedOf = bot => (data().learned[bot.id] ?? []).filter(name => skillsOf()[name] !== undefined && (bot.capabilities ?? []).includes(name))
+  const teamLearnedCountOf = (skills) => {
+    const unique = new Set()
+    for (const [botId, names] of Object.entries(data().learned ?? {})) {
+      const bot = rt.botOf(botId)
+      if (bot === undefined || bot.hidden === true) continue
+      for (const name of names ?? []) {
+        if (skills[name] !== undefined && (bot.capabilities ?? []).includes(name)) unique.add(name)
+      }
+    }
+    return unique.size
+  }
   const waitingFor = botId => Object.values(data().proposals).filter(entry => entry.botId === botId)
 
-  async function reviewSkill(bot, records, { agentsMd, memoryLines = [], signal } = {}) {
+  async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], instructions, memoryLines = [], signal } = {}) {
     const skills = skillsOf()
     const learned = learnedOf(bot)
+    const teamLearnedCount = teamLearnedCountOf(skills)
     const editable = name => canBotEditCapability({
       isMain: id => rt.isMain?.(id) === true,
       bots: state.bots,
       savedItems: state.capabilities?.items,
     }, name, bot.id)
-    // A learned skill this Bot cannot write (another Bot uses it directly or through a
-    // pack, or it is no longer this Bot's own) never leaves the learned list: it still
-    // belongs to the Bot and counts toward its limit. But it is not an update candidate,
-    // because approving its card would throw at write time and stall every later pass
-    // (#3294). The request lists it among the team's other skills instead, so the review
-    // still knows the class is covered; validation below re-checks permission against
-    // live state in case the model proposes an update anyway.
+    // A learned skill this Bot cannot edit (shared with another Bot or pack) is not an
+    // update candidate (#3294), but this Bot may still propose retiring/detaching it from itself.
     const updatable = learned.filter(editable)
+    const retireable = learned.filter(name => !updatable.includes(name))
     const library = Object.values(skills).filter(item => !updatable.includes(item.name)).map(item => ({ name: item.name, description: item.description }))
     const text = skillRequest({
       bot,
       lines: records.map(item => item.text),
       learned: updatable.map(name => skills[name]),
+      retireable: retireable.map(name => skills[name]),
       learnedCount: learned.length,
+      teamLearnedCount,
+      teamLimit: settings.teamLearnedMax,
       library,
       declined: data().declined.filter(entry => entry.kind !== 'agents'),
       agentsMd,
+      pendingAgentsEdits,
+      instructions,
       memoryLines,
       language: writtenIn(ownerBodies(records), rt.uiLanguage?.()),
       limit: settings.learnedMax,
@@ -556,14 +716,14 @@ export function install(rt) {
       rt.warn('ds-bot: the skill review of %s proposed content containing a saved secret', bot.name)
       return undefined
     }
-    const problem = skillProblem(proposal, { skills, learned, editable, limit: settings.learnedMax })
+    const problem = skillProblem(proposal, { skills, learned, editable, limit: settings.learnedMax, teamLearnedCount, teamLimit: settings.teamLearnedMax })
     if (problem !== undefined) {
       rt.warn('ds-bot: the skill review of %s proposed nothing usable: %s', bot.name, problem)
       return undefined
     }
     if (proposal.action === 'none') return undefined
     const name = proposal.name.trim()
-    const previous = proposal.action === 'update' ? skills[name] : undefined
+    const previous = proposal.action === 'update' || proposal.action === 'retire' ? skills[name] : undefined
     return {
       id: randomUUID(),
       kind: 'skill',
@@ -571,8 +731,8 @@ export function install(rt) {
       botId: bot.id,
       at: Date.now(),
       name,
-      description: proposal.description.trim(),
-      content: proposal.content.trim(),
+      description: proposal.action === 'retire' ? (previous?.description ?? '') : proposal.description.trim(),
+      content: proposal.action === 'retire' ? '' : proposal.content.trim(),
       why: typeof proposal.why === 'string' ? clip(proposal.why.trim(), 300) : '',
       ...(previous ? {
         previous: { description: previous.description, content: previous.content },
@@ -581,17 +741,18 @@ export function install(rt) {
     }
   }
 
-  async function reviewAgents(bot, folder, current, records, { signal } = {}) {
-    const language = writtenIn(ownerBodies(records), rt.uiLanguage?.())
-    const request = agentsRequest({ folder, current, lines: records.map(item => item.text), declined: data().declined, language })
-    const reply = await rt.botShot(bot, agentsSystem(), request, { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-agents:${bot.id}` }, { signal })
+  async function reviewAgents(bot, folder, current, records, { signal, trimOnly = false, hygiene, instructions = [] } = {}) {
+    const language = records.length > 0 ? writtenIn(ownerBodies(records), rt.uiLanguage?.()) : rt.uiLanguage?.()
+    const enforceTrim = trimOnly || (current !== undefined && current.length >= settings.agentsTrimThreshold)
+    const request = agentsRequest({ folder, current, lines: records.map(item => item.text), declined: data().declined, language, trimOnly: enforceTrim, hygiene, instructions })
+    const reply = await rt.botShot(bot, agentsSystem({ trimOnly: enforceTrim, hygiene: hygiene !== undefined }), request, { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-agents:${bot.id}` }, { signal })
     const answer = agentsAnswer(reply, current)
     if (answer === undefined || answer === null || typeof answer !== 'object') throw new Error('the answer is not a JSON object')
     if (Array.isArray(answer.edits) && answer.edits.some(edit => [edit?.text, edit?.why].some(value => typeof value === 'string' && rt.redactSecrets(value) !== value))) {
       rt.warn('ds-bot: the AGENTS.md review of %s proposed content containing a saved secret', bot.name)
       return undefined
     }
-    const problem = agentsProblem(answer, current)
+    const problem = agentsProblem(answer, current, { trimOnly: enforceTrim })
     if (problem !== undefined) {
       if (answer?.action !== 'none') rt.warn('ds-bot: the AGENTS.md review of %s proposed nothing usable: %s', bot.name, problem)
       return undefined
@@ -619,30 +780,28 @@ export function install(rt) {
     const path = join(folder, 'AGENTS.md')
     try {
       const content = await readFile(path, 'utf8')
-      return content.length <= LEARNING.agentsFileMax ? content : undefined
+      return content.length <= settings.agentsFileMax ? content : undefined
     } catch (error) {
       if (error?.code === 'ENOENT') return undefined
       throw error
     }
   }
 
-  // Read-only bounded preview of AGENTS.md for skill deduplication so projects with
-  // large (>16 KB) AGENTS.md files still prevent duplicate skill proposals.
-  // Allocates up to 4 bytes per UTF-8 code unit so CJK files retain full context budget.
   async function agentsPreview(folder) {
-    const path = join(folder, 'AGENTS.md')
-    let fh
-    try {
-      fh = await open(path, 'r')
-      const buf = Buffer.alloc(LEARNING.skillAgentsContextMax * 4)
-      const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
-      if (bytesRead <= 0) return undefined
-      return buf.subarray(0, bytesRead).toString('utf8')
-    } catch {
-      return undefined
-    } finally {
-      await fh?.close().catch(() => {})
+    return readAgentsContext(folder, { maxChars: settings.skillAgentsContextMax })
+  }
+
+  async function folderBotInstructions(folder) {
+    const items = []
+    for (const bot of Object.values(state.bots)) {
+      if (bot.hidden === true || typeof bot.instructions !== 'string' || bot.instructions.trim() === '') continue
+      if (typeof bot.workDir !== 'string' || bot.workDir === '') continue
+      const realDir = await rt.real(bot.workDir).catch(() => undefined)
+      if (realDir !== folder) continue
+      items.push(`${bot.name}${bot.role ? ` (${bot.role})` : ''}: ${clip(bot.instructions.trim(), 400)}`)
+      if (items.length >= 6) break
     }
+    return items
   }
 
   function queueAgentsWork(folder, bot, records) {
@@ -701,10 +860,20 @@ export function install(rt) {
       let made = 0
       let succeeded = 0
       let failed = 0
+      // Phase 1: Ingest pending Bot turns, apply zero-token signal gate, resolve
+      // project folders, and queue project work for AGENTS.md BEFORE skill review.
+      const skillCandidates = []
+      const finishPendingBot = (botId, read, notedAtStart) => {
+        for (const entry of read) if (entry.through !== undefined) store.cursors[entry.sessionId] = entry.through
+        const remaining = (store.pending[botId] ?? []).filter(sessionId =>
+          !notedAtStart.has(sessionId) || noted.get(sessionId) !== notedAtStart.get(sessionId))
+        if (remaining.length === 0) delete store.pending[botId]
+        else store.pending[botId] = remaining
+      }
       for (const [botId, pendingSessions] of Object.entries(store.pending)) {
         if (!active()) break
         const bot = rt.botOf(botId)
-        if (bot === undefined) {
+        if (bot === undefined || bot.hidden === true) {
           delete store.pending[botId]
           continue
         }
@@ -718,11 +887,16 @@ export function install(rt) {
           if (!active()) break
           const records = read.flatMap(entry => entry.work)
           const ownerSpoke = hasOwnerRecord(records)
-          const skipSkill = !ownerSpoke || isLocalAgentBot(bot)
-          // Best-effort project folder lookup shared by skill deduplication (AGENTS.md)
-          // and AGENTS.md queuing; a folder lookup failure must never block skill review.
+          const signalPassed = settings.requireSignal === false || hasLearningSignal(records)
+          if (!ownerSpoke || !signalPassed) {
+            finishPendingBot(botId, read, notedAtStart)
+            continue
+          }
+          const skipSkill = isLocalAgentBot(bot)
+          // Best-effort project folder lookup shared by AGENTS.md queuing and skill
+          // deduplication; a folder lookup failure must never block skill review.
           const resolvedFolders = new Map()
-          if (ownerSpoke && (!skipSkill || config.agentsMd !== false)) {
+          if (!skipSkill || config.agentsMd !== false) {
             for (const entry of read) {
               try {
                 const folder = await resolveProjectFolder(entry.sessionId)
@@ -736,41 +910,23 @@ export function install(rt) {
           }
           if (stopped) return made
           if (!active()) break
-          let proposal
-          if (!skipSkill) {
-            let agentsMd
-            for (const folder of new Set(resolvedFolders.values())) {
-              agentsMd = await agentsPreview(folder)
-              if (agentsMd !== undefined) break
-            }
-            const memoryLines = typeof rt.learningMemoryLines === 'function'
-              ? await rt.learningMemoryLines(bot.id, settings.skillMemoryContextMax).catch(() => [])
-              : []
-            if (stopped) return made
-            if (!active()) break
-            proposal = await reviewSkill(bot, records, { agentsMd, memoryLines, signal })
-            if (stopped) return made
-            if (!active()) break
-            succeeded += 1
-          }
-          if (proposal !== undefined) {
-            store.proposals[proposal.id] = proposal
-            rt.inboxChanged?.()
-            made += 1
-          }
           if (config.agentsMd !== false) {
             for (const entry of read) {
               const folder = resolvedFolders.get(entry.sessionId)
               if (folder === undefined) continue
-              if (!hasOwnerRecord(entry.work ?? [])) continue
-              queueAgentsWork(folder, bot, entry.work ?? [])
+              const prevCursor = store.agentsCursors[entry.sessionId]
+              const freshWork = prevCursor === undefined
+                ? (entry.work ?? [])
+                : (entry.work ?? []).filter(item => item.seq === undefined || item.seq > prevCursor)
+              if (hasOwnerRecord(freshWork)) queueAgentsWork(folder, bot, freshWork)
+              if (entry.through !== undefined) store.agentsCursors[entry.sessionId] = entry.through
             }
           }
-          for (const entry of read) if (entry.through !== undefined) store.cursors[entry.sessionId] = entry.through
-          const remaining = (store.pending[botId] ?? []).filter(sessionId =>
-            !notedAtStart.has(sessionId) || noted.get(sessionId) !== notedAtStart.get(sessionId))
-          if (remaining.length === 0) delete store.pending[botId]
-          else store.pending[botId] = remaining
+          if (skipSkill) {
+            finishPendingBot(botId, read, notedAtStart)
+          } else {
+            skillCandidates.push({ bot, botId, read, records, resolvedFolders, notedAtStart })
+          }
         } catch (error) {
           if (!active()) break
           failed += 1
@@ -778,12 +934,18 @@ export function install(rt) {
           continue
         }
       }
+
+      // Phase 2: Review project AGENTS.md FIRST so project-wide rules land in the
+      // single source of truth before per-Bot skill review runs.
       if (config.agentsMd !== false && active()) {
         for (const [folder, group] of Object.entries(store.agentsPending)) {
           if (!active()) break
           let bot = rt.botOf(group.botId)
-          if (bot === undefined) {
-            const contributor = group.records.find(item => rt.botOf(item.botId) !== undefined)
+          if (bot === undefined || bot.hidden === true) {
+            const contributor = group.records.find(item => {
+              const b = rt.botOf(item.botId)
+              return b !== undefined && b.hidden !== true
+            })
             if (contributor === undefined) {
               delete store.agentsPending[folder]
               continue
@@ -823,7 +985,10 @@ export function install(rt) {
               }
               continue
             }
-            const proposal = await reviewAgents(bot, folder, current, selected, { signal })
+            const instructions = await folderBotInstructions(folder)
+            if (stopped) return made
+            if (!active()) break
+            const proposal = await reviewAgents(bot, folder, current, selected, { signal, instructions })
             if (stopped) return made
             if (!active()) break
             succeeded += 1
@@ -841,6 +1006,122 @@ export function install(rt) {
             if (!active()) break
             failed += 1
             rt.warn('ds-bot: the AGENTS.md review of %s failed: %s', folder, error?.message ?? error)
+          }
+        }
+      }
+
+      // Phase 3: Review skills SECOND, seeing full AGENTS.md, any open/just-proposed
+      // AGENTS.md edits for this project, Bot instructions, and saved memory.
+      for (const candidate of skillCandidates) {
+        if (!active()) break
+        const { botId, read, records, resolvedFolders, notedAtStart } = candidate
+        const bot = rt.botOf(botId)
+        if (bot === undefined || bot.hidden === true) {
+          delete store.pending[botId]
+          continue
+        }
+        // If Phase 2 already emitted an AGENTS.md proposal on this Bot, avoid double-proposing
+        // a skill from the same turn; advance the cursor cleanly.
+        if (waitingFor(botId).length > 0) {
+          finishPendingBot(botId, read, notedAtStart)
+          continue
+        }
+        try {
+          let agentsMd
+          const folderSet = new Set(resolvedFolders.values())
+          for (const folder of folderSet) {
+            agentsMd = await agentsPreview(folder)
+            if (agentsMd !== undefined) break
+          }
+          const pendingAgentsEdits = Object.values(store.proposals)
+            .filter(entry => entry.kind === 'agents' && folderSet.has(entry.folder))
+            .flatMap(entry => entry.edits ?? [])
+          const memoryLines = typeof rt.learningMemoryLines === 'function'
+            ? await rt.learningMemoryLines(bot.id, settings.skillMemoryContextMax).catch(() => [])
+            : []
+          if (stopped) return made
+          if (!active()) break
+          const proposal = await reviewSkill(bot, records, {
+            agentsMd,
+            pendingAgentsEdits,
+            instructions: bot.instructions,
+            memoryLines,
+            signal,
+          })
+          if (stopped) return made
+          if (!active()) break
+          succeeded += 1
+          if (proposal !== undefined) {
+            store.proposals[proposal.id] = proposal
+            rt.inboxChanged?.()
+            made += 1
+          }
+          finishPendingBot(botId, read, notedAtStart)
+        } catch (error) {
+          if (!active()) break
+          failed += 1
+          rt.warn('ds-bot: the learning review of %s failed: %s', bot.name, error?.message ?? error)
+        }
+      }
+
+      // Phase 4: Periodic subtraction-only AGENTS.md hygiene pass (at most 1 overdue folder per pass).
+      if (config.agentsMd !== false && active() && settings.agentsHygieneIntervalMs > 0) {
+        const now = Date.now()
+        const checkedFolders = new Set()
+        for (const bot of Object.values(state.bots)) {
+          if (!active()) break
+          if (bot.hidden === true || typeof bot.workDir !== 'string' || bot.workDir === '') continue
+          if (waitingFor(bot.id).length > 0) continue
+          let folder
+          try {
+            folder = await rt.real(bot.workDir)
+            await rt.workFolder(folder)
+          } catch {
+            continue
+          }
+          if (checkedFolders.has(folder)) continue
+          checkedFolders.add(folder)
+          if (Object.values(store.proposals).some(entry => entry.kind === 'agents' && entry.folder === folder)) continue
+          const lastHygiene = store.hygieneLastRun[folder] ?? 0
+          if (now - lastHygiene < settings.agentsHygieneIntervalMs) continue
+          try {
+            const current = await agentsFile(folder)
+            if (stopped) return made
+            if (!active()) break
+            if (current === undefined || current.trim() === '') {
+              store.hygieneLastRun[folder] = now
+              continue
+            }
+            const hygiene = await scanAgentsHygiene(folder, current, {
+              nowMs: now,
+              trimThreshold: settings.agentsTrimThreshold,
+              staleDays: settings.agentsHygieneStaleDays,
+            })
+            if (stopped) return made
+            if (!active()) break
+            if (!hygiene.needed) {
+              store.hygieneLastRun[folder] = now
+              continue
+            }
+            const instructions = await folderBotInstructions(folder)
+            if (stopped) return made
+            if (!active()) break
+            const proposal = await reviewAgents(bot, folder, current, [], { signal, trimOnly: true, hygiene, instructions })
+            if (stopped) return made
+            if (!active()) break
+            succeeded += 1
+            store.hygieneLastRun[folder] = now
+            if (proposal !== undefined) {
+              store.proposals[proposal.id] = proposal
+              rt.inboxChanged?.()
+              made += 1
+            }
+            break
+          } catch (error) {
+            if (!active()) break
+            failed += 1
+            rt.warn('ds-bot: the AGENTS.md hygiene audit of %s failed: %s', folder, error?.message ?? error)
+            break
           }
         }
       }
@@ -935,7 +1216,7 @@ export function install(rt) {
         settle('declined')
         const decline = proposal.kind === 'agents'
           ? { kind: 'agents', folder: proposal.folder, edits: proposal.edits.map(({ op, text, old }) => ({ op, text, old })), at: Date.now() }
-          : { name: proposal.name, description: proposal.description, at: Date.now() }
+          : { action: proposal.action, name: proposal.name, description: proposal.description, at: Date.now() }
         store.declined = [...store.declined, decline].slice(-settings.declinedMax)
         await persist()
         rt.inboxChanged?.()
@@ -1017,6 +1298,31 @@ export function install(rt) {
       const item = await rt.capabilitySave({ name: proposal.name, kind: 'skill', description: proposal.description, content: proposal.content }, { botId: bot.id, ui: false })
       store.learned[bot.id] = [...new Set([...(store.learned[bot.id] ?? []), item.name])]
       await persist()
+    } else if (proposal.action === 'retire') {
+      if (current === undefined || hashOf(`${current.description}\n${current.content}`) !== proposal.base) throw new Error(`${proposal.name} changed since this was proposed`)
+      if ((bot.capabilities ?? []).includes(proposal.name) || (bot.packs ?? []).includes(proposal.name)) {
+        await rt.capabilityEndpoint('bot-capability', { botId: bot.id, name: proposal.name, attached: false })
+      }
+      store.learned[bot.id] = (store.learned[bot.id] ?? []).filter(entry => entry !== proposal.name)
+      const usedElsewhere = Object.values(state.bots).some(other =>
+        other.id !== bot.id && (
+          (other.capabilities ?? []).includes(proposal.name)
+          || (other.packs ?? []).includes(proposal.name)
+        ),
+      ) || Object.values(state.capabilities?.items ?? {}).some(item =>
+        item?.kind === 'pack' && (item.items ?? []).includes(proposal.name),
+      )
+      const canDelete = !usedElsewhere && canBotEditCapability({
+        isMain: id => rt.isMain?.(id) === true,
+        bots: state.bots,
+        savedItems: state.capabilities?.items,
+      }, proposal.name, bot.id)
+      if (canDelete) {
+        await rt.capabilityDelete(proposal.name, { botId: bot.id, ui: false })
+      } else {
+        await persist()
+      }
+      return
     }
     if (!(bot.capabilities ?? []).includes(proposal.name)) await rt.capabilityEndpoint('bot-capability', { botId: bot.id, name: proposal.name, attached: true })
   }
@@ -1063,6 +1369,10 @@ export function install(rt) {
     for (const sessionId of sessions) {
       if (Object.hasOwn(store.cursors, sessionId)) {
         delete store.cursors[sessionId]
+        changed = true
+      }
+      if (Object.hasOwn(store.agentsCursors, sessionId)) {
+        delete store.agentsCursors[sessionId]
         changed = true
       }
     }

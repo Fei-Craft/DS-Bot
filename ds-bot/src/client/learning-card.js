@@ -83,8 +83,9 @@ export function ProposalCard({ proposal, initialError = '', onFailure, onResolve
     },
   )
   const update = proposal.action === 'update'
+  const retire = proposal.action === 'retire'
   const agents = proposal.kind === 'agents'
-  const rows = useMemo(() => lineDiff(update ? proposal.previous?.content : '', proposal.content), [update, proposal.previous?.content, proposal.content])
+  const rows = useMemo(() => lineDiff(update || retire ? proposal.previous?.content : '', retire ? '' : proposal.content), [update, retire, proposal.previous?.content, proposal.content])
   const diffFiles = agents
     ? [{
         key: 'agents',
@@ -98,12 +99,12 @@ export function ProposalCard({ proposal, initialError = '', onFailure, onResolve
         key: 'skill',
         name: 'SKILL.md',
         path: `skills/${proposal.name}`,
-        state: update ? 'Updated' : 'Added',
+        state: retire ? 'Removed' : update ? 'Updated' : 'Added',
         blocks: [rows],
         why: proposal.why || null,
       }]
   const change = h(DeepViewDiff, { files: diffFiles })
-  const kind = t(agents ? 'AGENTS.md update' : update ? 'Skill update' : 'New skill')
+  const kind = t(agents ? 'AGENTS.md update' : retire ? 'Retire skill' : update ? 'Skill update' : 'New skill')
   if (outcome) {
     const what = agents ? proposal.folder : proposal.name
     return h(DeepView, {
@@ -133,7 +134,7 @@ export function ProposalCard({ proposal, initialError = '', onFailure, onResolve
     detail: agents ? null : kind,
     headMeta: agents ? null : [
       oldDetail ? h('p', { key: 'old', className: 'bt-learning-description bt-learning-old' }, h('del', null, oldDetail)) : null,
-      proposal.description ? h('p', { key: 'desc', className: 'bt-learning-description' }, proposal.description) : null,
+      proposal.description ? h('p', { key: 'desc', className: retire ? 'bt-learning-description bt-learning-old' : 'bt-learning-description' }, retire ? h('del', null, proposal.description) : proposal.description) : null,
     ],
     badge: h('span', { className: 'bt-q-badge bt-learning-status' }, h('span', { className: 'bt-learning-dot', 'aria-hidden': true }), t('Awaiting approval')),
     footer: h(DeepViewActions, {

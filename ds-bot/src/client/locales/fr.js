@@ -559,6 +559,7 @@ export const FR = {
   "Modified": "Modifié",
   "Show all {count} lines": "Afficher les {count} lignes",
   "Skill update": "Mise à jour de compétence",
+  "Retire skill": "Retirer la compétence",
   "AGENTS.md update": "Mise à jour d’AGENTS.md",
   "Approve": "Approuver",
   "Decline": "Refuser",

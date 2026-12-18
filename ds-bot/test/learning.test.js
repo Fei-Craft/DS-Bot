@@ -90,7 +90,7 @@ function start({ replies = [], config = {}, history = {}, seed = TEAM, learningS
   const settings = {
     memoryReviewDelayMs: 60_000,
     ...config,
-    learningTimes: { minTurnMs: 0, idleMs: 0, intervalMs: 0, tickMs: 10, ...config.learningTimes },
+    learningTimes: { minTurnMs: 0, idleMs: 0, intervalMs: 0, tickMs: 10, requireSignal: false, agentsHygieneIntervalMs: 0, ...config.learningTimes },
   }
   const rt = createRuntime(ctx, { home, ...settings })
   const call = async (endpoint, payload = {}) => {
@@ -219,7 +219,7 @@ test('a Git folder with pending work gets one AGENTS proposal and approval write
   const folder = projectFolder(t)
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b2.workDir = folder
-  const runtime = await startRuntime({ seed, history: { b2: [...ownChat] }, replies: [noneReply, agentsEdit], config: { learningTimes: { tickMs: 100_000 } } })
+  const runtime = await startRuntime({ seed, history: { b2: [...ownChat] }, replies: [agentsEdit], config: { learningTimes: { tickMs: 100_000 } } })
   t.after(() => runtime.stop())
   runtime.rt.partLines = async function* () {
     for (let seq = 30; seq > 0; seq -= 1) yield { seq, time: seq, who: 'bot', text: `Bot: ${'x'.repeat(1_200)}` }
@@ -241,7 +241,7 @@ test('a failed work-folder check keeps an AGENTS proposal open', async t => {
   const folder = projectFolder(t)
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b2.workDir = folder
-  const runtime = await startRuntime({ seed, replies: [noneReply, agentsEdit], config: { learningTimes: { tickMs: 100_000 } } })
+  const runtime = await startRuntime({ seed, replies: [agentsEdit], config: { learningTimes: { tickMs: 100_000 } } })
   t.after(() => runtime.stop())
   await finishTurn(runtime.ctx)
   await runtime.rt.learningRun()
@@ -260,7 +260,7 @@ test('a Git folder without AGENTS.md can get a new file approved', async t => {
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b2.workDir = folder
   const reply = JSON.stringify({ action: 'edit', edits: [{ op: 'add', after: '', text: '# Project\n- New rule', why: 'The user corrected this repeatedly.' }] })
-  const runtime = await startRuntime({ seed, history: { b2: [...ownChat] }, replies: [noneReply, reply], config: { learningTimes: { tickMs: 100_000 } } })
+  const runtime = await startRuntime({ seed, history: { b2: [...ownChat] }, replies: [reply], config: { learningTimes: { tickMs: 100_000 } } })
   t.after(() => runtime.stop())
   await finishTurn(runtime.ctx)
   await runtime.rt.learningRun()
@@ -277,7 +277,7 @@ test('a folder is reviewed once with the pending work from every Bot that used i
   seed.bots.b3 = { id: 'b3', sessionId: 'b3', name: 'Coder', role: 'Coding', model: 'deepseek/v4', instructions: '', capabilities: [], workDir: folder, createdAt: 3 }
   const runtime = await startRuntime({
     seed,
-    replies: [noneReply, noneReply, agentsEdit],
+    replies: [agentsEdit, noneReply],
     config: { learningTimes: { tickMs: 100_000 } },
   })
   t.after(() => runtime.stop())
@@ -287,9 +287,12 @@ test('a folder is reviewed once with the pending work from every Bot that used i
   await finishTurn(runtime.ctx, { id: 'b2' })
   await finishTurn(runtime.ctx, { id: 'b3' })
   await runtime.rt.learningRun()
-  assert.equal(runtime.requests.length, 3)
-  assert.match(JSON.stringify(runtime.requests.at(-1)), /Work from b2/)
-  assert.match(JSON.stringify(runtime.requests.at(-1)), /Work from b3/)
+  // Phase 2 runs AGENTS.md once for both Bots (attached to b2, so b2 skips redundant skill review);
+  // Phase 3 runs skill review for b3 with pending AGENTS.md edits visible.
+  assert.equal(runtime.requests.length, 2)
+  assert.match(JSON.stringify(runtime.requests[0]), /Work from b2/)
+  assert.match(JSON.stringify(runtime.requests[0]), /Work from b3/)
+  assert.match(JSON.stringify(runtime.requests[1]), /Pending AGENTS\.md edits/)
   assert.equal((await runtime.call('state')).value.learning.b2.length, 1)
 })
 
@@ -300,7 +303,7 @@ test('work for a folder with an open proposal stays queued until the card is dec
   seed.bots.b3 = { id: 'b3', sessionId: 'b3', name: 'Coder', role: 'Coding', model: 'deepseek/v4', instructions: '', capabilities: [], workDir: folder, createdAt: 3 }
   const runtime = await startRuntime({
     seed,
-    replies: [noneReply, agentsEdit, noneReply, agentsEdit],
+    replies: [agentsEdit, noneReply, agentsEdit],
     config: { learningTimes: { tickMs: 100_000 } },
   })
   t.after(() => runtime.stop())
@@ -315,7 +318,7 @@ test('work for a folder with an open proposal stays queued until the card is dec
   await runtime.rt.learningRun()
   const queued = runtime.learningState().agentsPending[await runtime.rt.real(folder)]
   assert.match(queued.records.map(item => item.text).join('\n'), /Work from b3/)
-  assert.equal(runtime.requests.length, 3)
+  assert.equal(runtime.requests.length, 2)
   assert.equal((await runtime.call('state')).value.learning.b2.length, 1)
 
   await runtime.call('learning-answer', { id: proposal.id, approve: false })
@@ -330,7 +333,7 @@ test('a failed AGENTS model call keeps its folder work for the next pass', async
   seed.bots.b2.workDir = folder
   const runtime = await startRuntime({
     seed,
-    replies: [createReply, new Error('AGENTS model failed'), agentsEdit],
+    replies: [new Error('AGENTS model failed'), createReply, agentsEdit],
     config: { learningTimes: { tickMs: 100_000 } },
   })
   t.after(() => runtime.stop())
@@ -342,7 +345,7 @@ test('a failed AGENTS model call keeps its folder work for the next pass', async
   const folderKey = await runtime.rt.real(folder)
   assert.match(runtime.learningState().agentsPending[folderKey].records[0].text, /same folder work/)
   assert.equal((await runtime.call('state')).value.learning.b2[0].kind, 'skill')
-  const firstRequest = runtime.requests.at(-1).messages[0].content[0].text
+  const firstRequest = runtime.requests[0].messages[0].content[0].text
 
   await runtime.rt.learningRun()
   assert.match(runtime.requests.at(-1).messages[0].content[0].text, /same folder work/)
@@ -358,7 +361,7 @@ test('AGENTS review falls back to another contributor when its Bot is deleted', 
   seed.bots.b3 = { id: 'b3', sessionId: 'b3', name: 'Coder', role: 'Coding', model: 'deepseek/v4', instructions: '', capabilities: [], workDir: folder, createdAt: 3 }
   const runtime = await startRuntime({
     seed,
-    replies: [noneReply, new Error('retry this folder later'), noneReply, new Error('retry after Bot C adds work'), agentsEdit],
+    replies: [new Error('retry this folder later'), noneReply, new Error('retry after Bot C adds work'), noneReply, agentsEdit],
     config: { learningTimes: { tickMs: 100_000 } },
   })
   t.after(() => runtime.stop())
@@ -436,7 +439,7 @@ test('a changed AGENTS proposal stays open, can be declined, and is included in 
   const seed = JSON.parse(JSON.stringify(TEAM))
   seed.bots.b2.workDir = folder
   const history = { b2: [...ownChat] }
-  const runtime = await startRuntime({ seed, history, replies: [noneReply, agentsEdit, noneReply, noneReply], config: { learningTimes: { tickMs: 100_000 } } })
+  const runtime = await startRuntime({ seed, history, replies: [agentsEdit, noneReply, noneReply], config: { learningTimes: { tickMs: 100_000 } } })
   t.after(() => runtime.stop())
   await finishTurn(runtime.ctx)
   await runtime.rt.learningRun()
@@ -449,14 +452,14 @@ test('a changed AGENTS proposal stays open, can be declined, and is included in 
   addNextTurn(history)
   await finishTurn(runtime.ctx)
   await runtime.rt.learningRun()
-  assert.match(JSON.stringify(runtime.requests.at(-1)), /Changes the user turned down before/)
-  assert.match(JSON.stringify(runtime.requests.at(-1)), /Keep the report concise/)
+  assert.match(JSON.stringify(runtime.requests[1]), /Changes the user turned down before/)
+  assert.match(JSON.stringify(runtime.requests[1]), /Keep the report concise/)
 })
 
 test('folders without a project marker, DSH data folders, and agentsMd:false are not reviewed', async t => {
   const cases = [
     { folder: projectFolder(t, { git: false, agents: null }), config: {} },
-    { folder: projectFolder(t, { agents: `# ${'x'.repeat(16_000)}` }), config: {} },
+    { folder: projectFolder(t, { agents: `# ${'x'.repeat(LEARNING.agentsFileMax)}` }), config: {} },
     { folder: undefined, config: {} },
     { folder: projectFolder(t), config: { agentsMd: false } },
   ]
@@ -643,7 +646,7 @@ test('a cold DSH 0.3 session folder resolves AGENTS.md without a projection warn
     yield { seq: 10, time: 1, who: 'user', text: 'User: Please review this work' }
     yield { seq: 11, time: 2, who: 'assistant', text: 'Bot: I finished the work.' }
   }
-  const answers = [noneReply, agentsEdit]
+  const answers = [agentsEdit]
   const shots = []
   runtime.rt.botShot = async (...args) => {
     shots.push(args)
@@ -656,7 +659,7 @@ test('a cold DSH 0.3 session folder resolves AGENTS.md without a projection warn
   const proposal = (await runtime.call('state')).value.learning.b2[0]
   assert.equal(proposal.kind, 'agents')
   assert.equal(proposal.folder, await runtime.rt.real(folder))
-  assert.match(shots[0]?.[2] ?? '', /Project AGENTS\.md/)
+  assert.match(shots[0]?.[2] ?? '', /Current AGENTS\.md/)
   assert.match(shots[0]?.[2] ?? '', /Existing rule/)
   assert.ok(observations.some(([id]) => id === 'b2'), 'the cold folder read uses a DSH 0.3 observation')
   assert.equal(observations.every(([, options]) => options?.projectionMode === 'all'), true)
@@ -1441,7 +1444,7 @@ test('skill review includes project AGENTS.md and active Bot memory to avoid dup
   await runtime.rt.learningRun()
 
   assert.equal(runtime.requests.length, 2)
-  const skillPrompt = runtime.requests[0].messages[0].content[0].text
+  const skillPrompt = runtime.requests[1].messages[0].content[0].text
   assert.match(skillPrompt, /Project AGENTS\.md[\s\S]*Always run npm test before pushing\./)
   assert.match(skillPrompt, /Already saved in this Bot's memory[\s\S]*User prefers concise Chinese answers\./)
   assert.match(skillPrompt, /Team ships weekly on Fridays\./)
