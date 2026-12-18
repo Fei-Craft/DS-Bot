@@ -142,11 +142,12 @@ const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 // under its own name.
 const GEMINI = 'google-generative-ai'
 const GEMINI_LEVELS = ['minimal', 'low', 'medium', 'high']
+const geminiLevelsOf = detail => (Array.isArray(detail?.models?.geminiLevels) && detail.models.geminiLevels.length > 0 ? detail.models.geminiLevels : GEMINI_LEVELS)
 // A model list moved onto Gemini keeps only the levels Gemini sends.
-const toGemini = models => (Array.isArray(models) ? models.map((model) => {
+const toGemini = (models, levels = GEMINI_LEVELS) => (Array.isArray(models) ? models.map((model) => {
   const efforts = model?.reasoningEfforts
   if (!efforts || typeof efforts !== 'object') return model
-  const kept = GEMINI_LEVELS.filter(level => Object.hasOwn(efforts, level))
+  const kept = levels.filter(level => Object.hasOwn(efforts, level))
   const { reasoningEfforts: _old, ...rest } = model
   return kept.length > 0 ? { ...rest, reasoningEfforts: Object.fromEntries(kept.map(level => [level, level])) } : rest
 }) : models)
@@ -553,7 +554,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
           next.baseURL = detail.baseURL.byApi[patch.api]
         }
       }
-      if (patch.api === GEMINI && current.api !== GEMINI) next.models = toGemini(next.models)
+      if (patch.api === GEMINI && current.api !== GEMINI) next.models = toGemini(next.models, geminiLevelsOf(detail))
       if (detail) {
         const { key: _key, ...kept } = next
         lruSet(drafts, memoryKey, { base: JSON.stringify(base), draft: kept }, MAX_PROVIDER_DRAFTS)
@@ -876,7 +877,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
             ...detail.models,
             listable: effectiveListable,
             levelsOnly: isGemini,
-            reasoningLevels: isGemini ? (detail.models?.reasoningLevels ?? []).filter(level => GEMINI_LEVELS.includes(level)) : detail.models?.reasoningLevels,
+            reasoningLevels: isGemini ? (detail.models?.reasoningLevels ?? []).filter(level => geminiLevelsOf(detail).includes(level)) : detail.models?.reasoningLevels,
           },
         },
         draft, update: setDraft, disabled: !writable && !customFields, discover, discoverCatalog,

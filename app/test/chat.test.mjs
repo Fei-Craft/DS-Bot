@@ -2606,3 +2606,215 @@ test('Chat passes explicit placement (queued / steering / transcript) to noteSen
     inst.unmount()
   }
 })
+
+test('Chat preserves in-flight Sending… bubble across chat switches, removes it on failure while switched away, and only marks first attempts fresh', async () => {
+  const sendCalls = []
+  let settleSend
+  let rejectSend
+  const feedListeners = new Set()
+  const sharedFeed = {
+    on(fn) {
+      feedListeners.add(fn)
+      return () => feedListeners.delete(fn)
+    },
+  }
+  const roster = {
+    ready: true,
+    prefs: { enterToSend: true },
+    bots: [{ id: 'chief', sessionId: 'chief', name: 'Chief', color: 'blue' }],
+    byId: { chief: { id: 'chief', sessionId: 'chief', name: 'Chief', color: 'blue' } },
+    rooms: [{ id: 'r1', sessionId: 'r1', name: 'Dev Group', members: ['chief'] }],
+    roomsById: { r1: { id: 'r1', sessionId: 'r1', name: 'Dev Group', members: ['chief'] } },
+    questions: {},
+  }
+  let serverRoomItems = [{ id: '1', kind: 'bot', botId: 'chief', name: 'Chief', text: 'Working on it', time: 1000 }]
+  const origCall = sandbox.__testCall
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'room-chat') return { roomId: 'r1', items: serverRoomItems, cursor: null }
+    return {}
+  }
+  const makeTeam = () => ({
+    actions: {
+      noteSent: () => () => {},
+      send: (sessionId, text, opts) => {
+        sendCalls.push({ sessionId, text, opts })
+        return new Promise((resolve, reject) => {
+          settleSend = resolve
+          rejectSend = reject
+        })
+      },
+      speech: () => undefined,
+      openVoice() {},
+      clearQuote() {},
+      canReferenceChat: () => false,
+    },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map()),
+      useSessions: s => s({ ids: ['r1', 'chief'], byId: { r1: { id: 'r1' }, chief: { id: 'chief' } } }),
+    },
+    chat: sharedFeed,
+  })
+  const extractText = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(extractText).join('')
+    if (node && typeof node === 'object') return extractText(node.props?.children)
+    return ''
+  }
+  const pendingTexts = (tree) => all(tree, n => n.type === 'div' && n.props?.className === 'dsb-pending')
+    .flatMap(node => all(node, child => child.type === 'div' && child.props?.className === 'bt-ubody'))
+    .map(node => extractText(node))
+
+  const team = makeTeam()
+  let inst = mount({ sessionId: 'r1', team })
+  try {
+    await tick()
+    let tree = inst.render()
+    textarea(tree).props.onChange({ target: { value: '测试消息不用管。' } })
+    tree = inst.render()
+    textarea(tree).props.onKeyDown({ key: 'Enter', preventDefault() {} })
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(pendingTexts(tree), ['测试消息不用管。'], 'optimistic bubble renders immediately on send')
+    assert.equal(sendCalls.length, 1)
+    assert.equal(sendCalls[0].opts.fresh, true, 'brand-new first attempt must send fresh:true')
+    const firstReqId = sendCalls[0].opts.requestId
+
+    // Switch away to Chief (full unmount + remount just like app.js `key: chatKey`).
+    inst.unmount()
+    inst = mount({ sessionId: 'chief', team })
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(pendingTexts(tree), [], 'switched-to chat must not leak another chat pending bubble')
+
+    // Switch back to r1 while POST /send is STILL in flight: the pending bubble must still be visible!
+    inst.unmount()
+    inst = mount({ sessionId: 'r1', team })
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(pendingTexts(tree), ['测试消息不用管。'], 'switching back while still in flight must preserve Sending… bubble')
+
+    // Once host delivers the message in room-chat (matching requestId) and send resolves, it hands off cleanly.
+    serverRoomItems = [
+      ...serverRoomItems,
+      { id: '2', kind: 'user', text: '测试消息不用管。', requestId: firstReqId, durable: true, time: 2000 },
+    ]
+    for (const fn of feedListeners) fn('room', { roomId: 'r1' })
+    settleSend(true)
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(pendingTexts(tree), [], 'matching room-chat item clears the preserved pending bubble')
+
+    // Second send: fail while switched away -> pending bubble must be cleared and retry must NOT carry fresh:true.
+    textarea(tree).props.onChange({ target: { value: '切换时失败的消息' } })
+    tree = inst.render()
+    textarea(tree).props.onKeyDown({ key: 'Enter', preventDefault() {} })
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(pendingTexts(tree), ['切换时失败的消息'])
+    assert.equal(sendCalls[1].opts.fresh, true)
+
+    inst.unmount()
+    inst = mount({ sessionId: 'chief', team })
+    await tick()
+    rejectSend(Object.assign(new Error('network down'), { code: 'NETWORK', transport: true }))
+    await tick()
+    await tick()
+
+    // Switch back to r1: no ghost Sending… bubble left behind after in-flight failure.
+    inst.unmount()
+    inst = mount({ sessionId: 'r1', team })
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(pendingTexts(tree), [], 'failed in-flight send while switched away must not leave a ghost pending bubble')
+  } finally {
+    inst.unmount()
+    sandbox.__testCall = origCall
+  }
+})
+
+test('room chat renders pendingInbox separately from paginated items so rolled-over empty parts never duplicate on commit', async () => {
+  const feedListeners = new Set()
+  const sharedFeed = {
+    on(fn) {
+      feedListeners.add(fn)
+      return () => feedListeners.delete(fn)
+    },
+  }
+  const roster = {
+    ready: true,
+    prefs: { enterToSend: true },
+    bots: [{ id: 'chief', sessionId: 'chief', name: 'Chief', color: 'blue' }],
+    byId: { chief: { id: 'chief', sessionId: 'chief', name: 'Chief', color: 'blue' } },
+    rooms: [{ id: 'r-roll', sessionId: 'r-roll-p2', name: 'Rollover Group', members: ['chief'] }],
+    roomsById: { 'r-roll': { id: 'r-roll', sessionId: 'r-roll-p2', name: 'Rollover Group', members: ['chief'] } },
+    questions: {},
+  }
+  let pageResponse = {
+    roomId: 'r-roll',
+    // Part 2 is empty -> host backfilled Part 1 in `items`, and put Part 2's queued user message in `pendingInbox`.
+    items: [{ id: '1', sessionId: 'r-roll-p1', kind: 'user', text: 'Set up the project.', time: 1000 }],
+    pendingInbox: [{ id: 'inbox:m2', sessionId: 'r-roll-p2', kind: 'user', text: 'Run tests.', requestId: 'req-roll-2', live: true, time: 2000 }],
+    cursor: null,
+    tip: { boot: 'b', sessionId: 'r-roll-p2', part: 1, seq: -1, roomSeq: 1, ledgerGen: 0, openCounts: {}, pendingInboxSig: 'inbox:m2:req-roll-2' },
+  }
+  const origCall = sandbox.__testCall
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'room-chat') return pageResponse
+    return {}
+  }
+  const team = {
+    actions: {
+      noteSent: () => () => {},
+      send: async () => true,
+      speech: () => undefined,
+      openVoice() {},
+      clearQuote() {},
+      canReferenceChat: () => false,
+    },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map()),
+      useSessions: s => s({ ids: ['r-roll'], byId: { 'r-roll': { id: 'r-roll' } } }),
+    },
+    chat: sharedFeed,
+  }
+  const renderedRoomTexts = (tree) => {
+    const rows = all(tree, n => n.type === 'chat-rows')[0]
+    return Array.from(rows?.props?.items ?? [], item => item.text)
+  }
+  const inst = mount({ sessionId: 'r-roll', team })
+  try {
+    inst.render()
+    await tick()
+    await tick()
+    let tree = inst.render()
+    assert.deepEqual(renderedRoomTexts(tree), ['Set up the project.', 'Run tests.'])
+
+    // Part 2 commits 'Run tests.' with bare cursor `{ part: 0 }` and clears `pendingInbox`.
+    pageResponse = {
+      roomId: 'r-roll',
+      items: [{ id: '1', sessionId: 'r-roll-p2', kind: 'user', text: 'Run tests.', requestId: 'req-roll-2', durable: true, time: 2000 }],
+      pendingInbox: [],
+      cursor: { part: 0 },
+      tip: { boot: 'b', sessionId: 'r-roll-p2', part: 1, seq: 1, roomSeq: 1, ledgerGen: 0, openCounts: {} },
+    }
+    for (const fn of feedListeners) fn('room', { roomId: 'r-roll' })
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.deepEqual(
+      renderedRoomTexts(tree),
+      ['Set up the project.', 'Run tests.'],
+      'committing first message on rolled-over part must not leave a duplicate queued inbox copy',
+    )
+  } finally {
+    inst.unmount()
+    sandbox.__testCall = origCall
+  }
+})

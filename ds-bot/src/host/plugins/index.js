@@ -8,6 +8,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isBlockedEngineBundle } from '../../shared/engine-bundles.js'
 import { own } from '../store.js'
 import { encodeUrlComponent } from '../secrets.js'
+import { serviceOf } from '../services.js'
+import { hostCanControlAppPane } from '../browser-plugins.js'
 import {
   analyzePackageSpecPin,
   createCatalogManager,
@@ -17,7 +19,7 @@ import {
   validateMcpConfig,
   validateRegistryUrl,
 } from './catalog.js'
-import { CONTENT_HASH_LIMITS, hashPluginTree, isOversizedHashError, localPluginDirOf } from './content-hash.js'
+import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, localPluginDirOf } from './content-hash.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
 import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path.js'
@@ -419,14 +421,14 @@ export function install(rt) {
   async function contentHashForPackage(packageName, spec, { allowOversized = false } = {}) {
     const installedDir = await installedBundleDirOf(packageName)
     const dir = installedDir ?? localPluginDirOf(spec)
-    if (!dir) return { contentHash: null, hashError: null, oversized: false }
+    if (!dir) return { contentHash: null, hashError: null, oversized: false, dir: null }
     try {
       const limits = allowOversized ? { maxFiles: Infinity, maxBytes: Infinity } : contentHashLimits
-      const { hash, files, bytes } = await hashPluginTree(dir, limits)
+      const { hash, files, bytes } = await hashPluginTreeWithRetry(dir, limits)
       const oversized = files > contentHashLimits.maxFiles || bytes > contentHashLimits.maxBytes
-      return { contentHash: hash, hashError: null, oversized }
+      return { contentHash: hash, hashError: null, oversized, dir }
     } catch (error) {
-      return { contentHash: null, hashError: error, oversized: false }
+      return { contentHash: null, hashError: error, oversized: false, dir }
     }
   }
 
@@ -520,7 +522,7 @@ export function install(rt) {
   // `{{...}}` never break prompt rendering, and scoped strictly to Bot sessions).
   function registerSlotPrompt(slot, text) {
     if (!text) return null
-    const sp = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
+    const sp = serviceOf(ctx, 'systemPrompt')
     if (typeof sp?.section !== 'function') return null
     try {
       const dispose = sp.section({
@@ -612,10 +614,15 @@ export function install(rt) {
         if (!sid) return { sessionId: null, botId: null, botName: null, roomId: null, roomName: null }
         const taskOwner = rt.taskOwners?.get?.(sid)
         const groupOwner = rt.groupOwners?.get?.(sid)
-        const rawRoomId = typeof groupOwner === 'string' ? groupOwner : (groupOwner?.roomId ?? taskOwner?.roomId ?? null)
+        const ownRoom = rt.roomOf?.(sid)
+        const rawRoomId = ownRoom?.id
+          ?? (typeof groupOwner === 'string' ? groupOwner : groupOwner?.roomId)
+          ?? taskOwner?.roomId
+          ?? rt.pastOwners?.get?.(sid)?.roomId
+          ?? null
         const botId = rt.chatOwners?.get?.(sid) ?? rt.selfOf?.(sid) ?? taskOwner?.botId ?? null
         const bot = botId ? rt.botOf?.(botId) : null
-        const room = rawRoomId ? rt.roomOf?.(rawRoomId) : null
+        const room = ownRoom ?? (rawRoomId ? rt.roomOf?.(rawRoomId) : null)
         return {
           sessionId: sid,
           botId: bot?.id ?? botId,
@@ -701,7 +708,7 @@ export function install(rt) {
         }
         // Validate sessionId strictly against team ownership (bot chat, group, or task) — never forward arbitrary sessions.
         const resolved = host.resolveSessionContext(sessionId)
-        const directRoom = rt.roomOf?.(sessionId) ?? (resolved.roomId ? rt.roomOf?.(resolved.roomId) : undefined)
+        const directRoom = resolved.roomId ? rt.roomOf?.(resolved.roomId) : undefined
         if (directRoom) return await deliverToRoom(directRoom)
         const directBot = rt.botOf?.(sessionId) ?? (resolved.botId ? rt.botOf?.(resolved.botId) : undefined)
         if (directBot) return await deliverToBot(directBot)
@@ -896,7 +903,7 @@ export function install(rt) {
         ? (resolveDshBundleForEntry({ kind: 'dsh', install: { packageName: descriptor.packageName } }) ?? cachedBundles.get(descriptor.packageName) ?? bundle ?? null)
         : null
       const spec = backing?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized } = await contentHashForPackage(descriptor.packageName ?? null, spec, { allowOversized })
+      const { contentHash, hashError, oversized, dir } = await contentHashForPackage(descriptor.packageName ?? null, spec, { allowOversized })
       return {
         kind: 'provider',
         execution: tier.execution,
@@ -910,6 +917,11 @@ export function install(rt) {
         replaces: descriptor.replaces ?? [],
         packageName: descriptor.packageName ?? null,
         nativeId: descriptor.id,
+        // A bundle that ships inside the desktop app has no install of its own, so its
+        // unverifiable copy must not tell the user to remove and reinstall the plugin.
+        // Activation can reach this branch without a `bundle` (native provider shortcut),
+        // hence the resolved directory as the second signal.
+        shippedWithApp: backing?.availability === 'installation' || isAsarPath(dir),
       }
     }
     if (activationKind === 'dsh') {
@@ -923,7 +935,7 @@ export function install(rt) {
       // activation boundary (never per view render) and stays inside its caps unless
       // the user has explicitly opted into hashing an oversized tree via approval.
       const spec = bundle?.source ?? entry?.install?.spec ?? null
-      const { contentHash, hashError, oversized } = await contentHashForPackage(packageName, spec, { allowOversized })
+      const { contentHash, hashError, oversized, dir } = await contentHashForPackage(packageName, spec, { allowOversized })
       return {
         kind: 'dsh',
         execution: tier.execution,
@@ -937,6 +949,7 @@ export function install(rt) {
         replaces: entry?.replaces ?? [],
         packageName,
         nativeId: findNativeForPackage(packageName)?.id ?? null,
+        shippedWithApp: bundle?.availability === 'installation' || isAsarPath(dir),
       }
     }
     if (activationKind === 'mcp' && entry) {
@@ -1119,10 +1132,15 @@ export function install(rt) {
 
 // One phrasing for the unverifiable state everywhere it surfaces, so the UI, the
 // disable log, and the consent refusal never drift apart — including how to recover.
-function unverifiableMessage(hashError, { action = 'run' } = {}) {
+// A bundle that ships inside the desktop app has no install of its own to remove or
+// reinstall, so its only real recovery is restarting (then updating) the app.
+function unverifiableMessage(hashError, { action = 'run', shippedWithApp = false } = {}) {
   const detail = hashError?.message ?? String(hashError ?? 'unknown error')
   const verb = action === 'approve' ? 'be approved' : 'run'
-  return `Plugin files cannot be verified (${detail}). It cannot ${verb} until its directory is safe to read. Remove and reinstall the plugin if the problem persists.`
+  const recovery = shippedWithApp
+    ? 'Restart DS Bot and try again; if the problem persists, update or reinstall the desktop app.'
+    : 'Remove and reinstall the plugin if the problem persists.'
+  return `Plugin files cannot be verified (${detail}). It cannot ${verb} until its directory is safe to read. ${recovery}`
 }
 
 function oversizedConsentMessage(hashError) {
@@ -1158,7 +1176,7 @@ function oversizedConsentMessage(hashError) {
       return {
         blocked: {
           status: 'unverifiable',
-          error: unverifiableMessage(inputs.hashError),
+          error: unverifiableMessage(inputs.hashError, { shippedWithApp: inputs.shippedWithApp === true }),
         },
         inputs,
       }
@@ -1940,6 +1958,13 @@ function oversizedConsentMessage(hashError) {
       }
       if (evaluations.length === 0) continue
       const unverifiableError = evaluations.map(e => e.inputs.hashError).find(err => err && !isOversizedHashError(err)) ?? null
+      // The copy that explains an unverifiable bundle must read the SAME signal the
+      // slot and consent gates read (`inputs.shippedWithApp`), not re-derive it from
+      // the bundle here: a bundle that lives inside `app.asar` is shipped with the app
+      // even when its availability is not 'installation'.
+      const unverifiableInputs = unverifiableError
+        ? (evaluations.find(e => e.inputs.hashError === unverifiableError)?.inputs ?? null)
+        : null
       const oversizedError = unverifiableError
         ? null
         : (evaluations.map(e => e.inputs.hashError).find(err => isOversizedHashError(err)) ?? null)
@@ -1963,7 +1988,7 @@ function oversizedConsentMessage(hashError) {
       if (invalid) {
         const status = unverifiable ? 'unverifiable' : killHit ? 'killed' : 'consent-required'
         const error = unverifiable
-          ? unverifiableMessage(unverifiableError)
+          ? unverifiableMessage(unverifiableError, { shippedWithApp: unverifiableInputs?.shippedWithApp === true })
           : killHit
             ? (killHit.reason ? `Plugin disabled by the kill list: ${killHit.reason}` : 'Plugin disabled by the kill list.')
             : oversizedUnconsented
@@ -2317,6 +2342,8 @@ function oversizedConsentMessage(hashError) {
     return reconcileAll()
   }
 
+  const canUseAppPane = hostCanControlAppPane(rt)
+
   // Compute tool denial rules for a Bot:
   // - `prefixes` / `exact`: global inherited tools masked via `agent.ctx.tools.restrict()`
   // - `scopedDenied`: Agent-scoped team tools (`read_browser` and per-Bot disabled native plugin tools)
@@ -2330,12 +2357,17 @@ function oversizedConsentMessage(hashError) {
     const activeBrowserMount = activeMounts.get('slot:browser')
     const activeBrowserId = activeBrowserMount?.slotTargetId ?? 'builtin:readonly'
 
-    // 1. Hide `read_browser`/`open_browser` (Agent-scoped tools) when an external browser plugin is active.
-    if (activeBrowserId !== 'builtin:readonly' && activeBrowserMount && activeBrowserMount.kind !== 'builtin') {
-      exact.add('read_browser')
-      scopedDenied.add('read_browser')
-      exact.add('open_browser')
-      scopedDenied.add('open_browser')
+    // 1. Hide `read_browser`/`open_browser` (Agent-scoped tools) when the active browser
+    // backend runs in an external window rather than controlling DS Bot's sidebar pane
+    // (external plugins, or built-in interactive backends under DSH Desktop plugin mode).
+    if (activeBrowserId !== 'builtin:readonly' && activeBrowserMount) {
+      const surface = browserSurfaceFor(activeBrowserId, Boolean(activeBrowserMount.descriptor?.controlsPane))
+      if (!surface.controlsPane) {
+        exact.add('read_browser')
+        scopedDenied.add('read_browser')
+        exact.add('open_browser')
+        scopedDenied.add('open_browser')
+      }
     }
 
     // 2. Mask tools of installed-but-inactive DSH bundles belonging to any slot
@@ -2433,7 +2465,7 @@ function oversizedConsentMessage(hashError) {
 
   function browserSurfaceFor(id, controlsPane) {
     if (id === 'builtin:readonly') return { controlsPane: false, windowMode: 'readonly' }
-    if (controlsPane === true) return { controlsPane: true, windowMode: 'pane' }
+    if (controlsPane === true && canUseAppPane) return { controlsPane: true, windowMode: 'pane' }
     return { controlsPane: false, windowMode: 'external' }
   }
 
@@ -3695,7 +3727,7 @@ function oversizedConsentMessage(hashError) {
       // Consent can never be recorded for escaping symlinks or unreadable trees:
       // approving would bind a fingerprint over an unsafe or unreadable directory.
       throw Object.assign(
-        new Error(unverifiableMessage(inputs.hashError, { action: 'approve' })),
+        new Error(unverifiableMessage(inputs.hashError, { action: 'approve', shippedWithApp: inputs.shippedWithApp === true })),
         { code: 'bot/refused' },
       )
     }
@@ -3929,10 +3961,15 @@ function oversizedConsentMessage(hashError) {
   }
 
   // Provide real Cordis services so third-party DSH plugins can inject `dsBotPlugins` / `dsBotBrowser`.
+  // Project browser-slot descriptors through `browserSurfaceFor` so runtime surface metadata
+  // (`controlsPane`, `windowMode`) stays single-source across built-in and native providers.
+  const serializePluginMeta = ({ mount, ...meta }) => (
+    meta.slot === 'browser' ? { ...meta, ...browserSurfaceFor(meta.id, meta.controlsPane) } : meta
+  )
   const dsBotPluginsService = {
     registerPlugin: registerNativePlugin,
     unregisterPlugin: unregisterNativePlugin,
-    listPlugins: () => [...builtinPlugins.values(), ...nativePlugins.values()].map(({ mount, ...meta }) => meta),
+    listPlugins: () => [...builtinPlugins.values(), ...nativePlugins.values()].map(serializePluginMeta),
     getSlotActive: slot => activeMounts.get(`slot:${slot}`)?.slotTargetId ?? null,
     defineBotPlugin,
   }
@@ -3941,7 +3978,7 @@ function oversizedConsentMessage(hashError) {
     unregisterProvider: unregisterNativePlugin,
     listProviders: () => [...builtinPlugins.values(), ...nativePlugins.values()]
       .filter(p => p.slot === 'browser')
-      .map(({ mount, ...meta }) => meta),
+      .map(serializePluginMeta),
     getActive: () => activeMounts.get('slot:browser')?.slotTargetId ?? 'builtin:readonly',
     defineBrowserProvider,
   }

@@ -9,6 +9,7 @@
 // window #1170 is about. A test can additionally pass --drop-mid-tool-input
 // to model the input falling on the floor entirely (the failure mode the fix
 // must no longer trigger).
+import { spawnSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 
 const sessionId = `claude-${Math.random().toString(36).slice(2)}`
@@ -72,11 +73,44 @@ function handle(message) {
     }
     const images = blocks.filter(block => block.type === 'image').map(block => ({ mediaType: block.source.media_type, data: block.source.data }))
     const text = blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+    if (text.includes('show-shell-env')) {
+      const probe = spawnSync(process.execPath, ['-e', `
+        const { existsSync, readFileSync } = require('node:fs');
+        const filePath = process.env.DSH_SECRET_FILE_ENV_PROBE;
+        const fileGranted = typeof filePath === 'string' && existsSync(filePath) && readFileSync(filePath, 'utf8') === 'scoped-file-value';
+        console.log(JSON.stringify({
+          granted: process.env.DSH_SECRET_ENV_PROBE === 'scoped-test-value',
+          rotated: process.env.DSH_SECRET_ENV_PROBE === 'rotated-test-value',
+          inherited: process.env.DSH_SECRET_ENV_PROBE === 'unscoped-test-value',
+          internal: process.env.DSH_INTERNAL_PROBE !== undefined,
+          otherBot: process.env.DSH_SECRET_OTHER_PROBE === 'other-bot-value',
+          fileGranted,
+          pid: process.ppid,
+        }));
+      `], { encoding: 'utf8' })
+      const textOut = (probe.stdout ?? '').trim()
+      send({ type: 'assistant', message: { content: [{ type: 'text', text: textOut }] } })
+      send({ type: 'result', subtype: 'success', session_id: sessionId, result: textOut, usage: { input_tokens: 10, output_tokens: 5 } })
+      return
+    }
     if (text.includes('stall-claude-tool')) {
       send({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash' }] } })
       if (text.includes('after-result')) {
         send({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'done' }] } })
       }
+      return
+    }
+    if (text.includes('call-secret-card')) {
+      send({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-secret-call', content: [{ type: 'tool_use', id: 'toolu_secret', name: 'mcp__dsbot__request_secret', input: { name: 'PPIO_PARTNER_KEY', purpose: 'Test key', delivery: 'file' } }], stop_reason: 'tool_use' } })
+      waitingToolUse = 'toolu_secret'
+      void mcpCall('request_secret', { name: 'PPIO_PARTNER_KEY', purpose: 'Test key', delivery: 'file' }).then((result) => {
+        const content = (result?.content ?? []).map(block => block.text ?? '').join('') || 'no result'
+        send({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_secret', content }] } })
+        const textOut = content.includes('Update —') ? `CARD_CONTINUED: ${content}` : `STALE_WAIT: ${content}`
+        send({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-secret-answer', content: [{ type: 'text', text: textOut }], stop_reason: 'end_turn' } })
+        send({ type: 'result', subtype: 'success', is_error: false, session_id: sessionId, result: textOut, usage: { input_tokens: 10, output_tokens: 5 } })
+        waitingToolUse = null
+      })
       return
     }
     if (text.includes('call-tool')) {
