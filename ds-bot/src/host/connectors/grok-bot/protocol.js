@@ -50,10 +50,12 @@ export function isLoopbackUrl(raw) {
   }
 }
 
-export function sanitizeRunUuid(raw) {
+export function sanitizeRunUuid(raw, { redact } = {}) {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
-  return RUN_UUID_RE.test(trimmed) ? trimmed : null
+  if (!RUN_UUID_RE.test(trimmed)) return null
+  if (typeof redact === 'function' && redact(trimmed) !== trimmed) return null
+  return trimmed
 }
 
 function isPrivateOrReservedIpv4(ip) {
@@ -917,7 +919,7 @@ export async function sendGrokWebhook({
   }
 
   const runUuid = parsedData && typeof parsedData === 'object'
-    ? (sanitizeRunUuid(parsedData.runUuid) ?? sanitizeRunUuid(parsedData.runId))
+    ? (sanitizeRunUuid(parsedData.runUuid, { redact }) ?? sanitizeRunUuid(parsedData.runId, { redact }))
     : null
 
   return {

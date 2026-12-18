@@ -7,6 +7,7 @@ import { replaceFile, writeFileFlushed } from '../../files.js'
 import {
   SIGNATURE_TOLERANCE_SEC,
   redactSensitiveText,
+  sanitizeRunUuid,
 } from './protocol.js'
 
 export const MAX_TERMINAL_REQUESTS = 100
@@ -197,7 +198,7 @@ export function createRequestStore({
             ...(typeof item.logicalAddress === 'string' && item.logicalAddress !== '' ? { logicalAddress: item.logicalAddress } : {}),
             ...(typeof item.idempotencyKey === 'string' && item.idempotencyKey !== '' ? { idempotencyKey: item.idempotencyKey } : {}),
             ...(typeof item.requestFingerprint === 'string' && item.requestFingerprint !== '' ? { requestFingerprint: item.requestFingerprint } : {}),
-            ...(typeof item.runUuid === 'string' && item.runUuid !== '' ? { runUuid: item.runUuid } : {}),
+            ...(sanitizeRunUuid(item.runUuid, { redact }) ? { runUuid: sanitizeRunUuid(item.runUuid, { redact }) } : {}),
             ...(typeof item.dispatchPhase === 'string' && item.dispatchPhase !== '' ? { dispatchPhase: item.dispatchPhase } : {}),
             ...(typeof item.syncToolCallId === 'string' && item.syncToolCallId !== '' ? { syncToolCallId: item.syncToolCallId } : {}),
             ...(typeof item.expectsCallback === 'boolean' ? { expectsCallback: item.expectsCallback } : {}),
@@ -265,7 +266,7 @@ export function createRequestStore({
       ...(rec.logicalAddress ? { logicalAddress: rec.logicalAddress } : {}),
       ...(rec.idempotencyKey ? { idempotencyKey: rec.idempotencyKey } : {}),
       ...(rec.requestFingerprint ? { requestFingerprint: rec.requestFingerprint } : {}),
-      ...(rec.runUuid ? { runUuid: rec.runUuid } : {}),
+      ...(sanitizeRunUuid(rec.runUuid, { redact }) ? { runUuid: sanitizeRunUuid(rec.runUuid, { redact }) } : {}),
       ...(rec.dispatchPhase ? { dispatchPhase: rec.dispatchPhase } : {}),
       ...(rec.syncToolCallId ? { syncToolCallId: rec.syncToolCallId } : {}),
       ...(typeof rec.expectsCallback === 'boolean' ? { expectsCallback: rec.expectsCallback } : {}),
@@ -363,7 +364,7 @@ export function createRequestStore({
     await persistQueue.catch(() => {})
   }
 
-  async function clearAndRemoveDir() {
+  async function clearAndRemoveDir({ lease } = {}) {
     await drain()
     requests.clear()
     persistedWebhookIds.clear()
@@ -371,9 +372,15 @@ export function createRequestStore({
     loadedLeaseKey = null
     loadingLeaseKey = null
     loadPromise = null
-    if (connectorDir) {
-      await rm(connectorDir, { recursive: true, force: true }).catch(() => {})
+    if (!connectorDir || isDisposed() || !isHostWritable()) return
+    if (lease !== undefined && typeof rt.assertTeamWriteLease === 'function') {
+      try {
+        rt.assertTeamWriteLease(lease)
+      } catch {
+        return
+      }
     }
+    await rm(connectorDir, { recursive: true, force: true }).catch(() => {})
   }
 
   return {

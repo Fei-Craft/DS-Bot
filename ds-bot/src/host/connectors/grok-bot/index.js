@@ -21,6 +21,7 @@ import {
   redactSensitiveText,
   resolveCallbackMode,
   resolveLocalCallbackBaseUrl,
+  sanitizeRunUuid,
   sendGrokWebhook,
   targetSecretName,
   validateAuthMode,
@@ -199,6 +200,10 @@ export function install(rt, host) {
   }
 
   async function savePatch(patch) {
+    const patchLease = rt.teamWriteLease?.()
+    if (typeof rt.assertTeamWriteLease === 'function') {
+      rt.assertTeamWriteLease(patchLease)
+    }
     const hadEntry = state.connectors !== undefined && Object.hasOwn(state.connectors, 'grok-bot')
     const prevEntry = hadEntry ? state.connectors['grok-bot'] : undefined
     const current = isPlainObject(prevEntry) ? prevEntry : {}
@@ -207,7 +212,7 @@ export function install(rt, host) {
       'grok-bot': { ...current, ...patch },
     }
     try {
-      await rt.save()
+      await rt.save({ required: true, lease: patchLease })
     } catch (error) {
       if (hadEntry) {
         state.connectors = { ...(state.connectors ?? {}), 'grok-bot': prevEntry }
@@ -694,17 +699,20 @@ export function install(rt, host) {
     const cbMode = resolveCallbackMode({ callbackConfig: cb, targets })
     const { callbackUrl, localCallbackUrl, healthUrl, effectivePort, live } = resolvedCallbackEndpoints()
     const activeCount = store.activeRequestCount()
-    const recentRequests = [...store.requests.values()].slice(-5).reverse().map(r => ({
-      id: r.id,
-      targetId: r.targetId,
-      targetName: r.targetName,
-      status: r.status,
-      ...(r.runUuid ? { runUuid: r.runUuid } : {}),
-      createdAt: r.createdAt,
-      ...(r.completedAt ? { completedAt: r.completedAt } : {}),
-      ...(r.reply ? { replyPreview: redact(r.reply).replace(/\s+/g, ' ').slice(0, 120) } : {}),
-      ...(r.error ? { error: redact(r.error).slice(0, 160) } : {}),
-    }))
+    const recentRequests = [...store.requests.values()].slice(-5).reverse().map(r => {
+      const safeRun = sanitizeRunUuid(r.runUuid, { redact })
+      return {
+        id: r.id,
+        targetId: r.targetId,
+        targetName: r.targetName,
+        status: r.status,
+        ...(safeRun ? { runUuid: safeRun } : {}),
+        createdAt: r.createdAt,
+        ...(r.completedAt ? { completedAt: r.completedAt } : {}),
+        ...(r.reply ? { replyPreview: redact(r.reply).replace(/\s+/g, ' ').slice(0, 120) } : {}),
+        ...(r.error ? { error: redact(r.error).slice(0, 160) } : {}),
+      }
+    })
     const account = s === 'off'
       ? null
       : targets.length === 1
@@ -850,12 +858,13 @@ export function install(rt, host) {
       signal: disposeController.signal,
       beforePost: assertTestStillAllowed,
     }))
+    const safeRun = sanitizeRunUuid(res.runUuid, { redact })
     return {
       testResult: {
         ok: true,
         targetId: target.id,
         status: res.status,
-        ...(res.runUuid ? { runUuid: res.runUuid } : {}),
+        ...(safeRun ? { runUuid: safeRun } : {}),
         ...(res.webhookId ? { webhookId: res.webhookId } : {}),
       },
     }
@@ -1025,10 +1034,12 @@ export function install(rt, host) {
     if (remote && body.callback !== undefined) {
       throw Object.assign(new Error('Callback receiver settings can only be changed on this computer'), { code: 'bot/refused' })
     }
+    // Validate callback patch BEFORE running updateTarget so an invalid callback
+    // payload never leaves a partial target edit saved on disk.
+    const callbackPatch = isPlainObject(body.callback) ? validateCallbackPatch(body.callback) : null
     if (isPlainObject(body.updateTarget)) {
       await updateTarget(body.updateTarget)
     }
-    const callbackPatch = isPlainObject(body.callback) ? validateCallbackPatch(body.callback) : null
 
     return serializeMutation(async () => {
       if (!isHostWritable()) throw new Error(rt.readOnly())
@@ -1093,13 +1104,17 @@ export function install(rt, host) {
   async function disconnect() {
     return serializeMutation(async () => {
       if (!isHostWritable()) throw new Error(rt.readOnly())
+      const disconnectLease = rt.teamWriteLease?.()
+      if (typeof rt.assertTeamWriteLease === 'function') {
+        rt.assertTeamWriteLease(disconnectLease)
+      }
       const currentTargets = targetsOf()
       const hadEntry = state.connectors !== undefined && Object.hasOwn(state.connectors, 'grok-bot')
       const prevEntry = hadEntry ? state.connectors['grok-bot'] : undefined
       if (hadEntry) {
         delete state.connectors['grok-bot']
         try {
-          await rt.save()
+          await rt.save({ required: true, lease: disconnectLease })
         } catch (saveError) {
           state.connectors = { ...(state.connectors ?? {}), 'grok-bot': prevEntry }
           throw saveError
@@ -1117,8 +1132,12 @@ export function install(rt, host) {
       if (activeRuns.size > 0) {
         await Promise.allSettled(activeRuns)
       }
-      await store.clearAndRemoveDir()
+      await store.clearAndRemoveDir({ lease: disconnectLease })
 
+      if (!isHostWritable()) return
+      if (typeof rt.assertTeamWriteLease === 'function') {
+        try { rt.assertTeamWriteLease(disconnectLease) } catch { return }
+      }
       for (const target of currentTargets) {
         const ver = targetSecretVersion(target)
         await host.secrets?.deleteSecret?.(targetSecretName(target.id, ver))

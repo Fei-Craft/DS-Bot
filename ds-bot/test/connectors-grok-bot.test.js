@@ -49,8 +49,8 @@ function createFakeEnv({ home, readOnly = false, config = {}, deliverImpl, onSav
       }
     },
     load: async () => {},
-    save: async () => {
-      if (onSave) await onSave()
+    save: async (opts) => {
+      if (onSave) await onSave(opts)
     },
     botOf: (id) => state.bots.find(b => b.id === id),
     selfOf: (agentId) => {
@@ -1651,5 +1651,79 @@ test('Final hardening: POST-fail sync handover commit, target removal blocks que
   } finally {
     await envCorrupt.api.dispose()
     await rm(homeCorrupt, { recursive: true, force: true })
+  }
+
+  // 9. P1s: echoed secret in runUuid dropped, revoked Bot offFor blocks late async callback, and lease-lost disconnect preserves requests.json
+  const homeSec = await mkdtemp(join(tmpdir(), 'dsb-grok-sec3-'))
+  const echoedKey = ['echoed', 'bearer', '99'].join('_')
+  let lastCbPayload = null
+  const secDeliveries = []
+  let leaseDropOnSave = false
+  let envSecRef = null
+  const envSec = createFakeEnv({
+    home: homeSec,
+    deliverImpl: async (msg) => {
+      secDeliveries.push(msg)
+      return `exch-sec-${secDeliveries.length}`
+    },
+    onSave: async (opts) => {
+      if (leaseDropOnSave) {
+        leaseDropOnSave = false
+        envSecRef.bumpLease()
+        if (opts?.lease) envSecRef.rt.assertTeamWriteLease(opts.lease)
+      }
+    },
+    config: {
+      callbackPort: 0,
+      resolveDns: false,
+      fetch: async (_url, init) => {
+        const body = JSON.parse(init.body)
+        lastCbPayload = body
+        return new Response(JSON.stringify({ runUuid: echoedKey }), { status: 200 })
+      },
+    },
+  })
+  envSecRef = envSec
+  try {
+    await envSec.api.connect({
+      name: 'EchoTarget',
+      webhookUrl: targetAUrl,
+      secret: echoedKey,
+      callback: { enabled: true, publicBaseUrl: 'https://cb.example.com' },
+    })
+    const sendSec = envSec.tools.get('grok_bot_send')
+    const statusSec = envSec.tools.get('grok_bot_status')
+    const sendOut = await sendSec.execute({ message: 'Do not echo secret in runUuid' }, { agent: { id: 'sess-m1' } })
+    assert.ok(!sendOut.includes(echoedKey), 'runUuid echoing Bearer credential must be stripped from tool output')
+    const reqSecId = lastCbPayload.request_id
+    assert.equal(envSec.api._internals.requests.get(reqSecId).runUuid, undefined)
+    const statusOut = await statusSec.execute({ request_id: reqSecId }, { agent: { id: 'sess-m1' } })
+    assert.ok(!statusOut.includes(echoedKey))
+
+    // Revoke m1's Grok Bot access BEFORE the late callback arrives -> must NOT wake m1
+    await envSec.api.set({ offFor: ['m1'] })
+    const cbInfo = envSec.api.rowFor({ id: 'grok-bot', name: 'Grok Bot', category: 'work', about: 'Grok', auth: { kind: 'webhook' } }).grokBot.callback
+    const lateResp = await fetch(`http://127.0.0.1:${cbInfo.boundPort}/v1/grok-bot/callback/${reqSecId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DSBot-Callback-Token': lastCbPayload.callback.reply_token },
+      body: JSON.stringify({ request_id: reqSecId, status: 'completed', reply: 'Late reply after revoke' }),
+    })
+    assert.equal(lateResp.status, 200)
+    for (let i = 0; i < 30 && envSec.api._internals.requests.get(reqSecId).deliveryState === 'pending'; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(secDeliveries.length, 0, 'revoked Bot must not be woken by late callback')
+    assert.equal(envSec.api._internals.requests.get(reqSecId).deliveryState, 'abandoned')
+
+    // Lease loss during disconnect() must abort before deleting requests.json
+    const reqSecFile = join(homeSec, 'connectors', 'grok-bot', 'requests.json')
+    const beforeDisconnect = await readFile(reqSecFile, 'utf8')
+    assert.ok(beforeDisconnect.includes(reqSecId))
+    leaseDropOnSave = true
+    await assert.rejects(() => envSec.api.disconnect(), /lost write lease/)
+    assert.equal(await readFile(reqSecFile, 'utf8'), beforeDisconnect, 'lease-lost disconnect must not delete requests.json')
+  } finally {
+    await envSec.api.dispose()
+    await rm(homeSec, { recursive: true, force: true })
   }
 })

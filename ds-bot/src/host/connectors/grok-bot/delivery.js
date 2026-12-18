@@ -51,7 +51,7 @@ export function formatCallbackDelivery(record, { secrets = [], hostRedact } = {}
 // untrusted external content boundary so no callback text ever sits outside it.
 export function formatStatusEntry(record, { secrets = [], hostRedact } = {}) {
   const redact = (text) => redactSensitiveText(text, { secrets, hostRedact })
-  const safeRunUuid = sanitizeRunUuid(record.runUuid)
+  const safeRunUuid = sanitizeRunUuid(record.runUuid, { redact })
   const lines = [
     `Request: ${record.id}`,
     `Target: ${record.targetName} (${record.targetId})`,
@@ -226,6 +226,13 @@ export function createDeliveryManager({
       await store.persistNow()
       return false
     }
+    if (host.offFor?.('grok-bot')?.includes(record.botId)) {
+      record.deliveryState = 'abandoned'
+      record.deliveryError = 'Grok Bot connector was turned off for this Bot'
+      await store.persistNow()
+      rt.notifyLive?.()
+      return false
+    }
     // Share the backoff guard across every trigger (flushPendingDeliveries,
     // duplicate signed callbacks with fresh webhook-ids, etc.) so retry budget
     // is never burned early during a scheduled backoff window.
@@ -256,6 +263,7 @@ export function createDeliveryManager({
       }
       const deliveryKey = `grok-bot:cb:${record.id}`
       let abortedByLifecycle = false
+      let revokedByOffFor = false
       let confirmedSyncResult = false
       const deliveredId = await rt.deliver({
         toId: record.botId,
@@ -266,6 +274,11 @@ export function createDeliveryManager({
         wake: true,
         idempotencyKey: deliveryKey,
         shouldEnqueue: (agent) => {
+          if (host.offFor?.('grok-bot')?.includes(record.botId)) {
+            revokedByOffFor = true
+            abortedByLifecycle = true
+            return 'cancel'
+          }
           if (
             isDisposed()
             || myEpoch !== getLifecycleEpoch()
@@ -299,6 +312,13 @@ export function createDeliveryManager({
           }
         },
       })
+      if (revokedByOffFor && !isDisposed() && myEpoch === getLifecycleEpoch() && isHostWritable()) {
+        record.deliveryState = 'abandoned'
+        record.deliveryError = 'Grok Bot connector was turned off for this Bot'
+        await store.persistNow()
+        rt.notifyLive?.()
+        return false
+      }
       if (abortedByLifecycle || isDisposed() || myEpoch !== getLifecycleEpoch()) return false
       if (deliveredId === undefined) {
         record.deliveryState = 'abandoned'

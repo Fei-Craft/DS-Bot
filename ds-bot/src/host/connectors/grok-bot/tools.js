@@ -224,7 +224,7 @@ export function createGrokBotTools({
     if (!isActiveStatus(existing.status)) {
       return `Deduplicated by idempotency_key "${idempotencyKey}".\n${formatStatus(existing)}`
     }
-    const safeRun = sanitizeRunUuid(existing.runUuid)
+    const safeRun = sanitizeRunUuid(existing.runUuid, { redact })
     return `Deduplicated by idempotency_key "${idempotencyKey}" (request_id: ${existing.id}, status: ${existing.status}${safeRun ? `, runUuid: ${safeRun}` : ''}). No duplicate webhook was sent.`
   }
 
@@ -647,7 +647,7 @@ export function createGrokBotTools({
             if (slotAcquired) releaseSendSlot()
           }
 
-          const safeRunUuid = sanitizeRunUuid(dispatchResult?.runUuid)
+          const safeRunUuid = sanitizeRunUuid(dispatchResult?.runUuid, { redact })
           await store.serializeForRequest(requestId, async () => {
             delete record.dispatchPhase
             if (safeRunUuid) record.runUuid = safeRunUuid
@@ -731,7 +731,7 @@ export function createGrokBotTools({
         return [
           `Recent Grok Bot requests (${recent.length}) — call grok_bot_status(request_id) to read reply or error content:`,
           ...recent.map(r => {
-            const safeRun = sanitizeRunUuid(r.runUuid)
+            const safeRun = sanitizeRunUuid(r.runUuid, { redact })
             const flags = [
               safeRun ? `run: ${safeRun}` : '',
               r.reply ? 'has_reply' : '',
