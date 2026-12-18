@@ -23,6 +23,8 @@ async function load() {
 async function loadPage() {
   const code = await loadClientBundle(`
     export { LocalAgentsPage } from './src/client/local-agents-page.js'
+    export { LocalAgentMenuList, CliList, localAgentsInvalidationKey, useLocalAgents, mergeLocalAgents } from './src/client/agent-cards.js'
+    export { UsageQuotasCard, warmClientQuotas } from './src/client/quota-strip.js'
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -920,7 +922,7 @@ test('opening LoginPanel disables Sign out, Edit and Remove on the same row', as
   harness.unmount()
 })
 
-test('Local agents page renders flat peer account rows with a single header Add account button, untouched Custom agents, and one unified hover card', async (t) => {
+test('Local agents page groups multi-account CLIs with per-CLI Add account, Default/named rows, hover detail cards, and untouched Custom agents', async (t) => {
   const { harness, LocalAgentsPage } = await loadPage()
   installControllableFetch(t, async (endpoint) => {
     if (endpoint === 'local-agents') {
@@ -953,15 +955,14 @@ test('Local agents page renders flat peer account rows with a single header Add 
   assert.match(pageText, /Detected agents/)
   assert.match(pageText, /Custom agents/)
   assert.match(pageText, /Codex CLI/)
+  assert.match(pageText, /Default/)
   assert.match(pageText, /Work laptop/)
-  assert.equal(pageText.includes('Global'), false, 'the nested Global row name is gone')
-  assert.equal(find(tree, node => String(node.props?.className ?? '').includes('bt-la-account')), undefined, 'no indented nested account row')
+  const groupCard = find(tree, node => String(node.props?.className ?? '').includes('bt-la-group'))
+  assert.ok(groupCard, 'multi-account CLI renders inside a grouped card')
   const addAccountBtns = findAll(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Add account')
-  assert.equal(addAccountBtns.length, 1, 'a single Add account button sits in the section header rather than repeating on every row')
+  assert.equal(addAccountBtns.length, 2, 'header Add account and per-CLI group Add account both render')
   const names = findAll(tree, node => node.props?.className === 'bt-la-name').map(textOf)
-  assert.deepEqual(names, ['Codex CLI', 'Work laptop'])
-  const logos = findAll(tree, node => node.type === 'img' && String(node.props?.className ?? '').includes('bt-la-logo'))
-  assert.equal(logos.length, 2, 'each account is a full peer row with its own logo')
+  assert.deepEqual(names, ['Default', 'Work laptop'])
   assert.equal(pageText.includes('C:\\codex.cmd'), false, 'binary path is hidden by default for a clean layout')
   assert.equal(pageText.includes('work-dir'), false, 'config folder is hidden by default for a clean layout')
 
@@ -983,5 +984,1819 @@ test('Local agents page renders flat peer account rows with a single header Add 
   buttonByText(tree, 'Add agent').props.onClick()
   tree = render()
   assert.match(textOf(tree), /Command/, 'Add agent directly opens the Custom agents command form')
+  harness.unmount()
+})
+
+test('LocalAgentsPage supports Save & sign in, env vars, enable/disable switch, cooldown reset, and single-account refresh', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = []
+  let globalEnabled = true
+  let cooldown = { coolingDown: true, remainingLabel: '12m', remainingMs: 720_000 }
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli',
+          name: 'Codex CLI',
+          alias: 'Primary',
+          displayName: 'Codex CLI (Primary)',
+          version: '0.80.0',
+          path: '/usr/local/bin/codex',
+          signIn: 'codex login',
+          signedIn: true,
+          enabled: globalEnabled,
+          autoFailover: true,
+          supportsProfiles: true,
+          cooldown,
+        }],
+        profiles: [...profiles],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          {
+            route: 'local-codex-cli',
+            baseRoute: 'local-codex-cli',
+            isGlobal: true,
+            alias: 'Primary',
+            enabled: globalEnabled,
+            autoFailover: true,
+            accountLabel: 'main@example.invalid',
+            plan: 'Pro',
+            loginState: 'signed-in',
+            cooldown,
+            capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          },
+          ...profiles.map(p => ({
+            route: p.route,
+            baseRoute: p.baseRoute,
+            profileId: p.id,
+            isGlobal: false,
+            label: p.name,
+            enabled: p.enabled !== false,
+            autoFailover: p.autoFailover !== false,
+            env: p.env ?? {},
+            loginState: 'signed-out',
+            capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-add') {
+      const created = {
+        id: 'work',
+        baseRoute: payload.baseRoute,
+        route: `${payload.baseRoute}@work`,
+        name: payload.name,
+        displayName: `Codex CLI (${payload.name})`,
+        env: payload.env ?? {},
+        enabled: true,
+        autoFailover: payload.autoFailover !== false,
+        available: true,
+        signedIn: false,
+        configDir: '/tmp/codex-work',
+      }
+      profiles.push(created)
+      return created
+    }
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234', expiresAt: Date.now() + 60_000, acceptsCode: false, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    if (endpoint === 'local-agent-cooldown-clear') {
+      cooldown = null
+      return { route: payload.route, ok: true, cooldown: null }
+    }
+    if (endpoint === 'local-agent-account-refresh') {
+      return { route: payload.route, loginState: 'signed-in' }
+    }
+    if (endpoint === 'local-agent-global-update') {
+      if (typeof payload.enabled === 'boolean') globalEnabled = payload.enabled
+      return { route: payload.route, enabled: globalEnabled }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Cooldown badge and Reset button appear for cooling accounts.
+  assert.match(textOf(tree), /Primary/)
+  assert.match(textOf(tree), /Cooldown 12m/)
+  buttonByText(tree, 'Reset').props.onClick({ stopPropagation: () => {} })
+  await flush(12)
+  tree = render()
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-cooldown-clear').length, 1)
+  assert.equal(textOf(tree).includes('Cooldown 12m'), false)
+
+  // Single-account refresh calls local-agent-account-refresh without full scan.
+  const refreshAccountBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Refresh account')
+  assert.ok(refreshAccountBtn)
+  refreshAccountBtn.props.onClick({ stopPropagation: () => {} })
+  await flush(8)
+  tree = render()
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-account-refresh').length, 1)
+
+  // Toggle global enabled switch calls local-agent-global-update.
+  const toggleSwitch = find(tree, node => node.type === 'button' && node.props?.role === 'switch')
+  assert.ok(toggleSwitch)
+  toggleSwitch.props.onClick()
+  await flush(8)
+  tree = render()
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-global-update' && c.payload.enabled === false).length, 1)
+  assert.match(textOf(tree), /Disabled/)
+
+  // Per-CLI group Add account opens form with env vars + Save & sign in, and auto-opens LoginPanel.
+  const groupCard = find(tree, node => String(node.props?.className ?? '').includes('bt-la-group'))
+  buttonByText(groupCard, 'Add account').props.onClick()
+  tree = render()
+  const form = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  assert.ok(form, 'per-CLI form opens inline inside the group')
+  const nameInput = find(form, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  nameInput.props.onChange({ target: { value: 'Team B' } })
+  buttonByText(form, 'Add variable').props.onClick()
+  tree = render()
+  const updatedForm = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  find(updatedForm, node => node.type === 'input' && node.props?.['aria-label'] === 'Variable name').props.onChange({ target: { value: 'HTTP_PROXY' } })
+  find(updatedForm, node => node.type === 'input' && node.props?.['aria-label'] === 'Variable value').props.onChange({ target: { value: 'http://127.0.0.1:8080' } })
+  tree = render()
+  const readyForm = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  buttonByText(readyForm, 'Save & sign in').props.onClick()
+  await flush(12)
+  tree = render()
+  await flush(8)
+  tree = render()
+  await flush(8)
+  tree = render()
+
+  const addCall = calls.find(c => c.endpoint === 'local-agent-profile-add')
+  assert.ok(addCall)
+  assert.equal(addCall.payload.baseRoute, 'local-codex-cli')
+  assert.equal(addCall.payload.name, 'Team B')
+  assert.deepEqual(addCall.payload.env, { HTTP_PROXY: 'http://127.0.0.1:8080' })
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-begin' && c.payload.route === 'local-codex-cli@work').length, 1, 'Save & sign in immediately starts guided login for the new account')
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'login panel opens automatically under the new account')
+  harness.unmount()
+})
+
+test('search filter hides reorder actions, and Save & sign in clears filter so LoginPanel mounts for the new account', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = [
+    { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+    { id: 'staging', baseRoute: 'local-codex-cli', route: 'local-codex-cli@staging', name: 'Staging', displayName: 'Codex CLI (Staging)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/staging' },
+    { id: 'ops', baseRoute: 'local-codex-cli', route: 'local-codex-cli@ops', name: 'Ops', displayName: 'Codex CLI (Ops)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/ops' },
+    { id: 'qa', baseRoute: 'local-codex-cli', route: 'local-codex-cli@qa', name: 'QA', displayName: 'Codex CLI (QA)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/qa' },
+  ]
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [...profiles],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: p.signedIn ? 'signed-in' : 'signed-out', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-add') {
+      const created = {
+        id: 'personal', baseRoute: payload.baseRoute, route: `${payload.baseRoute}@personal`,
+        name: payload.name, displayName: `Codex CLI (${payload.name})`, available: true, signedIn: false,
+        enabled: true, autoFailover: true, configDir: '/tmp/personal',
+      }
+      profiles.push(created)
+      return created
+    }
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'PERS-9999', expiresAt: Date.now() + 60_000, acceptsCode: false, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Search box appears because >= 5 accounts exist. Filter to "Work" only.
+  const search = find(tree, node => node.type === 'input' && node.props?.type === 'search')
+  assert.ok(search, 'search input renders with 5 accounts')
+  search.props.onChange({ target: { value: 'Work' } })
+  tree = render()
+  assert.equal(textOf(tree).includes('Staging'), false, 'non-matching accounts are filtered out')
+
+  // Add a non-matching "Personal" account with Save & sign in while filter is active.
+  const groupCard = find(tree, node => String(node.props?.className ?? '').includes('bt-la-group'))
+  buttonByText(groupCard, 'Add account').props.onClick()
+  tree = render()
+  const form = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  find(form, node => node.type === 'input' && node.props?.placeholder === 'Work').props.onChange({ target: { value: 'Personal' } })
+  tree = render()
+  buttonByText(find(tree, node => String(node.props?.className ?? '').includes('bt-la-form')), 'Save & sign in').props.onClick()
+  await flush(16)
+  tree = render()
+  await flush(8)
+  tree = render()
+  await flush(8)
+  tree = render()
+
+  // Search query cleared, Personal row mounted, and guided login immediately started.
+  assert.equal(textOf(tree).includes('Personal'), true, 'filter cleared so newly created account is visible')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-begin' && c.payload.route === 'local-codex-cli@personal').length, 1)
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'login panel mounts immediately even when filter had been active')
+  harness.unmount()
+})
+
+test('mergeLocalAgents omits disabled routes from rosterModels fallback unless currently bound', async () => {
+  const code = await loadClientBundle(`
+    export { mergeLocalAgents } from './src/client/agent-cards.js'
+  `)
+  const harness = makeStatefulReact()
+  const mod = { exports: {} }
+  const require = (id) => (id === 'react-dom' ? { createPortal: el => el } : harness.React)
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, require)
+  const { mergeLocalAgents } = mod.exports
+
+  const rosterModels = [
+    { ref: 'local-codex-cli/default', providerName: 'Codex CLI' },
+    { ref: 'local-codex-cli@work/default', providerName: 'Codex CLI (Work)' },
+  ]
+  const disabled = new Set(['local-codex-cli@work'])
+
+  const forOtherBot = mergeLocalAgents([{ route: 'local-codex-cli', name: 'Codex CLI' }], rosterModels, 'local-codex-cli', disabled)
+  assert.deepEqual(forOtherBot.map(a => a.route), ['local-codex-cli'], 'disabled route is never leaked back to other Bots')
+
+  const forBoundBot = mergeLocalAgents([{ route: 'local-codex-cli', name: 'Codex CLI' }], rosterModels, 'local-codex-cli@work', disabled)
+  assert.deepEqual(forBoundBot.map(a => a.route), ['local-codex-cli', 'local-codex-cli@work'], 'currently bound Bot still sees its own disabled route')
+})
+
+test('filtering by a non-matching query keeps an account row with an open LoginPanel mounted and never cancels sign-in', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = [
+    { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: false, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+    { id: 'staging', baseRoute: 'local-codex-cli', route: 'local-codex-cli@staging', name: 'Staging', displayName: 'Codex CLI (Staging)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/staging' },
+    { id: 'ops', baseRoute: 'local-codex-cli', route: 'local-codex-cli@ops', name: 'Ops', displayName: 'Codex CLI (Ops)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/ops' },
+    { id: 'qa', baseRoute: 'local-codex-cli', route: 'local-codex-cli@qa', name: 'QA', displayName: 'Codex CLI (QA)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/qa' },
+  ]
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: p.signedIn ? 'signed-in' : 'signed-out', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'device', url: 'https://auth.openai.com/codex/device', userCode: 'KEEP-1111', expiresAt: Date.now() + 60_000, acceptsCode: false, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open LoginPanel on the unsigned Work row.
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush(8)
+  tree = render()
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'login panel is open')
+
+  // Now filter by a query that does NOT match "Work" ("Staging").
+  const search = find(tree, node => node.type === 'input' && node.props?.type === 'search')
+  search.props.onChange({ target: { value: 'Staging' } })
+  tree = render()
+  await flush(6)
+  tree = render()
+
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'active login panel stays mounted despite non-matching search query')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-cancel').length, 0, 'filtering must never silently cancel an active login')
+  harness.unmount()
+})
+
+test('filtering out a preceding single-account CLI keeps sibling card key stable so active LoginPanel never unmounts', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [
+          // Two adjacent single-account CLIs share one outer card; Codex adds profiles so SearchInput shows.
+          { route: 'local-grok-cli', name: 'Grok CLI', version: '0.9.0', path: '/bin/grok', signIn: 'grok login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true },
+          { route: 'local-cursor-cli', name: 'Cursor CLI', version: '1.0.0', path: '/bin/cursor', signIn: 'cursor login', signedIn: false, enabled: true, autoFailover: true, supportsProfiles: false },
+          { route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/bin/codex', signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true },
+        ],
+        profiles: [
+          { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+          { id: 'team', baseRoute: 'local-codex-cli', route: 'local-codex-cli@team', name: 'Team', displayName: 'Codex CLI (Team)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/team' },
+        ],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-grok-cli', baseRoute: 'local-grok-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: [], logout: false, namedAccounts: false } },
+          { route: 'local-cursor-cli', baseRoute: 'local-cursor-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-out', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: false } },
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@team', baseRoute: 'local-codex-cli', profileId: 'team', isGlobal: false, label: 'Team', enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-login-begin') {
+      return { flow: 'device', url: 'https://cursor.com/device', userCode: 'CURS-7777', expiresAt: Date.now() + 60_000, acceptsCode: false, state: 'waiting' }
+    }
+    if (endpoint === 'local-agent-login-cancel') return { state: 'cancelled' }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open guided LoginPanel on Cursor CLI (second item inside simple:local-grok-cli card).
+  buttonByText(tree, 'Sign in').props.onClick()
+  tree = render()
+  await flush(8)
+  tree = render()
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'Cursor login panel open')
+
+  // Filter by "Codex" so Grok disappears from the shared simple card.
+  const search = find(tree, node => node.type === 'input' && node.props?.type === 'search')
+  search.props.onChange({ target: { value: 'Codex' } })
+  tree = render()
+  await flush(6)
+  tree = render()
+
+  assert.equal(textOf(tree).includes('Grok CLI'), false, 'Grok is filtered out')
+  assert.ok(find(tree, node => String(node.props?.className ?? '').includes('bt-la-login')), 'Cursor login panel stays mounted without remounting its card')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-login-cancel').length, 0, 'filtering out preceding CLI never cancels Cursor login')
+  harness.unmount()
+})
+
+test('filtering by a non-matching query keeps an account row with an unsaved edit draft mounted', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = [
+    { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+    { id: 'staging', baseRoute: 'local-codex-cli', route: 'local-codex-cli@staging', name: 'Staging', displayName: 'Codex CLI (Staging)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/staging' },
+    { id: 'ops', baseRoute: 'local-codex-cli', route: 'local-codex-cli@ops', name: 'Ops', displayName: 'Codex CLI (Ops)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/ops' },
+    { id: 'qa', baseRoute: 'local-codex-cli', route: 'local-codex-cli@qa', name: 'QA', displayName: 'Codex CLI (QA)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/qa' },
+  ]
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open Edit on Work and type an unsaved draft name.
+  buttonByText(tree, 'Edit').props.onClick()
+  tree = render()
+  const form = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  const nameInput = find(form, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  nameInput.props.onChange({ target: { value: 'Work Draft Name' } })
+  tree = render()
+
+  // Filter by a totally non-matching query: draft stays mounted AND empty state must NOT show alongside it.
+  const search = find(tree, node => node.type === 'input' && node.props?.type === 'search')
+  search.props.onChange({ target: { value: 'zzz-no-match' } })
+  tree = render()
+  const pinnedInput = find(tree, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  assert.ok(pinnedInput, 'row being edited stays mounted while filtering')
+  assert.equal(pinnedInput.props.value, 'Work Draft Name', 'unsaved edit draft is preserved while filtering')
+  assert.equal(textOf(tree).includes('No matching accounts.'), false, 'empty-state notice must not render while pinned edit form is visible')
+  harness.unmount()
+})
+
+test('delayed save of form A never closes a subsequently opened form B or discards B draft (R11 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let resolveUpdateA
+  const profiles = [
+    { id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work', displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/work' },
+    { id: 'ops', baseRoute: 'local-codex-cli', route: 'local-codex-cli@ops', name: 'Ops', displayName: 'Codex CLI (Ops)', available: true, signedIn: true, enabled: true, autoFailover: true, configDir: '/tmp/ops' },
+  ]
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-update') {
+      return await new Promise(resolve => { resolveUpdateA = () => resolve(profiles[0]) })
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open Edit on Work (first named Edit button -> index 0), click Save (in-flight).
+  const editBtns1 = findAll(tree, node => node.type === 'button' && textOf(node) === 'Edit')
+  assert.equal(editBtns1.length, 2)
+  editBtns1[0].props.onClick()
+  tree = render()
+  buttonByText(tree, 'Save').props.onClick()
+  await flush(2)
+  tree = render()
+
+  // While Work save is pending, open Edit on Ops (only remaining Edit button) and type a draft.
+  const editBtns2 = findAll(tree, node => node.type === 'button' && textOf(node) === 'Edit')
+  assert.equal(editBtns2.length, 1)
+  editBtns2[0].props.onClick()
+  tree = render()
+  const opsForm = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  const opsNameInput = find(opsForm, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  opsNameInput.props.onChange({ target: { value: 'Ops Unsaved Draft' } })
+  tree = render()
+
+  // Resolve Work's delayed save response: Ops form and draft must remain mounted!
+  resolveUpdateA()
+  await flush(10)
+  tree = render()
+  const survivingInput = find(tree, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  assert.ok(survivingInput, 'delayed save of A must not close form B')
+  assert.equal(survivingInput.props.value, 'Ops Unsaved Draft', 'form B unsaved draft must remain intact')
+  harness.unmount()
+})
+
+test('quota-probe cooldown hides Reset action while runtime cooldown shows Reset (R12 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const futureMs = Date.now() + 12 * 60_000
+  const profiles = [
+    {
+      id: 'probed', baseRoute: 'local-codex-cli', route: 'local-codex-cli@probed', name: 'ProbedZero',
+      displayName: 'Codex CLI (ProbedZero)', available: true, signedIn: true, enabled: true, autoFailover: true,
+      configDir: '/tmp/probed',
+      cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 12 * 60_000, source: 'quota-probe' },
+    },
+    {
+      id: 'runtime', baseRoute: 'local-codex-cli', route: 'local-codex-cli@runtime', name: 'RuntimeLimit',
+      displayName: 'Codex CLI (RuntimeLimit)', available: true, signedIn: true, enabled: true, autoFailover: true,
+      configDir: '/tmp/runtime',
+      cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 12 * 60_000, source: 'runtime' },
+    },
+  ]
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({
+            route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true,
+            loginState: 'signed-in', cooldown: p.cooldown, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  const chips = findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd'))
+  assert.equal(chips.length, 2, 'both cooling accounts display cooldown chip')
+  const resetBtns = findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset')
+  assert.equal(resetBtns.length, 1, 'only runtime cooldown renders Reset button; quota-probe cooldown hides it')
+  harness.unmount()
+})
+
+test('quota refresh clears stale runtime cooldown chip and Reset action on the account row (R13 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const now = Date.now()
+  const exhaustedAt = now - 60_000
+  const futureMs = now + 10 * 60_000
+  let resolveQuota
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true,
+          supportsProfiles: true, supportsQuota: true,
+          cooldown: { coolingDown: true, exhaustedAt, cooldownUntil: futureMs, remainingMs: 10 * 60_000, source: 'runtime' },
+        }],
+        profiles: [],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [{
+          route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true,
+          loginState: 'signed-in',
+          cooldown: { coolingDown: true, exhaustedAt, cooldownUntil: futureMs, remainingMs: 10 * 60_000, source: 'runtime' },
+          capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+        }],
+        generatedAt: now,
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      return await new Promise(resolve => { resolveQuota = resolve })
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Before quota refresh resolves, initial runtime cooldown chip + Reset button are visible.
+  assert.equal(findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd')).length, 1)
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset').length, 1)
+
+  // Quota refresh resolves with fresher healthy quota -> clears stale runtime cooldown immediately!
+  resolveQuota({
+    status: 'ok',
+    fetchedAt: now + 1000,
+    groups: [{ label: null, windows: [{ window: '5h', remainingFraction: 0.85 }] }],
+  })
+  await flush(10)
+  tree = render()
+
+  assert.equal(findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd')).length, 0, 'cooldown chip clears immediately when refreshed quota proves healthy')
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset').length, 0, 'Reset button disappears alongside cleared cooldown')
+  harness.unmount()
+})
+
+test('quota-probe exhaustion does not overwrite an active runtime cooldown or hide Reset (R14 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const now = Date.now()
+  const runtimeUntil = now + 2 * 60 * 60_000
+  const probeReset = now + 10 * 60_000
+  let resolveQuota
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true,
+          supportsProfiles: true, supportsQuota: true,
+          cooldown: { coolingDown: true, exhaustedAt: now - 5_000, cooldownUntil: runtimeUntil, remainingMs: 2 * 60 * 60_000, remainingLabel: '2h', source: 'runtime' },
+        }],
+        profiles: [],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [{
+          route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true,
+          loginState: 'signed-in',
+          cooldown: { coolingDown: true, exhaustedAt: now - 5_000, cooldownUntil: runtimeUntil, remainingMs: 2 * 60 * 60_000, remainingLabel: '2h', source: 'runtime' },
+          capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+        }],
+        generatedAt: now,
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      return await new Promise(resolve => { resolveQuota = resolve })
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  resolveQuota({
+    status: 'ok',
+    fetchedAt: now + 1000,
+    groups: [{ label: null, windows: [{ window: '5h', remainingFraction: 0, resetAt: probeReset }] }],
+  })
+  await flush(10)
+  tree = render()
+
+  const chips = findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd'))
+  assert.equal(chips.length, 1, 'runtime cooldown chip remains visible')
+  assert.match(textOf(chips[0]), /2h/, 'keeps unexpired 2h runtime cooldown duration instead of overwriting with 10m probe cooldown')
+  const resetBtns = findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset')
+  assert.equal(resetBtns.length, 1, 'Reset button stays available while runtime cooldown is active')
+  harness.unmount()
+})
+
+test('expired cooldown and non-exhausted mixed-window quota probe clear stale quota-probe badge (R15 P2-1)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const now = Date.now()
+  const futureMs = now + 10 * 60_000
+  const expiredMs = now - 5_000
+  let resolveQuota
+  installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true,
+          supportsProfiles: true, supportsQuota: true,
+          cooldown: { coolingDown: true, cooldownUntil: expiredMs, remainingMs: 0, remainingLabel: 'now', source: 'quota-probe' },
+        }],
+        profiles: [{
+          id: 'mixed', baseRoute: 'local-codex-cli', route: 'local-codex-cli@mixed', name: 'Mixed',
+          displayName: 'Codex CLI (Mixed)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          supportsQuota: true, configDir: '/tmp/mixed',
+          cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 10 * 60_000, remainingLabel: '10m', source: 'quota-probe' },
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          {
+            route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true,
+            loginState: 'signed-in',
+            cooldown: { coolingDown: true, cooldownUntil: expiredMs, remainingMs: 0, remainingLabel: 'now', source: 'quota-probe' },
+            capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          },
+          {
+            route: 'local-codex-cli@mixed', baseRoute: 'local-codex-cli', profileId: 'mixed', isGlobal: false, label: 'Mixed',
+            enabled: true, autoFailover: true, loginState: 'signed-in',
+            cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 10 * 60_000, remainingLabel: '10m', source: 'quota-probe' },
+            capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+          },
+        ],
+        generatedAt: now,
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      if (payload?.route === 'local-codex-cli@mixed') {
+        return await new Promise(resolve => { resolveQuota = resolve })
+      }
+      return { status: 'unsupported', unsupportedReason: 'unavailable' }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Expired cooldown on Default is already dropped; only Mixed shows its probe cooldown chip.
+  assert.equal(findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd')).length, 1)
+
+  // Fresh probe on Mixed has one depleted window (0) and one healthy window (0.5) -> no longer passively exhausted!
+  resolveQuota({
+    status: 'ok',
+    fetchedAt: now + 1000,
+    groups: [{
+      label: null,
+      windows: [
+        { window: '5h', remainingFraction: 0, resetAt: futureMs },
+        { window: 'weekly', remainingFraction: 0.5, resetAt: futureMs },
+      ],
+    }],
+  })
+  await flush(10)
+  tree = render()
+
+  assert.equal(findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd')).length, 0, 'mixed-window probe clears stale quota-probe badge')
+  harness.unmount()
+})
+
+test('live quota-probe exhaustion formats remaining countdown label on the cooldown chip (R16 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const now = Date.now()
+  const futureMs = now + 15 * 60_000
+  let resolveQuota
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true,
+          supportsProfiles: true, supportsQuota: true,
+        }],
+        profiles: [],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [{
+          route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true,
+          loginState: 'signed-in',
+          capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+        }],
+        generatedAt: now,
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      return await new Promise(resolve => { resolveQuota = resolve })
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  resolveQuota({
+    status: 'ok',
+    fetchedAt: now + 1000,
+    groups: [{ label: null, windows: [{ window: '5h', remainingFraction: 0, resetAt: futureMs }] }],
+  })
+  await flush(10)
+  tree = render()
+
+  const chips = findAll(tree, node => String(node.props?.className ?? '').includes('bt-la-chip-cd'))
+  assert.equal(chips.length, 1, 'quota-probe exhaustion shows cooldown chip')
+  assert.match(textOf(chips[0]), /Cooldown 15m/, 'cooldown chip includes formatted countdown from cooldownUntil')
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Reset').length, 0, 'quota-probe cooldown hides Reset')
+  harness.unmount()
+})
+
+test('cooldown badge schedules live countdown tick at next visible minute boundary instead of waiting for full expiry (R17 P2-3)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const now = Date.now()
+  const futureMs = now + 15 * 60_000
+  const scheduledDelays = []
+  const origSetTimeout = globalThis.setTimeout
+  t.after(() => { globalThis.setTimeout = origSetTimeout })
+  globalThis.setTimeout = (fn, delay, ...args) => {
+    if (typeof delay === 'number' && delay >= 1_000) scheduledDelays.push(delay)
+    return origSetTimeout(fn, delay, ...args)
+  }
+
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true,
+          supportsProfiles: true, supportsQuota: false,
+          cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 15 * 60_000, remainingLabel: '15m', source: 'runtime' },
+        }],
+        profiles: [],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [{
+          route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true,
+          loginState: 'signed-in',
+          cooldown: { coolingDown: true, cooldownUntil: futureMs, remainingMs: 15 * 60_000, remainingLabel: '15m', source: 'runtime' },
+          capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true },
+        }],
+        generatedAt: now,
+      }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  render()
+  await flush(8)
+  render()
+
+  assert.ok(
+    scheduledDelays.some(d => d <= 65_000),
+    `expected countdown tick within ~1m for 15m cooldown, got delays: ${JSON.stringify(scheduledDelays)}`,
+  )
+  harness.unmount()
+})
+
+test('LocalAgentMenuList and CliList live-tick cooldown countdown and clear badge on expiry (R18 P2-1)', async (t) => {
+  const { harness, LocalAgentMenuList } = await loadPage()
+  const now = Date.now()
+  const expireAt = now + 120
+  const agent = {
+    route: 'local-codex-cli',
+    name: 'Codex CLI',
+    signedIn: true,
+    accountLabel: 'alice@example.com',
+    cooldown: { coolingDown: true, cooldownUntil: expireAt, remainingMs: 120, remainingLabel: '1s', source: 'runtime' },
+  }
+  const renderMenu = () => harness.render(harness.React.createElement(LocalAgentMenuList, {
+    agents: [agent],
+    known: true,
+    scanning: false,
+    rosterModels: [{ ref: 'local-codex-cli/default', id: 'default', name: 'CLI default', provider: 'local-codex-cli', providerName: 'Codex CLI' }],
+    current: 'local-codex-cli/default',
+    currentEngine: 'local-codex-cli',
+    onPick: () => {},
+  }))
+  let menuTree = renderMenu()
+  assert.match(textOf(menuTree), /Cooldown 1s/, 'model menu initially displays active cooldown')
+  await new Promise(r => setTimeout(r, 220))
+  menuTree = renderMenu()
+  assert.equal(textOf(menuTree).includes('Cooldown'), false, 'model menu drops cooldown badge after expiry')
+  assert.match(textOf(menuTree), /alice@example\.com/, 'model menu falls back to account label after cooldown expires')
+  harness.unmount()
+
+  const { harness: cardHarness, CliList: CardCliList } = await loadPage()
+  const expireAt2 = Date.now() + 120
+  const cardAgent = {
+    ...agent,
+    cooldown: { coolingDown: true, cooldownUntil: expireAt2, remainingMs: 120, remainingLabel: '1s', source: 'runtime' },
+  }
+  const renderCards = () => cardHarness.render(cardHarness.React.createElement(CardCliList, {
+    agents: [cardAgent],
+    known: true,
+    scanning: false,
+    selected: 'local-codex-cli',
+    onPick: () => {},
+    actions: {},
+  }))
+  let cardTree = renderCards()
+  assert.match(textOf(cardTree), /Cooldown 1s/, 'create-bot card initially displays active cooldown')
+  await new Promise(r => setTimeout(r, 220))
+  cardTree = renderCards()
+  assert.equal(textOf(cardTree).includes('Cooldown'), false, 'create-bot card drops cooldown badge after expiry')
+  assert.match(textOf(cardTree), /Signed in/, 'create-bot card reverts to Signed in after cooldown expires')
+  cardHarness.unmount()
+  void t
+})
+
+test('editing account name only submits modified fields without overwriting untouched autoFailover (R20 P2-2)', async (t) => {
+  const prevWindow = globalThis.window
+  const prevDoc = globalThis.document
+  globalThis.window = { innerWidth: 1280, innerHeight: 800, addEventListener: () => {}, removeEventListener: () => {} }
+  globalThis.document = { body: {}, addEventListener: () => {}, removeEventListener: () => {} }
+  t.after(() => { globalThis.window = prevWindow; globalThis.document = prevDoc })
+  const { harness, LocalAgentsPage } = await loadPage()
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-update') return { route: payload.route, name: payload.name ?? 'Work' }
+    if (endpoint === 'local-agent-global-update') return { route: payload.route, alias: payload.name ?? null }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Open Edit on the named profile via its inline Edit button.
+  buttonByText(tree, 'Edit').props.onClick({ stopPropagation: () => {} })
+  tree = render()
+  const form = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  const nameInput = find(form, node => node.type === 'input' && node.props?.placeholder === 'Work')
+  nameInput.props.onChange({ target: { value: 'Work Renamed' } })
+  tree = render()
+  buttonByText(find(tree, node => String(node.props?.className ?? '').includes('bt-la-form')), 'Save').props.onClick()
+  await flush(16)
+
+  const profileCall = calls.find(c => c.endpoint === 'local-agent-profile-update')
+  assert.ok(profileCall)
+  assert.deepEqual(profileCall.payload, { route: 'local-codex-cli@work', name: 'Work Renamed' }, 'profile rename must not resubmit unmodified autoFailover/configDir/env')
+
+  // Open Edit on the global account (first More menu) and change display name only.
+  tree = render()
+  const moreBtns2 = findAll(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'More actions')
+  assert.ok(moreBtns2.length >= 1)
+  if (moreBtns2[0].props?.ref) {
+    moreBtns2[0].props.ref.current = { getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 100, right: 120, width: 20, height: 20 }) }
+  }
+  moreBtns2[0].props.onClick({ stopPropagation: () => {} })
+  tree = render()
+  tree = render()
+  const editMenuItem = find(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && textOf(node).includes('Edit'))
+  assert.ok(editMenuItem, 'global account More menu exposes Edit item')
+  editMenuItem.props.onClick({ stopPropagation: () => {} })
+  tree = render()
+  const globalForm = find(tree, node => String(node.props?.className ?? '').includes('bt-la-form'))
+  const aliasInput = find(globalForm, node => node.type === 'input')
+  aliasInput.props.onChange({ target: { value: 'Primary' } })
+  tree = render()
+  buttonByText(find(tree, node => String(node.props?.className ?? '').includes('bt-la-form')), 'Save').props.onClick()
+  await flush(8)
+
+  const globalCall = calls.find(c => c.endpoint === 'local-agent-global-update')
+  assert.ok(globalCall)
+  assert.deepEqual(globalCall.payload, { route: 'local-codex-cli', name: 'Primary' }, 'global rename must not resubmit unmodified autoFailover')
+  harness.unmount()
+})
+
+test('LocalAgentMenuList labels a disabled current account as Disabled and disables its model buttons (R21 P2-3)', async () => {
+  const { harness, LocalAgentMenuList } = await loadPage()
+  const picked = []
+  const tree = harness.render(harness.React.createElement(LocalAgentMenuList, {
+    agents: [],
+    disabledRoutes: new Set(['local-codex-cli@work']),
+    known: true,
+    scanning: false,
+    rosterModels: [
+      { ref: 'local-codex-cli@work/gpt-5', id: 'gpt-5', name: 'GPT-5', provider: 'local-codex-cli@work', providerName: 'Codex CLI (Work)' },
+      { ref: 'local-codex-cli@work/o3', id: 'o3', name: 'o3', provider: 'local-codex-cli@work', providerName: 'Codex CLI (Work)' },
+    ],
+    current: 'local-codex-cli@work/gpt-5',
+    currentEngine: 'local-codex-cli@work',
+    onPick: ref => picked.push(ref),
+  }))
+  assert.match(textOf(tree), /Disabled/, 'disabled currently-bound account shows Disabled indicator')
+  const modelBtns = findAll(tree, node => node.type === 'button' && node.props?.role === 'menuitemradio')
+  assert.equal(modelBtns.length, 2)
+  assert.ok(modelBtns.every(btn => btn.props.disabled === true), 'every model option under disabled account must be disabled')
+  for (const btn of modelBtns) btn.props.onClick?.()
+  assert.deepEqual(picked, [], 'disabled account models must not invoke onPick')
+  harness.unmount()
+})
+
+test('useLocalAgents marks uninstalled disabled default accounts from view.disabledRoutes so other Bots cannot pick them (R25 P2-3)', async (t) => {
+  const { harness, useLocalAgents, mergeLocalAgents } = await loadPage()
+  installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [],
+        profiles: [],
+        custom: [],
+        disabledRoutes: ['local-codex-cli'],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') return { accounts: [], generatedAt: Date.now() }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  let latest
+  function Probe() {
+    latest = useLocalAgents(true)
+    return null
+  }
+  harness.render(harness.React.createElement(Probe))
+  await flush(8)
+  harness.render(harness.React.createElement(Probe))
+  assert.equal(latest.disabledRoutes.has('local-codex-cli'), true, 'disabledRoutes includes uninstalled disabled default account')
+
+  const rosterModels = [
+    { ref: 'local-codex-cli/default', id: 'default', name: 'CLI default', provider: 'local-codex-cli', providerName: 'Codex CLI' },
+  ]
+  const forOtherBot = mergeLocalAgents(latest.agents, rosterModels, 'deepseek', latest.disabledRoutes)
+  assert.equal(forOtherBot.some(a => a.route === 'local-codex-cli'), false, 'disabled uninstalled default account must not reappear in another Bot menu')
+
+  const forBoundBot = mergeLocalAgents(latest.agents, rosterModels, 'local-codex-cli', latest.disabledRoutes)
+  assert.equal(forBoundBot.length, 1)
+  assert.equal(forBoundBot[0].enabled, false, 'bound Bot still sees its disabled account flagged enabled:false')
+  harness.unmount()
+})
+
+test('LocalAgentsPage submits relative { baseRoute, id, delta } reorder requests so rapid moves never overwrite each other (R28 P2)', async (t) => {
+  const prevWindow = globalThis.window
+  const prevDoc = globalThis.document
+  globalThis.window = { innerWidth: 1280, innerHeight: 800, addEventListener: () => {}, removeEventListener: () => {} }
+  globalThis.document = { body: {}, addEventListener: () => {}, removeEventListener: () => {} }
+  t.after(() => { globalThis.window = prevWindow; globalThis.document = prevDoc })
+  const { harness, LocalAgentsPage } = await loadPage()
+  const profiles = ['a', 'b', 'c', 'd'].map(id => ({
+    id, baseRoute: 'local-codex-cli', route: `local-codex-cli@${id}`, name: id.toUpperCase(),
+    displayName: `Codex CLI (${id.toUpperCase()})`, available: true, signedIn: true, enabled: true, autoFailover: true,
+    configDir: `/tmp/${id}`,
+  }))
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles,
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ...profiles.map(p => ({ route: p.route, baseRoute: p.baseRoute, profileId: p.id, isGlobal: false, label: p.name, enabled: true, autoFailover: true, loginState: 'signed-in', capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } })),
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-reorder') return profiles
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // Trigger Move up on B (index 1 -> More menu index 2) and D (index 3 -> More menu index 4) before list refreshes.
+  const openMoveUp = (moreIdx) => {
+    const moreBtns = findAll(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'More actions')
+    const btn = moreBtns[moreIdx]
+    if (btn.props?.ref) {
+      btn.props.ref.current = { getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 100, right: 120, width: 20, height: 20 }) }
+    }
+    btn.props.onClick({ stopPropagation: () => {} })
+    tree = render()
+    tree = render()
+    const moveUps = findAll(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && textOf(node).includes('Move up'))
+    const moveUp = moveUps.at(-1)
+    assert.ok(moveUp, 'More menu exposes Move up item')
+    moveUp.props.onClick({ stopPropagation: () => {} })
+    tree = render()
+  }
+  openMoveUp(2) // B
+  openMoveUp(4) // D
+  await flush(8)
+
+  const reorders = calls.filter(c => c.endpoint === 'local-agent-profile-reorder').map(c => c.payload)
+  assert.deepEqual(reorders, [
+    { baseRoute: 'local-codex-cli', id: 'b', delta: -1 },
+    { baseRoute: 'local-codex-cli', id: 'd', delta: -1 },
+  ], 'rapid moves submit atomic relative { baseRoute, id, delta } payloads')
+  harness.unmount()
+})
+
+test('Remove blocks confirmation while account references are loading and shows explicit warning when usage check fails (R29 P2-2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let resolveAccounts
+  let rejectAccounts
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return await new Promise((res, rej) => { resolveAccounts = res; rejectAccounts = rej })
+    }
+    if (endpoint === 'local-agent-profile-remove') return []
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(4)
+  tree = render()
+
+  // First click arms remove while local-agent-accounts is still pending.
+  const removeBtn1 = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Remove')
+  removeBtn1.props.onClick()
+  tree = render()
+  assert.match(textOf(tree), /Checking account usage/)
+  const armedBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(armedBtn.props.disabled, true, 'confirm remove button is disabled while usage check is in flight')
+  armedBtn.props.onClick()
+  await flush(4)
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-profile-remove').length, 0, 'cannot delete before references finish loading')
+
+  // When accounts request fails, user sees an explicit unknown-usage warning rather than silent zero-usage.
+  rejectAccounts(new Error('network down'))
+  await flush(6)
+  tree = render()
+  assert.match(textOf(tree), /Account usage could not be checked/)
+  const armedAfterErr = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(armedAfterErr.props.disabled, false, 'user can confirm explicitly after seeing unknown-usage warning')
+  void resolveAccounts
+  harness.unmount()
+})
+
+test('Remove shows no unknown-usage warning when local-agent-accounts succeeds with zero refs (R30 P2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, schedules: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, schedules: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-profile-remove') return []
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  const removeBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Remove')
+  removeBtn.props.onClick()
+  tree = render()
+  await flush(6)
+  tree = render()
+  const txt = textOf(tree)
+  assert.equal(txt.includes('Account usage could not be checked'), false, 'zero refs must not show unknown-usage warning')
+  assert.equal(txt.includes('Checking account usage'), false, 'resolved zero refs must not show loading indicator')
+  const confirmBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(confirmBtn.props.disabled, false)
+  confirmBtn.props.onClick()
+  await flush(8)
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-profile-remove').length, 1, 'confirmed zero-ref remove executes cleanly')
+  harness.unmount()
+})
+
+test('first Remove click re-fetches references so newly bound Bots warn before confirmation (R31 P2)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let accountsFetchCount = 0
+  let resolveSecondAccounts
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      accountsFetchCount += 1
+      if (accountsFetchCount === 1) {
+        return {
+          accounts: [
+            { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+            { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          ],
+          generatedAt: Date.now(),
+        }
+      }
+      return await new Promise((res) => { resolveSecondAccounts = res })
+    }
+    if (endpoint === 'local-agent-profile-remove') return []
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = () => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+  }))
+  let tree = render()
+  await flush(8)
+  tree = render()
+
+  // First click re-checks references and blocks premature confirmation.
+  find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Remove').props.onClick()
+  tree = render()
+  assert.equal(accountsFetchCount, 2, 'first Remove click must re-query references')
+  const loadingBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(loadingBtn.props.disabled, true, 'confirm click is disabled while re-checking usage')
+  loadingBtn.props.onClick()
+  await flush(4)
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-profile-remove').length, 0)
+
+  // Re-check reveals a newly bound Bot -> warning renders and expectedRefs is sent on confirm.
+  resolveSecondAccounts({
+    accounts: [
+      { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+      { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 1, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+    ],
+    generatedAt: Date.now(),
+  })
+  await flush(8)
+  tree = render()
+  assert.match(textOf(tree), /Still used by Bots 1/)
+  const confirmBtn = find(tree, node => node.type === 'button' && node.props?.['aria-label'] === 'Click again to remove')
+  assert.equal(confirmBtn.props.disabled, false)
+  confirmBtn.props.onClick()
+  await flush(8)
+  const removeCalls = calls.filter(c => c.endpoint === 'local-agent-profile-remove')
+  assert.equal(removeCalls.length, 1)
+  assert.deepEqual(removeCalls[0].payload.expectedRefs, { bots: 1, rooms: 0, classic: 0, archived: 0 })
+  harness.unmount()
+})
+
+test('open useLocalAgents menu re-fetches when roster revision or catalog changes so disabled/renamed accounts update live (R37 P2-2)', async (t) => {
+  const { harness, useLocalAgents, localAgentsInvalidationKey } = await loadPage()
+  let round = 0
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      round += 1
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: round === 1 ? 'Codex CLI' : 'Codex Primary', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: round === 1,
+        }],
+        disabledRoutes: round === 1 ? [] : ['local-codex-cli@work'],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') return { accounts: [], generatedAt: Date.now() }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  let latest = null
+  const Probe = ({ roster }) => {
+    latest = useLocalAgents(true, localAgentsInvalidationKey(roster))
+    return null
+  }
+  const r1 = { revision: 1, models: [{ ref: 'local-codex-cli/default', providerName: 'Codex CLI' }, { ref: 'local-codex-cli@work/default', providerName: 'Codex CLI (Work)' }] }
+  harness.render(harness.React.createElement(Probe, { roster: r1 }))
+  await flush(6)
+  harness.render(harness.React.createElement(Probe, { roster: r1 }))
+  assert.deepEqual(latest.agents.map(a => `${a.route}:${a.name}`), ['local-codex-cli:Codex CLI', 'local-codex-cli@work:Codex CLI (Work)'])
+
+  // Another client disables Work and renames Default -> roster.revision bumps while menu stays open.
+  const r2 = { revision: 2, models: [{ ref: 'local-codex-cli/default', providerName: 'Codex Primary' }] }
+  harness.render(harness.React.createElement(Probe, { roster: r2 }))
+  await flush(6)
+  harness.render(harness.React.createElement(Probe, { roster: r2 }))
+  assert.equal(calls.filter(c => c.endpoint === 'local-agents').length, 2, 'open menu must re-fetch on roster revision change')
+  assert.deepEqual(latest.agents.map(a => `${a.route}:${a.name}`), ['local-codex-cli:Codex Primary'])
+  assert.equal(latest.disabledRoutes.has('local-codex-cli@work'), true)
+  harness.unmount()
+})
+
+test('LocalAgentsPage reloads live when invalidationKey or readOnly changes without dropping an open edit draft (R38 P2-3)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let round = 0
+  const calls = installControllableFetch(t, async (endpoint) => {
+    if (endpoint === 'local-agents') {
+      round += 1
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: round === 1 ? 'Codex CLI' : 'Codex Updated', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: round === 1 ? 'Work' : 'Work Live',
+          displayName: round === 1 ? 'Codex CLI (Work)' : 'Codex CLI (Work Live)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          configDir: '/tmp/work',
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: round === 1 ? 'Work' : 'Work Live', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = (props) => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    ...props,
+  }))
+  let tree = render({ readOnly: true, invalidationKey: '1#local-codex-cli:Codex CLI' })
+  await flush(8)
+  tree = render({ readOnly: true, invalidationKey: '1#local-codex-cli:Codex CLI' })
+  assert.equal(calls.filter(c => c.endpoint === 'local-agents').length, 1)
+  assert.match(textOf(tree), /Work/)
+
+  // Host becomes writable and roster revision updates -> page reloads live.
+  tree = render({ readOnly: false, invalidationKey: '2#local-codex-cli:Codex Updated' })
+  await flush(8)
+  tree = render({ readOnly: false, invalidationKey: '2#local-codex-cli:Codex Updated' })
+  assert.equal(calls.filter(c => c.endpoint === 'local-agents').length, 2)
+  assert.match(textOf(tree), /Work Live/)
+
+  // Open an edit form on Work, type an unsaved draft, then trigger another external revision -> edit form stays mounted with unsaved draft.
+  buttonByText(tree, 'Edit').props.onClick({ stopPropagation: () => {} })
+  tree = render({ readOnly: false, invalidationKey: '2#local-codex-cli:Codex Updated' })
+  const nameInput = find(tree, node => node.type === 'input' && node.props?.value === 'Work Live')
+  assert.ok(nameInput, 'edit form should open for Work Live')
+  nameInput.props.onChange({ target: { value: 'Unsaved Draft' } })
+  tree = render({ readOnly: false, invalidationKey: '3#local-codex-cli:Codex Updated' })
+  await flush(8)
+  tree = render({ readOnly: false, invalidationKey: '3#local-codex-cli:Codex Updated' })
+  assert.equal(calls.filter(c => c.endpoint === 'local-agents').length, 3)
+  assert.ok(find(tree, node => node.type === 'input' && node.props?.value === 'Unsaved Draft'), 'live reload must preserve open edit draft')
+  harness.unmount()
+})
+
+test('LocalAgentsPage invalidates cached client quota and refetches when another window bumps route configGen (R39 P2-1)', async (t) => {
+  const { harness, LocalAgentsPage } = await loadPage()
+  let round = 0
+  let quotaRound = 0
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      round += 1
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, autoFailover: true, supportsProfiles: true,
+          supportsQuota: true, configGen: 0,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+          displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true, autoFailover: true,
+          supportsQuota: true, configDir: round === 1 ? '/tmp/dir-a' : '/tmp/dir-b',
+          configGen: round === 1 ? 1 : 2,
+          quota: null,
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, autoFailover: true, loginState: 'signed-in', refs: { bots: 0, rooms: 0, classic: 0, archived: 0 }, capabilities: { loginFlows: ['device'], logout: true, namedAccounts: true } },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      if (payload?.route === 'local-codex-cli@work') {
+        quotaRound += 1
+        return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: quotaRound === 1 ? 0.15 : 0.95 }] }] }
+      }
+      return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.9 }] }] }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+  const render = (invalidationKey) => harness.render(harness.React.createElement(LocalAgentsPage, {
+    run: promise => promise.then(() => true, () => false),
+    readOnly: false,
+    invalidationKey,
+  }))
+  let tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  await flush(10)
+  tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length, 1)
+
+  // Window B rebinds local-codex-cli@work to dir-b -> host bumps configGen 1 -> 2 and roster revision bumps.
+  tree = render('2#local-codex-cli@work:Codex CLI (Work)')
+  await flush(10)
+  tree = render('2#local-codex-cli@work:Codex CLI (Work)')
+  assert.equal(
+    calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length,
+    2,
+    'route configGen bump must invalidate cached client quota and re-fetch local-agent-quota',
+  )
+  // Trigger hover on the Work row to verify the freshly fetched 95% quota renders (not stale 15%).
+  const hoverHost = findAll(tree, node => typeof node.props?.onMouseEnter === 'function' && textOf(node).includes('Work')).at(-1)
+  assert.ok(hoverHost)
+  hoverHost.props.onMouseEnter()
+  tree = render('2#local-codex-cli@work:Codex CLI (Work)')
+  assert.match(textOf(tree), /95%/, 'hover popover must show new account quota (95%), not stale 15%')
+  assert.equal(textOf(tree).includes('15%'), false, 'stale quota from previous configDir must not linger')
+  harness.unmount()
+})
+
+test('UsageQuotasCard reloads on invalidationKey and invalidates shared quota cache when configGen bumps without mounting LocalAgentsPage (R40 P2)', async (t) => {
+  const { harness, UsageQuotasCard } = await loadPage()
+  let round = 0
+  let quotaRound = 0
+  const calls = installControllableFetch(t, async (endpoint, payload) => {
+    if (endpoint === 'local-agents') {
+      round += 1
+      return {
+        available: true,
+        detected: [{
+          route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+          signIn: 'codex login', signedIn: true, enabled: true, supportsProfiles: true, supportsQuota: true, configGen: 0,
+        }],
+        profiles: [{
+          id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: round === 1 ? 'Work' : 'Work Rebound',
+          displayName: round === 1 ? 'Codex CLI (Work)' : 'Codex CLI (Work Rebound)', available: true, signedIn: true, enabled: true,
+          supportsQuota: true, configGen: round === 1 ? 10 : 11, quota: null,
+        }],
+        custom: [],
+      }
+    }
+    if (endpoint === 'local-agent-accounts') {
+      return {
+        accounts: [
+          { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, loginState: 'signed-in', accountLabel: 'me@example.com' },
+          { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: round === 1 ? 'Work' : 'Work Rebound', enabled: true, loginState: 'signed-in', accountLabel: round === 1 ? 'old@work.dev' : 'new@work.dev' },
+        ],
+        generatedAt: Date.now(),
+      }
+    }
+    if (endpoint === 'local-agent-quota') {
+      if (payload?.route === 'local-codex-cli@work') {
+        quotaRound += 1
+        return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: quotaRound === 1 ? 0.12 : 0.88 }] }] }
+      }
+      return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.9 }] }] }
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`)
+  })
+
+  const render = (invalidationKey) => harness.render(harness.React.createElement(UsageQuotasCard, { invalidationKey }))
+  let tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  await flush(10)
+  tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  await flush(10)
+  tree = render('1#local-codex-cli@work:Codex CLI (Work)')
+  assert.match(textOf(tree), /12%/)
+  assert.match(textOf(tree), /old@work\.dev/)
+
+  // Window B rebinds Work to another account -> roster revision + configGen bump while UsageQuotasCard is open.
+  tree = render('2#local-codex-cli@work:Codex CLI (Work Rebound)')
+  await flush(10)
+  tree = render('2#local-codex-cli@work:Codex CLI (Work Rebound)')
+  await flush(10)
+  tree = render('2#local-codex-cli@work:Codex CLI (Work Rebound)')
+  assert.equal(calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length, 2)
+  assert.match(textOf(tree), /88%/, 'UsageQuotasCard must invalidate old cached quota when configGen bumps')
+  assert.match(textOf(tree), /new@work\.dev/, 'UsageQuotasCard must reflect updated account identity')
+  assert.equal(textOf(tree).includes('12%'), false, 'stale quota from old account must not appear')
+  harness.unmount()
+})
+
+test('UsageQuotasCard evicts pre-synced warmClientQuotas cache on first mount when configGen does not match (R48 P2-2)', async (t) => {
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  globalThis.window = { location: { origin: 'http://127.0.0.1:4100' } }
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
+  t.after(() => {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+  })
+
+  // Case 1: warmClientQuotas ran before configGen was known (un-versioned response), then another window swapped the account.
+  {
+    const { harness, UsageQuotasCard, warmClientQuotas } = await loadPage()
+    const calls = installControllableFetch(t, async (endpoint, payload) => {
+      if (endpoint === 'local-agent-quotas') {
+        return {
+          quotas: {
+            'local-codex-cli@work': { status: 'ok', fetchedAt: Date.now(), groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.12 }] }] },
+          },
+        }
+      }
+      if (endpoint === 'local-agents') {
+        return {
+          available: true,
+          detected: [{
+            route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+            signIn: 'codex login', signedIn: true, enabled: true, supportsProfiles: true, supportsQuota: true, configGen: 0,
+          }],
+          profiles: [{
+            id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+            displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true,
+            supportsQuota: true, configGen: 2, quota: null,
+          }],
+          custom: [],
+        }
+      }
+      if (endpoint === 'local-agent-accounts') {
+        return {
+          accounts: [
+            { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, loginState: 'signed-in', accountLabel: 'me@example.com' },
+            { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, loginState: 'signed-in', accountLabel: 'new@work.dev' },
+          ],
+          generatedAt: Date.now(),
+        }
+      }
+      if (endpoint === 'local-agent-quota') {
+        if (payload?.route === 'local-codex-cli@work') {
+          return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.91 }] }] }
+        }
+        return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.8 }] }] }
+      }
+      throw new Error(`unexpected endpoint ${endpoint}`)
+    })
+
+    warmClientQuotas()
+    await flush(8)
+
+    const render = () => harness.render(harness.React.createElement(UsageQuotasCard, { invalidationKey: '1' }))
+    let tree = render()
+    await flush(10)
+    tree = render()
+    await flush(10)
+    tree = render()
+    assert.equal(calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length, 1, 'UsageQuotasCard must refetch instead of reusing un-versioned warm cache')
+    assert.match(textOf(tree), /91%/, 'UsageQuotasCard must render fresh 91% quota after evicting un-versioned warm cache')
+    assert.equal(textOf(tree).includes('12%'), false, 'stale 12% warm cache must not linger')
+    harness.unmount()
+  }
+
+  // Case 2: warmClientQuotas returned configGens={ work: 1 }, then another window swapped to configGen=2 before first Usage mount.
+  {
+    const { harness, UsageQuotasCard, warmClientQuotas } = await loadPage()
+    const calls = installControllableFetch(t, async (endpoint, payload) => {
+      if (endpoint === 'local-agent-quotas') {
+        return {
+          quotas: {
+            'local-codex-cli@work': { status: 'ok', fetchedAt: Date.now(), groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.12 }] }] },
+          },
+          configGens: { 'local-codex-cli@work': 1 },
+        }
+      }
+      if (endpoint === 'local-agents') {
+        return {
+          available: true,
+          detected: [{
+            route: 'local-codex-cli', name: 'Codex CLI', version: '0.80.0', path: '/usr/local/bin/codex',
+            signIn: 'codex login', signedIn: true, enabled: true, supportsProfiles: true, supportsQuota: true, configGen: 0,
+          }],
+          profiles: [{
+            id: 'work', baseRoute: 'local-codex-cli', route: 'local-codex-cli@work', name: 'Work',
+            displayName: 'Codex CLI (Work)', available: true, signedIn: true, enabled: true,
+            supportsQuota: true, configGen: 2, quota: null,
+          }],
+          custom: [],
+        }
+      }
+      if (endpoint === 'local-agent-accounts') {
+        return {
+          accounts: [
+            { route: 'local-codex-cli', baseRoute: 'local-codex-cli', isGlobal: true, enabled: true, loginState: 'signed-in', accountLabel: 'me@example.com' },
+            { route: 'local-codex-cli@work', baseRoute: 'local-codex-cli', profileId: 'work', isGlobal: false, label: 'Work', enabled: true, loginState: 'signed-in', accountLabel: 'new@work.dev' },
+          ],
+          generatedAt: Date.now(),
+        }
+      }
+      if (endpoint === 'local-agent-quota') {
+        if (payload?.route === 'local-codex-cli@work') {
+          return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.87 }] }] }
+        }
+        return { status: 'ok', groups: [{ label: 'Primary', windows: [{ window: '5h', remainingFraction: 0.8 }] }] }
+      }
+      throw new Error(`unexpected endpoint ${endpoint}`)
+    })
+
+    warmClientQuotas()
+    await flush(8)
+
+    const render = () => harness.render(harness.React.createElement(UsageQuotasCard, { invalidationKey: '1' }))
+    let tree = render()
+    await flush(10)
+    tree = render()
+    await flush(10)
+    tree = render()
+    assert.equal(calls.filter(c => c.endpoint === 'local-agent-quota' && c.payload?.route === 'local-codex-cli@work').length, 1, 'UsageQuotasCard must refetch when warm cache configGen (1) mismatches host configGen (2)')
+    assert.match(textOf(tree), /87%/, 'UsageQuotasCard must render fresh 87% quota')
+    assert.equal(textOf(tree).includes('12%'), false, 'stale 12% from configGen=1 must not appear')
+    harness.unmount()
+  }
+})
+
+test('AccountMoreMenu restores focus to trigger button on in-place actions and yields focus on form actions (R49 P2-3)', async (t) => {
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  globalThis.window = {
+    innerWidth: 1200,
+    innerHeight: 800,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  globalThis.document = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  t.after(() => {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+  })
+
+  const { harness, AccountRow } = await load()
+  let focusCalls = 0
+  let copied = 0
+  let edited = 0
+  const prevClipboard = globalThis.navigator?.clipboard
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async () => { copied += 1 } } },
+  })
+  t.after(() => {
+    if (prevClipboard !== undefined) {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: prevClipboard } })
+    }
+  })
+  const triggerNode = {
+    getBoundingClientRect: () => ({ left: 400, right: 428, top: 120, bottom: 148, width: 28, height: 28 }),
+    focus: () => { focusCalls += 1 },
+    contains: () => false,
+  }
+  const account = {
+    route: 'local-codex-cli',
+    baseRoute: 'local-codex-cli',
+    isGlobal: true,
+    name: 'Codex CLI',
+    title: 'Codex CLI',
+    enabled: true,
+    signedIn: true,
+    configDir: '/tmp/codex-home',
+  }
+  const render = () => harness.render(harness.React.createElement(AccountRow, {
+    account,
+    onEdit: () => { edited += 1 },
+  }))
+
+  let tree = render()
+  const moreBtn = find(tree, node => node.type === 'button' && node.props?.['aria-haspopup'] === 'menu')
+  assert.ok(moreBtn, 'more menu trigger must render')
+  if (typeof moreBtn.props.ref === 'function') moreBtn.props.ref(triggerNode)
+  else if (moreBtn.props.ref && 'current' in moreBtn.props.ref) moreBtn.props.ref.current = triggerNode
+
+  // Open menu and activate in-place action "Copy config folder" -> focus must return to trigger button.
+  moreBtn.props.onClick({ stopPropagation() {} })
+  tree = render()
+  tree = render()
+  const copyItem = find(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && textOf(node).includes('Copy config folder'))
+  assert.ok(copyItem, 'Copy config folder menuitem must render')
+  copyItem.props.onClick({ stopPropagation() {} })
+  await flush(4)
+  tree = render()
+  assert.equal(copied, 1)
+  assert.equal(focusCalls, 1, 'in-place menu action must restore focus to trigger button')
+
+  // Open menu again and activate "Edit" (opens autoFocus form) -> must not steal focus back to trigger.
+  const moreBtn2 = find(tree, node => node.type === 'button' && node.props?.['aria-haspopup'] === 'menu')
+  moreBtn2.props.onClick({ stopPropagation() {} })
+  tree = render()
+  tree = render()
+  const editItem = find(tree, node => node.type === 'button' && node.props?.role === 'menuitem' && textOf(node).includes('Edit'))
+  assert.ok(editItem, 'Edit menuitem must render')
+  editItem.props.onClick({ stopPropagation() {} })
+  tree = render()
+  assert.equal(edited, 1)
+  assert.equal(focusCalls, 1, 'form-opening menu action must not pull focus away from the form')
   harness.unmount()
 })

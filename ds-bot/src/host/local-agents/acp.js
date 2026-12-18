@@ -1748,9 +1748,9 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeSend } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeSend })
     const checkSessionActive = (expectedPeer) => {
       signal?.throwIfAborted()
       if (this.retired) {
@@ -1770,6 +1770,7 @@ export class AcpEngine {
     checkSessionActive()
     const peer = await this.ensure()
     checkSessionActive(peer)
+    beforeSend?.()
     if (configOptionsOf(session.configOptions ?? [], 'thought_level') !== undefined || session.defaultEffort !== undefined || session.effort !== undefined) {
       const current = session.effort ?? session.defaultEffort
       const target = effort ?? session.defaultEffort
@@ -1793,6 +1794,7 @@ export class AcpEngine {
     if (!this.modeHeld(session)) throw modeRefused(this.engine.name, session.requiredPreset())
     if (peer.closeError !== undefined) throw peer.closeError
     signal?.throwIfAborted()
+    beforeSend?.()
     const turn = session.promptTurn = {
       cancelled: false,
       controller: new AbortController(),
@@ -1876,13 +1878,15 @@ export class AcpEngine {
 
   // The agent's own compaction, through the command it lists for it. False when it
   // lists none: it then condenses only on its own.
-  compact(session, { signal } = {}) {
+  compact(session, { signal, beforeSend } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.compact(session, { signal })
+    if (worker !== undefined && worker !== this) return worker.compact(session, { signal, beforeSend })
     // A loaded session may list nothing again: what this CLI listed last stands in.
     const listed = this.commands.get(session.acpSessionId) ?? [...this.commands.values()].at(-1) ?? this.catalog.commands ?? []
     if (!listed.includes('compact')) return false
-    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal }).catch(() => {})
+    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, beforeSend }).catch((error) => {
+      session.push({ type: 'error', error })
+    })
     return true
   }
 

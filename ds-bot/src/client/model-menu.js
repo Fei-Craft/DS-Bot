@@ -8,7 +8,7 @@ import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, Segmented, spring, 
 import { t } from './i18n.js'
 import { botEngineOf, isEngineSwitch, isLocalRoute, modelsFor, routeOf } from './agent-routes.js'
 import { engineSwitchPatch } from './bot-draft.js'
-import { AgentLogo, EngineSwitchConfirm, LocalAgentMenuList, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
+import { AgentLogo, EngineSwitchConfirm, LocalAgentMenuList, localAgentsInvalidationKey, mergeLocalAgents, useLocalAgents } from './agent-cards.js'
 import { lruGet, lruSet } from './memo.js'
 import { Slider } from './ui/slider.js'
 import { DeepView } from './ui/deep-view.js'
@@ -317,7 +317,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const [opening, setOpening] = useState(0)
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState(() => (local ? 'local' : 'model'))
-  const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local')
+  const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local', localAgentsInvalidationKey(roster))
   const reasoning = useEfforts(served, withEfforts ? current : undefined, actions, opening)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
   const picked = reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
@@ -422,7 +422,7 @@ const modelEngineTabs = (picker) => {
 const modelSearch = ({ models, query, setQuery, allowEngineSwitch, tab, localAgents, roster, currentEngine }, menu) => {
   const inLocal = allowEngineSwitch && tab === 'local'
   const show = inLocal
-    ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine).length > 0
+    ? mergeLocalAgents(localAgents.agents, roster.models, currentEngine, localAgents.disabledRoutes).length > 0
     : models.length > 0
   return show ? h('div', { className: 'bt-model-search', role: 'presentation' },
     h('input', {

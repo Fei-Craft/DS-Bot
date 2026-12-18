@@ -877,11 +877,15 @@ export class QuotaProbes {
       .then(() => probe(signal))
       .catch(() => ({ status: 'error', error: 'probe-failed' }))
       .then((result) => {
-        if (signal.aborted) {
+        if (signal.aborted || this.inFlight.get(route)?.controller !== controller) {
+          if (result?.status === 'stale') return quotaView({ status: 'unsupported', unsupportedReason: 'unavailable' }, null)
           const good = this.lastGood.get(route)
           return good
             ? quotaView({ status: 'ok', groups: good.groups, planType: good.planType, source: good.source }, good.fetchedAt, { stale: true, staleError: 'probe-failed' })
             : quotaView({ status: 'error', error: 'probe-failed' })
+        }
+        if (result?.status === 'stale') {
+          return quotaView({ status: 'unsupported', unsupportedReason: 'unavailable' }, null)
         }
         const checkedAt = this.now()
         if (result.status === 'ok') {

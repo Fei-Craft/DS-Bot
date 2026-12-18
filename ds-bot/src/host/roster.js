@@ -684,6 +684,12 @@ export function install(rt) {
         : presetId
       id = await createSession(cleanName, { dir, bot: { model: modelRef }, agentPreset: sessionPresetId })
       ;(await prepareFolderRecheck())()
+      if (modelRef && rt.isLocalAgentRef?.(modelRef)) {
+        const provider = rt.engineOf?.(modelRef) ?? modelRef.split('/')[0]
+        if (rt.isLocalAgentEnabled?.(provider) === false) {
+          throw new Error(`Model ${modelRef} is not available: its local agent account is disabled`)
+        }
+      }
       // The record enters the state only after the folder recheck: every privacy
       // census during the build must not count a Bot that does not exist yet, and a
       // creation that fails on the way cleans up instead of half-registering.
@@ -1017,6 +1023,12 @@ export function install(rt) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
         verifyPrivacy?.()
+        if (patch.model !== undefined && modelRef && rt.isLocalAgentRef?.(modelRef)) {
+          const provider = rt.engineOf?.(modelRef) ?? modelRef.split('/')[0]
+          if (rt.isLocalAgentEnabled?.(provider) === false) {
+            throw new Error(`Model ${modelRef} is not available: its local agent account is disabled`)
+          }
+        }
         permissionRestarts = permission?.apply()
       } while (permission !== undefined && permissionRestarts === undefined)
     } catch (error) {
