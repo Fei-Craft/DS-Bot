@@ -68196,9 +68196,57 @@ function AgentLogo({ route, name = "", size = 28, className = "bt-cli-logo" }) {
   );
 }
 var SIGNED_IN = { true: "Signed in", false: "Not signed in", null: "Sign-in unknown" };
-function cliMeta(agent) {
-  if (agent.cooldown?.coolingDown === true) {
-    const cd = t("Cooldown {time}", { time: agent.cooldown.remainingLabel ?? "" }).trim();
+var formatCooldownRemaining = (ms) => {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "now";
+  const totalSeconds = Math.max(1, Math.ceil(ms / 1e3));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.ceil(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours < 24) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+};
+var nextCooldownTickMs = (cooldownUntil, nowMs) => {
+  const remaining = cooldownUntil - nowMs;
+  if (remaining <= 0) return nowMs;
+  const step = remaining <= 6e4 ? 1e3 : remaining < 24 * 60 * 6e4 ? 6e4 : 36e5;
+  const untilChange = (remaining - 1) % step + 1;
+  return nowMs + Math.min(remaining, untilChange);
+};
+var liveCooldownOf = (cooldown, nowMs = Date.now()) => {
+  if (cooldown?.coolingDown !== true) return null;
+  if (typeof cooldown.cooldownUntil === "number" && Number.isFinite(cooldown.cooldownUntil)) {
+    const remainingMs = cooldown.cooldownUntil - nowMs;
+    if (remainingMs <= 0) return null;
+    return { ...cooldown, remainingMs, remainingLabel: formatCooldownRemaining(remainingMs) };
+  }
+  return cooldown;
+};
+function useLiveCooldownNow(cooldowns) {
+  const [tickNow, setTickNow] = (0, import_react42.useState)(() => Date.now());
+  const currentNow = Math.max(tickNow, Date.now());
+  let earliest = null;
+  for (const cd of cooldowns ?? []) {
+    if (cd?.coolingDown === true && typeof cd.cooldownUntil === "number" && Number.isFinite(cd.cooldownUntil) && cd.cooldownUntil > currentNow) {
+      const tickAt = nextCooldownTickMs(cd.cooldownUntil, currentNow);
+      if (earliest === null || tickAt < earliest) earliest = tickAt;
+    }
+  }
+  (0, import_react42.useEffect)(() => {
+    if (earliest === null) return void 0;
+    const delay = Math.min(Math.max(50, earliest - Date.now() + 50), 2147483647);
+    const timer3 = setTimeout(() => setTickNow(Date.now()), delay);
+    return () => clearTimeout(timer3);
+  }, [earliest]);
+  return currentNow;
+}
+function cliMeta(agent, nowMs) {
+  const liveCd = liveCooldownOf(agent.cooldown, nowMs);
+  if (liveCd !== null) {
+    const cd = t("Cooldown {time}", { time: liveCd.remainingLabel ?? "" }).trim();
     const extra = [cd, agent.accountLabel].filter(Boolean).join(" · ");
     return (0, import_react42.createElement)(
       "span",
@@ -68219,7 +68267,7 @@ function cliMeta(agent) {
   const detail = shortVersion(agent.version) || [agent.command, ...agent.args ?? []].filter(Boolean).join(" ");
   return detail ? (0, import_react42.createElement)("span", { className: "bt-cli-meta" }, detail) : null;
 }
-function CliCard({ agent, selected, onPick, actions }) {
+function CliCard({ agent, selected, onPick, actions, nowMs }) {
   const [copied, setCopied] = (0, import_react42.useState)(false);
   const copySignIn = () => {
     void navigator.clipboard?.writeText(agent.signIn)?.catch(() => {
@@ -68239,7 +68287,7 @@ function CliCard({ agent, selected, onPick, actions }) {
         "span",
         { className: "bt-cli-copy" },
         (0, import_react42.createElement)("span", { className: "bt-cli-name" }, agent.name),
-        cliMeta(agent)
+        cliMeta(agent, nowMs)
       ),
       selected ? (0, import_react42.createElement)("span", { className: "bt-cli-check", "aria-hidden": true }, (0, import_react42.createElement)(CheckIcon)) : null
     ),
@@ -68247,6 +68295,7 @@ function CliCard({ agent, selected, onPick, actions }) {
   );
 }
 function CliList({ agents, known, scanning, refresh, selected, onPick, actions }) {
+  const nowMs = useLiveCooldownNow((agents ?? []).map((agent) => agent?.cooldown));
   if (!known) return (0, import_react42.createElement)("div", { className: "bt-cli-none" }, (0, import_react42.createElement)("div", { className: "bt-empty" }, t("Looking for agent CLIs…")));
   if (agents.length === 0) {
     return (0, import_react42.createElement)(
@@ -68266,7 +68315,8 @@ function CliList({ agents, known, scanning, refresh, selected, onPick, actions }
     agent,
     selected: selected === agent.route,
     onPick: () => onPick(agent),
-    actions
+    actions,
+    nowMs
   })));
 }
 function localAgentModelsFor(rosterModels, agent) {
@@ -68345,6 +68395,7 @@ function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, refresh, 
   const [state, setState] = (0, import_react42.useState)({ opening, manual: NO_MANUAL });
   const expandedRef = (0, import_react42.useRef)("");
   const merged = mergeLocalAgents(agents, rosterModels, currentEngine, disabledRoutes);
+  const nowMs = useLiveCooldownNow(merged.map((agent) => agent?.cooldown));
   const trimmed2 = typeof query === "string" ? query.trim() : "";
   const filtering = trimmed2.length > 0;
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed2) : [];
@@ -68396,7 +68447,8 @@ function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, refresh, 
   return groups.map(({ agent, models: models2 }) => {
     const open = openOf(agent.route);
     const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : "";
-    const cooldownLabel = agent.cooldown?.coolingDown === true ? t("Cooldown {time}", { time: agent.cooldown.remainingLabel ?? "" }).trim() : "";
+    const liveCd = liveCooldownOf(agent.cooldown, nowMs);
+    const cooldownLabel = liveCd !== null ? t("Cooldown {time}", { time: liveCd.remainingLabel ?? "" }).trim() : "";
     const menuSub = cooldownLabel || agent.accountLabel || "";
     return (0, import_react42.createElement)(
       import_react42.Fragment,
@@ -93209,26 +93261,6 @@ function AccountRow({
 // src/client/local-agents-page.js
 var import_react87 = require("react");
 init_i18n();
-var formatCooldownRemaining = (ms) => {
-  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "now";
-  const totalSeconds = Math.max(1, Math.ceil(ms / 1e3));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const totalMinutes = Math.ceil(totalSeconds / 60);
-  if (totalMinutes < 60) return `${totalMinutes}m`;
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours < 24) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
-};
-var nextCooldownTickMs = (cooldownUntil, nowMs) => {
-  const remaining = cooldownUntil - nowMs;
-  if (remaining <= 0) return nowMs;
-  const step = remaining <= 6e4 ? 1e3 : remaining < 24 * 60 * 6e4 ? 6e4 : 36e5;
-  const untilChange = (remaining - 1) % step + 1;
-  return nowMs + Math.min(remaining, untilChange);
-};
 var withLiveRemainingLabel = (cooldown, nowMs) => {
   if (cooldown?.coolingDown !== true) return cooldown;
   if (typeof cooldown.cooldownUntil !== "number" || !Number.isFinite(cooldown.cooldownUntil)) return cooldown;

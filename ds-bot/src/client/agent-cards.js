@@ -121,9 +121,61 @@ export function AgentLogo({ route, name = '', size = 28, className = 'bt-cli-log
 
 const SIGNED_IN = { true: 'Signed in', false: 'Not signed in', null: 'Sign-in unknown' }
 
-function cliMeta(agent) {
-  if (agent.cooldown?.coolingDown === true) {
-    const cd = t('Cooldown {time}', { time: agent.cooldown.remainingLabel ?? '' }).trim()
+export const formatCooldownRemaining = (ms) => {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return 'now'
+  const totalSeconds = Math.max(1, Math.ceil(ms / 1_000))
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const totalMinutes = Math.ceil(totalSeconds / 60)
+  if (totalMinutes < 60) return `${totalMinutes}m`
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (hours < 24) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  const days = Math.floor(hours / 24)
+  const remHours = hours % 24
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`
+}
+
+export const nextCooldownTickMs = (cooldownUntil, nowMs) => {
+  const remaining = cooldownUntil - nowMs
+  if (remaining <= 0) return nowMs
+  const step = remaining <= 60_000 ? 1_000 : remaining < 24 * 60 * 60_000 ? 60_000 : 3_600_000
+  const untilChange = ((remaining - 1) % step) + 1
+  return nowMs + Math.min(remaining, untilChange)
+}
+
+export const liveCooldownOf = (cooldown, nowMs = Date.now()) => {
+  if (cooldown?.coolingDown !== true) return null
+  if (typeof cooldown.cooldownUntil === 'number' && Number.isFinite(cooldown.cooldownUntil)) {
+    const remainingMs = cooldown.cooldownUntil - nowMs
+    if (remainingMs <= 0) return null
+    return { ...cooldown, remainingMs, remainingLabel: formatCooldownRemaining(remainingMs) }
+  }
+  return cooldown
+}
+
+export function useLiveCooldownNow(cooldowns) {
+  const [tickNow, setTickNow] = useState(() => Date.now())
+  const currentNow = Math.max(tickNow, Date.now())
+  let earliest = null
+  for (const cd of cooldowns ?? []) {
+    if (cd?.coolingDown === true && typeof cd.cooldownUntil === 'number' && Number.isFinite(cd.cooldownUntil) && cd.cooldownUntil > currentNow) {
+      const tickAt = nextCooldownTickMs(cd.cooldownUntil, currentNow)
+      if (earliest === null || tickAt < earliest) earliest = tickAt
+    }
+  }
+  useEffect(() => {
+    if (earliest === null) return undefined
+    const delay = Math.min(Math.max(50, earliest - Date.now() + 50), 2_147_483_647)
+    const timer = setTimeout(() => setTickNow(Date.now()), delay)
+    return () => clearTimeout(timer)
+  }, [earliest])
+  return currentNow
+}
+
+function cliMeta(agent, nowMs) {
+  const liveCd = liveCooldownOf(agent.cooldown, nowMs)
+  if (liveCd !== null) {
+    const cd = t('Cooldown {time}', { time: liveCd.remainingLabel ?? '' }).trim()
     const extra = [cd, agent.accountLabel].filter(Boolean).join(' · ')
     return h('span', { className: 'bt-cli-meta', 'data-state': 'cooldown' },
       h('i', { className: 'bt-cli-dot', 'aria-hidden': true }), extra)
@@ -137,7 +189,7 @@ function cliMeta(agent) {
   return detail ? h('span', { className: 'bt-cli-meta' }, detail) : null
 }
 
-function CliCard({ agent, selected, onPick, actions }) {
+function CliCard({ agent, selected, onPick, actions, nowMs }) {
   const [copied, setCopied] = useState(false)
   const copySignIn = () => {
     void navigator.clipboard?.writeText(agent.signIn)?.catch(() => {})
@@ -150,7 +202,7 @@ function CliCard({ agent, selected, onPick, actions }) {
       h(AgentLogo, { route: agent.route, name: agent.name, size: 28 }),
       h('span', { className: 'bt-cli-copy' },
         h('span', { className: 'bt-cli-name' }, agent.name),
-        cliMeta(agent)),
+        cliMeta(agent, nowMs)),
       selected ? h('span', { className: 'bt-cli-check', 'aria-hidden': true }, h(CheckIcon)) : null),
     agent.signedIn === false && agent.signIn
       ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-cli-login', title: t('Copies the sign-in command'), onClick: copySignIn }, copied ? t('Copied') : t('Sign in'))
@@ -161,6 +213,7 @@ function CliCard({ agent, selected, onPick, actions }) {
 
 // The cards, or what to do when this machine has none.
 export function CliList({ agents, known, scanning, refresh, selected, onPick, actions }) {
+  const nowMs = useLiveCooldownNow((agents ?? []).map(agent => agent?.cooldown))
   if (!known) return h('div', { className: 'bt-cli-none' }, h('div', { className: 'bt-empty' }, t('Looking for agent CLIs…')))
   if (agents.length === 0) {
     return h('div', { className: 'bt-cli-none' },
@@ -170,7 +223,7 @@ export function CliList({ agents, known, scanning, refresh, selected, onPick, ac
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings?.('local-agents') }, t('Local agents'))))
   }
   return h('div', { className: 'bt-cli-list' }, agents.map(agent => h(CliCard, {
-    key: agent.route, agent, selected: selected === agent.route, onPick: () => onPick(agent), actions,
+    key: agent.route, agent, selected: selected === agent.route, onPick: () => onPick(agent), actions, nowMs,
   })))
 }
 
@@ -260,6 +313,7 @@ export function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, re
   const [state, setState] = useState({ opening, manual: NO_MANUAL })
   const expandedRef = useRef('')
   const merged = mergeLocalAgents(agents, rosterModels, currentEngine, disabledRoutes)
+  const nowMs = useLiveCooldownNow(merged.map(agent => agent?.cooldown))
   const trimmed = typeof query === 'string' ? query.trim() : ''
   const filtering = trimmed.length > 0
   const groups = merged.length > 0 ? filterLocalAgents(merged, rosterModels, trimmed) : []
@@ -304,8 +358,9 @@ export function LocalAgentMenuList({ agents, disabledRoutes, known, scanning, re
   return groups.map(({ agent, models }) => {
     const open = openOf(agent.route)
     const statusLabel = agent.signedIn === true || agent.signedIn === false ? t(SIGNED_IN[agent.signedIn]) : ''
-    const cooldownLabel = agent.cooldown?.coolingDown === true
-      ? t('Cooldown {time}', { time: agent.cooldown.remainingLabel ?? '' }).trim()
+    const liveCd = liveCooldownOf(agent.cooldown, nowMs)
+    const cooldownLabel = liveCd !== null
+      ? t('Cooldown {time}', { time: liveCd.remainingLabel ?? '' }).trim()
       : ''
     const menuSub = cooldownLabel || agent.accountLabel || ''
     return h(Fragment, { key: `cli:${agent.route}` },

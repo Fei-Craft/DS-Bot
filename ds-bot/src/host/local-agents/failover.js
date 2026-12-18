@@ -325,6 +325,7 @@ export class QuotaFailoverPool {
     exclude,
     warmRoute,
     hasRouteGate = () => false,
+    isRouteParked = () => false,
     signInState = () => null,
     peekQuota = () => null,
   } = {}) {
@@ -359,12 +360,14 @@ export class QuotaFailoverPool {
       const quotaView = peekQuota(route)
       const signedIn = signInState(route)
       const gated = hasRouteGate(route) === true
+      const parked = isRouteParked(route) === true
       const cooldown = this.cooldownOf(route, { quotaView })
       return {
         route,
         order,
         signedIn,
         gated,
+        parked,
         excluded: excluded.has(route),
         cooldown,
         minRemaining: minRemainingFractionOf(quotaView),
@@ -372,16 +375,17 @@ export class QuotaFailoverPool {
       }
     })
 
-    const eligible = poolEntries.filter(entry => !entry.excluded && !entry.gated && entry.signedIn !== false)
+    const eligible = poolEntries.filter(entry => !entry.excluded && !entry.gated && !entry.parked && entry.signedIn !== false)
     const healthy = eligible.filter(entry => entry.cooldown === null)
     const requestedEntry = poolEntries.find(entry => entry.route === requestedRoute)
 
     if (healthy.length === 0) {
-      // Any non-excluded candidate currently under a route gate may become usable
-      // when its gate releases (e.g. an in-progress login finishing or a config save
-      // completing). Signal those gated routes so callers wait for the first gate
-      // to release and re-resolve instead of falsely reporting LOCAL_AGENT_QUOTA.
-      const gatedPending = poolEntries.filter(entry => !entry.excluded && entry.gated)
+      // Any non-excluded candidate currently under a transient route gate (e.g. an
+      // in-progress login finishing or a config save completing) may become usable
+      // when its gate releases. Parked failed-invalidation gates wait on manual
+      // recovery, so exclude them from gatedPending to prevent stalling the pool.
+      const gatedPending = poolEntries.filter(entry => !entry.excluded && entry.gated && !entry.parked)
+      const parkedRoutes = poolEntries.filter(entry => !entry.excluded && entry.parked).map(entry => entry.route)
       const signedInPool = poolEntries.filter(entry => entry.signedIn !== false).map(entry => entry.route)
       if (gatedPending.length > 0) {
         return {
@@ -389,6 +393,7 @@ export class QuotaFailoverPool {
           switched: false,
           allExhausted: false,
           gatedRoutes: gatedPending.map(entry => entry.route),
+          parkedRoutes,
           poolSize: unique.length,
           signedInPool,
           earliestResetAt: null,
@@ -410,6 +415,7 @@ export class QuotaFailoverPool {
         route: null,
         switched: false,
         allExhausted: true,
+        parkedRoutes,
         poolSize: unique.length,
         signedInPool,
         earliestResetAt,

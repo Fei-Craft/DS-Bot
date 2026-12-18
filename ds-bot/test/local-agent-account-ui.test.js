@@ -23,6 +23,7 @@ async function load() {
 async function loadPage() {
   const code = await loadClientBundle(`
     export { LocalAgentsPage } from './src/client/local-agents-page.js'
+    export { LocalAgentMenuList, CliList } from './src/client/agent-cards.js'
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
@@ -1886,4 +1887,56 @@ test('cooldown badge schedules live countdown tick at next visible minute bounda
     `expected countdown tick within ~1m for 15m cooldown, got delays: ${JSON.stringify(scheduledDelays)}`,
   )
   harness.unmount()
+})
+
+test('LocalAgentMenuList and CliList live-tick cooldown countdown and clear badge on expiry (R18 P2-1)', async (t) => {
+  const { harness, LocalAgentMenuList } = await loadPage()
+  const now = Date.now()
+  const expireAt = now + 120
+  const agent = {
+    route: 'local-codex-cli',
+    name: 'Codex CLI',
+    signedIn: true,
+    accountLabel: 'alice@example.com',
+    cooldown: { coolingDown: true, cooldownUntil: expireAt, remainingMs: 120, remainingLabel: '1s', source: 'runtime' },
+  }
+  const renderMenu = () => harness.render(harness.React.createElement(LocalAgentMenuList, {
+    agents: [agent],
+    known: true,
+    scanning: false,
+    rosterModels: [{ ref: 'local-codex-cli/default', id: 'default', name: 'CLI default', provider: 'local-codex-cli', providerName: 'Codex CLI' }],
+    current: 'local-codex-cli/default',
+    currentEngine: 'local-codex-cli',
+    onPick: () => {},
+  }))
+  let menuTree = renderMenu()
+  assert.match(textOf(menuTree), /Cooldown 1s/, 'model menu initially displays active cooldown')
+  await new Promise(r => setTimeout(r, 220))
+  menuTree = renderMenu()
+  assert.equal(textOf(menuTree).includes('Cooldown'), false, 'model menu drops cooldown badge after expiry')
+  assert.match(textOf(menuTree), /alice@example\.com/, 'model menu falls back to account label after cooldown expires')
+  harness.unmount()
+
+  const { harness: cardHarness, CliList: CardCliList } = await loadPage()
+  const expireAt2 = Date.now() + 120
+  const cardAgent = {
+    ...agent,
+    cooldown: { coolingDown: true, cooldownUntil: expireAt2, remainingMs: 120, remainingLabel: '1s', source: 'runtime' },
+  }
+  const renderCards = () => cardHarness.render(cardHarness.React.createElement(CardCliList, {
+    agents: [cardAgent],
+    known: true,
+    scanning: false,
+    selected: 'local-codex-cli',
+    onPick: () => {},
+    actions: {},
+  }))
+  let cardTree = renderCards()
+  assert.match(textOf(cardTree), /Cooldown 1s/, 'create-bot card initially displays active cooldown')
+  await new Promise(r => setTimeout(r, 220))
+  cardTree = renderCards()
+  assert.equal(textOf(cardTree).includes('Cooldown'), false, 'create-bot card drops cooldown badge after expiry')
+  assert.match(textOf(cardTree), /Signed in/, 'create-bot card reverts to Signed in after cooldown expires')
+  cardHarness.unmount()
+  void t
 })

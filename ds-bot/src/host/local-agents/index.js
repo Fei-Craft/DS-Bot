@@ -496,6 +496,31 @@ export function install(rt, {
     }
     return true
   }
+  let manager
+  const isRouteParked = candidate => manager?.isRouteParked?.(candidate) === true
+  const captureWriteLease = () => {
+    const hasLeaseApi = typeof rt.teamWriteLease === 'function'
+    const lease = hasLeaseApi ? rt.teamWriteLease() : undefined
+    return {
+      lease,
+      hasLeaseApi,
+      localAgentsRef: rt.state.localAgents,
+    }
+  }
+  const assertWriteLease = (captured) => {
+    if (captured.lease !== undefined && typeof rt.assertTeamWriteLease === 'function') {
+      rt.assertTeamWriteLease(captured.lease)
+    } else if (captured.hasLeaseApi && typeof rt.teamWriteLease === 'function') {
+      const current = rt.teamWriteLease()
+      if (current !== undefined && captured.lease === undefined) {
+        throw Object.assign(new Error('Bot team state changed during this update; retry the change.'), { code: 'ELOCKLOST' })
+      }
+    }
+    if (rt.state.localAgents !== captured.localAgentsRef) {
+      throw Object.assign(new Error('Bot team state was reloaded during this update; retry the change.'), { code: 'ELOCKLOST' })
+    }
+  }
+
   const unblockSameEngineBots = (route, { includeQuota = true, includeSignIn = false, includeDisabled = false } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
     if (!isRouteEnabled(route)) return
@@ -512,6 +537,7 @@ export function install(rt, {
         const selected = quotaFailover.selectRoute(blocked.provider, {
           candidates: sameEngineCandidates(blocked.provider),
           hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+          isRouteParked,
           signInState: signInStateOf,
           peekQuota: candidate => quotaProbes.peek(candidate),
         })
@@ -560,6 +586,7 @@ export function install(rt, {
     findExecutable,
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
+    isRouteParked,
     resolveQuotaRoute: (requestedRoute, opts = {}) => {
       if (!isRouteEnabled(requestedRoute)) {
         return {
@@ -575,6 +602,7 @@ export function install(rt, {
         ...opts,
         candidates: sameEngineCandidates(requestedRoute),
         hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+        isRouteParked: candidate => (typeof opts.isRouteParked === 'function' ? opts.isRouteParked(candidate) : adapter.deps.isRouteParked?.(candidate) === true),
         signInState: signInStateOf,
         peekQuota: candidate => quotaProbes.peek(candidate),
       })
@@ -1267,6 +1295,7 @@ export function install(rt, {
       }
       case 'local-agent-profile-add':
         return withConfigLock(async () => {
+          const leaseState = captureWriteLease()
           const baseRoute = String(body?.baseRoute ?? '').trim()
           const { activeIds, retiredOrReferencedIds, allIds } = reservedProfileIds(baseRoute)
           const clean = validateProfile(body ?? {}, { existingIds: allIds })
@@ -1301,12 +1330,15 @@ export function install(rt, {
               clearProfileProbe(addedRoute)
               profileProbes.set(addedRoute, { signedIn: candidateSignedIn, signedInAt: now() })
             }
+            assertWriteLease(leaseState)
             // Transactional save: stage -> snapshot -> revert happens synchronously
             // inside store.js before any disk I/O, and commit() publishes clean ONLY
             // after the atomic rename succeeds (failing closed if the write lock was lost).
             await rt.save({
               required: true,
+              ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
               stage: () => {
+                assertWriteLease(leaseState)
                 store().profiles.push(clean)
                 return () => {
                   const at = store().profiles.indexOf(clean)
@@ -1314,6 +1346,7 @@ export function install(rt, {
                 }
               },
               commit: () => {
+                assertWriteLease(leaseState)
                 store().profiles.push(clean)
                 publishAddedProbe()
                 committed = true
@@ -1343,6 +1376,7 @@ export function install(rt, {
         })
       case 'local-agent-profile-update':
         return withConfigLock(async () => {
+          const leaseState = captureWriteLease()
           const { entry } = findProfile(body)
           if (entry === undefined) throw new Error('Unknown profile')
           const route = profileRoute(entry.baseRoute, entry.id)
@@ -1417,6 +1451,7 @@ export function install(rt, {
                 { code: 'bot/invalid', cause: error },
               )
             }
+            assertWriteLease(leaseState)
             ensureProfileDir(newDir, { managed })
             const candidateEntry = { ...entry }
             applyNextEntry(candidateEntry)
@@ -1440,6 +1475,7 @@ export function install(rt, {
                 hasCandidateSignedIn = true
               }
             }
+            assertWriteLease(leaseState)
             const publishCommittedProbe = () => {
               if (!configChanged && !hasCandidateSignedIn) return
               bumpRouteConfigGen(route)
@@ -1458,7 +1494,9 @@ export function install(rt, {
             let committed = false
             await rt.save({
               required: true,
+              ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
               stage: () => {
+                assertWriteLease(leaseState)
                 applyNextEntry(entry)
                 const windows = store().windows
                 const hadWindow = configChanged && safeWindowKey(route) && Object.hasOwn(windows, route)
@@ -1488,11 +1526,15 @@ export function install(rt, {
                 }
               },
               commit: () => {
+                assertWriteLease(leaseState)
                 applyCommittedChanges()
                 committed = true
               },
             })
-            if (!committed) applyCommittedChanges()
+            if (!committed) {
+              assertWriteLease(leaseState)
+              applyCommittedChanges()
+            }
             if (configChanged) {
               adapter.dropWindows(route)
               rt.contextRuntime?.clearWindowCache?.()
@@ -1501,7 +1543,7 @@ export function install(rt, {
             await rt.catalog?.({ fresh: true }).catch(() => {})
             if (enabledChanged && enabledNow) unblockAfterRelease = true
           } catch (error) {
-            restoreEntry(entry)
+            if (store().profiles.includes(entry)) restoreEntry(entry)
             if (enabledChanged) applyRoutes()
             throw error
           } finally {
@@ -1514,6 +1556,7 @@ export function install(rt, {
             const runnable = quotaFailover.selectRoute(route, {
               candidates: sameEngineCandidates(route),
               hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+              isRouteParked,
               signInState: signInStateOf,
               peekQuota: candidate => quotaProbes.peek(candidate),
             })
@@ -1528,6 +1571,7 @@ export function install(rt, {
         })
       case 'local-agent-profile-remove':
         return withConfigLock(async () => {
+          const leaseState = captureWriteLease()
           const { entry } = findProfile(body)
           if (entry === undefined) throw new Error('Unknown profile')
           const route = profileRoute(entry.baseRoute, entry.id)
@@ -1544,10 +1588,12 @@ export function install(rt, {
                 { code: 'bot/invalid', cause: error },
               )
             }
+            assertWriteLease(leaseState)
             const existsNow = store().profiles.some(profile => profile?.baseRoute === entry.baseRoute && profile?.id === entry.id)
             if (!existsNow) throw new Error('Unknown profile')
             bumpRouteConfigGen(route)
             await adapter.closeRoute(route, 'the local agent profile was removed', { code: 'LOCAL_AGENT_MISSING' })
+            assertWriteLease(leaseState)
             const applyRemoval = () => {
               const idx = store().profiles.findIndex(profile => profile?.baseRoute === entry.baseRoute && profile?.id === entry.id)
               if (idx !== -1) store().profiles.splice(idx, 1)
@@ -1559,7 +1605,9 @@ export function install(rt, {
             let committed = false
             await rt.save({
               required: true,
+              ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
               stage: () => {
+                assertWriteLease(leaseState)
                 const list = store().profiles
                 const idx = list.findIndex(profile => profile?.baseRoute === entry.baseRoute && profile?.id === entry.id)
                 const removedEntry = idx !== -1 ? list.splice(idx, 1)[0] : undefined
@@ -1597,11 +1645,15 @@ export function install(rt, {
                 }
               },
               commit: () => {
+                assertWriteLease(leaseState)
                 applyRemoval()
                 committed = true
               },
             })
-            if (!committed) applyRemoval()
+            if (!committed) {
+              assertWriteLease(leaseState)
+              applyRemoval()
+            }
             adapter.dropWindows(route)
             rt.contextRuntime?.clearWindowCache?.()
             clearProfileProbe(route)
@@ -1618,6 +1670,7 @@ export function install(rt, {
         })
       case 'local-agent-profile-reorder':
         return withConfigLock(async () => {
+          const leaseState = captureWriteLease()
           const baseRoute = String(body?.baseRoute ?? '').trim()
           if (ENGINES[baseRoute] === undefined) throw invalid('Choose a built-in local agent')
           const ids = Array.isArray(body?.ids) ? body.ids.map(id => String(id ?? '').trim()) : null
@@ -1645,20 +1698,27 @@ export function install(rt, {
           let committed = false
           await rt.save({
             required: true,
+            ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
             stage: () => {
+              assertWriteLease(leaseState)
               applyOrder(ordered)
               return () => applyOrder(prevMatching)
             },
             commit: () => {
+              assertWriteLease(leaseState)
               applyOrder(ordered)
               committed = true
             },
           })
-          if (!committed) applyOrder(ordered)
+          if (!committed) {
+            assertWriteLease(leaseState)
+            applyOrder(ordered)
+          }
           return profilesView()
         })
       case 'local-agent-global-update':
         return withConfigLock(async () => {
+          const leaseState = captureWriteLease()
           const route = String(body?.route ?? '').trim()
           if (ENGINES[route] === undefined) throw invalid('Choose a built-in local agent')
           const prevEntry = ownOf(globalsMap(), route)
@@ -1692,6 +1752,7 @@ export function install(rt, {
                 { code: 'bot/invalid', cause: error },
               )
             }
+            assertWriteLease(leaseState)
             if (enabledChanged && !enabledNow) {
               bumpRouteConfigGen(route)
               await adapter.closeRoute(route, 'the local agent account was disabled', { code: 'LOCAL_AGENT_EXIT' })
@@ -1699,21 +1760,28 @@ export function install(rt, {
             } else if (enabledChanged && enabledNow) {
               await probeEntrySignIn(found.get(route), { force: true })
             }
+            assertWriteLease(leaseState)
             // Transactional save: globalsMap()[route] stays isolated until atomic rename
             // commits, so unrelated concurrent saves cannot flush an uncommitted edit.
             let committed = false
             await rt.save({
               required: true,
+              ...(leaseState.lease !== undefined ? { lease: leaseState.lease } : {}),
               stage: () => {
+                assertWriteLease(leaseState)
                 applyGlobal(hasNext, clean)
                 return () => applyGlobal(prevHad, prevEntry)
               },
               commit: () => {
+                assertWriteLease(leaseState)
                 applyGlobal(hasNext, clean)
                 committed = true
               },
             })
-            if (!committed) applyGlobal(hasNext, clean)
+            if (!committed) {
+              assertWriteLease(leaseState)
+              applyGlobal(hasNext, clean)
+            }
             applyRoutes()
             await rt.catalog?.({ fresh: true }).catch(() => {})
             if (enabledChanged && enabledNow) unblockAfterRelease = true
@@ -1726,6 +1794,7 @@ export function install(rt, {
             const runnable = quotaFailover.selectRoute(route, {
               candidates: sameEngineCandidates(route),
               hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+              isRouteParked,
               signInState: signInStateOf,
               peekQuota: candidate => quotaProbes.peek(candidate),
             })
@@ -1875,7 +1944,7 @@ export function install(rt, {
     if (outcome?.signedIn === true) unblockSameEngineBots(route, { includeSignIn: true, includeDisabled: true })
   }
 
-  const manager = new AccountManager({
+  manager = new AccountManager({
     findExecutable,
     scan,
     specForRoute: route => adapter.specOf(route),

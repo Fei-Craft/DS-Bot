@@ -2011,9 +2011,10 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   async resolveQuotaRouteWaiting(requestedRoute, { sessionId, exclude = new Set(), warmRoute, signal } = {}) {
     if (typeof this.deps.resolveQuotaRoute !== 'function') return undefined
+    const isParked = route => this.deps.isRouteParked?.(route) === true
     for (;;) {
       signal?.throwIfAborted()
-      if (requestedRoute !== undefined && !exclude.has(requestedRoute) && this.hasRouteGate(requestedRoute)) {
+      if (requestedRoute !== undefined && !exclude.has(requestedRoute) && this.hasRouteGate(requestedRoute) && !isParked(requestedRoute)) {
         await this.waitAnyGate([requestedRoute], signal)
         continue
       }
@@ -2027,11 +2028,22 @@ export class LocalAgentAdapter extends LlmAdapter {
         ...(warmRoute !== undefined ? { warmRoute } : {}),
       })
       if (resolution?.route == null && Array.isArray(resolution?.gatedRoutes) && resolution.gatedRoutes.length > 0) {
-        const active = resolution.gatedRoutes.filter(gated => this.hasRouteGate(gated))
+        const active = resolution.gatedRoutes.filter(gated => this.hasRouteGate(gated) && !isParked(gated))
         if (active.length > 0) {
           await this.waitAnyGate(active, signal)
           continue
         }
+      }
+      if (resolution?.route == null
+        && Array.isArray(resolution?.parkedRoutes)
+        && resolution.parkedRoutes.length > 0
+        && resolution.fromCooldown == null
+        && resolution.earliestResetAt == null) {
+        const target = requestedSpec?.name ?? requestedRoute ?? 'This local agent account'
+        throw new LlmError(
+          `${target} is waiting for a previous account cleanup to finish saving. Retry sign-in or update the account in Settings → Local agents.`,
+          'LOCAL_AGENT_EXIT',
+        )
       }
       return resolution
     }
@@ -4521,11 +4533,15 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (openError !== undefined && !routeInvalidatedPrePrompt) {
         throw toLlmError(openError, { spec, route })
       }
-      if (reboundChanged()) {
-        reboundRetry = true
-      } else {
+      const askPreSendAbort = new Error('ask pre-send policy changed')
+      const checkAskSendPolicy = () => {
+        if (reboundChanged()) {
+          reboundRetry = true
+          throw askPreSendAbort
+        }
         const boundNow = named ?? this.deps.boundRouteFor?.(sid)
         const specNow = this.specOf(route)
+        const invalidatedNow = request.controller.signal.aborted && signal?.aborted !== true
         if (boundNow !== undefined && route !== boundNow) {
           const boundSpecNow = this.specOf(boundNow)
           if (boundSpecNow === undefined || boundSpecNow.enabled === false) {
@@ -4535,7 +4551,9 @@ export class LocalAgentAdapter extends LlmAdapter {
                 : `${boundSpecNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`,
               'LOCAL_AGENT_MISSING',
             )
-          } else if (routeInvalidatedPrePrompt
+            throw policyError
+          }
+          if (invalidatedNow
             || specNow === undefined
             || specNow.enabled === false
             || specNow.autoFailover === false
@@ -4545,32 +4563,47 @@ export class LocalAgentAdapter extends LlmAdapter {
             const nextTried = new Set(tried)
             if (specNow === undefined || specNow.enabled === false || specNow.autoFailover === false) nextTried.add(route)
             policyReroute = nextTried
+            throw askPreSendAbort
           }
-        } else if (specNow === undefined) {
+          return
+        }
+        if (specNow === undefined) {
           policyError = new LlmError('this conversation has no local agent', 'LOCAL_AGENT_MISSING')
-        } else if (specNow.enabled === false) {
+          throw policyError
+        }
+        if (specNow.enabled === false) {
           policyError = new LlmError(`${specNow.name} is disabled. Enable it in Settings → Local agents or choose another account.`, 'LOCAL_AGENT_MISSING')
-        } else if (this.hasRouteGate(route)) {
+          throw policyError
+        }
+        if (this.hasRouteGate(route)) {
           policyReroute = new Set(tried)
-        } else if (routeInvalidatedPrePrompt) {
+          throw askPreSendAbort
+        }
+        if (invalidatedNow) {
           throw toLlmError(openError ?? request.controller.signal.reason ?? new LlmError(`${spec.name} closed before prompt was sent`, 'LOCAL_AGENT_EXIT'), { spec, route })
         }
       }
-      if (!reboundRetry && policyReroute === null && policyError === null) {
-        effectiveSignal.throwIfAborted()
-        const side = { state: 'running', pending: new Map(), spec, route }
-        // A decision needs no long thinking: the least the model offers, when it lists any.
-        const efforts = (this.modelCache.get(route) ?? []).find(entry => entry.id === model)?.reasoning?.efforts ?? []
-        const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id
-        // An ACP prompt resolves only when its turn ends, and its events wait in the
-        // queue; a prompt the CLI refuses ends the request at once.
-        const refused = Promise.resolve(engine.prompt(session, [{ type: 'text', text: spec.kind === 'acp' ? `${system}\n\n${prompt}` : prompt }], { signal: effectiveSignal, effort }))
-          .then(() => new Promise(() => {}), error => ({ type: 'error', error }))
-        const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
-        this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
-        return this.meter({ sessionId, route, model }, result, kind).text
-      }
+      checkAskSendPolicy()
+      effectiveSignal.throwIfAborted()
+      const side = { state: 'running', pending: new Map(), spec, route }
+      // A decision needs no long thinking: the least the model offers, when it lists any.
+      const efforts = (this.modelCache.get(route) ?? []).find(entry => entry.id === model)?.reasoning?.efforts ?? []
+      const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts[0]?.id
+      // An ACP prompt resolves only when its turn ends, and its events wait in the
+      // queue; a prompt the CLI refuses ends the request at once.
+      const refused = Promise.resolve().then(() => engine.prompt(
+        session,
+        [{ type: 'text', text: spec.kind === 'acp' ? `${system}\n\n${prompt}` : prompt }],
+        { signal: effectiveSignal, effort, beforeSend: checkAskSendPolicy },
+      )).then(() => new Promise(() => {}), error => ({ type: 'error', error }))
+      const result = await this.collect(side, () => ({ event: Promise.race([session.next(), refused]), drop: () => {} }), effectiveSignal)
+      this.deps.onQuotaHealthy?.(route, { generation: quotaEpoch })
+      return this.meter({ sessionId, route, model }, result, kind).text
     } catch (error) {
+      if (reboundRetry || policyReroute !== null || policyError !== null) {
+        // Policy or binding changed before wire dispatch: let finally close the
+        // ephemeral session, then rethrow policyError or reroute cleanly below.
+      } else {
       const llmError = toLlmError(error, { spec, route })
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         if (llmError[QUOTA_REPORTED] !== true) {
@@ -4613,6 +4646,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         } else {
           throw error
         }
+      }
       }
     } finally {
       try {

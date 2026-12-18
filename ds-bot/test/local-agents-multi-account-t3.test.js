@@ -3121,3 +3121,199 @@ test('pre-send gate retry during image prep preserves already-spliced pendingCon
   assert.match(promptedTexts[0], /STAGED_CONTEXT_MARKER_777/, 'previously spliced pendingContext must survive pre-send gate retry')
   assert.ok(chunks.some(ch => ch.type === 'text-delta' && ch.text === 'ctx-ok'))
 })
+
+test('external state adoption during profile-update probe rejects via write lease and preserves adopted sessions (R18 P1-1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-la-r18-lease-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes) {
+      for (const route of routes) registered.add(route)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const route of next) registered.add(route) },
+      })
+    },
+  })
+  let epoch = 1
+  const newDir = join(home, 'custom-dir-2')
+  let pauseProbe = false
+  let probePaused
+  let releaseProbe
+  const probeReady = new Promise(r => { probePaused = r })
+  const state = {
+    bots: {},
+    rooms: {},
+    agents: {},
+    localAgents: { custom: [], profiles: [], retiredProfiles: [], globals: {}, sessions: {}, windows: {} },
+  }
+  const rt = {
+    ctx,
+    home,
+    state,
+    teamTools: [],
+    teamWriteLease: () => Object.freeze({ epoch, serial: 1, access: 'locked' }),
+    assertTeamWriteLease: (lease) => {
+      if (lease?.epoch !== epoch) {
+        throw Object.assign(new Error('Bot team state was adopted during write'), { code: 'ELOCKLOST' })
+      }
+    },
+    save: async (opts) => {
+      if (opts?.lease !== undefined) rt.assertTeamWriteLease(opts.lease)
+      if (opts?.stage) {
+        const rev = opts.stage()
+        rev?.()
+        opts.commit?.()
+      }
+    },
+    catalog: async () => {},
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    warn: () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'codex' ? '/fake/bin/codex' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => ({ ok: true, version: '1.5.24' }),
+    probeSignIn: async () => {
+      if (pauseProbe) {
+        pauseProbe = false
+        probePaused()
+        await new Promise(r => { releaseProbe = r })
+      }
+      return true
+    },
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const work = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Work' })
+  rt.state.localAgents.sessions['s-keep'] = { route: work.route, cliSessionId: 'cli-old' }
+
+  pauseProbe = true
+  const updateP = rt.localAgentsEndpoint('local-agent-profile-update', {
+    route: work.route,
+    name: 'StaleName',
+    configDir: newDir,
+  })
+  await probeReady
+
+  // Simulate external team state adoption while the candidate sign-in probe is paused.
+  epoch += 1
+  rt.state.localAgents = {
+    custom: [],
+    profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'AdoptedName' }],
+    retiredProfiles: [],
+    globals: {},
+    sessions: { 's-keep': { route: work.route, cliSessionId: 'cli-adopted' } },
+    windows: {},
+  }
+  releaseProbe()
+
+  await assert.rejects(updateP, /adopted|reloaded|ELOCKLOST/i)
+  assert.equal(rt.state.localAgents.profiles[0].name, 'AdoptedName', 'adopted profile name must remain intact')
+  assert.deepEqual(
+    rt.state.localAgents.sessions['s-keep'],
+    { route: work.route, cliSessionId: 'cli-adopted' },
+    'adopted sessions must not be deleted by a superseded profile-update',
+  )
+})
+
+test('ask() rejects before wire dispatch when bound account is disabled during backup prompt wait (R18 P1-2)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    state: {
+      bots: { b1: { id: 'b1', name: 'Helper', model: 'local-codex-cli/gpt-5' } },
+      rooms: {},
+      agents: {},
+    },
+    selfOf: () => 'b1',
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const backup = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+  const adapter = host.getAdapter()
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+
+  let waitEntered
+  let releaseWait
+  const waitReady = new Promise(r => { waitEntered = r })
+  let wireDispatches = 0
+  let closedSessions = 0
+  adapter.deps.spawnEngine = (_kind, route) => ({
+    open: async () => {
+      const queue = []
+      let waiter
+      return {
+        dead: false,
+        push(ev) {
+          if (waiter) { const w = waiter; waiter = undefined; w(ev) }
+          else queue.push(ev)
+        },
+        next: () => (queue.length > 0 ? Promise.resolve(queue.shift()) : new Promise(r => { waiter = r })),
+      }
+    },
+    prompt: async (sess, _blocks, opts = {}) => {
+      assert.equal(route, backup.route)
+      waitEntered()
+      await new Promise(r => { releaseWait = r })
+      opts.beforeSend?.()
+      wireDispatches += 1
+      sess.push({ type: 'text', text: 'should-not-send' })
+      sess.push({ type: 'done' })
+    },
+    closeSession: async () => { closedSessions += 1 },
+    close: async () => {},
+  })
+
+  const askP = adapter.ask('s-ask-r18', { system: 'sys', prompt: 'hello' })
+  await waitReady
+  await host.rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', enabled: false })
+  releaseWait()
+
+  await assert.rejects(askP, err => err?.code === 'LOCAL_AGENT_MISSING')
+  assert.equal(wireDispatches, 0, 'backup engine must never send turn/start after bound account is disabled')
+  assert.ok(closedSessions >= 1, 'ephemeral backup session must be cleaned up when beforeSend rejects')
+})
+
+test('parked failed-invalidation gate on backup B does not stall primary A quota failover (R18 P1-3)', async (t) => {
+  const host = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+  })
+  await host.rt.localAgentsEndpoint('local-agents', {})
+  const backup = await host.rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+  const adapter = host.getAdapter()
+
+  // Simulate primary A cooling down and backup B holding a parked failed-invalidation gate.
+  adapter.deps.onQuotaExhausted('local-codex-cli', { error: { message: 'Resets in 10m' } })
+  const releaseParked = adapter.gateRoute(backup.route)
+  t.after(() => releaseParked())
+  let parkedSet = new Set([backup.route])
+  adapter.deps.isRouteParked = route => parkedSet.has(route)
+
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(new Error('hung waiting on parked backup gate')), 500)
+  try {
+    const res = await adapter.resolveQuotaRouteWaiting('local-codex-cli', {
+      sessionId: 's-parked-backup',
+      signal: ctrl.signal,
+    })
+    assert.equal(res.route, null)
+    assert.equal(res.allExhausted, true, 'cooling primary + parked backup must surface quota exhaustion instead of hanging')
+    assert.deepEqual(res.parkedRoutes, [backup.route])
+  } finally {
+    clearTimeout(timer)
+  }
+
+  // When the requested route itself is parked with no cooldown and no other healthy route,
+  // fail fast with an actionable LOCAL_AGENT_EXIT error instead of hanging or claiming quota.
+  const releasePrimary = adapter.gateRoute('local-codex-cli')
+  t.after(() => releasePrimary())
+  await host.rt.localAgentsEndpoint('local-agent-cooldown-clear', { route: 'local-codex-cli' })
+  parkedSet = new Set(['local-codex-cli', backup.route])
+  await assert.rejects(
+    adapter.resolveQuotaRouteWaiting('local-codex-cli', { sessionId: 's-parked-self' }),
+    err => err?.code === 'LOCAL_AGENT_EXIT' && /cleanup/i.test(err?.message ?? ''),
+  )
+})

@@ -1288,6 +1288,10 @@ export class AccountManager {
     pending.push(release)
   }
 
+  isRouteParked(route) {
+    return (this.pendingReleases.get(route)?.length ?? 0) > 0
+  }
+
   // Retries the parked cleanup of a route whose invalidation never persisted.
   // Serialized behind any in-flight pass, and idempotent: healing twice saves
   // the same teardown twice, which is the invariant cleanup work itself, not
