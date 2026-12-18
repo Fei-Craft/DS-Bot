@@ -39,15 +39,21 @@ const REPO = (() => {
 })()
 after(() => rmSync(REPO, { recursive: true, force: true, maxRetries: 5 }))
 
-const rtFor = root => ({
+// The parts of the runtime the routes use. The host's own resolver answers the roots,
+// so no agent is ever asked to wake up for a read.
+const rtFor = (root, overrides = {}) => ({
   load: async () => {},
-  resolveAgent: async id => (id === 's1' ? { id, session: { id, header: { cwd: root } } } : undefined),
-  sessionFolder: session => (session?.id === 's1' ? root : undefined),
-  extraDirsOfSession: () => [],
+  resolveWorkspaceRoots: async () => [{ path: root, name: 'repo', primary: true }],
+  selfOf: id => (id === 's1' ? 'bot-a' : undefined),
+  roomOf: () => undefined,
+  groupOwners: new Map(),
+  taskOwners: new Map(),
+  pastOwners: new Map(),
   realBeyond: async path => await realpath(path),
   real: async path => await realpath(path),
   inData: async () => false,
   teamFolder: () => root,
+  ...overrides,
 })
 
 const call = (routes, endpoint, payload = {}) => routes[endpoint].handler({ body: payload })
@@ -220,7 +226,7 @@ test('a repository above the allowed root, a path outside it and a plain folder 
 test('every git route is read-only and no read rewrites the index', async () => {
   const routes = gitRoutes(rtFor(REPO))
 
-  assert.deepEqual([...READ_ONLY_SUBCOMMANDS].sort(), ['branch', 'for-each-ref', 'log', 'rev-list', 'rev-parse', 'show', 'status', 'tag'])
+  assert.deepEqual([...READ_ONLY_SUBCOMMANDS].sort(), ['for-each-ref', 'log', 'rev-list', 'rev-parse', 'show', 'status', 'symbolic-ref', 'tag'])
   assert.deepEqual(Object.keys(routes).sort(), ['git-commit', 'git-log', 'git-repo'])
   for (const [endpoint, route] of Object.entries(routes)) assert.equal(route.readOnly, true, endpoint)
 
@@ -230,4 +236,158 @@ test('every git route is read-only and no read rewrites the index', async () => 
   const log = await call(routes, 'git-log', { sessionId: 's1' })
   await call(routes, 'git-commit', { sessionId: 's1', sha: log.commits[0].sha })
   assert.equal(statSync(index).mtimeMs, before, 'a read refreshed the index')
+})
+
+const tempRepo = (t, name) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), `ds-bot-git-${name}-`)))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  git(dir, 'init', '-q', '-b', 'main')
+  return dir
+}
+
+test('the roots come from the host resolver and no agent is woken', async () => {
+  let woken = false
+  const routes = gitRoutes(rtFor(REPO, {
+    resolveAgent: async () => { woken = true; throw new Error('a read must not wake an agent') },
+  }))
+  const repo = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.equal(repo.root, REPO)
+  assert.equal(woken, false, 'a read must not activate a cold session')
+
+  // A group chat keeps the folders the host resolves for it.
+  const group = gitRoutes(rtFor(REPO, {
+    roomOf: id => (id === 'group' ? { id: 'room-1', members: ['bot-a'] } : undefined),
+    resolveWorkspaceRoots: async sessionId => (sessionId === 'group'
+      ? [{ path: REPO, name: 'repo', primary: true }, { path: REPO, name: 'again', primary: false }]
+      : [{ path: REPO, name: 'repo', primary: true }]),
+  }))
+  assert.equal((await call(group, 'git-repo', { sessionId: 'group' })).root, REPO)
+})
+
+test('a private Bot folder and protected data stay closed', async () => {
+  const owner = { id: 'bot-b' }
+  const otherBot = await failure(call(gitRoutes(rtFor(REPO, {
+    selfOf: () => 'bot-a',
+    privateOwnerOf: async () => owner,
+  })), 'git-repo', { sessionId: 's1' }))
+  assert.equal(otherBot?.code, 'bot/refused')
+  assert.match(otherBot.message, /private Bot/)
+
+  // A group has no single owner, so a private Bot's folder stays closed for it too.
+  const group = await failure(call(gitRoutes(rtFor(REPO, {
+    roomOf: id => (id === 'group' ? { id: 'room-1' } : undefined),
+    privateOwnerOf: async (target, { self }) => (self === undefined ? owner : undefined),
+  })), 'git-repo', { sessionId: 'group' }))
+  assert.equal(group?.code, 'bot/refused')
+
+  const own = await call(gitRoutes(rtFor(REPO, {
+    selfOf: () => 'bot-a',
+    privateOwnerOf: async () => undefined,
+  })), 'git-repo', { sessionId: 's1' })
+  assert.equal(own.root, REPO)
+
+  const guarded = await failure(call(gitRoutes(rtFor(REPO, {
+    isProtectedData: async () => true,
+  })), 'git-repo', { sessionId: 's1' }))
+  assert.equal(guarded?.code, 'bot/refused')
+  assert.match(guarded.message, /DeepSeek Harness or team data/)
+})
+
+test('a .git pointer cannot reach an object store outside the working folder', async (t) => {
+  const outside = tempRepo(t, 'outside')
+  writeFileSync(join(outside, 'a.txt'), 'x\n')
+  git(outside, 'add', 'a.txt')
+  commit(outside, 'outside commit')
+
+  const linked = join(REPO, 'linked')
+  mkdirSync(linked, { recursive: true })
+  t.after(() => rmSync(linked, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(linked, '.git'), `gitdir: ${join(outside, '.git')}\n`)
+
+  const error = await failure(call(gitRoutes(rtFor(REPO)), 'git-repo', { sessionId: 's1', path: 'linked' }))
+  assert.equal(error?.code, 'bot/refused')
+  assert.match(error.message, /objects outside the working folder/)
+})
+
+test('a merge commit reports the files it brought in', async (t) => {
+  const dir = tempRepo(t, 'merge')
+  writeFileSync(join(dir, 'base.txt'), 'base\n')
+  git(dir, 'add', 'base.txt')
+  commit(dir, 'base')
+  git(dir, 'checkout', '-q', '-b', 'side')
+  writeFileSync(join(dir, 'side.txt'), 'side\n')
+  git(dir, 'add', 'side.txt')
+  commit(dir, 'side work')
+  git(dir, 'checkout', '-q', 'main')
+  writeFileSync(join(dir, 'main.txt'), 'main\n')
+  git(dir, 'add', 'main.txt')
+  commit(dir, 'main work')
+  git(dir, '-c', `user.name=${ANN.name}`, '-c', `user.email=${ANN.email}`, 'merge', '--no-ff', '-q', '-m', 'merge side', 'side')
+
+  const routes = gitRoutes(rtFor(dir))
+  const log = await call(routes, 'git-log', { sessionId: 's1' })
+  const merge = log.commits.find(entry => entry.parents.length > 1)
+  assert.ok(merge, 'the merge is in the log')
+  const detail = await call(routes, 'git-commit', { sessionId: 's1', sha: merge.sha })
+  assert.ok(detail.files.length > 0, 'a merge reports the files it brought in')
+  assert.ok(detail.stats.insertions > 0)
+  assert.deepEqual(detail.branches, ['main'], 'a detached HEAD must not add a pseudo branch')
+})
+
+test('a path keeps its characters', async (t) => {
+  const dir = tempRepo(t, 'names')
+  writeFileSync(join(dir, '\u4e2d\u6587.md'), 'x\n')
+  git(dir, 'add', '.')
+  commit(dir, 'add a non-ascii file')
+
+  const routes = gitRoutes(rtFor(dir))
+  const log = await call(routes, 'git-log', { sessionId: 's1' })
+  const detail = await call(routes, 'git-commit', { sessionId: 's1', sha: log.commits[0].sha })
+  assert.deepEqual(detail.files.map(file => file.path), ['\u4e2d\u6587.md'])
+})
+
+// A file name may hold " -> " on POSIX only; Windows reserves the character.
+test('a file name that holds an arrow is not cut in two', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = tempRepo(t, 'arrow')
+  writeFileSync(join(dir, 'a -> b.txt'), 'y\n')
+
+  const repo = await call(gitRoutes(rtFor(dir)), 'git-repo', { sessionId: 's1' })
+  assert.deepEqual(repo.status.entries, [{ code: '??', path: 'a -> b.txt' }])
+})
+
+test('a repository without a commit yet still answers', async (t) => {
+  const dir = tempRepo(t, 'unborn')
+  const routes = gitRoutes(rtFor(dir))
+
+  const repo = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.equal(repo.head.sha, '')
+  assert.equal(repo.head.branch, 'main', 'the unborn branch keeps its name')
+  assert.equal(repo.counts.commits, 0)
+
+  const log = await call(routes, 'git-log', { sessionId: 's1' })
+  assert.deepEqual(log.commits, [])
+  assert.equal(log.hasMore, false)
+})
+
+test('an in-process call that claims to be remote is refused', async () => {
+  const routes = gitRoutes(rtFor(REPO))
+  const error = await failure(routes['git-repo'].handler({ body: { sessionId: 's1' }, remote: true }))
+  assert.equal(error?.code, 'bot/refused')
+  assert.match(error.message, /only available on this computer/)
+})
+
+test('a GIT_* variable and a repository fsmonitor cannot redirect or run', async (t) => {
+  git(REPO, 'config', 'core.fsmonitor', join(REPO, 'no-such-fsmonitor'))
+  t.after(() => {
+    try { git(REPO, 'config', '--unset', 'core.fsmonitor') } catch { /* already unset */ }
+  })
+  const previous = process.env.GIT_DIR
+  process.env.GIT_DIR = join(tmpdir(), 'ds-bot-git-elsewhere')
+  try {
+    const repo = await call(gitRoutes(rtFor(REPO)), 'git-repo', { sessionId: 's1' })
+    assert.equal(repo.root, REPO)
+  } finally {
+    if (previous === undefined) delete process.env.GIT_DIR
+    else process.env.GIT_DIR = previous
+  }
 })

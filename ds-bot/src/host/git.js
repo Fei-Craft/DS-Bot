@@ -7,12 +7,11 @@ import { stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { within } from './folders.js'
-import { isInjectedGitConfigEnvKey } from './git-config-env.js'
 
 const execFileAsync = promisify(execFile)
 
 export const READ_ONLY_SUBCOMMANDS = new Set([
-  'rev-parse', 'log', 'rev-list', 'for-each-ref', 'tag', 'branch', 'status', 'show',
+  'rev-parse', 'symbolic-ref', 'log', 'rev-list', 'for-each-ref', 'tag', 'status', 'show',
 ])
 
 const WEIGHTS = {
@@ -28,7 +27,9 @@ const LIMIT_MAX = 400
 const REF_RE = /^(?!-)[A-Za-z0-9._/+^-]{1,200}$/
 const SHA_RE = /^[0-9a-fA-F]{4,64}$/
 const LOG_FORMAT = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%D%x1e'
-const COMMIT_FORMAT = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%B'
+// %b is the body git itself separates from the subject, so a subject that spans several
+// lines cannot come back inside it.
+const COMMIT_FORMAT = '%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b'
 // for-each-ref has no %x1f atom, so these records are tab separated; a ref name holds no tab.
 const BRANCH_FORMAT = '%(refname)\t%(upstream:short)\t%(HEAD)'
 const REMOTE_FORMAT = '%(refname)\t%(refname:short)'
@@ -38,13 +39,18 @@ const refused = message => Object.assign(new Error(message), { code: 'bot/refuse
 const notFound = message => Object.assign(new Error(message), { code: 'bot/not-found' })
 const foldKey = path => (process.platform === 'win32' ? path.toLowerCase() : path)
 
-// DSH's scrubbedParentEnv() can leave a half-injected GIT_CONFIG_* group behind, which
-// makes git exit 128 (see git-config-env.js), so the whole group goes. No call may prompt
-// for credentials or lazily fetch from a remote.
+// Only these Git variables may reach the child: the host's own pointers at the global and
+// system config, and the two the runner sets. The rest of the GIT_* family can point git
+// at another directory, another object store or another program (GIT_DIR, GIT_WORK_TREE,
+// GIT_OBJECT_DIRECTORY, GIT_EXTERNAL_DIFF, ...), which would defeat the folder fence, and
+// the half-injected GIT_CONFIG_* group makes git exit 128 (see git-config-env.js).
+const GIT_ENV_ALLOWLIST = new Set(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'])
+
 const gitEnv = () => {
   const env = {}
   for (const [key, value] of Object.entries(process.env)) {
-    if (typeof value !== 'string' || isInjectedGitConfigEnvKey(key)) continue
+    if (typeof value !== 'string') continue
+    if (/^GIT_/i.test(key) && !GIT_ENV_ALLOWLIST.has(key)) continue
     env[key] = value
   }
   env.GIT_TERMINAL_PROMPT = '0'
@@ -56,7 +62,14 @@ const runGit = async (dir, subcommand, args, weight = 'quick') => {
   if (!READ_ONLY_SUBCOMMANDS.has(subcommand)) throw refused(`git ${subcommand} is not a read-only command`)
   const { timeout, maxBuffer } = WEIGHTS[weight]
   try {
-    const { stdout } = await execFileAsync('git', ['--no-optional-locks', '-C', dir, subcommand, ...args], {
+    const { stdout } = await execFileAsync('git', [
+      '--no-optional-locks',
+      // A repository's own config must not run a command (core.fsmonitor) and must not
+      // mangle a path (core.quotepath).
+      '-c', 'core.fsmonitor=false',
+      '-c', 'core.quotepath=false',
+      '-C', dir, subcommand, ...args,
+    ], {
       encoding: 'utf8',
       windowsHide: true,
       timeout,
@@ -85,6 +98,19 @@ const tryGit = async (dir, subcommand, args, weight) => {
   }
 }
 
+// A repository whose branch has no commit yet makes log exit 128 whatever ref is asked
+// for; that is an empty history, not a failure. Any other failure stays a failure.
+const logText = async (root, args) => {
+  try {
+    return await runGit(root, 'log', args, 'medium')
+  } catch (error) {
+    if (error?.gitTimedOut === true) throw error
+    const head = await tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'])
+    if ((head?.trim() ?? '') === '') return ''
+    throw error
+  }
+}
+
 const realPathOf = async (rt, path) => {
   for (const resolveReal of [rt.realBeyond, rt.real]) {
     try {
@@ -100,109 +126,139 @@ const canonicalDir = async (rt, folder) => {
   return await realPathOf(rt, folder)
 }
 
-// Every folder this request may read a repository from: the Session's own working root
-// first, then its authorized extra project folders (side-app.js's allowedRootsOf).
-const allowedRootsOf = async (rt, session, sessionId) => {
+// The Bot whose folder this request may read. Group chats have no single owner, so a
+// private Bot's folder stays closed there (workspace-panel's verifiedSelfFor).
+const selfOf = (rt, sessionId) => {
+  if (typeof sessionId !== 'string' || sessionId === '') return undefined
+  if (rt.roomOf?.(sessionId) !== undefined) return undefined
+  const owner = rt.groupOwners?.get(sessionId) ?? rt.taskOwners?.get(sessionId) ?? rt.pastOwners?.get(sessionId)
+  if (owner?.roomId !== undefined) return undefined
+  return owner?.botId ?? rt.selfOf?.(sessionId)
+}
+
+// Every folder this request may read from: the Session's working root first, then its
+// extra project folders. The host's own resolver answers this without waking a cold
+// agent, and it understands group chats, parts and Classic sessions.
+const rootsOf = async (rt, sessionId) => {
+  if (typeof rt.resolveWorkspaceRoots !== 'function') throw refused('This build cannot resolve a working folder')
+  // An id no Session, room or task owns is not a Session: the host's resolver would
+  // quietly answer with the team folder for it.
+  const owned = sessionId === undefined || sessionId === ''
+    || rt.selfOf?.(sessionId) !== undefined
+    || rt.roomOf?.(sessionId) !== undefined
+    || rt.groupOwners?.has?.(sessionId) === true
+    || rt.taskOwners?.has?.(sessionId) === true
+    || rt.pastOwners?.has?.(sessionId) === true
+  if (!owned) throw notFound('Unknown session')
+  const entries = await rt.resolveWorkspaceRoots(sessionId, { allowMissingPrimary: true })
   const roots = []
   const seen = new Set()
-  const add = async (rawDir) => {
-    const dir = await canonicalDir(rt, rawDir)
-    if (dir === undefined || seen.has(foldKey(dir))) return
+  for (const entry of entries ?? []) {
+    const dir = await canonicalDir(rt, entry?.path)
+    if (dir === undefined || seen.has(foldKey(dir))) continue
     seen.add(foldKey(dir))
     roots.push(dir)
   }
-  let primary
-  try {
-    primary = rt.sessionFolder?.(session)
-  } catch {
-    primary = undefined
-  }
-  if (typeof primary !== 'string' || primary === '') primary = session?.header?.cwd
-  await add(primary)
-  for (const dir of rt.extraDirsOfSession?.(sessionId) ?? []) await add(dir)
-  return roots
+  return { roots, self: selfOf(rt, sessionId) }
 }
 
-const resolveInRoot = async (rt, root, raw) => {
+// One fence for every path a read touches: inside an authorised root, out of the host's
+// own data, and not a private Bot's folder.
+const assertReadable = async (rt, roots, self, target, outside) => {
+  if (typeof target !== 'string' || target === '') throw refused(outside)
+  if (!roots.some(root => within(target, root))) throw refused(outside)
+  const protectedData = typeof rt.isProtectedData === 'function'
+    ? await rt.isProtectedData(target)
+    : await rt.inData?.(target)
+  if (protectedData === true) throw refused('That path is inside DeepSeek Harness or team data, which cannot be read here')
+  if (typeof rt.privateOwnerOf === 'function' && await rt.privateOwnerOf(target, { self }) !== undefined) {
+    throw refused('That path belongs to a private Bot and cannot be read here')
+  }
+}
+
+const resolveInRoot = async (rt, root, self, raw) => {
   const input = String(raw ?? '').trim()
   if (input === '') throw invalid('No folder named')
   if (/^[a-z][a-z0-9+.-]*:/i.test(input) && !/^[a-z]:[\\/]/i.test(input)) throw invalid('Give a workspace folder path, not a URL')
-  const candidate = resolve(root, input)
-  const real = await realPathOf(rt, candidate)
-  if (!within(real, root)) throw refused('That path leaves the working folder')
-  if (await rt.inData?.(real)) throw refused('That path is inside DeepSeek Harness or team data, which cannot be read here')
+  const real = await realPathOf(rt, resolve(root, input))
+  await assertReadable(rt, [root], self, real, 'That path leaves the working folder')
   return real
 }
 
-const resolveInAllowedRoots = async (rt, roots, raw) => {
-  let firstError
+const resolveInAllowedRoots = async (rt, roots, self, raw) => {
+  let lastError
   for (const root of roots) {
     try {
-      return await resolveInRoot(rt, root, raw)
+      return await resolveInRoot(rt, root, self, raw)
     } catch (error) {
-      if (firstError === undefined) firstError = error
+      // The root that actually holds the path gives the most specific reason.
+      lastError = error
     }
   }
-  throw firstError ?? refused('That path leaves the working folder')
+  throw lastError ?? refused('That path leaves the working folder')
 }
 
-const sessionOf = async (rt, sessionId) => {
-  if (sessionId === undefined || sessionId === null || sessionId === '') return undefined
-  if (typeof sessionId !== 'string') throw invalid('sessionId must be a string')
-  let agent
-  try {
-    agent = await rt.resolveAgent?.(sessionId)
-  } catch {
-    agent = undefined
-  }
-  if (agent?.session === undefined) throw notFound('Unknown session')
-  return agent.session
-}
-
-// The repository behind a request. Without a session the team workspace is the only
-// folder it may come from; without a path it is the session's primary folder. A
-// repository whose top level sits above an allowed root would expose history from
-// outside it, so that is refused.
+// The repository behind a request. Without a path it is the session's primary folder. A
+// repository whose top level sits above an allowed root would expose history from outside
+// it, and a .git symlink, a gitdir: pointer or a linked worktree keeps the top level
+// inside while its object store lives outside, so both are fenced.
 const repoOf = async (rt, body) => {
   const sessionId = body?.sessionId
-  const session = await sessionOf(rt, sessionId)
-  const roots = session === undefined
-    ? [await canonicalDir(rt, rt.teamFolder?.() ?? rt.defaultTeamFolder?.())].filter(dir => dir !== undefined)
-    : await allowedRootsOf(rt, session, sessionId)
+  if (sessionId !== undefined && sessionId !== null && typeof sessionId !== 'string') {
+    throw invalid('sessionId must be a string')
+  }
+  const { roots, self } = await rootsOf(rt, sessionId ?? undefined)
   if (roots.length === 0) throw invalid('This conversation has no working folder here')
   const raw = typeof body?.path === 'string' ? body.path.trim() : ''
-  const dir = raw === '' ? roots[0] : await resolveInAllowedRoots(rt, roots, raw)
+  const dir = raw === '' ? roots[0] : await resolveInAllowedRoots(rt, roots, self, raw)
+  await assertReadable(rt, roots, self, dir, 'That path leaves the working folder')
   if (!(await stat(dir).then(info => info.isDirectory(), () => false))) throw invalid('That path is not a folder')
   const top = (await tryGit(dir, 'rev-parse', ['--show-toplevel']))?.trim()
   if (top === undefined || top === '') throw notFound('That folder is not a Git repository')
   const realTop = await canonicalDir(rt, top)
-  if (realTop === undefined || !roots.some(root => within(realTop, root))) {
-    throw refused('That repository reaches outside the working folder')
+  await assertReadable(rt, roots, self, realTop, 'That repository reaches outside the working folder')
+  const [gitDir, commonDir] = await Promise.all([
+    tryGit(dir, 'rev-parse', ['--git-dir']),
+    tryGit(dir, 'rev-parse', ['--git-common-dir']),
+  ])
+  for (const store of [gitDir, commonDir]) {
+    const value = store?.trim()
+    if (value === undefined || value === '') continue
+    const real = await canonicalDir(rt, resolve(dir, value))
+    await assertReadable(rt, roots, self, real, 'That repository keeps its objects outside the working folder')
   }
   return realTop
 }
 
 const headOf = async (root) => {
-  const [sha, short, branch] = await Promise.all([
+  const [sha, short, abbrev, symbolic] = await Promise.all([
     tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD']),
     tryGit(root, 'rev-parse', ['--short', 'HEAD']),
     tryGit(root, 'rev-parse', ['--abbrev-ref', 'HEAD']),
+    tryGit(root, 'symbolic-ref', ['--quiet', '--short', 'HEAD']),
   ])
   const head = sha?.trim() ?? ''
-  if (head === '') return { sha: '', short: '', branch: '' }
-  return { sha: head, short: short?.trim() ?? '', branch: branch?.trim() ?? '' }
+  // An unborn HEAD has no commit yet, but it does have a branch name, and that is the
+  // only thing the panel can show for it.
+  const branch = symbolic?.trim() || abbrev?.trim() || ''
+  if (head === '') return { sha: '', short: '', branch }
+  return { sha: head, short: short?.trim() ?? '', branch }
 }
 
 const lines = text => text.split('\n').filter(line => line !== '')
 const names = text => lines(text).map(line => line.trim()).sort()
 
+// `status --porcelain=v1 -z` separates fields with NUL and never quotes a path, so a
+// file name may hold anything. A rename or a copy prints its origin path as the next field.
 const parseStatus = (text) => {
   const entries = []
-  for (const line of lines(text)) {
-    if (line.length < 4) continue
-    const rest = line.slice(3)
-    const arrow = rest.lastIndexOf(' -> ')
-    entries.push({ code: line.slice(0, 2), path: arrow === -1 ? rest : rest.slice(arrow + 4) })
+  const fields = text.split('\0')
+  for (let index = 0; index < fields.length; index += 1) {
+    const field = fields[index]
+    if (field.length < 4) continue
+    const code = field.slice(0, 2)
+    if (code.includes('R') || code.includes('C')) index += 1
+    entries.push({ code, path: field.slice(3) })
   }
   return entries
 }
@@ -278,14 +334,6 @@ const parseNumstat = (text) => {
   return files
 }
 
-const bodyOf = (raw, subject) => {
-  const text = String(raw ?? '').replace(/\s+$/, '')
-  if (text === '') return ''
-  const rows = text.split('\n')
-  const rest = rows[0] === subject ? rows.slice(1) : rows
-  return rest.join('\n').replace(/^\n+/, '').replace(/\s+$/, '')
-}
-
 const checkRef = (value) => {
   if (value === undefined || value === null || value === '') return 'all'
   if (typeof value !== 'string') throw invalid('ref must be a string')
@@ -325,7 +373,7 @@ async function gitRepo(rt, body) {
     runGit(root, 'for-each-ref', [`--format=${BRANCH_FORMAT}`, 'refs/heads']),
     runGit(root, 'for-each-ref', [`--format=${REMOTE_FORMAT}`, 'refs/remotes']),
     runGit(root, 'tag', ['--list']),
-    runGit(root, 'status', ['--porcelain']),
+    runGit(root, 'status', ['--porcelain=v1', '-z']),
   ])
   const branches = parseBranches(branchText)
   const remotes = parseRemotes(remoteText)
@@ -360,7 +408,7 @@ async function gitLog(rt, body) {
   if (q !== undefined) args.push('-i', `--grep=${q}`)
   if (author !== undefined) args.push(`--author=${author}`)
   args.push(ref === 'all' ? '--all' : ref, '--')
-  const rows = parseCommits(await runGit(root, 'log', args, 'medium'))
+  const rows = parseCommits(await logText(root, args))
   const hasMore = rows.length > limit
   return { root, ref, limit, offset, hasMore, commits: hasMore ? rows.slice(0, limit) : rows }
 }
@@ -372,13 +420,15 @@ async function gitCommit(rt, body) {
   if (verified === undefined || verified === '') throw notFound('Unknown commit')
   const [meta, numstat, branchText, tagText] = await Promise.all([
     runGit(root, 'show', ['-s', `--format=${COMMIT_FORMAT}`, verified, '--'], 'heavy'),
-    runGit(root, 'show', ['--numstat', '--format=', verified, '--'], 'heavy'),
-    runGit(root, 'branch', ['--format=%(refname:short)', '--contains', verified]),
+    // A merge prints a combined diff, which has no numstat rows at all; the first parent
+    // is the diff the panel means to show.
+    runGit(root, 'show', ['--numstat', '--format=', '--first-parent', '--no-ext-diff', '--no-textconv', verified, '--'], 'heavy'),
+    runGit(root, 'for-each-ref', ['--format=%(refname:short)', `--contains=${verified}`, 'refs/heads']),
     runGit(root, 'tag', ['--contains', verified]),
   ])
   const [
     fullSha, short, parents, authorName, authorEmail, authorDate,
-    committerName, committerEmail, committerDate, subject, rawBody,
+    committerName, committerEmail, committerDate, subject, ...bodyParts
   ] = meta.split('\x1f')
   const files = parseNumstat(numstat)
   return {
@@ -392,7 +442,7 @@ async function gitCommit(rt, body) {
     committerEmail,
     committerDate,
     subject,
-    body: bodyOf(rawBody, subject),
+    body: bodyParts.join('\x1f').replace(/^\s+/, '').replace(/\s+$/, ''),
     files,
     stats: {
       files: files.length,
@@ -407,7 +457,10 @@ async function gitCommit(rt, body) {
 export function gitRoutes(rt) {
   const route = handler => ({
     readOnly: true,
-    handler: async ({ body }) => {
+    handler: async ({ body, remote }) => {
+      // The transport already refuses these endpoints from a phone or a remote window;
+      // an in-process call that claims to be remote must fail the same way.
+      if (remote) throw refused('Git history is only available on this computer')
       await rt.load?.()
       return await handler(body ?? {})
     },
