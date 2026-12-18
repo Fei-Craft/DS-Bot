@@ -84,7 +84,7 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-pending :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier):is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
-.dsb-vrow:not([data-vkind="earlier"]) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables){content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none}
+.dsb-scroll[data-bt-virtual] .dsb-vrow:not([data-vkind="earlier"]) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables){content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none}
 /* The first separator sits where DSH puts a transcript's opening time. */
 .dsb-flow>.bt-time-sep,.dsb-vrow>.bt-time-sep{margin:8px 0 2px}
 .dsb-flow>.bt-time-sep:first-child,.dsb-vrow:first-child>.bt-time-sep:first-child{margin:17px 0 6px}
@@ -1074,7 +1074,7 @@ body:has(.dsb-classic-conversation[inert])>.bt-reading{display:none}
 .dsb-classic-chat .dsb-tool-body{margin:4px 0 4px 20px;padding:8px 10px;border:.5px solid var(--bt-line);border-radius:10px;background:var(--dsb-dsh-code-bg)}
 .dsb-classic-chat .dsb-tool-pre,.dsb-classic-chat .dsb-code-lines,.dsb-classic-chat .dsb-diff-lines{max-height:150px}
 .dsb-dsh-user{display:flex;flex-direction:column;align-items:flex-end;gap:4px;margin-top:4px}
-.dsb-dsh-user:first-child{margin-top:0}
+.dsb-flow>.dsb-dsh-user:first-child,.dsb-flow>.dsb-vrow:first-child>.dsb-dsh-user:first-child,.dsb-pending>.dsb-dsh-user:first-child{margin-top:0}
 .dsb-dsh-user-stack{display:flex;flex-direction:column;align-items:flex-end;gap:8px;min-width:0;max-width:min(525px,82%)}
 .dsb-dsh-user-bubble{max-width:100%;padding:10px 14px;border-radius:14px;background:var(--dsb-dsh-bubble);color:var(--bt-ink);font-size:var(--bt-content-fs,14px);line-height:var(--bt-line-height,calc(var(--bt-content-fs,14px) + 8px));white-space:pre-wrap;overflow-wrap:anywhere;box-sizing:border-box}
 .dsb-dsh-user-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;height:28px;opacity:0;transition:opacity 80ms ease}

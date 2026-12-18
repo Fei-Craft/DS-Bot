@@ -172,7 +172,14 @@ const react = {
   },
   useRef: initial => slot(() => ({ current: initial === null ? field : initial })),
   useEffect: effect, useLayoutEffect: effect,
-  useMemo: make => make(),
+  useMemo: (make, deps) => {
+    const cell = slot(() => ({}))
+    if (!cell.deps || !deps || deps.length !== cell.deps.length || deps.some((value, index) => !Object.is(value, cell.deps[index]))) {
+      cell.value = make()
+      cell.deps = deps
+    }
+    return cell.value
+  },
   useCallback: fn => fn,
   useId: () => slot(() => ({ id: 'id' })).id,
   useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
@@ -3643,6 +3650,12 @@ test('long Classic transcripts mount a window of intact process groups and can s
     tree = inst.render()
     assert.match(textOf(group(tree, 1)), /Process 1\./)
     assert.match(textOf(tree), /Answer 1\./)
+
+    inst.render({ ...inst.props, sessionId: 'another-classic' })
+    tree = inst.render()
+    const [otherToggle] = all(group(tree, 1), node => node.props?.className === 'dsb-turn-proc-head')
+    assert.equal(otherToggle.props['aria-expanded'], false)
+    assert.doesNotMatch(textOf(group(tree, 1)), /Process 1\./)
   } finally {
     inst.unmount()
   }

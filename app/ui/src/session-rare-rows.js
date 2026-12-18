@@ -125,11 +125,11 @@ export const TurnTriggerRow = memo(function TurnTriggerRow({ row }) {
 })
 
 export const TurnProcessBar = memo(function TurnProcessBar({ group, overrides, wrapVirtualRow, children }) {
-  const [override, setOverride] = useState(() => overrides?.get(group.key) ?? null)
-  const open = override ?? Boolean(group.running || group.errored)
+  const [, redraw] = useState(0)
+  const open = overrides.get(group.key) ?? Boolean(group.running || group.errored)
   const toggle = () => {
-    overrides?.set(group.key, !open)
-    setOverride(!open)
+    overrides.set(group.key, !open)
+    redraw(tick => tick + 1)
   }
   const duration = !group.running && !group.errored && Number.isFinite(group.durationMs) && group.durationMs > 0
     ? elapsedLabel(Math.max(1000, group.durationMs))
